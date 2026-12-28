@@ -156,7 +156,7 @@ struct ReachBook {
     bool need(int64_t x0, int64_t y0, int64_t x1, int64_t y1); // works what touches these nodes and is not there yet
 };
 
-struct CornerTrace { FILE* f = nullptr; int64_t i = 0, j = 0; static CornerTrace& Get() { static CornerTrace t; return t; } }; // PROBE
+struct CornerTrace { FILE* f = nullptr; int64_t i = 0, j = 0; int run = 0; static CornerTrace& Get() { static CornerTrace t; return t; } }; // PROBE
 struct FineErosion {
     static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
@@ -675,8 +675,8 @@ struct FineErosion {
         FILE* probe = CornerTrace::Get().f; const int64_t pi = CornerTrace::Get().i, pj = CornerTrace::Get().j;
         auto near = [&](int32_t c) { return probe && std::abs(i0 + X + c % w - pi) <= 9 && std::abs(j0 + Y + c / w - pj) <= 9; };
         auto tell = [&](int step, int phase) { if (probe) for (int32_t c : cells) if (near(c)) { auto way = [&](int32_t o) { for (int k = 0; k < 8; ++k) if (o >= 0 && c + nb[k] == o) return k; return -1; };
-            fprintf(probe, "Z %d %d %d %d %d %d %d %d %lld %d %d %d %d %d %d %d\n", s.cornerPass, step, phase, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), z[c], lo[c], fill[c], (long long)ar[c], hard[c], way(r1[c]), way(r2[c]), part[c], tp[c], (int)ty[c], stand[c]); } };
-        auto dug = [&](int step, int32_t c, int32_t low, int32_t other, int32_t from, int32_t to) { if (near(low)) fprintf(probe, "D %d %d %d %d %d %d %d %d %d %d %d %d\n", s.cornerPass, step, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), (int)(i0 + X + low % w - pi), (int)(j0 + Y + low / w - pj), z[other], from, to, fill[c], fill[low], (int)(std::find(order.begin(), order.begin() + n, low) > std::find(order.begin(), order.begin() + n, c))); };
+            fprintf(probe, "Z %d %d %d %d %d %d %d %d %lld %d %d %d %d %d %d %d\n", CornerTrace::Get().run, step, phase, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), z[c], lo[c], fill[c], (long long)ar[c], hard[c], way(r1[c]), way(r2[c]), part[c], tp[c], (int)ty[c], stand[c]); } };
+        auto dug = [&](int step, int32_t c, int32_t low, int32_t other, int32_t from, int32_t to) { if (near(low)) fprintf(probe, "D %d %d %d %d %d %d %d %d %d %d %d %d\n", CornerTrace::Get().run, step, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), (int)(i0 + X + low % w - pi), (int)(j0 + Y + low / w - pj), z[other], from, to, fill[c], fill[low], (int)(std::find(order.begin(), order.begin() + n, low) > std::find(order.begin(), order.begin() + n, c))); };
         if (probe) for (int k = 0; k < 8; ++k) fprintf(probe, "N %d %d %d\n", k, (nb[k] + w + 1) % w - 1, (nb[k] + w + 1) / w - 1);
         for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
             if (mover) turn(step);
@@ -761,6 +761,7 @@ struct FineErosion {
             }
             for (int32_t c : seeds) ar[c] = 0;
             t1 = mine(); t[2] += t1 - t0; t0 = t1;
+            if (probe && step == 1 && CornerTrace::Get().run == 2) for (int32_t c : cells) if (i0 + X + c % w == pi + 3 && j0 + Y + c / w == pj - 3) ++z[c]; // run 2: 1 mm more at one node, once
             tell(step, 0); if (step == s.steps) break;
             if (StageProbe::On()) {
                 static thread_local std::vector<int32_t> dn, up, to, len2; dn.assign(N, 0); up.assign(N, 0); to.assign(N, -1); len2.assign(N, -1);
@@ -902,6 +903,10 @@ struct FineErosion {
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
             const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
         });
+        CornerTrace& probe = CornerTrace::Get(); const int px = (int)(probe.i - i0 - X), py = (int)(probe.j - j0 - Y);
+        if (probe.f && probe.run == 3) { const size_t c = (size_t)py * w + px, g = (size_t)(Y + py) * W + X + px; st[c] = (int32_t)Stand(1000, 0); cr[c] = (int32_t)creepOf(1000, 0, sweepsAll); printf("CORNER run 3: the node stands as rock in the closing sweeps, loose %d type %d\n", sed[g], type[g]); }
+        auto tellClose = [&](int k, const std::vector<int32_t>& v) { if (probe.f) for (int y = -3; y <= 3; ++y) for (int x = -3; x <= 3; ++x) { const size_t c = (size_t)(py + y) * w + px + x; fprintf(probe.f, "C %d %d %d %d %d %d %d\n", probe.run, k, x, y, v[c], lo[c], st[c]); } };
+        tellClose(0, z);
         std::vector<int32_t> to(z);
         const bool quick = SweepField::Fits(s.bend, creepOf(0, 0, sweepsAll));
         std::vector<int32_t> tag; std::vector<std::vector<int32_t>> shore; // by row: the nodes with water beside them
@@ -935,7 +940,7 @@ struct FineErosion {
             const int e = k - 1; // the ring that moved in the last sweep and rests from now on
             for (int x = e; x < w - e; ++x) for (const int y : { e, d - 1 - e }) to[(size_t)y * w + x] = z[(size_t)y * w + x];
             for (int y = e; y < d - e; ++y) for (const int x : { e, w - 1 - e }) to[(size_t)y * w + x] = z[(size_t)y * w + x];
-            z.swap(to);
+            z.swap(to); tellClose(k, z);
         }
         for (int k = 1; !quick && k <= s.closing; ++k) {
             ParallelCells(N, threads, [&](size_t c) {

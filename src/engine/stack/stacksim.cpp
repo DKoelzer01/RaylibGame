@@ -29,14 +29,22 @@ static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptio
     for (int k = 0; k < 2; ++k) {
         for (Layer& l : list) if (l.name == "fine10") for (Setting& s : l.settings) if (std::string(s.name) == "cornerpass") s.value = k;
         for (int64_t& v : StageProbe::Get().draws) v = 0;
-        r[k] = Run(list, c); if (!r[k].ok) { printf("%s\n", r[k].error.c_str()); return false; }
+        t.run = k; r[k] = Run(list, c); if (!r[k].ok) { printf("%s\n", r[k].error.c_str()); return false; }
         std::copy_n(StageProbe::Get().draws, 6, draws[k]);
         for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) printf("CORNER seed %llu pass %d %s %016llx\n", (unsigned long long)o.seed, k, n, (unsigned long long)HashIn(r[k].fields.at(n), c.area));
         for (const Timing& t : r[k].times) if (t.layer == "fine10") printf("CORNER pass %d fine10 wall %.2f s\n", k, t.seconds);
     }
     const Field &A = r[0].fields.at("fine10.height"), &B = r[1].fields.at("fine10.height"), &fa = r[0].fields.at("fine10.flow"), &fb = r[1].fields.at("fine10.flow");
     const int64_t i0 = FloorDiv(c.area.x0 + 9, 10), i1 = FloorDiv(c.area.x1, 10), j0 = FloorDiv(c.area.y0 + 9, 10), j1 = FloorDiv(c.area.y1, 10);
-    if (t.f) { for (int k = 0; k < 2; ++k) for (int y = -9; y <= 9; ++y) for (int x = -9; x <= 9; ++x) fprintf(t.f, "F %d %d %d %d %d\n", k, x, y, (k ? B : A).at(t.i + x, t.j + y), (k ? fb : fa).at(t.i + x, t.j + y)); fclose(t.f); }
+    if (t.f) { for (int k = 0; k < 2; ++k) for (int y = -9; y <= 9; ++y) for (int x = -9; x <= 9; ++x) fprintf(t.f, "F %d %d %d %d %d\n", k, x, y, (k ? B : A).at(t.i + x, t.j + y), (k ? fb : fa).at(t.i + x, t.j + y)); 
+        for (int q = 2; q < 4; ++q) { // 2: old rule, 1 mm more at one node; 3: old rule, the node stands as rock in the closing sweeps
+            t.run = q; for (Layer& l : list) if (l.name == "fine10") for (Setting& s : l.settings) if (std::string(s.name) == "cornerpass") s.value = 0;
+            Result e = Run(list, c); if (!e.ok) break; const Field& E = e.fields.at("fine10.height"); int64_t far = 0, most = 0;
+            for (int64_t j = A.j0; j < A.j0 + A.h; ++j) for (int64_t i = A.i0; i < A.i0 + A.w; ++i) { const int64_t a = std::abs((int64_t)E.at(i, j) - A.at(i, j)); far += a > 3000; most = std::max(most, a); }
+            printf("CORNER run %d against the old rule: most %lld mm, %lld nodes over 3 m\n", q, (long long)most, (long long)far);
+            for (int y = -9; y <= 9; ++y) for (int x = -9; x <= 9; ++x) fprintf(t.f, "F %d %d %d %d 0\n", q, x, y, E.at(t.i + x, t.j + y));
+        }
+        fclose(t.f); }
     const int lim[6] = { 0, 10, 100, 500, 1000, 3000 }; int64_t over[6] = {}, land = 0, sum = 0, abs = 0, pits[2] = {}, draw = 0, drawOver = 0; int32_t most = 0; int64_t mx = 0, my = 0; std::map<std::pair<int64_t, int64_t>, int> where; // 1 km squares
     for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
         if (!fa.at(i, j) && !fb.at(i, j)) continue; // rivers, lakes, the sea
