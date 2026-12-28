@@ -25,6 +25,7 @@
 static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptions& o) {
     using namespace stack;
     Config c = ToolConfig(o); c.dir.clear(); Result r[2]; int64_t draws[2][6];
+    CornerTrace& t = CornerTrace::Get(); if (const char* e = getenv("STACK_TRACE")) { long long x = 0, y = 0; sscanf(e, "%lld %lld", &x, &y); t.i = x / 10; t.j = y / 10; t.f = fopen((o.dir + "/trace.txt").c_str(), "w"); }
     for (int k = 0; k < 2; ++k) {
         for (Layer& l : list) if (l.name == "fine10") for (Setting& s : l.settings) if (std::string(s.name) == "cornerpass") s.value = k;
         for (int64_t& v : StageProbe::Get().draws) v = 0;
@@ -35,6 +36,7 @@ static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptio
     }
     const Field &A = r[0].fields.at("fine10.height"), &B = r[1].fields.at("fine10.height"), &fa = r[0].fields.at("fine10.flow"), &fb = r[1].fields.at("fine10.flow");
     const int64_t i0 = FloorDiv(c.area.x0 + 9, 10), i1 = FloorDiv(c.area.x1, 10), j0 = FloorDiv(c.area.y0 + 9, 10), j1 = FloorDiv(c.area.y1, 10);
+    if (t.f) { for (int k = 0; k < 2; ++k) for (int y = -9; y <= 9; ++y) for (int x = -9; x <= 9; ++x) fprintf(t.f, "F %d %d %d %d %d\n", k, x, y, (k ? B : A).at(t.i + x, t.j + y), (k ? fb : fa).at(t.i + x, t.j + y)); fclose(t.f); }
     const int lim[6] = { 0, 10, 100, 500, 1000, 3000 }; int64_t over[6] = {}, land = 0, sum = 0, abs = 0, pits[2] = {}, draw = 0, drawOver = 0; int32_t most = 0; int64_t mx = 0, my = 0; std::map<std::pair<int64_t, int64_t>, int> where; // 1 km squares
     for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
         if (!fa.at(i, j) && !fb.at(i, j)) continue; // rivers, lakes, the sea

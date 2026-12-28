@@ -156,6 +156,7 @@ struct ReachBook {
     bool need(int64_t x0, int64_t y0, int64_t x1, int64_t y1); // works what touches these nodes and is not there yet
 };
 
+struct CornerTrace { FILE* f = nullptr; int64_t i = 0, j = 0; static CornerTrace& Get() { static CornerTrace t; return t; } }; // PROBE
 struct FineErosion {
     static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
@@ -670,6 +671,13 @@ struct FineErosion {
             }
             tRiver += now() - from;
         };
+        // PROBE: a square of nodes round one place, every phase of every step
+        FILE* probe = CornerTrace::Get().f; const int64_t pi = CornerTrace::Get().i, pj = CornerTrace::Get().j;
+        auto near = [&](int32_t c) { return probe && std::abs(i0 + X + c % w - pi) <= 9 && std::abs(j0 + Y + c / w - pj) <= 9; };
+        auto tell = [&](int step, int phase) { if (probe) for (int32_t c : cells) if (near(c)) { auto way = [&](int32_t o) { for (int k = 0; k < 8; ++k) if (o >= 0 && c + nb[k] == o) return k; return -1; };
+            fprintf(probe, "Z %d %d %d %d %d %d %d %d %lld %d %d %d %d %d %d %d\n", s.cornerPass, step, phase, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), z[c], lo[c], fill[c], (long long)ar[c], hard[c], way(r1[c]), way(r2[c]), part[c], tp[c], (int)ty[c], stand[c]); } };
+        auto dug = [&](int step, int32_t c, int32_t low, int32_t other, int32_t from, int32_t to) { if (near(low)) fprintf(probe, "D %d %d %d %d %d %d %d %d %d %d %d %d\n", s.cornerPass, step, (int)(i0 + X + c % w - pi), (int)(j0 + Y + c / w - pj), (int)(i0 + X + low % w - pi), (int)(j0 + Y + low / w - pj), z[other], from, to, fill[c], fill[low], (int)(std::find(order.begin(), order.begin() + n, low) > std::find(order.begin(), order.begin() + n, c))); };
+        if (probe) for (int k = 0; k < 8; ++k) fprintf(probe, "N %d %d %d\n", k, (nb[k] + w + 1) % w - 1, (nb[k] + w + 1) / w - 1);
         for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
             if (mover) turn(step);
             t0 = mine();
@@ -753,7 +761,7 @@ struct FineErosion {
             }
             for (int32_t c : seeds) ar[c] = 0;
             t1 = mine(); t[2] += t1 - t0; t0 = t1;
-            if (step == s.steps) break;
+            tell(step, 0); if (step == s.steps) break;
             if (StageProbe::On()) {
                 static thread_local std::vector<int32_t> dn, up, to, len2; dn.assign(N, 0); up.assign(N, 0); to.assign(N, -1); len2.assign(N, -1);
                 std::vector<int64_t> hc(StageProbe::L), hr(StageProbe::L); int64_t hollow = 0, under = 0, raised = 0, split = 0, plain = 0; int most = 0;
@@ -774,7 +782,7 @@ struct FineErosion {
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
-            corners.clear();
+            corners.clear(); const int stepNow = step;
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
@@ -791,17 +799,20 @@ struct FineErosion {
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
                     const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
                     if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
+                    dug(stepNow, c, low, low == a ? b : a, z[low], z[c]);
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
             }
+            tell(step, 1);
             for (auto& [c, to] : corners) { // cornerPass: all is read first, then the lowest dig of a node counts
                 const int step = r1[c] - c, dx = r1[c] % w - c % w, a = c + dx, b = c + step - dx, from = c; c = -1; if (!dx || step == dx) continue;
                 const int low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
-                if (ty[a] != kNone && ty[b] != kNone && ty[low] == kLand && z[low] > z[from]) { c = low; to = z[from]; }
+                if (ty[a] != kNone && ty[b] != kNone && ty[low] == kLand && z[low] > z[from]) { c = low; to = z[from]; dug(stepNow, from, low, low == a ? b : a, z[low], to); }
             }
             for (const auto& [c, to] : corners) if (c >= 0 && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
+            tell(step, 2);
             refresh();
             if (quick && mover) ground(); // the river moved
             if (quick) for (int y = 0; y < d; ++y) if (spanA[y] < spanB[y]) for (int k = 0; k < 2; ++k) { const size_t o = (size_t)y * w + spanA[y]; SweepReady(spanB[y] - spanA[y], s.bend, stand.data() + o, crp.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o); }
