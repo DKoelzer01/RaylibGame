@@ -21,6 +21,7 @@
 #include <raylib.h>
 #include "fine_erosion.h"
 #include "frame.h"
+#include "basin_apart.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
 #include "plates_report.h"
@@ -1120,6 +1121,110 @@ void AboveLevel(const char* what, const Skeleton& s, const Canvas& c) {
 }
 
 // 24 km world (RAYLIBGAME_STACK_BASINS=1): basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
+TEST(Stack, BudgetedWorkRunsLargestFirstWithinTheCap) {
+    auto run = [](const std::vector<int64_t>& cost, int64_t cap, int threads) {
+        std::mutex m;
+        std::vector<int> starts;
+        std::vector<int> seen(cost.size(), 0);
+        int running = 0, maxRunning = 0;
+        int64_t sum = 0, maxSum = 0;
+        std::vector<char> alone0(cost.size(), 0);
+        RunWithinBudget(cost, cap, threads, [&](size_t idx) {
+            {
+                std::lock_guard<std::mutex> lock(m);
+                starts.push_back((int)idx);
+                seen[idx]++;
+                ++running;
+                sum += cost[idx];
+                if (running > maxRunning) maxRunning = running;
+                if (sum > maxSum) maxSum = sum;
+                if (idx == 0 && running == 1 && sum == cost[0]) alone0[idx] = 1;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            {
+                std::lock_guard<std::mutex> lock(m);
+                --running;
+                sum -= cost[idx];
+            }
+        });
+        return std::tuple<std::vector<int>, std::vector<int>, int, int64_t, bool>(
+            starts, seen, maxRunning, maxSum, !alone0.empty() && alone0[0] != 0);
+    };
+    {
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({6, 3, 3, 2, 2, 1}, 8, 8);
+        ASSERT_FALSE(starts.empty());
+        EXPECT_EQ(starts.front(), 0);
+        for (int v : seen) EXPECT_EQ(v, 1);
+        EXPECT_LE(maxSum, 8);
+        EXPECT_GE(maxRunning, 1);
+    }
+    {
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({10, 1, 1}, 8, 8);
+        ASSERT_FALSE(starts.empty());
+        EXPECT_EQ(starts.front(), 0);
+        for (int v : seen) EXPECT_EQ(v, 1);
+        // index 0 runs alone (count 1, sum 10); the rest run only with sum <= 8
+        EXPECT_TRUE(alone0);
+        EXPECT_GE(maxRunning, 1);
+        EXPECT_LE(maxSum, 10);
+    }
+}
+
+TEST(Stack, BasinsApartSameBits) {
+    const int64_t world = 24000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4; cfg.seed = 42;
+    std::vector<Layer> list = ThinStack(); list.pop_back();
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed);
+    const Parent p = MakeParent(s);
+    const double node = (double)s.cell * s.cell * 1e-6;
+    std::vector<size_t> land(p.label.size(), 0);
+    for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0) ++land[p.label[k]];
+    std::vector<int32_t> ids;
+    for (size_t l = 0; l < land.size(); ++l) if (land[l] > 0) ids.push_back((int32_t)l);
+    std::vector<std::vector<int32_t>> task;
+    std::vector<int32_t> small;
+    for (const int32_t l : ids) if (land[l] * node >= 4) task.push_back({ l }); else small.push_back(l);
+    if (!small.empty()) task.push_back(small);
+    ASSERT_FALSE(task.empty());
+    auto boxOf = [&](const std::vector<int32_t>& v) {
+        Rect4 q{ INT32_MAX, INT32_MAX, -1, -1 };
+        for (const int32_t l : v) {
+            const Rect4& a = p.rect[l];
+            q = { std::min(q.i0, a.i0), std::min(q.j0, a.j0), std::max(q.i1, a.i1), std::max(q.j1, a.j1) };
+        }
+        return q;
+    };
+    const Rect4 all = boxOf(ids);
+    const int per = s.cell / 25;
+    auto canvas = [&] {
+        Canvas c; c.cell = 25; c.i0 = all.i0 * per; c.j0 = all.j0 * per;
+        c.W = (all.i1 - all.i0 + 1) * per + 1; c.D = (all.j1 - all.j0 + 1) * per + 1;
+        const size_t N = (size_t)c.W * c.D;
+        c.h.assign(N, 0); c.area = c.lake = c.sed = c.h; c.rcv.assign(N, -1);
+        return c;
+    };
+    std::vector<Level> levels = Layer4Levels(); for (Level& l : levels) l.burn = 1;
+    Cure cure; cure.refine = 1;
+    auto runOne = [&](int64_t cap, int threads) {
+        Canvas out = canvas();
+        const size_t n = SolveBasinsApart(p, task, cfg.seed, levels, cure, cap, threads, out);
+        return std::pair<Canvas, size_t>(std::move(out), n);
+    };
+    auto [a, na] = runOne(INT64_MAX, 4);
+    auto [b, nb] = runOne(1, 4);
+    auto [c, nc] = runOne(INT64_MAX, 1);
+    EXPECT_GT(na, 0u);
+    EXPECT_EQ(na, nb);
+    EXPECT_EQ(na, nc);
+    EXPECT_EQ(a.h, b.h); EXPECT_EQ(a.h, c.h);
+    EXPECT_EQ(a.area, b.area); EXPECT_EQ(a.area, c.area);
+    EXPECT_EQ(a.lake, b.lake); EXPECT_EQ(a.lake, c.lake);
+    EXPECT_EQ(a.sed, b.sed); EXPECT_EQ(a.sed, c.sed);
+    EXPECT_EQ(a.rcv, b.rcv); EXPECT_EQ(a.rcv, c.rcv);
+}
+
 TEST(Stack, BasinsSmallWorld) {
     if (EnvInt("RAYLIBGAME_STACK_BASINS", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_BASINS=1 (a measurement, about a minute)";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 24) * 1000;
