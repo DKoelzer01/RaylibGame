@@ -115,6 +115,30 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (level != bakedfile::kNoLevel && o.h[k] > level - 1500) o.water[k] = level;
             }
     }
+    // A side stream steps from node to node of 10 m, often over a corner, and the ground between can stand over the lower node's level but
+    // under the upper one's: the water runs down over it. So on the line between two such nodes: the level between theirs, else the upper.
+    // Ground over both levels stays dry: that is the ground's sill, not the drawing's.
+    if (course && cell < 10)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const size_t k = (size_t)j * n + i;
+                const int64_t x = x0 + (int64_t)i * cell, y = y0 + (int64_t)j * cell, I = FloorDiv(x, 10), J = FloorDiv(y, 10), u = x - I * 10, v = y - J * 10;
+                if (o.h[k] <= 0 || o.water[k] > o.h[k] || (!u && !v)) continue;
+                auto join = [&](int64_t i1, int64_t j1, int64_t i2, int64_t j2, int64_t part) { // part: 0 .. 10 from the first node to the second
+                    const int64_t p = Moved().find(i1, j1), q = Moved().find(i2, j2);
+                    if (p < 0 || q < 0 || (Moved().stream[p] == INT32_MIN && Moved().stream[q] == INT32_MIN)) return;
+                    const int32_t a = std::max(Moved().level[p], Moved().stream[p]), b = std::max(Moved().level[q], Moved().stream[q]);
+                    if (a == INT32_MIN || b == INT32_MIN) return;
+                    const int32_t between = (int32_t)(a + ((int64_t)b - a) * part / 10), level = between > o.h[k] ? between : std::max(a, b);
+                    if (level > o.h[k]) o.water[k] = std::max(o.water[k], level);
+                };
+                if (!v) join(I, J, I + 1, J, u);
+                else if (!u) join(I, J, I, J + 1, v);
+                else {
+                    if (u == v) join(I, J, I + 1, J + 1, u);
+                    if (u + v == 10) join(I + 1, J, I, J + 1, v);
+                }
+            }
     // the creeks under 1 km2 at their own width (layers_creek.h): a shallow film, not carried out
     if (creek && cell <= 2)
         for (int j = 0; j < n; ++j)
