@@ -17,7 +17,7 @@
 namespace stack {
 
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0, clip = 0; }; // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0; }; // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
 
 // mask grown by r cells in every direction (a square), by rows and then by columns.
 inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
@@ -206,9 +206,7 @@ inline Rect4 SolveWindow(const Parent& p, const std::function<bool(int32_t)>& ta
                     }
             }
         for (size_t l = 0; l < near->size(); ++l)
-            if ((*near)[l]) { Rect4 r = p.rect[l]; // clip > 0: a neighbour's box no further than that from own (experiment)
-                if (cure.clip && !take((int32_t)l)) r = { std::max(r.i0, own.i0 - cure.clip), std::max(r.j0, own.j0 - cure.clip), std::min(r.i1, own.i1 + cure.clip), std::min(r.j1, own.j1 + cure.clip) };
-                all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
+            if ((*near)[l]) { const Rect4& r = p.rect[l]; all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
     }
     const int margin = cure.margin ? cure.margin : 24 * 200 / s.cell; // 4.8 km // the refinement looks band + steps cells further
     return { std::max(0, all.i0 - margin), std::max(0, all.j0 - margin), std::min(s.W - 1, all.i1 + margin), std::min(s.D - 1, all.j1 + margin) };
