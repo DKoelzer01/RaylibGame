@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include "fine_sweep.h"
@@ -36,6 +37,24 @@
 #include "moving_river.h"
 
 namespace stack {
+
+// PROBE (probe/gpu-stage0 only, board 14064): what a graphics card would meet. STACK_COUNT=1. Changes no value.
+struct StageProbe {
+    static constexpr int S = 64, L = 8192;
+    std::mutex lock; std::vector<int64_t> cut = std::vector<int64_t>(S * L), rain = std::vector<int64_t>(S * L); // nodes by step and level
+    int64_t nodes[S] = {}, hollow[S] = {}, under[S] = {}, raised[S] = {}, splits[S] = {}, corners = 0, longestPlain[S] = {}; std::vector<int> unitMax; int64_t draws[6] = {};
+    static bool On() { static const bool on = getenv("STACK_COUNT") != nullptr; return on; }
+    static StageProbe& Get() { static StageProbe v; return v; }
+    void print(int steps) {
+        for (int k = 0; k < steps; ++k) if (k < 2 || k % 5 == 0 || k == steps - 1) {
+            int a = 0, b = 0, few[4] = {}; const int lim[4] = { 64, 256, 1000, 4000 }; int64_t in[4] = {};
+            for (int l = 0; l < L; ++l) { const int64_t v = cut[k * L + l], w = rain[k * L + l]; if (v) a = l + 1; if (w) b = l + 1; for (int q = 0; q < 4; ++q) if (v && v < lim[q]) { ++few[q]; in[q] += v; } }
+            printf("COUNT step %d nodes %lld levels cut %d rain %d; cut levels under 64/256/1000/4000 nodes: %d %d %d %d holding %lld %lld %lld %lld; two receivers %lld; way ends in a hollow %lld; flood over ground %lld, by over 1 mm %lld; longest plain way %lld\n", k, (long long)nodes[k], a, b,
+                   few[0], few[1], few[2], few[3], (long long)in[0], (long long)in[1], (long long)in[2], (long long)in[3], (long long)splits[k], (long long)hollow[k], (long long)raised[k], (long long)under[k], (long long)longestPlain[k]);
+        }
+        std::sort(unitMax.begin(), unitMax.end()); if (!unitMax.empty()) printf("COUNT longest way in a unit, by unit and step: median %d, 90 %% %d, 99 %% %d, most %d, entries %zu\n", unitMax[unitMax.size() / 2], unitMax[unitMax.size() * 9 / 10], unitMax[unitMax.size() * 99 / 100], unitMax.back(), unitMax.size());
+    }
+};
 
 struct FineSettings {
     int box = 2000;     // m
@@ -735,6 +754,19 @@ struct FineErosion {
             for (int32_t c : seeds) ar[c] = 0;
             t1 = mine(); t[2] += t1 - t0; t0 = t1;
             if (step == s.steps) break;
+            if (StageProbe::On()) {
+                static thread_local std::vector<int32_t> dn, up, to, len2; dn.assign(N, 0); up.assign(N, 0); to.assign(N, -1); len2.assign(N, -1);
+                std::vector<int64_t> hc(StageProbe::L), hr(StageProbe::L); int64_t hollow = 0, under = 0, raised = 0, split = 0, plain = 0; int most = 0;
+                for (size_t i = 0; i < n; ++i) { const int32_t c = order[i]; if (ty[c] == kOut || r1[c] < 0) continue; dn[c] = 1 + std::max(dn[r1[c]], r2[c] >= 0 ? dn[r2[c]] : 0); most = std::max(most, dn[c]); ++hc[std::min(dn[c], StageProbe::L - 1)]; split += r2[c] >= 0; }
+                for (size_t i = n; i-- > 0;) { const int32_t c = order[i]; if (ty[c] == kOut || r1[c] < 0) continue; ++hr[std::min(up[c] + 1, StageProbe::L - 1)]; for (int32_t o : { r1[c], r2[c] }) if (o >= 0) up[o] = std::max(up[o], up[c] + 1); }
+                for (int32_t c : cells) { int64_t best = 0; for (int k = 0; k < 8; ++k) if (len[(size_t)c * 8 + k]) { const int64_t v = ((int64_t)z[c] - z[c + nb[k]]) * wt[(size_t)c * 8 + k]; if (v > best) { best = v; to[c] = c + nb[k]; } } raised += fill[c] > z[c]; under += fill[c] > z[c] + 1; }
+                std::vector<int32_t> by(cells); std::sort(by.begin(), by.end(), [&](int32_t a, int32_t b) { return z[a] < z[b]; }); // len2: links to an outlet, -1: ends in a hollow
+                for (int32_t c : by) { const int32_t o = to[c]; if (o >= 0 && (ty[o] == kOut || len2[o] >= 0)) { len2[c] = ty[o] == kOut ? 1 : len2[o] + 1; plain = std::max<int64_t>(plain, len2[c]); } else ++hollow; }
+                StageProbe& v = StageProbe::Get(); std::lock_guard<std::mutex> hold(v.lock);
+                v.unitMax.push_back(most); // one entry a unit and step
+                v.nodes[step] += (int64_t)cells.size(); v.hollow[step] += hollow; v.under[step] += under; v.raised[step] += raised; v.splits[step] += split; v.longestPlain[step] = std::max(v.longestPlain[step], plain);
+                for (int l = 0; l < StageProbe::L; ++l) { v.cut[(size_t)step * StageProbe::L + l] += hc[l]; v.rain[(size_t)step * StageProbe::L + l] += hr[l]; }
+            }
             // the cut, downstream first
             refresh();
             if (s.rule >= 2 && !mover) { // give back what is missing, and what this step is likely to take: as much as the one before it
@@ -831,6 +863,7 @@ struct FineErosion {
             if (up > 100) ++u.draws[3];
             u.draws[4] += std::max<int64_t>(0, up);
         }
+        { StageProbe& v = StageProbe::Get(); std::lock_guard<std::mutex> hold(v.lock); for (int k = 0; k < 6; ++k) v.draws[k] += u.draws[k]; }
     }
     static int64_t shed(int64_t f, int64_t most, int64_t creep, int k, int bend, int32_t rim) { // into the water, whose edge is `rim` away
         return rim ? give(f, most * rim / 1000, QuickDiv(creep * 1000, rim), 0, bend) : give(f, most, creep, k, bend);

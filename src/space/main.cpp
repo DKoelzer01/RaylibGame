@@ -6,6 +6,7 @@
 #include <sstream>
 #include <cstring>
 #include <raylib.h>
+#include "external/glad.h" // PROBE
 #include <string>
 #include <vector>
 #include <random>
@@ -660,6 +661,24 @@ int StructPlan_ToolMain(int argc, char** argv); // structplan_tool.cpp (#3159): 
 
 // (#5913) resources/compute/fma_probe.comp against IEEE results, bit for bit (--test-terrain-gpu). Prints counts only:
 // the density compare below is the gate.
+static void fmaProbeGpu();
+// PROBE (probe/gpu-stage0, board 14064): what the driver offers for whole numbers of 64 bits, and whether it gets them right.
+static int int64ProbeGpu() {
+    const auto get = [](unsigned e) { GLint64 v = -1; glGetInteger64v(e, &v); return (long long)v; };
+    printf("GPU64 renderer %s | version %s | glsl %s\n", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION), (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION));
+    GLint n = 0; glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (int k = 0; k < n; ++k) { const char* e = (const char*)glGetStringi(GL_EXTENSIONS, k); if (e && (strstr(e, "int64") || strstr(e, "gpu_shader_fp64") || strstr(e, "shader_atomic") || strstr(e, "variable_group"))) printf("GPU64 has %s\n", e); }
+    printf("GPU64 largest storage block %lld, storage blocks in a compute shader %lld, bindings %lld, group invocations %lld, shared memory %lld\n", get(GL_MAX_SHADER_STORAGE_BLOCK_SIZE), get(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS), get(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS), get(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS), get(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE));
+    ComputeProgram prog; if (!prog.load("resources/compute/int64_probe.comp")) { printf("GPU64 the int64 shader does not compile\n"); return 1; }
+    constexpr int N = 1 << 20; std::vector<int64_t> in((size_t)N * 2), out((size_t)N * 6); std::mt19937_64 rng(14064);
+    for (int k = 0; k < N; ++k) { in[2 * k] = (int64_t)(rng() >> (1 + rng() % 40)) * (k & 1 ? -1 : 1); in[2 * k + 1] = (int64_t)(rng() >> (24 + rng() % 38)) + 1; }
+    ComputeBuffer a, b; a.create((unsigned)(in.size() * 8), in.data(), false); b.create((unsigned)(out.size() * 8), nullptr, true);
+    prog.use(); prog.setUint("count", N); a.bind(0); b.bind(1); prog.dispatch((N + 63) / 64); b.download(out.data(), (unsigned)(out.size() * 8));
+    long long bad[6] = {};
+    for (int k = 0; k < N; ++k) { const int64_t x = in[2 * k], y = in[2 * k + 1], want[6] = { x + y, x - y, (int64_t)((uint64_t)x * (uint64_t)y), x / y, x >> (y & 31), std::min(x, y) }; for (int q = 0; q < 6; ++q) bad[q] += out[(size_t)k * 6 + q] != want[q]; }
+    printf("GPU64 of %d pairs wrong: add %lld, take away %lld, times %lld, divide %lld, shift %lld, least %lld\n", N, bad[0], bad[1], bad[2], bad[3], bad[4], bad[5]);
+    return 0;
+}
 static void fmaProbeGpu() {
     ComputeProgram prog;
     if (!prog.load("resources/compute/fma_probe.comp")) { printf("bench: fma probe: no shader\n"); return; }
@@ -2642,6 +2661,7 @@ int main(int argc, char** argv)
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
+            if (getenv("RAYLIBGAME_INT64_PROBE")) return int64ProbeGpu();
             const PlanetField::RawRocks raw; // (#5829) the shader knows no building footprints
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)

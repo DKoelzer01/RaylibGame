@@ -21,9 +21,51 @@
 #include "rulers.h"
 #include "tool.h"
 
+// PROBE: fine10 with the corner wear in the cut and as a pass of its own, over the area.
+static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptions& o) {
+    using namespace stack;
+    Config c = ToolConfig(o); c.dir.clear(); Result r[2]; int64_t draws[2][6];
+    for (int k = 0; k < 2; ++k) {
+        for (Layer& l : list) if (l.name == "fine10") for (Setting& s : l.settings) if (std::string(s.name) == "cornerpass") s.value = k;
+        for (int64_t& v : StageProbe::Get().draws) v = 0;
+        r[k] = Run(list, c); if (!r[k].ok) { printf("%s\n", r[k].error.c_str()); return false; }
+        std::copy_n(StageProbe::Get().draws, 6, draws[k]);
+        for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) printf("CORNER seed %llu pass %d %s %016llx\n", (unsigned long long)o.seed, k, n, (unsigned long long)HashIn(r[k].fields.at(n), c.area));
+        for (const Timing& t : r[k].times) if (t.layer == "fine10") printf("CORNER pass %d fine10 wall %.2f s\n", k, t.seconds);
+    }
+    const Field &A = r[0].fields.at("fine10.height"), &B = r[1].fields.at("fine10.height"), &fa = r[0].fields.at("fine10.flow"), &fb = r[1].fields.at("fine10.flow");
+    const int64_t i0 = CeilDiv(c.area.x0, 10), i1 = FloorDiv(c.area.x1, 10), j0 = CeilDiv(c.area.y0, 10), j1 = FloorDiv(c.area.y1, 10);
+    const int lim[6] = { 0, 10, 100, 500, 1000, 3000 }; int64_t over[6] = {}, land = 0, sum = 0, abs = 0, pits[2] = {}, draw = 0, drawOver = 0; int32_t most = 0; int64_t mx = 0, my = 0; std::map<std::pair<int64_t, int64_t>, int> where; // 1 km squares
+    for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
+        if (!fa.at(i, j) && !fb.at(i, j)) continue; // rivers, lakes, the sea
+        ++land; const int32_t d = B.at(i, j) - A.at(i, j), a = std::abs(d); sum += d; abs += a; for (int k = 0; k < 6; ++k) over[k] += a > lim[k];
+        const bool in = std::max(fa.at(i, j), fb.at(i, j)) >= 2000; draw += in; drawOver += in && a > 100;
+        if (a > 100) ++where[{ FloorDiv(i, 100), FloorDiv(j, 100) }];
+        if (a > most) { most = a; mx = i * 10; my = j * 10; }
+        for (int k = 0; k < 2; ++k) { const Field& f = k ? B : A; bool low = true; for (int y = -1; y <= 1 && low; ++y) for (int x = -1; x <= 1; ++x) if ((x || y) && f.at(i + x, j + y) <= f.at(i, j)) { low = false; break; } pits[k] += low; }
+    }
+    printf("CORNER seed %llu land nodes %lld; changed at all %lld, over 10 mm %lld, 100 mm %lld, 0.5 m %lld, 1 m %lld, 3 m %lld; mean change %.2f mm, mean size %.2f mm, most %d mm at %lld %lld\n", (unsigned long long)o.seed, (long long)land, (long long)over[0], (long long)over[1], (long long)over[2], (long long)over[3], (long long)over[4], (long long)over[5], (double)sum / land, (double)abs / land, most, (long long)mx, (long long)my);
+    printf("CORNER seed %llu draws (2000 m2 up) %lld, over 100 mm %lld; lowest-of-nine nodes %lld -> %lld\n", (unsigned long long)o.seed, (long long)draw, (long long)drawOver, (long long)pits[0], (long long)pits[1]);
+    for (int k = 0; k < 2; ++k) printf("CORNER seed %llu pass %d diagonal draw links %lld, with a bead over 100 mm %lld, bead mean %.1f mm\n", (unsigned long long)o.seed, k, (long long)draws[k][2], (long long)draws[k][3], (double)draws[k][4] / std::max<int64_t>(1, draws[k][2]));
+    std::pair<int64_t, int64_t> at{ 0, 0 }; int best = -1; for (const auto& [q, v] : where) if (v > best) { best = v; at = q; }
+    if (best < 0 || o.dir.empty()) return true;
+    const Box b{ at.first * 1000 - 500, at.second * 1000 - 500, at.first * 1000 + 1500, at.second * 1000 + 1500 };
+    const std::string p = o.dir + "/corner-" + std::to_string(o.seed);
+    Picture(A, b, p + "-a.png", 804); Picture(B, b, p + "-b.png", 804);
+    const int side = 201, zoom = 4; std::vector<uint8_t> px((size_t)side * side * zoom * zoom * 3);
+    for (int y = 0; y < side * zoom; ++y) for (int x = 0; x < side * zoom; ++x) { // lower blue, higher red, full at 1 m
+        const int64_t i = b.x0 / 10 + x / zoom, j = b.y1 / 10 - y / zoom; const int d = std::clamp(B.at(i, j) - A.at(i, j), -1000, 1000), v = std::abs(d) * 235 / 1000; uint8_t* q = &px[((size_t)y * side * zoom + x) * 3];
+        q[0] = (uint8_t)(d < 0 ? 245 - v : 245); q[1] = (uint8_t)(245 - v); q[2] = (uint8_t)(d > 0 ? 245 - v : 245);
+    }
+    WritePng(p + "-d.png", side * zoom, side * zoom, px);
+    printf("CORNER seed %llu pictures: 2 km at %lld %lld m, %d nodes over 100 mm in its middle 1 km\n", (unsigned long long)o.seed, (long long)b.x0, (long long)b.y0, best);
+    return true;
+}
+
 int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
+    bool compare = false;
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
@@ -58,6 +100,7 @@ int main(int argc, char** argv) {
         else if (a == "--floors") floors = true;
         else if (a == "--floors-real") { if (!RealDirections(next())) return 1; if (k + 1 == argc) return 0; }
         else if (a == "--rocks") rocks = true;
+        else if (a == "--corner-compare") compare = true;
         else if (a == "--mesh") UseMesh() = atoi(next());
         else if (a == "--mesh-out") MeshOut() = atoi(next());
         else if (a == "--plates") UsePlates() = true;
@@ -88,8 +131,10 @@ int main(int argc, char** argv) {
     }
     std::vector<Layer> list = ToolList(o.list);
     Cures(list, o);
+    if (compare) return CornerCompare(list, o) ? 0 : 1;
     Result r;
     if (!RunTool(list, o, r)) return 1;
+    if (stack::StageProbe::On()) stack::StageProbe::Get().print(30);
     if (!ruler.empty()) Rulers((ruler + " seed " + std::to_string(o.seed)).c_str(), r, ToolConfig(o), std::max(0, o.jitter));
     if (floors) for (const Layer& l : list) if (r.fields.count(l.name + ".height") && l.cell <= 200)
         ValleyDirections(("seed " + std::to_string(o.seed) + " " + l.name).c_str(), r.fields.at(l.name + ".height"), ToolConfig(o).area);
