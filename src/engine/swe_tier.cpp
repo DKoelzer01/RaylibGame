@@ -5125,11 +5125,11 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
         for (int k = 0; k < 40; ++k) h.tick();
         const std::vector<uint8_t> first = threeD();             // what the first dig and the falls hold now
         const size_t at = (size_t)(kDigJ / S) * TX + kDigI / S;
-        ASSERT_TRUE(first[at]);
+        EXPECT_TRUE(first[at]);
         h.receiveDrop(kDig2I, kDigJ, kDig2I, kDigJ, 0);
         for (int k = 0; k < 250; ++k) {                          // inside the 10 s hold of the digs' boxes
             h.tick();
-            ASSERT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
+            EXPECT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
             EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the first dig, tick " << k;
             EXPECT_GE(h.boxAt(kDig2I, kDigJ), 0) << "the box at the second dig, tick " << k;
             const std::vector<uint8_t> now = threeD();
