@@ -8769,7 +8769,7 @@ TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
         Scene r(z, 3);
         int64_t worst = 0;
-        auto level = [&](int i, int j) { return r.s.window()->levelUm(i, j); };
+        auto level = [&](int i, int j) { return r.s.window()->bedUm(i, j) + r.s.window()->columnWaterUm(i, j); };
         auto watch = [&](int n) {
             for (int k = 0; k < n; ++k) {
                 r.run(1);
