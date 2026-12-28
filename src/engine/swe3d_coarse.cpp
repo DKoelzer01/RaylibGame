@@ -92,7 +92,8 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     for (auto* v : { &Y, &P, &Yn, &Pn }) v->assign(m + 1, 0);
     for (auto* v : { &a0, &ex, &inv }) v->assign(m, 0);
     for (auto* v : { &d, &z, &p, &Ap, &res }) v->assign(m + 1, 0);
-    a.assign((size_t)m * 6, 0); aNew = a; first = true; slot.assign((size_t)m * 6, Slot{ 0, 0, 0, 0 }); lv.assign(m, 0); act.assign(m + 1, 0);
+    a.resize((size_t)m * 6); aNew.resize((size_t)m * 6); first = true; slot.resize((size_t)m * 6);   // all written before they are read
+    lv.assign(m, 0); act.assign(m + 1, 0);
     part.assign(m / kChunk + 2, 0); moved.assign(m / kChunk + 2, 0);
 
     // blocks: cells of one 2x2x2 cube that faces join; two parts of one cube never touch, so cube parity colours every level
@@ -278,7 +279,7 @@ void CoarseSolver::cycle(size_t l) {
         each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.r[i] = C.inv[i] > 0 ? w - C.x[i] / C.inv[i] : 0; } });
         each(0, N.n, [&](int u, int v) { for (int I = u; I < v; ++I) { float w = 0; for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) w += C.r[N.child[h]]; N.b[I] = w; } });
         cycle(l + 1);
-        each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
+        each(0, C.red, [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
         gs(C.red, C.n); gs(0, C.red);
     }
 }
@@ -299,7 +300,7 @@ void CoarseSolver::precondition() {
             }
         });
         cycle(0);
-        each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
+        each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
     }
     gs(red, m); gs(0, red);
 }
@@ -324,8 +325,13 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
             if (!(rz1 > 0)) break;
             const double beta = it == 0 ? 0 : rz1 / rz;
             rz = rz1;
-            each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) p[i] = z[i] + (float)beta * p[i]; });
-            const double pAp = sum([&](int i) { const float* w = &a[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; return (double)p[i] * (Ap[i] = a0[i] * p[i] - (w[0] * p[n[0]] + w[1] * p[n[1]] + w[2] * p[n[2]] + w[3] * p[n[3]] + w[4] * p[n[4]] + w[5] * p[n[5]])); });
+            // the cycle ends with the red cells solved, so A z is res there: only the black half is worked out
+            const double pAp = sum([&](int i) {
+                float az = res[i];
+                if (i >= red) { const float* w = &a[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; az = a0[i] * z[i] - (w[0] * z[n[0]] + w[1] * z[n[1]] + w[2] * z[n[2]] + w[3] * z[n[3]] + w[4] * z[n[4]] + w[5] * z[n[5]]); }
+                p[i] = it == 0 ? z[i] : z[i] + (float)beta * p[i]; Ap[i] = it == 0 ? az : az + (float)beta * Ap[i];
+                return (double)p[i] * Ap[i];
+            });
             if (!(pAp > 0)) break;
             const double al = rz / pAp;
             ++out.rounds;
