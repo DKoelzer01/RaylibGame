@@ -2853,15 +2853,22 @@ TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
     w.SetColumns(a, swe::RockOf::Ground, rock);
     for (int k = 0; k < 2; ++k) Lockstep(w, a, home, 0.1);
     const s0sites::Site& s = *w.site();
-    std::vector<int64_t> counted;
-    for (const swe::ColumnRock& c : rooms) counted.push_back(s.countedUm(c.i, c.j));
+    auto everyColumn = [&](auto&& fn) { // of the window
+        for (int y = 0; s.loaded(s.originX(), s.originY() + y); ++y)
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) fn(x, y, s.originX() + x, s.originY() + y);
+    };
+    std::vector<int64_t> counted; // the floor's own share, before the pour
+    int64_t before = 0;
+    everyColumn([&](int x, int y, int i, int j) {
+        counted.push_back(s.countedUm(i, j));
+        before += s.window()->columnWaterUm(x, y) + counted.back() + s.cellarUm(i, j);
+    });
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
-    for (int step = 0; step < 50; ++step) {
+    for (int step = 0; step < 50; ++step) { // 5 s, no source
         SCOPED_TRACE(testing::Message() << "step " << step);
         Lockstep(w, a, home, 0.1);
         int64_t inRoom = 0, maxOver = 0;
-        for (size_t n = 0; n < rooms.size(); ++n) {
-            const swe::ColumnRock& c = rooms[n];
+        for (const swe::ColumnRock& c : rooms) {
             const int x = c.i - s.originX(), y = c.j - s.originY(), b = s.window()->boxAt(x, y);
             ASSERT_GE(b, 0);
             const swe::Cells& cc = *s.window()->cells(b);
@@ -2869,8 +2876,19 @@ TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
             for (int k = 0; k < cc.nz(); ++k)
                 if (!cc.solid(bi, bj, k)) maxOver = std::max<int64_t>(maxOver, (int64_t)cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k));
             inRoom += s.cellarUm(c.i, c.j);
-            EXPECT_LE(s.countedUm(c.i, c.j), counted[n]) << "column " << c.i << ", " << c.j;
+            int64_t onBed = 0; // the layers from the column's bed up, over the tunnel's roof
+            for (int k = (int)(s.window()->bedUm(x, y) / 1000000); k < cc.nz(); ++k)
+                if (!cc.solid(bi, bj, k)) onBed += cc.fillUm(bi, bj, k);
+            EXPECT_GE(onBed, 22000000) << "the lake on column " << c.i << ", " << c.j;
         }
+        int64_t total = 0, grown = 0;
+        size_t q = 0;
+        everyColumn([&](int x, int y, int i, int j) {
+            grown = std::max(grown, s.countedUm(i, j) - counted[q++]);
+            total += s.window()->columnWaterUm(x, y) + s.countedUm(i, j) + s.cellarUm(i, j);
+        });
+        EXPECT_EQ(grown, 0) << "a column's counted water grew";
+        EXPECT_EQ(total, before + 9 * m3);
         EXPECT_LE(maxOver, 500000) << "a cell holds far more than it can";
         EXPECT_EQ(inRoom, 9 * m3);
         EXPECT_EQ(s.massErrorUm(), 0);
