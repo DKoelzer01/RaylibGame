@@ -1670,11 +1670,12 @@ TEST(Stack, DividesPlanet) {
 size_t DifferentNodes(const char* what, const Canvas& ref, const std::vector<int32_t>& labRef, const Canvas& got, const std::vector<int32_t>& lab) {
     size_t n4[5] = {}, all = 0, atEdge = 0; int64_t worst = 0;
     for (size_t n = 0; n < labRef.size(); ++n) {
-        const bool d[5] = { labRef[n] != lab[n], ref.h[n] != got.h[n], ref.area[n] != got.area[n], ref.lake[n] != got.lake[n], ref.rcv[n] != got.rcv[n] };
+        const bool same = labRef[n] == lab[n]; // a node whose label differs is written in one canvas only: its values are not compared
+        const bool d[5] = { !same, same && ref.h[n] != got.h[n], same && ref.area[n] != got.area[n], same && ref.lake[n] != got.lake[n], same && ref.rcv[n] != got.rcv[n] };
         for (int k = 0; k < 5; ++k) n4[k] += d[k];
         if (!d[0] && !d[1] && !d[2] && !d[3] && !d[4]) continue;
         ++all;
-        worst = std::max<int64_t>(worst, std::abs((int64_t)ref.h[n] - got.h[n]));
+        if (same) worst = std::max<int64_t>(worst, std::abs((int64_t)ref.h[n] - got.h[n]));
         bool edge = false; // within 200 m of a node of another label (or of none) in the reference
         const int x = (int)(n % ref.W), y = (int)(n / ref.W);
         for (int v = std::max(0, y - 8); v <= std::min(ref.D - 1, y + 8) && !edge; ++v)
@@ -1749,8 +1750,8 @@ TEST(Stack, LastWindow) {
     std::vector<uint8_t> near;
     const Rect4 win = SolveWindow(p1, take, q, cure, &near), own = SolveWindow(p1, take, q, cure);
     auto nodes = [&](const Rect4& v, int cell) { const int64_t per = cc / cell; return (long long)(((v.i1 - v.i0) * per + 1) * ((v.j1 - v.j0) * per + 1)); };
-    printf("window seed %llu basin %d of %.0f km2: first window %lld nodes at 50 m, %lld at 25 m; the basin's box and margin %lld at 25 m\n",
-           (unsigned long long)cfg.seed, id, land[id] * km2, nodes(win, 50), nodes(win, 25), nodes(own, 25));
+    printf("window seed %llu basin %d of %.0f km2: first window %lld nodes at the parent's %d m, %lld at 25 m; the basin's box and margin %lld at 25 m\n",
+           (unsigned long long)cfg.seed, id, land[id] * km2, nodes(win, cc), cc, nodes(win, 25), nodes(own, 25));
     Canvas out[2]; std::vector<int32_t> ol[2];
     for (int k = 0; k < 2; ++k) { // 0: the reference
         Canvas& w = out[k]; w.cell = 25; const int per = cc / 25, pad = 8000 / cc; // room for a divide that moved
