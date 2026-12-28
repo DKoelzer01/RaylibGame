@@ -241,6 +241,11 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         static __int128 allSolve = 0, allCut = 0;
         static int said = 0;
         allSolve += solve; allCut += cut;
+        const __int128 net = stored - had6504 - ports; // what the box's stored water lost or gained: exact, small enough for int64
+        static __int128 allNet = 0;
+        allNet += net;
+        if (net != 0) std::printf("D6504N substep %lld: stored - before - ports = %lld um (so far %lld); of the cut mod 2^32: %lld\n", (long long)gCGate.substeps.load(), (long long)net, (long long)allNet,
+                                  (long long)(int32_t)(uint32_t)cut);
         if ((solve != 0 || cut != 0 || wide || neg) && said++ < 60)
             std::printf("D6504W substep %lld: solve %.0Lf um, write-back cut %.0Lf um; so far solve %.0Lf cut %.0Lf; cells outside int32 %lld below zero %lld, fill %lld..%lld um, unconverged %lld\n",
                         (long long)gCGate.substeps.load(), (long double)solve, (long double)cut, (long double)allSolve, (long double)allCut,

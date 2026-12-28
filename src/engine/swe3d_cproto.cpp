@@ -1200,6 +1200,27 @@ private:
                 }
         });
         if (led) bookStep(nf);
+        { // DIAG (#6504 14421), print only: what (int64_t)nf stores against the same sum in exact integers, over the box's own cells
+            __int128 lost = 0; int64_t cells = 0, out = 0, round_ = 0; size_t worst = 0; __int128 worstBy = 0;
+            for (size_t c = lo0; c < n - lo0; ++c) {
+                if (sol[c] || (!gh.empty() && gh[c])) continue;
+                __int128 exact = f[c];
+                for (int a = 0; a < 3; ++a) exact += (__int128)T[a][c] - (__int128)T[a][c + st[a]];
+                const __int128 d = (__int128)(int64_t)nf[c] - exact;
+                if (d == 0) continue;
+                lost += d; ++cells;
+                if (std::fabs(nf[c]) >= 9.2e18) ++out; else ++round_;
+                if ((d < 0 ? -d : d) > worstBy) worstBy = d < 0 ? -d : d, worst = c;
+            }
+            static __int128 all = 0; static int said = 0;
+            all += lost;
+            if (cells && said++ < 12) {
+                std::printf("D6504A advect: lost %.0Lf um (mod 2^32 %lld; so far mod 2^32 %lld) in %lld cells: %lld outside int64, %lld by double rounding; worst f %lld nf %.17g T", (long double)lost,
+                            (long long)(int32_t)(uint32_t)lost, (long long)(int32_t)(uint32_t)all, (long long)cells, (long long)out, (long long)round_, (long long)f[worst], nf[worst]);
+                for (int a = 0; a < 3; ++a) std::printf(" %lld %lld", (long long)T[a][worst], (long long)T[a][worst + st[a]]);
+                std::printf("\n");
+            }
+        }
         for (size_t c = lo0; c < n - lo0; ++c)
             if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
