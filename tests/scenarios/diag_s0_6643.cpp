@@ -1,5 +1,6 @@
 // (#6643) DIAG, never merged: plain staging (no cure C), the lake and player place of the #6504 gate scenario, no digging.
-// Stands there until window tick RAYLIBGAME_6643_STOP (700). The prints are in s0sites.cpp (RAYLIBGAME_6643_LOG=1).
+// Stands there for RAYLIBGAME_6643_TICKS (700) window ticks from
+// the first tick it sees (a new window on staging does not start at tick 0). The prints are in s0sites.cpp (RAYLIBGAME_6643_LOG=1).
 #include "scenario.h"
 #include "s0sites.h"
 #include "s0snapshot.h"
@@ -62,7 +63,7 @@ long long WindowTick() {
     return w && w->site() && w->site()->window() ? (long long)w->site()->window()->tickNo() : -1;
 }
 
-struct State { Pick p; double t0 = 0; } g;
+struct State { Pick p; long long first = -1; } g;
 
 void LookAtHole(ScenarioCtx& c) {
     const PlanetField& f = *c.field;
@@ -96,11 +97,12 @@ SCENARIO("diag/s0-6643-edge") {
     s.step("run", 700.0, [](ScenarioCtx& c) {
         LookAtHole(c);
         const long long t = WindowTick();
-        c.waitingFor("the window tick to stop at");
-        const char* stop = std::getenv("RAYLIBGAME_6643_STOP");
-        if (t < (stop ? std::atoll(stop) : 700)) return false;
+        c.waitingFor("window ticks");
+        const char* n = std::getenv("RAYLIBGAME_6643_TICKS");
+        if (t >= 0 && g.first < 0) g.first = t;
+        if (g.first < 0 || t - g.first < (n ? std::atoll(n) : 700)) return false;
         const s0world::World* w = s0world::Active();
-        printf("D6643G end seed %u: %s; window tick %lld origin (%d,%d) massError %lld\n", c.body->seed, g.p.what.c_str(), t, w->site()->originX(), w->site()->originY(),
+        printf("D6643G end seed %u: %s; window tick %lld (first seen %lld) origin (%d,%d) massError %lld\n", c.body->seed, g.p.what.c_str(), t, g.first, w->site()->originX(), w->site()->originY(),
                (long long)w->site()->massErrorUm());
         return c.check("mass", w->site()->massErrorUm() == 0);
     });
