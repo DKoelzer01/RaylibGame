@@ -380,6 +380,7 @@ void main()
     // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
     // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
     // real speed still sets the streaks' strength and the foam.
+    if (s0Diag == 7) speed = 0.0;
     float vspeed = speed > 0.01 ? min(2.2, 0.3 + 0.8 * sqrt(speed)) : 0.0;
     const float T = 4.0;
     float ph0 = fract(time / T), ph1 = fract(time / T + 0.5);
@@ -496,7 +497,7 @@ void main()
     // body-to-world matrix needed), out to ~80 m (look C: ~160 m); none on a 20 m wrap seam (fragTexPos jumps there) or for other fluids.
     vec3 dpx = dFdx(p), dpy = dFdy(p);
     float waveFade = fragKind == 0 && max(dot(dpx, dpx), dot(dpy, dpy)) < 1.0 ? (1.0 - (lookC ? smoothstep(70.0, 160.0, dist) : smoothstep(40.0, 80.0, dist))) * (1.0 - film) : 0.0;
-    if (waveFade > 0.0) {
+    if (waveFade > 0.0 && s0Diag != 8) {
         vec3 nb = normalize(cross(dpx, dpy));
         float amp = (fragGen > 0.5 ? 1.25 : 0.75) + 0.8 * flowAmt; // (#6036) open water / pond / flowing
         float hw = waveHeight(p, nb, time, amp, 1.0 - smoothstep(10.0, 30.0, dist), smoothstep(6.0, 25.0, dist)) * waveFade;

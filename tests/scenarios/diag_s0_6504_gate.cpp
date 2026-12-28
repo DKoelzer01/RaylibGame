@@ -569,8 +569,8 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
         g.view = 0;
         g.viewT = -1;
         ++phase;
-        s0surface::gDiagMode = phase < 7 ? phase : 0;
-        if (phase == 7) g.stop = true;
+        s0surface::gDiagMode = phase == 1 ? 7 : phase == 2 ? 8 : 0;
+        if (phase == 3) g.stop = true;
         return false;
     }
     if (++g.view < 4) return false;
