@@ -397,7 +397,9 @@ SCENARIO("preview/corner") {
         const PlanetField& f = *c.field;
         const double ground = f.elevation(f.preview->toDir(x, y, f.radius)), z = f.elevation(f.preview->toDir(x + v.dx, y + v.dy, f.radius));
         static int frames = 0;
-        if (c.t < 0.05) { frames = 0; player.placeAt(c.world, *c.body, c.body->toWorld(Local(f, x + v.dx, y + v.dy, v.up ? ground + v.up : z + 0.3))); } // flying, so it stays: on foot it slid down the slope
+        if (c.t < 0.05) frames = 0;
+        double nx, ny, nz; Feet(c, nx, ny, nz); // placed again only while it is not there: each placing brings the loading screen
+        if (std::hypot(nx - x - v.dx, ny - y - v.dy) > 3.0 || std::abs(nz - (v.up ? ground + v.up : z + 0.3)) > 3.0) { frames = 0; player.placeAt(c.world, *c.body, c.body->toWorld(Local(f, x + v.dx, y + v.dy, v.up ? ground + v.up : z + 0.3))); } // flying, so it stays: on foot it slid down the slope
         player.flyMode = true;
         LookAt(c, x, y, ground);
         if (++frames < 150 || c.t < 4.0 || !WorldIdle()) return false;
