@@ -1407,7 +1407,8 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
     auto beyond = [&](const MovingRiver::Point& p) { // the old channel's cut where the reach ends; -1: it ends at the sea or the world's edge
         const int64_t x = p.x / U, y = p.y / U;
         if (p.z <= 0 || x < m.in.world.x0 + 50 || y < m.in.world.y0 + 50 || x > m.in.world.x1 - 50 || y > m.in.world.y1 - 50) return (int64_t)-1;
-        const int32_t a = area.sample(x, y); return a >= 500 ? PooledBed(a, most, x, y, seed) : (int64_t)-1;
+        int32_t a = 0; for (int q = -1; q <= 1; ++q) for (int k = -1; k <= 1; ++k) a = std::max(a, area.sample(x + 20 * k, y + 20 * q)); // the line stands a little off it
+        return a >= 500 ? PooledBed(a, most, x, y, seed) : (int64_t)-1;
     };
     const int64_t top = beyond(line[0]), foot = beyond(line[n - 1]);
     for (int k = 0; k < n; ++k) {
