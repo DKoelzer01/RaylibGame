@@ -5067,9 +5067,10 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
 
 // (#6588) A river with a 1.5 m fall every 48 columns, one group of fall tiles far over maxCells3: its strongest falls go 3D
 // within the cap and stay; a dig in the bank beside it, after they did, opens its box and is not refused. Only tiles of
-// boxes with a fall may be given up for it, at its own tick. A second dig further on takes none of the first one's.
+// boxes with a fall may be given up for it, at its own tick. A second dig 25 s later, the cap full again, takes none of the
+// first one's.
 TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
-    constexpr int kNx = 448, kNy = 48, kStep = 48, kDigI = 200, kDigJ = 30, kDig2I = 296;
+    constexpr int kNx = 448, kNy = 48, kStep = 48, kDigI = 248, kDigJ = 30, kDig2I = 152;
     auto run = [](JobSystem* js, bool print) {
         const int steps = (kNx - 1) / kStep;
         Terrain3 t(kNx, kNy, (int)(1.5 * steps) + 10);
@@ -5122,12 +5123,12 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
             }
         EXPECT_GT(dropped, 0) << "a fall's box was cut down for the dig";
         EXPECT_EQ(h.capCloses(), closes) << "cut, not closed";
-        for (int k = 0; k < 40; ++k) h.tick();
+        for (int k = 0; k < 1000; ++k) h.tick();                 // the falls left 3D for the dig fill the cap again
         const std::vector<uint8_t> first = threeD();             // what the first dig and the falls hold now
         const size_t at = (size_t)(kDigJ / S) * TX + kDigI / S;
         EXPECT_TRUE(first[at]);
         h.receiveDrop(kDig2I, kDigJ, kDig2I, kDigJ, 0);
-        for (int k = 0; k < 250; ++k) {                          // inside the 10 s hold of the digs' boxes
+        for (int k = 0; k < 250; ++k) {
             h.tick();
             EXPECT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
             EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the first dig, tick " << k;
