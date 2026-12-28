@@ -86,12 +86,18 @@ public:
     std::function<int(int, int, int)> zone;
     double kinetic() const { double e = 0; for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) for (int a = 0; a < 3; ++a) e += (double)(f[c] + f[c - st[a]]) * 0.5e-6 * u[a][c] * u[a][c] / 2; return e; }
     int64_t subs = 0, sweepsAll = 0, capped = 0;
+    // (#6504, board 14421 p.2) the failed-solve guard. 0 off, 1 the range check after advect only, 2 also: reject an unconverged
+    // solve before any transfer. A rejected substep ends step(); the caller restores the state (swe3d_cgate.cpp).
+    // RAYLIBGAME_6504_GUARD=all: on in the closed cases too (a control: they restore nothing)
+    enum Reject { kKept = 0, kUnconverged, kRange, kOverfill, kMass, kRejectKinds };
+    static int guardAll() { static const int on = [] { const char* e = std::getenv("RAYLIBGAME_6504_GUARD"); return e && std::string(e) == "all" ? 2 : 0; }(); return on; }
+    int guard = guardAll(), rejected = kKept;
     double cappedLeft = 0;                   // the worst leftover of a substep that stopped at the sweep limit, um
     int sweepsMost = 0;
     size_t cellsMost = 0;
     double msMost = 0, msAll = 0, overMost = 0;
 
-    struct Tally { int64_t subs = 0, capped = 0, pending = 0; double over = 0; int most = 0; };
+    struct Tally { int64_t subs = 0, capped = 0, pending = 0; double over = 0; int most = 0; int64_t rejects = 0; };
     static Tally& tally() { static Tally t; return t; }
     CBox(int x, int y, int z, int cellMm = 1000) : nx(x), ny(y), nz(z), dx(cellMm * 1e-3), cap(cellMm * 1e3) {
         st[0] = 1; st[1] = nx + 2; st[2] = (size_t)(nx + 2) * (ny + 2);
@@ -383,7 +389,7 @@ public:
             substep(d * 1e-6);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             msMost = std::max(msMost, ms); msAll += ms;
-            rem -= d;
+            rem = rejected ? 0 : rem - d;
             if (each) each(d * 1e-6);
         }
     }
@@ -860,7 +866,7 @@ private:
             round6551(round + 1, s, worst);
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
             if (worst > lim && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
-            if (worst > lim) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
+            if (!(worst <= lim)) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
             if (round == 2) { fx.pending = decide(false); openMost = std::max(openMost, fx.pending); break; }
             if (decide(true) == 0) break;
         }
@@ -931,6 +937,8 @@ private:
     }
 public:
     void substep(double dt) {
+        rejected = kKept;
+        const int64_t cappedBefore = capped;
         ++call6551;
         below6551("at the substep's start");
         const double M = 1e-6;
@@ -1006,7 +1014,11 @@ public:
         int s = 0;
         std::vector<double> X0, q0;
         if (keepWorst) X0 = X, q0 = q;
-        if (fixedSys) { s = solveFixed(); seeOpened(dt); }
+        if (fixedSys) {
+            s = solveFixed();
+            if (guard >= 2 && capped != cappedBefore) { rejected = kUnconverged; lastSweeps = s; ++subs; ++tally().rejects; return; }
+            seeOpened(dt);
+        }
         for (; !fixedSys && s < maxSweeps;) {
             double worst = 0;
             for (int col = 0; col < 2; ++col) {
@@ -1083,6 +1095,7 @@ public:
         if (portsOut) portsOut();
         if (atFaces) atFaces();
         advect();
+        if (rejected) { ++tally().rejects; return; }
         below6551("after advect");
         movePieces(dt);
         below6551("after movePieces");
@@ -1165,6 +1178,9 @@ private:
         const size_t lo0 = st[2], m = n - 2 * st[2];
         std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
+        if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
+            for (size_t c = lo0; c < n - lo0; ++c)
+                if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
         par(m, [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + lo0; c < hi + lo0; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -1200,27 +1216,6 @@ private:
                 }
         });
         if (led) bookStep(nf);
-        { // DIAG (#6504 14421), print only: what (int64_t)nf stores against the same sum in exact integers, over the box's own cells
-            __int128 lost = 0; int64_t cells = 0, out = 0, round_ = 0; size_t worst = 0; __int128 worstBy = 0;
-            for (size_t c = lo0; c < n - lo0; ++c) {
-                if (sol[c] || (!gh.empty() && gh[c])) continue;
-                __int128 exact = f[c];
-                for (int a = 0; a < 3; ++a) exact += (__int128)T[a][c] - (__int128)T[a][c + st[a]];
-                const __int128 d = (__int128)(int64_t)nf[c] - exact;
-                if (d == 0) continue;
-                lost += d; ++cells;
-                if (std::fabs(nf[c]) >= 9.2e18) ++out; else ++round_;
-                if ((d < 0 ? -d : d) > worstBy) worstBy = d < 0 ? -d : d, worst = c;
-            }
-            static __int128 all = 0; static int said = 0;
-            all += lost;
-            if (cells && said++ < 12) {
-                std::printf("D6504A advect: lost %.0Lf um (mod 2^32 %lld; so far mod 2^32 %lld) in %lld cells: %lld outside int64, %lld by double rounding; worst f %lld nf %.17g T", (long double)lost,
-                            (long long)(int32_t)(uint32_t)lost, (long long)(int32_t)(uint32_t)all, (long long)cells, (long long)out, (long long)round_, (long long)f[worst], nf[worst]);
-                for (int a = 0; a < 3; ++a) std::printf(" %lld %lld", (long long)T[a][worst], (long long)T[a][worst + st[a]]);
-                std::printf("\n");
-            }
-        }
         for (size_t c = lo0; c < n - lo0; ++c)
             if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
@@ -1234,7 +1229,7 @@ struct TallyPrint : ::testing::EmptyTestEventListener {
     void OnTestStart(const ::testing::TestInfo&) override { CBox::tally() = {}; }
     void OnTestEnd(const ::testing::TestInfo& i) override {
         const CBox::Tally& t = CBox::tally();
-        if (t.subs) std::printf("[ T ] %s: %lld substeps, unconverged %lld, decisions still open after round 3 in %lld, most over capacity %.0f um, sweeps most %d\n", i.name(), (long long)t.subs, (long long)t.capped, (long long)t.pending, t.over, t.most), std::fflush(stdout);
+        if (t.subs) std::printf("[ T ] %s: %lld substeps, rejected by the guard %lld, unconverged %lld, decisions still open after round 3 in %lld, most over capacity %.0f um, sweeps most %d\n", i.name(), (long long)t.subs, (long long)t.rejects, (long long)t.capped, (long long)t.pending, t.over, t.most), std::fflush(stdout);
     }
 };
 const bool kTallyOn = [] { ::testing::UnitTest::GetInstance()->listeners().Append(new TallyPrint); return true; }();
@@ -2234,7 +2229,7 @@ TEST(Swe3C, Mine42) {
         return have;
     };
     const bool resume = std::getenv("MINE42_RESUME") != nullptr;
-    const char* statePath = "/cache/6504mine/state.bin";
+    const char* statePath = std::getenv("MINE42_STATE") ? std::getenv("MINE42_STATE") : "/cache/6504mine/state.bin";
     struct Stats { int64_t tick = 0, m0 = 0, over1 = 0, subs = 0, sweeps = 0; double eRiseT = 0, eRiseLate = -1e9, first = -1e9, after = -1e9, afterT = 0, firstT = 0, raw = -1e9, film = -1e9, e0 = 0, eMost = 0, eRise = 0, ePrev = 0, lake = 0, lakeLo = 0, lakeHi = 0; int sweepsMost = 0, last = 0; double lastCapT = -1; int64_t cappedAll = 0; } st;
     if (!resume) {                                             // 5 s closed: nothing may move
         double v = 0;
@@ -2423,6 +2418,7 @@ TEST(Swe3C, Mine42) {
                         (long long)riseTick, riseTick * 0.025, most, t.energy() - e0, riseMost, (long long)(t.subs - n0), (long long)(t.capped - k0_), t.cappedLeft, t.overMost);
             std::fflush(stdout);
         }
+    std::printf("[ M ] hash %016llx at tick %lld\n", (unsigned long long)c.hash(), (long long)st.tick);
     if (c.worstSub) { std::printf("[ A ] mine: worst unconverged substep left %.1f um\n", c.worstSubLeft); c.worstSub->solveAlone("mine", 200000); }
     double r; const double have = roomWater(r);
     std::printf("[ M ] %s at %.1f s: peak first 5 s %+.3f m (t %.3f), after 5 s %+.3f m (t %.3f), ticks over 1 m after 5 s %lld; raw highest cell %+.3f; films %+.3f; mass error %lld um; rooms %.4f of %.4f m3; lake mean last 10 s %+.4f m (columns %+.3f..%+.3f) of start level; energy start %.1f, most %.1f, largest rise in a tick %.3f, now %.1f; substeps %lld, sweeps mean %.1f most %d\n",

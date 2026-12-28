@@ -29,11 +29,18 @@ bool CGateOn() {
 
 namespace {
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
-    int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; }; // open: decisions after round 3; film*: hanging films
+    int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; int64_t rejected[CBox::kRejectKinds] = {}; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
 struct SolverTick { double ms = 0, build = 0; int64_t subs = 0; int threads = 1; std::map<const void*, size_t> boxes; }; // (14145 p.4) boxes: cells solved, per box
 SolverTick gSolve;
 struct Ghost { size_t g, face; int a, in, port; int64_t f; bool sup; }; // in: +1 the face's axis points into the box
+// (#6504) RAYLIBGAME_6504_GUARD: unset = the whole guard; net = the second nets only; off = none (the controls)
+int GuardMode() {
+    static const int m = [] { const char* e = std::getenv("RAYLIBGAME_6504_GUARD"); const std::string v = e ? e : ""; return v == "off" ? 0 : v == "net" ? 1 : 2; }();
+    return m;
+}
+constexpr int64_t kOverSlackUm = 100000; // a cell that gained water and ends this far over its room: rejected (converged runs: 4 um)
+const char* const kWhy[] = { "kept", "solve unconverged", "fill out of range", "overfill", "mass" };
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
 }
 
@@ -42,6 +49,9 @@ struct CGatePorts { // what of CBox the seam needs
     std::vector<Ghost> gs;
     std::vector<int64_t> gp[3], gf;       // per cell: the momentum and fill last written to Cells (else: someone else did)
     std::vector<uint8_t> full;
+    std::vector<uint8_t> kept;            // (#6504) arrays() as the substep found them, for a rejected one
+    void keep() { kept.clear(); arrays([&](const auto& v) { const uint8_t* p = (const uint8_t*)v.data(); kept.insert(kept.end(), p, p + v.size() * sizeof v[0]); }); }
+    void putBack() { size_t at = 0; arrays([&](auto& v) { std::memcpy(v.data(), kept.data() + at, v.size() * sizeof v[0]); at += v.size() * sizeof v[0]; }); }
     std::vector<int64_t> acc[3], left, in, mom[2], out; // per face; per external; per port
     size_t st(int a) const { return b.st[a]; }
     // every array the next substep reads (the prototype's CBox::io, and the seam's own)
@@ -71,6 +81,8 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     const int64_t cap = c.cap;
     b.js = c.jobs;
     c.curDtUs = dtUs; // applySources reads it
+    b.guard = GuardMode();
+    if (b.guard) P.keep(); // before anything below writes q or u
     // 1. rock, shares and water as the game has them; the padding shut
     for (size_t q = 0; q < b.n; ++q) {
         if (b.gh[q]) { b.gh[q] = 0; b.f[q] = 0; b.sup[q] = 0; }
@@ -201,9 +213,6 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             ++gCGate.filmSubs; gCGate.filmDtSubs += setsDt; gCGate.filmMmS = std::max<int64_t>(gCGate.filmMmS.load(), (int64_t)(vFilm * 1000));
         }
     };
-    // DIAG (#6504 14421), print only: the box's water before the solve, after it (int64) and as the int32 write-back stores it
-    __int128 had6504 = 0;
-    for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { const size_t q = b.at(i, j, k); if (!b.sol[q]) had6504 += b.f[q]; }
     const int64_t capped = b.capped;
     b.cappedLeft = 0; b.overMost = 0;
     std::string sys; // (14073 p.4) RAYLIBGAME_6504_SYS=<prefix>, _SYS_AT=a,b: the a-th and b-th substep of a 32 x 32 box
@@ -225,32 +234,38 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
     gTick.leftUm = std::max(gTick.leftUm, (int64_t)b.cappedLeft);
-    { // DIAG (#6504 14421), print only
-        __int128 solved = 0, stored = 0, ports = 0;
-        int64_t wide = 0, neg = 0, hi = 0, lo = 0;
+    // (#6504, board 14421 p.2) a failed or overfilling solve leaves mass and state as they were: nothing is cut or clamped
+    int why = b.rejected;
+    if (!why && b.guard) { // the second nets, on what is about to be written back: range, overfill, mass (exact)
+        __int128 had = 0, has = 0, ports = 0;
         for (const int64_t v : P.in) ports += v;
-        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            const size_t q = b.at(i, j, k);
+        for (int k = 0; k < nz && !why; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+            const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
             if (b.sol[q]) continue;
             const int64_t f = b.f[q];
-            solved += f; stored += (int32_t)f;
-            wide += f != (int64_t)(int32_t)f; neg += f < 0;
-            hi = std::max(hi, f); lo = std::min(lo, f);
+            if (f < 0 || f > INT32_MAX) why = CBox::kRange;
+            else if (f > c.f[m] && (double)f > b.cc[q] + (double)kOverSlackUm) why = CBox::kOverfill;
+            had += c.f[m]; has += f;
         }
-        const __int128 solve = solved - had6504 - ports, cut = stored - solved;
-        static __int128 allSolve = 0, allCut = 0;
-        static int said = 0;
-        allSolve += solve; allCut += cut;
-        const __int128 net = stored - had6504 - ports; // what the box's stored water lost or gained: exact, small enough for int64
-        static __int128 allNet = 0;
-        allNet += net;
-        if (net != 0) std::printf("D6504N substep %lld: stored - before - ports = %lld um (so far %lld); of the cut mod 2^32: %lld\n", (long long)gCGate.substeps.load(), (long long)net, (long long)allNet,
-                                  (long long)(int32_t)(uint32_t)cut);
-        if ((solve != 0 || cut != 0 || wide || neg) && said++ < 60)
-            std::printf("D6504W substep %lld: solve %.0Lf um, write-back cut %.0Lf um; so far solve %.0Lf cut %.0Lf; cells outside int32 %lld below zero %lld, fill %lld..%lld um, unconverged %lld\n",
-                        (long long)gCGate.substeps.load(), (long double)solve, (long double)cut, (long double)allSolve, (long double)allCut,
-                        (long long)wide, (long long)neg, (long long)lo, (long long)hi, (long long)(b.capped - capped));
-        std::fflush(stdout);
+        if (!why && has - had != ports) why = CBox::kMass;
+    }
+    if (why) {
+        P.putBack();
+        ++gTick.rejected[why];
+        const int64_t n = ++gCGate.rejected;
+        if (n <= 20 || n % 1000 == 0) {
+            std::printf("D6504R substep %lld: box substep REJECTED (%s), state kept, no transfer, leftover %.3g um; rejected so far %lld\n",
+                        (long long)gCGate.substeps.load(), kWhy[why], b.cappedLeft, (long long)n);
+            std::fflush(stdout);
+        }
+        for (Cells::External& e : c.exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
+        for (Cells::Port& pt : c.ports) { pt.lastIn = 0; pt.u = 0; }
+        std::fill(c.tx.begin(), c.tx.end(), 0); std::fill(c.ty.begin(), c.ty.end(), 0); std::fill(c.tz.begin(), c.tz.end(), 0);
+        for (int j = 0; j < ny; ++j) { c.dirtyRow(j); c.rowAwake[j] = 1; } // tried again next substep
+        c.applySources();
+        ++c.nSub;
+        c.simUs += dtUs;
+        return;
     }
     // 5. back into the game's cells
     double speed = 0;
@@ -356,11 +371,12 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
     static int64_t tiles0 = 0, refused0 = 0;
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
     std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; "
-                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld\n",
+                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld; rejected unconverged %lld range %lld overfill %lld mass %lld\n",
                 (long long)tick, raiseMostUm * 1e-6, raisedCols, countedUm * 1e-6, countedMostUm * 1e-6, (long long)(tiles - tiles0), (long long)(refused - refused0),
                 (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
                 (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm,
-                (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs);
+                (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs,
+                (long long)gTick.rejected[CBox::kUnconverged], (long long)gTick.rejected[CBox::kRange], (long long)gTick.rejected[CBox::kOverfill], (long long)gTick.rejected[CBox::kMass]);
     tiles0 = tiles; refused0 = refused;
     if (!gSolve.boxes.empty()) {
         static int64_t ticks = 0;
@@ -386,6 +402,12 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
 // Checks of the seam as built, not the gate. A lake round a box of 8 x 8 columns: at rest, then with a sealed room under
 // the box's floor broken open.
 namespace {
+template <class T> uint64_t HashOf(const T& t) { // FNV of the saved state
+    std::vector<uint8_t> v; swe::StateOut w{ v }; t.captureState(w);
+    uint64_t x = 1469598103934665603ull;
+    for (const uint8_t b : v) x = (x ^ b) * 1099511628211ull;
+    return x;
+}
 void SeamLake(bool room) {
     setenv("RAYLIBGAME_6504_C", "1", 1);
     swe::Config c2; c2.nx = 24; c2.ny = 24;
@@ -403,7 +425,7 @@ void SeamLake(bool room) {
     if (room) c.setSolid(3, 3, 3, false);
     const int64_t total = g.totalUm() + c.totalUm(), boxAt0 = c.totalUm();
     double high = -1e9, late = -1e9;
-    const int64_t s0 = swe::gCGate.substeps, w0 = swe::gCGate.sweeps, u0 = swe::gCGate.unconverged;
+    const int64_t s0 = swe::gCGate.substeps, w0 = swe::gCGate.sweeps, u0 = swe::gCGate.unconverged, r0 = swe::gCGate.rejected;
     for (int t = 0; t < (room ? 600 : 200); ++t) {
         s.substep(25000);
         for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i)
@@ -417,9 +439,10 @@ void SeamLake(bool room) {
     int64_t under = 0;
     for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 0; k < 4; ++k) under += c.fillUm(i, j, k);
     const int64_t n = swe::gCGate.substeps - s0;
-    std::printf("[ G ] %s: highest %+.4f m, after 5 s %+.4f; seam %lld um, under the floor %lld um, box gained %lld um; sweeps/substep %.0f over %lld substeps, unconverged %lld, overfill %lld um\n",
+    std::printf("[ G ] %s: highest %+.4f m, after 5 s %+.4f; seam %lld um, under the floor %lld um, box gained %lld um; sweeps/substep %.0f over %lld substeps, unconverged %lld, rejected %lld, overfill %lld um, state %016llx grid %016llx\n",
                 room ? "room broken open" : "rest", high, late, (long long)g.ledger().seam, (long long)under, (long long)(c.totalUm() - boxAt0),
-                (double)(swe::gCGate.sweeps - w0) / (double)n, (long long)n, (long long)(swe::gCGate.unconverged - u0), (long long)swe::gCGate.overMostUm.load());
+                (double)(swe::gCGate.sweeps - w0) / (double)n, (long long)n, (long long)(swe::gCGate.unconverged - u0), (long long)(swe::gCGate.rejected - r0),
+                (long long)swe::gCGate.overMostUm.load(), (unsigned long long)HashOf(c), (unsigned long long)HashOf(g));
     EXPECT_EQ(g.totalUm() + c.totalUm(), total);
     EXPECT_EQ(g.ledger().seam + c.ledger().ports, 0);
     if (room) { EXPECT_GT(under, 27 * m); }
@@ -462,7 +485,7 @@ TEST(Swe3Gate, StateJoin) {
     swe::StateOut wx{ x }, wy{ y }, wgx{ gx }, wgy{ gy };
     c.captureState(wx); d.captureState(wy);
     g.captureState(wgx); g2.captureState(wgy);
-    std::printf("[ G ] join: cells state %zu bytes, equal %d; grid equal %d\n", x.size(), (int)(x == y), (int)(gx == gy));
+    std::printf("[ G ] join: cells state %zu bytes, equal %d; grid equal %d; state %016llx grid %016llx; rejected so far %lld\n", x.size(), (int)(x == y), (int)(gx == gy), (unsigned long long)HashOf(c), (unsigned long long)HashOf(g), (long long)swe::gCGate.rejected.load());
     EXPECT_TRUE(x == y);
     EXPECT_TRUE(gx == gy);
     unsetenv("RAYLIBGAME_6504_C");

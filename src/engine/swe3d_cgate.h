@@ -21,7 +21,7 @@ struct CGate {
 };
 bool CGateOn();
 struct CGateTotals { std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 };
-    std::atomic<int64_t> openMost{ 0 }, openPpm{ 0 }, films{ 0 }, filmUm{ 0 }, filmSubs{ 0 }, filmDtSubs{ 0 }, filmMmS{ 0 }; }; // largest open decisions, hanging films
+    std::atomic<int64_t> openMost{ 0 }, openPpm{ 0 }, films{ 0 }, filmUm{ 0 }, filmSubs{ 0 }, filmDtSubs{ 0 }, filmMmS{ 0 }; std::atomic<int64_t> rejected{ 0 }; }; // largest open decisions, hanging films
 extern CGateTotals gCGate; // since the process started, over every box
 // One line per window tick. raise: the most the 30 m cap has lifted a column's floor; counted: water held off the solver.
 void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t countedUm, int64_t countedMostUm);

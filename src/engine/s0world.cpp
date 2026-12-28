@@ -6127,6 +6127,7 @@ TEST(S0World, Diag6551) {
         {
             const swe::Hybrid& hh = *W()->site()->window();
             const int64_t refused = hh.capRefusedEdits();
+            printf("D6551 HASH %016llx at the end; box substeps rejected by the guard %lld\n", (unsigned long long)hh.stateHashFull(), (long long)swe::gCGate.rejected.load());
             std::string verdict;
             if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
             else if (cellsPeak >= cfg.tier.maxCells3 || refused > 0) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
