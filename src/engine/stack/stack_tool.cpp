@@ -156,6 +156,12 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
     EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
 }
 
+TEST(Stack, ProbeFineHash) {
+    Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
+    const Result r = stack::Run(ThinStack(), c); ASSERT_TRUE(r.ok) << r.error;
+    for (const char* n : { "fine10.height", "fine10.loose", "fine10.flow" }) printf("HASH %s 0x%016llxull\n", n, (unsigned long long)HashIn(r.fields.at(n), c.area));
+}
+
 // The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
 TEST(Stack, JoinedStageSameBits) {
     Config c = Small(256, 4, Order::Forward);
