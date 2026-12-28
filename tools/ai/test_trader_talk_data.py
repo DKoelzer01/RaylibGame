@@ -140,6 +140,40 @@ class Data(unittest.TestCase):
         self.assertIn("On a sell the trader gives the goods and the customer pays", td.JUDGE_SYSTEM)
         self.assertIn("on a buy the customer gives the goods and the trader pays", td.JUDGE_SYSTEM)
         self.assertIn("When unsure or unreadable, set ok to false.", td.JUDGE_SYSTEM)
+    def test_plan_world_flag_about_ten_percent(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(600, 1, sells, buys)
+        self.assertEqual(len(rows), 600)
+        questions = [r for r in rows if r["kind"] == "question"]
+        world = [r for r in questions if r.get("world")]
+        self.assertTrue(questions)
+        self.assertTrue(world)
+        self.assertLess(len(world) / len(questions), 0.3)
+
+    def test_line_messages_world(self):
+        base = {"kind": "question", "style": "plain", "sub": "asks about this place", "ctx": {}}
+        world = td.line_messages({**base, "world": True})[1]["content"]
+        for word in ("Firstfolk", "ring", "moon", "villages"):
+            self.assertIn(word, world)
+        self.assertNotIn("Firstfolk", td.line_messages(base)[1]["content"])
+        self.assertNotIn("world", td.line_messages(base)[1]["content"])
+
+    def test_reply_messages_world(self):
+        row = {"system": "system", "user": "decided: talk"}
+        text = " ".join(m["content"] for m in td.reply_messages(row, case={"world": True}))
+        self.assertIn("ONE true thing from the system prompt", text)
+        self.assertIn("tied to the trader's life", text)
+        self.assertIn("does not know what the prompt does not cover", text)
+        self.assertIn("do not copy a prompt sentence", text)
+        self.assertNotIn("ONE true thing", " ".join(m["content"] for m in td.reply_messages(row)))
+
+    def test_judge_messages_world_question(self):
+        prompt = {"system": "s", "user": "decided: talk\nhello"}
+        world = td.judge_messages(prompt, {"say": ["Aye."]}, case={"world": True})[1]["content"]
+        self.assertIn("Third question: is the reply true to the prompt, not invented beyond a personal touch? Set world_ok to true only if it is.", world)
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]})[1]["content"])
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]}, case={})[1]["content"])
+
     def test_plan_has_worse_rows_both_sides(self):
         sells, buys = td.stock()
         rows = td.plan_rows(50, 1, sells, buys)

@@ -179,6 +179,8 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
         else:
             row["sub"] = rng.choice(SUBS[kind])
             row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
+        if kind == "question" and rng.random() < 0.1:
+            row["world"] = True  # about a tenth of questions ask about the world, not the trade
         out.append(row)
     return out
 
@@ -310,6 +312,8 @@ def line_messages(p, retry_note=""):
                              "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
+    if p.get("world"):
+        what += " Ask about the world: the Firstfolk, the ring and the moon, the villages, or where we are."
     if rule:
         what += " " + rule
     if retry_note:
@@ -379,7 +383,10 @@ def cmd_lines(a):
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": line, "ctx": p["ctx"], "reason": fault}, lock)
                 continue
-            append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
+            case = {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}
+            if p.get("world"):
+                case["world"] = True  # only the flag carries over; the line is still a plain player line
+            append(path, case, lock)
             return
 
     plan = {p["id"]: p for p in jsonl(os.path.join(a.run, "plan.jsonl"))}
@@ -453,6 +460,10 @@ def reply_messages(row, rejected=None, reason="", case=None):
                    "or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
+    if isinstance(case, dict) and case.get("world"):
+        system += (" For a world question, say ONE true thing from the system prompt in the trader's own words, tied to "
+                   "the trader's life (e.g. \"my gran had a temple stone for a doorstep\"), say it does not know what "
+                   "the prompt does not cover, and do not copy a prompt sentence.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if rejected is not None:
         user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
@@ -986,9 +997,11 @@ def judge_decision(user):
     return None
 
 
-def judge_ok(out):
+def judge_ok(out, world=False):
     """Both questions must be explicit yeses: ok and takes_up exactly True. Unsure, unreadable or missing = drop."""
-    return isinstance(out, dict) and out.get("ok") is True and out.get("takes_up") is True
+    if not isinstance(out, dict) or out.get("ok") is not True or out.get("takes_up") is not True:
+        return False
+    return out.get("world_ok") is True if world else True
 
 
 def judge_messages(prompt, reply, case=None):
@@ -999,12 +1012,15 @@ def judge_messages(prompt, reply, case=None):
              "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
              "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
              "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
+    world = isinstance(case, dict) and bool(case.get("world"))
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
             "Second question: does the reply take up something the player said (their reason, joke, "
             "the weather or time they mentioned)? Set takes_up to true only if the reply takes up something the player "
             "really said. Never credit a reply for inventing what the player did not say.\n\n"
+            + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
+               "Set world_ok to true only if it is.\n\n" if world else "")
             + extra
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
@@ -1021,11 +1037,17 @@ def cmd_judge(a):
         p = prompts[r["id"]]
         if not judge_decision(p["user"]):
             return  # no stated decision: unsure, drop the row
-        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=cases.get(r["id"])),
-                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}), 0.2, a.seed_base)
+        case = cases.get(r["id"])
+        world = isinstance(case, dict) and bool(case.get("world"))
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=case),
+                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}, world_ok={"type": "boolean"}),
+                          0.2, a.seed_base)
         if out is not None:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out),
-                          "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}, lock)
+            row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out, world=world),
+                   "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}
+            if world:
+                row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
+            append(path, row, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     rows = jsonl(path)
