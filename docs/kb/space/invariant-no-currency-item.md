@@ -8,7 +8,7 @@ sources: ["src/space/trader.h:Trader_ApplyTrade", "src/space/townmarket.h:TownMa
 paths: [src/space/trader.h, src/space/townmarket.h, src/space/barterui.cpp, src/space/hostserver.cpp, src/space/trader_purse.cpp, src/space/gamesave.cpp, resources/data/items.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-26 644bc429 kb-caravan-purse-stale-5643
+verified: 2026-12-28 701cb44bc coordinator-24
 status: draft
 ---
 items.txt has no coin item. Money is a caller-held `int64_t` of copper: trade APIs take it by `int64_t*` / `int64_t&`, and the player's wallet is `survival.copper`, saved per player as a `copper` line (missing = 0).
