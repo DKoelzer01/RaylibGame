@@ -74,9 +74,9 @@ void Memory(ScenarioCtx& c, const char* when) {
     }
     std::error_code ec; // the driver's own count of the GPU buffers, where it gives one (i915, amdgpu)
     for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fdinfo", ec))
-        if (FILE* f = fopen(entry.path().c_str(), "r")) {
+        if (FILE* f = fopen(entry.path().string().c_str(), "r")) {
             while (fgets(line, sizeof line, f))
-                if (!strncmp(line, "drm-", 4)) fprintf(out, "%s %s", entry.path().filename().c_str(), line);
+                if (!strncmp(line, "drm-", 4)) fprintf(out, "%s %s", entry.path().filename().string().c_str(), line);
             fclose(f);
         }
     if (FILE* p = popen("nvidia-smi --query-gpu=name,memory.used,utilization.gpu --format=csv,noheader 2>&1", "r")) {
