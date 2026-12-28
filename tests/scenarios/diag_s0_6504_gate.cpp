@@ -5,6 +5,8 @@
 #include "s0snapshot.h"
 #include "s0source.h"
 #include "s0spot.h"
+#include "s0surface.h"
+#include "fallstrands.h"
 #include "swe3d_cgate.h"
 #include "s0world.h"
 #include "terraindeltas.h"
@@ -468,6 +470,62 @@ void Look(ScenarioCtx& c, int view) {
     c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(g.p.dir, Offset(g.p.dir, -200.0f, -100.0f, c.field->radius))));
     Weather_Force((int)WeatherKind::Clear);
 }
+// (#6504, throwaway) RAYLIBGAME_6504_PRINT: at the first picture, the columns round the lines on the lake: solver, snapshot, drawn mesh
+void PrintLines(ScenarioCtx& c) {
+    s0world::Wait();
+    const s0world::World* w = s0world::Active();
+    const s0sites::Site& site = *w->site();
+    const swe::Hybrid& h = *site.window();
+    const s0world::View& v = w->view();
+    const s0snap::Snapshot& raw = *v.now;
+    s0snap::Snapshot f;
+    s0surface::FillWindow(v, f);
+    const std::vector<uint8_t> covered = s0surface::Covered(v.loaded, f.nx, f.ny);
+    static const std::vector<int64_t> none;
+    const s0surface::Mesh m = s0surface::Build(f, v.groundUm ? *v.groundUm : none, &covered, nullptr, v.originX, v.originY);
+    const int W = v.window, ox = site.originX(), oy = site.originY();
+    const double floorNow = (double)v.floorRadius - c.field->radius;
+    const auto rel = [&](float z) { return std::isnan(z) ? -999.0 : floorNow + z - g.level; };
+    constexpr int X0 = -14, X1 = 15, Y0 = -12, Y1 = 11;
+    std::vector<float> lo((size_t)W * W, 1e9f), hi((size_t)W * W, -1e9f);
+    int walls = 0;
+    for (const auto& t : m.tiles) {
+        for (int k = t.first; k + 2 < t.first + t.top; k += 3) {
+            const auto& a = m.verts[k]; const auto& b = m.verts[k + 1]; const auto& d = m.verts[k + 2];
+            const int x = (int)std::floor((a.x + b.x + d.x) / 3.0f / f.cellM), y = (int)std::floor((a.y + b.y + d.y) / 3.0f / f.cellM);
+            if (x < 0 || y < 0 || x >= W || y >= W) continue;
+            const size_t q = (size_t)y * W + x;
+            for (const auto* p : { &a, &b, &d }) lo[q] = std::min(lo[q], p->z), hi[q] = std::max(hi[q], p->z);
+        }
+        for (int n = 0; n < t.walls; ++n) {
+            const auto* p = &m.verts[t.first + t.top + n * 6];
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (int k = 0; k < 6; ++k) x0 = std::min(x0, p[k].x), x1 = std::max(x1, p[k].x), y0 = std::min(y0, p[k].y), y1 = std::max(y1, p[k].y), z0 = std::min(z0, p[k].z), z1 = std::max(z1, p[k].z);
+            const double dx = 0.5 * (x0 + x1) / f.cellM + ox - g.kI - 0.5, dy = 0.5 * (y0 + y1) / f.cellM + oy - g.kJ - 0.5;
+            if (dx < X0 || dx > X1 || dy < Y0 || dy > Y1) continue;
+            ++walls;
+            printf("P6504W +%d at (%.2f,%.2f) normal (%.0f,%.0f) x %.2f..%.2f y %.2f..%.2f z %.3f..%.3f (rel level) height %.3f\n", Since(), dx, dy, p[0].nx, p[0].ny,
+                   x0 / f.cellM + ox - g.kI - 0.5, x1 / f.cellM + ox - g.kI - 0.5, y0 / f.cellM + oy - g.kJ - 0.5, y1 / f.cellM + oy - g.kJ - 0.5, rel(z0), rel(z1), z1 - z0);
+        }
+    }
+    for (int dy = Y0; dy <= Y1; ++dy)
+        for (int dx = X0; dx <= X1; ++dx) {
+            const int i = g.kI + dx, j = g.kJ + dy, x = i - ox, y = j - oy;
+            if (x < 0 || y < 0 || x >= W || y >= W) continue;
+            const size_t q = (size_t)y * W + x;
+            const s0snap::Column& a = raw.col[q]; const s0snap::Column& b = f.col[q];
+            int cellar = 0, drops = 0;
+            for (const auto& cc : raw.cellar) if (cc.i == x && cc.j == y) ++cellar;
+            for (const auto& d : raw.drop) if (d.i == x && d.j == y && d.q > 0 && d.lipDepthM > 0) drops |= 1 << d.face;
+            printf("P6504C +%d col %d %d surf %.3f depth %.3f bed %.3f ground %.3f box %d cut %d cellar %d drops %d roofTop %.3f lowSurf %.3f solverBox %d solverBed %.3f solverWater %.3f body %.3f drawnSurf %.3f mesh %.3f %.3f drawn %d loaded %d\n",
+                   Since(), dx, dy, rel(a.surfM), a.depthM, rel(a.bedM), rel(m.ground[q]), (int)a.box, raw.cutAt(x, y) ? 1 : 0, cellar, drops,
+                   std::isinf(a.roofTopM) ? 999.0 : rel(a.roofTopM), rel(a.lowSurfM), h.boxAt(x, y), g.floorM + h.bedUm(x, y) * 1e-6 - g.level, h.columnWaterUm(x, y) * 1e-6,
+                   g.floorM + BodyTop(h, x, y) - g.level, rel(b.surfM), lo[q] > 1e8f ? -999.0 : rel(lo[q]), hi[q] < -1e8f ? -999.0 : rel(hi[q]), (int)m.drawn[q], v.loaded ? (int)(*v.loaded)[q] : 1);
+        }
+    printf("P6504S +%d walls in the area %d, in the mesh %d; level %.3f floor %.3f kI %d kJ %d window origin %d %d view origin %d %d\n", Since(), walls, m.walls, g.level, floorNow, g.kI, g.kJ, ox, oy, v.originX, v.originY);
+    fflush(stdout);
+}
+
 // true once all four are saved
 bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
@@ -479,6 +537,7 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
     UnloadImage(img);
     printf("D6504V picture %s taken at +%d\n", file.c_str(), Since());
     g.viewT = -1;
+    if (std::getenv("RAYLIBGAME_6504_PRINT")) { PrintLines(c); g.stop = true; return false; }
     if (++g.view < 4) return false;
     g.view = 0;
     return true;
