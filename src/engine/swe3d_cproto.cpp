@@ -186,6 +186,7 @@ public:
     // (14015 p.2) the worst substep that stopped at the sweep limit, as it stood before its first sweep
     bool keepWorst = false;
     bool fixedSys = true;                    // (14019 p.2) false: the sweeps of before, for the dumps only
+    bool fullOrdinary = true;                // (14063 A) false: as before it, to measure against
     struct Dump { std::shared_ptr<CBox> box; double dt, left; int64_t no; };
     size_t keepDumps = 0;                    // keep the state before the so many worst unconverged substeps
     std::vector<Dump> dumps;
@@ -768,7 +769,7 @@ public:
             const size_t b = c - st[2];
             sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cc[b]);
             // (14063 A) a cell full at the start of the substep is never "air": it has its side faces like any cell, and pushes with its pressure
-            air[c] = !sup[c] && !(fixedSys && f[c] >= cc[c] - 1000) && (!sup[b] || f[b] < cc[b] / 2);
+            air[c] = !sup[c] && !(fixedSys && fullOrdinary && f[c] >= cc[c] - 1000) && (!sup[b] || f[b] < cc[b] / 2);
             fc[c] = std::min<double>((double)f[c], cc[c]);
             pc[c] = !sup[c] && f[c] > 0 && f[c] < kThin;
             if (f[c] == 0 || sup[c]) for (int a = 0; a < 3; ++a) tr[a][c] = 0;
@@ -1446,23 +1447,23 @@ TEST(Swe3C, Case4Falls) {
 
 // (14063) do a falling stream's sides fray? 3 x 3 columns, fed at the top of the middle one, the floor kept dry: water outside it.
 TEST(Swe3C, StreamSides) {
-    for (int64_t pour : { 2500, 62500 }) {
-        const int nz = 84; CBox c(3, 3, nz, 250); c.maxSweeps = 20000; c.tolUm = 1;
-        int64_t most = 0, mostCell = 0; int lowest = nz, full = 0;
+    for (int old = 1; old >= 0; --old) for (int64_t pour : { 2500, 62500 }) {
+        const int nz = 84; CBox c(3, 3, nz, 250); c.maxSweeps = 20000; c.tolUm = 1; c.fullOrdinary = !old;
+        int64_t most = 0, mostLow = 0; int full = 0, highest = -1;
         for (int s = 0; s < 240; ++s) {
             c.addTop(1, 1, nz - 1, pour);
             for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) c.fill(x, y, 0, 0);
             c.step(25000);
-            int64_t out = 0;
+            int64_t out = 0, low = 0;
             for (int k = 0; k < nz; ++k) for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) {
                 const int64_t w = std::llround(c.fillM(x, y, k) * 1e6);
                 if (x == 1 && y == 1) { full += w >= 249000; continue; }
-                out += w; mostCell = std::max(mostCell, w); if (w > 0) lowest = std::min(lowest, k);
+                if (k < 4) low += w; else { out += w; if (w > 0) highest = std::max(highest, k); }
             }
-            most = std::max(most, out);
+            most = std::max(most, out); mostLow = std::max(mostLow, low);
         }
-        std::printf("[ 4 ] stream sides, %lld um a tick: most water outside the middle column %lld um, most in one cell %lld um, lowest such layer %d (source %d), full cell-ticks in the column %d\n",
-                    (long long)pour, (long long)most, (long long)mostCell, lowest, nz - 1, full);
+        std::printf("[ 4 ] stream sides %s, %lld um a tick: most water outside the middle column above the floor's 1 m %lld um (highest layer %d, source %d), in the floor's 1 m %lld um; full cell-ticks in the column %d\n",
+                    old ? "before" : "rule A", (long long)pour, (long long)most, highest, nz - 1, (long long)mostLow, full);
     }
 }
 
@@ -1939,6 +1940,7 @@ TEST(Swe3C, Mine42) {
     if (!std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE")) c.maxSweeps = std::getenv("MINE42_DIAG") ? 20000 : 1000000;   // as many as needed (14019 p.3)
     c.fixedSys = !std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE");   // those two look at the sweeps of before
     JobSystem js(5); c.js = &js;
+    c.fullOrdinary = !std::getenv("MINE42_OLDAIR");
     auto build = [&](int pass) {
         for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
             const MineCol& q = m.at(kMx + x, kMy + y);
@@ -2047,6 +2049,7 @@ TEST(Swe3C, Mine42) {
     double riseMost = 0; int64_t riseTick = 0;
     std::vector<std::vector<float>> hF, hV;                    // (14024) the first 5 s, every cell: fill (m) and speed up (m/s)
     double hi5 = -1e9; int hiX = 0, hiY = 0; int64_t hiT = 0;
+    double hiOpen = -1e9, hiRing = -1e9; int64_t tOpen = 0, tRing = 0;     // (14063) first 5 s: highest over the opening (r 2 m) and outside it
     std::vector<int64_t> deepT; std::vector<std::vector<std::array<int, 2>>> deepC;
     double rise2 = 0, prev2 = c.energy() + c.travelBook();
     const bool sideLook = std::getenv("MINE42_SIDE") != nullptr;   // (14053 b) ticks 50..119 = 1.25..2.98 s
@@ -2080,6 +2083,10 @@ TEST(Swe3C, Mine42) {
             for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) for (int k = 0; k < nz; ++k) { a.push_back((float)c.fillM(x, y, k)); b.push_back((float)c.speed(2, x, y, k)); }
             hF.push_back(std::move(a)); hV.push_back(std::move(b));
             if (ex > hi5) hi5 = ex, hiX = hx, hiY = hy, hiT = t;
+            for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) {
+                double fl; const double d = drawn(x, y, fl) - z0; const int r2 = (x + kMx) * (x + kMx) + (y + kMy) * (y + kMy);
+                if (r2 <= 4) { if (d > hiOpen) hiOpen = d, tOpen = t; } else if (d > hiRing) hiRing = d, tRing = t;
+            }
         }
         std::vector<std::array<int, 2>> low;
         for (int y = 0; y < kMn; ++y) for (int x = 0; x < kMn; ++x) if (wet[(size_t)y * kMn + x]) { double fl; if (drawn(x, y, fl) < z0 - 3) low.push_back({ x, y }); }
@@ -2150,6 +2157,7 @@ TEST(Swe3C, Mine42) {
         }
         break;
     }
+    if (!resume) std::printf("[ L ] first 5 s: highest over the opening %+.3f m (%.3f s), highest outside it %+.3f m (%.3f s)\n", hiOpen, tOpen * 0.025, hiRing, tRing * 0.025);
     {   // (14053 limit) the columns over the opening (r 2 m): longest unbroken time with the highest body over 3 m down
         int64_t worst = 0; int wx = 0, wy = 0;
         for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) if (x * x + y * y <= 4) {
