@@ -230,6 +230,8 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
         last = k;
     }
     if (last < 0) return 0;
+    if (rem > 1000000) { static int n = 0; if (n++ < 40) { int open = 0; for (int k = k1; k < cfg.nz; ++k) open += !solid(i, j, k);
+        std::printf("D6551F enterColumnUm: column %d,%d run [%d,%d) depth %lld um, over the run's room %lld um into layer %d; open cells over the lid: %d of %d\n", i, j, k0, k1, (long long)depthUm, (long long)rem, last, open, cfg.nz - k1); std::fflush(stdout); } }
     exchangeTierUm(i, j, last, rem);                 // more than the run holds (a lid): overfill
     for (int k = k0; k <= last; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
     return depthUm;

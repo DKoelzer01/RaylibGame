@@ -5975,3 +5975,241 @@ TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
     }
 }
 #endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// DIAG (#6551): measure only, not for merge
+// DIAG (#6551), this branch only: where the floating point exception is raised.
+#ifndef _WIN32
+#include <csignal>
+#include <execinfo.h>
+#include <unistd.h>
+#include <cstdio>
+namespace {
+inline void Diag6551Fpe(int, siginfo_t* info, void*) {
+    char b[128];
+    const int n = std::snprintf(b, sizeof b, "D6551F SIGFPE si_code %d (1 = integer divide by zero, 2 = integer overflow) at %p\n", info->si_code, info->si_addr);
+    if (write(2, b, (size_t)n) < 0) _exit(137);
+    void* bt[40];
+    backtrace_symbols_fd(bt, backtrace(bt, 40), 2);
+    _exit(136);
+}
+}
+#endif
+
+TEST(S0World, Diag6551) {
+#ifndef _WIN32
+    struct sigaction sa = {};
+    sa.sa_sigaction = Diag6551Fpe;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGFPE, &sa, nullptr);
+#endif
+    const OnlyEnv only;
+    struct V { int lake; bool tunnel; bool pour; };
+    const std::vector<V> allCases = { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } };
+    std::vector<V> cases = allCases;
+    if (const char* onlyCase = std::getenv("D6551_CASE")) { const int idx = std::atoi(onlyCase); if (idx >= 0 && idx < (int)allCases.size()) cases = { allCases[idx] }; else cases.clear(); }
+    const char* wallEnv = std::getenv("D6504_WALL");
+    const int wallSec = wallEnv ? std::atoi(wallEnv) : 780;
+    for (const V v : cases) {
+        const auto runStart = std::chrono::steady_clock::now();
+        auto wallHit = [&] { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= wallSec; };
+        const s0sites::Config cfg;
+        bool afterRock = false, capLimit = false, timedOut = false;
+        int64_t maxCountedUm = 0, massErrMax = 0, cellsPeak = 0;
+        int boxesPeak = 0;
+        std::vector<double> baselineSurf;
+        bool baselineSet = false;
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        const int ci = kMid + 4, cj = kMid;
+        static int lakeUm;
+        lakeUm = v.lake * 1000000;
+        auto ground = [](int, int) {
+            Column c;
+            c.bedUm = 12000000;
+            c.depthUm = lakeUm;
+            return c;
+        };
+        std::vector<swe::ColumnRock> rock;
+        for (int i = ci - 1; i <= ci + 1; ++i)
+            for (int j = cj - 1; j <= cj + 1; ++j) {
+                if (v.tunnel) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+                else rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 12000000 } } });
+            }
+        if (v.tunnel) {
+            for (int i = ci + 2; i <= ci + 3; ++i) rock.push_back({ i, cj, { { 0, 8000000 }, { 10000000, 12000000 } } });
+            rock.push_back({ ci + 4, cj, { { 0, 8000000 } } });
+        }
+        const int64_t m3 = s0spot::kUmPerM3;
+        const Vector3 home = Player(kMid, 17.0f);
+        s0world::Reset();
+        s0world::SetMaker(MakerOf(ground, nullptr, 80));
+        auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
+        for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+            s0world::Frame(&a, home, 0.0);
+            s0world::Wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
+        auto step = [&] {
+            s0world::Frame(&a, home, 0.1);
+            s0world::Wait();
+        };
+        step();
+        W()->solid = [](const Planetoid&, Vector3 p) {
+            const float z = Vector3Length(p) - kFloor;
+            return z < 4.0f || (z >= 6.0f && z < 8.0f) || (z >= 10.0f && z < 12.0f);
+        };
+        const double lake = 12.0 + v.lake;
+        double e0 = 0;
+        bool first = true;
+        double peakDrawn[2] = { -1e9, -1e9 }, peakRaw[2] = { 0, 0 }, endDrawn = 0, endRaw = 0, maxOver = 0, maxE = -1e300;
+        bool dumped = false;
+        auto measure = [&](double t) {
+            const s0sites::Site& s = *W()->site();
+            const swe::Hybrid& h = *s.window();
+            const int n = h.boxCount() >= 0 ? 0 : 0;
+            (void)n;
+            double e = 0, over = 0, overMax = 0, drawn = -1e9, raw = 0;
+            int rx = 0, ry = 0, dx = 0, dy = 0, W0 = 0;
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) W0 = x + 1;
+            for (int y = 0; y < W0; ++y)
+                for (int x = 0; x < W0; ++x) {
+                    const int i = s.originX() + x, j = s.originY() + y;
+                    maxCountedUm = std::max<int64_t>(maxCountedUm, s.countedUm(i, j));
+                    if (afterRock && s.countedUm(i, j) > 0 && h.columnWaterUm(x, y) + s.countedUm(i, j) > cfg.capUm) capLimit = true;
+                    const double c = (h.columnWaterUm(x, y) + s.countedUm(i, j)) * 1e-6;
+                    if (c > raw) { raw = c; rx = x; ry = y; }
+                    const int b = h.boxAt(x, y);
+                    double z = -1e9;
+                    if (b < 0) {
+                        const double d = h.columnWaterUm(x, y) * 1e-6, bed = h.bedUm(x, y) * 1e-6;
+                        if (d > 0.3) z = bed + d;
+                        e += d * (bed + d / 2);
+                    } else {
+                        const swe::Cells& cc = *h.cells(b);
+                        const int bi = x - h.boxX(b), bj = y - h.boxY(b);
+                        for (int k = 0; k < cc.nz(); ++k) {
+                            if (cc.solid(bi, bj, k) || cc.fillUm(bi, bj, k) <= 0) continue;
+                            const double f = cc.fillUm(bi, bj, k) * 1e-6, open = cc.openUm(bi, bj, k) * 1e-6, floor = cc.cellFloorUm(bi, bj, k) * 1e-6;
+                            const double o = std::max(0.0, f - open);
+                            double v2 = 0;
+                            for (int ax = 0; ax < 3; ++ax) { const double u = cc.velE9(bi, bj, k, ax) * 1e-9; v2 += u * u; }
+                            e += f * (floor + std::min(f, open) / 2 + v2 / (2 * 9.81)) + 50.0 * o * o / 2;
+                            over += o;
+                            overMax = std::max(overMax, o);
+                            if (cc.supported(bi, bj, k) && f > 0.3) z = std::max(z, floor + std::min(f, open));
+                        }
+                    }
+                    if (z - lake > drawn) { drawn = z - lake; dx = x; dy = y; }
+                }
+            // drawn: the published snapshot, against each column's own surface at the step before the rock is changed
+            {
+                const s0snap::Snapshot* snap = W()->view().now;
+                const int nn = W()->view().window;
+                if (snap) {
+                    if (!baselineSet) { baselineSurf.assign((size_t)nn * nn, std::nan("")); baselineSet = true; }
+                    drawn = -1e9;
+                    for (int yy = 0; yy < nn; ++yy)
+                        for (int xx = 0; xx < nn; ++xx) {
+                            const s0snap::Column& col = snap->col[(size_t)yy * nn + xx];
+                            if (std::isnan(col.surfM) || col.depthM < 0.5f) continue;
+                            if (!afterRock && baselineSurf.size() == (size_t)nn * nn && std::isnan(baselineSurf[(size_t)yy * nn + xx])) baselineSurf[(size_t)yy * nn + xx] = col.surfM;
+                            const double base = (baselineSurf.size() == (size_t)nn * nn && !std::isnan(baselineSurf[(size_t)yy * nn + xx])) ? baselineSurf[(size_t)yy * nn + xx] : lake;
+                            drawn = std::max(drawn, col.surfM - base);
+                        }
+                }
+            }
+            massErrMax = std::max<int64_t>(massErrMax, std::llabs((long long)s.massErrorUm()));
+            cellsPeak = std::max<int64_t>(cellsPeak, h.cells3());
+            boxesPeak = std::max(boxesPeak, h.boxCount());
+            if (first) { e0 = e; first = false; }
+            const int w = t <= 5.0 ? 0 : 1;
+            peakDrawn[w] = std::max(peakDrawn[w], drawn);
+            peakRaw[w] = std::max(peakRaw[w], raw);
+            maxOver = std::max(maxOver, overMax);
+            maxE = std::max(maxE, e - e0);
+            endDrawn = drawn;
+            endRaw = raw;
+            const bool print = std::fmod(t + 1e-6, 2.0) < 0.1 || (t < 2.0 && std::fmod(t + 1e-6, 0.5) < 0.1);
+            if (print)
+                printf("D6551 t %5.1f drawn over lake %6.2f @(%d,%d) maxcol %7.1f m @(%d,%d) overfill sum %7.1f max %5.2f dE %9.0f room %.1f massErr %lld\n",
+                       t, drawn, s.originX() + dx, s.originY() + dy, raw, s.originX() + rx, s.originY() + ry, over, overMax, e - e0,
+                       [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }(),
+                       (long long)s.massErrorUm());
+            if (print) { // DIAG (#6551): speeds, total water, the middle room column
+                double total = 0, vmax = 0, vmaxWet = 0, overVol = 0; int overCells = 0;
+                for (int y = 0; y < W0; ++y)
+                    for (int x = 0; x < W0; ++x) {
+                        total += (h.columnWaterUm(x, y) + s.countedUm(s.originX() + x, s.originY() + y)) * 1e-6;
+                        const int b = h.boxAt(x, y);
+                        if (b < 0) continue;
+                        const swe::Cells& cc = *h.cells(b);
+                        const int bi = x - h.boxX(b), bj = y - h.boxY(b);
+                        for (int k = 0; k < cc.nz(); ++k) {
+                            if (cc.solid(bi, bj, k) || cc.fillUm(bi, bj, k) <= 0) continue;
+                            double v2 = 0;
+                            for (int ax = 0; ax < 3; ++ax) { const double u = cc.velE9(bi, bj, k, ax) * 1e-9; v2 += u * u; }
+                            vmax = std::max(vmax, std::sqrt(v2));
+                            if (cc.fillUm(bi, bj, k) > 100000) vmaxWet = std::max(vmaxWet, std::sqrt(v2));
+                            if (cc.fillUm(bi, bj, k) > cc.openUm(bi, bj, k) + 1000) { ++overCells; overVol += (cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k)) * 1e-6; }
+                        }
+                    }
+                const int mx = ci - s.originX(), my = cj - s.originY(), mb = h.boxAt(mx, my);
+                double run = 0, lid = 0;
+                if (mb >= 0) { const swe::Cells& cc = *h.cells(mb); for (int k = 0; k < cc.nz(); ++k) if (!cc.solid(mx - h.boxX(mb), my - h.boxY(mb), k)) (k >= 8 && k < 10 ? run : k >= 12 ? lid : run) += cc.fillUm(mx - h.boxX(mb), my - h.boxY(mb), k) * 1e-6; }
+                printf("D6551S t %5.1f boxes %d cells %lld total %.3f m3 vmax %.2f (cells over 0.1 m: %.2f) over-capacity cells %d holding %.1f m3 over | middle column: box %d water %.3f m, layers<10 %.3f over lid %.3f | room %.3f\n",
+                       t, h.boxCount(), (long long)h.cells3(), total, vmax, vmaxWet, overCells, overVol, mb, h.columnWaterUm(mx, my) * 1e-6, run, lid,
+                       [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }());
+                fflush(stdout);
+            }
+            if (raw > 100 && !dumped) {
+                dumped = true;
+                const int i = s.originX() + rx, j = s.originY() + ry, b = h.boxAt(rx, ry);
+                printf("D6551 DUMP t %.1f column (%d,%d) water %.1f counted %.1f cellar %.1f under %.1f bed %.2f box %d cellared %d\n", t, i, j,
+                       h.columnWaterUm(rx, ry) * 1e-6, s.countedUm(i, j) * 1e-6, s.cellarUm(i, j) * 1e-6, s.underUm(i, j) * 1e-6, h.bedUm(rx, ry) * 1e-6, b, (int)h.cellared(rx, ry));
+                if (b >= 0) {
+                    const swe::Cells& cc = *h.cells(b);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(rx - h.boxX(b), ry - h.boxY(b), k) && cc.fillUm(rx - h.boxX(b), ry - h.boxY(b), k) > 0)
+                            printf("D6551   k %d floor %.2f fill %.2f open %.2f sup %d\n", k, cc.cellFloorUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6,
+                                   cc.fillUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6, cc.openUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6, (int)cc.supported(rx - h.boxX(b), ry - h.boxY(b), k));
+                }
+            }
+        };
+        printf("D6551 CASE lake %d tunnel %d pour %d (room columns (%d..%d, %d..%d))\n", v.lake, v.tunnel, v.pour, ci - 1, ci + 1, cj - 1, cj + 1);
+        step();
+        if (wallHit()) timedOut = true;
+        if (!timedOut) {
+            measure(0);
+            W()->SetColumns(a, swe::RockOf::Ground, rock);
+            afterRock = true;
+            int f = 0;
+            for (; f < 2 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
+            if (!timedOut && v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+            for (; f < 400 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
+        }
+        printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
+               v.lake, v.tunnel, v.pour, peakDrawn[0], peakDrawn[1], endDrawn, peakRaw[0], peakRaw[1], endRaw, maxOver, maxE,
+               (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
+        {
+            const swe::Hybrid& hh = *W()->site()->window();
+            const int64_t refused = hh.capRefusedEdits();
+            std::string verdict;
+            if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
+            else if (cellsPeak >= cfg.tier.maxCells3 || refused > 0) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
+            else if (boxesPeak == 0) verdict = "FAILED (limit): no 3D box was built";
+            else if (peakDrawn[0] < 3.00 && peakDrawn[1] <= 1.00 && massErrMax == 0) verdict = "PASS";
+            else verdict = "FAIL";
+            if (timedOut) verdict = "NOT FINISHED at t " + std::to_string((long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count());
+            printf("D6504T ROW 6551 lake %d room 0 start a tunnel %d | first5 %.2f after5 %.2f | massErr %lld unconverged %lld | counted max %.1f cells peak %lld refused %lld boxes %d | %s\n",
+                   v.lake, (int)v.tunnel, peakDrawn[0] < -1e8 ? 0.0 : peakDrawn[0], peakDrawn[1] < -1e8 ? 0.0 : peakDrawn[1], (long long)massErrMax,
+                   (long long)(0), maxCountedUm * 1e-6, (long long)cellsPeak, (long long)refused, boxesPeak, verdict.c_str());
+        }
+        fflush(stdout);
+        s0world::Reset();
+        s0world::SetMaker(nullptr);
+    }
+}
+#endif
+
