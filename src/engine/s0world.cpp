@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "diag6504time.h"
 #include "rotationsources.h"
 #include "envflag.h"
 #include "fluid.h"
@@ -283,9 +284,12 @@ struct World::Sim {
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         ticked = true;
-        update();
-        if (site->window() && !site->overdue()) spring(); // only before a tick that runs
-        const bool did = site->tick(); // none while overdue
+        const d6504::Tick t6504;
+        { D6504T_(update); update(); }
+        if (site->window() && !site->overdue()) { D6504T_(spring); spring(); } // only before a tick that runs
+        bool did = false;
+        { D6504T_(site); did = site->tick(); } // none while overdue
+        if (did) t6504.print((long long)site->window()->tickNo());
         stalled |= site->window() && !did;
         ran += did;
     }

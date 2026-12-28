@@ -1,6 +1,7 @@
 // (#6504 step 2b) DIAG, never merged: the headless mine probe's dig in the REAL game (S0 only) with cure C's prototype in the
 // window's 3D cells (RAYLIBGAME_6504_C=1, swe3d_cgate.cpp). Hand values and pass lines: notes/2026-12-27-c-step2b-6504.md.
 #include "scenario.h"
+#include "diag6504time.h"
 #include "s0sites.h"
 #include "s0snapshot.h"
 #include "s0source.h"
@@ -230,6 +231,7 @@ void LookAtHole(ScenarioCtx& c, bool up) {
 // drawn: solver floor + simulated water over 1 m, else the counted water over the true bed. depth: true bed + simulated + counted.
 void Measure(ScenarioCtx& c, bool print) {
     s0world::Wait();
+    struct M { double w = d6504::wallMs(); ~M() { printf("D6504Y measure %.2f\n", d6504::wallMs() - w); } } m6504;
     const s0world::World* w = s0world::Active();
     if (!w || !w->view().now || !w->site() || !w->site()->window()) return;
     const s0sites::Site& s = *w->site();
@@ -632,18 +634,19 @@ SCENARIO("diag/s0-6504-gate") {
         const bool due = g.shot < kShots && since >= marks[g.shot] && !proofB;
         if (!due) LookAtHole(c, false);
         else Look(c, g.view);
-        Measure(c, false);
+        if (d6504::diagOn()) Measure(c, false);
         c.waitingFor("ticks after the dig");
         constexpr int kEvery = 200; // ticks between saved states
         if (!kRun.empty()) {
             const bool want = proofB ? !g.resumed && g.lastSave < 0 && since >= proofA : since >= g.lastSave + kEvery || (g.lastSave < 0 && since >= 1);
-            if (want && since >= 0) SaveState(c);
+            if (want && since >= 0 && d6504::diagOn()) SaveState(c);
         }
         // the views come after the save and the stop test: they once held both back for the whole job (2618)
         if (!out && !proofEnd && since < stopAt) {
             if (due && Views(c, names[g.shot])) ++g.shot;
             return false;
         }
+        if (!d6504::diagOn()) { printf("D6504X end at +%d (diagnostics off)\n", since); return true; }
         if (!kRun.empty() && !proofB) {
             SaveState(c);
             if (since >= stopAt) std::ofstream(kRun + "/done" + std::to_string(stopAt)) << since << "\n";
