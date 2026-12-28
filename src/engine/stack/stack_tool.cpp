@@ -221,6 +221,46 @@ TEST(Stack, GiveAndShedAsByPlainDivision) {
     EXPECT_EQ(differ, 0u); EXPECT_GT(bent, 10000u);
 }
 
+// The closing sweeps (board 14128): a wall of 60 to 75 degrees between flat ground above and below. The rock under thin soil falls no
+// more than the same rock without soil, apart from the soil's depth; deep loose ground moves as loose ground all the way.
+TEST(Stack, ClosingMovesSoilNotTheRockUnderIt) {
+    const int W = 60, D = 150, sweeps = 8; const size_t N = (size_t)W * D;
+    auto any = [](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)c * 16 + what) * (uint64_t)most) >> 32); };
+    auto onWall = [](size_t c) { return (int)(c % W) >= 26 && (int)(c % W) < 34; };
+    // what: 0 bare; 1 soil everywhere, 2 on the wall, 3 on one node in five there
+    auto wall = [&](int what, int32_t soil) {
+        FineErosion::Closing m; m.size(W, D); m.bend = 110; m.looseStand = 6000; m.looseCreep = 1095;
+        for (size_t c = 0; c < N; ++c) {
+            const int x = (int)(c % W), y = (int)(c / W), fall = 17000 + y * 130; // mm a node: 60 degrees at one end, 75 at the other
+            m.z[c] = std::clamp(34 - x, 0, 8) * fall + any(c, 0, 3000); m.stand[c] = 13700 + any(c, 1, 3000); m.creep[c] = 500;
+            m.lo[c] = what == 1 || (what == 2 && onWall(c)) || (what == 3 && onWall(c) && !any(c, 2, 5)) ? soil : 0; m.z[c] += m.lo[c];
+        }
+        return m;
+    };
+    auto rock = [](const FineErosion::Closing& m, size_t c) { return m.z[c] - m.lo[c]; };
+    auto inside = [&](size_t c) { const int x = (int)(c % W), y = (int)(c / W); return x >= 2 * sweeps && y >= 2 * sweeps && x < W - 2 * sweeps && y < D - 2 * sweeps; };
+    FineErosion::Closing bare = wall(0, 0); const FineErosion::Closing before = bare; bare.run(sweeps, 1);
+    int32_t bareMost = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) bareMost = std::max(bareMost, before.z[c] - rock(bare, c));
+    EXPECT_GT(bareMost, 1000); // the wall is steep enough for the rock's own rule to work on it
+    for (int what = 1; what <= 3; ++what) for (const int32_t soil : { 1, 300, 499, 501, 780, 2070 }) {
+        FineErosion::Closing m = wall(what, soil), many = m; m.run(sweeps, 1); many.run(sweeps, 7);
+        EXPECT_EQ(m.z, many.z); EXPECT_EQ(m.lo, many.lo);
+        size_t deeper = 0; int32_t most = INT32_MIN;
+        for (size_t c = 0; c < N; ++c) if (inside(c)) { const int32_t more = rock(bare, c) - rock(m, c); deeper += more > soil; most = std::max(most, more); }
+        EXPECT_EQ(deeper, 0u) << "soil " << soil << " mm, placed " << what << ": the rock falls up to " << most << " mm more than without it";
+    }
+    // As it was, with the whole wall counted as loose ground for its 0.78 m of soil: the case tells the two apart.
+    FineErosion::Closing old = wall(2, 780);
+    for (size_t c = 0; c < N; ++c) if (onWall(c)) { old.stand[c] = old.looseStand; old.creep[c] = old.looseCreep; }
+    old.lo.assign(N, 0); old.run(sweeps, 1);
+    int32_t oldMost = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) oldMost = std::max(oldMost, before.z[c] + 780 - old.z[c]);
+    EXPECT_GT(oldMost, 2 * bareMost);
+    // Loose far down: the same as ground that is loose all through.
+    FineErosion::Closing deep = wall(1, 500000), loose = deep; deep.run(sweeps, 3);
+    loose.lo.assign(N, 0); loose.stand.assign(N, loose.looseStand); loose.creep.assign(N, loose.looseCreep); loose.run(sweeps, 3);
+    EXPECT_EQ(deep.z, loose.z);
+}
+
 TEST(Stack, QuickRockAsRockHard) {
     size_t quick = 0, differ = 0;
     for (uint64_t n = 0; n < 200000; ++n) {

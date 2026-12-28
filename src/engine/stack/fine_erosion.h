@@ -61,6 +61,7 @@ struct FineSettings {
                         // shale box, left rims at the divides and made rough patches
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
     int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
+                        // In them a node moves as loose ground only through the loose depth it still has, the rest by the rock's rule (Closing)
     int split = 2;      // 1: flow over the two neighbours either side of the steepest direction (Tarboton), on the plain grid: more ruled
                         // draws, no fewer beads. 2: over the chosen neighbour and the better one beside it, by their weighted slopes
     int corner = 2000;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
@@ -124,7 +125,7 @@ struct WorkedReach {
 // whole, in the window its unit asks for, with the first lines of all other reaches that touch that window drawn; it reads nothing
 // another reach's work gives. So neither the tile that asks, nor the area, nor the order changes it, and tiles paste it in.
 struct ReachBook {
-    static constexpr int kEdge = 12; // nodes between a reach's rectangle and its window's edge: the closing ring's room
+    static constexpr int kEdge = 20; // nodes between a reach's rectangle and its window's edge: the closing ring's room
     Config cfg; FineSettings s; MovingSettings mv; std::vector<Layer> list; // list: the stack to run where `given` does not reach; empty: refuse
     const Result* given = nullptr; Result own; const Result* from = nullptr; // from: what covers all reaches worked last
     Lakes lakes; std::vector<Reach> all; bool good = true;
@@ -255,7 +256,7 @@ struct FineErosion {
     // Adds the units that touch the finished ground or the ring the closing pass reads, the largest first.
     void gather() {
         std::map<int32_t, Unit> found;
-        const int ring = s.closing + 2;
+        const int ring = closeRing() + 1;
         for (int y = fy - ring; y < fy + fh + ring; ++y) for (int x = fx - ring; x < fx + fw + ring; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != kOut) found[label[c]] = { label[c], W, D, -1, -1, 0, 0, false, {} }; }
         for (const Unit& u : units) found.erase(u.label);
         if (only >= 0) for (auto it = found.begin(); it != found.end();) it = it->first != mine_ ? found.erase(it) : std::next(it);
@@ -517,7 +518,7 @@ struct FineErosion {
     }
     // Finished nodes, with the ring the closing sweeps read, that this window and a reach's own do not give to the same unit. Must be 0.
     size_t strays() const {
-        size_t n = 0; const int ring = s.closing + 2;
+        size_t n = 0; const int ring = closeRing() + 1;
         if (s.river == 2) for (const auto& [q, b] : in.book->done) for (int y = std::max(0, fy - ring); y < std::min(D, fy + fh + ring); ++y) for (int x = std::max(0, fx - ring); x < std::min(W, fx + fw + ring); ++x) {
             const int64_t u = i0 + x - b.i0, v = j0 + y - b.j0; n += (label[(size_t)y * W + x] == b.label && (raw.type[(size_t)y * W + x] != kOut || wet0[(size_t)y * W + x])) != (u >= 0 && v >= 0 && u < b.W && v < b.D && b.in[(size_t)(v * b.W + u)]);
         }
@@ -903,71 +904,75 @@ struct FineErosion {
         return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
 
-    // Sweeps over all the ground to be finished, reading worked units only. The ring shrinks by a node a sweep.
+    // The closing sweeps' ground, w x d nodes. stand, creep: of the ROCK; the loose ground's are one number each.
+    struct Closing {
+        int w = 0, d = 0, bend = 0; bool cross = true; int32_t looseStand = 0, looseCreep = 0;
+        std::vector<int32_t> z, lo, stand, creep, top, rim; std::vector<uint8_t> type;
+        void size(int W, int D) { w = W; d = D; const size_t n = (size_t)W * D; for (auto* v : { &z, &lo, &stand, &creep, &rim }) v->assign(n, 0); top.assign(n, INT32_MAX); type.assign(n, kLand); }
+        // What node c gives to its eight neighbours in one sweep. As loose ground it moves only through the loose depth it has: where
+        // that asks for more than lies there, every neighbour gets its share of what lies there, and the part of the fall that is left goes
+        // by the rock's own rule, from the rock's surface. (Over 0.5 m the whole node counted as loose for all the sweeps, and walls of
+        // hard rock fell 20 m for 0.8 m of soil, board 14127.) Each share is cut off to whole mm once, for the giver and the taker.
+        void gives(size_t c, int32_t* out) const {
+            std::fill_n(out, 8, 0); if (type[c] == kOut) return;
+            const int64_t deep = lo[c]; int64_t asks = 0, loose[8] = {}, fall[8];
+            for (int q = 0; q < 8; ++q) {
+                const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; fall[q] = (int64_t)z[c] - z[o];
+                if (deep && fall[q] > 0) asks += loose[q] = type[o] == kOut ? shed(fall[q], looseStand, looseCreep, q, bend, rim[c]) : give(fall[q], looseStand, looseCreep, q, bend);
+            }
+            if (deep && asks <= deep) { for (int q = 0; q < 8; ++q) out[q] = (int32_t)loose[q]; return; }
+            for (int q = 0; q < 8; ++q) {
+                const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; const int64_t f = fall[q] - deep;
+                const int64_t rock = f <= 0 ? 0 : type[o] == kOut ? shed(f, stand[c], creep[c], q, bend, rim[c]) : give(f, stand[c], creep[c], q, bend);
+                out[q] = (int32_t)(deep ? loose[q] * deep / asks + rock * (asks - deep) / asks : rock);
+            }
+        }
+        // A node's change hangs on what its neighbours give, and that on their neighbours: the ring that rests grows by two nodes a sweep.
+        void run(int sweeps, int threads) {
+            std::vector<int32_t> zn(z), ln(lo);
+            const int band = 32, bands = (d + band - 1) / band; // rows a thread takes at a time
+            for (int k = 1; k <= sweeps; ++k) {
+                const int e = 2 * k; if (w <= 2 * e || d <= 2 * e) return;
+                ParallelCells((size_t)bands, threads, [&](size_t n) {
+                    const int y0 = std::max(e, (int)n * band), y1 = std::min(d - e, ((int)n + 1) * band); if (y0 >= y1) return;
+                    std::vector<int32_t> rows((size_t)w * 8 * 3); auto row = [&](int y) { return rows.data() + (size_t)(y % 3) * w * 8; };
+                    auto fill = [&](int y) { int32_t* to = row(y); for (int x = e - 1; x <= w - e; ++x) gives((size_t)y * w + x, to + (size_t)x * 8); };
+                    fill(y0 - 1); fill(y0);
+                    for (int y = y0; y < y1; ++y) {
+                        fill(y + 1);
+                        for (int x = e; x < w - e; ++x) {
+                            const size_t c = (size_t)y * w + x; zn[c] = z[c]; ln[c] = lo[c]; if (type[c] == kOut || (type[c] == kHeld && !cross)) continue;
+                            int64_t v = 0; const int32_t* mine = row(y) + (size_t)x * 8;
+                            for (int q = 0; q < 8; ++q) v += row(y + kDy[q])[(size_t)(x + kDx[q]) * 8 + kBack[q]] - (int64_t)mine[q];
+                            zn[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); ln[c] = std::max(0, lo[c] + zn[c] - z[c]);
+                        }
+                    }
+                });
+                // the two rings that moved in the last sweep rest from now on
+                auto rest = [&](int x, int y) { const size_t c = (size_t)y * w + x; zn[c] = z[c]; ln[c] = lo[c]; };
+                for (int g = e - 2; g < e; ++g) { for (int x = g; x < w - g; ++x) { rest(x, g); rest(x, d - 1 - g); } for (int y = g; y < d - g; ++y) { rest(g, y); rest(w - 1 - g, y); } }
+                z.swap(zn); lo.swap(ln);
+            }
+        }
+    };
+    static constexpr int kBack[8] = { 1, 0, 3, 2, 7, 6, 5, 4 }; // the way back along each of kDx, kDy
+    int closeRing() const { return 2 * s.closing + 1; } // nodes round the finished ground that the closing sweeps read
+
+    // Sweeps over all the ground to be finished, reading worked units only.
     void close() {
         const double t0 = now();
-        const int ring = s.closing + 1, X = fx - ring, Y = fy - ring, w = fw + 2 * ring, d = fh + 2 * ring;
-        const size_t N = (size_t)w * d, M = N + kSweepPad;
-        std::vector<int32_t> z(M), lo(M), st(M, 0), cr(M, 0), tp(M), rm(N);
-        std::vector<uint8_t> ty(N);
-        const int sweepsAll = std::max(1, s.sweeps);
+        const int ring = closeRing(), X = fx - ring, Y = fy - ring, w = fw + 2 * ring, d = fh + 2 * ring;
+        const size_t N = (size_t)w * d; const int sweepsAll = std::max(1, s.sweeps);
+        Closing m; m.size(w, d); m.bend = s.bend; m.cross = s.cross != 0; m.looseStand = (int32_t)Stand(0, INT32_MAX); m.looseCreep = (int32_t)creepOf(0, INT32_MAX, sweepsAll);
         ParallelCells(N, threads, [&](size_t c) {
             const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
-            ty[c] = type[g]; z[c] = ty[c] == kOut ? level[g] : h[g]; lo[c] = sed[g]; tp[c] = top[g]; rm[c] = rim[g]; if (ty[c] == kOut) return;
+            m.type[c] = type[g]; m.z[c] = type[g] == kOut ? level[g] : h[g]; m.lo[c] = sed[g]; m.top[c] = top[g]; m.rim[c] = rim[g]; if (type[g] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
-            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), z[c], face); st[c] = (int32_t)Stand(hard, lo[c]); cr[c] = (int32_t)creepOf(hard, lo[c], sweepsAll);
+            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), m.z[c], face); m.stand[c] = (int32_t)Stand(hard, 0); m.creep[c] = (int32_t)creepOf(hard, 0, sweepsAll);
         });
-        std::vector<int32_t> to(z);
-        const bool quick = SweepField::Fits(s.bend, creepOf(0, 0, sweepsAll));
-        std::vector<int32_t> tag; std::vector<std::vector<int32_t>> shore; // by row: the nodes with water beside them
-        if (quick) {
-            tag.assign(M, 0); shore.resize((size_t)d);
-            ParallelCells((size_t)d, threads, [&](size_t y) {
-                for (int x = 0; x < w; ++x) {
-                    const size_t c = y * w + x; if (ty[c] == kOut) continue;
-                    tag[c] = ty[c] == kHeld && !s.cross ? 1 : 3;
-                    if (x && y && x + 1 < w && (int)y + 1 < d) for (int q = 0; q < 8; ++q) if (ty[c + (ptrdiff_t)kDy[q] * w + kDx[q]] == kOut) { shore[y].push_back(x); break; }
-                }
-            });
-        }
-        SweepField field{ w, s.bend, 0, w, tag.data(), st.data(), cr.data(), tp.data() };
-        const int band = 32, bands = (d + band - 1) / band; // rows a thread takes at a time
-        for (int k = 1; quick && k <= s.closing; ++k) {
-            field.left = k; field.right = w - k;
-            ParallelCells((size_t)bands, threads, [&](size_t n) {
-                static thread_local std::unique_ptr<SweepRows> rows; static thread_local int size = 0;
-                if (!rows || size != w) { rows = std::make_unique<SweepRows>(w); size = w; }
-                Sweep(field, std::max(k, (int)n * band), std::min(d - k, ((int)n + 1) * band), z.data(), to.data(), lo.data(), *rows,
-                    [&](int y, int& a, int& b) { a = w; b = 0; if (y >= 0 && y < d) { a = 0; b = w; } },
-                    [&](int y, int32_t* wet) {
-                        for (const int32_t x : shore[(size_t)y]) {
-                            const size_t c = (size_t)y * w + x; int64_t v = 0;
-                            for (int q = 0; q < 8; ++q) { const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; if (ty[o] == kOut && z[c] > z[o]) v -= shed((int64_t)z[c] - z[o], st[c], cr[c], q, s.bend, rm[c]); }
-                            wet[x] = (int32_t)v;
-                        }
-                    });
-            });
-            const int e = k - 1; // the ring that moved in the last sweep and rests from now on
-            for (int x = e; x < w - e; ++x) for (const int y : { e, d - 1 - e }) to[(size_t)y * w + x] = z[(size_t)y * w + x];
-            for (int y = e; y < d - e; ++y) for (const int x : { e, w - 1 - e }) to[(size_t)y * w + x] = z[(size_t)y * w + x];
-            z.swap(to);
-        }
-        for (int k = 1; !quick && k <= s.closing; ++k) {
-            ParallelCells(N, threads, [&](size_t c) {
-                const int x = (int)(c % w), y = (int)(c / w);
-                if (x < k || y < k || x >= w - k || y >= d - k || ty[c] == kOut || (ty[c] == kHeld && !s.cross)) return;
-                int64_t v = 0;
-                for (int q = 0; q < 8; ++q) {
-                    const size_t o = (size_t)(y + kDy[q]) * w + x + kDx[q]; const int64_t f = (int64_t)z[c] - z[o];
-                    if (f > 0) v -= ty[o] == kOut ? shed(f, st[c], cr[c], q, s.bend, rm[c]) : give(f, st[c], cr[c], q, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, st[o], cr[o], q, s.bend);
-                }
-                to[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
-            });
-            for (size_t c = 0; c < N; ++c) lo[c] = std::max(0, lo[c] + to[c] - z[c]);
-            z = to;
-        }
-        for (size_t c = 0; c < N; ++c) if (ty[c] != kOut) { const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w; h[g] = z[c]; sed[g] = lo[c]; }
+        m.run(s.closing, threads);
+        for (size_t c = 0; c < N; ++c) if (m.type[c] != kOut) { const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w; h[g] = m.z[c]; sed[g] = m.lo[c]; }
         tClose = now() - t0;
     }
 
@@ -1028,7 +1033,7 @@ struct FineErosion {
                 if (lakes[o] && !body[o]) { body[o] = 1; go.push_back(o); }
             }
         }
-        const int edge = s.closing + 3; // the closing pass and its ring stay in the window
+        const int edge = closeRing() + 2; // the closing pass and its ring stay in the window
         const int X0 = std::max(x0, std::min(edge, fx)), Y0 = std::max(y0, std::min(edge, fy)), X1 = std::min(x1, std::max(W - edge, fx + fw)), Y1 = std::min(y1, std::max(D - edge, fy + fh));
         const bool more = X0 < fx || Y0 < fy || X1 > fx + fw || Y1 > fy + fh;
         if (!more && (X0 > x0 || Y0 > y0 || X1 < x1 || Y1 < y1)) printf("%s: standing water of the box runs out over the margin: it depends on the area asked for\n", s.name.c_str());
@@ -1410,7 +1415,7 @@ inline void Fine(const Tile& t) {
 
 inline Layer FineLayer() {
     const FineSettings s;
-    Layer l; l.name = "fine10"; l.version = 10; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
+    Layer l; l.name = "fine10"; l.version = 11; l.cell = 10; l.halo = FineErosion::kMargin / 10; l.kind = Kind::Solve; l.cpu = Fine;
     l.in = { "height", "water", "area", "down", "lake", "uplift", "rain", "deep" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
