@@ -2970,7 +2970,11 @@ void Site::dropBasins() {
 
 // (#6047) The ring's side of it: takeUm and pourUm on the window, the store written directly, so the window, the count, the
 // store and the ledger stay exact.
+int64_t gDiagEdgeNetUm = 0; // diag: net water the window got at its edge
+static bool sDiagInEdge = false;
+
 void Site::evenEdge() {
+    sDiagInEdge = true;
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window, L = W + 2 * kEdgeReach;
     if (basinsStale) dropBasins();
@@ -3076,6 +3080,7 @@ void Site::evenEdge() {
     for (size_t id = 0; id < basins.size(); ++id) // what a drain poured back
         if (basins[id]) flush((int)id);
     edgeMs = MsSince(start);
+    sDiagInEdge = false;
 }
 
 int64_t Site::receiveDrop(int i0, int j0, int i1, int j1, int32_t depthUm) {
@@ -3143,6 +3148,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
         const size_t q = (size_t)y * cfg.window + x;
         const int64_t sim = h->takeUm(x, y, um), deep = std::min(um - sim, counted[q]);
         if (sim + deep == 0) return 0;
+        if (sDiagInEdge) gDiagEdgeNetUm -= sim + deep;
         ++changes;
         counted[q] -= deep;
         countedSum -= deep;
@@ -3176,6 +3182,7 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
         counted[q] += all - sim;
         countedSum += all - sim;
         past.edits += all - sim;
+        if (sDiagInEdge) gDiagEdgeNetUm += all;
         settle(x, y);
         return all;
     }
