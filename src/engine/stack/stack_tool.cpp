@@ -221,6 +221,54 @@ TEST(Stack, GiveAndShedAsByPlainDivision) {
     EXPECT_EQ(differ, 0u); EXPECT_GT(bent, 10000u);
 }
 
+// The closing sweeps (board 14128): a wall of 60 to 75 degrees between flat ground above and below. The rock under thin soil falls no
+// more than the same rock without soil, apart from the soil's depth (and the whole mm); deep loose ground moves as loose ground all the way.
+TEST(Stack, ClosingMovesSoilNotTheRockUnderIt) {
+    const int W = 60, D = 150, sweeps = 8; const size_t N = (size_t)W * D;
+    auto any = [](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)c * 16 + what) * (uint64_t)most) >> 32); };
+    auto onWall = [](size_t c) { return (int)(c % W) >= 26 && (int)(c % W) < 34; };
+    // what: 0 bare; 1 soil everywhere, 2 on the wall, 3 on one node in five there
+    auto wall = [&](int what, int32_t soil) {
+        FineErosion::Closing m; m.size(W, D); m.bend = 110; m.looseStand = 6000; m.looseCreep = 1095;
+        for (size_t c = 0; c < N; ++c) {
+            const int x = (int)(c % W), y = (int)(c / W), fall = 17000 + y * 130; // mm a node: 60 degrees at one end, 75 at the other
+            m.z[c] = std::clamp(34 - x, 0, 8) * fall + any(c, 0, 3000); m.stand[c] = 13700 + any(c, 1, 3000); m.creep[c] = 500;
+            m.lo[c] = what == 1 || (what == 2 && onWall(c)) || (what == 3 && onWall(c) && !any(c, 2, 5)) ? soil : 0; m.z[c] += m.lo[c];
+        }
+        return m;
+    };
+    auto rock = [](const FineErosion::Closing& m, size_t c) { return m.z[c] - m.lo[c]; };
+    auto inside = [&](size_t c) { const int x = (int)(c % W), y = (int)(c / W); return x >= 2 * sweeps && y >= 2 * sweeps && x < W - 2 * sweeps && y < D - 2 * sweeps; };
+    FineErosion::Closing bare = wall(0, 0); const FineErosion::Closing before = bare; bare.run(sweeps, 1);
+    int32_t bareMost = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) bareMost = std::max(bareMost, before.z[c] - rock(bare, c));
+    EXPECT_GT(bareMost, 1000); // the wall is steep enough for the rock's own rule to work on it
+    for (int what = 1; what <= 3; ++what) for (const int32_t soil : { 1, 300, 499, 501, 780, 2070 }) {
+        FineErosion::Closing m = wall(what, soil), many = m; m.run(sweeps, 1); many.run(sweeps, 7);
+        EXPECT_EQ(m.z, many.z); EXPECT_EQ(m.lo, many.lo);
+        size_t deeper = 0; int32_t most = INT32_MIN;
+        for (size_t c = 0; c < N; ++c) if (inside(c)) { const int32_t more = rock(bare, c) - rock(m, c); deeper += more > soil + sweeps; /* a mm a sweep: the shares are cut off to whole ones */ most = std::max(most, more); }
+        EXPECT_EQ(deeper, 0u) << "soil " << soil << " mm, placed " << what << ": the rock falls up to " << most << " mm more than without it";
+    }
+    // As it was, with the whole wall counted as loose ground for its 0.78 m of soil: the case tells the two apart.
+    FineErosion::Closing old = wall(2, 780);
+    for (size_t c = 0; c < N; ++c) if (onWall(c)) { old.stand[c] = old.looseStand; old.creep[c] = old.looseCreep; }
+    old.lo.assign(N, 0); old.run(sweeps, 1);
+    int32_t oldMore = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) oldMore = std::max(oldMore, bare.z[c] - old.z[c]);
+    EXPECT_GT(oldMore, 5000);
+    // Loose far down: as ground that is loose all through, by the loose rule alone.
+    FineErosion::Closing deep = wall(1, 500000); std::vector<int32_t> z(deep.z), to(z); deep.run(sweeps, 3);
+    for (int k = 1; k <= sweeps; ++k) {
+        for (int y = k; y < D - k; ++y) for (int x = k; x < W - k; ++x) {
+            const size_t c = (size_t)y * W + x; int64_t v = z[c];
+            for (int q = 0; q < 8; ++q) { const int64_t f = (int64_t)z[c] - z[c + (ptrdiff_t)FineErosion::kDy[q] * W + FineErosion::kDx[q]]; v += f > 0 ? -FineErosion::give(f, 6000, 1095, q, 110) : f < 0 ? FineErosion::give(-f, 6000, 1095, q, 110) : 0; }
+            to[c] = (int32_t)v;
+        }
+        z = to;
+    }
+    size_t differ = 0; for (size_t c = 0; c < N; ++c) differ += inside(c) && deep.z[c] != z[c];
+    EXPECT_EQ(differ, 0u);
+}
+
 TEST(Stack, QuickRockAsRockHard) {
     size_t quick = 0, differ = 0;
     for (uint64_t n = 0; n < 200000; ++n) {
@@ -243,7 +291,8 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
 }
 
 // Layer fine10 has the same bytes at every vector level of its sweeps (AVX2, SSE2, plain), on every machine and compiler: the
-// numbers are those of the pass before the sweeps were written for vectors (15fa4e177). A change of the layer changes them.
+// numbers are those of the pass before the sweeps were written for vectors (15fa4e177); height and loose ground were recorded
+// again with the closing sweeps' loose-depth rule (#6620). A change of the layer changes them.
 TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
     Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
     const int was = SweepVectors();
@@ -251,8 +300,8 @@ TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
         SweepVectors() = vectors;
         const Result r = stack::Run(ThinStack(), c);
         ASSERT_TRUE(r.ok) << r.error;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x78fcfa51c3a1fadfull) << "vectors " << vectors;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0xa1ebed6152f20230ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x3e6cfb3811e9f147ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0x5b95302a709e6066ull) << "vectors " << vectors;
         EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x00f6a15b2fb6fcdaull) << "vectors " << vectors;
     }
     SweepVectors() = was;
@@ -380,10 +429,21 @@ TEST(Stack, NoReachHasGroundOffTheWorld) {
 
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
+// Settings of the river pass: Linux runs the game's (GameRiverPass) on all five seeds, and seed 7 once more at the old ones
+// (100 river steps, 8 ground steps, 24 sweeps): at the game's settings the check does not catch mouths=0 on seed 7, at the old
+// ones it does. Windows runs the old ones only, for CI time: the result is meant to be the same there, and Linux covers the new.
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
-    struct Place { uint64_t seed; int64_t x, y; };
-    for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
+    struct Place { uint64_t seed; int64_t x, y; bool old = false; };
+    std::vector<Place> places{ { 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } };
+#ifdef _WIN32
+    for (Place& p : places) p.old = true;
+#else
+    places.push_back({ 7, 10350, 6670, true });
+#endif
+    for (const Place& p : places) {
         if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // one seed of the five, to fit a time limit; unset: all
+        SCOPED_TRACE(p.old ? "river pass at the old settings" : "river pass at the game's settings");
+        printf("join, seed %llu: river pass at the %s settings\n", (unsigned long long)p.seed, p.old ? "old" : "game's");
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
         std::vector<Layer> list = ThinStack();
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
@@ -394,8 +454,10 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             for (int64_t y = 5750; y <= 5950; y += 25) for (int64_t x = 10375; x <= 10575; x += 25) most = std::max(most, r.fields.at("rivers25.lake").at(x / 25, y / 25));
             EXPECT_LT(most, 3000) << "a hollow below the fall";
         }
-        MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
-        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        MovingSettings mv; mv.atX = p.x; mv.atY = p.y;
+        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.atX = p.x; m.s.atY = p.y;
+        if (p.old) { mv.steps = 100; m.s.steps = 8; m.s.sweeps = 24; }
+        else GameRiverPass(mv, m.s);
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
