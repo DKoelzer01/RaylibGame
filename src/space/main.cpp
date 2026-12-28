@@ -6,7 +6,6 @@
 #include <sstream>
 #include <cstring>
 #include <raylib.h>
-#include "stack/fine_gpu.h"
 #include <string>
 #include <vector>
 #include <random>
@@ -2643,7 +2642,6 @@ int main(int argc, char** argv)
         }
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--test-terrain-gpu") {
-            if (const char* fine = getenv("RAYLIBGAME_STACK_GPU"); fine && strcmp(fine, "0")) return StackFineGpuTrial(fine); // (#2516) the terrain stack's 10 m pass on the card
             const PlanetField::RawRocks raw; // (#5829) the shader knows no building footprints
             // Plan 6 step 3 (#146): the GPU port of the height map (resources/compute/terrain.glsl) against
             // PlanetField::elevationBase over 1M points: random directions (half near the start, half anywhere)

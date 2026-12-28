@@ -344,6 +344,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(stacksim PRIVATE -O3 -ffp-contract=off -Wall -Wno-missing-braces)
     target_link_libraries(stacksim PRIVATE Threads::Threads)
     set_target_properties(stacksim PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+    # (#2516, board 14080) stackgpu: the trial of the 10 m pass on the graphics card (fine_gpu.cpp); needs the engine's compute shaders.
+    add_executable(stackgpu EXCLUDE_FROM_ALL src/engine/stack/fine_gpu.cpp src/engine/stack/frame.cpp)
+    target_compile_definitions(stackgpu PRIVATE STACKGPU=1 RAYLIBGAME_UNIT_TESTS=1)
+    target_compile_options(stackgpu PRIVATE -O3 -ffp-contract=off -Wall -Wno-missing-braces)
+    target_link_libraries(stackgpu PRIVATE engine Threads::Threads)
+    set_target_properties(stackgpu PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
 endif()
 
 option(RAYLIBGAME_UNIT_TESTS "Build the game_tests unit test exe (GoogleTest, fetched at a pinned version)" ON)

@@ -1,9 +1,11 @@
-// (#2516, board 14080) See fine_gpu.h. The shaders are resources/compute/stack_fine_*.comp.
-#include "fine_gpu.h"
+// (#2516, board 14080) TRIAL: the steps of the 10 m pass (fine_erosion.h) on the graphics card. The shaders are
+// resources/compute/stack_fine_*.comp.
+#ifdef STACKGPU // a program of its own (--target stackgpu); nothing of it is in the game
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <raylib.h>
 #include "external/glad.h"
 #include "../gpucompute.h"
 #include "fine_erosion.h"
@@ -160,15 +162,21 @@ void Trial(FineErosion& m) {
 } // namespace
 } // namespace stack
 
-int StackFineGpuTrial(const char* what) {
+// stackgpu <km> <world km> <seed> <CPU threads> <step to look at pass by pass, -1: none> <timed runs>. Runs fine10 on the CPU,
+// then its steps on the card (the flood's levels come from the CPU run), then the rest on the CPU, and compares every whole
+// number. Ends with 0 where all are the same.
+int main(int argc, char** argv) {
     using namespace stack;
-    int km = 20, world = 24, seed = 42, threads = 8;
-    sscanf(what, "%d,%d,%d,%d,%d,%d", &km, &world, &seed, &threads, &lookAt, &timedRuns);
+    int v[6] = { 20, 24, 42, 8, -1, 3 }; for (int k = 1; k < argc && k <= 6; ++k) v[k - 1] = atoi(argv[k]);
+    lookAt = v[4]; timedRuns = v[5]; setvbuf(stdout, nullptr, _IOLBF, 0);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN); InitWindow(320, 180, "stackgpu");
     if (!Compute_Available()) { printf("GPUFINE: no compute shaders here\n"); return 1; }
-    ToolOptions o; o.km = km; o.worldKm = world; o.seed = (uint64_t)seed; o.threads = threads; o.dir.clear(); o.set = { { "fine10.cornerpass", 1 } };
+    ToolOptions o; o.km = v[0]; o.worldKm = v[1]; o.seed = (uint64_t)v[2]; o.threads = v[3]; o.dir.clear(); o.set = { { "fine10.cornerpass", 1 } };
     std::vector<Layer> list = ToolList("thin"); Cures(list, o);
     FineElsewhere() = Trial; const Result r = Run(list, ToolConfig(o)); FineElsewhere() = nullptr;
     if (!r.ok) { printf("GPUFINE: %s\n", r.error.c_str()); return 1; }
-    printf("GPUFINE: seed %d, %d km, world %d km, cornerpass 1: %s; windows given back to the CPU: %d\n", seed, km, world, allSame ? "every whole number the same" : "NOT THE SAME", fallen);
+    printf("GPUFINE: seed %d, %d km, world %d km, cornerpass 1: %s; windows given back to the CPU: %d\n", v[2], v[0], v[1], allSame ? "every whole number the same" : "NOT THE SAME", fallen);
+    CloseWindow();
     return allSame ? 0 : 1;
 }
+#endif
