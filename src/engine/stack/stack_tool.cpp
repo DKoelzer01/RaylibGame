@@ -345,6 +345,7 @@ TEST(Stack, ReachesShareNoGround) {
             if (a.cut) { ++atJoin; const int32_t z = MovingRiver::Drawn(r, v.chain.back()); if (z == INT32_MIN) ++undrawn; else check(z, false); }
         }
         printf("reaches, seed %llu: %d move; %d ends at lakes, %d at a bigger reach's ground (%zu with no drawn water there), %zu off the common level; the end's own bed was up to %.2f m off it; a lake's record levels spread up to %.3f m\n", (unsigned long long)seed, moving, atLake, atJoin, undrawn, off, own / 1000.0, spread / 1000.0);
+        EXPECT_GT(moving, 0) << seed;
         EXPECT_EQ(twice, 0u) << seed; EXPECT_EQ(drowned, 0u) << seed; EXPECT_EQ(off, 0u) << seed; EXPECT_EQ(undrawn, 0u) << seed;
     }
 }
@@ -441,8 +442,10 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
 #else
     places.push_back({ 7, 10350, 6670, true });
 #endif
+    int ran = 0;
     for (const Place& p : places) {
         if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // one seed of the five, to fit a time limit; unset: all
+        ++ran;
         SCOPED_TRACE(p.old ? "river pass at the old settings" : "river pass at the game's settings");
         printf("join, seed %llu: river pass at the %s settings\n", (unsigned long long)p.seed, p.old ? "old" : "game's");
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
@@ -575,6 +578,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         // seed 7's river falls 92 m in 95 m on a hard bed; the start levels, meaned across it, left 43 m in 100 m
         if (p.seed == 7) EXPECT_GE(steepest(m.river, 1000000), 70000) << "the fall was spread";
     }
+    EXPECT_GT(ran, 0) << "no place ran: STACK_SEED must be one of 7, 42, 1234, 2024, 3";
 }
 
 // A reach that moved keeps its bed to itself (board 14135): weather5 cuts inside the moved river's water only, so no dry node beside it
