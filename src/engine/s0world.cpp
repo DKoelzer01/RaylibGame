@@ -6163,6 +6163,23 @@ TEST(S0World, Diag6551) {
                        [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }());
                 fflush(stdout);
             }
+            // DIAG (#6551): once a second, the five columns with the most counted water
+            if (std::getenv("D6551_PERSEC") && std::fmod(t + 1e-6, 1.0) < 0.05) {
+                std::vector<std::pair<int64_t, std::array<int, 2>>> most;
+                double all = 0;
+                int n = 0;
+                for (int y = 0; y < W0; ++y)
+                    for (int x = 0; x < W0; ++x)
+                        if (const int64_t c = s.countedUm(s.originX() + x, s.originY() + y); c > 0) most.push_back({ c, { x, y } }), all += c * 1e-6, ++n;
+                std::sort(most.begin(), most.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                printf("D6551P t %.0f total columns %d counted %.1f m\n", t, n, all);
+                for (size_t r = 0; r < most.size() && r < 5; ++r) {
+                    const int x = most[r].second[0], y = most[r].second[1], i = s.originX() + x, j = s.originY() + y;
+                    printf("D6551P t %.0f col %d,%d rank %zu counted %.1f water %.1f bed %.2f box %d cellared %d cellar %.1f under %.1f\n", t, i, j, r + 1, most[r].first * 1e-6,
+                           h.columnWaterUm(x, y) * 1e-6, h.bedUm(x, y) * 1e-6, h.boxAt(x, y), (int)h.cellared(x, y), s.cellarUm(i, j) * 1e-6, s.underUm(i, j) * 1e-6);
+                }
+                fflush(stdout);
+            }
             if (raw > 100 && !dumped) {
                 dumped = true;
                 const int i = s.originX() + rx, j = s.originY() + ry, b = h.boxAt(rx, ry);
