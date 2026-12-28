@@ -1167,16 +1167,48 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         if (fall && may) falls.push_back(b);
     }
     std::stable_sort(falls.begin(), falls.end(), [&](size_t a, size_t b) { return boxes[a].grownAt < boxes[b].grownAt; });
+    // the 8-connected groups of todo's tiles that pass `in`, in tile order
+    auto groups = [&](auto&& in, auto&& fn) {
+        std::vector<int> group, stack;
+        for (int t0 = 0; t0 < TX * TY; ++t0) {
+            if (!todo[t0] || !in(t0)) continue;
+            group.clear();
+            stack.assign(1, t0);
+            todo[t0] = 0;
+            while (!stack.empty()) {
+                const int t = stack.back();
+                stack.pop_back();
+                group.push_back(t);
+                for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
+                    for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a)
+                        if (todo[b * TX + a] && in(b * TX + a)) { todo[b * TX + a] = 0; stack.push_back(b * TX + a); }
+            }
+            fn(group);
+        }
+    };
+    // the tiles of the groups that hold a fall: only there, or with a fall's box standing, are the events served apart
+    std::vector<uint8_t> byFall(is3.size(), falls.empty() ? 0 : 1);
+    if (!mask.lastEdits().empty()) {
+        const std::vector<uint8_t> was = todo;
+        groups([](int) { return true; }, [&](const std::vector<int>& group) {
+            bool fall = false;
+            for (int t : group) fall = fall || (mask.why(t) & WhyG2);
+            for (int t : group) byFall[t] = byFall[t] || fall;
+        });
+        todo = was;
+    }
     for (const TierMask::Edit& e : mask.lastEdits()) {
         std::vector<int> own;
-        bool asks = false;
+        bool asks = false, apart = false;
         for (int y = std::max(0, e.j0) / S; y <= std::min(g.ny() - 1, e.j1) / S; ++y)
             for (int x = std::max(0, e.i0) / S; x <= std::min(g.nx() - 1, e.i1) / S; ++x) {
                 const int t = y * TX + x;
                 if (!todo[t] && !is3[t]) continue;
                 own.push_back(t);
                 asks = asks || todo[t];
+                apart = apart || byFall[t];
             }
+        if (!apart) continue;                             // no fall in play: with its group, below
         std::vector<uint8_t> with = is3;
         for (int t : own) with[t] = 1;
         if (asks) {
@@ -1220,25 +1252,6 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         is3 = std::move(with);
         for (int t : own) mine[t] = 1, todo[t] = 0;
     }
-    // the 8-connected groups of todo's tiles that pass `in`, in tile order
-    auto groups = [&](auto&& in, auto&& fn) {
-        std::vector<int> group, stack;
-        for (int t0 = 0; t0 < TX * TY; ++t0) {
-            if (!todo[t0] || !in(t0)) continue;
-            group.clear();
-            stack.assign(1, t0);
-            todo[t0] = 0;
-            while (!stack.empty()) {
-                const int t = stack.back();
-                stack.pop_back();
-                group.push_back(t);
-                for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
-                    for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a)
-                        if (todo[b * TX + a] && in(b * TX + a)) { todo[b * TX + a] = 0; stack.push_back(b * TX + a); }
-            }
-            fn(group);
-        }
-    };
     auto whole = [&](const std::vector<int>& group) {
         std::vector<uint8_t> with = is3;
         for (int t : group) with[t] = 1;
@@ -1246,7 +1259,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         is3 = std::move(with);
         return true;
     };
-    groups([&](int t) { return (mask.why(t) & WhyEvent) != 0; }, [&](const std::vector<int>& group) {
+    groups([&](int t) { return (mask.why(t) & WhyEvent) && byFall[t]; }, [&](const std::vector<int>& group) {
         if (!whole(group))
             for (int t : group) refusedT[t] = !is3[t];
     });

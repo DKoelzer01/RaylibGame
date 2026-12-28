@@ -70,7 +70,7 @@
 //   never a box with a roofed column (2D has no roof) and none whose room is not needed. With the cap used up the
 //   opening under the water stays shut (ColumnsDone::shut)
 //   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
-// - (#6588) What joins an over-full region: first the tiles of each event's own columns (a box with a fall and no roof is
+// - (#6588) What joins an over-full region, where a fall is in play (in the group, or a fall's box standing): first the tiles of each event's own columns (a box with a fall and no roof is
 //   dropped for them if that is what it takes), then the other tiles of the events, group by group, then the rest. A group
 //   with a fall that does not fit whole is served fall by fall, the strongest first (discharge x drop, then tile index),
 //   each with its halo; what is left stays 2D by choice. Only tiles still in 2D are ranked, so a served one never loses its
