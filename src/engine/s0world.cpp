@@ -2197,6 +2197,7 @@ bool Underwater(Scene& world, Vector3 renderPoint) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "s0profile.h"
 #include "scene.h"
+#include "swe3d_cgate.h"
 
 void WorldLoadDoneForTest(); // world.cpp
 #include <gtest/gtest.h>
@@ -5936,7 +5937,8 @@ TEST(S0World, Diag6551) {
     const std::vector<V> allCases = { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } };
     std::vector<V> cases = allCases;
     if (const char* onlyCase = std::getenv("D6551_CASE")) { const int idx = std::atoi(onlyCase); if (idx >= 0 && idx < (int)allCases.size()) cases = { allCases[idx] }; else cases.clear(); }
-    const int wallSec = (const char* w = std::getenv("D6504_WALL")) ? std::atoi(w) : 780;
+    const char* wallEnv = std::getenv("D6504_WALL");
+    const int wallSec = wallEnv ? std::atoi(wallEnv) : 780;
     for (const V v : cases) {
         const int64_t unconverged0 = swe::gCGate.unconverged.load();
         const auto runStart = std::chrono::steady_clock::now();
@@ -6183,6 +6185,233 @@ TEST(S0World, ARegionInOpenSeaHasItsSeaAtSeaLevel) {
         }
         EXPECT_TRUE(found) << seed;
         EXPECT_GT(raised, 0) << seed;
+    }
+}
+
+// DIAG (#6504): measure only, not for merge. A dug room R m under the bed of a flat synthetic lake of D m (three r3
+// spheres, centres R m down) with a hole (r2 upright shaft) from it up into the lake. D6504_TUNNEL: plus a dead-end side
+// tunnel off the room. Three starts: the hole at three columns.
+TEST(S0World, Diag6504Depth) {
+    const OnlyEnv only;
+    struct V { const char* name; int room; int sx, sy; };
+    const char* env = std::getenv("D6504_LAKE");
+    const int D = env ? std::atoi(env) : 5;
+    const bool tunnel = std::getenv("D6504_TUNNEL") != nullptr;
+    const char* startOnly = std::getenv("D6504_START");
+    const char* wallEnv = std::getenv("D6504_WALL");
+    const int wallSec = wallEnv ? std::atoi(wallEnv) : 780;
+    std::vector<V> variants;
+    for (const int R : { 5, 10, 20, 40 })
+        if (const char* only = std::getenv("D6504_ROOM"); !only || std::atoi(only) == R)
+            for (const V cand : { V{ "a", R, 0, 0 }, V{ "b", R, 1, 0 }, V{ "c", R, 0, 1 } })
+                if (!startOnly || std::strcmp(startOnly, cand.name) == 0) variants.push_back(cand);
+    for (const V v : variants) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        const int ci = kMid + 4, cj = kMid;
+        static int lakeUm;
+        lakeUm = D * 1000000;
+        constexpr double kBed = 48.0;
+        auto ground = [](int, int) {
+            Column c;
+            c.bedUm = 48000000;
+            c.depthUm = lakeUm;
+            return c;
+        };
+        // the solid intervals of column (dx, dy) from the shaft's column; open: the roof is broken
+        auto spans = [&](int dx, int dy, bool open) {
+            std::vector<std::pair<double, double>> cut;
+            auto sphere = [&](double ex, double depth, double r) {
+                const double q = r * r - (dx - ex) * (dx - ex) - (double)dy * dy;
+                if (q > 0.0625) cut.push_back({ kBed - depth - std::sqrt(q), kBed - depth + std::sqrt(q) });
+            };
+            for (int n = 0; n < 3; ++n) sphere(4.0 * n, v.room, 3.0);
+            if (open && (dx - v.sx) * (dx - v.sx) + (dy - v.sy) * (dy - v.sy) < 4) cut.push_back({ kBed - v.room, kBed + 1.0 });
+            if (tunnel && dy == 0 && dx >= -12 && dx <= 0) cut.push_back({ kBed - v.room - 1.0, kBed - v.room + 1.0 });
+            std::sort(cut.begin(), cut.end());
+            std::vector<std::pair<double, double>> solid;
+            double z = 0;
+            for (const auto& [lo, hi] : cut) {
+                if (lo > z && z < kBed) solid.push_back({ z, std::min(lo, kBed) });
+                z = std::max(z, hi);
+            }
+            if (z < kBed) solid.push_back({ z, kBed });
+            return solid;
+        };
+        auto rockOf = [&](bool open) {
+            std::vector<swe::ColumnRock> rock;
+            for (int dx = -13; dx <= 12; ++dx)
+                for (int dy = -4; dy <= 4; ++dy) {
+                    const auto sp = spans(dx, dy, open);
+                    if (sp.size() == 1 && sp[0].second > kBed - 1e-9) continue;
+                    swe::ColumnRock c{ ci + dx, cj + dy, {} };
+                    for (const auto& [lo, hi] : sp) c.solid.push_back({ (int)std::lround(lo * 1e6), (int)std::lround(hi * 1e6) });
+                    rock.push_back(c);
+                }
+            return rock;
+        };
+        const Vector3 home = Player(kMid, (float)(kBed + D + 5));
+        s0world::Reset();
+        s0world::SetMaker(MakerOf(ground, nullptr, 200));
+        auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
+        for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+            s0world::Frame(&a, home, 0.0);
+            s0world::Wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
+        auto step = [&] {
+            s0world::Frame(&a, home, 0.1);
+            s0world::Wait();
+        };
+        step();
+        W()->solid = [](const Planetoid&, Vector3 p) { return Vector3Length(p) - kFloor < 4.0f; };
+        const double lake = kBed + D;
+        const s0sites::Config cfg;
+        const int64_t unconverged0 = swe::gCGate.unconverged.load();
+        const auto runStart = std::chrono::steady_clock::now();
+        auto wallHit = [&] { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= wallSec; };
+        std::vector<double> prev, sealedSurf, lastNow;
+        bool afterHole = false, capLimit = false;
+        int64_t maxCountedUm = 0, massErrMax = 0;
+        // per sample: screen = the published snapshot (what is drawn), films under 0.5 m left out
+        struct M { double rise = -1e9, dip = 0, move = 0, raw = -1e9, ke = 0; int over = 0, rx = 0, ry = 0; };
+        auto measure = [&] {
+            const s0sites::Site& s = *W()->site();
+            const swe::Hybrid& h = *s.window();
+            const s0snap::Snapshot* snap = W()->view().now;
+            const int n = W()->view().window;
+            M m;
+            massErrMax = std::max<int64_t>(massErrMax, std::llabs((long long)s.massErrorUm()));
+            std::vector<double> now((size_t)n * n, std::nan(""));
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x) {
+                    const s0snap::Column& col = snap->col[(size_t)y * n + x];
+                    if (!std::isnan(col.surfM) && col.depthM >= 0.5f) {
+                        now[(size_t)y * n + x] = col.surfM;
+                        const double base = (sealedSurf.size() == (size_t)n * n && !std::isnan(sealedSurf[(size_t)y * n + x])) ? sealedSurf[(size_t)y * n + x] : lake;
+                        const double e = col.surfM - base;
+                        if (e > 1.0) ++m.over;
+                        if (e > m.rise) m.rise = e, m.rx = s.originX() + x - ci, m.ry = s.originY() + y - cj;
+                        m.dip = std::min(m.dip, e);
+                        const double p = prev.empty() ? std::nan("") : prev[(size_t)y * n + x];
+                        if (!std::isnan(p)) m.move = std::max(m.move, std::fabs(e - p));
+                    }
+                    const int i = s.originX() + x, j = s.originY() + y;
+                    maxCountedUm = std::max<int64_t>(maxCountedUm, s.countedUm(i, j));
+                    if (afterHole && s.countedUm(i, j) > 0 && h.columnWaterUm(x, y) + s.countedUm(i, j) > cfg.capUm) capLimit = true;
+                    m.raw = std::max(m.raw, (h.columnWaterUm(x, y) + s.countedUm(i, j)) * 1e-6);
+                    const int b = h.boxAt(x, y);
+                    if (b < 0) continue;
+                    const swe::Cells& cc = *h.cells(b);
+                    const int bi = x - h.boxX(b), bj = y - h.boxY(b);
+                    for (int k = 0; k < cc.nz(); ++k) {
+                        if (cc.solid(bi, bj, k) || cc.fillUm(bi, bj, k) <= 0) continue;
+                        double v2 = 0;
+                        for (int ax = 0; ax < 3; ++ax) { const double u = cc.velE9(bi, bj, k, ax) * 1e-9; v2 += u * u; }
+                        m.ke += cc.fillUm(bi, bj, k) * 1e-6 * v2 / (2 * 9.81);
+                    }
+                }
+            lastNow = now;
+            prev = std::move(now);
+            return m;
+        };
+        auto cellar = [&] {
+            int64_t um = 0;
+            for (int dx = -13; dx <= 12; ++dx)
+                for (int dy = -4; dy <= 4; ++dy) um += W()->site()->cellarUm(ci + dx, cj + dy);
+            return um * 1e-6;
+        };
+        printf("D6504D CASE lake %d room %d start %s tunnel %d\n", D, v.room, v.name, (int)tunnel);
+        step();
+        const int64_t t0 = W()->site()->totalUm();
+        W()->SetColumns(a, swe::RockOf::Ground, rockOf(false));
+        M sealed;
+        bool timedOut = false;
+        for (int f = 0; f < 100; ++f) { step(); if (wallHit()) { timedOut = true; break; } const M m = measure(); sealed.rise = std::max(sealed.rise, m.rise); sealed.over = std::max(sealed.over, m.over); }
+        sealedSurf = lastNow;
+        const int64_t t1 = W()->site()->totalUm();
+        printf("D6504D sealed lake %d room %d %s: 10 s, max rise %.2f, cols>1m %d, total m3 %.1f -> %.1f\n", D, v.room, v.name, sealed.rise, sealed.over, t0 * 1e-6, t1 * 1e-6);
+        if (timedOut) {
+            printf("D6504T ROW depth lake %d room %d start %s tunnel %d | first5 %.2f after5 %.2f | massErr %lld unconverged %lld | counted max %.1f cells peak %lld refused %lld boxes %d | NOT FINISHED at t 10.0\n",
+                   D, v.room, v.name, (int)tunnel, 0.0, 0.0, (long long)massErrMax, (long long)(swe::gCGate.unconverged.load() - unconverged0), maxCountedUm * 1e-6, (long long)0, (long long)W()->site()->window()->capRefusedEdits(), W()->site()->window()->boxCount());
+            fflush(stdout); s0world::Reset(); s0world::SetMaker(nullptr); continue;
+        }
+        W()->SetColumns(a, swe::RockOf::Ground, rockOf(true));
+        afterHole = true;
+        double first5 = -1e9, after5 = -1e9, lastOver = -1, calmFrom = -1, dip = 0, rawAfter = 0, moveEnd = 0, riseEnd = -1e9, keEnd = 0, kePeak = 0;
+        int maxOverCols = 0, ticksOver = 0, maxBoxes = 0;
+        int64_t maxCells = 0;
+        double sec = 0; // the largest column move over the last second
+        constexpr int kN = 1200;
+        for (int f = 1; f <= kN; ++f) {
+            step();
+            if (wallHit()) { timedOut = true; break; }
+            const M m = measure();
+            const double t = f * 0.1;
+            sec = std::max(sec, m.move);
+            {
+                const swe::Hybrid& h = *W()->site()->window();
+                maxBoxes = std::max(maxBoxes, h.boxCount());
+                maxCells = std::max<int64_t>(maxCells, h.cells3());
+            }
+            (t <= 5.0 ? first5 : after5) = std::max(t <= 5.0 ? first5 : after5, m.rise);
+            if (t > 5.0) rawAfter = std::max(rawAfter, m.raw), maxOverCols = std::max(maxOverCols, m.over);
+            if (m.rise > 1.0) lastOver = t, ++ticksOver;
+            dip = std::min(dip, m.dip);
+            kePeak = std::max(kePeak, m.ke);
+            // calm: under 1 m over the lake and no drawn column moving more than 5 cm in 0.1 s, from here on
+            if (m.rise <= 1.0 && m.move <= 0.05) { if (calmFrom < 0) calmFrom = t; }
+            else calmFrom = -1;
+            if (f > kN - 100) moveEnd = std::max(moveEnd, m.move), riseEnd = std::max(riseEnd, m.rise), keEnd = std::max(keEnd, m.ke);
+            if (f % 100 == 0) {
+                printf("D6504D t %5.1f rise %7.2f @(%d,%d) cols>1m %3d dip %6.2f move/0.1s %6.2f rawcol %7.1f ke %9.1f cellar %.1f total %.1f massErr %lld\n",
+                       t, m.rise, m.rx, m.ry, m.over, m.dip, sec, m.raw, m.ke, cellar(), W()->site()->totalUm() * 1e-6, (long long)W()->site()->massErrorUm());
+                sec = 0;
+            }
+        }
+        {
+            const swe::Hybrid& hh = *W()->site()->window();
+            const int64_t refused = hh.capRefusedEdits();
+            const bool limitCells = maxCells >= cfg.tier.maxCells3 || refused > 0;
+            const bool limitBoxes = maxBoxes == 0;
+            std::string verdict;
+            if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
+            else if (limitCells) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
+            else if (limitBoxes) verdict = "FAILED (limit): no 3D box was built";
+            else if (first5 < 3.00 && after5 <= 1.00 && massErrMax == 0) verdict = "PASS";
+            else verdict = "FAIL";
+            if (timedOut) {
+                // sim time of last completed step is not retained; report wall seconds elapsed as t
+                verdict = "NOT FINISHED at t " + std::to_string((long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count());
+            }
+            printf("D6504T ROW depth lake %d room %d start %s tunnel %d | first5 %.2f after5 %.2f | massErr %lld unconverged %lld | counted max %.1f cells peak %lld refused %lld boxes %d | %s\n",
+                   D, v.room, v.name, (int)tunnel, first5 < -1e8 ? 0.0 : first5, after5 < -1e8 ? 0.0 : after5, (long long)massErrMax,
+                   (long long)(swe::gCGate.unconverged.load() - unconverged0), maxCountedUm * 1e-6, (long long)maxCells, (long long)refused, maxBoxes, verdict.c_str());
+            fflush(stdout);
+            if (timedOut) { s0world::Reset(); s0world::SetMaker(nullptr); continue; }
+        }
+        const s0sites::Ledger l = W()->site()->ledger();
+        {
+            const s0sites::Site& s = *W()->site();
+            const swe::Hybrid& h = *s.window();
+            double inMine = 0;
+            for (int dx = -13; dx <= 12; ++dx)
+                for (int dy = -4; dy <= 4; ++dy) {
+                    const int x = ci + dx - s.originX(), y = cj + dy - s.originY();
+                    inMine += (h.columnWaterUm(x, y) + s.countedUm(ci + dx, cj + dy) + s.cellarUm(ci + dx, cj + dy)) * 1e-6 - D;
+                }
+            printf("D6504D BOXES lake %d room %d %s: max boxes %d, max cells %lld, cap refused edits %lld; water over lake depth in the mine columns %.0f m3, bed of hole column %.1f (lake bed %.0f)\n",
+                   D, v.room, v.name, maxBoxes, (long long)maxCells, (long long)h.capRefusedEdits(), inMine,
+                   h.bedUm(ci + v.sx - s.originX(), cj + v.sy - s.originY()) * 1e-6, kBed);
+        }
+        printf("D6504D RESULT lake %d room %d start %s tunnel %d: rise first5s %.2f after5s %.2f; last >1m at %.1f s (%.1f s in all), max cols>1m after5s %d; lowest %.2f; calm from %.1f s; last 10 s rise %.2f move %.3f ke %.1f (peak %.1f); raw col after5s %.1f; total m3 %.1f -> %.1f; gen %.1f left %.1f sunk %.1f evap %.1f; massErr %lld; alarm %d\n",
+               D, v.room, v.name, (int)tunnel, first5, after5, lastOver, ticksOver * 0.1, maxOverCols, dip, calmFrom, riseEnd, moveEnd, keEnd, kePeak, rawAfter, t1 * 1e-6,
+               W()->site()->totalUm() * 1e-6, l.generated * 1e-6, l.leftEdges * 1e-6, l.sunk * 1e-6, l.evaporated * 1e-6,
+               (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
+        fflush(stdout);
+        s0world::Reset();
+        s0world::SetMaker(nullptr);
     }
 }
 #endif
