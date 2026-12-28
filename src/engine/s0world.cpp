@@ -2853,7 +2853,7 @@ TEST(S0World, ABoxOverASealedRoomPutsTheLakeOverItsTunnel) {
     };
     run(4);
     w.SetColumns(a, swe::RockOf::Ground, rock);
-    run(8);
+    for (int k = 0; k < 2; ++k) Lockstep(w, a, home, 0.1);
     const s0sites::Site& s = *w.site();
     auto total = [&] { // every column of the window: its water, its count and its cellar
         int64_t um = 0;
