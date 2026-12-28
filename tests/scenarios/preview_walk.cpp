@@ -398,7 +398,7 @@ SCENARIO("preview/corner") {
         const double ground = f.elevation(f.preview->toDir(x, y, f.radius)), z = f.elevation(f.preview->toDir(x + v.dx, y + v.dy, f.radius));
         static int frames = 0;
         if (c.t < 0.05) { frames = 0; if (!v.up) Stand(c, x + v.dx, y + v.dy, z + 0.3); }
-        if (v.up) { player.flyMode = true; player.position = c.body->toWorld(Local(f, x + v.dx, y + v.dy, ground + v.up)); }
+        if (v.up) { player.flyMode = true; const Vector3 at = c.body->toWorld(Local(f, x + v.dx, y + v.dy, ground + v.up)); player.position = DVec3{ at.x, at.y, at.z }; }
         LookAt(c, x, y, ground);
         if (++frames < 150 || c.t < 4.0 || !WorldIdle()) return false;
         c.grab(v.name);
