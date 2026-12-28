@@ -141,6 +141,10 @@ public:
         one(own.data(), n);
     }
     std::function<void(double)> each;       // after every substep, with its length
+    int64_t outSides(int i, int j, int k) const {                                             // (measuring) water the last substep moved out of a cell sideways
+        const size_t c = at(i, j, k);
+        return -T[0][c] + T[0][c + st[0]] - T[1][c] + T[1][c + st[1]];
+    }
     // (14053 b, measuring) the side faces of one column: what each side feels, speed, water, and what sets the weight
     std::function<void()> atFaces;          // faces solved, transfers made, fills and fc still the substep's start
     struct SideSum { double um = 0, s = 0, sLo = 1e30, sHi = -1e30; int64_t subs = 0, ord = 0, noAir = 0, noDry = 0; };
@@ -1450,6 +1454,8 @@ TEST(Swe3C, StreamSides) {
     for (int old = 1; old >= 0; --old) for (int64_t pour : { 2500, 62500 }) {
         const int nz = 84; CBox c(3, 3, nz, 250); c.maxSweeps = 20000; c.tolUm = 1; c.fullOrdinary = !old;
         int64_t most = 0, mostLow = 0; int full = 0, highest = -1;
+        std::vector<int64_t> left(nz, 0);
+        c.each = [&](double) { for (int k = 0; k < nz; ++k) left[k] += c.outSides(1, 1, k); };
         for (int s = 0; s < 240; ++s) {
             c.addTop(1, 1, nz - 1, pour);
             for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) c.fill(x, y, 0, 0);
@@ -1464,6 +1470,11 @@ TEST(Swe3C, StreamSides) {
         }
         std::printf("[ 4 ] stream sides %s, %lld um a tick: most water outside the middle column above the floor's 1 m %lld um (highest layer %d, source %d), in the floor's 1 m %lld um; full cell-ticks in the column %d\n",
                     old ? "before" : "rule A", (long long)pour, (long long)most, highest, nz - 1, (long long)mostLow, full);
+        int64_t top = 0, mid = 0, floor_ = 0;
+        for (int k = 0; k < nz; ++k) (k >= nz - 4 ? top : k >= 4 ? mid : floor_) += left[k];
+        std::printf("[ 4 ]   water moved sideways out of the middle column, whole run: in the source's 1 m %lld um, between it and the floor's 1 m %lld um (per layer from the top:", (long long)top, (long long)mid);
+        for (int k = nz - 1; k >= nz - 16; --k) std::printf(" %lld", (long long)left[k]);
+        std::printf("), in the floor's 1 m %lld um\n", (long long)floor_);
     }
 }
 
