@@ -265,8 +265,9 @@ void SrcPrint(ScenarioCtx& c) {
         std::snprintf(out, n, "(%d,%d) bed %.3f water %.4f counted %.4f drawn %.3f surf %.3f v %+.2f,%+.2f box %d", i, j, g.floorM + h.bedUm(x, y) * 1e-6,
                       h.columnWaterUm(x, y) * 1e-6, s.countedUm(i, j) * 1e-6, wet ? k.depthM : 0.0f, wet ? floorNow + k.surfM : 0.0, k.velX, k.velY, h.boxAt(x, y));
     };
+    printf("D6504E hash t %lld %016llx\n", t, (unsigned long long)h.stateHashFull());
     char b[256];
-    static const int at[][2] = { { 639, 444 }, { 638, 444 }, { 640, 444 }, { 639, 443 }, { 639, 445 }, { 639, 442 }, { 640, 443 }, { 639, 440 } };
+    static const int at[][2] = { { 639, 444 }, { 638, 444 }, { 640, 444 }, { 639, 443 }, { 639, 445 }, { 639, 442 }, { 640, 443 }, { 639, 440 }, { 668, 387 } };
     for (const auto& q : at) {
         cell(q[0], q[1], b, sizeof b);
         printf("D6504E t %lld since %lld %s\n", t, since, b);
@@ -718,10 +719,13 @@ SCENARIO("diag/s0-6504-gate") {
             std::fflush(nullptr);
             std::_Exit(out.fail() ? 1 : 0);
         }
+        const char* roomsS = std::getenv("RAYLIBGAME_6504_ROOMSAT"); // (board 14338) throwaway
+        if (roomsS && WindowTick() < std::atoll(roomsS)) return false;
+        printf("D6504E rooms at window tick %lld\n", WindowTick());
         Measure(c, true);
         Picture(c, "0before");
         g.mark0 = Tick();
-        if (!std::getenv("RAYLIBGAME_6504_NODIG")) for (float ex : { 0.0f, 4.0f, 8.0f }) Dig(c, 2.0f + 3.0f, ex, 3.0f); // the sealed rooms
+        if (!std::getenv("RAYLIBGAME_6504_NOROOMS")) for (float ex : { 0.0f, 4.0f, 8.0f }) Dig(c, 2.0f + 3.0f, ex, 3.0f); // the sealed rooms
         return true;
     });
     s.step("sealed", 900.0, [](ScenarioCtx& c) {
@@ -731,7 +735,10 @@ SCENARIO("diag/s0-6504-gate") {
         const s0world::World* w = s0world::Active();
         const int n = Tick() - g.mark0;
         c.waitingFor("the sealed rooms");
-        if (n < 200 || (n < 800 && w->waitingBlocks() > 0)) return false;
+        if (const char* at = std::getenv("RAYLIBGAME_6504_ROOFAT") ? std::getenv("RAYLIBGAME_6504_ROOFAT") : nullptr) {
+            if (WindowTick() < std::atoll(at)) return false;
+        } else if (n < 200 || (n < 800 && w->waitingBlocks() > 0))
+            return false;
         printf("D6504G pre-dig peak: drawn %.2f depth %.2f after %d ticks\n", g.drawnPeak, g.depthPeak, n);
         g.drawnPeak = g.depthPeak = -1e9;
         g.firstDrawn = g.lastDrawn = g.firstDepth = g.lastDepth = -1;

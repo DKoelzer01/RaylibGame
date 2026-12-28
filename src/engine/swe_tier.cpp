@@ -1582,6 +1582,36 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 if (const auto it = cellars.find((size_t)j * nx + i); it != cellars.end() && it->second.heldUm > 0)
                     it->second.heldUm -= nc->enterColumnUm(ci, cj, terr.groundK(i, j), terr.lidK(i, j), it->second.heldUm, 0, 0);
             }
+        { // (#6504 board 14318 p.5) throwaway: connected open cells of the opened box holding more than they can
+            const Cells& cl = *nc;
+            const int X = cl.nx(), Y = cl.ny(), Z = cl.nz();
+            std::vector<uint8_t> seen((size_t)X * Y * Z, 0);
+            std::vector<int> todo;
+            long long groups = 0, over = 0, overCells = 0, excess = 0, worst = 0;
+            auto push = [&](int i, int j, int k) {
+                if (i < 0 || j < 0 || k < 0 || i >= X || j >= Y || k >= Z) return;
+                const int q = (k * Y + j) * X + i;
+                if (!seen[(size_t)q] && !cl.solid(i, j, k)) seen[(size_t)q] = 1, todo.push_back(q);
+            };
+            for (int k0 = 0; k0 < Z; ++k0)
+                for (int j0 = 0; j0 < Y; ++j0)
+                    for (int i0 = 0; i0 < X; ++i0) {
+                        push(i0, j0, k0);
+                        if (todo.empty()) continue;
+                        long long held = 0, room = 0, n_ = 0;
+                        while (!todo.empty()) {
+                            const int q = todo.back();
+                            todo.pop_back();
+                            const int i = q % X, j = q / X % Y, k = q / X / Y;
+                            held += cl.fillUm(i, j, k), room += cl.openUm(i, j, k), ++n_;
+                            push(i - 1, j, k), push(i + 1, j, k), push(i, j - 1, k), push(i, j + 1, k), push(i, j, k - 1), push(i, j, k + 1);
+                        }
+                        ++groups;
+                        if (held > room + 1000) ++over, overCells += n_, excess += held - room, worst = std::max(worst, held - room);
+                    }
+            printf("D6504R tick %lld box opened [%d,%d %dx%d]: open-cell groups %lld, over capacity %lld (%lld cells, excess %.3f m3, worst %.3f m3)\n",
+                   (long long)tickN, r.x0, r.y0, X, Y, groups, over, overCells, excess * 1e-6, worst * 1e-6);
+        }
         Box nb;
         nb.r = r;
         // grown: not inside one torn-down box; a box that shrank keeps the time its predecessors last grew
