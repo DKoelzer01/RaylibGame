@@ -590,6 +590,34 @@ SCENARIO("diag/s0-6504-gate") {
         printf("D6504G start seed %u: %s; only %d; hole col (%d,%d) bed %.2f level %.2f depth %.2f; player %.1f m off horizontally, %.1f m over the level; window %d origin (%d,%d) layers %d floor %.2f tick %d\n",
                c.body->seed, g.p.what.c_str(), (int)s0world::Only(), g.kI, g.kJ, g.bed, g.level, g.level - g.bed, off,
                Vector3Length(eye) - f.radius - (float)g.level, W, ox, oy, g.reg.layers, g.floorM, Tick());
+        // (board 14318) throwaway: the 2626 column (668,387) before the dig, then stop
+        if (std::getenv("RAYLIBGAME_6504_COL")) {
+            const RiverNetwork* net = f.rivers();
+            const int at[][2] = { { 668, 387 }, { 656, 392 }, { 662, 389 }, { 639, 403 }, { 639, 444 }, { 594, 493 }, { g.kI, g.kJ } };
+            for (const auto& q : at) {
+                int64_t u = 0, b = 0;
+                const bool held = site.columnWater(q[0], q[1], u, b);
+                const Vector3 d = s0source::ColumnDir(g.reg, q[0], q[1], f.radius);
+                float lv = 0, outside = 1;
+                int lake = -1;
+                const bool inLake = net->lakeAt(d, lv, outside, lake) && outside <= 0.0f;
+                printf("D6504COL (%d,%d) held %d inWindow %d um %lld bedUm %lld ground %.3f water %.3f naturalQ %.4f m3/s lake %d\n", q[0], q[1], (int)held,
+                       (int)(q[0] >= ox && q[0] < ox + W && q[1] >= oy && q[1] < oy + W), (long long)u, (long long)b, g.floorM + b * 1e-6, u * 1e-6,
+                       s0source::NaturalDischargeM3s(f, d), inLake ? lake : -1);
+            }
+            std::ofstream out(kOut + "/col-gen.txt");
+            for (int j = 320; j < 576; ++j)
+                for (int i = 320; i < 768; ++i) {
+                    int64_t u = 0, b = 0;
+                    const bool held = site.columnWater(i, j, u, b);
+                    const double q = s0source::NaturalDischargeM3s(f, s0source::ColumnDir(g.reg, i, j, f.radius));
+                    out << i << ' ' << j << ' ' << u << ' ' << b << ' ' << (int)held << ' ' << q << '\n';
+                }
+            out.close();
+            printf("D6504COL done: floor %.2f tick %d, no dig\n", g.floorM, Tick());
+            std::fflush(nullptr);
+            std::_Exit(out.fail() ? 1 : 0);
+        }
         Measure(c, true);
         Picture(c, "0before");
         g.mark0 = Tick();
