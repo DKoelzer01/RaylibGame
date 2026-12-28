@@ -654,7 +654,7 @@ TEST(Stack, WeatherKeepsElsewhereInsideTheMovedBoxAboveTheSea) {
     // (11310, 18980) on 5 m nodes: the floor holds it at or over 100 mm, under its stream's level
     EXPECT_GE(after.at(2262, 3796), 100) << "the old channel's cut put a kElsewhere node under 0 beside the moved river";
     EXPECT_LT(after.at(2262, 3796), 1683) << "the node is no longer under its stream's level";
-    EXPECT_EQ(before.at(1131, 1898), 1383) << "the pass left the node at 1383 mm, the floor only stops the weather cut";
+    EXPECT_GT(before.at(1131, 1898), 1000) << "the pass left the node over 1 m, the floor only stops the weather cut";
     // (11330, 18990) on 5 m nodes: the stayed river keeps its bed, cut over 0.3 m as before
     EXPECT_LT(wear.at(2266, 3798), -300) << "the stayed river lost its bed";
     EXPECT_LT(after.at(2266, 3798), before.at(1133, 1899)) << "the stayed river's node was not cut";

@@ -33,7 +33,7 @@ inline void Weather(const Tile& t) {
                 const int64_t face = std::clamp<int64_t>((slope - 360) * 1024 / 480, 0, 1024);
                 if (area[c] >= 500 && kind != MovedReach::kGround) {
                     d = -(int32_t)PooledBed(area[c], t.set[5], px, py, t.seed);
-                    if (kind == MovedReach::kStream) d = std::max(d, std::min(0, 100 - h[c])); // (not under 0: there the stream's water was gone)
+                    if (kind == MovedReach::kStream || (kind == MovedReach::kElsewhere && q >= 0)) d = std::max(d, std::min(0, 100 - h[c])); // (not under 0: there the stream's water was gone; same floor inside the moved box, where a kElsewhere node can sit beside the moved river)
                 } else if (face) {
                     // BedHard: the ledges are no contour stripes, their beds wander and come and go (board 11821 item 4)
                     d = (int32_t)((int64_t)(BedHard(rock.at(c), h[c], t.cell, BedAt(px, py, t.seed)) - 550) * t.set[0] / 450 * face / 1024);
