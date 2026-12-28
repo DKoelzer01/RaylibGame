@@ -583,14 +583,14 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
     const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
     MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
-    FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
+    FineErosion m; m.s.river = 1; m.s.box = 5000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
     FineInputs in = FineInputs::Of(r, c); in.move = &mv; ASSERT_TRUE(m.load(in, c)); m.run();
     MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
     std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
     CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
     struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
-    Config box = c; box.area = { v.i0 * 10 + 1000, v.j0 * 10 + 1000, (v.i0 + v.w) * 10 - 1000, (v.j0 + v.h) * 10 - 1000 };
+    Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };
     list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
     const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
     const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
