@@ -170,7 +170,7 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side, feeds; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it; feeds: 1 on a drawn channel held outside the work whose water comes into the unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     std::vector<std::pair<int32_t, int32_t>> steps; // the side rivers' diagonal steps, from node to node down the stream
-    struct Corners { size_t nodes = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<std::pair<int32_t, int32_t>> at; } worn; // at: node, its height before. wearCorners: nodes, mm; the steepest side up from one, permille, after and before, and where
+    struct Corners { size_t nodes = 0, stay = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<std::pair<int32_t, int32_t>> at; } worn; // at: node, its height before. wearCorners: nodes; steps left as they were; mm; the steepest side up from one, permille, after and before, and where
     double tRiver = 0;
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
     double wall = 0, tLabels = 0, tClose = 0; // wall s
@@ -924,13 +924,29 @@ struct FineErosion {
         lo[low] = std::max(0, lo[low] - (z[low] - to)); z[low] = to;
         return low;
     }
+    bool underLake(int32_t g, int32_t z) const { // as the export draws a lake: on the 25 m nodes over 0.5 m deep and those beside them
+        const Field &H = in.all->fields.at("rivers25.height"), &L = *in.L; const int64_t a = FloorDiv((i0 + g % W) * kCell + 12, 25), b = FloorDiv((j0 + g / W) * kCell + 12, 25);
+        for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) if (const int32_t deep = L.at(a + u, b + v); deep > 500 && H.at(a + u, b + v) + deep > z) return true;
+        return false;
+    }
     // The same after the last sweep, at the side rivers of the reaches' units and nowhere else: down to the upper of the step's two beds, all read
-    // from the closed ground, so that order and tile change nothing. A corner that is a side river's own node has its water already.
+    // from the closed ground, so that order and tile change nothing. A corner that is a side river's own node, or under a 25 m lake, has its water
+    // already. One with dry ground beside it that would lie over 0.1 m under the 0.3 m of water on the corner stays: the water would end upright there.
     void wearCorners() {
-        const std::vector<int32_t> was(h); std::vector<int32_t> nodes; std::vector<uint8_t> in(h.size(), 0); worn = {};
-        for (const Left& a : left) in[a.g] = a.type != kOut && area[a.g] < 1000000;
+        const std::vector<int32_t> was(h); std::vector<int32_t> nodes; std::vector<uint8_t> ours(h.size(), 0); worn = {};
+        auto dry = [&](size_t o) { return type[o] != kOut && area[o] < 1000000; };
+        for (const Left& a : left) ours[a.g] = dry(a.g);
         for (const auto& [c, r] : steps) {
-            const int32_t e = WearCorner(was.data(), h.data(), sed.data(), W, c, r, type[r] == kOut ? was[c] : std::max(was[c], was[r]), [&](int32_t low, int32_t) { return in[low] != 0; });
+            const int32_t to = type[r] == kOut ? was[c] : std::max(was[c], was[r]);
+            const int32_t e = WearCorner(was.data(), h.data(), sed.data(), W, c, r, to, [&](int32_t low, int32_t) {
+                if (!ours[low]) return false;
+                bool may = !underLake(low, was[low]); const int x = low % W, y = low / W;
+                for (int k = 0; k < 4 && may; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; may = !dry(o) || was[o] <= 0 || was[o] >= to + 200;
+                }
+                worn.stay += !may; return may;
+            });
             if (e >= 0) nodes.push_back(e);
         }
         std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end()); worn.nodes = nodes.size();

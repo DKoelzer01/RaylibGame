@@ -630,7 +630,7 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
 }
 
 // The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
-// step's two beds, or is a side river's own node; no other node of the window has another height or loose depth than without the rule.
+// step's two beds, or is a side river's own node, or stays (under a lake, or lower dry ground beside it: `stay`, few); no other node of the window has another height or loose depth than without the rule.
 TEST(Stack, SideRiversRunOverTheirCorners) {
     Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
     std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
@@ -649,8 +649,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
         ++steps;
     }
     for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
-    printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it; %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
-    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_EQ(shut, 0u); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
+    printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
+    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_LT(with.worn.stay, was / 5); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
 }
 
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
