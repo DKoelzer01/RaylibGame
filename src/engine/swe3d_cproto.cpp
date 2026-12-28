@@ -682,6 +682,9 @@ private:
         std::printf("\n");
     }
 public:
+    // (14044 p.1, measuring) faces with an empty cell above falling water: the work a 1 g pull of their own does, and the fastest one
+    struct Bare { double e = 0, v = 0; int64_t under = 0; int i = 0, k = 0; } bare;
+    bool bareFace(size_t t) const { const size_t b = t - st[2]; return !sol[t] && !sol[b] && f[t] == 0 && !sup[t] && f[b] > 0 && !sup[b]; }
     void substep(double dt) {
         const double M = 1e-6;
         std::shared_ptr<CBox> pre;
@@ -733,6 +736,11 @@ public:
                     }
                 }
         });
+        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) {
+            const double v0 = us[2][t], v1 = v0 - kGr * dt;
+            bare.e += f[t - st[2]] * 0.5e-6 * (v1 * v1 - v0 * v0) / 2;
+            if (std::fabs(v1) > std::fabs(bare.v)) bare.v = v1, bare.under = f[t - st[2]], bare.i = (int)(t % st[1]) - 1, bare.k = (int)(t / st[2]) - 1;
+        }
         list[0].clear(); list[1].clear();
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = c + st[2];
@@ -1677,10 +1685,12 @@ TEST(Swe3C, Step1Pool) {
     c.hydrostatic();
     CBox flat(X, 1, nz); for (int x = 0; x < X; ++x) for (int k = 0; k < 2; ++k) flat.fill(x, 0, k, 1000000);
     const double eFlat = flat.energy();
-    std::vector<double> e, mv; double at30 = 0, at60 = 0, lake = 0;
+    std::vector<double> e, mv; std::vector<CBox::Bare> bw; double at30 = 0, at60 = 0, lake = 0;
     for (int s = 1; s <= 4000; ++s) {
         if (s <= 400) c.addTop(0, 0, 15, 30000);
+        c.bare = {};
         c.step(25000);
+        if (s > 400) bw.push_back(c.bare);
         double off = 0; lake = 0;
         for (int x = 0; x < X; ++x) { double p = 0; for (int k = 0; k < nz; ++k) p += c.fillM(x, 0, k); off = std::max(off, std::fabs(p - 2)); lake += p / X; }
         const double t = s * 0.025;
@@ -1690,6 +1700,14 @@ TEST(Swe3C, Step1Pool) {
         if (s % 400 == 0) std::printf("[ P1 ] pool t %.0f: a column off %.4f m, energy over rest %.4f, moving %.4f\n", t, off, c.energy() - eFlat, c.kinetic());
     }
     const double worst = WorstRise(e, mv);
+    {   // (14044 p.1) the worst window, and what the bare faces' own pull added in it
+        size_t wa = 0, wb = 1; double w = -1e18;
+        for (size_t a = 0; a < e.size(); ++a) for (size_t b = a + 1; b < e.size() && b <= a + 400; ++b) if (e[b] - e[a] - (0.001 * mv[a] + 0.001) > w) w = e[b] - e[a] - (0.001 * mv[a] + 0.001), wa = a, wb = b;
+        double add = 0; CBox::Bare top;
+        for (size_t i = wa + 1; i <= wb; ++i) { add += bw[i].e; if (std::fabs(bw[i].v) > std::fabs(top.v)) top = bw[i]; }
+        std::printf("[ B ] pool worst window t %.3f..%.3f s: rise %+.6f (allowed %.6f), added by bare faces' own pull %+.6f; fastest of them %.1f m/s over %lld um at x %d k %d\n",
+                    (wa + 401) * 0.025, (wb + 401) * 0.025, e[wb] - e[wa], 0.001 * mv[wa] + 0.001, add, top.v, (long long)top.under, top.i, top.k);
+    }
     std::printf("[ P1 ] pool: off 30 s after the pour %.4f (<= 0.30), 60 s after %.4f (<= 0.25), lake %.5f (2.000), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
                 at30, at60, lake, worst, (long long)(c.total() - 24000000));
     std::fflush(stdout);
