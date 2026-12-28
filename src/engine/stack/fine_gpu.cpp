@@ -155,6 +155,7 @@ struct Steps { // one run of all steps
 // PROBE 4: what the driver says of the buffers' places, each text once.
 std::set<std::string> said; const char* sayWhen = "set-up";
 void Say(GLenum, GLenum type, GLuint id, GLenum, GLsizei, const GLchar* text, const void*) {
+    if (id == 131185 && !strstr(text, "HOST") && !strstr(text, "SYSTEM") && !strstr(text, "DMA")) return; // "in VIDEO memory": the good case
     if (said.size() < 150 && said.insert(text).second) printf("GPUDIAG place %d: 4 driver, %s, type %x id %u: %s\n", place, sayWhen, type, id, text);
 }
 void Room(const char* when) { // GL_NVX_gpu_memory_info, KB: free now, evictions, evicted
