@@ -585,7 +585,8 @@ private:
                 if (nf < fad[t] - 1e-6) { ++changed; if (apply) fad[t] = nf; }
             }
             if (gate[t] && pb > 0) {
-                double s; const double T_ = faceT(2, t, s), sh_ = std::min(1.0, T_ / (freeS(t) * tau));
+                double s; const double T_ = faceT(2, t, s), fr = freeS(t);      // fr may have gone below 0 with the fall share: then nothing was held back
+                const double sh_ = fr > 0 ? std::min(1.0, T_ / (fr * tau)) : 1;
                 if (T_ > 0 && (gate[t] == 1 || sh_ > shr[t] + 1e-6)) {
                     ++changed;
                     if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[b]) { Y[b] = std::max(0.0, Y[b] - cap); lvl[b] = 0; } dec[b] = 1; }
@@ -617,6 +618,24 @@ public:
                     us[0][c], (long long)T[0][c], us[2][c], (long long)T[2][c], sol[c - st[2]] ? 0 : 1.0 * (sup[c] ? 1 : 0), u[0][c], u[2][c], own[c], tr[2][c]);
     }
 private:
+    void seeStuck(int round, int sweeps, double worst) {                      // (measuring) the cells a round could not solve
+        const std::vector<double> keep = Y;
+        std::vector<std::pair<double, size_t>> w;
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) { const double r = relaxFixed(c, 1); Y[c] = keep[c]; if (r > tolUm) w.push_back({ -r, c }); }
+        std::sort(w.begin(), w.end());
+        std::printf("[ X ] substep %lld round %d: %d sweeps, leftover %.3f um, cells over the limit %zu\n", (long long)subs + 1, round, sweeps, worst, w.size());
+        for (size_t i = 0; i < w.size() && i < 6; ++i) {
+            const size_t c = w[i].second;
+            std::printf("[ X ]  leftover %.3f:\n", -w[i].first);
+            for (size_t e : { c, c - st[2], c + st[2], c - 1, c + 1, c - st[1], c + st[1] }) {
+                if (sol[e]) { std::printf("[ X ]     rock\n"); continue; }
+                double z; const double t = sol[e - st[2]] ? 0 : faceT(2, e, z), up = sol[e + st[2]] ? 0 : faceT(2, e + st[2], z);
+                std::printf("[ X ]     %d,%d,%d f %lld cc %.0f sup %d %s dec %d gate %d share %.4g free %.6f D %.0f off %.0f fad %.3f Y %.8g | T below %.3f above %.3f, x %.3f %.3f, y %.3f %.3f\n", (int)(e % st[1]) - 1, (int)(e % st[2] / st[1]) - 1, (int)(e / st[2]) - 1, (long long)f[e], cc[e], sup[e], lvl[e] ? "level" : "press", dec[e], gate[e], shr[e], sol[e - st[2]] ? 0 : freeS(e), D[e], off[e], fad[e], Y[e], t, up,
+                            shut(0, e) ? 0 : faceT(0, e, z), shut(0, e + 1) ? 0 : faceT(0, e + 1, z), shut(1, e) ? 0 : faceT(1, e, z), shut(1, e + st[1]) ? 0 : faceT(1, e + st[1], z));
+            }
+        }
+        std::fflush(stdout);
+    }
     int solveFixed() {
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
@@ -654,6 +673,7 @@ private:
                 if (worst <= tolUm) break;
             }
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
+            if (worst > tolUm && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
             if (worst > tolUm) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
             if (round == 2) { fx.pending = decide(false); break; }
             if (decide(true) == 0) break;
@@ -1829,7 +1849,7 @@ TEST(Swe3C, Mine42) {
     const int nz = (int)std::ceil(level) + kAir - k0;
     CBox c(kMn, kMn, nz);
     c.maxSweeps = 20000; c.tolUm = 1;                          // converged, as step 1's limit runs
-    if (!std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE")) c.maxSweeps = 1000000;   // as many as needed (14019 p.3)
+    if (!std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE")) c.maxSweeps = std::getenv("MINE42_DIAG") ? 20000 : 1000000;   // as many as needed (14019 p.3)
     c.fixedSys = !std::getenv("MINE42_DUMPS") && !std::getenv("CPROTO_ALONE");   // those two look at the sweeps of before
     JobSystem js(5); c.js = &js;
     auto build = [&](int pass) {
@@ -2002,6 +2022,24 @@ TEST(Swe3C, Mine42) {
             for (int k = std::min(nz - 1, (int)(z0 + hi5) + 2); k >= std::max(0, (int)z0 - 13); --k) { const size_t i = cell(hiX, hiY, k); if (c.isSolid(hiX, hiY, k)) { std::printf(" #"); break; } std::printf(" %.2f/%.1f", hF[t - 1][i], hV[t - 1][i]); }
             std::printf("\n");
         }
+    }
+    for (size_t i = 0; i < deepT.size(); ++i) {                // the first deep column within 6 m of the hole, round the tick it went down
+        int x = -1, y = -1; for (auto& q : deepC[i]) if (std::abs(kMx + q[0]) <= 6 && std::abs(kMy + q[1]) <= 6) x = q[0], y = q[1];
+        if (x < 0) continue;
+        std::printf("[ L ] column (%d,%d) from the hole, first deep at tick %lld; fill / speed up per layer, from the top\n", kMx + x, kMy + y, (long long)deepT[i]);
+        for (int64_t t = std::max<int64_t>(1, deepT[i] - 30); t <= std::min<int64_t>((int64_t)hF.size(), deepT[i] + 80); t += t >= deepT[i] - 6 && t < deepT[i] + 6 ? 1 : 6) {
+            std::printf("[ L ]  %4lld:", (long long)t);
+            for (int k = (int)z0 + 1; k >= 0; --k) { const size_t j = cell(x, y, k); if (c.isSolid(x, y, k)) std::printf(" #"); else std::printf(" %.3f/%.1f", hF[t - 1][j], hV[t - 1][j]); }
+            std::printf("\n");
+        }
+        const int64_t t = std::min<int64_t>((int64_t)hF.size(), deepT[i] + 30);
+        std::printf("[ L ] tick %lld: water per column over the old bed level, less the start's, rows y -6..6, columns x -6..6 from the hole (m)\n", (long long)t);
+        for (int yy = -6; yy <= 6; ++yy) {
+            std::printf("[ L ] ");
+            for (int xx = -6; xx <= 6; ++xx) { double h = 0; for (int k = (int)z0 - 11; k < nz; ++k) h += hF[t - 1][cell(xx - kMx, yy - kMy, k)] - hF[0][cell(xx - kMx, yy - kMy, k)]; std::printf(" %+6.2f", h); }
+            std::printf("\n");
+        }
+        break;
     }
     if (!deepT.empty()) {                                      // lake columns whose highest body of 0.5 m lies over 3 m under the start level
         std::map<std::array<int, 2>, std::array<int64_t, 3>> per; size_t mostC = 0;
