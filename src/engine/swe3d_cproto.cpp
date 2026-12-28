@@ -767,7 +767,8 @@ public:
             if (sol[c]) continue;
             const size_t b = c - st[2];
             sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cc[b]);
-            air[c] = !sup[c] && (!sup[b] || f[b] < cc[b] / 2);
+            // (14063 A) a cell full at the start of the substep is never "air": it has its side faces like any cell, and pushes with its pressure
+            air[c] = !sup[c] && !(fixedSys && f[c] >= cc[c] - 1000) && (!sup[b] || f[b] < cc[b] / 2);
             fc[c] = std::min<double>((double)f[c], cc[c]);
             pc[c] = !sup[c] && f[c] > 0 && f[c] < kThin;
             if (f[c] == 0 || sup[c]) for (int a = 0; a < 3; ++a) tr[a][c] = 0;
@@ -1440,6 +1441,28 @@ TEST(Swe3C, Case4Falls) {
                     sc, sd, ec, ed, lc, ld, hc, hd, (long long)(c.total() - m0 - 12000000), (long long)d.massErrorUm());
         std::printf("[ 4 ] sheet: most a column of C is off 2 m over the last 2 s %.4f m\n", wc);
         EXPECT_LT(hc, 0.01); EXPECT_NEAR(lc, 2.0, 0.001); EXPECT_EQ(c.total() - m0, 12000000);
+    }
+}
+
+// (14063) do a falling stream's sides fray? 3 x 3 columns, fed at the top of the middle one, the floor kept dry: water outside it.
+TEST(Swe3C, StreamSides) {
+    for (int64_t pour : { 2500, 62500 }) {
+        const int nz = 84; CBox c(3, 3, nz, 250); c.maxSweeps = 20000; c.tolUm = 1;
+        int64_t most = 0, mostCell = 0; int lowest = nz, full = 0;
+        for (int s = 0; s < 240; ++s) {
+            c.addTop(1, 1, nz - 1, pour);
+            for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) c.fill(x, y, 0, 0);
+            c.step(25000);
+            int64_t out = 0;
+            for (int k = 0; k < nz; ++k) for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) {
+                const int64_t w = std::llround(c.fillM(x, y, k) * 1e6);
+                if (x == 1 && y == 1) { full += w >= 249000; continue; }
+                out += w; mostCell = std::max(mostCell, w); if (w > 0) lowest = std::min(lowest, k);
+            }
+            most = std::max(most, out);
+        }
+        std::printf("[ 4 ] stream sides, %lld um a tick: most water outside the middle column %lld um, most in one cell %lld um, lowest such layer %d (source %d), full cell-ticks in the column %d\n",
+                    (long long)pour, (long long)most, (long long)mostCell, lowest, nz - 1, full);
     }
 }
 
@@ -2126,6 +2149,15 @@ TEST(Swe3C, Mine42) {
             std::printf("\n");
         }
         break;
+    }
+    {   // (14053 limit) the columns over the opening (r 2 m): longest unbroken time with the highest body over 3 m down
+        int64_t worst = 0; int wx = 0, wy = 0;
+        for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) if (x * x + y * y <= 4) {
+            int64_t run = 0, was = -2, most = 0;
+            for (size_t i = 0; i < deepT.size(); ++i) for (auto& q : deepC[i]) if (q[0] == x - kMx && q[1] == y - kMy) { run = deepT[i] == was + 1 ? run + 1 : 1; was = deepT[i]; most = std::max(most, run); }
+            if (most > worst) worst = most, wx = x, wy = y;
+        }
+        std::printf("[ L ] over the opening: longest time a column stays over 3 m down %.3f s (%lld ticks) at (%d,%d); limit 0.5 s; this run's ticks only\n", worst * 0.025, (long long)worst, wx, wy);
     }
     if (!deepT.empty()) {                                      // lake columns whose highest body of 0.5 m lies over 3 m under the start level
         std::map<std::array<int, 2>, std::array<int64_t, 3>> per; size_t mostC = 0;
