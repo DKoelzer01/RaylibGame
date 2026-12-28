@@ -577,7 +577,8 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
 }
 
 // A reach that moved keeps its bed to itself (board 14135): weather5 cuts inside the moved river's water only, so no dry node beside it
-// lies under its level, and the bed does not rise downstream.
+// lies under its level, and the bed does not rise downstream. And no dry node near a side stream goes under that stream's level by the cut,
+// while the stream itself keeps its bed, also where it steps over a corner.
 TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
     std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
@@ -588,6 +589,7 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
     std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]);
     CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
     struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
     Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };
@@ -606,6 +608,19 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     }
     printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it\n", river, cut, dry, low);
     EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u);
+    size_t nodes = 0, bed = 0, beside = 0, under = 0, corner = 0, open = 0;
+    for (int64_t j = box.area.y0 / 10 + 3; j < box.area.y1 / 10 - 3; ++j) for (int64_t i = box.area.x0 / 10 + 3; i < box.area.x1 / 10 - 3; ++i) {
+        const int64_t k = v.find(i, j); if (k < 0 || v.stream[k] == INT32_MIN || v.level[k] != INT32_MIN) continue;
+        ++nodes; bed += wear.at(2 * i, 2 * j) < -300;
+        for (int b = -2; b <= 2; ++b) for (int a = -2; a <= 2; ++a) {
+            const int64_t o = v.find(i + a, j + b); if (o < 0 || v.stream[o] != INT32_MIN || v.level[o] != INT32_MIN || v.kind[v.find5(2 * (i + a), 2 * (j + b))] == MovedReach::kRiver) continue;
+            const int32_t was = v.stream[k] - before.at(i + a, j + b), is = v.stream[k] - after.at(2 * (i + a), 2 * (j + b));
+            ++beside; under += is > 100 && is > was;
+        }
+        for (const int a : { -1, 1 }) if (const int64_t o = v.find(i + a, j + 1); o >= 0 && v.stream[o] != INT32_MIN && v.level[o] == INT32_MIN) { ++corner; open += wear.at(2 * i + a, 2 * j + 1) < -300; }
+    }
+    printf("weather5 beside its side streams: %zu stream nodes, %zu cut over 0.3 m; %zu pairs with a dry node within 20 m, %zu of them put lower under the stream's level; %zu steps over a corner, %zu cut half way\n", nodes, bed, beside, under, corner, open);
+    EXPECT_GT(nodes, 500u); EXPECT_GT(bed, nodes / 4) << "the streams lost their bed"; EXPECT_EQ(under, 0u); EXPECT_GT(open, corner / 4) << "the streams are shut at the corners";
     const auto& line = m.river.line; int32_t last = INT32_MAX; size_t up = 0;
     for (const auto& p : line) { // the bed on the line itself: own bed less the cut at the nearest 5 m node, which is at most a little off it
         const int64_t o = v.find5(FloorDiv(p.x / MovingRiver::U + 2, 5), FloorDiv(p.y / MovingRiver::U + 2, 5)); if (o < 0 || v.kind[o] != MovedReach::kRiver) continue;
