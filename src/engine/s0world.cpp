@@ -6050,6 +6050,8 @@ TEST(S0World, Diag6551) {
                         }
                 }
             }
+            { static long long was = 0; static int n = 0; const long long now = (long long)s.massErrorUm(); // DIAG (#6504 14383 point 4)
+              if (now != was && n++ < 80) { const s0sites::Ledger l = s.ledger(); printf("D6504M t %.2f massErr %lld total %lld generated %lld sunk %lld evap %lld edits %lld\n", t, now, (long long)s.totalUm(), (long long)l.generated, (long long)l.sunk, (long long)l.evaporated, (long long)l.edits); fflush(stdout); } was = now; }
             massErrMax = std::max<int64_t>(massErrMax, std::llabs((long long)s.massErrorUm()));
             cellsPeak = std::max<int64_t>(cellsPeak, h.cells3());
             boxesPeak = std::max(boxesPeak, h.boxCount());

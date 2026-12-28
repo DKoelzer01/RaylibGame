@@ -239,7 +239,8 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
     }
     if (last < 0) return 0;
     int top = last;
-    for (int k = k1; above && k < cfg.nz && rem > 0; ++k) {  // (#6562) the water that stands over the lid
+    static const bool over6551 = std::getenv("D6551_ABOVE") != nullptr; // DIAG (#6551) control, not a cure: the rest over the lid
+    for (int k = k1; (above || over6551) && k < cfg.nz && rem > 0; ++k) {  // (#6562) the water that stands over the lid
         if (solid(i, j, k)) continue;
         const int64_t put = std::min<int64_t>(rem, openUm(i, j, k));
         exchangeTierUm(i, j, k, put);
