@@ -9,9 +9,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trader_gates as tg  # noqa: E402
 import trader_talk_data as td  # noqa: E402
 
-LINES = {"offer": ["could you let me have some %s", "what would %s cost me today friend"],
-         "accept": ["deal then, the %s at that price"], "counter": ["that is far too dear for %s, come down"],
-         "refuse": ["here, take this %s off my hands"], "worse": ["i will take the %s at that price friend"],
+COUNT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
+LINES = {"offer": ["could you let me have %s %s", "what would %s %s cost me today friend"],
+         # Accept names the plan's price; counter names one outside the rule (1 for a sell, dearer for a buy);
+         # refuse asks the wrong way round for the side, so the game decides refuse.
+         "accept": ["i will take %s %s at %s copper each", "selling %s %s for %s copper each"],
+         "counter": ["i will take %s %s at %s copper each", "selling %s %s for %s copper each"],
+         "refuse": ["sell me %s %s", "selling %s %s"], "worse": ["i will take the %s %s at that price friend"],
          "question": ["what do you sell here", "any news from the road"],
          "chat": ["good morning to you"], "offworld": ["are you a computer program"], "insult": ["you miserable old cheat"]}
 REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pick, that."])],
@@ -1086,6 +1090,263 @@ class Data(unittest.TestCase):
             self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
             self.assertNotIn("blind verify", buf.getvalue())
 
+    def test_lines_carry_visit_and_turn_from_plan(self):
+        sells, buys = td.stock()
+        plan = td.plan_rows(12, 7, sells, buys, kinds=["chat"], per_kind=12)
+        words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
+                 "india", "juliett", "kilo", "lima"]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"), plan)
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": f"lines:{p['id']}", "out": {"line": f"hello from the {w} traveller"}}
+                                   for p, w in zip(plan, words)])
+            quiet("lines", run, "--stand-in", stand)
+            cases = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+        self.assertEqual(set(cases), {p["id"] for p in plan})
+        for p in plan:
+            self.assertEqual(cases[p["id"]].get("visit"), p["visit"], p["id"])
+            self.assertEqual(cases[p["id"]].get("turn"), p["turn"], p["id"])
+
+    def test_lines_visit_turns_see_earlier_lines_with_4_workers(self):
+        import threading
+        sells, buys = td.stock()
+        plan = td.plan_rows(16, 11, sells, buys, kinds=["chat"], per_kind=16)
+        self.assertTrue(any(p["turn"] >= 1 for p in plan))  # a multi-turn visit exists
+        prompts, prompts_lock = [], threading.Lock()
+
+        class FakeTeacher:
+            def __init__(self, a):
+                self.workers = 4
+
+            def ask(self, key, messages, schema, temperature, seed):
+                with prompts_lock:
+                    prompts.append((key, messages))
+                words = ["apple orchard", "bravo harbour", "charlie meadow", "delta river",
+                         "echo mountain", "foxtrot market", "golf valley", "hotel forest",
+                         "india bridge", "juliett tower", "kilo garden", "lima desert",
+                         "mike castle", "november plain", "oscar hill", "papa shore"]
+                return {"line": f"the {words[int(key.removeprefix('lines:t').lstrip('0') or '0')]} traveller"}
+
+            def each(self, items, fn):
+                q, lock = list(reversed(items)), threading.Lock()
+
+                def worker():
+                    while True:
+                        with lock:
+                            if not q:
+                                return
+                            x = q.pop()
+                        fn(x, lock)
+
+                ws = [threading.Thread(target=worker) for _ in range(self.workers)]
+                for w in ws:
+                    w.start()
+                for w in ws:
+                    w.join()
+
+        real = td.Teacher
+        td.Teacher = FakeTeacher
+        try:
+            with tempfile.TemporaryDirectory() as run:
+                td.write_jsonl(os.path.join(run, "plan.jsonl"), plan)
+                quiet("lines", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+                cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+        finally:
+            td.Teacher = real
+        self.assertEqual({c["id"] for c in cases}, {p["id"] for p in plan})
+        by_key = {k: m[1]["content"] for k, m in prompts}
+        words = ["apple orchard", "bravo harbour", "charlie meadow", "delta river",
+                 "echo mountain", "foxtrot market", "golf valley", "hotel forest",
+                 "india bridge", "juliett tower", "kilo garden", "lima desert",
+                 "mike castle", "november plain", "oscar hill", "papa shore"]
+        for p in plan:
+            if p["turn"] < 1:
+                continue
+            earlier = [f"the {words[int(q['id'][1:])]} traveller" for q in plan
+                       if q["visit"] == p["visit"] and q["turn"] < p["turn"]]
+            for line in earlier:
+                self.assertIn(line, by_key[f"lines:{p['id']}"], p["id"])
+
+    def test_cmd_history_lost_earlier_reply_marks_later_row_changed(self):
+        def ok(id_):
+            return {"id": id_, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "again", "ctx": {"action": "talk"},
+             "history": [{"d": "user a0", "reply": "reply a0"}]},
+            {"id": "a2", "visit": "v0", "turn": 2, "player": "once more", "ctx": {"action": "talk"},
+             "history": [{"d": "user a0", "reply": "reply a0"}, {"d": "user a1", "reply": "reply a1"}]},
+        ]
+        prompts = [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1", "a2")]
+        checked = [ok("a0"), dict(ok("a1"), grammar_ok=False, why="bad"), ok("a2")]  # a1 lost its accepted reply
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), prompts)
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), checked)
+            for fn in ("replies.jsonl", "check.jsonl", "judge.jsonl"):
+                td.write_jsonl(os.path.join(run, fn), [{"id": i, "attempt": 0} for i in ("a0", "a1", "a2")])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            td.game_decide = lambda a, cases: ({}, {"direct": 0, "offer": 0})
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            by_id = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+            self.assertNotIn("history", by_id["a2"])  # a1 not accepted: a2 keeps no history
+            self.assertIn("history", by_id["a1"])  # a0 still accepted: a1 unchanged
+            for fn in ("replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+                self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, fn))}, {"a0", "a1"}, fn)
+            self.assertEqual({r["id"]: r["history"] for r in td.jsonl(os.path.join(run, "prompts.jsonl"))}["a2"], [])
+
+    def test_cmd_history_decide_rejects_row_after_history(self):
+        def ok(id_):
+            return {"id": id_, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "ok then", "ctx": {"action": "talk"}},
+        ]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [ok("a0"), ok("a1")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), [{"id": i, "attempt": 0} for i in ("a0", "a1")])
+            td.write_jsonl(os.path.join(run, "judge.jsonl"), [{"id": i, "attempt": 0} for i in ("a0", "a1")])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            # "ok then" after history decides as accept, not talk: the row must go
+            td.game_decide = lambda a, cases: ({"a1": "decides as accept, not talk"}, {"direct": 0, "offer": 0})
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            self.assertEqual([c["id"] for c in td.jsonl(os.path.join(run, "cases.jsonl"))], ["a0"])
+            for fn in ("prompts.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl"):
+                self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, fn))}, {"a0"}, fn)
+
+    def test_cmd_history_rejected_turn_rebuilt_out_of_later_history(self):
+        def ok(id_):
+            return {"id": id_, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "ok then", "ctx": {"action": "talk"}},
+            {"id": "a2", "visit": "v0", "turn": 2, "player": "once more", "ctx": {"action": "talk"}},
+        ]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1", "a2")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [ok(i) for i in ("a0", "a1", "a2")])
+            for fn in ("replies.jsonl", "judge.jsonl"):
+                td.write_jsonl(os.path.join(run, fn), [{"id": i, "attempt": 0} for i in ("a0", "a1", "a2")])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            calls = []
+
+            def decide(a, cases_):
+                calls.append([c["id"] for c in cases_])
+                # Turn 1 is rejected only after history; a second round must reject nothing.
+                return ({"a1": "decides as accept, not talk"}, {"direct": 0, "offer": 0}) if len(calls) == 1 else ({}, {"direct": 0, "offer": 0})
+
+            td.game_decide = decide
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            by_id = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+            self.assertEqual(sorted(by_id), ["a0", "a2"])
+            # a2's history is rebuilt without the rejected a1, and a2 was cleared downstream in round 2.
+            self.assertEqual(by_id["a2"]["history"], [{"d": "user a0", "reply": "reply a0"}])
+            self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "replies.jsonl"))}, {"a0"})
+            self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "judge.jsonl"))}, {"a0"})
+
+    def test_cmd_history_rejected_world_turn_still_holds_later_turn(self):
+        def ok(id_):
+            return {"id": id_, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "what news", "world": True, "ctx": {"action": "talk"}},
+            {"id": "a2", "visit": "v0", "turn": 2, "player": "once more", "ctx": {"action": "talk"}},
+        ]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1", "a2")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [ok(i) for i in ("a0", "a1", "a2")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), [{"id": i, "attempt": 0} for i in ("a0", "a1", "a2")])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            calls = []
+
+            def decide(a, cases_):
+                calls.append(1)
+                return ({"a1": "bad label"}, {"direct": 0, "offer": 0}) if len(calls) == 1 else ({}, {"direct": 0, "offer": 0})
+
+            td.game_decide = decide
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            by_id = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+            self.assertEqual(sorted(by_id), ["a0", "a2"])
+            self.assertTrue(by_id["a2"].get("world"))  # stamped before a1 was rejected
+            self.assertEqual(by_id["a2"]["history"], [{"d": "user a0", "reply": "reply a0"}])
+
+    def test_cmd_history_latest_attempt_unchecked_ignores_older_check(self):
+        def ok(id_, attempt):
+            return {"id": id_, "attempt": attempt, "grammar_ok": True, "why": "", "tokens": 1,
+                    "shown": f"reply {id_} attempt {attempt}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "again", "ctx": {"action": "talk"},
+             "history": [{"d": "user a0", "reply": "reply a0 attempt 0"}]},
+        ]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1")])
+            # Only attempt 0 was game-checked; the latest reply is attempt 1, unchecked.
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [ok("a0", 0), ok("a1", 0)])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": "a0", "attempt": 1, "faults": [], "say": ["Fine day."]},
+                            {"id": "a1", "attempt": 0, "faults": [], "say": ["Fine day."]}])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            td.game_decide = lambda a, cases: ({}, {"direct": 0, "offer": 0})
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            by_id = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+            self.assertNotIn("history", by_id["a1"])  # a0's latest attempt is unchecked: no history
+            self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "replies.jsonl"))}, {"a0"})
+
+    def test_apply_history_needs_passed_reply_not_only_game_check(self):
+        def ok(id_):
+            return {"id": id_, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [{"id": "a0", "visit": "v0", "turn": 0},
+                 {"id": "a1", "visit": "v0", "turn": 1,
+                  "history": [{"d": "user a0", "reply": "reply a0"}]}]
+        prompts = {i: {"id": i, "user": f"user {i}"} for i in ("a0", "a1")}
+        checked = {i: ok(i) for i in ("a0", "a1")}
+        # game check passes, but the reply has faults: passed() would reject it, so no history
+        replies = {"a0": {"id": "a0", "attempt": 0, "faults": ["bad"], "say": ["Fine day."]}}
+        new, changed = td.apply_history(cases, prompts, checked, replies)
+        self.assertNotIn("history", {r["id"]: r for r in new}["a1"])
+        self.assertEqual(changed, ["a1"])  # old history dropped: downstream entries are stale
+        # clean reply: history kept, nothing changed
+        replies["a0"] = {"id": "a0", "attempt": 0, "faults": [], "say": ["Fine day."]}
+        new2, changed2 = td.apply_history(cases, prompts, checked, replies)
+        self.assertEqual({r["id"]: r for r in new2}["a1"]["history"],
+                         [{"d": "user a0", "reply": "reply a0"}])
+        self.assertEqual(changed2, [])
+
     def test_passed_drops_reply_bad(self):
         with tempfile.TemporaryDirectory() as run:
             ctx = {"action": "offer", "good": "bread", "side": "sell", "price": 10, "count": 1}
@@ -1209,9 +1470,23 @@ class Data(unittest.TestCase):
             canned, seen = [], {}
             for p in read("plan.jsonl"):
                 i = seen[p["kind"]] = seen.get(p["kind"], -1) + 1
-                line = LINES[p["kind"]][i % len(LINES[p["kind"]])]
+                # Accept/counter/refuse phrasing follows the side (sell: player takes; buy: player sells),
+                # so the game decides the planned action; other kinds cycle their lines.
+                if p["kind"] in ("accept", "counter"):
+                    line = LINES[p["kind"]][0 if p["ctx"].get("side") == "sell" else 1]
+                elif p["kind"] == "refuse":
+                    line = LINES["refuse"][0 if p["ctx"].get("side") == "sell" else 1]
+                else:
+                    line = LINES[p["kind"]][i % len(LINES[p["kind"]])]
                 mood, say = REPLIES[p["kind"]][i % len(REPLIES[p["kind"]])]
-                line = line % p["ctx"]["good"] if "%s" in line else line
+                # Trade lines name the plan row's count, good and (for accept/counter) price,
+                # so the game decides as planned: accept at the plan price, counter outside it.
+                if "%s" in line:
+                    price = p["ctx"].get("price", 0)
+                    if p["kind"] == "counter":
+                        price = 1 if p["ctx"].get("side") == "sell" else price + 100
+                    args = (COUNT_WORDS[p["ctx"].get("count", 1)], p["ctx"]["good"])
+                    line = line % (args + (price,)) if line.count("%s") == 3 else line % args
                 canned += [{"key": "lines:" + p["id"], "out": {"line": line}},
                            {"key": "replies:" + p["id"], "out": {"mood": mood, "say": say}},
                            {"key": "judge:" + p["id"], "out": {"ok": True, "takes_up": True}}]
@@ -1235,14 +1510,23 @@ class Data(unittest.TestCase):
             bad = [r for r in read("checked.jsonl") if not td.game_ok(r)]
             self.assertEqual(bad, [])
             quiet("judge", run, "--stand-in", stand)
+            quiet("history", run, "--tests", game)
+            quiet("replies", run, "--stand-in", stand)
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.cmd_game(argparse.Namespace(run=run, phase="check", tests=game, branch=None, model=None))
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [dict(r, tokens=2) for r in read("checked.jsonl")])
+            bad = [r for r in read("checked.jsonl") if not td.game_ok(r)]
+            self.assertEqual(bad, [])
+            quiet("judge", run, "--stand-in", stand)
             quiet("assemble", run)
             quiet("game", run, "verify", "--tests", game)
             train, val = read("train.jsonl"), read("val.jsonl")
-            self.assertEqual(len(train) + len(val), n)
+            world = read("world.jsonl") if os.path.exists(os.path.join(run, "world.jsonl")) else []
+            self.assertEqual(len(train) + len(val) + len(world), n)
             for e in train + val:
                 self.assertNotIn("Example,", e["system"])
                 self.assertNotIn("<think>", e["system"] + e["d"])
-            prompts = {r["id"]: (r["system"], r["user"]) for r in read("verify.jsonl")}
+            prompts = {r["id"]: r for r in read("verify.jsonl")}  # dicts: history compared too
             self.assertEqual(tg.prompt_differences(train + val, prompts), 0)
             self.assertEqual(tg.rule_breaks(train + val), 0)
             train[0]["system"] += " "
@@ -1591,6 +1875,142 @@ class Data(unittest.TestCase):
             self.assertIn("1 ok, 1 not ok", buf.getvalue())
 
 
+
+    def test_plan_visits(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(200, 1, sells, buys)
+        self.assertGreaterEqual(len(rows), 200)
+        for r in rows:
+            self.assertIn("visit", r)
+            self.assertIn("turn", r)
+            self.assertIn(r["ctx"]["place"], ("the market", "in the flower meadow (meadow)"))
+            self.assertRegex(r["ctx"]["time"], r"^day (1[01][0-9]|120|[1-9][0-9]?), (morning|noon|afternoon|evening|night)$")
+        visits = {}
+        for r in rows:
+            visits.setdefault(r["visit"], []).append(r)
+        seen = set()
+        for visit, group in visits.items():
+            self.assertEqual([r["turn"] for r in group], list(range(len(group))))
+            self.assertEqual({r["ctx"]["tier"] for r in group}, {group[0]["ctx"]["tier"]})
+            self.assertEqual({r["ctx"]["place"] for r in group}, {group[0]["ctx"]["place"]})
+            self.assertEqual({r["ctx"]["time"] for r in group}, {group[0]["ctx"]["time"]})
+            self.assertEqual({r["ctx"]["name"] for r in group}, {"Otto"})
+            self.assertLessEqual(max(r["turn"] for r in group), 3)
+            # contiguous: visit ids appear in order, no interleaving
+            first = rows.index(group[0])
+            self.assertEqual(rows[first:first + len(group)], group)
+        frac = sum(1 for r in rows if r["turn"] >= 1) / len(rows)
+        self.assertGreater(frac, 0.28)  # later turns about a third
+        self.assertLess(frac, 0.38)
+
+    def test_line_messages_refer_back(self):
+        p = {"id": "t00002", "kind": "chat", "style": "plain", "sub": "thanks", "ctx": {"action": "talk"}}
+        content = td.line_messages(p, earlier=["hello there", "good morning"], refer_back=True)[1]["content"]
+        self.assertIn("hello there", content)
+        self.assertIn("good morning", content)
+        self.assertIn("Earlier in this visit the customer said:", content)
+        self.assertIn("Refer back", content)
+        plain = td.line_messages(p)[1]["content"]
+        self.assertNotIn("Earlier in this visit", plain)
+        self.assertNotIn("Refer back", plain)
+
+    def _assemble_inputs(self, visits):
+        """visits: list of (visit, [(line, say), ...]); turn 0 has no history, later turns carry earlier turns."""
+        cases, prompts, replies, judged = {}, {}, {}, []
+        for visit, turns in visits:
+            history = []
+            for turn, (line, say) in enumerate(turns):
+                i = f"{visit}-{turn}"
+                cases[i] = {"cat": "chat", "ctx": {"action": "talk"}, "player": line,
+                            "visit": visit, "turn": turn}
+                prompts[i] = {"system": "sys", "user": f"them: «{line}»",
+                              "history": [dict(h) for h in history]}
+                replies[i] = {"attempt": 0, "mood": "warm", "say": [say]}
+                judged.append({"id": i, "attempt": 0, "ok": True})
+                history.append({"d": f"them: «{line}»",
+                                "reply": f"chat warm\n{say}\n-\n"})
+        return cases, prompts, replies, judged
+
+    def _run_assemble(self, visits, heldout=(), val_share=0.1, seed=1):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return td.assemble(*self._assemble_inputs(visits), list(heldout),
+                               val_share=val_share, seed=seed)
+
+    def test_assemble_keeps_history_and_splits_by_visit(self):
+        visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
+                          ("echo foxtrot golf hotel", "Reply one echo foxtrot.")]),
+                  ("v1", [("india juliett kilo lima", "Reply two india juliett."),
+                          ("mike november oscar papa", "Reply three mike november.")]),
+                  ("v2", [("quebec romeo sierra tango", "Reply four quebec romeo."),
+                          ("uniform victor whiskey xray", "Reply five uniform victor.")])]
+        train, val, world = self._run_assemble(visits, val_share=0.5)
+        self.assertTrue(val)
+        by_id = {e["id"]: e for e in train + val}
+        self.assertEqual(by_id["v0-1"]["history"],
+                         [{"d": "them: «alpha bravo charlie delta»",
+                           "reply": "chat warm\nReply zero alpha bravo.\n-\n"}])
+        self.assertEqual(by_id["v1-1"]["history"],
+                         [{"d": "them: «india juliett kilo lima»",
+                           "reply": "chat warm\nReply two india juliett.\n-\n"}])
+        self.assertEqual(by_id["v0-0"]["history"], [])
+        train_visits = {e["id"].split("-")[0] for e in train}
+        val_visits = {e["id"].split("-")[0] for e in val}
+        self.assertFalse(train_visits & val_visits)  # same visit never in both splits
+        self.assertTrue(all(e["split"] == "train" for e in train))
+        self.assertTrue(all(e["split"] == "val" for e in val))
+
+    def test_assemble_drops_history_heldout_visit(self):
+        visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
+                          ("echo foxtrot golf hotel", "Reply one echo foxtrot.")]),
+                  ("v1", [("india juliett kilo lima", "Reply two india juliett."),
+                          ("mike november oscar papa", "Reply three mike november.")])]
+        # a history turn near a held-out line drops the whole visit (both rows)
+        train, val, world = self._run_assemble(visits, heldout=["alpha bravo charlie delta"])
+        self.assertEqual({e["id"] for e in train + val}, {"v1-0", "v1-1"})
+        # a turn>=1 case with no prompt history is dropped (earlier turns never accepted)
+        cases, prompts, replies, judged = self._assemble_inputs(visits)
+        prompts["v0-1"]["history"] = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [])
+        self.assertNotIn("v0-1", {e["id"] for e in train + val})
+        self.assertIn("v0-0", {e["id"] for e in train + val})
+
+    def test_apply_history(self):
+        def ok(id_):
+            return {"id": id_, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        def prompt(id_):
+            return {"id": id_, "user": f"user {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0},
+            {"id": "a1", "visit": "v0", "turn": 1},
+            {"id": "a2", "visit": "v0", "turn": 2},
+            {"id": "b0", "visit": "v1", "turn": 0},
+            {"id": "b1", "visit": "v1", "turn": 1},
+        ]
+        prompts = {r["id"]: prompt(r["id"]) for r in cases}
+        checked = {r["id"]: ok(r["id"]) for r in cases}
+        new, changed = td.apply_history(cases, prompts, checked)
+        by_id = {r["id"]: r for r in new}
+        self.assertNotIn("history", by_id["a0"])
+        self.assertEqual(by_id["a1"]["history"], [{"d": "user a0", "reply": "reply a0"}])
+        self.assertEqual(by_id["a2"]["history"],
+                         [{"d": "user a0", "reply": "reply a0"}, {"d": "user a1", "reply": "reply a1"}])
+        self.assertEqual(by_id["b1"]["history"], [{"d": "user b0", "reply": "reply b0"}])
+        self.assertEqual(set(changed), {"a1", "a2", "b1"})
+        self.assertNotIn("history", cases[1])  # inputs unmutated
+        # blocked when turn 1 not accepted
+        checked2 = dict(checked)
+        checked2["a1"] = dict(checked["a1"], grammar_ok=False)
+        new2, changed2 = td.apply_history(cases, prompts, checked2)
+        self.assertNotIn("history", {r["id"]: r for r in new2}["a2"])
+        self.assertEqual({r["id"]: r for r in new2}["a1"]["history"], [{"d": "user a0", "reply": "reply a0"}])
+        # filled once accepted, then idempotent
+        new3, _ = td.apply_history(new2, prompts, checked)
+        self.assertIn("history", {r["id"]: r for r in new3}["a2"])
+        new4, changed4 = td.apply_history(new3, prompts, checked)
+        self.assertEqual(changed4, [])
+        self.assertEqual(new4, new3)
+
     def test_cmd_judge_stop_share_exit_repeats_on_rerun(self):
         with tempfile.TemporaryDirectory() as run:
             ctx = {"action": "talk"}
@@ -1649,6 +2069,163 @@ class Data(unittest.TestCase):
             self.assertEqual(cases[0]["id"], "t00000")
             self.assertIs(cases[0].get("world"), True)
             self.assertEqual(cases[0]["player"], "zebra quarry friend")
+
+    def test_cmd_lines_keeps_visit_turn_and_world(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "t00000", "kind": "question", "sub": "asks about this place",
+                             "style": "plain", "world": True, "visit": "v0", "turn": 1,
+                             "ctx": {"action": "talk", "tier": "neutral", "name": "Otto"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:t00000", "out": {"line": "zebra quarry friend"}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["lines", run, "--stand-in", stand])
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0]["visit"], "v0")
+            self.assertEqual(cases[0]["turn"], 1)
+            self.assertIs(cases[0].get("world"), True)
+
+    def test_cmd_judge_world_row_in_a_visit_world_ok_decides(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "v0-0", "cat": "question", "world": True, "visit": "v0", "turn": 0, "ctx": ctx},
+                            {"id": "v0-1", "cat": "question", "world": True, "visit": "v0", "turn": 1, "ctx": ctx}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("v0-0", "v0-1")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("v0-0", "v0-1")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("v0-0", "v0-1")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:v0-0", "out": {"ok": True, "takes_up": True, "world_ok": False}},
+                                   {"key": "judge:v0-1", "out": {"ok": True, "takes_up": True, "world_ok": True}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
+            rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
+            self.assertFalse(rows["v0-0"]["ok"])  # world_ok False drops it, visit notwithstanding
+            self.assertTrue(rows["v0-1"]["ok"])
+
+    def test_assemble_keeps_world_row_in_a_visit(self):
+        visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
+                          ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])]
+        cases, prompts, replies, judged = self._assemble_inputs(visits)
+        cases["v0-0"]["world"] = True
+        cases["v0-1"]["world"] = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        self.assertEqual((train, val), ([], []))
+        self.assertEqual({e["id"] for e in world}, {"v0-0", "v0-1"})
+        self.assertEqual({e["id"]: e for e in world}["v0-1"]["history"],
+                         [{"d": "them: «alpha bravo charlie delta»",
+                           "reply": "chat warm\nReply zero alpha bravo.\n-\n"}])
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0, with_world=True)
+        self.assertEqual({e["id"] for e in train + val}, {"v0-0", "v0-1"})
+        self.assertEqual(world, [])
+
+    def _mixed_visit_inputs(self):
+        visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
+                          ("echo foxtrot golf hotel", "Reply one echo foxtrot."),
+                          ("india juliett kilo lima", "Reply two india juliett.")])]
+        cases, prompts, replies, judged = self._assemble_inputs(visits)
+        cases["v0-1"]["world"] = True  # turn 1 is the world question; turn 2 carries it in history
+        return cases, prompts, replies, judged
+
+    def test_assemble_mixed_visit_holds_world_and_later_turns(self):
+        cases, prompts, replies, judged = self._mixed_visit_inputs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        self.assertEqual({e["id"] for e in train + val}, {"v0-0"})
+        self.assertEqual({e["id"] for e in world}, {"v0-1", "v0-2"})
+        self.assertTrue(all(e["split"] == "world" for e in world))
+
+    def test_assemble_mixed_visit_missing_earlier_turn_still_holds(self):
+        cases, prompts, replies, judged = self._mixed_visit_inputs()
+        # Turn 0 rejected: gone from cases, and turn 2's history holds only turn 1.
+        del cases["v0-0"], prompts["v0-0"], replies["v0-0"]
+        judged = [j for j in judged if j["id"] != "v0-0"]
+        prompts["v0-2"]["history"] = prompts["v0-2"]["history"][1:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0.1, seed=1)
+        self.assertEqual({e["id"] for e in world}, {"v0-1", "v0-2"})
+        self.assertEqual(train + val, [])
+
+    def test_assemble_mixed_visit_with_world_keeps_one_split(self):
+        cases, prompts, replies, judged = self._mixed_visit_inputs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0, with_world=True)
+        self.assertEqual({e["id"] for e in train}, {"v0-0", "v0-1", "v0-2"})
+        self.assertEqual((val, world), ([], []))
+
+    def test_assemble_held_rows_do_not_leak_into_train_val_histories(self):
+        cases, prompts, replies, judged = self._mixed_visit_inputs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0.5)
+        held = {e["id"] for e in world}
+        for e in train + val:
+            for h in e["history"]:
+                self.assertNotIn(h["d"], {prompts[i]["user"] for i in held})
+                self.assertNotIn(h["reply"].split("\n")[1], {r["say"][0] for i, r in replies.items() if i in held})
+
+    def test_assemble_no_world_rows_matches_visit_split(self):
+        visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
+                          ("echo foxtrot golf hotel", "Reply one echo foxtrot.")]),
+                  ("v1", [("india juliett kilo lima", "Reply two india juliett."),
+                          ("mike november oscar papa", "Reply three mike november.")])]
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(*self._assemble_inputs(visits), [], val_share=0.5)
+        self.assertEqual(world, [])
+        self.assertEqual({e["id"] for e in train + val}, {"v0-0", "v0-1", "v1-0", "v1-1"})
+        self.assertFalse({e["id"].split("-")[0] for e in train} & {e["id"].split("-")[0] for e in val})
+
+    def test_apply_history_judge_dropped_earlier_reply(self):
+        def ok(id_):
+            return {"id": id_, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [{"id": "a0", "visit": "v0", "turn": 0},
+                 {"id": "a1", "visit": "v0", "turn": 1,
+                  "history": [{"d": "user a0", "reply": "reply a0"}]}]
+        prompts = {i: {"id": i, "user": f"user {i}"} for i in ("a0", "a1")}
+        checked = {i: ok(i) for i in ("a0", "a1")}
+        # judge's second question (takes_up) dropped a0: a1 loses its history and is marked changed
+        new, changed = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": False, "takes_up": False}})
+        self.assertNotIn("history", {r["id"]: r for r in new}["a1"])
+        self.assertEqual(changed, ["a1"])
+        new2, changed2 = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": True, "takes_up": True}})
+        self.assertEqual({r["id"]: r for r in new2}["a1"]["history"], [{"d": "user a0", "reply": "reply a0"}])
+        self.assertEqual(changed2, [])
+
+    def test_cmd_history_judge_dropped_earlier_reply_marks_later_changed(self):
+        def ok(id_):
+            return {"id": id_, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1, "shown": f"reply {id_}"}
+        cases = [
+            {"id": "a0", "visit": "v0", "turn": 0, "player": "hello", "ctx": {"action": "talk"}},
+            {"id": "a1", "visit": "v0", "turn": 1, "player": "again", "ctx": {"action": "talk"},
+             "history": [{"d": "user a0", "reply": "reply a0"}]},
+        ]
+        prompts = [{"id": i, "system": "sys", "user": f"user {i}", "history": []} for i in ("a0", "a1")]
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), cases)
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), prompts)
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [ok("a0"), ok("a1")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "faults": [], "say": ["Fine day."]} for i in ("a0", "a1")])
+            td.write_jsonl(os.path.join(run, "judge.jsonl"),
+                           [{"id": "a0", "attempt": 0, "ok": False, "decision_ok": True, "takes_up": False},
+                            {"id": "a1", "attempt": 0, "ok": True, "decision_ok": True, "takes_up": True}])
+            real_build, real_decide = td.build, td.game_decide
+            td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
+                                                        "user": f"user {c['id']}", "history": []} for c in changed]
+            td.game_decide = lambda a, cases: ({}, {"direct": 0, "offer": 0})
+            try:
+                quiet("history", run, "--tests", "unused")
+            finally:
+                td.build, td.game_decide = real_build, real_decide
+            by_id = {c["id"]: c for c in td.jsonl(os.path.join(run, "cases.jsonl"))}
+            self.assertNotIn("history", by_id["a1"])  # a0's reply was judge-dropped: a1 keeps no history
+            self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "judge.jsonl"))}, {"a0"})  # a1's judge row is stale
+            self.assertEqual({r["id"]: r["history"] for r in td.jsonl(os.path.join(run, "prompts.jsonl"))}["a1"], [])
 
 
 if __name__ == "__main__":
