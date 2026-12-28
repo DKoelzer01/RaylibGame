@@ -2836,7 +2836,7 @@ TEST(S0World, ABoxOverASealedRoomPutsTheLakeOverItsTunnel) {
     auto ground = [](int, int) {
         Column c;
         c.bedUm = 12000000;
-        c.depthUm = 26000000;
+        c.depthUm = 30000000;
         return c;
     };
     std::vector<swe::ColumnRock> rooms;
