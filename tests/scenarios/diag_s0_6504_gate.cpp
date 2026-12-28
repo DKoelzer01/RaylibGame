@@ -99,7 +99,25 @@ struct State {
     Track sim, scr; // sim: solver floor + simulated (or counted) water; scr: the snapshot the renderer draws
     int lastT = -1, lastRow = -1;
     long long massWorst = 0;
+    // (board 14052/14053) the lake columns over the opening: highest body of 0.5 m or more against the start surface
+    struct Hole { int run = 0, longest = 0, under1 = 0; double deep = 0; int deepAt = 0; } hole[5][5];
 } g;
+
+// top of the highest water body of 0.5 m or more in window column (x, y), in window-floor metres
+double BodyTop(const swe::Hybrid& h, int x, int y) {
+    const int b = h.boxAt(x, y);
+    if (b < 0) return h.bedUm(x, y) * 1e-6 + h.columnWaterUm(x, y) * 1e-6;
+    const swe::Cells& c = *h.cells(b);
+    const int i = x - h.boxX(b), j = y - h.boxY(b);
+    double body = 0, top = -1e9;
+    for (int k = c.nz() - 1; k >= 0; --k) {
+        const double f = c.fillUm(i, j, k) * 1e-6;
+        if (f <= 0) { if (body >= 0.5) return top; body = 0; continue; }
+        if (body == 0) top = c.cellFloorUm(i, j, k) * 1e-6 + f;
+        body += f;
+    }
+    return body >= 0.5 ? top : h.bedUm(x, y) * 1e-6;
+}
 
 long long Key(int i, int j) { return (long long)j * 1000000 + i; }
 
@@ -198,6 +216,20 @@ void Measure(ScenarioCtx& c, bool print) {
     }
     const int dt = g.lastT < 0 ? 0 : std::max(0, t - g.lastT);
     g.lastT = t;
+    if (since >= 0)
+        for (int ry = -2; ry <= 2; ++ry)
+            for (int rx = -2; rx <= 2; ++rx) {
+                const int x = g.kI + rx - ox, y = g.kJ + ry - oy;
+                const auto it = g.surf0.find(Key(g.kI + rx, g.kJ + ry));
+                if (rx * rx + ry * ry > 4 || it == g.surf0.end()) continue; // the roof is broken at r 2 m
+                const double e = g.floorM + BodyTop(h, x, y) - it->second;
+                State::Hole& o = g.hole[ry + 2][rx + 2];
+                if (e < -1.0) o.under1 += dt;
+                o.run = e < -3.0 ? o.run + dt : 0;
+                o.longest = std::max(o.longest, o.run);
+                if (e < o.deep) o.deep = e, o.deepAt = since;
+                if (e < -3.0 && since <= 400) printf("D6504H +%d col (%d,%d) %.2f m under the start level, %d ticks\n", since, rx, ry, -e, o.run);
+            }
     g.sim.now = vis, g.sim.cols = nVis, g.sim.film = std::max(g.sim.film, simFilm);
     g.scr.now = scr, g.scr.cols = nScr, g.scr.film = std::max(g.scr.film, scrFilm);
     g.sim.add(since, dt);
@@ -349,6 +381,14 @@ SCENARIO("diag/s0-6504-gate") {
             printf("D6504C RESULT seed %u: %s at %d ticks; lake mean at end %+.3f m; substeps %lld sweeps %lld full-changes %lld; unconverged substeps %lld, the last at +%d (later than +200 = the 3 m / 1 m lines do not count; any before: splash is \"solver not converged\"); largest overfill %lld um\n",
                    c.body->seed, since >= kEnd ? "full run" : "SHORT RUN", since, g.lake, (long long)swe::gCGate.substeps.load(), (long long)swe::gCGate.sweeps.load(),
                    (long long)swe::gCGate.fullChanges.load(), (long long)swe::gCGate.unconverged.load(), g.unconvLast, (long long)swe::gCGate.overMostUm.load());
+            for (int ry = -2; ry <= 2; ++ry)
+                for (int rx = -2; rx <= 2; ++rx)
+                    if (const State::Hole& o = g.hole[ry + 2][rx + 2]; o.under1 > 0)
+                        printf("D6504H RESULT col (%d,%d): deepest %.2f m at +%d; over 3 m down for at most %d ticks in one go (limit 20); over 1 m down %d ticks in all\n",
+                               rx, ry, -o.deep, o.deepAt, o.longest, o.under1);
+            printf("D6504C RESULT2: decisions open after round 3, most %lld in one substep (%.4f %% of wet cells); hanging films most %lld (%lld um), in %lld substeps, face above to %lld mm/s, sets the step in %lld substeps\n",
+                   (long long)swe::gCGate.openMost.load(), swe::gCGate.openPpm.load() * 1e-4, (long long)swe::gCGate.films.load(), (long long)swe::gCGate.filmUm.load(),
+                   (long long)swe::gCGate.filmSubs.load(), (long long)swe::gCGate.filmMmS.load(), (long long)swe::gCGate.filmDtSubs.load());
             return true;
         }
         return false;

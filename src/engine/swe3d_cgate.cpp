@@ -19,7 +19,8 @@ CGateTotals gCGate;
 bool CGateOn() { const char* e = std::getenv("RAYLIBGAME_6504_C"); return e && e[0] == '1'; }
 
 namespace {
-struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0; };
+struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
+    int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
 struct Ghost { size_t g, face; int a, in, port; int64_t f; bool sup; }; // in: +1 the face's axis points into the box
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
@@ -156,11 +157,32 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         gTick.rounds += b.fx.rounds; gTick.pending += b.fx.pending > 0;
         gTick.sweeps += b.lastSweeps; gCGate.sweeps += b.lastSweeps;
         gTick.sweepsMost = std::max<int64_t>(gTick.sweepsMost, b.lastSweeps);
+        // (14044 p.2) a hanging film: 1-10 mm in a cell, air or rock above, a cell with room under it, its floor face falling under 0.5 m/s
+        int64_t wet = 0, films = 0, filmUm = 0;
+        double vAll = 0, vFilm = 0;
+        const size_t up = P.st(2);
+        for (int a = 0; a < 3; ++a) for (size_t q = up; q < b.n; ++q) if (std::max(b.f[q], b.f[q - P.st(a)]) >= 1000) vAll = std::max(vAll, std::fabs(b.u[a][q]));
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t q = b.at(i, j, k);
             // full as the solve ended: a level cell over its room, a pressure cell with pressure
             const uint8_t now = !b.sol[q] && b.f[q] > 0 && !b.lvl.empty() && (b.lvl[q] ? b.Y[q] > b.cap : b.Y[q] > 0);
             if (now != P.full[q]) { P.full[q] = now; ++gTick.fullChanges; ++gCGate.fullChanges; }
+            if (b.sol[q] || b.f[q] <= 0) continue;
+            ++wet;
+            if (k > 0 && b.f[q] >= 1000 && b.f[q] < 10000 && (b.sol[q + up] || b.f[q + up] == 0) && !b.sol[q - up] && (double)b.f[q - up] < b.cc[q - up] - 1000 && b.u[2][q] > -0.5) {
+                ++films; filmUm += b.f[q];
+                if (!b.sol[q + up]) vFilm = std::max(vFilm, std::fabs(b.u[2][q + up]));
+            }
+        }
+        const int64_t open = b.fx.pending, ppm = wet ? open * 1000000 / wet : 0;
+        gTick.openMost = std::max(gTick.openMost, open); gTick.openPpm = std::max(gTick.openPpm, ppm);
+        gCGate.openMost = std::max<int64_t>(gCGate.openMost.load(), open); gCGate.openPpm = std::max<int64_t>(gCGate.openPpm.load(), ppm);
+        if (films) {
+            const bool setsDt = vFilm > 0 && vFilm >= vAll && b.cfl * b.maxSubUs / 25000.0 * b.dx / vFilm * 1e6 < (double)b.maxSubUs;
+            gTick.films = std::max(gTick.films, films); gTick.filmUm = std::max(gTick.filmUm, filmUm);
+            ++gTick.filmSubs; gTick.filmDtSubs += setsDt; gTick.filmMmS = std::max<int64_t>(gTick.filmMmS, (int64_t)(vFilm * 1000));
+            gCGate.films = std::max<int64_t>(gCGate.films.load(), films); gCGate.filmUm = std::max<int64_t>(gCGate.filmUm.load(), filmUm);
+            ++gCGate.filmSubs; gCGate.filmDtSubs += setsDt; gCGate.filmMmS = std::max<int64_t>(gCGate.filmMmS.load(), (int64_t)(vFilm * 1000));
         }
     };
     const int64_t capped = b.capped;
@@ -248,10 +270,11 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
     static int64_t tiles0 = 0, refused0 = 0;
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
     std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; "
-                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um\n",
+                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld\n",
                 (long long)tick, raiseMostUm * 1e-6, raisedCols, countedUm * 1e-6, countedMostUm * 1e-6, (long long)(tiles - tiles0), (long long)(refused - refused0),
                 (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
-                (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm);
+                (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm,
+                (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs);
     tiles0 = tiles; refused0 = refused;
     gTick = TickStats{};
 }
