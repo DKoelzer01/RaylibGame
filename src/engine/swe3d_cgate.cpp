@@ -41,6 +41,11 @@ struct CGatePorts { // what of CBox the seam needs
     std::vector<uint8_t> full;
     std::vector<int64_t> acc[3], left, in, mom[2], out; // per face; per external; per port
     size_t st(int a) const { return b.st[a]; }
+    // every array the next substep reads (the prototype's CBox::io, and the seam's own)
+    template <class Each> void arrays(Each&& each) {
+        each(b.q); each(b.own); each(full); each(gf);
+        for (int a = 0; a < 3; ++a) { each(gp[a]); each(b.u[a]); each(b.rem[a]); each(b.pv[a]); each(b.tr[a]); }
+    }
     CGatePorts(int nx, int ny, int nz, int cellMm) : b(nx, ny, nz, cellMm) {
         b.gh.assign(b.n, 0); full.assign(b.n, 0); gf.assign(b.n, 0);
         for (int a = 0; a < 3; ++a) { gp[a].assign(b.n, 0); acc[a].assign(b.n, 0); }
@@ -283,18 +288,10 @@ void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {
             }
 }
 
-namespace {
-// every array the next substep reads (the prototype's CBox::io, and the seam's own), bit for bit
-template <class Box, class Each> void GateArrays(Box& P, Each&& each) {
-    each(P.b.q); each(P.b.own); each(P.full); each(P.gf);
-    for (int a = 0; a < 3; ++a) { each(P.gp[a]); each(P.b.u[a]); each(P.b.rem[a]); each(P.b.pv[a]); each(P.b.tr[a]); }
-}
-}
-
 void CGate::capture(const Cells& c, StateOut& w) {
     w.u(c.gate != nullptr);
     if (!c.gate) return;
-    GateArrays(c.gate->p, [&](const auto& v) {
+    c.gate->p.arrays([&](const auto& v) {
         w.u(v.size());
         for (const auto x : v) {
             uint64_t bits = 0;
@@ -307,7 +304,7 @@ void CGate::capture(const Cells& c, StateOut& w) {
 bool CGate::restore(Cells& c, StateIn& r) {
     if (r.u() == 0) return r.ok;
     c.gate = Make(c.cfg);
-    GateArrays(c.gate->p, [&](auto& v) {
+    c.gate->p.arrays([&](auto& v) {
         if (r.u() != v.size()) r.fail();
         for (auto& x : v) {
             const uint64_t bits = r.u();
