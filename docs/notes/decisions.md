@@ -2568,3 +2568,10 @@ The user saw the pictures and clips and answered seven questions.
     code, and judging pictures and results.
   - For these pieces it replaces "S0-default work stays on Claude" and the Claude-only rule for the terrain lane. The local lanes on them go on when
     the Claude lanes pause at about 95 % usage. Infra sets the number of local lanes and the split.
+
+## A PR that changes C++ tests gets a Windows run before `ready` (Planner, 2026-12-28)
+- Not a user ruling, revertible. PRs into staging skip the Windows job, so a test that only fails there turns staging red after the merge: all
+  3 red staging pushes of 2026-12-27 came from one such PR (#6599, cured by #6604).
+- Whoever labels a PR that adds or changes C++ tests first runs `gh workflow run pr-checks.yml -r <branch>` on the final head and waits for its
+  Windows parts. A part that hits its time limit counts as unverified, not as passed; say so in the PR.
+- Not needed for docs, for Python tools and for scenarios without C++ test changes.
