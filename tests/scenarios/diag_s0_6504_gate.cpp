@@ -117,6 +117,7 @@ struct State {
 const std::string kRun = std::getenv("RAYLIBGAME_6504_RUN") ? std::getenv("RAYLIBGAME_6504_RUN") : "";
 
 long long WindowTick() {
+    s0world::Wait(); // site() is null while a water step is in flight
     const s0world::World* w = s0world::Active();
     return w && w->site() && w->site()->window() ? (long long)w->site()->window()->tickNo() : -1;
 }
