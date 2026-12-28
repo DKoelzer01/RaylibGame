@@ -1103,6 +1103,24 @@ std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, cons
     return tr;
 }
 
+// (#6588) near a fall tile (G2): within halo of one
+static bool NearFall(const TierMask& mask, int t) {
+    const int TX = mask.tilesX(), TY = mask.tilesY(), h = mask.config().halo;
+    for (int b = std::max(0, t / TX - h); b <= std::min(TY - 1, t / TX + h); ++b)
+        for (int a = std::max(0, t % TX - h); a <= std::min(TX - 1, t % TX + h); ++a)
+            if (mask.why(b * TX + a) & WhyG2) return true;
+    return false;
+}
+
+// (#6588) The cells the falls of is3 hold, as a region of their own: the tiles near a fall that are no edit's (mine: this
+// tick's) and no roof's.
+int64_t Hybrid::fallCells(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& mine) const {
+    std::vector<uint8_t> f(is3.size(), 0);
+    for (int t = 0; t < (int)f.size(); ++t)
+        f[t] = is3[t] && !(!mine.empty() && mine[t]) && !mask.edited(t) && !roofT[t] && NearFall(mask, t);
+    return regionCells(regionRects(f, {}));
+}
+
 // The region of is3 is over maxCells3, or joining tiles take it over 9/10 of that (the rest is for water that rises in open boxes): take the promoted tiles (D2 in the mask) out, then let their 8-connected groups in one
 // by one, in tile order, each if the region then fits; boxes steady for capCloseTicks close for it, the longest-steady
 // first, unless even all of them would not make room. refusedT: the tiles left out. Boxes over the cap by themselves (their
@@ -1255,6 +1273,24 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         is3 = std::move(with);
         for (int t : own) mine[t] = 1, todo[t] = 0;
     }
+    // (#6588) falls that share a group too big to fit get at most half the cap together: the group is every fall tile
+    // joined to this one, served or not, also those not promoted this tick
+    auto tooBig = [&](const std::vector<int>& group) {
+        std::vector<uint8_t> all(is3.size(), 0);
+        std::vector<int> stack;
+        for (int t : group)
+            if (mask.why(t) & WhyG2) all[t] = 1, stack.push_back(t);
+        while (!stack.empty()) {
+            const int t = stack.back();
+            stack.pop_back();
+            for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
+                for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a) {
+                    const int u = b * TX + a;
+                    if (!all[u] && NearFall(mask, u)) all[u] = 1, stack.push_back(u);
+                }
+        }
+        return regionCells(regionRects(all, {})) > join;
+    };
     auto whole = [&](const std::vector<int>& group) {
         std::vector<uint8_t> with = is3;
         for (int t : group) with[t] = 1;
@@ -1267,9 +1303,9 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             for (int t : group) refusedT[t] = !is3[t];
     });
     groups([](int) { return true; }, [&](const std::vector<int>& group) {
-        if (whole(group)) return;
         bool fall = false;
         for (int t : group) fall = fall || (mask.why(t) & WhyG2);
+        if (!(fall && tooBig(group)) && whole(group)) return;
         if (!fall) {
             for (int t : group) refusedT[t] = 1;
             return;
@@ -1311,7 +1347,14 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             if (must(s)) {
                 if (!whole(unit))
                     for (int t : unit) refusedT[t] = !is3[t];
-            } else if (!back) whole(unit);                // else it would open and close in turn
+            } else if (!back) {                           // else it would open and close in turn
+                if (mask.why(s) & WhyG2) {                // a fall: only within the falls' half
+                    std::vector<uint8_t> with = is3;
+                    for (int t : unit) with[t] = 1;
+                    if (fallCells(with, mine) > cap / 2) continue;
+                }
+                whole(unit);
+            }
         }
         steady = all;
         for (int t : group) keptT[t] = !is3[t] && !refusedT[t];
@@ -1505,9 +1548,11 @@ void Hybrid::evaluate() {
     std::vector<Rect> held;
     int stepRefused = 0;
     std::vector<Rect> tr = settle(is3, closing, held, stepRefused);
-    bool grows = false;                                   // tiles joining: only up to 9/10 of the cap (capRegion)
-    for (int t = 0; t < TX * TY && !grows; ++t) grows = is3[t] && mask.tier(t) == Tier::D2;
-    if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0)) {
+    bool grows = false, fallJoins = false;                // tiles joining: only up to 9/10 of the cap (capRegion)
+    for (int t = 0; t < TX * TY; ++t)
+        if (is3[t] && mask.tier(t) == Tier::D2) grows = true, fallJoins = fallJoins || (mask.why(t) & WhyG2);
+    if (tc.maxCells3 > 0 && (regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0) ||
+                             (fallJoins && fallCells(is3, {}) > tc.maxCells3 / 2))) { // (#6588) capRegion: the falls' half
         const std::vector<uint8_t> timed = closing;
         capRegion(is3, closing, loose, refusedT, keptT);
         for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
@@ -5119,7 +5164,7 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
         const int before = h.boxCount();
         EXPECT_GT(before, 0) << "some falls are served";
         EXPECT_GT(gPrintStats.kept.load(), kept0) << "and not all: more than the cap holds";
-        EXPECT_LE(h.cells3(), r.tc.maxCells3);
+        EXPECT_LE(h.cells3(), r.tc.maxCells3 / 2) << "falls hold at most half the cap";
         const std::vector<uint8_t> was = r.threeD();
         std::vector<int> box(was.size(), -1);                    // the box of each tile before the dig
         std::vector<uint8_t> fallBox((size_t)before, 0);

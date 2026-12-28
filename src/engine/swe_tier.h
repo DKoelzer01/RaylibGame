@@ -74,7 +74,9 @@
 //   dropped for them if that is what it takes), then the other tiles of the events, group by group, then the rest. A group
 //   with a fall that does not fit whole is served seed by seed: roofs and airborne water first (what is left of them is
 //   refused), then the other triggers, then the falls, the strongest first (discharge x drop, then tile index), each with
-//   its halo; what is left of those stays 2D by choice. A dropped box keeps the tiles of earlier edits, and no box with
+//   its halo; what is left of those stays 2D by choice. Falls that share a group too big to fit get together at most half
+//   of maxCells3 (fallCells: edits' and roofed tiles not counted), so the rest is for digs, breaks and rooms; those are
+//   not bound by it, nor is a fall's box that grows as its water rises. A dropped box keeps the tiles of earlier edits, and no box with
 //   such tiles closes to make room for a fall group. Only tiles still in 2D are ranked, so a served one never loses its
 //   place to a change of order; one that left 3D is not served in part again for regionHoldTicks.
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
@@ -675,6 +677,7 @@ private:
     std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused,
                              const std::vector<uint8_t>& loose = {}) const;   // loose (per box): holds no rectangle
     int64_t regionCells(const std::vector<Rect>& tr) const;
+    int64_t fallCells(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& mine) const; // (#6588)
     void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& loose, std::vector<uint8_t>& refusedT,
                    std::vector<uint8_t>& keptT) const;
     void rebuild(const std::vector<Rect>& n);
