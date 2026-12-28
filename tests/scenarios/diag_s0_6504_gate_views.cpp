@@ -191,7 +191,8 @@ SCENARIO("diag/s0-6504-gate-views") {
         Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
         return true;
     });
-    for (int k = 0; k < 2; ++k) {
+    const char* marks = std::getenv("RAYLIBGAME_6504_MARKS"); // 1: only the 10 s set (C is slow)
+    for (int k = 0; k < (marks ? std::atoi(marks) : 2); ++k) {
         s.step(std::string("wait ") + kMarkName[k], 900.0, [k](ScenarioCtx& c) {
             Look(c, 1);
             c.waitingFor("ticks after the dig");

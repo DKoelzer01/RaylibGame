@@ -65,7 +65,7 @@ bool PickLake(const PlanetField& f, float lo, float hi, Pick& out) {
     return false;
 }
 
-constexpr const char* kOut = "/cache/6504gate";
+const std::string kOut = std::getenv("RAYLIBGAME_6504_OUT") ? std::getenv("RAYLIBGAME_6504_OUT") : "/cache/6504gate";
 constexpr int kSplash = 200, kEnd = 4000; // ticks after the dig: 5 s, 100 s
 constexpr int kNear = 80;                  // m round the hole: a river on higher ground stands far off
 constexpr double kFilm = 0.5;             // water thinner than this is a film, counted apart
@@ -250,9 +250,11 @@ void Measure(ScenarioCtx& c, bool print) {
     }
     if (vis > 1.0) { if (g.firstDrawn < 0) g.firstDrawn = since; g.lastDrawn = since; }
     if (dep > 1.0) { if (g.firstDepth < 0) g.firstDepth = since; g.lastDepth = since; }
-    const int row = since < 0 ? -1 : since / 200;
+    const int row = since < 0 ? -1 : since / 20;
     if (!print && row == g.lastRow) return;
     g.lastRow = row;
+    printf("D6504S +%d SO FAR screen-near: first5s %.2f after5s %.2f (at +%d), over 1 m %d ticks; unconverged %lld; massErr worst %lld\n",
+           since, g.near.first5, g.near.after5, g.near.after5At, g.near.over1, (long long)swe::gCGate.unconverged.load(), g.massWorst);
     printf("D6504S +%d screen-near %.2f (%d cols>1m, at %d,%d from hole)\n", since, near, nNear, qx - g.kI, qy - g.kJ);
     printf("D6504S +%d sim-drawn %.2f (%d cols>1m) screen %.2f (%d cols>1m, at %d,%d from hole) films sim %.2f screen %.2f massErr %lld wall %.0f\n",
            since, vis, nVis, scr, nScr, sx - g.kI, sy - g.kJ, simFilm, scrFilm, (long long)s.massErrorUm(), GetTime() - g.wall0); // wall-clock: a metric
@@ -282,7 +284,7 @@ void Dig(ScenarioCtx& c, float depth, float ex, float radius) {
 void Picture(ScenarioCtx& c, const char* name) {
     c.shot(name, 100.0);
     Image img = LoadImageFromScreen();
-    ExportImage(img, TextFormat("%s/s%u_%s.png", kOut, c.body->seed, name));
+    ExportImage(img, TextFormat("%s/s%u_%s.png", kOut.c_str(), c.body->seed, name));
     UnloadImage(img);
 }
 
