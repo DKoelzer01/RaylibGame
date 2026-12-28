@@ -6492,7 +6492,10 @@ TEST(S0Sites, ALoweredOutletLowersADeepLake) {
     }));
     s.update(32, 32);
     ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 6000));
-    EXPECT_EQ(s.totalUm(), 64ll * 100 * kM);
+    // (#6588) the fall into the pit has boxes now, and films its spray leaves dry up, booked
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, 64ll * 100 * kM);
+    EXPECT_LT(s.ledger().evaporated, kM / 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
     int64_t lo = INT64_MAX, hi = 0;
     for (int j = 28; j < 36; ++j)
         for (int i = 20; i < 28; ++i) {
