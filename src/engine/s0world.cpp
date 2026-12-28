@@ -2827,6 +2827,76 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
     EXPECT_EQ(w->site()->massErrorUm(), 0);
 }
 
+// (#6551) A sealed room under a tunnel that runs on to a shaft, under a 30 m lake, so the window's floor stands above the tunnel's
+// roof: a pour into the room opens a 3D box. The lake stays on the floor its column stands on, not squeezed into the tunnel under
+// it; no water made or lost; nothing more of it goes to the count
+TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 12000000;
+        c.depthUm = 30000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> rooms;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rooms.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+    std::vector<swe::ColumnRock> rock = rooms; // and the tunnel at 8-10 m out to the shaft
+    for (int i = ci + 2; i <= ci + 3; ++i) rock.push_back({ i, cj, { { 0, 8000000 }, { 10000000, 12000000 } } });
+    rock.push_back({ ci + 4, cj, { { 0, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    s0world::World w(MakerOf(ground, nullptr, 80));
+    const Vector3 home = Player(kMid, 17.0f);
+    for (int t = 0; t < 4; t += 4) Lockstep(w, a, home, 0.1);
+    w.SetColumns(a, swe::RockOf::Ground, rock);
+    for (int k = 0; k < 2; ++k) Lockstep(w, a, home, 0.1);
+    const s0sites::Site& s = *w.site();
+    auto everyColumn = [&](auto&& fn) { // of the window
+        for (int y = 0; s.loaded(s.originX(), s.originY() + y); ++y)
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) fn(x, y, s.originX() + x, s.originY() + y);
+    };
+    std::vector<int64_t> counted; // the floor's own share, before the pour
+    int64_t before = 0;
+    everyColumn([&](int x, int y, int i, int j) {
+        counted.push_back(s.countedUm(i, j));
+        before += s.window()->columnWaterUm(x, y) + counted.back() + s.cellarUm(i, j);
+    });
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+    for (int step = 0; step < 50; ++step) { // 5 s, no source
+        SCOPED_TRACE(testing::Message() << "step " << step);
+        Lockstep(w, a, home, 0.1);
+        int64_t inRoom = 0, maxOver = 0;
+        for (const swe::ColumnRock& c : rooms) {
+            const int x = c.i - s.originX(), y = c.j - s.originY(), b = s.window()->boxAt(x, y);
+            ASSERT_GE(b, 0);
+            const swe::Cells& cc = *s.window()->cells(b);
+            const int bi = x - s.window()->boxX(b), bj = y - s.window()->boxY(b);
+            for (int k = 0; k < cc.nz(); ++k)
+                if (!cc.solid(bi, bj, k)) maxOver = std::max<int64_t>(maxOver, (int64_t)cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k));
+            inRoom += s.cellarUm(c.i, c.j);
+            int64_t onBed = 0; // the layers from the column's bed up, over the tunnel's roof
+            for (int k = (int)(s.window()->bedUm(x, y) / 1000000); k < cc.nz(); ++k)
+                if (!cc.solid(bi, bj, k)) onBed += cc.fillUm(bi, bj, k);
+            EXPECT_GE(onBed, 22000000) << "the lake on column " << c.i << ", " << c.j;
+        }
+        int64_t total = 0, grown = 0;
+        size_t q = 0;
+        everyColumn([&](int x, int y, int i, int j) {
+            grown = std::max(grown, s.countedUm(i, j) - counted[q++]);
+            total += s.window()->columnWaterUm(x, y) + s.countedUm(i, j) + s.cellarUm(i, j);
+        });
+        EXPECT_EQ(grown, 0) << "a column's counted water grew";
+        if (step < 10) { EXPECT_EQ(total, before + 9 * m3) << "the entry and the first second"; } // later the edge exchange with the store outside adds up to 0.56 m3
+        EXPECT_LE(maxOver, 500000) << "a cell holds far more than it can";
+        EXPECT_EQ(inRoom, 9 * m3);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        if (HasFailure()) break;
+    }
+    EXPECT_FALSE(s.depthAlarmed());
+}
+
 // (#6427) the published snapshot keeps a cellar's water apart from the water on its roof (what is drawn)
 TEST(S0World, ACellarsWaterIsPublishedApartFromItsRoofs) {
     HomeBody ta;
