@@ -397,6 +397,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        if (const char* v = getenv("PROBE_MOUTHS")) m.s.mouths = atoi(v); // PROBE: a picture run
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
             int64_t most = 0, at = 0;
@@ -425,6 +426,15 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             EXPECT_GT(off(-15), 6.4) << "a turned start passes"; EXPECT_GT(off(15), 6.4) << "a turned start passes";
         }
         m.run(); m.pond();
+        if (const char* path = getenv("PROBE_DUMP")) { // PROBE: the computed ground for pictures, then stop
+            const size_t N = m.h.size(); const std::vector<int32_t> wa = m.water(); FILE* f = fopen(path, "wb"); ASSERT_TRUE(f);
+            const int32_t box[4] = { (int32_t)m.i0, (int32_t)m.j0, m.W, m.D }; fwrite(box, 4, 4, f);
+            auto put = [&](auto&& at) { std::vector<int32_t> v(N); for (size_t k = 0; k < N; ++k) v[k] = at(k); fwrite(v.data(), 4, N, f); };
+            auto none = [](size_t) { return 0; };
+            put([&](size_t k) { return m.h[k]; }); put([&](size_t k) { return m.first[k]; }); put(none); put(none); put([&](size_t k) { return m.lakes[k]; }); put([&](size_t k) { return wa[k]; }); put(none);
+            put([&](size_t k) { return (int32_t)(m.label[k] == m.mine_); }); put(none); fclose(f);
+            printf("DUMP seed %llu mouths %d bed %d\n", (unsigned long long)p.seed, m.s.mouths, m.s.bed); continue;
+        }
         { // .lake is the water on the finished ground: the same as a second flood, by sweeps until nothing falls, gives. Its
           // outlets are real water and the window's edge: a node held for a 25 m lake is ground like any other.
             const size_t N = m.h.size(); std::vector<int32_t> water(N, INT32_MAX); std::vector<uint8_t> channel(N, 0), out(N, 0);
