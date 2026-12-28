@@ -95,6 +95,10 @@ struct FineSettings {
     std::string name = "fine";
 };
 
+// The river pass as the game gets it (--export-river): the river's steps, the ground's steps and the sweeps. For the export
+// and for the check that judges its run (Stack.JoinedReachMeetsTheRiverAbove), from here alone, so they can't drift apart.
+inline void GameRiverPass(MovingSettings& river, FineSettings& ground) { river.steps = 400; ground.steps = 30; ground.sweeps = 90; }
+
 // What the pass reads. H, Wa, De: course10 (10 m); A, dn, L: rivers25 (25 m); the rest at 10 m or coarser.
 struct ReachBook;
 struct FineInputs {
