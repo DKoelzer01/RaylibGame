@@ -284,7 +284,7 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
     for (Event& e : events) {
         if (e.receipt > tick || e.receipt == INT64_MIN) continue;
         edits.push_back(Edit{ e.i0, e.j0, e.i1, e.j1 });
-        const int r = e.radius + S;
+        const int r = e.radius + cfg.margin * S;
         const int ti0 = std::max(0, (e.i0 - r) / S), ti1 = std::min(tx - 1, std::max(0, e.i1 + r) / S);
         const int tj0 = std::max(0, (e.j0 - r) / S), tj1 = std::min(ty - 1, std::max(0, e.j1 + r) / S);
         for (int b = tj0; b <= tj1; ++b)
@@ -312,17 +312,19 @@ TierDecision TierMask::decide(int64_t tick, const ProbeStore& P, const std::vect
         uint8_t cls = (w & (WhyG1 | WhyG2)) ? 1 : (w & (WhyK1 | WhyK2 | WhyK3)) ? 2 : 0;
         if (cls && (nPend[t] == 0 || cls < nPend[t])) nPend[t] = cls;
     }
-    auto haloOf = [&](int t, auto&& fn) {
+    auto around = [&](int t, int n, auto&& fn) {
         const int a = t % tx, b = t / tx;
-        for (int y = std::max(0, b - cfg.halo); y <= std::min(ty - 1, b + cfg.halo); ++y)
-            for (int x = std::max(0, a - cfg.halo); x <= std::min(tx - 1, a + cfg.halo); ++x) fn(y * tx + x);
+        for (int y = std::max(0, b - n); y <= std::min(ty - 1, b + n); ++y)
+            for (int x = std::max(0, a - n); x <= std::min(tx - 1, a + n); ++x) fn(y * tx + x);
     };
+    auto haloOf = [&](int t, auto&& fn) { around(t, cfg.halo, fn); };
     int taken = 0;
     for (int cls = 1; cls <= 2; ++cls)
         for (int t = 0; t < T && taken < cfg.maxPromotePerTick; ++t) {
             if (nPend[t] != cls) continue;
             ++taken;
-            haloOf(t, [&](int n) { if (tierV[n] == (uint8_t)Tier::D2) prom[n] = 1; });
+            const bool roofOnly = (whyV[t] & (WhyG1 | WhyG2 | WhyK1 | WhyK2 | WhyK3)) == WhyG1;   // (#6588)
+            around(t, roofOnly ? cfg.margin : cfg.halo, [&](int n) { if (tierV[n] == (uint8_t)Tier::D2) prom[n] = 1; });
         }
     for (int t = 0; t < T; ++t)
         if (prom[t]) { d.promote.push_back(t); nPend[t] = 0; }
@@ -1289,7 +1291,6 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         });
         std::vector<uint8_t> in(is3.size(), 0);
         for (int t : group) in[t] = 1;
-        const int halo = mask.config().halo;
         const std::vector<size_t> all = steady;
         steady.erase(std::remove_if(steady.begin(), steady.end(), [&](size_t b) {
             const Rect& r = boxes[b].r;
@@ -1301,6 +1302,8 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         for (int s : seeds) {
             if (is3[s]) continue;
             std::vector<int> unit;
+            // (#6588) as decide(): a roof alone takes no halo
+            const int halo = (mask.why(s) & (WhyG1 | WhyG2 | WhyK1 | WhyK2 | WhyK3)) == WhyG1 ? mask.config().margin : mask.config().halo;
             bool back = false;                            // left 3D a short while ago (its box grew over the cap, or went)
             for (int b = std::max(0, s / TX - halo); b <= std::min(TY - 1, s / TX + halo); ++b)
                 for (int a = std::max(0, s % TX - halo); a <= std::min(TX - 1, s % TX + halo); ++a)
@@ -5374,4 +5377,162 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
 }
 
 } // namespace
+
+// (#6588) 3D boxes in 8 x 8 pieces. Each scene runs with the old sizes (tiles of 16 with a tile of margin) and the new ones
+// (tiles of 8, none round an edit or a roof), and the two mixes.
+namespace {
+struct Sizes { int tile, margin; };
+constexpr Sizes kSizes[] = { { 16, 1 }, { 16, 0 }, { 8, 1 }, { 8, 0 } };
+
+// boxes opened (none of the tick before overlaps it) and closed (none of this tick's overlaps it), and the most cells
+struct BoxChurn {
+    std::vector<std::array<int, 4>> prev;
+    int opened = 0, closed = 0;
+    int64_t peak = 0;
+    void see(const Hybrid& h) {
+        std::vector<std::array<int, 4>> now;
+        for (int b = 0; b < h.boxCount(); ++b)
+            now.push_back({ h.boxX(b), h.boxY(b), h.boxX(b) + h.cells(b)->nx(), h.boxY(b) + h.cells(b)->ny() });
+        auto meets = [](const std::array<int, 4>& a, const std::vector<std::array<int, 4>>& v) {
+            for (const auto& q : v)
+                if (a[0] < q[2] && q[0] < a[2] && a[1] < q[3] && q[1] < a[3]) return true;
+            return false;
+        };
+        for (const auto& a : now) opened += !meets(a, prev);
+        for (const auto& a : prev) closed += !meets(a, now);
+        prev = std::move(now);
+        peak = std::max(peak, h.cells3());
+    }
+};
+
+// 64 x 64 x 16, the bed on layer 4, a lake to 7 m, no source
+std::unique_ptr<Hybrid> PiecesLake(const Sizes& z, JobSystem* js = nullptr) {
+    Terrain3 t(64, 64, 16);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i)
+            for (int k = 0; k < 4; ++k) t.set(i, j, k, true);
+    Config c2;
+    c2.tileSize = 16;
+    TierConfig tc;
+    tc.tileSize = z.tile;
+    tc.margin = z.margin;
+    tc.maxCells3 = 20000;
+    auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
+    h->setJobs(js);
+    for (int j = 0; j < 64; ++j)
+        for (int i = 0; i < 64; ++i) h->setDepthUm(i, j, 3000000);
+    h->evaluate();
+    return h;
+}
+
+// the box an event over [i0, i1] x [j0, j1] opens: x0, y0, x1, y1, cells
+std::array<int64_t, 5> OpenedBy(const Sizes& z, int i0, int j0, int i1, int j1) {
+    auto h = PiecesLake(z);
+    h->receiveDrop(i0, j0, i1, j1, 0);
+    h->tick();
+    EXPECT_EQ(h->boxCount(), 1);
+    if (h->boxCount() != 1) return {};
+    return { h->boxX(), h->boxY(), h->boxX() + h->cells()->nx(), h->boxY() + h->cells()->ny(), h->cells3() };
+}
+
+// a box, a 50 cm bump, a second drop one piece east, then quiet
+void GrowShrink(Hybrid& h, int k) {
+    if (k == 0) h.receiveDrop(20, 20, 21, 21, 500000);
+    if (k == 60) h.receiveDrop(28, 20, 29, 21, 0);
+    h.tick();
+}
+} // namespace
+
+TEST(SwePieces, DropBoxIsSmall) {
+    using A = std::array<int64_t, 5>;
+    EXPECT_EQ(OpenedBy({ 16, 1 }, 20, 20, 20, 20), (A{ 0, 0, 48, 48, 11520 }));
+    EXPECT_EQ(OpenedBy({ 16, 0 }, 20, 20, 20, 20), (A{ 16, 16, 32, 32, 1280 }));
+    EXPECT_EQ(OpenedBy({ 8, 1 }, 20, 20, 20, 20), (A{ 8, 8, 32, 32, 2880 }));
+    EXPECT_EQ(OpenedBy({ 8, 0 }, 20, 20, 20, 20), (A{ 16, 16, 24, 24, 320 }));
+}
+
+TEST(SwePieces, RoofedRoomNoMargin) {
+    using A = std::array<int64_t, 5>;
+    EXPECT_EQ(OpenedBy({ 16, 0 }, 14, 14, 26, 18), (A{ 0, 0, 32, 32, 5120 }));
+    EXPECT_EQ(OpenedBy({ 8, 0 }, 14, 14, 26, 18), (A{ 8, 8, 32, 24, 1920 }));
+}
+
+TEST(SwePieces, LakeRoundTripBitExact) {
+    for (const Sizes z : kSizes) {
+        SCOPED_TRACE(z.tile * 10 + z.margin);
+        auto h = PiecesLake(z);
+        h->receiveDrop(20, 20, 20, 20, 0);
+        int k = 0;
+        for (h->tick(); h->hasBox() && k < 3000; ++k) h->tick();
+        ASSERT_FALSE(h->hasBox());
+        int off = 0;
+        for (int j = 0; j < 64; ++j)
+            for (int i = 0; i < 64; ++i) off += h->g.depthUm(i, j) != 3000000;
+        EXPECT_EQ(off, 0);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        EXPECT_EQ(h->seamErrorUm(), 0);
+    }
+}
+
+TEST(SwePieces, GrowShrinkWhileMoving) {
+    for (const Sizes z : kSizes) {
+        SCOPED_TRACE(z.tile * 10 + z.margin);
+        auto h = PiecesLake(z);
+        BoxChurn churn;
+        const int T = h->mask.tileCount();
+        std::vector<int> tier(T, 0), at(T, -1000000);
+        int64_t total = 0;
+        int flips = 0;
+        for (int k = 0; k < 2000; ++k) {
+            GrowShrink(*h, k);
+            churn.see(*h);
+            if (k == 10) total = h->totalUm();
+            if (k > 10) ASSERT_EQ(h->totalUm(), total) << k;
+            for (int t = 0; t < T; ++t) {
+                const int now = h->mask.tier(t) == Tier::D3;
+                if (now == tier[t]) continue;
+                flips += k - at[t] < 400;
+                tier[t] = now; at[t] = k;
+            }
+        }
+        EXPECT_EQ(flips, 0) << "a tile changed tier twice within 10 s";
+        EXPECT_EQ(h->worstLedgerUm(), 0);
+        EXPECT_EQ(h->massErrorUm(), 0);
+        EXPECT_EQ(h->seamErrorUm(), 0);
+        std::printf("[ swe pieces ] bump tile %d margin %d: peak %lld cells, per 1000 ticks %.1f boxes opened, %.1f closed, %.1f rebuilds, "
+                    "box at the end %d\n", z.tile, z.margin, (long long)churn.peak, churn.opened / 2.0, churn.closed / 2.0,
+                    h->rebuilds() / 2.0, (int)h->hasBox());
+    }
+}
+
+TEST(SwePieces, StateStepsOnBitIdentical) {
+    auto h = PiecesLake({ 8, 0 });
+    for (int k = 0; k < 90; ++k) GrowShrink(*h, k);
+    ASSERT_TRUE(h->hasBox());
+    std::vector<uint8_t> bytes;
+    h->captureState(bytes);
+    auto n = PiecesLake({ 8, 0 });
+    ASSERT_TRUE(n->restoreState(bytes.data(), bytes.size()));
+    for (int k = 90; k < 190; ++k) {
+        GrowShrink(*h, k);
+        GrowShrink(*n, k);
+        ASSERT_EQ(n->stateHash(), h->stateHash()) << k;
+    }
+    ASSERT_EQ(bytes[0], 2) << "the version leads";
+    bytes[0] = 1;                                                // tiles of 16: not converted
+    EXPECT_FALSE(PiecesLake({ 8, 0 })->restoreState(bytes.data(), bytes.size()));
+}
+
+TEST(SwePieces, HashThreads) {
+    auto run = [](JobSystem* js) {
+        auto h = PiecesLake({ 8, 0 }, js);
+        for (int k = 0; k < 600; ++k) GrowShrink(*h, k);
+        return h->stateHash();
+    };
+    JobSystem js4(4), js16(16);
+    const uint64_t a = run(nullptr);
+    EXPECT_EQ(run(&js4), a);
+    EXPECT_EQ(run(&js16), a);
+}
+
 #endif

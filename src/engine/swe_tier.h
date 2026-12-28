@@ -11,7 +11,7 @@
 // - Once per tick, after the step, decide() reads one ColumnProbe per column (from whichever side owns it) and returns
 //   the tiles to promote and demote; the caller may veto demotes or add promotes (a region that must stay one box) and
 //   then commit()s. Everything is integer and walks tiles and faces in index order: no clock, no thread count.
-// - Promote (2D -> 3D), per tile; a triggering tile also promotes its 8 neighbours (halo, "refine early"):
+// - Promote (2D -> 3D), per tile; a tile with G2, K1, K2 or K3 also promotes its 8 neighbours (halo, "refine early"):
 //     G1 roof: a wet column with freeboard under its lid < 0.5 m (and depth >= min(0.5 m, half the headroom))
 //     G2 fall: a face where the bed steps down and the water below lies > 1 m under the upwind surface, the throw u sqrt(2 db / g) > 0.5 dx and
 //        q > 0.05 m^2/s (both tiles), TierConfig::fallTicks in a row, from fallMinDepthUm of water
@@ -20,9 +20,9 @@
 //     K2 jump: flow from shallow to deep with Fr1 > 3 and dh > 0.5 m
 //     K3 speed: a column at the 2D speed cap (20 m/s)
 //     E1 event: receiveEvent() at tick T promotes, in the first decide() at or after T, every tile within the AABB dilated by the
-//        radius plus one tile that is wet or within 2 columns of wet; the edit itself is applied at T + 4 (eventDelay)
+//        radius (plus TierConfig::margin tiles) that is wet or within 2 columns of wet; the edit itself is applied at T + 4 (eventDelay)
 //        by the caller. Events are never queued or capped.
-//   G and K tiles are queued (persistent) in the order geometric, kinematic, tile index; at most 16 promote per tick.
+//   G and K tiles are queued (persistent) in the order geometric, kinematic, tile index; at most 64 promote per tick.
 // - Demote (3D -> 2D): every tick of a window W = 120 ticks, on every column and face of the tile: max |vz| < 0.3 m/s,
 //   no airborne or hidden water (below the bed, or not one run from it), freeboard > 1 m, slope < 0.15, Fr < 2, no
 //   supercritical (Fr > 1) flow into water > 0.2 m deeper, the tile's largest speed within 0.1 m/s of the window's
@@ -135,12 +135,13 @@ struct ColumnProbe {
 };
 
 struct TierConfig {
-    int tileSize = 16;            // columns per tile edge (the 2D sleep tile)
+    int tileSize = 8;             // columns per tile edge (#6588: the 3D boxes come in 8 x 8 pieces; the 2D sleep tile is 16)
     int cellMm = 1000;            // column size
-    int halo = 1;                 // tiles round a triggering tile that promote with it
+    int halo = 1;                 // tiles round a falling or fast tile (G2, K1, K2, K3) that promote with it
+    int margin = 0;               // (#6588) the same round an edit's tiles and a roof-only (G1) tile
     int windowTicks = 120;        // W: demote after W steady ticks, never within W of promoting
     int eventDelayTicks = 4;      // E1: apply at receipt + this
-    int maxPromotePerTick = 16;   // queued G/K tiles promoted per tick
+    int maxPromotePerTick = 64;   // queued G/K tiles promoted per tick
     int wetUm = 10000;            // 1 cm: thinner is a film
     int minDepthUm = 500000;      // K1/K2 need this much water (2 particle layers)
     // promote

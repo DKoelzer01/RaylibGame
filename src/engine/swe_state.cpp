@@ -15,7 +15,7 @@ namespace swe {
 
 namespace {
 
-constexpr uint64_t kStateVersion = 1;
+constexpr uint64_t kStateVersion = 2;   // 2: the mask's tiles are 8 columns (#6588); 1 is not converted
 constexpr uint64_t kStateCellars = 1u << 16; // (#6427) or-ed in: a cellar section before the boxes
 constexpr int kFar = 1 << 24;      // an event's columns may lie off the grid; further than this is damage
 
