@@ -14,6 +14,7 @@
 #include "swe3d_coarse.h"
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <atomic>
 #include <gtest/gtest.h>
 #endif
 #include <algorithm>
@@ -92,6 +93,7 @@ public:
     enum Reject { kKept = 0, kUnconverged, kRange, kOverfill, kMass, kRejectKinds };
     static int guardAll() { static const int on = [] { const char* e = std::getenv("RAYLIBGAME_6504_GUARD"); return e && std::string(e) == "all" ? 2 : 0; }(); return on; }
     int guard = guardAll(), rejected = kKept;
+    bool forceFail = false;                  // test hook: the solve counts as unconverged
     double cappedLeft = 0;                   // the worst leftover of a substep that stopped at the sweep limit, um
     int sweepsMost = 0;
     size_t cellsMost = 0;
@@ -1016,6 +1018,7 @@ public:
         if (keepWorst) X0 = X, q0 = q;
         if (fixedSys) {
             s = solveFixed();
+            if (forceFail) ++capped;
             if (guard >= 2 && capped != cappedBefore) { rejected = kUnconverged; lastSweeps = s; ++subs; ++tally().rejects; return; }
             seeOpened(dt);
         }
@@ -1053,6 +1056,7 @@ public:
         std::vector<double> vs[3]; for (int a = 0; a < 3; ++a) vs[a] = us[a];
         std::vector<std::pair<size_t, double>> bares;                       // their transfers, read before any us is overwritten
         if (fixedSys) for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) { double z; bares.push_back({ t, faceT(2, t, z) }); }
+        std::atomic<bool> wild{ false };     // (#6504) guard: a speed or a transfer that is NaN, inf or past any cell's content
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -1066,11 +1070,13 @@ public:
                     } else if (!shut(a, c) && (f[b] > 0 || f[c] > 0)) t = a < 2 ? sideT(a, c, side(b, q[b]), side(c, q[c]), v) : vertT(c, X[b], q[c], v, x1, x2);
                     if (book && a == 0 && (f[b] > 0 || f[c] > 0) && !shut(a, c)) bud[1][c] += v - us[a][c];
                     vs[a][c] = v; T[a][c] = 0;
+                    if (guard && !(std::fabs(v) < 1e9 && std::fabs(t + rem[a][c]) <= (double)INT32_MAX)) { wild = true; continue; } // before the cast
                     if (shut(a, c) || (f[b] == 0 && f[c] == 0 && (!fixedSys || t == 0))) rem[a][c] = 0;
                     else if (t != 0) { const double x = t + rem[a][c]; T[a][c] = std::llround(x); rem[a][c] = x - (double)T[a][c]; }   // no transfer, nothing moves
                     else if (pc[b] || pc[c]) rem[a][c] = 0;
                 }
         });
+        if (wild) { rejected = kRange; lastSweeps = s; ++subs; ++tally().rejects; return; }
         for (int a = 0; a < 3; ++a) us[a].swap(vs[a]);
         for (const auto& bf : bares) if (bf.second <= 0) us[2][bf.first] = us[2][bf.first - st[2]];
         if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure

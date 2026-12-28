@@ -165,6 +165,7 @@ bool SaveState(ScenarioCtx& c) {
     { std::ofstream l(kRun + "/latest.tmp"); l << dir << "\n"; }
     std::filesystem::rename(kRun + "/latest.tmp", kRun + "/latest");
     g.lastSave = t - g.digWin;
+    if (swe::gCGate.rejected > 0) std::ofstream(kRun + "/rejected") << (long long)swe::gCGate.rejected.load() << "\n"; // (14442 p.3) a later process of the chain fails too
     printf("D6504K saved at +%lld (window tick %lld, hash %016llx), sidecar %d bytes\n", t - g.digWin, t,
            (unsigned long long)s0world::Active()->site()->window()->stateHashFull(), GetFileLength(s0save::PathFor(world.c_str()).c_str()));
     fflush(stdout);
@@ -651,10 +652,13 @@ SCENARIO("diag/s0-6504-gate") {
         printf("D6504G RESULT seed %u: drawn peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; depth-figure peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; ticks run %d, wall %.0f s\n",
                c.body->seed, g.drawnPeak, g.drawnAt, g.drawnInfo.c_str(), g.firstDrawn, g.lastDrawn, g.nowDrawn, g.depthPeak, g.depthAt,
                g.depthInfo.c_str(), g.firstDepth, g.lastDepth, g.nowDepth, since, GetTime() - g.wall0); // wall-clock: a metric
+        const bool rejected = swe::gCGate.rejected > 0 || (!kRun.empty() && std::filesystem::exists(kRun + "/rejected"));
+        printf("D6504R RESULT: box substeps rejected by the guard %lld in this process, most in a row %lld; %s\n", (long long)swe::gCGate.rejected.load(), (long long)swe::gCGate.mostInRow.load(),
+               rejected ? "THE RUN IS NOT PASSED" : "none");
         for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near }, std::pair{ "screen-near-own-ground", &g.own } })
             printf("D6504S RESULT seed %u %s: first5s %.2f after5s %.2f (at +%d) end %.2f; over 1 m for %d ticks, last +%d; film max %.2f; massErr worst %lld; ticks %d; %s\n",
                    c.body->seed, name, k->first5, k->after5, k->after5At, k->now, k->over1, k->over1Last, k->film, g.massWorst, since,
-                   k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 ? "PASS" : "FAIL");
+                   k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 && !rejected ? "PASS" : "FAIL");
         printf("D6504C RESULT seed %u: %s at %d ticks; lake mean at end %+.3f m; substeps %lld sweeps %lld full-changes %lld; unconverged substeps %lld, the last at +%d (later than +200 = the 3 m / 1 m lines do not count; any before: splash is \"solver not converged\"); largest overfill %lld um\n",
                c.body->seed, since >= kEnd ? "full run" : "SHORT RUN", since, g.lake, (long long)swe::gCGate.substeps.load(), (long long)swe::gCGate.sweeps.load(),
                (long long)swe::gCGate.fullChanges.load(), (long long)swe::gCGate.unconverged.load(), g.unconvLast, (long long)swe::gCGate.overMostUm.load());

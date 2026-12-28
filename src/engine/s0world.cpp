@@ -6109,6 +6109,7 @@ TEST(S0World, Diag6551) {
                 }
             }
         };
+        const int64_t rejected0 = swe::gCGate.rejected; // (14442 p.3) a case with a rejection is not passed
         printf("D6551 CASE lake %d tunnel %d pour %d (room columns (%d..%d, %d..%d))\n", v.lake, v.tunnel, v.pour, ci - 1, ci + 1, cj - 1, cj + 1);
         step();
         if (wallHit()) timedOut = true;
@@ -6132,6 +6133,7 @@ TEST(S0World, Diag6551) {
             if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
             else if (cellsPeak >= cfg.tier.maxCells3 || refused > 0) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
             else if (boxesPeak == 0) verdict = "FAILED (limit): no 3D box was built";
+            else if (swe::gCGate.rejected > rejected0) verdict = "FAILED: the guard rejected " + std::to_string(swe::gCGate.rejected - rejected0) + " box substeps";
             else if (peakDrawn[0] < 3.00 && peakDrawn[1] <= 1.00 && massErrMax == 0) verdict = "PASS";
             else verdict = "FAIL";
             if (timedOut) verdict = "NOT FINISHED at t " + std::to_string((long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count());
@@ -6351,6 +6353,7 @@ TEST(S0World, Diag6504Depth) {
                 for (int dy = -4; dy <= 4; ++dy) um += W()->site()->cellarUm(ci + dx, cj + dy);
             return um * 1e-6;
         };
+        const int64_t rejected0 = swe::gCGate.rejected;
         printf("D6504D CASE lake %d room %d start %s tunnel %d\n", D, v.room, v.name, (int)tunnel);
         step();
         const int64_t t0 = W()->site()->totalUm();
@@ -6408,6 +6411,7 @@ TEST(S0World, Diag6504Depth) {
             if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
             else if (limitCells) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
             else if (limitBoxes) verdict = "FAILED (limit): no 3D box was built";
+            else if (swe::gCGate.rejected > rejected0) verdict = "FAILED: the guard rejected " + std::to_string(swe::gCGate.rejected - rejected0) + " box substeps";
             else if (first5 < 3.00 && after5 <= 1.00 && massErrMax == 0) verdict = "PASS";
             else verdict = "FAIL";
             if (timedOut) {

@@ -10,6 +10,7 @@
 
 #include "swe3d_cgate.h"
 #include "swe_tier.h"
+#include "jobsystem.h"
 #include "swe_state.h"
 #include <cstring>
 
@@ -29,7 +30,7 @@ bool CGateOn() {
 
 namespace {
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
-    int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; int64_t rejected[CBox::kRejectKinds] = {}; }; // open: decisions after round 3; film*: hanging films
+    int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; int64_t rejected[CBox::kRejectKinds] = {}, inRow = 0; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
 struct SolverTick { double ms = 0, build = 0; int64_t subs = 0; int threads = 1; std::map<const void*, size_t> boxes; }; // (14145 p.4) boxes: cells solved, per box
 SolverTick gSolve;
@@ -50,6 +51,7 @@ struct CGatePorts { // what of CBox the seam needs
     std::vector<int64_t> gp[3], gf;       // per cell: the momentum and fill last written to Cells (else: someone else did)
     std::vector<uint8_t> full;
     std::vector<uint8_t> kept;            // (#6504) arrays() as the substep found them, for a rejected one
+    int64_t inRow = 0; int lastWhy = 0;   // rejections in a row, and the last one's reason (the log; not state)
     void keep() { kept.clear(); arrays([&](const auto& v) { const uint8_t* p = (const uint8_t*)v.data(); kept.insert(kept.end(), p, p + v.size() * sizeof v[0]); }); }
     void putBack() { size_t at = 0; arrays([&](auto& v) { std::memcpy(v.data(), kept.data() + at, v.size() * sizeof v[0]); at += v.size() * sizeof v[0]; }); }
     std::vector<int64_t> acc[3], left, in, mom[2], out; // per face; per external; per port
@@ -82,6 +84,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     b.js = c.jobs;
     c.curDtUs = dtUs; // applySources reads it
     b.guard = GuardMode();
+    b.forceFail = gCGate.force == 1;
     if (b.guard) P.keep(); // before anything below writes q or u
     // 1. rock, shares and water as the game has them; the padding shut
     for (size_t q = 0; q < b.n; ++q) {
@@ -245,27 +248,36 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             const int64_t f = b.f[q];
             if (f < 0 || f > INT32_MAX) why = CBox::kRange;
             else if (f > c.f[m] && (double)f > b.cc[q] + (double)kOverSlackUm) why = CBox::kOverfill;
+            if (!std::isfinite(b.q[q]) || !std::isfinite(b.u[0][q]) || !std::isfinite(b.u[1][q]) || !std::isfinite(b.u[2][q])) why = CBox::kRange;
             had += c.f[m]; has += f;
         }
-        if (!why && has - had != ports) why = CBox::kMass;
+        if (!why && (has - had != ports || gCGate.force == 2)) why = CBox::kMass;
     }
     if (why) {
-        P.putBack();
+        P.putBack(); // the solver's own: face speeds, pressure start values, pieces
         ++gTick.rejected[why];
         const int64_t n = ++gCGate.rejected;
-        if (n <= 20 || n % 1000 == 0) {
-            std::printf("D6504R substep %lld: box substep REJECTED (%s), state kept, no transfer, leftover %.3g um; rejected so far %lld\n",
-                        (long long)gCGate.substeps.load(), kWhy[why], b.cappedLeft, (long long)n);
+        ++P.inRow;
+        gTick.inRow = std::max(gTick.inRow, P.inRow);
+        gCGate.mostInRow = std::max<int64_t>(gCGate.mostInRow.load(), P.inRow);
+        if (P.inRow == 1 || why != P.lastWhy || P.inRow % 1000 == 0) { // one line per box and run of rejections
+            std::printf("D6504R tick %lld box (%d,%d) %dx%d: REJECTED (%s), %lld in a row, leftover %.3g um; state kept, no transfer; rejected so far %lld\n",
+                        (long long)gCGate.atTick, gCGate.atX, gCGate.atY, nx, ny, kWhy[why], (long long)P.inRow, b.cappedLeft, (long long)n);
             std::fflush(stdout);
         }
+        P.lastWhy = why;
+        // nothing is booked on the 2D side; the cells (fills, momentum, heads, port speeds) and c.led.ports were not written
         for (Cells::External& e : c.exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
-        for (Cells::Port& pt : c.ports) { pt.lastIn = 0; pt.u = 0; }
         std::fill(c.tx.begin(), c.tx.end(), 0); std::fill(c.ty.begin(), c.ty.end(), 0); std::fill(c.tz.begin(), c.tz.end(), 0);
-        for (int j = 0; j < ny; ++j) { c.dirtyRow(j); c.rowAwake[j] = 1; } // tried again next substep
-        c.applySources();
+        for (int j = 0; j < ny; ++j) { c.dirtyRow(j); c.rowAwake[j] = 1; } // tried again next substep, same step and tolerance
+        c.applySources(); // the game's own inflow and the clock, not the solve's
         ++c.nSub;
         c.simUs += dtUs;
         return;
+    }
+    if (P.inRow) {
+        std::printf("D6504R tick %lld box (%d,%d): accepted again after %lld rejected in a row\n", (long long)gCGate.atTick, gCGate.atX, gCGate.atY, (long long)P.inRow);
+        P.inRow = 0;
     }
     // 5. back into the game's cells
     double speed = 0;
@@ -371,12 +383,12 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
     static int64_t tiles0 = 0, refused0 = 0;
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
     std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; "
-                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld; rejected unconverged %lld range %lld overfill %lld mass %lld\n",
+                "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld; rejected unconverged %lld range %lld overfill %lld mass %lld, most in a row %lld\n",
                 (long long)tick, raiseMostUm * 1e-6, raisedCols, countedUm * 1e-6, countedMostUm * 1e-6, (long long)(tiles - tiles0), (long long)(refused - refused0),
                 (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
                 (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm,
                 (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs,
-                (long long)gTick.rejected[CBox::kUnconverged], (long long)gTick.rejected[CBox::kRange], (long long)gTick.rejected[CBox::kOverfill], (long long)gTick.rejected[CBox::kMass]);
+                (long long)gTick.rejected[CBox::kUnconverged], (long long)gTick.rejected[CBox::kRange], (long long)gTick.rejected[CBox::kOverfill], (long long)gTick.rejected[CBox::kMass], (long long)gTick.inRow);
     tiles0 = tiles; refused0 = refused;
     if (!gSolve.boxes.empty()) {
         static int64_t ticks = 0;
@@ -449,6 +461,52 @@ void SeamLake(bool room) {
     else { EXPECT_LT(std::llabs((long long)g.ledger().seam), 1000); EXPECT_LT(high, 0.001); }
     unsetenv("RAYLIBGAME_6504_C");
 }
+}
+// (14442 p.2) a forced failure leaves cells, solver, grid and mass as before the box substep, at 1 / 4 / 16 threads.
+// 1: the solve counts as unconverged (before any transfer); 2: the mass check fails after the whole substep. Red with
+// RAYLIBGAME_6504_GUARD=off.
+TEST(Swe3Gate, ForcedFailureLeavesState) {
+    setenv("RAYLIBGAME_6504_C", "1", 1);
+    swe::Config c2; c2.nx = 24; c2.ny = 24;
+    swe::Config3 c3; c3.nx = 8; c3.ny = 8; c3.nz = 12;
+    const int64_t m = 1000000, level = 8 * m, floor = 4 * m;
+    for (int threads : { 1, 4, 16 }) {
+        std::unique_ptr<JobSystem> js(threads > 1 ? new JobSystem(threads - 1) : nullptr);
+        swe::Grid g(c2);
+        swe::Cells c(c3);
+        for (int j = 0; j < 24; ++j) for (int i = 0; i < 24; ++i) g.setBedUm(i, j, i >= 8 && i < 16 && j >= 8 && j < 16 ? swe::kBlockedBedUm : floor);
+        for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 0; k < 4; ++k) c.setSolid(i, j, k, !(i >= 2 && i < 5 && j >= 2 && j < 5 && k < 3));
+        swe::Coupled s(g, c, 8, 8);
+        s.setJobs(js.get());
+        s.autoPorts(true, false);
+        g.fillToLevelUm(level);
+        for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 4; k < 8; ++k) c.setFillUm(i, j, k, (int32_t)m);
+        c.setSolid(3, 3, 3, false);
+        const int64_t total = g.totalUm() + c.totalUm();
+        for (int t = 0; t < 40; ++t) s.substep(25000);
+        auto solver = [&] { std::vector<uint8_t> v; swe::StateOut w{ v }; swe::CGate::capture(c, w); return v; };
+        for (int kind : { 1, 2 }) {
+            s.readHeads();
+            const uint64_t cells = c.stateHashFull(), grid = g.stateHashFull();
+            const std::vector<uint8_t> own = solver();
+            const int64_t had = g.totalUm() + c.totalUm(), ports = c.ledger().ports, r0 = swe::gCGate.rejected;
+            swe::gCGate.force = kind;
+            s.substepBox(25000);
+            swe::gCGate.force = 0;
+            EXPECT_EQ(c.stateHashFull(), cells) << kind << " " << threads;
+            EXPECT_TRUE(solver() == own) << kind << " " << threads;
+            EXPECT_EQ(g.stateHashFull(), grid) << kind << " " << threads;
+            EXPECT_EQ(g.totalUm() + c.totalUm(), had) << kind << " " << threads;
+            EXPECT_EQ(c.ledger().ports, ports) << kind << " " << threads;
+            EXPECT_EQ(swe::gCGate.rejected - r0, 1) << kind << " " << threads;
+            std::printf("[ G ] forced %d, %d threads: cells %016llx -> %016llx, grid %016llx -> %016llx, solver arrays equal %d, mass change %lld um\n", kind, threads,
+                        (unsigned long long)cells, (unsigned long long)c.stateHashFull(), (unsigned long long)grid, (unsigned long long)g.stateHashFull(), (int)(solver() == own), (long long)(g.totalUm() + c.totalUm() - had));
+        }
+        for (int t = 0; t < 40; ++t) s.substep(25000);
+        EXPECT_EQ(g.totalUm() + c.totalUm(), total);
+        std::printf("[ G ] forced, %d threads: end state %016llx grid %016llx, mass change %lld um\n", threads, (unsigned long long)HashOf(c), (unsigned long long)HashOf(g), (long long)(g.totalUm() + c.totalUm() - total));
+    }
+    unsetenv("RAYLIBGAME_6504_C");
 }
 TEST(Swe3Gate, SeamLakeRests) { SeamLake(false); }
 TEST(Swe3Gate, SeamRoomFills) { SeamLake(true); }

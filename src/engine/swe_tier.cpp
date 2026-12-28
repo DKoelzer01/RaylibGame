@@ -1,5 +1,6 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
 #include "swe_tier.h"
+#include "swe3d_cgate.h"
 
 #include "jobsystem.h"
 #include "utils/logger.h"
@@ -1777,7 +1778,7 @@ void Hybrid::tick() {
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
             for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            for (Box& b : boxes) { swe::gCGate.atTick = tickN; swe::gCGate.atX = b.r.x0; swe::gCGate.atY = b.r.y0; b.s->substepBox(dt); } // (#6504) for the guard's log
             rem -= dt;
             check();
         }
