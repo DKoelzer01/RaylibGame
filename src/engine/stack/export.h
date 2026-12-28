@@ -149,6 +149,32 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
     return o;
 }
 
+// (board 14135) Sides of 10 m from a river's node to a dry one over 0.1 m under the river's level: there the water would end upright.
+// The moved river (its nodes by the pass) and the rivers that stayed (course10's channel, at the level written) are counted apart.
+struct UprightSides {
+    size_t rivers = 0, sides = 0, bad = 0; int32_t most = 0; int64_t x = 0, y = 0; // x, y: of the worst dry node, m
+    void add(int32_t under, int64_t px, int64_t py) { ++sides; if (under <= 100) return; ++bad; if (under > most) { most = under; x = px; y = py; } }
+};
+inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved, UprightSides& stayed) {
+    const Field* course = r.fields.count("course10.water") ? &r.fields.at("course10.water") : nullptr;
+    const int s = 10 / g.g.cell; if (g.g.cell > 5 || !course) return;
+    enum { kDry, kMoved, kStayed, kWet };
+    auto what = [&](int i, int j, int32_t& level) {
+        const size_t k = (size_t)j * g.g.w + i; const int64_t x = g.g.x0 + (int64_t)i * g.g.cell, y = g.g.y0 + (int64_t)j * g.g.cell, q = Moved().find(x / 10, y / 10);
+        level = g.water[k];
+        if (g.h[k] <= 0) return kWet; // the sea
+        if (q >= 0 && Moved().level[q] != INT32_MIN) { level = Moved().level[q]; return kMoved; }
+        if (q >= 0 && (Moved().stream[q] != INT32_MIN || Moved().water[q] >= 0)) return Moved().stream[q] != INT32_MIN ? kWet : kDry;
+        return course->sample(x, y) >= 0 ? kDry : level != bakedfile::kNoLevel && level > g.h[k] ? kStayed : kWet;
+    };
+    for (int j = s; j + s < g.g.h; j += s) for (int i = s; i + s < g.g.w; i += s) {
+        int32_t level = 0, other = 0; const int is = what(i, j, level); if (is != kMoved && is != kStayed) continue;
+        UprightSides& to = is == kMoved ? moved : stayed; ++to.rivers;
+        for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } })
+            if (what(i + u, j + v, other) == kDry) to.add(level - g.h[(size_t)(j + v) * g.g.w + i + u], g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+    }
+}
+
 // Layer 7's cavities, cleaned: small patches go; a column standing alone among cavities (a pillar in front of an undercut)
 // takes their cavity; a roof that no uncut ground carries (a floating piece) keeps its column whole.
 inline std::vector<bakedfile::Gap> CleanGaps(const Field& lo, const Field& hi, const OutGrid& fine, std::string& log) {
@@ -738,6 +764,8 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
+    int32_t deepest = 3000; for (const auto& s : WeatherLayer().settings) if (s.name == "bed_mm") deepest = s.value;
+    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, deepest, v);
     size_t inner = 0, fine = 0; // how much of it lies in the two boxes of detail
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
         if (v.height[(size_t)y * v.w + x] == still.at(x0 + x, y0 + y)) continue;
@@ -793,6 +821,12 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(ri, innerX, innerY, 5, o.innerSide));
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
+    { // always on, for every world: such a file is not written
+        UprightSides moved, stayed; CountUpright(ri, grids[1], moved, stayed); CountUpright(rf, grids[2], moved, stayed);
+        for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed } })
+            printf("export: %s: %zu nodes of 10 m, %zu sides to a dry node, %zu of them over 0.1 m under the river's level (most %.2f m, at %lld %lld)\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
+        if (moved.bad + stayed.bad) { printf("export: FAILED: a river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad + stayed.bad); return false; }
+    }
     // Layer 7's cavities are one [lo, hi) per 2 m column, lo and hi a metre or more apart between neighbours, the roof down to
     // 0.5 m: in the game dark slits, thin sheets and no undercut to stand under. Left out unless asked for.
     const std::vector<bakedfile::Gap> gaps = o.cavities ? CleanGaps(rf.at("gaplo"), rf.at("gaphi"), fine, log) : std::vector<bakedfile::Gap>{};
