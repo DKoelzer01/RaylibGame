@@ -148,7 +148,7 @@ TEST(Stack, FineErosionSameBits) {
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
 // The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
 TEST(Stack, SweepRowsAsGive) {
-    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D;
+    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D; int kinds[3] = {}, shortShore = 0;
     for (int run = 0; run < 24; ++run) {
         auto any = [&](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)run * 1000003 + c * 16 + what) * (uint64_t)most) >> 32); };
         const int64_t relief[4] = { 300, 6000, 60000, 6000000 }; const int bend = run % 3 ? 110 : 150;
@@ -156,43 +156,62 @@ TEST(Stack, SweepRowsAsGive) {
         for (int y = 1; y < D - 1; ++y) for (int x = 1; x < W - 1; ++x) {
             const size_t c = (size_t)y * W + x; const int t = any(c, 0, 20); // 0: not there, 1: water, 2: held, else free
             z[c] = any(c, 1, relief[run % 4]) - 1000; if (t < 1) continue;
-            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 2, 900); stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
+            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 8, 3) ? any(c, 2, run % 5 ? 900 : 9000) : 0; stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
             top[c] = z[c] + any(c, 5, 3000); rim[c] = any(c, 6, 2) ? 100 + any(c, 7, 1400) : 0;
         }
         const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+        // what every node gives, by the rule the closing sweeps have (Shares), then what each node gets
+        const int64_t soilStand = 6000; std::vector<double> soil(N + kSweepPad, 0); std::vector<int32_t> outs(N * 8, 0);
+        for (size_t c = 0; c < N; ++c) if (type[c]) soil[c] = any(c, 9, 8192);
+        auto by = [&](size_t c, int64_t f, int k, int64_t most, int64_t slow) { return type[c + (ptrdiff_t)dy[k] * W + dx[k]] == 1 ? FineErosion::shed(f, most, slow, k, bend, rim[c]) : FineErosion::give(f, most, slow, k, bend); };
+        for (size_t c = 0; c < N; ++c) if (type[c] > 1) {
+            int64_t fall[8], asks = 0; for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; fall[k] = type[o] ? (int64_t)z[c] - z[o] : 0; if (fall[k] > 0) asks += by(c, fall[k], k, soilStand, (int64_t)soil[c]); }
+            FineErosion::Shares(fall, lo[c], [&](int64_t f, int k) { return by(c, f, k, soilStand, (int64_t)soil[c]); }, [&](int64_t f, int k) { return by(c, f, k, stand[c], creep[c]); }, &outs[c * 8]);
+            ++kinds[!lo[c] ? 0 : asks <= lo[c] ? 1 : 2];
+        }
         std::vector<int32_t> want(z), left(lo);
         for (size_t c = 0; c < N; ++c) if (type[c] == 3) {
-            int64_t v = 0;
-            for (int k = 0; k < 8; ++k) {
-                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (!type[o]) continue; const int64_t f = (int64_t)z[c] - z[o];
-                if (f > 0) v -= type[o] == 1 ? FineErosion::shed(f, stand[c], creep[c], k, bend, rim[c]) : FineErosion::give(f, stand[c], creep[c], k, bend); else if (f < 0 && type[o] != 1) v += FineErosion::give(-f, stand[o], creep[o], k, bend);
-            }
+            int64_t v = 0; for (int k = 0; k < 8; ++k) v += (int64_t)outs[(c + (ptrdiff_t)dy[k] * W + dx[k]) * 8 + FineErosion::kBack[k]] - outs[c * 8 + k];
             want[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); left[c] = std::max(0, lo[c] + want[c] - z[c]);
         }
         for (int vectors = 0; vectors <= was; ++vectors) {
             SweepVectors() = vectors;
-            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W);
-            const SweepField g{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data() };
-            Sweep(g, 1, D - 1, to.data(), to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
-                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
-                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
-                    wet[x] = (int32_t)v; }
+            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W); SweepRow given; given.size(N + kSweepPad);
+            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
+            Sweep(SweepField{ W, D, bend, tag.data(), top.data(), &given, (int32_t)soilStand, soil.data() }, to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet, const int32_t* ask) {
+                for (int x = 1; x < W - 1; ++x) {
+                    const size_t c = (size_t)y * W + x; if (type[c] < 2 || (ask && !ask[x])) continue; int64_t fall[8];
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; fall[k] = type[o] == 1 ? (int64_t)z[c] - z[o] : 0; }
+                    wet[x] = FineErosion::WetGives(fall, lo[c], ask ? ask[x] : 0, soilStand, (int64_t)soil[c], stand[c], creep[c], bend, rim[c]); // work()'s own
+                    shortShore += ask && wet[x] < 0;
+                }
             });
             EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
             EXPECT_EQ(loose, left) << "run " << run << " vectors " << vectors;
-            // The same with what each node gives worked out beforehand for all the ground (`given`, the way work() sweeps).
-            SweepRow given; given.size(N + kSweepPad);
-            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
-            std::vector<int32_t> to2(z), loose2(lo);
-            const SweepField g2{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data(), &given };
-            Sweep(g2, 1, D - 1, to2.data(), to2.data(), loose2.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
-                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
-                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
-                    wet[x] = (int32_t)v; }
-            });
-            EXPECT_EQ(to2, want) << "given, run " << run << " vectors " << vectors;
-            EXPECT_EQ(loose2, left) << "given, run " << run << " vectors " << vectors;
         }
+    }
+    for (const int n : kinds) EXPECT_GT(n, 5000); // bare rock, soil enough, too little soil
+    EXPECT_GT(shortShore, 1000);                  // and nodes with water beside them and too little soil
+    // By hand: one node 30 m over the only ground beside it (straight), no creep, loose ground stands 6 m a node, rock 14 m. A sweep
+    // takes an eighth of what stands over that. As loose ground it asks for (30000 - 6000) / 8 = 3000 mm.
+    //   bare: (30000 - 14000) / 8 = 2000.  4 m of soil: the 3000 it asks for.  0.8 m: the 800, and of the rock under it, which falls
+    //   29200, (29200 - 14000) / 8 = 1900 by the 2200 of 3000 the soil did not meet, 1393: 2193 in all. (Before: 3000.)
+    // The ground below is land that takes it, or water: the node loses the same.
+    for (const auto& [soilThere, gives] : { std::pair<int, int>{ 0, 2000 }, { 4000, 3000 }, { 800, 2193 } }) for (const bool water : { false, true }) for (int vectors = 0; vectors <= was; ++vectors) {
+        SweepVectors() = vectors;
+        const int w = 12, d = 5; const size_t n = (size_t)w * d, c = 2 * w + 5, o = c + 1;
+        std::vector<int32_t> z(n + kSweepPad, 0), lo(z), tag(z), stand(n, 14000), creep(n, 0), top(n + kSweepPad, INT32_MAX); std::vector<double> soil(n + kSweepPad, 0);
+        z[c] = 30000; lo[c] = soilThere; tag[c] = 3; tag[o] = water ? 0 : 3;
+        SweepRows rows(w); SweepRow given; given.size(n + kSweepPad);
+        for (size_t at = 0; at < n; at += w) for (int k = 0; k < 2; ++k) SweepReady(w, 110, stand.data() + at, creep.data() + at, k, given.most[k].data() + at, given.all[k].data() + at, given.part[k].data() + at, given.creep.data() + at);
+        Sweep(SweepField{ w, d, 110, tag.data(), top.data(), &given, 6000, soil.data() }, z.data(), lo.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < d ? w : 0; }, [&](int y, int32_t* wet, const int32_t* ask) {
+            if (!water || y != 2 || (ask && !ask[5])) return;
+            int64_t fall[8] = {}; fall[0] = 30000; // kDx, kDy: the first link is the one to o
+            wet[5] = FineErosion::WetGives(fall, soilThere, ask ? ask[5] : 0, 6000, 0, 14000, 0, 110, 0);
+        });
+        EXPECT_EQ(z[c], 30000 - gives) << "soil " << soilThere << " water " << water << " vectors " << vectors;
+        EXPECT_EQ(z[o], water ? 0 : gives) << "soil " << soilThere << " water " << water << " vectors " << vectors;
+        EXPECT_EQ(lo[c], std::max(0, soilThere - gives)) << "soil " << soilThere << " water " << water << " vectors " << vectors;
     }
     SweepVectors() = was;
 }
@@ -291,8 +310,8 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
 }
 
 // Layer fine10 has the same bytes at every vector level of its sweeps (AVX2, SSE2, plain), on every machine and compiler: the
-// numbers are those of the pass before the sweeps were written for vectors (15fa4e177); height and loose ground were recorded
-// again with the closing sweeps' loose-depth rule (#6620). A change of the layer changes them.
+// numbers are those of the pass before the sweeps were written for vectors (15fa4e177), recorded again with the loose-depth rule in
+// the closing sweeps (#6620: height, loose) and in the 90 sweeps (#6635: all three). A change of the layer changes them.
 TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
     Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
     const int was = SweepVectors();
@@ -300,9 +319,9 @@ TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
         SweepVectors() = vectors;
         const Result r = stack::Run(ThinStack(), c);
         ASSERT_TRUE(r.ok) << r.error;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x3e6cfb3811e9f147ull) << "vectors " << vectors;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0x5b95302a709e6066ull) << "vectors " << vectors;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x00f6a15b2fb6fcdaull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x320f6dbef5286948ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0x3b436d97069d8dd8ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x5c58a36f788bc288ull) << "vectors " << vectors;
     }
     SweepVectors() = was;
 }
@@ -1715,6 +1734,110 @@ TEST(Stack, DividesPlanet) {
     const BasinStats st = SolveBasins(p1, [big](int32_t l) { return l == big; }, q, cfg.seed, AfterFirst(), cure, 6, w);
     printf("planet: largest 100 m basin %.0f km2 (window %.0f x %.0f km) to 25 m, 6 threads: %.2f s, %.0f MB more at the peak, cut off %zu\n",
            land1[big] * (double)cc * cc * 1e-6, w.W * 0.025, w.D * 0.025, Seconds() - t0, (StatusKb("VmHWM:") - rss) / 1024.0, st.cut);
+}
+
+// The last level's own window against the reference that keeps the first level's (Cure::whole): the same bits.
+//   RAYLIBGAME_STACK_WINDOW=1 [_SEED (1234)] [_KM (24)] [_KM2 (212 km: the 100 m basin nearest this size)]
+// Under 100 km: every basin with a river of 4 km2 and more, each alone. Else: the one basin, with window, memory and time.
+size_t DifferentNodes(const char* what, const Canvas& ref, const std::vector<int32_t>& labRef, const Canvas& got, const std::vector<int32_t>& lab) {
+    size_t n4[5] = {}, all = 0, atEdge = 0; int64_t worst = 0;
+    for (size_t n = 0; n < labRef.size(); ++n) {
+        const bool same = labRef[n] == lab[n]; // a node whose label differs is written in one canvas only: its values are not compared
+        const bool d[5] = { !same, same && ref.h[n] != got.h[n], same && ref.area[n] != got.area[n], same && ref.lake[n] != got.lake[n], same && ref.rcv[n] != got.rcv[n] };
+        for (int k = 0; k < 5; ++k) n4[k] += d[k];
+        if (!d[0] && !d[1] && !d[2] && !d[3] && !d[4]) continue;
+        ++all;
+        if (same) worst = std::max<int64_t>(worst, std::abs((int64_t)ref.h[n] - got.h[n]));
+        bool edge = false; // within 200 m of a node of another label (or of none) in the reference
+        const int x = (int)(n % ref.W), y = (int)(n / ref.W);
+        for (int v = std::max(0, y - 8); v <= std::min(ref.D - 1, y + 8) && !edge; ++v)
+            for (int u = std::max(0, x - 8); u <= std::min(ref.W - 1, x + 8) && !edge; ++u) edge = labRef[(size_t)v * ref.W + u] != labRef[n];
+        atEdge += edge;
+    }
+    printf("window %s: %zu nodes differ (label %zu, height %zu, area %zu, lake %zu, receiver %zu); largest height difference %.3f m; %zu within 200 m of a basin edge, %zu inside\n",
+           what, all, n4[0], n4[1], n4[2], n4[3], n4[4], worst / 1000.0, atEdge, all - atEdge);
+    return all;
+}
+
+TEST(Stack, LastWindow) {
+    if (EnvInt("RAYLIBGAME_STACK_WINDOW", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WINDOW=1";
+    const int64_t world = EnvInt("RAYLIBGAME_STACK_KM", 24) * 1000;
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    Cure ref = cure; ref.whole = 1;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 1234);
+    if (world < 100000) {
+        const Result r = stack::Run(WideStack(100), cfg);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+        const Parent p = MakeParent(s);
+        const std::vector<Rect4> rect = BasinRects(p);
+        std::vector<uint8_t> big(p.label.size(), 0);
+        for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0 && s.area[k] >= 4000000) big[p.label[k]] = 1;
+        std::vector<int32_t> ids; for (size_t l = 0; l < big.size(); ++l) if (big[l]) ids.push_back((int32_t)l);
+        Canvas a, b; a.Size(world, 25); b.Size(world, 25);
+        std::vector<int32_t> la(a.h.size(), -1), lb(a.h.size(), -1);
+        Apart(p, rect, ids, cfg.seed, AfterFirst(), ref, 4, a, la);
+        Apart(p, rect, ids, cfg.seed, AfterFirst(), cure, 4, b, lb);
+        printf("window seed %llu: %zu basins alone\n", (unsigned long long)cfg.seed, ids.size());
+        EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed)).c_str(), a, la, b, lb), 0u);
+        return;
+    }
+    // as DividesPlanet: the 200 m skeleton, the 100 m level in one solve, then one of its basins to 25 m
+    std::vector<Layer> list = SkeletonStack();
+    for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+    BestStart(list);
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s2 = ReadSkeleton(r, cfg.seed, "rivers200", cure.jitter);
+    const Parent p2 = MakeParent(s2);
+    std::vector<Level> to100 = { Layer4Levels()[0] }; to100[0].burn = 1;
+    const int cc = to100[0].cell;
+    Canvas c; c.Size(world, cc);
+    std::vector<int32_t> lab(c.h.size(), -1);
+    SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, c, &lab);
+    Skeleton s1 = s2;
+    Field h1; h1.cell = cc; h1.w = c.W; h1.h = c.D; h1.v = c.h;
+    for (size_t n = 0; n < c.h.size(); ++n) if (lab[n] < 0) h1.v[n] = std::min(0, s2.height->sample((int64_t)(n % c.W) * cc, (int64_t)(n / c.W) * cc));
+    s1.W = c.W; s1.D = c.D; s1.cell = cc; s1.height = &h1; s1.rcv = c.rcv;
+    s1.area.resize(c.h.size()); s1.level.resize(c.h.size()); s1.load.assign(c.h.size(), 0);
+    for (size_t n = 0; n < c.h.size(); ++n) { s1.area[n] = (int64_t)c.area[n] * 1000; s1.level[n] = h1.v[n] + c.lake[n]; }
+    std::vector<uint8_t> coast(lab.size()); for (size_t n = 0; n < lab.size(); ++n) coast[n] = lab[n] < 0;
+    SpreadSea(h1.v.data(), h1.v.size(), coast.data(), s1.sea, [&](size_t n, auto&& visit) {
+        const int x = (int)(n % c.W), y = (int)(n / c.W);
+        for (int v = std::max(0, y - 1); v <= std::min(c.D - 1, y + 1); ++v)
+            for (int u = std::max(0, x - 1); u <= std::min(c.W - 1, x + 1); ++u) visit((size_t)v * c.W + u);
+    });
+    const Parent p1 = MakeParent(s1);
+    const std::vector<Rect4> rect1 = BasinRects(p1);
+    std::vector<size_t> land(p1.label.size(), 0);
+    for (const int32_t l : p1.label) if (l >= 0) ++land[l];
+    const double want = EnvInt("RAYLIBGAME_STACK_KM2", 338), km2 = (double)cc * cc * 1e-6;
+    int32_t id = -1;
+    for (size_t l = 0; l < land.size(); ++l)
+        if (land[l] && (id < 0 || std::abs(land[l] * km2 - want) < std::abs(land[id] * km2 - want))) id = (int32_t)l;
+    ASSERT_GE(id, 0);
+    const Rect4 q = rect1[id];
+    const auto take = [id](int32_t l) { return l == id; };
+    std::vector<uint8_t> near;
+    const Rect4 win = SolveWindow(p1, take, q, cure, &near), own = SolveWindow(p1, take, q, cure);
+    auto nodes = [&](const Rect4& v, int cell) { const int64_t per = cc / cell; return (long long)(((v.i1 - v.i0) * per + 1) * ((v.j1 - v.j0) * per + 1)); };
+    printf("window seed %llu basin %d of %.0f km2: first window %lld nodes at the parent's %d m, %lld at 25 m; the basin's box and margin %lld at 25 m\n",
+           (unsigned long long)cfg.seed, id, land[id] * km2, nodes(win, cc), cc, nodes(win, 25), nodes(own, 25));
+    Canvas out[2]; std::vector<int32_t> ol[2];
+    for (int k = 0; k < 2; ++k) { // 0: the reference
+        Canvas& w = out[k]; w.cell = 25; const int per = cc / 25, pad = 8000 / cc; // room for a divide that moved
+        w.i0 = std::max(0, q.i0 - pad) * per; w.j0 = std::max(0, q.j0 - pad) * per;
+        w.W = (int)(std::min(s1.W - 1, q.i1 + pad) * per - w.i0 + 1); w.D = (int)(std::min(s1.D - 1, q.j1 + pad) * per - w.j0 + 1);
+        w.h.assign((size_t)w.W * w.D, 0); w.area = w.lake = w.sed = w.h; w.rcv.assign(w.h.size(), -1);
+        ol[k].assign(w.h.size(), -1);
+        ResetPeakRss();
+        const long rss = StatusKb("VmRSS:");
+        const double t0 = Seconds();
+        SolveBasins(p1, take, q, cfg.seed, AfterFirst(), k ? cure : ref, 6, w, &ol[k]);
+        printf("window %s: %.1f s, %ld kB more at the peak, process peak %ld kB\n", k ? "new" : "reference", Seconds() - t0, StatusKb("VmHWM:") - rss, StatusKb("VmHWM:"));
+        fflush(stdout);
+    }
+    EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed) + ", " + std::to_string((int)want) + " km2").c_str(), out[0], ol[0], out[1], ol[1]), 0u);
 }
 
 TEST(Stack, Tool) {

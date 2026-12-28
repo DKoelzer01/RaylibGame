@@ -52,7 +52,7 @@ struct FineSettings {
                         // it, and the mean height gives way first. Without it ground beside a stream that had moved away grew by up
                         // to 32 m, and dams at the 25 m ground's notches were silted up to their rims. 0: no cap
     int ease = 500;     // mm: over the last so many below the cap the rise fades out
-    int sweeps = 90;    // slides in the whole run
+    int sweeps = 90;    // slides in the whole run; loose ground slides and creeps only through the depth it has (Shares)
     int creep = 1400;   // creep in the whole run, 1/1024 of the fall to a neighbour in soft rock. Against `cut` it sets how far apart
                         // draws stand. 800, as the moving river has it: 3 times as rough at 30 m as real hills; 2400: about as rough,
                         // but broad crests; 1400 with `bend` 110: as rough as real hills, draws as far apart, crests nearer to real
@@ -558,7 +558,8 @@ struct FineErosion {
         enum : uint8_t { kNone = 9 };
         std::vector<uint8_t> ty(N, kNone);
         const size_t M = N + kSweepPad; // the sweeps' fields: see fine_sweep.h
-        std::vector<int32_t> z(M, 0), z2, lo(M, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, rm(N, 0), stand(M, 0), crp(M, 0), tp(M, INT32_MAX);
+        std::vector<int32_t> z(M, 0), z2, lo(M, 0), hard(N, 0), up(N, 0), own(N, 0), fill(N, 0), cells, free_, seeds, order, rm(N, 0), stand(M, 0), crp(M, 0), tp(M, INT32_MAX); // stand, crp: of the ROCK
+        std::vector<double> soil(M, 0); const int32_t soilStand = (int32_t)Stand(0, INT32_MAX); // the loose ground's creep and stand
         std::vector<Column> col(N); std::vector<QuickRock> rock(N);
         std::vector<int32_t> ox(N), oy(N);
         for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
@@ -619,9 +620,9 @@ struct FineErosion {
         std::vector<int32_t> creepAt(1201); for (int v = 0; v <= 1200; ++v) creepAt[v] = (int32_t)creepOf(v, 0, all); // by hardness
         std::vector<uint8_t> inner(N, 0); for (int32_t c : cells) inner[c] = ty[c + 1] != kNone && ty[c - 1] != kNone && ty[c + w] != kNone && ty[c - w] != kNone;
         auto refresh = [&] { for (int32_t c : cells) {
-            const int32_t loose = -(lo[c] > 500), at = hardAt(rock[c], col[c], z[c], inner[c] ? std::max(std::abs(z[c + 1] - z[c - 1]), std::abs(z[c + w] - z[c - w])) : (int32_t)faceOf(c));
-            hard[c] = at; stand[c] = (int32_t)kCell * ((600 & loose) | ((450 + at * 16 / 10) & ~loose)); crp[c] = creepAt[(100 & loose) | (at & ~loose)]; // Stand, creepOf
-            if (mover && s.floor && lo[c] > 500 && mover->was[c]) crp[c] = (int32_t)((int64_t)crp[c] * mover->s.creep / 100); } };
+            const int32_t at = hardAt(rock[c], col[c], z[c], inner[c] ? std::max(std::abs(z[c + 1] - z[c - 1]), std::abs(z[c + w] - z[c - w])) : (int32_t)faceOf(c));
+            hard[c] = at; stand[c] = (int32_t)Stand(at, 0); crp[c] = creepAt[at];
+            soil[c] = mover && s.floor && mover->was[c] ? (int32_t)((int64_t)creepAt[100] * mover->s.creep / 100) : creepAt[100]; } }; // creepOf loose ground
         // A side river of the reach's ground: 1 km2 and more. How deep it is, mm, and half its width, dm, by the fall over the next 25 nodes.
         auto runs = [&](int32_t c) { return ty[c] != kOut && ty[c] != kNone && ar[c] >= 1000000 && z[c] > 0; };
         auto deepAt = [&](int32_t c, int64_t* half) -> int32_t {
@@ -637,19 +638,20 @@ struct FineErosion {
         auto ground = [&] {
             tag.assign(M, 0); shore.clear(); shoreFrom.assign((size_t)d + 1, 0);
             for (int32_t c : cells) tag[c] = ty[c] != kOut;
-            for (int32_t c : free_) { tag[c] = 3; for (const int o : nb) if (ty[c + o] == kOut) { shore.push_back(c); ++shoreFrom[c / w + 1]; break; } }
+            for (int32_t c : free_) tag[c] = 3;
+            for (int32_t c : cells) if (tag[c]) { for (const int o : nb) if (ty[c + o] == kOut) { shore.push_back(c); ++shoreFrom[c / w + 1]; break; } }
             for (int y = 0; y < d; ++y) shoreFrom[y + 1] += shoreFrom[y];
         };
         SweepRows rows(quick ? w : 0); SweepRow given; if (quick) { ground(); given.size(M); }
-        const SweepField field{ w, s.bend, 0, w, tag.data(), stand.data(), crp.data(), tp.data(), &given };
         auto span = [&](int y, int& a, int& b) { a = w; b = 0; if (y >= 0 && y < d) { a = spanA[y]; b = spanB[y]; } };
-        auto wetSide = [&](int y, int32_t* wet) {
+        auto wetSide = [&](int y, int32_t* wet, const int32_t* ask) { // see SweepBody
             for (int32_t q = shoreFrom[y]; q < shoreFrom[y + 1]; ++q) {
-                const int32_t c = shore[q]; int64_t v = 0;
-                for (int k = 0; k < 8; ++k) if (ty[c + nb[k]] == kOut && z[c] > z[c + nb[k]]) v -= shed((int64_t)z[c] - z[c + nb[k]], stand[c], crp[c], k, s.bend, rm[c]);
-                wet[c % w] = (int32_t)v;
+                const int32_t c = shore[q], asks = ask ? ask[c % w] : 0; if (ask && !asks) continue;
+                int64_t fall[8]; for (int k = 0; k < 8; ++k) fall[k] = ty[c + nb[k]] == kOut ? (int64_t)z[c] - z[c + nb[k]] : 0;
+                wet[c % w] = WetGives(fall, lo[c], asks, soilStand, (int64_t)soil[c], stand[c], crp[c], s.bend, rm[c]);
             }
         };
+        std::vector<int32_t> outs(quick ? 0 : N * 8, 0); // the plain sweep's: what each node gives to its eight
         t[0] += mine() - t0;
         size_t n = 0;
         int64_t start = 0, before = 0, weight = 0, back = 0, gave = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
@@ -810,7 +812,7 @@ struct FineErosion {
                 if (low1 >= was) f1 = 0;
                 if (r2[c] >= 0) { low2 = z[r2[c]]; f1 = f1 * part[c] / 1024; f2 = low2 >= was ? 0 : F / ((int64_t)kCell * l2[c]) * (1024 - part[c]) / 1024; }
                 int64_t to = (was * 65536 + f1 * low1 + f2 * low2) / (65536 + f1 + f2);
-                if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
+                if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + Stand(hard[c], lo[c]) * l1[c] / 1000));
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
@@ -825,14 +827,15 @@ struct FineErosion {
             if (quick && mover) ground(); // the river moved
             if (quick) for (int y = 0; y < d; ++y) if (spanA[y] < spanB[y]) for (int k = 0; k < 2; ++k) { const size_t o = (size_t)y * w + spanA[y]; SweepReady(spanB[y] - spanA[y], s.bend, stand.data() + o, crp.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o); }
             for (int k = 0; k < perStep; ++k) {
-                if (quick) { SweepField g = field; g.tag = tag.data(); g.top = tp.data(); Sweep(g, 1, d - 1, z.data(), z.data(), lo.data(), rows, span, wetSide); continue; }
+                if (quick) { Sweep(SweepField{ w, d, s.bend, tag.data(), tp.data(), &given, soilStand, soil.data() }, z.data(), lo.data(), rows, span, wetSide); continue; }
+                std::fill(outs.begin(), outs.end(), 0);
+                for (int32_t c : cells) if (ty[c] != kOut) {
+                    int64_t fall[8]; for (int q2 = 0; q2 < 8; ++q2) fall[q2] = ty[c + nb[q2]] == kNone ? 0 : (int64_t)z[c] - z[c + nb[q2]];
+                    auto by = [&](int64_t f, int q2, int64_t most, int64_t creep) { return ty[c + nb[q2]] == kOut ? shed(f, most, creep, q2, s.bend, rm[c]) : give(f, most, creep, q2, s.bend); };
+                    Shares(fall, lo[c], [&](int64_t f, int q2) { return by(f, q2, soilStand, (int64_t)soil[c]); }, [&](int64_t f, int q2) { return by(f, q2, stand[c], crp[c]); }, &outs[(size_t)c * 8]);
+                }
                 for (int32_t c : free_) {
-                    int64_t v = 0;
-                    for (int q2 = 0; q2 < 8; ++q2) {
-                        const int o = c + nb[q2]; if (ty[o] == kNone) continue;
-                        const int64_t f = (int64_t)z[c] - z[o];
-                        if (f > 0) v -= ty[o] == kOut ? shed(f, stand[c], crp[c], q2, s.bend, rm[c]) : give(f, stand[c], crp[c], q2, s.bend); else if (f < 0 && ty[o] != kOut) v += give(-f, stand[o], crp[o], q2, s.bend);
-                    }
+                    int64_t v = 0; for (int q2 = 0; q2 < 8; ++q2) v += (int64_t)outs[(size_t)(c + nb[q2]) * 8 + kBack[q2]] - outs[(size_t)c * 8 + q2];
                     z2[c] = (int32_t)std::min<int64_t>(z[c] + v, tp[c]);
                 }
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
@@ -913,28 +916,45 @@ struct FineErosion {
         return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
     }
 
+    // What a node gives to its eight neighbours in one sweep, `fall` lower than it (0 and less: gives nothing). As loose ground it moves
+    // only through the loose depth it has, `deep`: where that asks for more than lies there, every neighbour gets its share of what lies
+    // there, and the part of the fall that is left goes by the rock's own rule, from the rock's surface. (Over 0.5 m the whole node
+    // counted as loose for all the sweeps, and walls of hard rock fell 20 m for 0.8 m of soil, board 14127.) Each share is cut off to
+    // whole mm once, for the giver and the taker. loose, rock (fall, neighbour): the two rules.
+    template <class Loose, class Rock>
+    static void Shares(const int64_t (&fall)[8], int64_t deep, Loose&& loose, Rock&& rock, int32_t* out) {
+        int64_t asks = 0, soil[8] = {};
+        if (deep) for (int q = 0; q < 8; ++q) if (fall[q] > 0) asks += soil[q] = loose(fall[q], q);
+        if (deep && asks <= deep) { for (int q = 0; q < 8; ++q) out[q] = (int32_t)soil[q]; return; }
+        for (int q = 0; q < 8; ++q) {
+            const int64_t bare = fall[q] <= deep ? 0 : rock(fall[q] - deep, q);
+            out[q] = (int32_t)(deep ? soil[q] * deep / asks + bare * (asks - deep) / asks : bare);
+        }
+    }
+
+    // What a node with water beside it gives to the water in one of fine10's sweeps, 0 and less: the shares of Shares, added up, for
+    // SweepBody's `wet`. fall: how far the water lies below it, 0 and less on every link that is not to water. asks 0: the first pass,
+    // by the node's top ground (loose where any lies there, else rock); over 0: the node is short, what it asks for as loose ground in all.
+    static int32_t WetGives(const int64_t (&fall)[8], int64_t deep, int64_t asks, int64_t soilStand, int64_t soilCreep, int64_t stand, int64_t creep, int bend, int32_t rim) {
+        int64_t v = 0;
+        for (int k = 0; k < 8; ++k) {
+            const int64_t f = fall[k]; if (f <= 0) continue;
+            const int64_t loose = deep ? shed(f, soilStand, soilCreep, k, bend, rim) : 0; if (deep && !asks) { v -= loose; continue; }
+            const int64_t bare = f <= deep ? 0 : shed(f - deep, stand, creep, k, bend, rim); v -= asks ? loose * deep / asks + bare * (asks - deep) / asks : bare;
+        }
+        return (int32_t)v;
+    }
+
     // The closing sweeps' ground, w x d nodes. stand, creep: of the ROCK; the loose ground's are one number each.
     struct Closing {
         int w = 0, d = 0, bend = 0; bool cross = true; int32_t looseStand = 0, looseCreep = 0;
         std::vector<int32_t> z, lo, stand, creep, top, rim; std::vector<uint8_t> type;
         void size(int W, int D) { w = W; d = D; const size_t n = (size_t)W * D; for (auto* v : { &z, &lo, &stand, &creep, &rim }) v->assign(n, 0); top.assign(n, INT32_MAX); type.assign(n, kLand); }
-        // What node c gives to its eight neighbours in one sweep. As loose ground it moves only through the loose depth it has: where
-        // that asks for more than lies there, every neighbour gets its share of what lies there, and the part of the fall that is left goes
-        // by the rock's own rule, from the rock's surface. (Over 0.5 m the whole node counted as loose for all the sweeps, and walls of
-        // hard rock fell 20 m for 0.8 m of soil, board 14127.) Each share is cut off to whole mm once, for the giver and the taker.
-        void gives(size_t c, int32_t* out) const {
-            std::fill_n(out, 8, 0); if (type[c] == kOut) return;
-            const int64_t deep = lo[c]; int64_t asks = 0, loose[8] = {}, fall[8];
-            for (int q = 0; q < 8; ++q) {
-                const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; fall[q] = (int64_t)z[c] - z[o];
-                if (deep && fall[q] > 0) asks += loose[q] = type[o] == kOut ? shed(fall[q], looseStand, looseCreep, q, bend, rim[c]) : give(fall[q], looseStand, looseCreep, q, bend);
-            }
-            if (deep && asks <= deep) { for (int q = 0; q < 8; ++q) out[q] = (int32_t)loose[q]; return; }
-            for (int q = 0; q < 8; ++q) {
-                const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; const int64_t f = fall[q] - deep;
-                const int64_t rock = f <= 0 ? 0 : type[o] == kOut ? shed(f, stand[c], creep[c], q, bend, rim[c]) : give(f, stand[c], creep[c], q, bend);
-                out[q] = (int32_t)(deep ? loose[q] * deep / asks + rock * (asks - deep) / asks : rock);
-            }
+        void gives(size_t c, int32_t* out) const { // Shares
+            if (type[c] == kOut) { std::fill_n(out, 8, 0); return; }
+            size_t o[8]; int64_t fall[8]; for (int q = 0; q < 8; ++q) { o[q] = c + (ptrdiff_t)kDy[q] * w + kDx[q]; fall[q] = (int64_t)z[c] - z[o[q]]; }
+            auto by = [&](int64_t f, int q, int64_t most, int64_t creeps) { return type[o[q]] == kOut ? shed(f, most, creeps, q, bend, rim[c]) : give(f, most, creeps, q, bend); };
+            Shares(fall, lo[c], [&](int64_t f, int q) { return by(f, q, looseStand, looseCreep); }, [&](int64_t f, int q) { return by(f, q, stand[c], creep[c]); }, out);
         }
         // A node's change hangs on what its neighbours give, and that on their neighbours: the ring that rests grows by two nodes a sweep.
         void run(int sweeps, int threads) {
