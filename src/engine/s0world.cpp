@@ -2871,10 +2871,30 @@ TEST(S0World, ABoxOverASealedRoomPutsTheLakeOverItsTunnel) {
         return um;
     };
     const int64_t before = total(), counted = mostCounted();
+    auto dump = [&](const char* when) {
+        for (int i : { ci - 1, ci, ci + 1, ci + 2, ci + 4 }) {
+            const int x = i - s.originX(), y = cj - s.originY(), b = s.window()->boxAt(x, y);
+            std::printf("D %s col %d: bed %.2f water %.2f counted %.2f under %.2f cellar %.2f box %d cellared %d |", when, i - ci, s.window()->bedUm(x, y) * 1e-6,
+                        s.window()->columnWaterUm(x, y) * 1e-6, s.countedUm(i, cj) * 1e-6, s.underUm(i, cj) * 1e-6, s.cellarUm(i, cj) * 1e-6, b, (int)s.window()->cellared(x, y));
+            if (b >= 0) {
+                const swe::Cells& cc = *s.window()->cells(b);
+                const int bi = x - s.window()->boxX(b), bj = y - s.window()->boxY(b);
+                for (int k = 0; k < 14; ++k)
+                    if (cc.solid(bi, bj, k)) std::printf(" %d:#", k);
+                    else std::printf(" %d:%.2f/%.2f", k, cc.fillUm(bi, bj, k) * 1e-6, cc.openUm(bi, bj, k) * 1e-6);
+                double up = 0;
+                for (int k = 14; k < cc.nz(); ++k) up += std::max(0, cc.fillUm(bi, bj, k)) * 1e-6;
+                std::printf(" | from 14: %.2f", up);
+            }
+            std::printf("\n");
+        }
+    };
+    dump("before");
     ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
     for (int step = 0; step < 50; ++step) {
         SCOPED_TRACE(testing::Message() << "step " << step);
         run(4);
+        dump("step");
         int64_t inRoom = 0, maxOver = 0;
         for (const swe::ColumnRock& c : rooms) {
             const int x = c.i - s.originX(), y = c.j - s.originY(), b = s.window()->boxAt(x, y);
@@ -2895,7 +2915,7 @@ TEST(S0World, ABoxOverASealedRoomPutsTheLakeOverItsTunnel) {
         EXPECT_EQ(mostCounted(), counted);
         EXPECT_EQ(total(), before + 9 * m3);
         EXPECT_EQ(s.massErrorUm(), 0);
-        if (HasFailure()) break;
+        if (step == 3) break;
     }
     EXPECT_FALSE(s.depthAlarmed());
 }
