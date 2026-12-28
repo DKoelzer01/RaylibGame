@@ -93,6 +93,28 @@ bool CutOff(const std::string& c) {
     return last == std::string::npos || std::string(".!?").find(c[last]) == std::string::npos;
 }
 
+std::vector<std::string> WordsOf(const std::string& f) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (const char c : f) {
+        if (c == ' ') { if (!cur.empty()) { out.push_back(cur); cur.clear(); } }
+        else cur += c;
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+bool AsksPlayer(const std::vector<std::string>& w, size_t i) {
+    if (i == 0) return true;
+    return i >= 2 && w[1] == "you" &&
+           (w[0] == "will" || w[0] == "would" || w[0] == "can" || w[0] == "could" || w[0] == "do" || w[0] == "are");
+}
+bool GoodFormAt(const std::vector<std::string>& w, size_t j, const std::vector<std::string>& forms) {
+    while (j < w.size() && (w[j] == "the" || w[j] == "a" || w[j] == "an" || w[j] == "some")) ++j;
+    if (j >= w.size()) return false;
+    for (const std::string& f : forms) if (w[j] == f) return true;
+    return false;
+}
+
 // True when the clause may be shown beside code's decision: no money, no other good, nothing against the result.
 // Word lists: they will miss some.
 bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std::string& clause) {
@@ -119,6 +141,25 @@ bool ClauseFits(const TraderRecord& trader, const TraderTalkResult& r, const std
         bool namesGood = false;
         for (const char* plural : { "", "s", "es" })
             namesGood = namesGood || f.find(" " + name + plural + " ") != std::string::npos;
+        if (HasSide(r.action)) {
+            const std::vector<std::string> w = WordsOf(f);
+            const std::vector<std::string> forms = { name, name + "s", name + "es" };
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (!r.traderBuys && AsksPlayer(w, i) &&
+                    (w[i] == "hand" || w[i] == "give" || w[i] == "bring" || w[i] == "pass" || w[i] == "deliver")) {
+                    if (i + 1 < w.size() && (w[i + 1] == "them" || w[i + 1] == "it" || w[i + 1] == "they") &&
+                        (i + 2 >= w.size() || w[i + 2] == "over" || w[i + 2] == "to")) return false;
+                    if (i + 1 < w.size() && w[i + 1] == "me" && GoodFormAt(w, i + 2, forms)) return false;
+                    if (GoodFormAt(w, i + 1, forms)) return false;
+                }
+                if (r.traderBuys && i >= 2 && w[1] == "you" && (w[i] == "like" || w[i] == "want") &&
+                    (i + 1 < w.size() && (w[i + 1] == "them" || w[i + 1] == "it" || w[i + 1] == "they" ||
+                                          GoodFormAt(w, i + 1, forms)))) return false;
+                if (r.traderBuys && i == 0 && w[i] == "take" &&
+                    (i + 1 < w.size() && (w[i + 1] == "them" || w[i + 1] == "it" || w[i + 1] == "they" ||
+                                          GoodFormAt(w, i + 1, forms)))) return false;
+            }
+        }
         if (namesGood && !r.traderBuys) {
             if (Says(f, { "take those", "take these", "take them", "take that" })) return false;
             if ((FirstPersonVerb(f, "take", false) && GoodAfterVerb(f, "take", name)) ||
@@ -586,6 +627,42 @@ TEST(TraderTalkReply, ClosingClausesDroppedOnOfferAndTalkButNotAccept) {
                                "warm\nDone, friend, the eggs are yours.\n", &why),
               "accept warm\nDone, friend, the eggs are yours.|Eggs, one silver fifty each.\nsell egg 2 150\n");
     EXPECT_EQ(why, "");
+}
+
+TEST(TraderTalkReply, WrongSidePronounClausesAreDropped) {
+    const TraderRecord t = TalkOtto();
+    const std::string sellLine = "I'll take 3 loaves";
+    const TraderTalkResult sell = Trader_PlanTalk(t, sellLine, TalkRel());
+    ASSERT_EQ(sell.action, "offer");
+    for (const char* keep : { "I'll hand them over.", "I'll give them to you.", "Let me bring them out.",
+                              "Will you give me a moment?", "Give it a try." }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, sell, sellLine, std::string("flat\n") + keep + "\n", &why);
+        EXPECT_NE(got.find(keep), std::string::npos) << keep << ": " << got;
+        EXPECT_EQ(why, "") << keep;
+    }
+    for (const char* drop : { "Will you hand them over?", "Give me the bread.", "Will you hand the bread over?" }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, sell, sellLine, std::string("flat\n") + drop + "\n", &why);
+        EXPECT_EQ(got.find(drop), std::string::npos) << drop << ": " << got;
+        EXPECT_NE(why, "") << drop;
+    }
+    const std::string buyLine = "selling 5 wool, 28 copper each";
+    const TraderTalkResult buy = Trader_PlanTalk(t, buyLine, TalkRel());
+    ASSERT_EQ(buy.action, "accept");
+    for (const char* keep : { "Do you have the wool?", "Do you have them with you?", "Will you hand them over?",
+                              "I will take them." }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, buy, buyLine, std::string("flat\n") + keep + "\n", &why);
+        EXPECT_NE(got.find(keep), std::string::npos) << keep << ": " << got;
+        EXPECT_EQ(why, "") << keep;
+    }
+    for (const char* drop : { "Would you like them?", "Do you want the wool?", "Take them.", "Would you like the wool?" }) {
+        std::string why;
+        const std::string got = Trader_TalkReply(t, buy, buyLine, std::string("flat\n") + drop + "\n", &why);
+        EXPECT_EQ(got.find(drop), std::string::npos) << drop << ": " << got;
+        EXPECT_NE(why, "") << drop;
+    }
 }
 
 TEST(TraderTalkReply, SwappedBuyerAndSellerClausesAreDropped) {
