@@ -8646,7 +8646,7 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
 namespace pieces {
 struct Sizes { int tile, margin; };
 constexpr Sizes kSizes[] = { { 16, 1 }, { 8, 1 }, { 8, 0 } };
-struct Run {
+struct Scene {
     Site s;
     std::vector<std::array<int, 4>> prev;
     int opened = 0, closed = 0, ticks = 0, rebuilds = 0;
@@ -8657,7 +8657,7 @@ struct Run {
         c.tier.margin = z.margin;
         return c;
     }
-    Run(const Sizes& z, int lakeM) : s(Cfg(z), std::make_shared<FnSource>([lakeM](int, int) { return Ground(10 * kM, (int32_t)(lakeM * kM)); })) {
+    Scene(const Sizes& z, int lakeM) : s(Cfg(z), std::make_shared<FnSource>([lakeM](int, int) { return Ground(10 * kM, (int32_t)(lakeM * kM)); })) {
         s.update(32, 32);
     }
     void see() {
@@ -8702,7 +8702,7 @@ TEST(S0Sites, PiecesTunnelAcrossAPieceEdgeFills) {
     using namespace pieces;
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
-        Run r(z, 3);
+        Scene r(z, 3);
         std::vector<swe::ColumnRock> tunnel;
         for (int i = 4; i <= 20; ++i) tunnel.push_back(Roofed(i, 30));
         r.dig(tunnel);
@@ -8723,7 +8723,7 @@ TEST(S0Sites, PiecesDryTunnelTakesAPourAcrossAPieceEdge) {
     using namespace pieces;
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
-        Run r(z, 0);
+        Scene r(z, 0);
         std::vector<swe::ColumnRock> tunnel{ Open(5, 30) };
         for (int i = 4; i <= 20; ++i)
             if (i != 5) tunnel.push_back(Roofed(i, 30));
@@ -8745,7 +8745,7 @@ TEST(S0Sites, PiecesRoofedRoomAcrossAPieceEdgeFills) {
     using namespace pieces;
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
-        Run r(z, 3);
+        Scene r(z, 3);
         std::vector<swe::ColumnRock> room;
         for (int j = 28; j <= 30; ++j)
             for (int i = 29; i <= 35; ++i) room.push_back(Roofed(i, j));
@@ -8767,7 +8767,7 @@ TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
     using namespace pieces;
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
-        Run r(z, 3);
+        Scene r(z, 3);
         int64_t worst = 0;
         auto level = [&](int i, int j) { return r.s.window()->levelUm(i, j); };
         auto watch = [&](int n) {
