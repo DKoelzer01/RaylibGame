@@ -2,8 +2,8 @@
 #define STACK_MOVED_REACH_H
 
 // (#2516) One reach of river=1 (moving_river.h), worked beforehand over a box that holds its whole ground, for the layers from fine10 on.
-// fine10 puts out these nodes in place of its own; weather5 cuts the river's bed along the river that moved and nowhere else on the
-// ground the pass worked: the 25 m `area` still runs down the old line, and its trench beside the new river left dry pits under the
+// fine10 puts out these nodes in place of its own; weather5 cuts the river's bed along the river that moved, and on the rest of the
+// ground the pass worked only at its side streams: the 25 m `area` still runs down the old line, and its trench beside the new river left dry pits under the
 // river's level (board 14135). Empty (always, but in an export with a moving river): nothing changes.
 #include <vector>
 #include "layer.h"
