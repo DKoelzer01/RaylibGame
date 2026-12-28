@@ -1,4 +1,5 @@
 #include "s0sites.h"
+#include "profiler.h"
 #include "s0profile.h"
 #include "s0spot.h"
 #include "jobsystem.h"
@@ -2449,9 +2450,9 @@ bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
     ++ticked;
-    retryShut();
-    PushSources(h->g, srcs, 1);
-    h->tick();
+    { PROFILE_SCOPE("s0: tick sources"); retryShut(); PushSources(h->g, srcs, 1); }
+    { PROFILE_SCOPE("s0: tick hybrid"); h->tick(); }
+    PROFILE_SCOPE("s0: tick store");
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
@@ -6653,6 +6654,30 @@ TEST(S0Sites, FullWindowMoveTimesArePrinted) {
     std::printf("s0sites 256x256x32: first window build %.1f ms; 3 moves, worst: build (job) %.1f ms, swap %.1f ms, frame "
                 "at a move %.1f ms; frame without a move %.2f ms\n",
                 firstBuild, build, swap, moving, steady);
+}
+
+// (#6627) One store tick split into three profiler zones; timing must not change the simulation.
+TEST(S0Sites, TickZonesSplitTheTick) {
+    Profiler_Enable(false);
+    Site plain(Small(), std::make_shared<FnSource>(Basin));
+    plain.update(100, 100);
+    for (int t = 0; t < 20; ++t) plain.tick();
+    Profiler_Enable(true);
+    Profiler_Reset();
+    Site timed(Small(), std::make_shared<FnSource>(Basin));
+    timed.update(100, 100);
+    for (int t = 0; t < 20; ++t) timed.tick();
+    testing::internal::CaptureStdout();
+    PROFILE_FRAME();
+    PROFILE_FRAME();
+    Profiler_PrintSummary();
+    const std::string out = testing::internal::GetCapturedStdout();
+    EXPECT_GE(Profiler_ZoneMeanMs("s0: tick sources"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("s0: tick hybrid"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("s0: tick store"), 0.0);
+    EXPECT_NE(out.find("profile: s0 zone s0: tick hybrid"), std::string::npos);
+    EXPECT_EQ(plain.window()->stateHash(), timed.window()->stateHash());
+    Profiler_Enable(false);
 }
 
 // (#5863) Digging, dams and placed parts through the store.
