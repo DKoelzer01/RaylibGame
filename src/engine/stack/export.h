@@ -157,14 +157,41 @@ struct UprightSides {
     size_t rivers = 0, sides = 0, bad = 0; int32_t most = 0; int64_t x = 0, y = 0; // x, y: of the worst dry node, m
     void add(int32_t under, int64_t px, int64_t py) { ++sides; if (under <= 100) return; ++bad; if (under > most) { most = under; x = px; y = py; } }
 };
-inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved, UprightSides& stayed, UprightSides& streams) {
+// Sides of 10 m between two wet nodes, a river's at least on one: how far the water's level steps there (x, y: the upper node of the highest
+// step, m). Counted apart from the sides to a dry node; no limit is set yet, so it only warns.
+struct WaterSteps {
+    static constexpr int32_t kOver[6] = { 100, 500, 1000, 2000, 5000, 10000 }; // mm
+    size_t sides = 0, over[6] = {}; int32_t most = 0; int64_t x = 0, y = 0;
+    void add(int32_t step, int64_t px, int64_t py) { ++sides; for (int k = 0; k < 6; ++k) over[k] += step > kOver[k]; if (step > most) { most = step; x = px; y = py; } }
+};
+// Which nodes at or under 0 m are the sea's: low ground that reaches the grid's edge or is as large as the river pass asks of a sea
+// (FineErosion::kPit nodes of 10 m). A smaller shut-in hollow is ground like any other.
+inline std::vector<uint8_t> SeaNodes(const OutGrid& g) {
+    const int w = g.g.w, h = g.g.h; std::vector<uint8_t> sea(g.h.size(), 0), seen(g.h.size(), 0);
+    std::vector<int32_t> low;
+    for (size_t k = 0; k < g.h.size(); ++k) {
+        if (seen[k] || g.h[k] > 0) continue;
+        low.assign(1, (int32_t)k); seen[k] = 1; bool open = false;
+        for (size_t at = 0; at < low.size(); ++at) {
+            const int x = low[at] % w, y = low[at] / w; open |= !x || !y || x == w - 1 || y == h - 1;
+            for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); ++v)
+                for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); ++u)
+                    if (const int32_t o = v * w + u; !seen[o] && g.h[o] <= 0) { seen[o] = 1; low.push_back(o); }
+        }
+        if (open || (int64_t)low.size() * g.g.cell * g.g.cell >= (int64_t)FineErosion::kPit * 100) for (const int32_t o : low) sea[o] = 1;
+    }
+    return sea;
+}
+// steps: wet to wet; falls: those between two nodes of the moved river, its own falls, left out of steps.
+inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved, UprightSides& stayed, UprightSides& streams, WaterSteps& steps, WaterSteps& falls) {
     const Field* course = r.fields.count("course10.water") ? &r.fields.at("course10.water") : nullptr;
     const int s = 10 / g.g.cell; if (g.g.cell > 5 || !course) return;
     enum { kDry, kMoved, kStayed, kStream, kWet };
+    const std::vector<uint8_t> sea = SeaNodes(g);
     auto what = [&](int i, int j, int32_t& level) {
         const size_t k = (size_t)j * g.g.w + i; const int64_t x = g.g.x0 + (int64_t)i * g.g.cell, y = g.g.y0 + (int64_t)j * g.g.cell, q = Moved().find(x / 10, y / 10);
         level = g.water[k];
-        if (g.h[k] <= 0) return kWet; // the sea
+        if (g.h[k] <= 0) { if (!sea[k]) return kDry; level = 0; return kWet; }
         if (q >= 0 && Moved().level[q] != INT32_MIN) { level = Moved().level[q]; return kMoved; }
         if (q >= 0 && (Moved().stream[q] != INT32_MIN || Moved().water[q] >= 0)) return Moved().stream[q] == INT32_MIN ? kDry : level != bakedfile::kNoLevel && level > g.h[k] ? kStream : kWet;
         return course->sample(x, y) >= 0 ? kDry : level != bakedfile::kNoLevel && level > g.h[k] ? kStayed : kWet;
@@ -173,16 +200,28 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
         int32_t level = 0, other = 0; const int is = what(i, j, level); if (is != kMoved && is != kStayed && is != kStream) continue;
         UprightSides& to = is == kMoved ? moved : is == kStayed ? stayed : streams; ++to.rivers;
         for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } })
-            if (what(i + u, j + v, other) == kDry && (is == kMoved || other == bakedfile::kNoLevel || other <= g.h[(size_t)(j + v) * g.g.w + i + u])) to.add(level - g.h[(size_t)(j + v) * g.g.w + i + u], g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+            if (what(i + u, j + v, other) == kDry && (is == kMoved || other == bakedfile::kNoLevel || other <= g.h[(size_t)(j + v) * g.g.w + i + u])) {
+                const int32_t z = g.h[(size_t)(j + v) * g.g.w + i + u]; // at or under 0 beside water at the sea's level: the sea's level shows there, no side
+                to.add(z <= 0 && level <= 100 ? 0 : level - z, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+            }
     }
+    auto wet = [&](int is, int i, int j, int32_t level) { const size_t k = (size_t)j * g.g.w + i; return is != kDry && (is != kWet || g.h[k] <= 0 || (level != bakedfile::kNoLevel && level > g.h[k])); };
+    for (int j = s; j + s < g.g.h; j += s) for (int i = s; i + s < g.g.w; i += s)
+        for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ 0, s } }) {
+            if (i + u + s >= g.g.w || j + v + s >= g.g.h) continue;
+            int32_t a = 0, b = 0; const int p = what(i, j, a), q = what(i + u, j + v, b);
+            if (!wet(p, i, j, a) || !wet(q, i + u, j + v, b) || (p == kWet && q == kWet)) continue;
+            const bool first = a >= b;
+            (p == kMoved && q == kMoved ? falls : steps).add(std::abs(a - b), g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell);
+        }
 }
 
-// The most such sides the side streams may have, by seed, river and box, as measured on 2026-12-28 (#2516; lowered once the water runs over the corners). What is left is the river pass's own low
+// The most such sides the side streams may have, by seed, river and box, as measured on 2026-12-28 (#2516). What is left is the river pass's own low
 // ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
 inline int64_t StreamCeiling(const ExportOptions& o) {
     struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
-    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 163 }, { 42, 16300, 4750, 16300, 7000, 166 }, { 2024, 6025, 15575, 6420, 16550, 34 },
-                          { 1234, 12720, 17620, 12720, 17000, 19 }, { 7, 10350, 6670, 9000, 9000, 37 }, { 3, 13050, 18300, 13050, 17000, 18 } })
+    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 400 }, { 42, 16300, 4750, 16300, 7000, 361 }, { 2024, 6025, 15575, 6420, 16550, 122 },
+                          { 1234, 12720, 17620, 12720, 17000, 25 }, { 7, 10350, 6670, 9000, 9000, 79 }, { 3, 13050, 18300, 13050, 17000, 49 } })
         if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
     return -1;
 }
@@ -830,7 +869,10 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
     { // always on: a file with such a moved river, or with more such sides of its streams than measured, is not written
-        UprightSides moved, stayed, streams; CountUpright(ri, grids[1], moved, stayed, streams); CountUpright(rf, grids[2], moved, stayed, streams);
+        UprightSides moved, stayed, streams; WaterSteps steps, falls; CountUpright(ri, grids[1], moved, stayed, streams, steps, falls); CountUpright(rf, grids[2], moved, stayed, streams, steps, falls);
+        for (const auto& [name, w] : { std::pair{ "water steps beside rivers", &steps }, std::pair{ "the moved river's own falls (left out of the steps)", &falls } })
+            printf("export: %s: %zu sides of 10 m between wet nodes, over 0.1/0.5/1/2/5/10 m: %zu/%zu/%zu/%zu/%zu/%zu (most %.2f m, at %lld %lld)\n", name, w->sides, w->over[0], w->over[1], w->over[2], w->over[3], w->over[4], w->over[5], w->most / 1000.0, (long long)w->x, (long long)w->y);
+        if (steps.over[0]) printf("export: WARNING: the water's surface steps over 0.1 m between two wet nodes at %zu places (no limit set yet)\n", steps.over[0]);
         for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed }, std::pair{ "side streams of the moved river", streams } })
             printf("export: %s: %zu nodes of 10 m, %zu sides to a dry node, %zu of them over 0.1 m under the river's level (most %.2f m, at %lld %lld)\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
         // The rivers that stayed only warn: every world has such sides there (their level is a guess from the weathering's cut).

@@ -20,6 +20,7 @@
 #include <string>
 #include <raylib.h>
 #include "fine_erosion.h"
+#include "export.h"
 #include "frame.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
@@ -627,6 +628,31 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
         const int32_t bed = p.z - (int32_t)MovingRiver::Depth(p) - v.cut[o]; up += last != INT32_MAX && bed > last + 300; last = bed;
     }
     EXPECT_EQ(up, 0u) << "the bed rises against the flow";
+}
+
+// The export's upright-water check on made-up ground: a hollow under 0 m is no sea, and steps between wet nodes are counted on their own.
+TEST(Stack, ExportCountsHollowsAndWaterSteps) {
+    constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
+    Result r; Field course; course.cell = 10; course.w = course.h = 41; course.v.assign(41 * 41, 1000); r.fields["course10.water"] = course;
+    struct Empty { ~Empty() { Moved() = {}; } } empty;
+    OutGrid g;
+    auto clear = [&] {
+        Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
+        g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
+    };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = {}; CountUpright(r, g, moved, stayed, streams, steps, falls); };
+    auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
+    clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
+    EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
+    for (int i = 22; i < kN; ++i) g.h[(size_t)20 * kN + i] = -1400; // open to the grid's edge: the sea
+    count(); EXPECT_EQ(moved.bad, 0u); EXPECT_EQ(steps.most, 2360) << "the step down to the sea";
+    clear();
+    for (const auto& [i, level] : { std::pair{ 20, 10000 }, std::pair{ 21, 12000 } }) { Moved().stream[20 * 41 + i] = level; g.h[at(i, 20)] = 5000; g.water[at(i, 20)] = level; }
+    for (const auto& [i, level] : { std::pair{ 10, 8000 }, std::pair{ 11, 2000 } }) { Moved().level[30 * 41 + i] = level; g.h[at(i, 30)] = 1000; }
+    count();
+    EXPECT_EQ(steps.sides, 1u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
+    EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
 }
 
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
