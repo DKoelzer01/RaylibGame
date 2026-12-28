@@ -399,7 +399,7 @@ struct FineErosion {
             // A drawn channel's bed under 0 with its water over 0 is a river's, not the sea: held at 0, the old bed near a mouth stood as a chain
             // of sinks beside the river, and the ground between went down to 1.8 m under the river's level.
             const bool deep = first[c] <= 0 && in.Wa->at(i, j) < 0 && first[c] + in.De->at(i, j) > 0 && S.at(i, j) > 0 && !past(i, j);
-            if (deep) level[c] = first[c] + in.De->at(i, j);
+            if (deep && part[near[c]]) level[c] = first[c] + in.De->at(i, j);
             if (part[near[c]] && past(i, j)) near[c] = mine_;
             else if (part[near[c]]) {
                 near[c] = mine_;
@@ -415,7 +415,7 @@ struct FineErosion {
                 if (!stays && !side[c]) { type[c] = kLand; first[c] = S.at(i, j); }
             }
             else if (in.Wa->at(i, j) < 0) {
-                const size_t to = nearest(i, j); moved[c] = to != SIZE_MAX && onReach[to];
+                const size_t to = nearest(i, j); moved[c] = to != SIZE_MAX && onReach[to]; if (deep && moved[c]) level[c] = first[c] + in.De->at(i, j); // (other units are worked against the still river elsewhere too)
                 // the same channel just outside the unit's ground: where it is drawn and where the pass works on it goes by the river nodes, so it changes over once
                 if (s.sides && !past(i, j) && first[c] > 0 && !lakes[c] && to != SIZE_MAX && !onReach[to] && part[piece[to]] == 2) { side[c] = 1; near[c] = mine_; type[c] = kLand; }
             }
