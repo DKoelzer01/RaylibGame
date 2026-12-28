@@ -1214,14 +1214,17 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         if (asks) {
             const std::vector<uint8_t> was = loose;
             std::vector<size_t> took;
-            // the region with the boxes of `loose` cut down to the events' tiles
+            // the region with the boxes of `loose` cut down to the events' tiles, this tick's and earlier ones'
             auto without = [&] {
                 std::vector<uint8_t> w = is3;
                 for (size_t b : took) {
                     if (!loose[b]) continue;
                     const Rect& r = boxes[b].r;
                     for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
-                        for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) w[y * TX + x] = mine[y * TX + x];
+                        for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) {
+                            const int t = y * TX + x;
+                            w[t] = mine[t] || (w[t] && mask.edited(t));
+                        }
                 }
                 for (int t : own) w[t] = 1;
                 return w;
@@ -1271,11 +1274,14 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             for (int t : group) refusedT[t] = 1;
             return;
         }
-        // what has a trigger of its own, each with its halo: first what is no fall (a roof, airborne water), then the falls
+        // what has a trigger of its own, each with its halo: first what 2D cannot hold (a roof, airborne water: refused when
+        // it does not fit), then what else is no fall, then the falls. No box of an edit closes to make their room
         std::vector<int> seeds;
         for (int t : group)
             if (mask.why(t) & (WhyG1 | WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) seeds.push_back(t);
+        auto must = [&](int t) { return (mask.why(t) & (WhyG1 | WhyAir)) != 0; };
         std::sort(seeds.begin(), seeds.end(), [&](int a, int b) {
+            if (must(a) != must(b)) return must(a);
             const bool fa = mask.why(a) & WhyG2, fb = mask.why(b) & WhyG2;
             if (fa != fb) return fb;
             if (mask.fallStrength(a) != mask.fallStrength(b)) return mask.fallStrength(a) > mask.fallStrength(b);
@@ -1284,6 +1290,14 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         std::vector<uint8_t> in(is3.size(), 0);
         for (int t : group) in[t] = 1;
         const int halo = mask.config().halo;
+        const std::vector<size_t> all = steady;
+        steady.erase(std::remove_if(steady.begin(), steady.end(), [&](size_t b) {
+            const Rect& r = boxes[b].r;
+            for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
+                for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x)
+                    if (mine[y * TX + x] || mask.edited(y * TX + x)) return true;
+            return false;
+        }), steady.end());
         for (int s : seeds) {
             if (is3[s]) continue;
             std::vector<int> unit;
@@ -1294,9 +1308,13 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
                         unit.push_back(b * TX + a);
                         back = back || tickN - mask.lastChange(b * TX + a) < mask.config().regionHoldTicks;
                     }
-            if (!back) whole(unit);                       // else it would open and close in turn
+            if (must(s)) {
+                if (!whole(unit))
+                    for (int t : unit) refusedT[t] = !is3[t];
+            } else if (!back) whole(unit);                // else it would open and close in turn
         }
-        for (int t : group) keptT[t] = !is3[t];
+        steady = all;
+        for (int t : group) keptT[t] = !is3[t] && !refusedT[t];
     });
 }
 
@@ -5048,9 +5066,10 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
 }
 
 // (#6588) A river with a 1.5 m fall every 48 columns, one group of fall tiles far over maxCells3: its strongest falls go 3D
-// within the cap and stay; a dig in the bank beside it, after they did, opens its box and is not refused.
+// within the cap and stay; a dig in the bank beside it, after they did, opens its box and is not refused. Only tiles of
+// boxes with a fall may be given up for it, at its own tick. A second dig further on takes none of the first one's.
 TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
-    constexpr int kNx = 448, kNy = 48, kStep = 48, kDigI = 200, kDigJ = 30;
+    constexpr int kNx = 448, kNy = 48, kStep = 48, kDigI = 200, kDigJ = 30, kDig2I = 296;
     auto run = [](JobSystem* js, bool print) {
         const int steps = (kNx - 1) / kStep;
         Terrain3 t(kNx, kNy, (int)(1.5 * steps) + 10);
@@ -5082,21 +5101,47 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
         EXPECT_GT(before, 0) << "some falls are served";
         EXPECT_GT(gPrintStats.kept.load(), kept0) << "and not all: more than the cap holds";
         EXPECT_LE(h.cells3(), tc.maxCells3);
+        const int S = tc.tileSize, TX = h.mask.tilesX();
+        const std::vector<uint8_t> was = threeD();
+        std::vector<int> box(was.size(), -1);                    // the box of each tile before the dig
+        std::vector<uint8_t> fallBox((size_t)before, 0);
+        for (size_t n = 0; n < was.size(); ++n) {
+            box[n] = h.boxAt((int)n % TX * S, (int)n / TX * S);
+            if (box[n] >= 0 && (h.mask.why((int)n) & WhyG2)) fallBox[(size_t)box[n]] = 1;
+        }
+        const int64_t closes = h.capCloses();
         h.receiveDrop(kDigI, kDigJ, kDigI, kDigJ, 0);
-        std::vector<uint8_t> was;
+        h.tick();
+        EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the dig, at once";
+        const std::vector<uint8_t> dug = threeD();
         int dropped = 0;
-        for (int k = 0; k < 300; ++k) {                          // inside the 10 s hold of the dig's box
-            h.tick();
-            EXPECT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
-            if (k >= 10) {
-                EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the dig, tick " << k;
-                const std::vector<uint8_t> now = threeD();
-                for (size_t n = 0; n < was.size(); ++n) dropped += was[n] && !now[n];
-                was = now;
+        for (size_t n = 0; n < was.size(); ++n)
+            if (was[n] && !dug[n]) {
+                ++dropped;
+                EXPECT_TRUE(box[n] >= 0 && fallBox[(size_t)box[n]]) << "tile " << n << " was in no fall's box";
             }
+        EXPECT_GT(dropped, 0) << "a fall's box was cut down for the dig";
+        EXPECT_EQ(h.capCloses(), closes) << "cut, not closed";
+        for (int k = 0; k < 40; ++k) h.tick();
+        const std::vector<uint8_t> first = threeD();             // what the first dig and the falls hold now
+        const size_t at = (size_t)(kDigJ / S) * TX + kDigI / S;
+        ASSERT_TRUE(first[at]);
+        h.receiveDrop(kDig2I, kDigJ, kDig2I, kDigJ, 0);
+        for (int k = 0; k < 250; ++k) {                          // inside the 10 s hold of the digs' boxes
+            h.tick();
+            ASSERT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
+            EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the first dig, tick " << k;
+            EXPECT_GE(h.boxAt(kDig2I, kDigJ), 0) << "the box at the second dig, tick " << k;
+            const std::vector<uint8_t> now = threeD();
+            // the first dig's own tiles: those its event reached
+            for (int y = (kDigJ - S) / S; y <= std::min((kDigJ + S) / S, h.mask.tilesY() - 1); ++y)
+                for (int x = (kDigI - S) / S; x <= (kDigI + S) / S; ++x) {
+                    const size_t n = (size_t)y * TX + x;
+                    EXPECT_TRUE(!first[n] || now[n]) << "tile " << n << " of the first dig, tick " << k;
+                }
+            if (::testing::Test::HasFailure()) break;
         }
         EXPECT_EQ(h.capRefusedEdits(), 0);
-        EXPECT_EQ(dropped, 0) << "a tile served stays served";
         EXPECT_EQ(h.worstLedgerUm(), 0);
         EXPECT_EQ(h.massErrorUm(), 0);
         EXPECT_EQ(h.seamErrorUm(), 0);

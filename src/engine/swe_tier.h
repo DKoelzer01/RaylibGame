@@ -72,8 +72,10 @@
 //   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
 // - (#6588) What joins an over-full region, where a fall is in play (in the group, or a fall's box standing): first the tiles of each event's own columns (a box with a fall and no roof is
 //   dropped for them if that is what it takes), then the other tiles of the events, group by group, then the rest. A group
-//   with a fall that does not fit whole is served fall by fall, the strongest first (discharge x drop, then tile index),
-//   each with its halo; what is left stays 2D by choice. Only tiles still in 2D are ranked, so a served one never loses its
+//   with a fall that does not fit whole is served seed by seed: roofs and airborne water first (what is left of them is
+//   refused), then the other triggers, then the falls, the strongest first (discharge x drop, then tile index), each with
+//   its halo; what is left of those stays 2D by choice. A dropped box keeps the tiles of earlier edits, and no box with
+//   such tiles closes to make room for a fall group. Only tiles still in 2D are ranked, so a served one never loses its
 //   place to a change of order; one that left 3D is not served in part again for regionHoldTicks.
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
@@ -299,6 +301,8 @@ public:
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
     int changes(int t) const { return changesV[t]; }   // promotions + demotions since set-up
     int64_t lastChange(int t) const { return lastChangeV[t]; }
+    // (#6588) 3D, and an event reached it since it became 3D or made it so
+    bool edited(int t) const { return tierV[t] == (uint8_t)Tier::D3 && lastEventV[t] > INT64_MIN / 2 && lastEventV[t] >= lastChangeV[t]; }
     int steadyTicks(int t) const { return steadyV[t]; }
     int pending() const;                               // queued G/K tiles
     // (#4176) a wet column of the tile has its lid within demoteFreeboardUm, or water a 2D column cannot hold (last decide)
