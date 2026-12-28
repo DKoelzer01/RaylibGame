@@ -292,7 +292,33 @@ public:
         const int d[3] = { nx, ny, nz }; std::fwrite(d, sizeof d, 1, o); std::fwrite(&dt, 8, 1, o); std::fwrite(sol.data(), 1, n, o); std::fwrite(sh.data(), 8, n, o); std::fwrite(cc.data(), 8, n, o); io(o, true);
     }
     void load(FILE* o) { ASSERT_EQ(std::fread(sol.data(), 1, n, o), n); ASSERT_EQ(std::fread(sh.data(), 8, n, o), n); ASSERT_EQ(std::fread(cc.data(), 8, n, o), n); io(o, false); }
+    // (14044 p.2, measuring) a hanging film: 1 mm or more in an unsupported cell over supported water that does not fill its cell, so little
+    // that its floor face is pulled with under 0.5 g (under 1/3 of the water below). Effect: a tick's substeps with and without its two faces.
+    struct Films { int64_t ticks = 0, withAny = 0, cellTicks = 0, mostCells = 0, subs = 0, subsNo = 0, longer = 0; double um = 0, mostUm = 0, vFloor = 0, vAbove = 0; } films;
+    int openMost = 0;                        // decisions still open after round 3: most in one substep
+    bool film(size_t c) const {
+        const size_t b = c - st[2];
+        return !sol[c] && !sol[b] && !sup[c] && sup[b] && f[c] >= kThin && f[b] > 0 && f[b] < 0.95 * cc[b] && 3 * f[c] < f[b];
+    }
+    void seeFilms(int64_t us_) {
+        std::vector<uint8_t> skip(n, 0);
+        int64_t cells = 0; double um = 0;
+        for (size_t c = 2 * st[2]; c < n - st[2]; ++c) if (film(c)) {
+            ++cells; um += (double)f[c]; skip[c] = skip[c + st[2]] = 1;
+            films.vFloor = std::max(films.vFloor, std::fabs(u[2][c])); films.vAbove = std::max(films.vAbove, std::fabs(u[2][c + st[2]]));
+        }
+        ++films.ticks; films.withAny += cells > 0; films.cellTicks += cells; films.mostCells = std::max(films.mostCells, cells);
+        films.um += um; films.mostUm = std::max(films.mostUm, um);
+        double v = 0, vNo = 0;
+        for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) {
+            v = std::max(v, std::fabs(u[a][c])); if (a < 2 || !skip[c]) vNo = std::max(vNo, std::fabs(u[a][c]));
+        }
+        auto parts = [&](double w) { int64_t lim = maxSubUs; if (w > 0) lim = std::min<int64_t>(lim, (int64_t)(cfl * maxSubUs / 25000.0 * dx / w * 1e6)); lim = std::max<int64_t>(lim, 100); return (us_ + lim - 1) / lim; };
+        const int64_t p = parts(v), pNo = parts(vNo);
+        films.subs += p; films.subsNo += pNo; films.longer += p > pNo;
+    }
     void step(int64_t us_) {
+        seeFilms(us_);
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
             for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c]));
@@ -414,10 +440,13 @@ private:
     static constexpr double kRamp = 10000;   // a cell that has just filled passes its water on over 10 mm of head
     bool ramped(size_t t) const { return f[t] == 0 || f[t - st[2]] < cc[t - st[2]] - 20000; }
     // Gravity on an up-down face, in g: only the upper cell's water goes down through it, so only that is pulled, not half of both.
-    // Inside falling water (upper cell unsupported, lower one empty or unsupported) every face with water on it gets 1 g (13955).
+    // Inside falling water (upper cell unsupported, lower one empty or unsupported) every face with water over it gets 1 g (13955).
+    // (14044) A face with an empty cell over falling water gets no pull of its own: it takes the speed of the face under that water.
+    // The old sweeps (dumps only) keep the pull of before.
+    bool bareFace(size_t t) const { const size_t b = t - st[2]; return fixedSys && !sol[t] && !sol[b] && f[t] == 0 && !sup[t] && f[b] > 0 && !sup[b]; }
     double pull(size_t t) const {
         const size_t b = t - st[2];
-        if (!sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || f[b] > 0 ? 1 : 0;
+        if (!sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || (!fixedSys && f[b] > 0) ? 1 : 0;
         return f[t] > 0 ? 2 * fc[t] / (fc[b] + fc[t]) : 0;
     }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
@@ -496,7 +525,10 @@ private:
     std::vector<double> Y, s0[3], off, fad, shr;
     double levelFelt(size_t c) const { return !sup[c] ? 0 : dec[c] ? cap : sh[c] + fc[c]; }
     double shiftOf(size_t t) const { return f[t] > 0 && !sup[t] ? G * cap * pull(t) / 2 * fad[t] : 0; }   // falling water moves at the mean of old and new speed
-    double freeS(size_t t) const { return us[2][t] - G * cap * pull(t) + shiftOf(t); }                    // the up-down face without pressure
+    double freeS(size_t t) const {                                                                        // the up-down face without pressure
+        if (bareFace(t)) { const size_t b = t - st[2]; return us[2][b] - G * cap * pull(b); }
+        return us[2][t] - G * cap * pull(t) + shiftOf(t);
+    }
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - cap) : Y[b]; }                     // what the face above a cell feels
     void faceBase(int a, size_t c) {
         const size_t b = c - st[a]; const double g = kap[a][c] * G;
@@ -665,7 +697,7 @@ private:
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
             if (worst > tolUm && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
             if (worst > tolUm) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
-            if (round == 2) { fx.pending = decide(false); break; }
+            if (round == 2) { fx.pending = decide(false); openMost = std::max(openMost, fx.pending); break; }
             if (decide(true) == 0) break;
         }
         roundsAll += fx.rounds; pendingSubs += fx.pending > 0; capped += bad;
@@ -682,9 +714,6 @@ private:
         std::printf("\n");
     }
 public:
-    // (14044 p.1, measuring) faces with an empty cell above falling water: the work a 1 g pull of their own does, and the fastest one
-    struct Bare { double e = 0, hung = 0, v = 0, under_v = 0; int64_t under = 0; int i = 0, k = 0; } bare;
-    bool bareFace(size_t t) const { const size_t b = t - st[2]; return !sol[t] && !sol[b] && f[t] == 0 && !sup[t] && f[b] > 0 && !sup[b]; }
     void substep(double dt) {
         const double M = 1e-6;
         std::shared_ptr<CBox> pre;
@@ -736,12 +765,6 @@ public:
                     }
                 }
         });
-        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) {
-            const double v0 = us[2][t], v1 = v0 - kGr * dt;
-            const double dE = f[t - st[2]] * 0.5e-6 * (v1 * v1 - v0 * v0) / 2, vu = us[2][t - st[2]];
-            bare.e += dE;
-            if (std::fabs(v1 - vu) > 1) { bare.hung += dE; if (std::fabs(v1 - vu) > std::fabs(bare.v - bare.under_v)) bare.v = v1, bare.under_v = vu, bare.under = f[t - st[2]], bare.i = (int)(t % st[1]) - 1, bare.k = (int)(t / st[2]) - 1; }
-        }
         list[0].clear(); list[1].clear();
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = c + st[2];
@@ -793,6 +816,9 @@ public:
 
         if (led) for (int a = 0; a < 3; ++a) us0[a] = us[a];
         // the faces' speeds and whole-um transfers; a cell never gives more than it holds
+        std::vector<double> vs[3]; for (int a = 0; a < 3; ++a) vs[a] = us[a];
+        std::vector<std::pair<size_t, double>> bares;                       // their transfers, read before any us is overwritten
+        if (fixedSys) for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) { double z; bares.push_back({ t, faceT(2, t, z) }); }
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -805,12 +831,14 @@ public:
                         }
                     } else if (!shut(a, c) && (f[b] > 0 || f[c] > 0)) t = a < 2 ? sideT(a, c, side(b, q[b]), side(c, q[c]), v) : vertT(c, X[b], q[c], v, x1, x2);
                     if (book && a == 0 && (f[b] > 0 || f[c] > 0) && !shut(a, c)) bud[1][c] += v - us[a][c];
-                    us[a][c] = v; T[a][c] = 0;
+                    vs[a][c] = v; T[a][c] = 0;
                     if (shut(a, c) || (f[b] == 0 && f[c] == 0 && (!fixedSys || t == 0))) rem[a][c] = 0;
                     else if (t != 0) { const double x = t + rem[a][c]; T[a][c] = std::llround(x); rem[a][c] = x - (double)T[a][c]; }   // no transfer, nothing moves
                     else if (pc[b] || pc[c]) rem[a][c] = 0;
                 }
         });
+        for (int a = 0; a < 3; ++a) us[a].swap(vs[a]);
+        for (const auto& bf : bares) if (bf.second <= 0) us[2][bf.first] = us[2][bf.first - st[2]];
         if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure
             double in = (double)f[c], z; if (lvl[c]) { q[c] = Y[c]; continue; }
             for (int a = 0; a < 3; ++a) in += (shut(a, c) ? 0 : faceT(a, c, z)) - (shut(a, c + st[a]) ? 0 : faceT(a, c + st[a], z));
@@ -1686,12 +1714,10 @@ TEST(Swe3C, Step1Pool) {
     c.hydrostatic();
     CBox flat(X, 1, nz); for (int x = 0; x < X; ++x) for (int k = 0; k < 2; ++k) flat.fill(x, 0, k, 1000000);
     const double eFlat = flat.energy();
-    std::vector<double> e, mv; std::vector<CBox::Bare> bw; double at30 = 0, at60 = 0, lake = 0;
+    std::vector<double> e, mv; double at30 = 0, at60 = 0, lake = 0;
     for (int s = 1; s <= 4000; ++s) {
         if (s <= 400) c.addTop(0, 0, 15, 30000);
-        c.bare = {};
         c.step(25000);
-        if (s > 400) bw.push_back(c.bare);
         double off = 0; lake = 0;
         for (int x = 0; x < X; ++x) { double p = 0; for (int k = 0; k < nz; ++k) p += c.fillM(x, 0, k); off = std::max(off, std::fabs(p - 2)); lake += p / X; }
         const double t = s * 0.025;
@@ -1701,14 +1727,6 @@ TEST(Swe3C, Step1Pool) {
         if (s % 400 == 0) std::printf("[ P1 ] pool t %.0f: a column off %.4f m, energy over rest %.4f, moving %.4f\n", t, off, c.energy() - eFlat, c.kinetic());
     }
     const double worst = WorstRise(e, mv);
-    {   // (14044 p.1) the worst window, and what the bare faces' own pull added in it
-        size_t wa = 0, wb = 1; double w = -1e18;
-        for (size_t a = 0; a < e.size(); ++a) for (size_t b = a + 1; b < e.size() && b <= a + 400; ++b) if (e[b] - e[a] - (0.001 * mv[a] + 0.001) > w) w = e[b] - e[a] - (0.001 * mv[a] + 0.001), wa = a, wb = b;
-        double add = 0, hung = 0; CBox::Bare top;
-        for (size_t i = wa + 1; i <= wb; ++i) { add += bw[i].e; hung += bw[i].hung; if (std::fabs(bw[i].v - bw[i].under_v) > std::fabs(top.v - top.under_v)) top = bw[i]; }
-        std::printf("[ B ] pool worst window t %.3f..%.3f s: rise %+.6f (allowed %.6f), added by bare faces' own pull %+.6f, of it by faces over 1 m/s off the face under their water %+.6f; furthest off %.2f m/s (face under %.2f) over %lld um at x %d k %d\n",
-                    (wa + 401) * 0.025, (wb + 401) * 0.025, e[wb] - e[wa], 0.001 * mv[wa] + 0.001, add, hung, top.v, top.under_v, (long long)top.under, top.i, top.k);
-    }
     std::printf("[ P1 ] pool: off 30 s after the pour %.4f (<= 0.30), 60 s after %.4f (<= 0.25), lake %.5f (2.000), energy rise over allowed, worst 10 s window %+.6f, mass error %lld\n",
                 at30, at60, lake, worst, (long long)(c.total() - 24000000));
     std::fflush(stdout);
@@ -1936,6 +1954,7 @@ TEST(Swe3C, Mine42) {
         std::printf("[ M ] before the break, after 5 s: top speed %.4f m/s, highest drawn %+.3f m over the level, mass error %lld um\n", v, hi - z0, (long long)(c.total() - poured));
     }
     build(1);                                                  // the roof broken open
+    c.films = {}; c.openMost = 0;
     double room = 0; roomWater(room);
     if (resume) {
         FILE* o = std::fopen(statePath, "rb");
@@ -2016,6 +2035,11 @@ TEST(Swe3C, Mine42) {
     ASSERT_EQ(std::fwrite(&st, sizeof st, 1, o), 1u);
     c.io(o, true);
     std::fclose(o);
+    { const CBox::Films& h = c.films;
+      std::printf("[ H ] hanging films, %lld ticks since the break: ticks with any %lld, cells per tick mean %.2f most %lld, water per tick mean %.3f most %.3f m3 (of %.0f); fastest floor face %.2f, face above %.2f m/s\n",
+                  (long long)h.ticks, (long long)h.withAny, (double)h.cellTicks / std::max<int64_t>(1, h.ticks), (long long)h.mostCells, h.um * 1e-6 / std::max<int64_t>(1, h.ticks), h.mostUm * 1e-6, c.total() * 1e-6, h.vFloor, h.vAbove);
+      std::printf("[ H ] substeps the ticks ask for: %lld with all faces, %lld without the films' faces; ticks made finer by a film %lld\n", (long long)h.subs, (long long)h.subsNo, (long long)h.longer); }
+    std::printf("[ H ] decisions still open after round 3: most in one substep %d, of %zu cells solved\n", c.openMost, c.cellsMost);
     std::printf("[ M ] second energy book: largest rise in a tick %.3f; decisions still open after round 3 in %lld substeps\n", rise2, (long long)c.pendingSubs);
     const auto cell = [&](int x, int y, int k) { return ((size_t)y * kMn + x) * nz + k; };
     if (!hF.empty() && !resume) {
