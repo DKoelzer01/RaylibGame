@@ -100,6 +100,7 @@ struct State {
     double lake = 0;     // mean drawn surface of the columns wet at the start, against their own start surface
     std::string drawnInfo, depthInfo;
     Track near; // (added after the first 42 run) scr, only the columns within kNear of the hole
+    Track own;  // near again, a column dry at the start against the higher of the lake level and its own start ground (the 21.81 m)
     Track sim, scr; // sim: solver floor + simulated (or counted) water; scr: the snapshot the renderer draws
     int lastT = -1, lastRow = -1;
     long long massWorst = 0;
@@ -128,7 +129,7 @@ template <class F> void GateFields(F&& f) {
     f(g.kI); f(g.kJ); f(g.floorM); f(g.level); f(g.bed); f(g.digWin); f(g.holeDir); f(g.shoreDir);
     f(g.drawnPeak); f(g.depthPeak); f(g.drawnAt); f(g.depthAt); f(g.firstDrawn); f(g.lastDrawn); f(g.firstDepth); f(g.lastDepth);
     f(g.nearLater); f(g.massWorst); f(g.unconv); f(g.unconvLast); f(g.shot); f(g.lastT); f(g.lastRow);
-    for (Track* k : { &g.near, &g.sim, &g.scr }) { f(k->now); f(k->first5); f(k->after5); f(k->film); f(k->after5At); f(k->over1); f(k->over1Last); f(k->cols); }
+    for (Track* k : { &g.near, &g.own, &g.sim, &g.scr }) { f(k->now); f(k->first5); f(k->after5); f(k->film); f(k->after5At); f(k->over1); f(k->over1Last); f(k->cols); }
     for (auto& row : g.hole) for (auto& o : row) f(o);
     f(swe::gCGate.substeps); f(swe::gCGate.sweeps); f(swe::gCGate.fullChanges); f(swe::gCGate.unconverged); f(swe::gCGate.overMostUm);
     f(swe::gCGate.openMost); f(swe::gCGate.openPpm); f(swe::gCGate.films); f(swe::gCGate.filmUm); f(swe::gCGate.filmSubs); f(swe::gCGate.filmDtSubs); f(swe::gCGate.filmMmS);
@@ -239,6 +240,8 @@ void Measure(ScenarioCtx& c, bool print) {
     double m3 = 0, counted = 0, newM3 = 0, highM3 = 0, nearM3 = 0;
     double near = -1e9;
     int nNear = 0, qx = 0, qy = 0;
+    double own = -1e9;
+    int nOwn = 0, ux = 0, uy = 0;
     double scr = -1e9, simFilm = -1e9, scrFilm = -1e9;
     int sx = 0, sy = 0, nScr = 0;
     const s0snap::Snapshot* snap = w->view().now;
@@ -270,6 +273,11 @@ void Measure(ScenarioCtx& c, bool print) {
                     if ((i - g.kI) * (i - g.kI) + (j - g.kJ) * (j - g.kJ) <= kNear * kNear) {
                         if (e > 1.0) ++nNear;
                         if (e > near) near = e, qx = i, qy = j;
+                        double eo = e;
+                        if (it == g.surf0.end())
+                            if (const auto b0 = g.bed0.find(Key(i, j)); b0 != g.bed0.end()) eo = e + base - std::max(base, g.floorM + b0->second * 1e-6);
+                        if (eo > 1.0) ++nOwn;
+                        if (eo > own) own = eo, ux = i, uy = j;
                     }
                 }
             }
@@ -317,9 +325,13 @@ void Measure(ScenarioCtx& c, bool print) {
     g.scr.add(since, dt);
     g.near.now = near, g.near.cols = nNear, g.near.film = g.scr.film;
     g.near.add(since, dt);
+    g.own.now = own, g.own.cols = nOwn, g.own.film = g.scr.film;
+    g.own.add(since, dt);
     g.massWorst = std::max(g.massWorst, std::llabs((long long)s.massErrorUm()));
     if (since >= 1 && since <= kSplash) g.nearLater = std::max(g.nearLater, near);
-    printf("D6504N +%d tick %d near %.2f at %d,%d (%d cols>1m)\n", since, t, near, qx - g.kI, qy - g.kJ, nNear); // every frame, before the dig too
+    printf("D6504N +%d tick %d near %.2f at %d,%d (%d cols>1m) own-ground %.2f at %d,%d (%d cols>1m) far(76,-4) %.3f far(75,-3) %.3f\n", since, t, near, qx - g.kI,
+           qy - g.kJ, nNear, own, ux - g.kI, uy - g.kJ, nOwn, h.columnWaterUm(g.kI + 76 - ox, g.kJ - 4 - oy) * 1e-6,
+           h.columnWaterUm(g.kI + 75 - ox, g.kJ - 3 - oy) * 1e-6); // every frame, before the dig too
     if (since >= 0) printf("D6504Z tick %d since %d hash %016llx\n", t, since, (unsigned long long)h.stateHashFull());
     // (14092 p.1) every column near the hole over 1 m: who says so, now and in the frame before
     {
@@ -459,7 +471,7 @@ void Look(ScenarioCtx& c, int view) {
 bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
     if (g.viewT < 0) g.viewT = c.t;
-    if (c.t - g.viewT < 3.0 || (!WorldIdle() && c.t - g.viewT < 12.0)) return false;
+    if (c.t - g.viewT < 0.25 || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
     const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + ".png";
     Image img = LoadImageFromScreen();
     ExportImage(img, file.c_str());
@@ -504,7 +516,8 @@ SCENARIO("diag/s0-6504-gate") {
     s.step("view", 900.0, [](ScenarioCtx& c) {
         // (14092 p.5) go on from the last saved state, if there is one
         if (!kRun.empty() && !g.resumed) {
-            if (std::filesystem::exists(kRun + "/done")) { printf("D6504K the run is finished: nothing to do\n"); g.stop = true; return true; }
+            const char* endS = std::getenv("RAYLIBGAME_6504_END");
+            if (std::filesystem::exists(kRun + "/done" + std::to_string(endS ? std::atoi(endS) : kEnd))) { printf("D6504K the run is finished: nothing to do\n"); g.stop = true; return true; }
             std::string dir;
             std::ifstream(kRun + "/latest") >> dir;
             if (!dir.empty()) {
@@ -590,7 +603,10 @@ SCENARIO("diag/s0-6504-gate") {
         int proofA = 0, proofB = 0;
         if (const char* e = std::getenv("RAYLIBGAME_6504_PROOF")) std::sscanf(e, "%d,%d", &proofA, &proofB);
         const bool proofEnd = proofB > 0 && since >= proofB;
-        static const int marks[] = { 80, 400, 1600, kEnd };
+        // RAYLIBGAME_6504_END=<ticks>: the chain stops there (marked done<ticks>); a later job with a higher figure goes on
+        const char* endS = std::getenv("RAYLIBGAME_6504_END");
+        const int stopAt = endS ? std::atoi(endS) : kEnd;
+        static const int marks[] = { 60, 380, 1600, kEnd }; // four views one after the other, about 70 ticks
         static const char* const names[] = { "2s", "10s", "40s", "100s" };
         constexpr int kShots = 4;
         const bool due = g.shot < kShots && since >= marks[g.shot] && !proofB;
@@ -598,26 +614,25 @@ SCENARIO("diag/s0-6504-gate") {
         else Look(c, g.view);
         Measure(c, false);
         c.waitingFor("ticks after the dig");
-        if (due) {
-            if (!Views(c, names[g.shot])) return false;
-            ++g.shot;
-            return false;
-        }
         constexpr int kEvery = 200; // ticks between saved states
         if (!kRun.empty()) {
             const bool want = proofB ? !g.resumed && g.lastSave < 0 && since >= proofA : since >= g.lastSave + kEvery || (g.lastSave < 0 && since >= 1);
             if (want && since >= 0) SaveState(c);
         }
-        if (!out && !proofEnd && since < kEnd) return false;
+        // the views come after the save and the stop test: they once held both back for the whole job (2618)
+        if (!out && !proofEnd && since < stopAt) {
+            if (due && Views(c, names[g.shot])) ++g.shot;
+            return false;
+        }
         if (!kRun.empty() && !proofB) {
             SaveState(c);
-            if (since >= kEnd) std::ofstream(kRun + "/done") << since << "\n";
+            if (since >= stopAt) std::ofstream(kRun + "/done" + std::to_string(stopAt)) << since << "\n";
         }
         Measure(c, true);
         printf("D6504G RESULT seed %u: drawn peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; depth-figure peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; ticks run %d, wall %.0f s\n",
                c.body->seed, g.drawnPeak, g.drawnAt, g.drawnInfo.c_str(), g.firstDrawn, g.lastDrawn, g.nowDrawn, g.depthPeak, g.depthAt,
                g.depthInfo.c_str(), g.firstDepth, g.lastDepth, g.nowDepth, since, GetTime() - g.wall0); // wall-clock: a metric
-        for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near } })
+        for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near }, std::pair{ "screen-near-own-ground", &g.own } })
             printf("D6504S RESULT seed %u %s: first5s %.2f after5s %.2f (at +%d) end %.2f; over 1 m for %d ticks, last +%d; film max %.2f; massErr worst %lld; ticks %d; %s\n",
                    c.body->seed, name, k->first5, k->after5, k->after5At, k->now, k->over1, k->over1Last, k->film, g.massWorst, since,
                    k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 ? "PASS" : "FAIL");
