@@ -195,15 +195,16 @@ void RunCase(const std::string& name, const State& st, Total& all) {
         double best[2] = { 1e9, 1e9 }, load[2] = { 1e9, 1e9 }, fresh[2] = { 1e9, 1e9 }, set = 1e9; swe::CoarseStats r1, rn; swe::CoarseSystem y1, yn;
         for (int t = 0; t < opt.repeat; ++t) for (int w = 0; w < 2; ++w) {
             swe::CoarseSolver& s = w ? sn : s1; swe::CoarseSystem& y = w ? yn : y1; swe::CoarseStats& r = w ? rn : r1;
-            y = start; const double t0 = NowMs(); s.setup(y); const double t1 = NowMs(); r = s.solve(y, opt.tol);
+            y = start; const double t0 = NowMs(); if (round == 0) s.setup(y); const double t1 = NowMs();   // one set-up a substep: the cells stay the same between rounds
+            r = s.solve(y, opt.tol);
             set = std::min(set, t1 - t0); best[w] = std::min(best[w], r.solveMs); load[w] = std::min(load[w], r.loadMs); fresh[w] = std::min(fresh[w], r.refreshMs);
         }
         const bool same = std::memcmp(y1.Y.data(), yn.Y.data(), y1.Y.size() * 8) == 0;
-        std::printf("%-10s r%d %6zu cells %5zu blocks %d levels | steps %2d cg %3d half %d gs %d left %.3f %s | set-up %.2f ms, 1 thr: load %.2f solve %.2f (numbers %.2f), %d thr: load %.2f solve %.2f ms | bits %s", name.c_str(), round + 1,
-                    r1.cells, r1.coarse, r1.levels, r1.steps, r1.rounds, r1.halvings, r1.sweeps, r1.left, r1.ok ? "ok" : "NOT CONVERGED", set, load[0], best[0], fresh[0], opt.threads, load[1], best[1], same ? "same" : "DIFFER");
+        std::printf("%-10s r%d %6zu cells %5zu blocks %d levels | steps %2d cg %3d half %d gs %d left %.3f %s | set-up %.2f ms, 1 thr: load %.2f solve %.2f (numbers %.2f, %d times), %d thr: load %.2f solve %.2f ms | bits %s", name.c_str(), round + 1,
+                    r1.cells, r1.coarse, r1.levels, r1.steps, r1.rounds, r1.halvings, r1.sweeps, r1.left, r1.ok ? "ok" : "NOT CONVERGED", set, load[0], best[0], fresh[0], r1.refreshes, opt.threads, load[1], best[1], same ? "same" : "DIFFER");
         ms1 += best[0] + load[0]; msN += best[1] + load[1]; msSet += set; all.rounds += r1.rounds; if (!r1.ok || !same) ++all.bad;
         if (opt.ref) {
-            swe::CoarseSystem a = start, c = start; double left, l2; const double t0 = NowMs();
+            swe::CoarseSystem a = start, c = start; double left, l2; if (round == 0) rs.setup(a); const double t0 = NowMs();
             const int n1 = rs.sweep(a, 1, 200000, true, left); const double t1 = NowMs();
             c = a; const int n2 = rs.sweep(c, 2e-3, 400000, true, l2);
             const Diff d = Compare(y1, c), e = Compare(a, c); const long double J0 = Minimised(start), J1 = Minimised(y1), Ja = Minimised(a), Jc = Minimised(c);
@@ -253,6 +254,7 @@ int main(int argc, char** argv) {
         if (s.read(p.c_str())) RunCase("mine" + std::to_string(i), s, dumps); else if (i < 3) std::printf("%s: not there or not readable\n", p.c_str());
     }
     if (opt.depths) for (int d : { 5, 10, 20, 30, 45, 60 }) { RunCase("broken" + std::to_string(d), Lake(d, true), built); RunCase("filled" + std::to_string(d), Filled(d), built); }
+    if (opt.dumps.empty() && !opt.depths) std::printf("nothing to do: --dumps <folder> or --depths\n");
     std::printf("TOTAL dumps: cg rounds %d, 1 thread %.2f ms, %d threads %.2f ms, set-up %.2f ms, bad %d | built cases: cg rounds %d, 1 thread %.2f ms, %d threads %.2f ms, set-up %.2f ms, bad %d\n", dumps.rounds, dumps.one, opt.threads, dumps.many, dumps.setup, dumps.bad, built.rounds, built.one, opt.threads, built.many, built.setup, built.bad);
     return dumps.bad + built.bad ? 1 : 0;
 }

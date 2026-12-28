@@ -33,7 +33,7 @@ struct CoarseSystem {                                  // all arrays padded: (nx
 };
 
 struct CoarseStats {
-    int steps = 0, rounds = 0, halvings = 0, sweeps = 0, levels = 0; // rounds: conjugate-gradient rounds, all steps
+    int steps = 0, rounds = 0, halvings = 0, sweeps = 0, levels = 0, refreshes = 0; // rounds: conjugate-gradient rounds, all steps
     size_t cells = 0, coarse = 0;
     double left = 0, setupMs = 0, loadMs = 0, refreshMs = 0, solveMs = 0; // setup: cells, neighbours, blocks; load: this step's numbers; solve: all the rest, refresh in it
     bool ok = false;
@@ -72,7 +72,7 @@ public:
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
-    CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup()
+    CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
     // The plain sweeps of the prototype (red-black, one cell exactly, over-relaxed), as reference
     int sweep(CoarseSystem& s, double tolUm, int most, bool overRelax, double& left);
 private:
@@ -81,18 +81,19 @@ private:
         int n = 0, red = 0;                            // red cells first
         std::vector<int> ptr, col, map, childPtr, child, to; // to: entry of the coarser matrix each entry adds to, -1 inside a block
         std::vector<int> blk;                          // block coordinates i | j << 10 | k << 20
-        std::vector<double> val, ex, inv, x, b, r;
+        std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
     CoarseTeam team;
     int m = 0, red = 0;
     std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none
     std::vector<Slot> slot;
-    std::vector<double> f, cc, lo, Y, P, Yn, Pn, r, rn, d, z, p, Ap, a, a0, ex, inv, res;
-    std::vector<uint8_t> lv, act;
+    std::vector<double> f, cc, lo, Y, P, Yn, Pn, r, rn;
+    std::vector<float> d, z, p, Ap, a, a0, ex, inv, res, aNew;
+    std::vector<uint8_t> lv, act, moved;
     std::vector<int> map0, to0;
     std::vector<Level> L;
-    std::vector<double> chol; std::vector<double> cholInv;
-    double cap = 1e6, refresh = 0;
+    std::vector<double> chol, cholInv, cholX;
+    double cap = 1e6, refresh = 0; int refreshes = 0; bool first = true;
     template <class F> void each(int from, int to, const F& fn);
     template <class F> double most(const F& fn);
     template <class F> double sum(const F& fn);
