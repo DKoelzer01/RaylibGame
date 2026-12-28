@@ -1,0 +1,10 @@
+#version 430
+#include "stack_fine.glsl"
+// The digs of the corner pass, the lowest of each node; its place is ready for the next step.
+READ(1, uint, at); BOTH(3, int, z); BOTH(5, int, lo); BOTH(27, int, dig);
+void main() {
+    uint a = gl_GlobalInvocationID.x; if (a >= P.n) return;
+    int g = int(at[a]), to = dig[g]; if (to == 0x7fffffff) return;
+    dig[g] = 0x7fffffff;
+    if (z[g] > to) { lo[g] = max(0, lo[g] - (z[g] - to)); z[g] = to; }
+}

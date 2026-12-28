@@ -1,0 +1,26 @@
+#version 430
+#include "stack_fine.glsl"
+// Where each node drains: its best neighbour and the better one beside that. flow: bits 0-3 and 4-7 their numbers + 1, 8-18 the
+// first one's share of 1024, 19 and 20: they are outlets, 31: see the cut. The rain starts as the node's own.
+READ(1, uint, at); READ(2, uint, links); READ(12, int, own); READ(18, int, len); READ(19, int, wt); READ(9, int, fill);
+BOTH(10, uint, flow); BOTH(11, uvec2, area); BOTH(13, uint, givers);
+const int BESIDE[16] = int[16](4, 6, 5, 7, 4, 5, 6, 7, 0, 2, 1, 2, 0, 3, 1, 3);
+void main() {
+    uint a = gl_GlobalInvocationID.x; if (a >= P.n) return;
+    int g = int(at[a]); uint l = links[a], f0 = uint(step) * P.window; int f = fill[f0 + uint(g)];
+    int64_t fall[8], best = 0L, second = 0L; int k1 = -1, k2 = -1;
+    for (int k = 0; k < 8; ++k) {
+        fall[k] = (l >> k & 1u) != 0u ? int64_t(f - fill[f0 + uint(g + nb(k))]) * int64_t(wt[a * 8u + uint(k)]) : 0L;
+        if (fall[k] > best) { best = fall[k]; k1 = k; }
+    }
+    uint part = 1024u, q = 0u;
+    if (k1 >= 0) {
+        for (int e = 0; e < 2; ++e) { int k = BESIDE[k1 * 2 + e]; if (fall[k] > second) { second = fall[k]; k2 = k; } }
+        if (k2 >= 0) part = uint(1024L - second / (((best + second) >> 10) + 1L));
+        bool out1 = (l >> (8 + k1) & 1u) != 0u, out2 = k2 >= 0 && (l >> (8 + k2) & 1u) != 0u;
+        q = uint(k1 + 1) | uint(k2 + 1) << 4 | (out1 ? 1u << 19 : 0u) | (out2 ? 1u << 20 : 0u);
+        if (!out1) atomicAdd(givers[g + nb(k1)], 1u);
+        if (k2 >= 0 && !out2) atomicAdd(givers[g + nb(k2)], 1u);
+    }
+    flow[g] = q | part << 8; area[g] = uvec2(uint(own[a]), 0u);
+}

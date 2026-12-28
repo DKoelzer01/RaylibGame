@@ -1,0 +1,41 @@
+#version 430
+#include "stack_fine.glsl"
+// How hard the rock is where each node stands, what it stands at and how fast it creeps: refresh(), QuickRock::at.
+READ(1, uint, at); READ(2, uint, links); READ(3, int, z); READ(5, int, lo);
+BOTH(6, int, stand); BOTH(7, int, creep); BOTH(8, int, hard);
+struct Rock { int kind, bed, broken, seq, granite, karst, basalt, none; };
+READ(20, Rock, rock); READ(21, int, bedHard); READ(22, int, bedSum); READ(23, int, creepAt); BOTH(24, uint, wrong);
+int over(int a, int b) { return a < 0 ? -(-a / b) : a / b; }
+int contact(int v, int at, int a, int b) {
+    int t = clamp(v - at + 250, 0, 500) * 1024 / 500;
+    return a + over((b - a) * ((t * t * (3072 - 2 * t)) >> 20), 1024);
+}
+void main() {
+    uint a = gl_GlobalInvocationID.x; if (a >= P.n) return;
+    int g = int(at[a]); uint l = links[a]; int h = z[g];
+    int e = (l & 1u) != 0u ? z[g + 1] : h, w = (l & 2u) != 0u ? z[g - 1] : h, s = (l & 4u) != 0u ? z[g + P.W] : h, n = (l & 8u) != 0u ? z[g - P.W] : h;
+    Rock q = rock[a];
+    int v = q.seq;
+    if (q.kind != 2) {
+        int cell = max(P.span, max(abs(e - w), abs(s - n)) / 200), span = cell > 10 ? cell * 200 : 0;
+        if (q.kind == 3 || span >= P.tall || abs(h) > 100000000) { atomicAdd(wrong[0], 1u); return; }
+        uint tall = uint(P.tall), from = uint(h - q.bed - span / 2 + 1024 * P.tall) % tall, m = from / 1000u;
+        int row = q.seq * 640, sums = q.seq * 641;
+        v = bedHard[row + int(m)];
+        if (span > 0) {
+            uint to = from + uint(span); int sum = 0;
+            if (to >= tall) { to -= tall; sum = bedSum[sums + 640]; }
+            uint k = to / 1000u;
+            sum = (sum + bedSum[sums + int(k)] - bedSum[sums + int(m)]) * 1000 + bedHard[row + int(k)] * int(to - k * 1000u) - v * int(from - m * 1000u);
+            v = sum / span;
+        }
+        if (q.kind == 1) {
+            int gr = q.granite - over(clamp(h - 300000, -1000000, 1000000) * 200, 100000);
+            v = contact(gr, 9000, contact(gr, 5500, contact(q.karst, 9500, v, 550), 850), 1000);
+            v = contact(q.basalt, 9500, v, 900);
+        }
+        if (q.broken != 0) v = max(120, v - v * q.broken / 1000 * 65 / 100);
+    }
+    bool loose = lo[g] > 500;
+    hard[a] = v; stand[g] = 10 * (loose ? 600 : 450 + v * 16 / 10); creep[g] = creepAt[loose ? 100 : v];
+}

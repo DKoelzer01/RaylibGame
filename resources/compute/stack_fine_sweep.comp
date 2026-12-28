@@ -1,0 +1,33 @@
+#version 430
+#include "stack_fine.glsl"
+// One sweep of slides and creep, from the old heights: FineErosion::give and shed.
+READ(1, uint, at); READ(2, uint, links); READ(3, int, z); READ(6, int, stand); READ(7, int, creep); READ(26, int, top); READ(28, int, rim);
+BOTH(5, int, lo); BOTH(29, int, next);
+int give(int f, int most, int c, int by) { // by: 3 straight, 4 diagonal
+    if (by == 4) most = most * 1448 >> 10;
+    int sc = most * P.bend / 100; uint all = uint(sc * sc), cap = uint(uint64_t(f) * 5461UL >> (by + 13)), rest = f < sc ? all - uint(f * f) : 0u, slow;
+    if (rest * 4u <= all) slow = uint(min(uint64_t(f) * uint64_t(c) * 4UL >> (by + 13), uint64_t(cap)));
+    else {
+        uint a = uint(f * c), b = all >> 8, d = rest >> 8;
+        uint64_t A = uint64_t(a) * uint64_t(b), D = uint64_t(d) << (by + 13);
+        slow = uint(min(float(a) * float(b) / (float(d) * float(1 << (by + 13))), float(cap) + 2.0));
+        if (uint64_t(slow) * D > A) --slow; else if (uint64_t(slow + 1u) * D <= A) ++slow;
+        slow = min(slow, cap);
+    }
+    return (f > most ? f - most >> by : 0) + int(slow);
+}
+void main() {
+    uint a = gl_GlobalInvocationID.x; if (a >= P.n) return;
+    int g = int(at[a]), h = z[g], s = stand[g], c = creep[g], v = 0; uint l = links[a];
+    for (int k = 0; k < 8; ++k) {
+        if ((l >> k & 1u) == 0u) continue;
+        int o = g + nb(k), f = h - z[o], by = k < 4 ? 3 : 4; bool wet = (l >> (8 + k) & 1u) != 0u;
+        if (f == 0 || (wet && f < 0)) continue;
+        int m = s, e = c;
+        if (f < 0) { m = stand[o]; e = creep[o]; }
+        else if (wet && rim[a] != 0) { m = s * rim[a] / 1000; e = c * 1000 / rim[a]; by = 3; }
+        int q = give(abs(f), m, e, by); v += f > 0 ? -q : q;
+    }
+    int to = min(h + v, top[g]);
+    next[g] = to; lo[g] = max(0, lo[g] + to - h);
+}

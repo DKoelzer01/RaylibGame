@@ -91,6 +91,17 @@ struct FineSettings {
     std::string name = "fine";
 };
 
+// (#2516, board 14080) For the trial on the graphics card (fine_gpu.cpp): what the card needs of a run, and what the CPU had at
+// each pass of step `look`, to compare. By node of the units (n of them, unit after unit), or by node of the window where named so.
+struct FineTrace {
+    int look = 0; size_t n = 0; std::vector<size_t> from; // each unit's first node
+    std::vector<int32_t> at, unit, up, own, rim, rock, len, wt; std::vector<uint32_t> links; // at: its place in the window; links: bit k, there is a neighbour k; bit 8 + k, it is an outlet
+    std::vector<int32_t> top, z0, fill;                     // window; fill: the flood's levels, step after step
+    std::vector<int32_t> hard, flow, cutZ, cutLo, digZ, digLo, sweepZ, sweepLo; std::vector<int64_t> area; // window, of step `look`
+    std::vector<int32_t> z, lo;                             // window, after the last step
+    std::atomic<int> odd{ 0 };                              // units that are not as the card's code takes for granted
+};
+
 // What the pass reads. H, Wa, De: course10 (10 m); A, dn, L: rivers25 (25 m); the rest at 10 m or coarser.
 struct ReachBook;
 struct FineInputs {
@@ -158,6 +169,8 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     double tRiver = 0;
+    FineTrace* trace = nullptr;       // written by run()
+    const FineTrace* after = nullptr; // the steps were done elsewhere: run() goes on from its z and lo
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
     double wall = 0, tLabels = 0, tClose = 0; // wall s
     double cpu[5] = {};           // thread s: inputs, flood, route and sum, cut, slides
@@ -601,6 +614,20 @@ struct FineErosion {
             }
         };
         t[0] += mine() - t0;
+        const size_t base = trace ? trace->from[(size_t)(&u - units.data())] : 0; // the trial's trace
+        auto put = [&](auto& to, const auto& v) { for (int32_t c : cells) to[(size_t)(Y + c / w) * W + X + c % w] = v[c]; };
+        if (trace) {
+            FineTrace& q = *trace; if (cells.size() != u.nodes || free_.size() != cells.size() || mover) ++q.odd;
+            put(q.top, tp); put(q.z0, z);
+            for (size_t k = 0; k < std::min(cells.size(), u.nodes); ++k) {
+                const int32_t c = cells[k]; const size_t a = base + k;
+                q.at[a] = (int32_t)((size_t)(Y + c / w) * W + X + c % w); q.unit[a] = (int32_t)(&u - units.data()); q.up[a] = up[c]; q.own[a] = own[c]; q.rim[a] = rm[c];
+                const int32_t v[8] = { rock[c].kind, rock[c].bed, rock[c].broken, rock[c].seq, col[c].granite, col[c].karst, col[c].basalt, 0 }; std::copy_n(v, 8, &q.rock[a * 8]);
+                uint32_t l = 0; for (int e = 0; e < 8; ++e) { const uint8_t o = ty[c + nb[e]]; if (o != kNone) l |= 1u << e; if (o == kOut) l |= 256u << e; q.len[a * 8 + e] = len[(size_t)c * 8 + e]; q.wt[a * 8 + e] = wt[(size_t)c * 8 + e]; }
+                q.links[a] = l;
+            }
+        }
+        if (after) for (int32_t c : cells) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; z[c] = after->z[g]; lo[c] = after->lo[g]; }
         size_t n = 0;
         int64_t start = 0, before = 0, weight = 0, back = 0, gave = 0; // rules 2 and 3, in sums over the unit: the height at the start and a step ago, the field, this step's rise
         for (int32_t c : cells) { start += z[c]; weight += up[c]; }
@@ -651,7 +678,7 @@ struct FineErosion {
             }
             tRiver += now() - from;
         };
-        for (int step = 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
+        for (int step = after ? s.steps : 0; step <= s.steps; ++step) { // one routing more at the end, for the areas
             if (mover) turn(step);
             t0 = mine();
             // flood: as SolveRivers; or with rises by length, where a node is settled when it is taken out
@@ -688,6 +715,11 @@ struct FineErosion {
             }
             if (mixed && step < s.steps) std::sort(order.begin(), order.begin() + (ptrdiff_t)n, [&](int32_t a, int32_t b) { const uint32_t p = Hash32((uint64_t)a), q = Hash32((uint64_t)b); return fill[a] != fill[b] ? fill[a] < fill[b] : p != q ? p < q : a < b; });
             double t1 = mine(); t[1] += t1 - t0; t0 = t1;
+            const bool look = trace && step == trace->look;
+            if (trace) {
+                if (step < s.steps) for (int32_t c : cells) trace->fill[(size_t)step * W * D + (size_t)(Y + c / w) * W + X + c % w] = fill[c];
+                else { put(trace->z, z); put(trace->lo, lo); }
+            }
             // where each node drains, then the rain
             for (int32_t c : cells) {
                 ar[c] = own[c]; r1[c] = r2[c] = -1; part[c] = 1024;
@@ -735,8 +767,12 @@ struct FineErosion {
             for (int32_t c : seeds) ar[c] = 0;
             t1 = mine(); t[2] += t1 - t0; t0 = t1;
             if (step == s.steps) break;
+            if (look) for (int32_t c : cells) {
+                const size_t g = (size_t)(Y + c / w) * W + X + c % w; int a = 0, b = 0; for (int k = 0; k < 8; ++k) { if (r1[c] >= 0 && c + nb[k] == r1[c]) a = k + 1; if (r2[c] >= 0 && c + nb[k] == r2[c]) b = k + 1; }
+                trace->flow[g] = a | b << 4 | part[c] << 8; trace->area[g] = ar[c];
+            }
             // the cut, downstream first
-            refresh();
+            refresh(); if (look) put(trace->hard, hard);
             if (s.rule >= 2 && !mover) { // give back what is missing, and what this step is likely to take: as much as the one before it
                 int64_t sum = 0; for (int32_t c : cells) sum += z[c];
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
@@ -762,12 +798,14 @@ struct FineErosion {
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
             }
+            if (look) { put(trace->cutZ, z); put(trace->cutLo, lo); }
             for (auto& [c, to] : corners) { // cornerPass: all is read first, then the lowest dig of a node counts
                 const int step = r1[c] - c, dx = r1[c] % w - c % w, a = c + dx, b = c + step - dx, from = c; c = -1; if (!dx || step == dx) continue;
                 const int low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
                 if (ty[a] != kNone && ty[b] != kNone && ty[low] == kLand && z[low] > z[from]) { c = low; to = z[from]; }
             }
             for (const auto& [c, to] : corners) if (c >= 0 && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; }
+            if (look) { put(trace->digZ, z); put(trace->digLo, lo); }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
             refresh();
@@ -786,6 +824,7 @@ struct FineErosion {
                 }
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
+            if (look) { put(trace->sweepZ, z); put(trace->sweepLo, lo); }
             if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
         }
@@ -1324,6 +1363,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
 
 // Layer fine10. A region solve: the frame hands it the area with kMargin round it; whole units only are worked on, so the
 // area asked for changes nothing. Outputs: height mm (the bed under water), loose mm, flow m2 (rain-weighted, 0 in rivers).
+inline void (*&FineElsewhere())(FineErosion&) { static void (*f)(FineErosion&) = nullptr; return f; } // the trial on the graphics card puts its run here
 inline void Fine(const Tile& t) {
     const int H = t.halo, S = t.stride;
     Field f[8 + kColumnFields]; // height, water, area, down, lake, uplift, rain, deep, the rock column
@@ -1339,7 +1379,7 @@ inline void Fine(const Tile& t) {
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
     FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11]; m.s.cornerPass = t.set[12];
-    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
+    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); if (FineElsewhere()) FineElsewhere()(m); else m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
     for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
