@@ -6091,6 +6091,16 @@ TEST(S0World, Diag6551) {
                 printf("D6551S t %5.1f boxes %d cells %lld total %.3f m3 vmax %.2f (cells over 0.1 m: %.2f) over-capacity cells %d holding %.1f m3 over | middle column: box %d water %.3f m, layers<10 %.3f over lid %.3f | room %.3f\n",
                        t, h.boxCount(), (long long)h.cells3(), total, vmax, vmaxWet, overCells, overVol, mb, h.columnWaterUm(mx, my) * 1e-6, run, lid,
                        [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }());
+                { // DIAG (#6551): the water ledger by source, and the room columns' and the whole window's counted water
+                    const s0sites::Ledger l = s.ledger();
+                    const swe::Ledger g = s.window()->massLedger();
+                    double roomCounted = 0, maxCounted = 0;
+                    for (int j = cj - 1; j <= cj + 1; ++j) for (int i = ci - 1; i <= ci + 1; ++i) roomCounted = std::max(roomCounted, s.countedUm(i, j) * 1e-6);
+                    for (int y = 0; y < W0; ++y) for (int x = 0; x < W0; ++x) maxCounted = std::max(maxCounted, s.countedUm(s.originX() + x, s.originY() + y) * 1e-6);
+                    printf("D6551L t %5.1f site m3: generated %.3f sourced %.3f sunk %.3f leftEdges %.3f evaporated %.3f edits(pours,drops) %.3f seaSunk %.3f | window 2D: edits %.3f sourced %.3f sunk %.3f leftEdges %.3f seam %.3f spongeIn %.3f spongeOut %.3f | counted max room %.3f m any %.3f m\n",
+                           t, l.generated * 1e-6, l.sourced * 1e-6, l.sunk * 1e-6, l.leftEdges * 1e-6, l.evaporated * 1e-6, l.edits * 1e-6, l.seaSunk * 1e-6,
+                           g.edits * 1e-6, g.sourced * 1e-6, g.sunk * 1e-6, g.leftEdges * 1e-6, g.seam * 1e-6, g.spongeIn * 1e-6, g.spongeOut * 1e-6, roomCounted, maxCounted);
+                }
                 fflush(stdout);
             }
             if (raw > 100 && !dumped) {
