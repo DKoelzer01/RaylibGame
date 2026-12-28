@@ -375,9 +375,11 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             // window's edge alone, with rivers standing at their own level. One over 0.5 m deep must have its water in .lake.
             const size_t N = m.h.size(); std::vector<int32_t> z(N), fill(N, INT32_MAX); std::vector<uint8_t> flows(N, 0); RadixQueue q; std::vector<std::pair<int32_t, int32_t>> order;
             for (const auto& l : m.left) if (l.type == FineErosion::kOut) flows[l.g] = 1;
+            const std::vector<int32_t> wa = m.water();
             for (size_t c = 0; c < N; ++c) {
                 const int x = (int)(c % m.W), y = (int)(c / m.W); const int64_t px = (m.i0 + x) * 10, py = (m.j0 + y) * 10;
-                if (!flows[c] && from.Wa->at(m.i0 + x, m.j0 + y) < 0 && !m.moved[c]) { flows[c] = 1; z[c] = m.h[c] + from.De->at(m.i0 + x, m.j0 + y); } else z[c] = flows[c] ? std::max(m.h[c], m.level[c]) : m.h[c];
+                if (m.label[c] == m.mine_) { z[c] = flows[c] ? std::max(m.h[c], m.level[c]) : m.h[c]; flows[c] |= wa[c] <= 0; }
+                else if (!flows[c] && from.Wa->at(m.i0 + x, m.j0 + y) < 0 && !m.moved[c]) { flows[c] = 1; z[c] = m.h[c] + from.De->at(m.i0 + x, m.j0 + y); } else z[c] = flows[c] ? std::max(m.h[c], m.level[c]) : m.h[c];
                 if (!x || !y || x == m.W - 1 || y == m.D - 1 || px <= m.in.world.x0 || py <= m.in.world.y0 || px >= m.in.world.x1 || py >= m.in.world.y1 || m.h[c] <= 0) order.push_back({ z[c], (int32_t)c });
             }
             std::sort(order.begin(), order.end()); for (const auto& [v, c] : order) { fill[c] = v; q.push(v, c); }
