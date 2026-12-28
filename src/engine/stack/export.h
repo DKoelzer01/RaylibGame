@@ -177,12 +177,12 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
     }
 }
 
-// The most such sides the side streams may have, by seed, river and box, as measured on 2026-12-28 (#2516). What is left is the river pass's own low
+// The most such sides the side streams may have, by seed, river and box, as measured on 2026-12-28 (#2516; lowered once the water runs over the corners). What is left is the river pass's own low
 // ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
 inline int64_t StreamCeiling(const ExportOptions& o) {
     struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
-    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 400 }, { 42, 16300, 4750, 16300, 7000, 361 }, { 2024, 6025, 15575, 6420, 16550, 122 },
-                          { 1234, 12720, 17620, 12720, 17000, 25 }, { 7, 10350, 6670, 9000, 9000, 79 }, { 3, 13050, 18300, 13050, 17000, 49 } })
+    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 163 }, { 42, 16300, 4750, 16300, 7000, 166 }, { 2024, 6025, 15575, 6420, 16550, 34 },
+                          { 1234, 12720, 17620, 12720, 17000, 19 }, { 7, 10350, 6670, 9000, 9000, 37 }, { 3, 13050, 18300, 13050, 17000, 18 } })
         if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
     return -1;
 }

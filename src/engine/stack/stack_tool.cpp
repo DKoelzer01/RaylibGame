@@ -596,17 +596,17 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
     const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
     const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
-    size_t river = 0, cut = 0, dry = 0, low = 0, outside = 0;
+    size_t river = 0, cut = 0, dry = 0, low = 0, outside = 0, sunk = 0;
     for (int64_t j = box.area.y0 / 10 + 2; j < box.area.y1 / 10 - 2; ++j) for (int64_t i = box.area.x0 / 10 + 2; i < box.area.x1 / 10 - 2; ++i) {
         const int64_t k = v.find(i, j); if (k < 0 || v.level[k] == INT32_MIN) continue;
         ++river; cut += wear.at(2 * i, 2 * j) < -300;
         for (const auto& [a, b] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
             const int64_t o = v.find(i + a, j + b); if (o < 0 || v.level[o] != INT32_MIN) continue;
             const int32_t was = v.level[k] - before.at(i + a, j + b), is = v.level[k] - after.at(2 * (i + a), 2 * (j + b));
-            ++dry; low += is > 100 && was <= 100; outside += wear.at(2 * (i + a), 2 * (j + b)) < 0 && is > 100;
+            ++dry; sunk += was > 100 && before.at(i + a, j + b) > 0; low += is > 100 && was <= 100; outside += wear.at(2 * (i + a), 2 * (j + b)) < 0 && is > 100;
         }
     }
-    printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it\n", river, cut, dry, low);
+    printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it, %zu by the pass\n", river, cut, dry, low, sunk);
     EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u);
     size_t nodes = 0, bed = 0, beside = 0, under = 0, corner = 0, open = 0;
     for (int64_t j = box.area.y0 / 10 + 3; j < box.area.y1 / 10 - 3; ++j) for (int64_t i = box.area.x0 / 10 + 3; i < box.area.x1 / 10 - 3; ++i) {
