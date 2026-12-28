@@ -274,8 +274,8 @@ void Measure(ScenarioCtx& c, bool print) {
                         if (e > 1.0) ++nNear;
                         if (e > near) near = e, qx = i, qy = j;
                         double eo = e;
-                        if (it == g.surf0.end())
-                            if (const auto b0 = g.bed0.find(Key(i, j)); b0 != g.bed0.end()) eo = e + base - std::max(base, g.floorM + b0->second * 1e-6);
+                        if (it == g.surf0.end()) // (14130) ground the dig or the break changed keeps the lake as start surface
+                            if (const auto b0 = g.bed0.find(Key(i, j)); b0 != g.bed0.end() && std::llabs((long long)bedUm - b0->second) <= 100000) eo = e + base - std::max(base, g.floorM + b0->second * 1e-6);
                         if (eo > 1.0) ++nOwn;
                         if (eo > own) own = eo, ux = i, uy = j;
                     }
@@ -383,6 +383,7 @@ void Measure(ScenarioCtx& c, bool print) {
     g.lastRow = row;
     printf("D6504S +%d SO FAR screen-near: first5s %.2f after5s %.2f (at +%d), over 1 m %d ticks; unconverged %lld; massErr worst %lld\n",
            since, g.near.first5, g.near.after5, g.near.after5At, g.near.over1, (long long)swe::gCGate.unconverged.load(), g.massWorst);
+    printf("D6504S +%d SO FAR screen-near-own-ground (line 1, board 14130): first5s %.2f after5s %.2f (at +%d), over 1 m %d ticks\n", since, g.own.first5, g.own.after5, g.own.after5At, g.own.over1);
     {
         int longest = 0; double deep = 0;
         for (const auto& row_ : g.hole) for (const State::Hole& o : row_) longest = std::max(longest, o.longest), deep = std::min(deep, o.deep);
@@ -520,6 +521,23 @@ SCENARIO("diag/s0-6504-gate") {
             if (std::filesystem::exists(kRun + "/done" + std::to_string(endS ? std::atoi(endS) : kEnd))) { printf("D6504K the run is finished: nothing to do\n"); g.stop = true; return true; }
             std::string dir;
             std::ifstream(kRun + "/latest") >> dir;
+            // (14130 p.5) RAYLIBGAME_6504_FROM=<another run's folder>: a new run starts from that run's first saved state (a copy of it)
+            if (const char* from = std::getenv("RAYLIBGAME_6504_FROM"); from && dir.empty()) {
+                std::error_code ec;
+                std::string first;
+                long long low = -1;
+                for (const auto& d : std::filesystem::directory_iterator(from, ec)) {
+                    const std::string name = d.path().filename().string();
+                    if (name.size() < 2 || name[0] != 't' || name.find_first_not_of("0123456789", 1) != std::string::npos || !std::filesystem::exists(d.path() / "gate.bin")) continue;
+                    if (const long long at = std::atoll(name.c_str() + 1); low < 0 || at < low) low = at, first = d.path().string();
+                }
+                if (!c.check("a state to start from", low >= 0, from)) { g.stop = true; return true; }
+                dir = kRun + "/from";
+                std::filesystem::create_directories(kRun);
+                std::filesystem::remove_all(dir, ec);
+                std::filesystem::copy(first, dir, std::filesystem::copy_options::recursive);
+                printf("D6504K starting from %s (+%lld)\n", first.c_str(), low);
+            }
             if (!dir.empty()) {
                 g.resumed = true;
                 g.joinAt = LoadState(c, dir);

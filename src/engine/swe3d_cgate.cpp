@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace swe {
@@ -30,6 +31,8 @@ namespace {
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
     int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
+struct SolverTick { double ms = 0, build = 0; int64_t subs = 0; int threads = 1; std::map<const void*, size_t> boxes; }; // (14145 p.4) boxes: cells solved, per box
+SolverTick gSolve;
 struct Ghost { size_t g, face; int a, in, port; int64_t f; bool sup; }; // in: +1 the face's axis points into the box
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
 }
@@ -208,8 +211,13 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         if (const char* w = std::getenv("RAYLIBGAME_6504_SYS_AT")) std::sscanf(w, "%d,%d", &a0, &a1);
         if (at == a0 || at == a1) { sys = std::string(pre) + "-call" + std::to_string(at); b.sysDump = sys.c_str(); }
     }
+    b.solMs = b.buildMs = 0; b.solCells = 0;
+    const int64_t subs0 = gTick.substeps;
     b.step(dtUs);
     b.sysDump = nullptr;
+    gSolve.ms += b.solMs; gSolve.build += b.buildMs; gSolve.subs += gTick.substeps - subs0; gSolve.threads = b.solveThreads();
+    size_t& most = gSolve.boxes[&P];
+    most = std::max(most, b.solCells);
     b.portsIn = nullptr; b.portsOut = nullptr; b.portsFixed = nullptr; b.each = nullptr;
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
@@ -324,6 +332,21 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
                 (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm,
                 (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs);
     tiles0 = tiles; refused0 = refused;
+    if (!gSolve.boxes.empty()) {
+        static int64_t ticks = 0;
+        static double sum = 0, worst = -1;
+        static size_t worstBoxes = 0, worstCells = 0;
+        size_t cells = 0;
+        for (const auto& [box, c] : gSolve.boxes) cells += c;
+        ++ticks; sum += gSolve.ms;
+        if (gSolve.ms > worst) worst = gSolve.ms, worstBoxes = gSolve.boxes.size(), worstCells = cells;
+        double load = -1;
+        if (FILE* l = std::fopen("/proc/loadavg", "r")) { if (std::fscanf(l, "%lf", &load) != 1) load = -1; std::fclose(l); }
+        std::printf("D6504T tick %lld: solver %s %.2f ms (filling the system %.2f ms more) boxes %zu cells %zu box-substeps %lld threads %d load %.1f | this process: ticks %lld average %.2f ms, worst %.2f ms (boxes %zu cells %zu)\n",
+                    (long long)tick, CBox::coarseOn() ? "coarse" : "sweeps", gSolve.ms, gSolve.build, gSolve.boxes.size(), cells, (long long)gSolve.subs, gSolve.threads, load,
+                    (long long)ticks, sum / ticks, worst, worstBoxes, worstCells);
+    }
+    gSolve = SolverTick{};
     gTick = TickStats{};
 }
 

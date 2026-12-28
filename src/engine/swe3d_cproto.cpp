@@ -11,6 +11,7 @@
 #if defined(RAYLIBGAME_UNIT_TESTS) || defined(CPROTO_CLASS_ONLY)   // (2b) swe3d_cgate.cpp takes the class alone
 #include "jobsystem.h"
 #include "swe3d.h"
+#include "swe3d_coarse.h"
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -762,6 +763,53 @@ private:
                     path, nx, ny, hd[3], kLo, cells, level, sweeps, left_, residual, F0, F1);
         std::fflush(stdout);
     }
+    // (#6504 step 3, board 14145) coordinator-5's coarse solve as the solver of a round: RAYLIBGAME_6504_SOLVER=coarse (default: the sweeps).
+    // Tight tolerance in every round (RAYLIBGAME_6504_CTOL, um). Same system as writeSystem writes, the transfer's tau in wp / wm.
+public:
+    std::shared_ptr<swe::CoarseSolver> coarse;
+    swe::CoarseSystem csys;
+    double solMs = 0, buildMs = 0;           // the rounds' solves (coarse: with set-up) and the filling of csys, since last read
+    size_t solCells = 0;                     // most cells solved in a substep since last read
+    static bool coarseOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
+    static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
+    int solveThreads() const {
+        if (!js) return 1;
+        const int all = (int)js->threadCount() + 1;
+        if (!coarseOn()) return all;
+        static const int most = [] { const char* e = std::getenv("RAYLIBGAME_6504_THREADS"); return e ? std::atoi(e) : 4; }();
+        return std::max(1, std::min(all, most));
+    }
+private:
+    static double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    int coarseRound(int round, double& worst) { // returns the conjugate-gradient rounds (+ plain sweeps)
+        worst = 0;
+        if (list[0].empty() && list[1].empty()) return 0;
+        const double t0 = nowMs();
+        swe::CoarseSystem& y = csys;
+        y.nx = nx; y.ny = ny; y.nz = nz; y.cap = cap;
+        y.on = on_; y.lvl = lvl; y.Y = Y; y.cc = cc; y.sh = sh;
+        y.f.resize(n);
+        for (size_t c = 0; c < n; ++c) y.f[c] = (double)f[c];
+        for (int a = 0; a < 3; ++a) {
+            y.s0[a].assign(n, 0); y.g[a].assign(n, 0); y.up[a].assign(n, 0); y.dn[a].assign(n, 0);
+            for (size_t c = st[2]; c < n - st[2]; ++c) {
+                const size_t b = c - st[a];
+                if (shut(a, c) || kap[a][c] <= 0 || !(on_[c] || on_[b])) continue;
+                y.s0[a][c] = s0[a][c]; y.g[a][c] = kap[a][c] * G; y.up[a][c] = wp[a][c] * (a == 2 ? shr[c] : 1) * tau; y.dn[a][c] = wm[a][c] * tau;
+            }
+        }
+        if (!coarse) coarse = std::make_shared<swe::CoarseSolver>();
+        const double t1 = nowMs();
+        swe::CoarseStats r;
+        swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
+            if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
+            r = coarse->solve(y, coarseTol());
+        });
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) Y[c] = y.Y[c];
+        buildMs += t1 - t0; solMs += nowMs() - t1;
+        worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
+        return r.rounds + r.sweeps;
+    }
     int solveFixed() {
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
@@ -779,6 +827,7 @@ private:
             if (full && q[c] > cap && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
         }
         if (portsFixed) portsFixed();
+        solCells = std::max(solCells, list[0].size() + list[1].size());
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
@@ -788,7 +837,9 @@ private:
             if (sysDump) { Y0 = Y; F0 = minimised(); }
             long double was = 0;
             if (trace) { was = fx.first[round] = minimised(); std::fprintf(trace, "round %d start %.6Lf\n", round + 1, was); }
-            for (; s < maxSweeps;) {
+            const double lim = coarseOn() ? coarseTol() : tolUm, ts = nowMs();
+            if (coarseOn()) s = coarseRound(round, worst);
+            for (; !coarseOn() && s < maxSweeps;) {
                 worst = 0;
                 for (int l = 0; l < 2; ++l) {
                     double w[64] = {};
@@ -800,10 +851,11 @@ private:
                 if (trace) { const long double now = minimised(); fx.rise[round] = std::max(fx.rise[round], now - was); was = now; std::fprintf(trace, "%d %.6Lf leftover %.3f\n", s, now, worst); }
                 if (worst <= tolUm) break;
             }
+            if (!coarseOn()) solMs += nowMs() - ts;
             if (sysDump) writeSystem(round + 1, Y0, (double)F0, s, worst);
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
-            if (worst > tolUm && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
-            if (worst > tolUm) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
+            if (worst > lim && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
+            if (worst > lim) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
             if (round == 2) { fx.pending = decide(false); openMost = std::max(openMost, fx.pending); break; }
             if (decide(true) == 0) break;
         }
