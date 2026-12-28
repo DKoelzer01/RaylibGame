@@ -78,6 +78,7 @@ Vector3 CellPoint(const Frame& f, int i, int j, float r) {
 using HeldKey = std::tuple<uint64_t, uint32_t, int>; // body, plot, part
 struct HeldAt { Held held; Vector3 at{}; };           // at: the wheel's dip point (zero until its plot is sampled after a load)
 std::map<HeldKey, HeldAt> holds;
+std::map<HeldKey, std::pair<int, int>> nearPending; // loaded, not yet taken: rpm, su
 } // namespace
 
 bool RotationSources::WalkFeed(Vector3 at, const Feed& feed, Held& out) {
@@ -172,6 +173,10 @@ Vector3 AxisOf(const Plot& plot, const RotationPartMsg& rm) {
 // noWindow: no window of S0's stands at the wheel. close: the player is within kHoldNearM; only those samples count, as a
 // wheel near the window's edge reads a cut channel (0, or the wrong way), and the window can come back there after leaving.
 int HeldSample(const HeldKey& key, Source& s, bool inS0, bool noWindow, int rpm, int& su, const Feed& feed, bool close = true) {
+    if (const auto p = nearPending.find(key); p != nearPending.end() && (inS0 || noWindow)) {
+        if (s.s0Window.empty() && s.settle == 0) { s.s0Window = { p->second.first }; s.s0Su = { p->second.second }; s.wasS0 = true; }
+        nearPending.erase(p);
+    }
     auto it = holds.find(key);
     if (inS0) {
         if (s.away) {
@@ -313,7 +318,7 @@ const char* RotationSources_WheelHint(Planetoid& body, const Plot& plot, int par
     return IsUnderwaterAt(body, at) ? "No current" : "Not in the water";
 }
 
-void RotationSources_Reset() { cache.clear(); holds.clear(); lastSample = -1e9; }
+void RotationSources_Reset() { cache.clear(); holds.clear(); nearPending.clear(); lastSample = -1e9; }
 
 void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool ground) {
     const float reach = radius + 1.5f; // the column beside, its diagonal too
@@ -352,6 +357,9 @@ void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool gro
     }
     for (auto it = holds.begin(); it != holds.end();)
         it = std::get<0>(it->first) == body && onPath(it->second) ? holds.erase(it) : std::next(it);
+    if (ground)
+        for (auto it = nearPending.begin(); it != nearPending.end();)
+            it = std::get<0>(it->first) == body ? nearPending.erase(it) : std::next(it);
 }
 
 std::vector<std::string> RotationSources_SaveLines(uint64_t body) {
@@ -364,6 +372,23 @@ std::vector<std::string> RotationSources_SaveLines(uint64_t body) {
         std::string line = head;
         for (uint16_t c : h.held.cells) line += " " + std::to_string(c);
         lines.push_back(std::move(line));
+    }
+    for (const auto& [k, ps] : cache) {
+        if (ps.body != body) continue;
+        for (const Source& s : ps.sources) {
+            if (!s.wasS0 || s.settle != 0 || s.s0Window.empty() || s.s0Su.empty() || holds.count({ body, ps.plot, s.part })) continue;
+            const int rpm = LowestRpm(s.s0Window);
+            if (rpm == 0) continue;
+            char head[64];
+            snprintf(head, sizeof head, "n %u %d %d %d", ps.plot, s.part, rpm, *std::min_element(s.s0Su.begin(), s.s0Su.end()));
+            lines.push_back(head);
+        }
+    }
+    for (const auto& [key, p] : nearPending) {
+        if (std::get<0>(key) != body) continue;
+        char head[64];
+        snprintf(head, sizeof head, "n %u %d %d %d", std::get<1>(key), std::get<2>(key), p.first, p.second);
+        lines.push_back(head);
     }
     return lines;
 }
@@ -378,6 +403,11 @@ void RotationSources_LoadLine(uint64_t body, uint32_t plot, int part, const std:
     h.held.source = { f(5), f(6), f(7) };
     for (size_t i = 8; i < w.size(); ++i) h.held.cells.push_back((uint16_t)atoi(w[i].c_str()));
     holds[{ body, plot, part }] = std::move(h);
+}
+
+void RotationSources_LoadNearLine(uint64_t body, uint32_t plot, int part, const std::vector<std::string>& words) {
+    if (words.size() < 2) return;
+    nearPending[{ body, plot, part }] = { atoi(words[0].c_str()), atoi(words[1].c_str()) };
 }
 void RotationSources_SetWindOverride(bool on, float speed) { windOverride = on; windOverrideSpeed = speed; }
 
@@ -398,6 +428,8 @@ void RotationSources_Update(Scene& world) {
                     for (auto it = holds.begin(); it != holds.end();)
                         it = std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id ? holds.erase(it) : std::next(it);
                     for (Source& s : ps.sources) { s.s0Window.clear(); s.s0Su.clear(); s.wasS0 = false; }
+                    for (auto it = nearPending.begin(); it != nearPending.end();)
+                        it = std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id ? nearPending.erase(it) : std::next(it);
                 }
                 ps.body = body->id;
                 ps.plot = pl->id;
@@ -658,6 +690,57 @@ TEST(RotationSources, AHeldReadingIsDroppedByAGroundEditOnItsPathAndNotHeldAgain
     for (int i = 0; i < 2; ++i) HeldSample(key, s, true, false, 9, su, ch.feed()); // a brief visit
     EXPECT_EQ(ch.far(s, key, su), 0) << "the pre-edit reading must not be held again";
     EXPECT_TRUE(RotationSources_SaveLines(7).empty());
+}
+
+TEST(RotationSources, NearSamplesSurviveASaveAndALoad) {
+    RotationSources_Reset();
+    FakeChannel ch;
+    PlotSources& ps = cache[0];
+    ps.body = 7;
+    ps.plot = 1;
+    Source& s = ps.sources.emplace_back();
+    s.part = 0;
+    s.at = ch.at;
+    const HeldKey key{ 7, 1, 0 };
+    int su = 30;
+    HeldSample(key, s, true, false, 9, su, ch.feed());
+    su = 20;
+    HeldSample(key, s, true, false, 7, su, ch.feed());
+    auto roundTrip = [&] {
+        FILE* f = tmpfile();
+        EXPECT_NE(f, nullptr);
+        if (!f) return;
+        Factory::Save(f, 7);
+        RotationSources_Reset();
+        rewind(f);
+        Factory::Load(f, 7);
+        fclose(f);
+    };
+    roundTrip();
+    roundTrip(); // a second save before any sample keeps them too
+    Source a; // a fresh sample cache, as after a load
+    a.at = ch.at;
+    EXPECT_EQ(ch.far(a, key, su), 7);
+    EXPECT_EQ(su, 20);
+    // A ground edit after the load drops the restored samples.
+    RotationSources_Reset();
+    PlotSources& ps2 = cache[0];
+    ps2.body = 7;
+    ps2.plot = 1;
+    Source& s2 = ps2.sources.emplace_back();
+    s2.part = 0;
+    s2.at = ch.at;
+    su = 30;
+    HeldSample(key, s2, true, false, 9, su, ch.feed());
+    su = 20;
+    HeldSample(key, s2, true, false, 7, su, ch.feed());
+    roundTrip();
+    const Frame f = FrameAt(ch.at);
+    RotationSources_Edited(7, CellPoint(f, 10, 1, f.r), 0.0f, true);
+    Source b;
+    b.at = ch.at;
+    int su2 = 0;
+    EXPECT_EQ(ch.far(b, key, su2), 0);
 }
 
 TEST(RotationSources, AHeldReadingSurvivesASaveAndALoad) {
