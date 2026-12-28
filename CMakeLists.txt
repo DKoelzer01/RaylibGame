@@ -325,6 +325,16 @@ if(RAYLIBGAME_LLM_TOOLS)
     target_sources(llmrun PRIVATE src/space/trader_deal.cpp src/space/trader_price.cpp src/space/trader_reader.cpp src/space/trader_rel.cpp src/space/trader_talk.cpp)
 endif()
 
+# (#6504) DIAG, never merged: bench of the stand-alone pressure solver. Not part of any other target; build it by name.
+add_executable(coarsebench EXCLUDE_FROM_ALL tools/water/coarsebench.cpp src/engine/swe3d_coarse.cpp)
+target_include_directories(coarsebench PRIVATE src/engine)
+find_package(Threads REQUIRED)
+target_link_libraries(coarsebench PRIVATE Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(coarsebench PRIVATE -Wall -Wno-missing-braces -ffp-contract=off)
+endif()
+set_target_properties(coarsebench PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
+
 # ---------------------------------------------------------------------------------------------
 # Tier 1 unit tests (#869): GoogleTest, tests next to the code
 # ---------------------------------------------------------------------------------------------

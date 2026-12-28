@@ -1,0 +1,258 @@
+// (#6504 step 3) DIAG: checks and times the coarse-level pressure solver (src/engine/swe3d_coarse.h) against converged sweeps.
+//   coarsebench [--dumps <folder>] [--repeat N] [--threads 4] [--depths] [--tol um] [--inner x] [--over x] [--cycles n] [--nosplit]
+// Dumps (dump0.bin ..: a closed box's state before a substep, coordinator-7's CBox::save) stay on the machine; without them
+// only the built cases run. The first part turns such a state into cure C's system, by the rule of the note
+// 2026-12-27-c-flip-6504.md: support, friction and weights once, then at most 3 rounds of solve and decide.
+#include "swe3d_coarse.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr double kGr = 9.81;
+double NowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+struct State {
+    int nx = 0, ny = 0, nz = 0; size_t st[3] = {}, n = 0;
+    double dt = 0.025, dx = 1, cap = 1e6;
+    std::vector<uint8_t> sol, own; std::vector<double> sh, cc, q, u[3]; std::vector<int64_t> f;
+    void size(int x, int y, int z) {
+        nx = x; ny = y; nz = z; st[0] = 1; st[1] = nx + 2; st[2] = (size_t)(nx + 2) * (ny + 2); n = st[2] * (nz + 2);
+        sol.assign(n, 1); own.assign(n, 0); sh.assign(n, 0); cc.assign(n, cap); q.assign(n, 0); f.assign(n, 0); for (auto& v : u) v.assign(n, 0);
+    }
+    size_t at(int i, int j, int k) const { return (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; }
+    void hydrostatic() { for (size_t c = n - st[2]; c-- > st[2];) q[c] = sol[c] ? 0 : (double)f[c] < cc[c] ? sh[c] + (double)f[c] : cap + (sol[c + st[2]] ? 0 : q[c + st[2]]); }
+    bool read(const char* path) {
+        FILE* o = std::fopen(path, "rb"); if (!o) return false;
+        int d[3]; bool ok = std::fread(d, sizeof d, 1, o) == 1 && std::fread(&dt, 8, 1, o) == 1;
+        if (ok) {
+            size(d[0], d[1], d[2]);
+            std::vector<double> skip(n);
+            auto get = [&](void* p, size_t b) { ok = ok && std::fread(p, 1, b, o) == b; };
+            get(sol.data(), n); get(sh.data(), n * 8); get(cc.data(), n * 8); get(f.data(), n * 8); get(q.data(), n * 8);
+            for (auto& v : u) { get(v.data(), n * 8); for (int t = 0; t < 3; ++t) get(skip.data(), n * 8); }
+            get(own.data(), n); ok = ok && std::fgetc(o) == EOF;
+        }
+        std::fclose(o); return ok;
+    }
+};
+
+// One substep's system and the decisions between its rounds
+struct Substep {
+    const State& s; size_t n; const size_t* st;
+    double G, tau, cap; bool wetSide = true;
+    std::vector<double> us[3], kap[3], wp[3], wm[3], fc, q, D, off, fad, shr;
+    std::vector<uint8_t> sup, air, pc, dec, gate;
+    swe::CoarseSystem y;
+    bool shut(int a, size_t c) const { return s.sol[c] || s.sol[c - st[a]]; }
+    double side(size_t c, double v) const { return sup[c] ? v : std::max(0.0, v - cap); }
+    double zb(int a, size_t c) const { return std::max(s.sh[c], s.sh[c - st[a]]); }
+    bool bare(size_t t) const { const size_t b = t - st[2]; return !s.sol[t] && !s.sol[b] && s.f[t] == 0 && !sup[t] && s.f[b] > 0 && !sup[b]; }
+    double pull(size_t t) const { const size_t b = t - st[2]; if (!sup[t] && (s.f[b] == 0 || !sup[b])) return s.f[t] > 0 ? 1 : 0; return s.f[t] > 0 ? 2 * fc[t] / (fc[b] + fc[t]) : 0; }
+    double shift(size_t t) const { return s.f[t] > 0 && !sup[t] ? G * cap * pull(t) / 2 * fad[t] : 0; }
+    double freeS(size_t t) const { if (bare(t)) { const size_t b = t - st[2]; return us[2][b] - G * cap * pull(b); } return us[2][t] - G * cap * pull(t) + shift(t); }
+    double felt(size_t c) const { return !sup[c] ? 0 : dec[c] ? cap : s.sh[c] + fc[c]; }
+    double pTop(size_t b) const { return y.lvl[b] ? std::max(0.0, y.Y[b] - cap) : y.Y[b]; }
+    double faceT(int a, size_t c) const { const size_t b = c - st[a]; const double v = y.s0[a][c] + y.g[a][c] * ((a == 2 ? pTop(b) : y.Y[b]) - y.Y[c]); return v * (v > 0 ? y.up[a][c] : y.dn[a][c]); }
+
+    explicit Substep(const State& s_) : s(s_), n(s_.n), st(s_.st), cap(s_.cap) {
+        const double dt = s.dt; G = kGr * dt / s.dx * 1e-6; tau = dt / s.dx * cap;
+        sup.assign(n, 0); air = pc = dec = gate = sup; fc.assign(n, 0); q = s.q; D = off = fc; fad.assign(n, 1); shr = fad;
+        for (int a = 0; a < 3; ++a) { us[a] = s.u[a]; kap[a].assign(n, 0); wp[a] = wm[a] = kap[a]; }
+        for (size_t c = st[2]; c < n - st[2]; ++c) if (!s.sol[c]) {
+            const size_t b = c - st[2];
+            sup[c] = s.sol[b] || (sup[b] && (double)s.f[b] >= 0.95 * s.cc[b]);
+            air[c] = !sup[c] && (!sup[b] || (double)s.f[b] < s.cc[b] / 2);
+            fc[c] = std::min((double)s.f[c], s.cc[c]);
+            pc[c] = !sup[c] && s.f[c] > 0 && s.f[c] < 1000;
+        }
+        for (size_t c = st[2]; c < n - st[2]; ++c) for (int a = 0; a < 3; ++a) {
+            const size_t b = c - st[a]; double& v = us[a][c];
+            if (shut(a, c) || (s.f[b] == 0 && s.f[c] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
+            if (v != 0 && (sup[b] || sup[c])) {
+                double wall = 0, wet = 0;
+                for (size_t e : { b, c }) {
+                    const double h = fc[e] / cap; wet += h;
+                    if (h > 0) wall += (s.sol[e - st[2]] ? 1 : 0) + (fc[e] + s.sh[e] >= cap && s.sol[e + st[2]] ? 1 : 0) + h * (s.sol[e - 1] + s.sol[e + 1] + s.sol[e - st[1]] + s.sol[e + st[1]]);
+                }
+                if (wall > 0) v /= 1 + kGr * dt * 0.03 * 0.03 * std::fabs(v) / std::pow(wet / wall * s.dx, 4.0 / 3);
+            }
+            if (a == 2) {
+                const double h = fc[c] / cap;
+                if (s.f[c] == 0 && (double)s.f[b] < s.cc[b]) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, s.u[2][b]))) : v;
+                kap[2][c] = 2 / (1 + h); wp[2][c] = pc[b] ? 0 : 1; wm[2][c] = s.f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
+            } else {
+                const double hb = fc[b] / cap, hc = fc[c] / cap, z = zb(a, c);
+                wp[a][c] = air[b] || pc[b] ? 0 : std::max(0.0, s.sh[b] + fc[b] - z) / cap; wm[a][c] = air[c] || pc[c] ? 0 : std::max(0.0, s.sh[c] + fc[c] - z) / cap;
+                double w = v + G * (std::max(side(b, q[b]), z) - std::max(side(c, q[c]), z)) > 0 ? wp[a][c] : wm[a][c];
+                if (w == 0) w = std::max(wp[a][c], wm[a][c]);
+                kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
+            }
+        }
+        y.nx = s.nx; y.ny = s.ny; y.nz = s.nz; y.cap = cap; y.on.assign(n, 0); y.lvl = y.on; y.Y.assign(n, 0); y.f = y.Y; y.cc = s.cc; y.sh = s.sh;
+        for (size_t c = 0; c < n; ++c) y.f[c] = (double)s.f[c];
+        for (int a = 0; a < 3; ++a) y.s0[a] = y.g[a] = y.up[a] = y.dn[a] = std::vector<double>(n, 0);
+        // heads to start from: in memory order, as the prototype (a side face above read the old ones)
+        for (size_t c = st[2]; c < n - st[2]; ++c) if (!s.sol[c]) {
+            const size_t t = c + st[2];
+            D[c] = s.sol[t] || s.f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
+            q[c] = (double)s.f[c] >= s.cc[c] - 1000 ? std::max(q[c], cap) : s.sh[c] + (double)s.f[c];
+            bool on = s.f[c] > 0;
+            for (int a = 0; a < 3 && !on; ++a) on = s.f[c - st[a]] > 0 || s.f[c + st[a]] > 0;
+            y.on[c] = on;
+        }
+        for (size_t c = st[2]; c < n - st[2]; ++c) if (!s.sol[c]) {
+            const size_t t = c + st[2]; const double have = s.sh[c] + fc[c];
+            bool level = sup[c] && (s.sol[t] || s.f[t] == 0 || pc[t]);
+            for (int a = 0; a < 2 && level; ++a) for (size_t e : { c, c + st[a] }) if (!shut(a, e) && kap[a][e] > 0 && have < zb(a, e)) level = false;
+            const bool full = (double)s.f[c] >= s.cc[c] - 1000;
+            y.lvl[c] = level; dec[c] = full; y.Y[c] = level ? q[c] : full ? std::max(0.0, q[c] - cap) : 0;
+            if (!s.sol[t] && freeS(t) > 0 && !pc[c] && (s.f[t] == 0 || pc[t] || (double)s.f[c] < s.cc[c] - 20000)) gate[t] = 1;
+            if (full && q[c] > cap && sup[c] && !s.sol[t] && sup[t]) off[t] = D[c];
+        }
+    }
+    void faces() {
+        for (size_t c = st[2]; c < n - st[2]; ++c) for (int a = 0; a < 3; ++a) {
+            if (shut(a, c)) continue;
+            const size_t b = c - st[a]; const double g = kap[a][c] * G;
+            y.g[a][c] = g; y.up[a][c] = tau * wp[a][c] * (a == 2 ? shr[c] : 1); y.dn[a][c] = tau * wm[a][c];
+            if (a < 2) { const double z = zb(a, c); y.s0[a][c] = us[a][c] + g * ((y.lvl[b] ? 0 : std::max(felt(b), z)) - (y.lvl[c] ? 0 : std::max(felt(c), z))); }
+            else { const double own = y.lvl[c] ? -(s.sh[c] + fc[c]) : sup[c] && dec[c] ? cap - fc[c] : 0; y.s0[2][c] = (gate[c] == 1 ? std::min(0.0, freeS(c)) : freeS(c)) + g * (off[c] - own); }
+        }
+    }
+    int decide() {
+        int changed = 0;
+        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) {
+            const size_t b = t - st[2];
+            if (shut(2, t) || (!y.on[t] && !y.on[b])) continue;
+            const double pb = pTop(b), pt = y.lvl[t] ? 0 : y.Y[t];
+            if (s.f[t] > 0 && !sup[t]) { const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / cap); if (nf < fad[t] - 1e-6) { ++changed; fad[t] = nf; } }
+            if (gate[t] && pb > 0) {
+                const double T = faceT(2, t), fr = freeS(t), sh_ = fr > 0 ? std::min(1.0, T / (fr * tau)) : 1;
+                if (T > 0 && (gate[t] == 1 || sh_ > shr[t] + 1e-6)) {
+                    ++changed; shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2;
+                    if (y.lvl[b]) { y.Y[b] = std::max(0.0, y.Y[b] - cap); y.lvl[b] = 0; }
+                    dec[b] = 1;
+                }
+            }
+            if (D[b] > 0 && pb > 0) { const double no = std::min(D[b], pb + off[t]); if (no > off[t] + 1) { ++changed; y.Y[b] = std::max(0.0, y.Y[b] - (no - off[t])); off[t] = no; } }
+        }
+        for (size_t c = 0; c < n; ++c) if (y.on[c] && !y.lvl[c] && !dec[c] && sup[c] && y.Y[c] > 0 && s.sh[c] + fc[c] < cap) { ++changed; dec[c] = 1; }
+        return changed;
+    }
+};
+
+long double Minimised(const swe::CoarseSystem& s) {
+    long double v = 0;
+    for (size_t c = 0; c < s.size(); ++c) if (s.on[c]) {
+        if (s.lvl[c]) { const long double y = s.Y[c] - s.sh[c], r = s.cc[c]; v += (y < r ? y * y / 2 : r * r / 2 + r * (y - r)) - (long double)s.f[c] * y; }
+        else v += ((long double)s.cc[c] - s.f[c]) * s.Y[c];
+        for (int a = 0; a < 3; ++a) for (size_t e : { c, c + s.stride(a) }) {
+            const size_t b = e - s.stride(a), o = e == c ? b : e;
+            if (s.g[a][e] <= 0 || (s.on[o] && o < c)) continue;
+            const long double w = s.s0[a][e] + s.g[a][e] * ((a == 2 && s.lvl[b] ? std::max(0.0, s.Y[b] - s.cap) : s.Y[b]) - s.Y[e]);
+            v += w * w * (w > 0 ? s.up[a][e] : s.dn[a][e]) / (2 * s.g[a][e]);
+        }
+    }
+    return v;
+}
+struct Diff { double water = 0, head = 0; int state = 0; double stateHead = 0; };
+// water: the worst difference of a face's transfer or of what a cell ends up holding, um
+Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
+    Diff d;
+    auto T = [](const swe::CoarseSystem& s, int a, size_t c) {
+        const size_t b = c - s.stride(a); const double v = s.s0[a][c] + s.g[a][c] * ((a == 2 && s.lvl[b] ? std::max(0.0, s.Y[b] - s.cap) : s.Y[b]) - s.Y[c]);
+        return v * (v > 0 ? s.up[a][c] : s.dn[a][c]);
+    };
+    auto held = [&](const swe::CoarseSystem& s, size_t c) { double v = s.f[c]; for (int a = 0; a < 3; ++a) v += (s.g[a][c] > 0 ? T(s, a, c) : 0) - (s.g[a][c + s.stride(a)] > 0 ? T(s, a, c + s.stride(a)) : 0); return v; };
+    for (size_t c = 0; c < p.size(); ++c) if (p.on[c]) {
+        for (int a = 0; a < 3; ++a) if (p.g[a][c] > 0) d.water = std::max(d.water, std::fabs(T(p, a, c) - T(q, a, c)));
+        d.water = std::max(d.water, std::fabs(held(p, c) - held(q, c)));
+        const double h = std::fabs(p.Y[c] - q.Y[c]); d.head = std::max(d.head, h);
+        const double brim = p.lvl[c] ? p.cap : 0;                                                    // full: under pressure
+        if ((p.Y[c] > brim) != (q.Y[c] > brim)) { ++d.state; d.stateHead = std::max(d.stateHead, h); }
+    }
+    return d;
+}
+
+struct Opt { int repeat = 1, threads = 4; double tol = 1, inner = 0.05, over = 1.6; int cycles = 1; bool nosplit = false; std::string dumps; bool depths = false, ref = true; } opt;
+struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
+
+void RunCase(const std::string& name, const State& st, Total& all) {
+    Substep b(st);
+    swe::CoarseSolver s1(1), sn(opt.threads), rs(4);
+    for (auto* s : { &s1, &sn }) { s->over = opt.over; s->inner = opt.inner; s->cycleTimes = opt.cycles; s->splitBlocks = !opt.nosplit; }
+    double ms1 = 0, msN = 0, msSet = 0;
+    for (int round = 0; round < 3; ++round) {
+        b.faces();
+        const swe::CoarseSystem start = b.y;
+        double best[2] = { 1e9, 1e9 }, load[2] = { 1e9, 1e9 }, fresh[2] = { 1e9, 1e9 }, set = 1e9; swe::CoarseStats r1, rn; swe::CoarseSystem y1, yn;
+        for (int t = 0; t < opt.repeat; ++t) for (int w = 0; w < 2; ++w) {
+            swe::CoarseSolver& s = w ? sn : s1; swe::CoarseSystem& y = w ? yn : y1; swe::CoarseStats& r = w ? rn : r1;
+            y = start; const double t0 = NowMs(); s.setup(y); const double t1 = NowMs(); r = s.solve(y, opt.tol);
+            set = std::min(set, t1 - t0); best[w] = std::min(best[w], r.solveMs); load[w] = std::min(load[w], r.loadMs); fresh[w] = std::min(fresh[w], r.refreshMs);
+        }
+        const bool same = std::memcmp(y1.Y.data(), yn.Y.data(), y1.Y.size() * 8) == 0;
+        std::printf("%-10s r%d %6zu cells %5zu blocks %d levels | steps %2d cg %3d half %d gs %d left %.3f %s | set-up %.2f ms, 1 thr: load %.2f solve %.2f (numbers %.2f), %d thr: load %.2f solve %.2f ms | bits %s", name.c_str(), round + 1,
+                    r1.cells, r1.coarse, r1.levels, r1.steps, r1.rounds, r1.halvings, r1.sweeps, r1.left, r1.ok ? "ok" : "NOT CONVERGED", set, load[0], best[0], fresh[0], opt.threads, load[1], best[1], same ? "same" : "DIFFER");
+        ms1 += best[0] + load[0]; msN += best[1] + load[1]; msSet += set; all.rounds += r1.rounds; if (!r1.ok || !same) ++all.bad;
+        if (opt.ref) {
+            swe::CoarseSystem a = start, c = start; double left, l2; const double t0 = NowMs();
+            const int n1 = rs.sweep(a, 1, 200000, true, left); const double t1 = NowMs();
+            c = a; const int n2 = rs.sweep(c, 2e-3, 400000, true, l2);
+            const Diff d = Compare(y1, c), e = Compare(a, c); const long double J0 = Minimised(start), J1 = Minimised(y1), Ja = Minimised(a), Jc = Minimised(c);
+            std::printf(" | sweeps %d (%.1f ms, 4 thr), to %.3f um %d more; water differs %.4f um (the 1 um sweeps: %.4f), head %.3f um, other state %d cells (by at most %.4f um); function start %.6Lf, minus the 1 um sweeps' %.3Lg, minus the fine sweeps' %.3Lg", n1, t1 - t0, l2, n2, d.water, e.water, d.head, d.state, d.stateHead, J0, J1 - Ja, J1 - Jc);
+        }
+        std::printf("\n"); std::fflush(stdout);
+        b.y.Y = y1.Y;
+        if (round == 2 || b.decide() == 0) break;
+    }
+    std::printf("%-10s ALL ROUNDS: 1 thread %.2f ms, %d threads %.2f ms, set-up %.2f ms\n", name.c_str(), ms1, opt.threads, msN, msSet);
+    all.one += ms1; all.many += msN; all.setup += msSet;
+}
+
+// A lake `depth` m deep over 32 x 32 columns; under it three rooms 4 m high joined by one-cell tunnels, the roof of one just opened (3 x 3) by a shaft of 6 m
+State Lake(int depth, bool open) {
+    State s; const int bed = 10; s.size(32, 32, bed + depth + 6);
+    for (int k = 0; k < s.nz; ++k) for (int j = 0; j < 32; ++j) for (int i = 0; i < 32; ++i) {
+        bool room = k < 4 && ((i > 3 && i < 11 && j > 3 && j < 11) || (i > 19 && i < 28 && j > 3 && j < 11) || (i > 11 && i < 19 && j > 19 && j < 28) || (k == 0 && j == 7 && i > 3 && i < 28) || (k == 0 && i == 15 && j > 6 && j < 28));
+        if (open && k >= 4 && k < bed && i > 5 && i < 9 && j > 5 && j < 9) room = true;
+        if (k < bed && !room) continue;
+        const size_t c = s.at(i, j, k); s.sol[c] = 0;
+        if (k >= bed && k < bed + depth) s.f[c] = 1000000;
+        if (!open && k < 4) s.f[c] = 1000000;                                                       // rooms full, shut on all sides
+    }
+    s.hydrostatic(); return s;
+}
+// The lake after the rooms filled: everything full and joined by the shaft, water still moving down it at 1 m/s
+State Filled(int depth) {
+    State s = Lake(depth, true);
+    for (int k = 0; k < 10; ++k) for (int j = 0; j < 32; ++j) for (int i = 0; i < 32; ++i) { const size_t c = s.at(i, j, k); if (!s.sol[c]) s.f[c] = 1000000; }
+    s.hydrostatic();
+    for (int k = 4; k <= 10; ++k) for (int j = 6; j < 9; ++j) for (int i = 6; i < 9; ++i) s.u[2][s.at(i, j, k)] = -1;
+    return s;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i]; auto next = [&] { return i + 1 < argc ? argv[++i] : "0"; };
+        if (a == "--dumps") opt.dumps = next(); else if (a == "--repeat") opt.repeat = std::atoi(next()); else if (a == "--threads") opt.threads = std::atoi(next()); else if (a == "--tol") opt.tol = std::atof(next());
+        else if (a == "--inner") opt.inner = std::atof(next()); else if (a == "--over") opt.over = std::atof(next()); else if (a == "--cycles") opt.cycles = std::atoi(next()); else if (a == "--nosplit") opt.nosplit = true;
+        else if (a == "--depths") opt.depths = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
+    }
+    Total dumps, built;
+    if (!opt.dumps.empty()) for (int i = 0; i < 8; ++i) {
+        State s; const std::string p = opt.dumps + "/dump" + std::to_string(i) + ".bin";
+        if (s.read(p.c_str())) RunCase("mine" + std::to_string(i), s, dumps); else if (i < 3) std::printf("%s: not there or not readable\n", p.c_str());
+    }
+    if (opt.depths) for (int d : { 5, 10, 20, 30, 45, 60 }) { RunCase("broken" + std::to_string(d), Lake(d, true), built); RunCase("filled" + std::to_string(d), Filled(d), built); }
+    std::printf("TOTAL dumps: cg rounds %d, 1 thread %.2f ms, %d threads %.2f ms, set-up %.2f ms, bad %d | built cases: cg rounds %d, 1 thread %.2f ms, %d threads %.2f ms, set-up %.2f ms, bad %d\n", dumps.rounds, dumps.one, opt.threads, dumps.many, dumps.setup, dumps.bad, built.rounds, built.one, opt.threads, built.many, built.setup, built.bad);
+    return dumps.bad + built.bad ? 1 : 0;
+}
