@@ -2584,3 +2584,15 @@ The user saw the pictures and clips and answered seven questions.
 - Unchanged: a Claude review approves the current content before anything is pushed; the Planner pushes, the lanes don't. Pass lines are fixed before a
   run. Pictures are judged by Claude (the local models can't see them). Changes to workflows, net protocol and save formats go through the Planner.
 - Planner, revertible: a large piece starts with a design that is reviewed before the code; golden values that move are reported, not re-recorded by a lane.
+
+## The new water need not behave like before (user, 2026-12-28, 14:01 CST, #4176)
+
+- User, word for word: "The rivers dont need to behave exactly as before, the whole point of the new system is to replace it
+  with something completely new - if it deviates from the old system, that is fine as long as it performs as expected and
+  works how we want it".
+- So a change to the S0 water is judged by what the water should do, not by equality with staging: no bit-equality, no state
+  hash of staging and no "unchanged for all other cases" as a condition. A test that pins an old number is re-recorded in the
+  same PR, with the reason.
+- Planner's reading of "performs as expected", unchanged: mass exact, the same result for every thread count and after save and
+  load, no growing waves, the speed limits, and the look the user asked for.
+- Not touched: checks that a pure speed or memory change of the terrain bake gives the same ground.
