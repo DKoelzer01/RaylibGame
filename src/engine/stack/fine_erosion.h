@@ -1434,7 +1434,7 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
             const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d = Root40(qx * qx + qy * qy);
             if (d >= best[c]) continue;
             const int64_t half = (a.half + (int64_t)(b.half - a.half) * u / len2) / 64; if (d > half + MovedReach::kBeside) continue;
-            best[c] = (int32_t)d; v.near[c] = (int32_t)(a.z + (int64_t)(b.z - a.z) * u / len2);
+            best[c] = (int32_t)d; v.near[c] = line[std::max(0, k - 1)].z; // the highest level a river node beside this one can have
             if (d < half) { v.kind[c] = MovedReach::kRiver; v.cut[c] = (int32_t)((cut[k] + (cut[k + 1] - cut[k]) * u / len2) * (half * half - d * d) / (half * half)); }
             else if (v.kind[c] == MovedReach::kRiver) { v.kind[c] = MovedReach::kGround; v.cut[c] = 0; }
         }
