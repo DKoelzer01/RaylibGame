@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
             const std::string v = next(); const size_t q = v.find('='); if (q == std::string::npos || fine.empty()) return 2;
             const std::string n = v.substr(0, q), w = v.substr(q + 1); const int x = atoi(w.c_str()); FineSettings& f = fine.back();
             const std::pair<const char*, int*> known[] = { { "box", &f.box }, { "steps", &f.steps }, { "cut", &f.cut }, { "uplift", &f.uplift }, { "rule", &f.rule }, { "sweeps", &f.sweeps }, { "creep", &f.creep }, { "bend", &f.bend }, { "cap", &f.cap }, { "ease", &f.ease }, { "wall", &f.wall }, { "hold", &f.hold }, { "sides", &f.sides },
-                { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "outlet", &f.outlet }, { "stream", &f.stream }, { "edge", &f.edge }, { "clear", &f.clear }, { "span", &f.span }, { "river", &f.river }, { "floor", &f.floor }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
+                { "mouths", &f.mouths }, { "bed", &f.bed }, { "closing", &f.closing }, { "cross", &f.cross }, { "split", &f.split }, { "flat", &f.flat }, { "outlet", &f.outlet }, { "stream", &f.stream }, { "edge", &f.edge }, { "clear", &f.clear }, { "span", &f.span }, { "river", &f.river }, { "floor", &f.floor }, { "x0", &f.line[0] }, { "y0", &f.line[1] }, { "x1", &f.line[2] }, { "y1", &f.line[3] }, { "corner", &f.corner }, { "plain", &f.plain }, { "check", &f.check } };
             bool ok = n == "name" || n == "x" || n == "y";
             if (n == "name") f.name = w; else if (n == "x") f.atX = x; else if (n == "y") f.atY = x;
             for (const auto& [k, to] : known) if (n == k) { *to = x; ok = true; }
@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
             const std::string v = next(); const size_t q = v.find('='); const std::string n = v.substr(0, q); const int x = q == std::string::npos ? 0 : atoi(v.c_str() + q + 1);
             if (n == "box") mv.box = x; else if (n == "steps") mv.steps = x; else if (n == "cut") mv.cut = x; else if (n == "uplift") mv.uplift = x; else if (n == "swing") mv.swing = x;
             else if (n == "friction") mv.friction = x; else if (n == "check") mv.check = x; else if (n == "even") mv.even = x; else if (n == "carry") mv.carry = x; else if (n == "moves") mv.moves = std::max(1, x); else if (n == "wall") mv.wall = std::max(1, x); else if (n == "steep") mv.steep = x; else if (n == "bank") mv.bank = x; else if (n == "flood") mv.flood = x; else if (n == "silt") mv.silt = x; else if (n == "creep") mv.creep = x; else if (n == "radius") mv.radius = x; else if (n == "push") mv.push = x; else if (n == "smooth") mv.smooth = x; else if (n == "ends") mv.ends = std::max(0, x); else if (n == "hills") mv.hills = x; else if (n == "grip") mv.grip = x; else if (n == "side") mv.side = x; else if (n == "keep") mv.keep = x; else if (n == "oxbow") mv.oxbow = std::max(0, x); else if (n == "spells") mv.spells = std::clamp(x, 0, 1000);
-            else if (n == "x") mv.atX = x; else if (n == "y") mv.atY = x; else return 2;
+            else if (n == "over") mv.over = std::max(0, x); else if (n == "lip") mv.lip = x; else if (n == "x") mv.atX = x; else if (n == "y") mv.atY = x; else return 2;
         }
         else if (a == "--at") { o.atX = atoll(next()); o.atY = atoll(next()); }
         else { printf("stacksim: unknown argument %s\n", a.c_str()); return 2; }
@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
         ValleyDirections(("seed " + std::to_string(o.seed) + " " + l.name).c_str(), r.fields.at(l.name + ".height"), ToolConfig(o).area);
     if (levels) CourseLevels(r, ToolConfig(o).area);
     if (moving && !RunMoving(r, ToolConfig(o), mv)) return 1;
-    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv)) return 1;
+    for (const FineSettings& f : fine) if (!RunFine(r, ToolConfig(o), f, mv, &list)) return 1;
     if (report) {
         const Config c = ToolConfig(o);
         const std::string name = std::string(UsePlates() ? "plates" : "rock400") + " seed " + std::to_string(o.seed);

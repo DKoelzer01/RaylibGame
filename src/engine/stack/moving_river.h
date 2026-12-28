@@ -24,6 +24,7 @@
 #include <string>
 #include "frame.h"
 #include "layers_rivers.h"
+#include "reaches.h"
 #include "river_width.h"
 
 namespace stack {
@@ -57,6 +58,14 @@ struct MovingSettings {
     int side = 1500;    // percent of the channel's depth: a hillside of this height halves the rate once more
     int grip = 3;       // the power of its height over `side` in that: with 1 a river still cleared rooms out of 60 m hills, and with 2 at 600
                         // low hills held it on a plain too
+    int over = 7;       // times: ground beside the river that stands well over the highest floods is a wall and goes this many times slower, on
+                        // top of `side`. The slowdown grows smoothly with the height over the floods, from none at their level; at a height of
+                        // one channel depth over them half of it is there. 0: not so, as before it: ground of 10 to 40 m wore at a third of the
+                        // speed of a low bank, and gentle rivers planed their valleys to 17 widths. 7 over 10 (board 13829): floors alike, and
+                        // the river wanders more between walls of 30 to 60 m
+    int lip = 1;        // 1: a waterfall stays where it is, and the river near it moves less; and no river moves out over ground that lies far
+                        // below its bed. Without it seed 7's lip moved 40 m out over its old gorge, and the channel, which takes its bed from the
+                        // line's level, filled the gorge by up to 41 m to stand on. 0: not so, as before it
     int keep = 1;       // 1: the reach keeps the height the stack gave it, as the hills beside it do: its bed rises by what the cut would take off
                         // the stack's own river there. The stack's rivers are not at rest: with the uplift alone (0) this run's cut, five
                         // times that of the 25 m layer, went on under a river held above it, up to 109 m deep
@@ -124,6 +133,7 @@ struct MovingRiver {
     static int64_t Depth(const Point& p) { return RiverWidth() ? RiverShape::Depth(p.half / 64, p.asks / 64) : RiverShape::OldDepth(p.half / 64); }
     static int64_t Bar(int64_t half) { return 300 + half; }        // mm a bar or floor is built above the water
     static int64_t Len(int64_t dx, int64_t dy) { return (int64_t)Isqrt((uint64_t)(dx * dx + dy * dy)); }
+    std::vector<Column> rock; // per point of the line, where the grids are gone (WorkedReach); empty: read them
     Column column(size_t c) const { Column k; k = { col[0][c], col[1][c], col[2][c], col[3][c], col[4][c], col[5][c], col[6][c] }; return k; }
     int64_t cellAt(int64_t x, int64_t y) const { // of a place in 1/1024 m; -1 outside
         const int64_t i = FloorDiv(x + U * kCell / 2, U * kCell) - i0, j = FloorDiv(y + U * kCell / 2, U * kCell) - j0;
@@ -132,8 +142,63 @@ struct MovingRiver {
 
     struct Try { int64_t v, x, y, fall; int32_t lo, hi; int64_t rise; int32_t area; };
     std::vector<Try> tries; // the best reach round each place
-    // The reach: the river through a box, from where it comes in to where it goes out. False: none fits.
-    bool find(const Result& r, const Box& area) {
+    // The joined stage's reach, whole, from the river's record (reaches.h): the one nearest to the place named; none named: the best
+    // to look at, else the largest. The place only chooses; nothing of the reach follows from it. i0, W: a box round its middle.
+    bool find(const Result& r) {
+        const Field &A = r.fields.at("rivers25.area"), &dn = r.fields.at("rivers25.down"), &L = r.fields.at("rivers25.lake"), &H = r.fields.at("rivers25.height");
+        const Lakes lakes = Lakes::Of(dn, L, H); const std::vector<Reach> all = Reaches(A, dn, H, lakes);
+        auto x = [&](int32_t k) { return (A.i0 + k % A.w) * 25; }; auto y = [&](int32_t k) { return (A.j0 + k / A.w) * 25; };
+        const Reach *best = nullptr, *largest = nullptr; int64_t most = INT64_MIN;
+        for (const Reach& a : all) {
+            if (!a.moves()) continue;
+            largest = &a; // they come by size
+            if (s.atX || s.atY) { for (int32_t k : a.nodes) { const int64_t v = -(std::abs(x(k) - s.atX) + std::abs(y(k) - s.atY)); if (v > most) { most = v; best = &a; } } continue; }
+            for (size_t q = 0; q + 80 < a.nodes.size(); q += 10) { // 80 links from here: gentle, and as different rocks as can be had
+                int32_t lo = 2000, hi = 0;
+                for (size_t p = q; p < q + 80; p += 5) {
+                    const int32_t k = a.nodes[p]; Column c; int32_t* f = &c.bed; for (int n = 0; n < kColumnFields; ++n) f[n] = r.at(kColumnName[n]).spline(x(k), y(k));
+                    const int32_t rock = RockHard(c, H.v[k] + 10000, 100); lo = std::min(lo, rock); hi = std::max(hi, rock);
+                }
+                const int32_t from = a.nodes[q], mid = a.nodes[q + 40], to = a.nodes[q + 80]; if (H.v[to] <= 2000) continue;
+                const int64_t fall = std::max<int64_t>(0, (int64_t)H.v[from] - H.v[to]) / (80 * 30), rise = r.at("uplift").spline(x(mid), y(mid)) / 1000; // permille; m
+                const int64_t v = (hi - lo) - 150 * std::max<int64_t>(0, fall - 5) - 30 * std::max<int64_t>(0, 12 - rise) + std::min<int64_t>(A.v[from] / 1000, 100);
+                if (v > most) { most = v; best = &a; }
+            }
+        }
+        if (!best) best = largest;
+        if (!best) return false;
+        if (!on(r, *best, lakes)) return false;
+        const int32_t mid = best->nodes[best->nodes.size() / 2]; W = D = s.box / kCell + 1; i0 = FloorDiv(x(mid) - s.box / 2, kCell); j0 = FloorDiv(y(mid) - s.box / 2, kCell);
+        printf("river: %zu reaches; the one from %lld %lld to %lld %lld m, %zu nodes, %.0f to %.0f km2, ends: %s, %s\n", all.size(), (long long)x(best->nodes[0]), (long long)y(best->nodes[0]), (long long)x(best->nodes.back()), (long long)y(best->nodes.back()),
+               best->nodes.size(), A.v[best->nodes[0]] / 1000.0, best->area / 1000.0, best->head, best->tail);
+        return true;
+    }
+    // Lays the line of one reach. A lake at an end: the lake's one level. Cut off at a bigger reach's piece: the level the stack's own
+    // river has at that node, which is what the bigger reach's side river goes on from.
+    int32_t headZ = INT32_MIN, tailZ = INT32_MIN; // mm; INT32_MIN: the end stands at the river's own bed
+    bool on(const Result& r, const Reach& a, const Lakes& lakes) {
+        const Field &A = r.fields.at("rivers25.area"), &S = r.fields.at("slopes10.height"); chain.clear(); line.clear();
+        for (int32_t k : a.nodes) {
+            const int64_t x = (A.i0 + k % A.w) * 25, y = (A.j0 + k / A.w) * 25, i = FloorDiv(x + 5, kCell), j = FloorDiv(y + 5, kCell);
+            if (i < S.i0 || j < S.j0 || i >= S.i0 + S.w || j >= S.j0 + S.h) { printf("river: the reach leaves the ground built at %lld %lld m\n", (long long)x, (long long)y); return false; }
+            chain.push_back({ A.i0 + k % A.w, A.j0 + k / A.w });
+        }
+        headZ = a.headLake >= 0 ? lakes.level[a.headLake] : INT32_MIN; tailZ = a.tailLake >= 0 ? lakes.level[a.tailLake] : INT32_MIN;
+        if (a.cut) tailZ = Drawn(r, chain.back());
+        lay(r, { A.i0 * 25 - 1, A.j0 * 25 - 1, (A.i0 + A.w) * 25, (A.j0 + A.h) * 25 });
+        findPlaces();
+        return true;
+    }
+    // The water level course10 drew nearest to a 25 m node, within 100 m (its channel winds beside the record's nodes; of equally near
+    // ones the first by row), mm; INT32_MIN: none.
+    static int32_t Drawn(const Result& r, std::pair<int64_t, int64_t> n) {
+        const Field &Wa = r.fields.at("course10.water"), &H = r.fields.at("course10.height"), &De = r.fields.at("course10.deep");
+        const int64_t i = FloorDiv(n.first * 25 + 5, kCell), j = FloorDiv(n.second * 25 + 5, kCell); int64_t best = 101; int32_t z = INT32_MIN;
+        for (int64_t y = -10; y <= 10; ++y) for (int64_t x = -10; x <= 10; ++x) if (const int64_t d = x * x + y * y; d < best && Wa.at(i + x, j + y) < 0) { best = d; z = H.at(i + x, j + y) + De.at(i + x, j + y); }
+        return z;
+    }
+    // The prototype's reach (--moving): the river through a box, from where it comes in to where it goes out. False: none fits.
+    bool findInBox(const Result& r, const Box& area) {
         const Field &A = r.fields.at("rivers25.area"), &dn = r.fields.at("rivers25.down"), &H = r.fields.at("slopes10.height"), &L = r.fields.at("rivers25.lake");
         const int64_t pc = 25, b2 = s.box / 2 / pc;
         auto next = [&](int64_t& i, int64_t& j) { const int32_t d = dn.at(i, j); if (d < 0) return false; i += d % 3 - 1; j += d / 3 - 1; return true; };
@@ -198,8 +263,16 @@ struct MovingRiver {
         }
         std::reverse(chain.begin(), chain.end());
         for (int64_t x = ci, y = cj; next(x, y) && in(x, y) && chain.size() < 4000;) chain.push_back({ x, y });
-        const int n = (int)chain.size();
-        if (n < 60) return false;
+        if (chain.size() < 60) return false;
+        lay(r, area);
+        return true;
+    }
+    // The line along `chain`: its places, levels and widths; the river's way beyond its two ends is read inside `area` only.
+    void lay(const Result& r, const Box& area) {
+        const Field &A = r.fields.at("rivers25.area"), &dn = r.fields.at("rivers25.down"), &H = r.fields.at("slopes10.height");
+        const int64_t pc = 25; const int n = (int)chain.size();
+        auto next = [&](int64_t& i, int64_t& j) { const int32_t d = dn.at(i, j); if (d < 0) return false; i += d % 3 - 1; j += d / 3 - 1; return true; };
+        auto height = [&](int64_t i, int64_t j) { return H.at(FloorDiv(i * pc + 5, 10), FloorDiv(j * pc + 5, 10)); };
         // the line of the 25 m erosion itself, with no noise and no waves; its level over 6 nodes each way, as course10, but never
         // across a fall (a link of kFall and more): over 150 m each way the 92 m fall of seed 7, 95 m of way, came to 216 m
         std::vector<uint8_t> fallen(n, 0);
@@ -230,6 +303,8 @@ struct MovingRiver {
             raw[k] = { FloorDiv(sx, sv), FloorDiv(sy, sv), (int32_t)FloorDiv(sz, sw), A.at(chain[k].first, chain[k].second) };
             if (k) raw[k].area = std::max(raw[k].area, raw[k - 1].area);
         }
+        if (headZ != INT32_MIN) raw[0].z = headZ;
+        if (tailZ != INT32_MIN) raw[n - 1].z = tailZ;
         int64_t total = 0;
         for (int k = 1; k < n; ++k) total += Len(raw[k].x - raw[k - 1].x, raw[k].y - raw[k - 1].y);
         const int64_t asks = RiverShape::Asks(raw[n / 2].area, std::max<int64_t>(0, (int64_t)raw[0].z - raw[n - 1].z) * 1000 / std::max<int64_t>(1, total / U));
@@ -250,16 +325,17 @@ struct MovingRiver {
         }
         mouth = dn.at(chain.back().first, chain.back().second) < 0 && height(chain.back().first, chain.back().second) <= 0;
         if (mouth) line.back().z = 0; // the sea's level, not its bed
+        if (tailZ != INT32_MIN) line.back().z = tailZ;
+        if (headZ != INT32_MIN) for (int k = 1; k + 1 < (int)line.size(); ++k) line[k].z = (int32_t)std::min<int64_t>(line[k].z, line[k - 1].z - fall(k - 1));
         for (int k = (int)line.size() - 2; k >= 0; --k) line[k].z = (int32_t)std::max<int64_t>(line[k].z, line[k + 1].z + fall(k));
         topZ = line[0].z; widths(true);
-        return true;
     }
     int64_t seg(int k) const { return std::max<int64_t>(U, Len(line[k + 1].x - line[k].x, line[k + 1].y - line[k].y)); }
     int64_t fall(int k) const { return std::max<int64_t>(1, seg(k) * least / (U * U)); } // least fall of piece k, mm
 
     bool load(const Result& r, const Config& cfg) {
         seed = cfg.seed; threads = cfg.threads;
-        if (!find(r, cfg.area)) return false;
+        if (!findInBox(r, cfg.area)) return false;
         const size_t N = (size_t)W * D;
         for (auto* v : { &h, &sed, &up, &rain, &hard, &nearD, &nearZ, &nearHalf, &nearDeep, &water, &lake }) v->assign(N, 0);
         for (auto& v : col) v.assign(N, 0);
@@ -360,6 +436,42 @@ struct MovingRiver {
     // from the upper end down, by the share of the way (1/65536), so that a step of the stack's river (a mouth, a waterfall) keeps its
     // height however the line stretches there; carried along by the points, the step at the mouth of seed 3 grew from 0.3 to 4 m.
     std::vector<int64_t> way, work;
+    // The share is counted between places of a whole reach's first line (find): one each kApart widths, about a bend's length, and
+    // the top and foot of each waterfall. By the share of the whole way, bends that grew in seed 3's flat lower half slid the levels
+    // of its steep upper 4 km downstream, up to 30 m over their valley, and seed 7's fall slid off its hard bed, 92 m in 95 m came
+    // to 21 m in 100 m. A stretch that grows now spreads its own fall, and no other moves. None in --moving.
+    static constexpr int kApart = 12;
+    struct Held { int64_t x, y, share; };
+    std::vector<Held> places;
+    struct Fall { int64_t x0, y0, x1, y1; }; std::vector<Fall> falls; // top and foot of each waterfall of the first line, 1/1024 m
+    void findPlaces() {
+        places.clear(); falls.clear(); const int n = (int)line.size(); int64_t since = 0;
+        for (int k = 0; k + 1 < n; ++k) {
+            auto steep = [&](int q) { return q + 1 < n && (int64_t)line[q].z - line[q + 1].z > kFall * seg(q) / U; };
+            const bool top = steep(k);
+            if (top || since >= kApart * width * U) { places.push_back({ line[k].x, line[k].y, 0 }); since = 0; }
+            if (top) { const Point a = line[k]; while (steep(k)) ++k; places.push_back({ line[k].x, line[k].y, 0 }); falls.push_back({ a.x, a.y, line[k].x, line[k].y }); }
+            since += seg(k);
+        }
+    }
+    // The line's point for each place: each further down than the one before, with the least sum of squared distances of all such
+    // choices. So the order comes from the choice itself, and one bend that swings back past a place cannot shift those below it.
+    // Empty: no places, or fewer points than places.
+    std::vector<int> atPlaces() const {
+        const int n = (int)line.size(), m = (int)places.size(); if (!m || n - 2 < m) return {};
+        std::vector<uint8_t> here((size_t)m * n, 0); std::vector<int64_t> sum(n, 0), next(n); // sum[k]: the least for the places so far, all at points up to k
+        for (int j = 0; j < m; ++j) {
+            std::fill(next.begin(), next.end(), INT64_MAX);
+            for (int k = j + 1; k + 1 < n; ++k) {
+                const int64_t dx = (line[k].x - places[j].x) / U, dy = (line[k].y - places[j].y) / U, d = sum[k - 1] + dx * dx + dy * dy; // m2
+                if (d < next[k - 1]) { next[k] = d; here[(size_t)j * n + k] = 1; } else next[k] = next[k - 1];
+            }
+            sum.swap(next);
+        }
+        std::vector<int> v(m); int k = n - 2;
+        for (int j = m - 1; j >= 0; --j) { while (!here[(size_t)j * n + k]) --k; v[j] = k--; }
+        return v;
+    }
     // The levels a river at rest has, where each piece falls so that the cut takes just what rises: the least fall and a share of all the
     // rest between the two ends. A river that comes into softer or harder rock so gets another fall there, and both its ends stay on the
     // stack's river. The levels go there over a twentieth of the run, as the widths do. Following the cut step by step instead, a river
@@ -368,6 +480,14 @@ struct MovingRiver {
         const int n = (int)line.size(); std::vector<int64_t> f(n, 0), at(n, 0), up(n, 0);
         for (int k = 0; k + 1 < n; ++k) { f[k] = std::max<int64_t>(1, power(k)); at[k + 1] = at[k] + seg(k); }
         const int64_t total = at[n - 1]; for (int k = 1; k < n; ++k) at[k] = at[k] * 65536 / total;
+        const std::vector<int> held = atPlaces();
+        if (work.empty()) { if (held.empty()) places.clear(); for (size_t j = 0; j < held.size(); ++j) places[j].share = at[held[j]]; }
+        else if (!held.empty()) {
+            const std::vector<int64_t> now(at); int from = 0; int64_t base = 0;
+            auto span = [&](int to, int64_t share) { for (int k = from + 1; k <= to; ++k) at[k] = base + (now[k] - now[from]) * (share - base) / std::max<int64_t>(1, now[to] - now[from]); from = to; base = share; };
+            for (size_t j = 0; j < held.size(); ++j) span(held[j], places[j].share);
+            span(n - 1, 65536);
+        }
         if (work.empty()) {
             way = at; work.assign(n, 0);
             for (int k = 0; k + 1 < n; ++k) work[k + 1] = work[k] + f[k] * std::max<int64_t>(0, line[k].z - line[k + 1].z) / 64 * seg(k); // 1024 / 65536
@@ -405,6 +525,21 @@ struct MovingRiver {
     int step = 0;
     int64_t lift(int64_t c) const { if (!rise.empty()) return (int64_t)rise[c] * (step + 1 - riseFrom) / riseCount - (int64_t)rise[c] * (step - riseFrom) / riseCount; const int64_t all = (int64_t)up[c] * s.uplift / 100; return all * (step + 1) / s.steps - all * step / s.steps; } // this step's part, no rounding loss
 
+    // `lip`: how much of a move the river makes here, 1/65536: none within two steps of the line of a waterfall, all from ten on; and none
+    // where the bed would lie kHang over the ground it moves to (`to`, mm), all where it would lie at most half of that over it.
+    static constexpr int64_t kHang = 10000; // mm
+    int64_t room(const Point& p, int64_t to) const {
+        return std::min(std::clamp<int64_t>(kHang - (p.z - Depth(p) - to), 0, kHang / 2) * 65536 / (kHang / 2), offFall(p));
+    }
+    int64_t offFall(const Point& p) const {
+        int64_t free = 65536;
+        for (const Fall& a : falls) {
+            const int64_t vx = a.x1 - a.x0, vy = a.y1 - a.y0, wx = p.x - a.x0, wy = p.y - a.y0, len2 = std::max<int64_t>(1, vx * vx + vy * vy), u = std::clamp<int64_t>(wx * vx + wy * vy, 0, len2);
+            const int64_t part = u * 1024 / len2, d = Len(wx - vx * part / 1024, wy - vy * part / 1024);
+            free = std::min(free, std::clamp<int64_t>(d - 2 * gap, 0, 8 * gap) * 65536 / (8 * gap));
+        }
+        return free;
+    }
     void sideways() {
         const int n = (int)line.size();
         std::vector<int64_t> shift(n, 0), smooth(n, 0);
@@ -462,10 +597,17 @@ struct MovingRiver {
             const int64_t hold0 = std::max<int64_t>(1, bears * s.bank / 100); // what falls has to be carried off
             int64_t pass = s.hills ? 65536 : 0; for (int q = 0; q < s.grip; ++q) pass = pass * side0 / std::max<int64_t>(1, bears * s.side / 100);
             const int64_t free = ((int64_t)1 << 32) / (65536 + std::min<int64_t>(pass, 65536 * 4096));
+            int64_t slow = 65536; // 1/65536, of `over`
+            if (s.over > 1) {
+                const int64_t own = std::max<int64_t>(1, Depth(p)), dry = std::max<int64_t>(0, side0 - Bar(p.half / 64) - own * s.flood / 1000); // mm over the highest floods
+                slow += (s.over - 1) * (dry * dry * 65536 / (dry * dry + own * own));
+            }
             const int k2 = std::min(n - 1, k + 8);
             const int64_t slope = ((int64_t)p.z - line[k2].z) * U / std::max<int64_t>(1, seg(k) * (k2 - k) / U); // mm per 1024 m
             const int64_t full = width * U * s.swing / (s.steps * s.moves); // 1/1024 m for rate 1
             int64_t v = full * rate / 65536 * soft / 1000 * hold0 / (hold0 + high) * free / 65536 * 10000 / (10000 + std::max<int64_t>(0, slope));
+            if (slow > 65536) v = v * 65536 / slow;
+            if (s.lip) v = v * room(p, h[c]) / 65536;
             const int e = coast.empty() ? std::min(k, n - 1 - k) : k; if (e < 8) v = v * (e - 1) / 8; // the ends stay
             shift[k] = std::clamp<int64_t>(v, -gap / 4, gap / 4);
         }
@@ -541,7 +683,7 @@ struct MovingRiver {
             }
             if (!any) break;
             to = line;
-            for (int k = 1; k + 1 < m; ++k) if (tight[k]) { line[k].x = FloorDiv(to[k - 1].x + 2 * to[k].x + to[k + 1].x, 4); line[k].y = FloorDiv(to[k - 1].y + 2 * to[k].y + to[k + 1].y, 4); }
+            for (int k = 1; k + 1 < m; ++k) if (tight[k] && (!s.lip || offFall(to[k]))) { line[k].x = FloorDiv(to[k - 1].x + 2 * to[k].x + to[k + 1].x, 4); line[k].y = FloorDiv(to[k - 1].y + 2 * to[k].y + to[k + 1].y, 4); }
         }
     }
 
@@ -669,7 +811,7 @@ struct MovingRiver {
         // for the measures: the mean rock from the bed to 5 and to 20 m over the water at each point, and the beds' lowest and highest there
         if (FILE* f = fopen((dir + "/" + name + ".rock.txt").c_str(), "w")) {
             for (const Point& p : line) {
-                const Column k = column((size_t)std::max<int64_t>(0, cellAt(p.x, p.y))); const int32_t d = (int32_t)deep;
+                const Column k = rock.empty() ? column((size_t)std::max<int64_t>(0, cellAt(p.x, p.y))) : rock[(size_t)(&p - line.data())]; const int32_t d = (int32_t)deep;
                 int32_t lo = 2000, hi = 0; for (int q = -2; q <= 20; ++q) { const int32_t v = RockHard(k, p.z + q * 1000, kCell); lo = std::min(lo, v); hi = std::max(hi, v); }
                 fprintf(f, "%d %d %d %d %d\n", RockHard(k, p.z + (5000 - d) / 2, (5000 + d) / 200), RockHard(k, p.z + (20000 - d) / 2, (20000 + d) / 200), lo, hi, k.bed);
             }
