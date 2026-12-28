@@ -201,6 +201,9 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             ++gCGate.filmSubs; gCGate.filmDtSubs += setsDt; gCGate.filmMmS = std::max<int64_t>(gCGate.filmMmS.load(), (int64_t)(vFilm * 1000));
         }
     };
+    // DIAG (#6504 14421), print only: the box's water before the solve, after it (int64) and as the int32 write-back stores it
+    __int128 had6504 = 0;
+    for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { const size_t q = b.at(i, j, k); if (!b.sol[q]) had6504 += b.f[q]; }
     const int64_t capped = b.capped;
     b.cappedLeft = 0; b.overMost = 0;
     std::string sys; // (14073 p.4) RAYLIBGAME_6504_SYS=<prefix>, _SYS_AT=a,b: the a-th and b-th substep of a 32 x 32 box
@@ -222,6 +225,28 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
     gTick.leftUm = std::max(gTick.leftUm, (int64_t)b.cappedLeft);
+    { // DIAG (#6504 14421), print only
+        __int128 solved = 0, stored = 0, ports = 0;
+        int64_t wide = 0, neg = 0, hi = 0, lo = 0;
+        for (const int64_t v : P.in) ports += v;
+        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+            const size_t q = b.at(i, j, k);
+            if (b.sol[q]) continue;
+            const int64_t f = b.f[q];
+            solved += f; stored += (int32_t)f;
+            wide += f != (int64_t)(int32_t)f; neg += f < 0;
+            hi = std::max(hi, f); lo = std::min(lo, f);
+        }
+        const __int128 solve = solved - had6504 - ports, cut = stored - solved;
+        static __int128 allSolve = 0, allCut = 0;
+        static int said = 0;
+        allSolve += solve; allCut += cut;
+        if ((solve != 0 || cut != 0 || wide || neg) && said++ < 60)
+            std::printf("D6504W substep %lld: solve %.0Lf um, write-back cut %.0Lf um; so far solve %.0Lf cut %.0Lf; cells outside int32 %lld below zero %lld, fill %lld..%lld um, unconverged %lld\n",
+                        (long long)gCGate.substeps.load(), (long double)solve, (long double)cut, (long double)allSolve, (long double)allCut,
+                        (long long)wide, (long long)neg, (long long)lo, (long long)hi, (long long)(b.capped - capped));
+        std::fflush(stdout);
+    }
     // 5. back into the game's cells
     double speed = 0;
     for (int j = 0; j < ny; ++j) c.rowTop[j] = 0;
