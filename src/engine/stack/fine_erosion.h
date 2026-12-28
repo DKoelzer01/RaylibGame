@@ -79,7 +79,7 @@ struct FineSettings {
     int floor = 1;      // the joined stage: 1: what the river laid down creeps at MovingSettings::creep percent; 0: as all loose ground (it wiped out the bars)
     int sides = 1;      // the joined stage: side rivers run through to the reach (their drawn channels stay in its unit, low ground shut in is
                         // no sea, a flow of 1 km2 and more is not split). 0: as before, they broke into pieces
-    int mouths = 1;     // the joined stage: 1: a drawn channel that brings its water into the reach's ground is no way out of it. 0: it was, and once the
+    int mouths = 0;     // the joined stage: 1: a drawn channel that brings its water into the reach's ground is no way out of it. 0: it was, and once the
                         // bed at a side river's mouth had silted up a little its water ran back into that channel and was gone: the dry bed rose
                         // to the cap (2 m) and shut a hollow in
     int bed = 0;        // the joined stage: 1 (off: more dry nodes with it, board 14035): where water stands over a side river of 1 km2 and more, its bed lies the depth its flow and fall ask for
