@@ -780,7 +780,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
     int32_t deepest = 3000; for (const auto& s : WeatherLayer().settings) if (std::string(s.name) == "bed_mm") deepest = s.value;
-    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, deepest, v);
+    if (!getenv("PROBE_OLDCUT")) CutReachBed(m, r.fields.at("rivers25.area"), c.seed, deepest, v);
     size_t inner = 0, fine = 0; // how much of it lies in the two boxes of detail
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
         if (v.height[(size_t)y * v.w + x] == still.at(x0 + x, y0 + y)) continue;
@@ -792,6 +792,25 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
     Moved() = std::move(v);
     return true;
+}
+
+inline void ProbeUpright(const Result& ri, const OutGrid& g) { // PROBE
+    UprightSides a, b; CountUpright(ri, g, a, b);
+    for (const auto& [name, u] : { std::pair{ "moved", a }, std::pair{ "stayed", b } })
+        printf("PROBE upright %s: nodes %zu sides %zu bad %zu most %.2f at %lld %lld\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
+    const Field& f = ri.fields.at("fine10.height"); const Field& w = ri.fields.at("weather5.wear"); const Field& ar = ri.fields.at("rivers25.area");
+    int shown = 0; size_t before = 0, after = 0, river = 0, cut = 0; int64_t deep = 0;
+    for (int64_t j = g.g.y0 / 10 + 2; j < g.g.y0 / 10 + g.g.h / 2 - 2; ++j) for (int64_t i = g.g.x0 / 10 + 2; i < g.g.x0 / 10 + g.g.w / 2 - 2; ++i) {
+        const int64_t q = Moved().find(i, j); if (q < 0 || Moved().level[q] == INT32_MIN || f.sample(i * 10, j * 10) <= 0) continue;
+        ++river; const int32_t dd = Moved().level[q] - f.sample(i * 10, j * 10) - w.sample(i * 10, j * 10); deep += dd; cut += w.sample(i * 10, j * 10) < -300;
+        for (const auto& [u, v] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+            const int64_t o = Moved().find(i + u, j + v); if (o < 0 || Moved().level[o] != INT32_MIN) continue;
+            const int32_t was = Moved().level[q] - f.sample((i + u) * 10, (j + v) * 10), is = was - w.sample((i + u) * 10, (j + v) * 10);
+            before += was > 100; after += is > 100;
+            if (was > 100 && shown++ < 12) printf("PROBE before: river %lld %lld level %d ground %d | dry %lld %lld ground %d stream %d water %d flow %d area %d wear %d\n", (long long)i * 10, (long long)j * 10, Moved().level[q], f.sample(i * 10, j * 10), (long long)(i + u) * 10, (long long)(j + v) * 10, f.sample((i + u) * 10, (j + v) * 10), Moved().stream[o], Moved().water[o], Moved().flow[o], ar.sample((i + u) * 10, (j + v) * 10), w.sample((i + u) * 10, (j + v) * 10));
+        }
+    }
+    printf("PROBE all dry nodes, streams too: before weather5 %zu, after %zu; river nodes %zu, %zu cut over 0.3 m, mean depth %lld mm\n", before, after, river, cut, river ? (long long)(deep / (int64_t)river) : 0ll);
 }
 
 inline bool Export(const ExportOptions& o) {
@@ -825,7 +844,7 @@ inline bool Export(const ExportOptions& o) {
     if (!ri.ok) { printf("export: %s\n", ri.error.c_str()); return false; }
     if (const char* path = getenv("PROBE_GRID")) { // PROBE: the 5 m grid's ground and water, before and after the fix, then stop
         FILE* f = fopen(path, "wb");
-        for (int k = 0; k < 2; ++k) { ProbeOld() = k == 0; const OutGrid g = SampleGrid(ri, innerX, innerY, 5, in.area.x1 - innerX); if (!k) { fwrite(&g.g, 4, 5, f); fwrite(g.h.data(), 4, g.h.size(), f); } fwrite(g.water.data(), 4, g.water.size(), f); }
+        for (int k = 0; k < 2; ++k) { ProbeOld() = k == 0; const OutGrid g = SampleGrid(ri, innerX, innerY, 5, in.area.x1 - innerX); if (k) ProbeUpright(ri, g); if (!k) { fwrite(&g.g, 4, 5, f); fwrite(g.h.data(), 4, g.h.size(), f); } fwrite(g.water.data(), 4, g.water.size(), f); }
         fclose(f); printf("PROBE grid %s\n", path); return true;
     }
     ExtraOn().fine = ExtraOn().rock3d = true;
@@ -846,7 +865,7 @@ inline bool Export(const ExportOptions& o) {
         UprightSides moved, stayed; CountUpright(ri, grids[1], moved, stayed); CountUpright(rf, grids[2], moved, stayed);
         for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed } })
             printf("export: %s: %zu nodes of 10 m, %zu sides to a dry node, %zu of them over 0.1 m under the river's level (most %.2f m, at %lld %lld)\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
-        if (moved.bad + stayed.bad) { printf("export: FAILED: a river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad + stayed.bad); return false; }
+        if (moved.bad + stayed.bad && !getenv("PROBE_KEEP")) { printf("export: FAILED: a river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad + stayed.bad); return false; }
     }
     // Layer 7's cavities are one [lo, hi) per 2 m column, lo and hi a metre or more apart between neighbours, the roof down to
     // 0.5 m: in the game dark slits, thin sheets and no undercut to stand under. Left out unless asked for.
