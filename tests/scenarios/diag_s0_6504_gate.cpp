@@ -318,7 +318,7 @@ void Measure(ScenarioCtx& c, bool print) {
     g.near.add(since, dt);
     g.massWorst = std::max(g.massWorst, std::llabs((long long)s.massErrorUm()));
     if (since >= 1 && since <= kSplash) g.nearLater = std::max(g.nearLater, near);
-    if (since >= 0) printf("D6504N +%d near %.2f at %d,%d (%d cols>1m)\n", since, near, qx - g.kI, qy - g.kJ, nNear); // every frame
+    printf("D6504N +%d tick %d near %.2f at %d,%d (%d cols>1m)\n", since, t, near, qx - g.kI, qy - g.kJ, nNear); // every frame, before the dig too
     if (since >= 0) printf("D6504Z tick %d since %d hash %016llx\n", t, since, (unsigned long long)h.stateHashFull());
     // (14092 p.1) every column near the hole over 1 m: who says so, now and in the frame before
     {
@@ -341,7 +341,7 @@ void Measure(ScenarioCtx& c, bool print) {
                 now.surf = col.surfM; now.depth = col.depthM; now.sim = (float)(h.columnWaterUm(x, y) * 1e-6);
                 now.counted = (float)(s.countedUm(i, j) * 1e-6); now.site = (float)(um * 1e-6); now.box = h.boxAt(x, y);
                 Was& old = was[(size_t)y * W + x];
-                if (since >= 0 && col.depthM >= kFilm && now.e > 1.0f && told < 6) {
+                if (col.depthM >= kFilm && now.e > 1.0f && told < (since >= 0 ? 6 : 2)) {
                     ++told;
                     printf("D6504W +%d col %d,%d from hole, %s at the start (start surface %.2f, hole lake %.2f, bed now %.2f): over it %.2f, surf %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d | frame before (+%d): over %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d\n",
                            since, i - g.kI, j - g.kJ, it == g.surf0.end() ? "DRY" : "wet", base, g.level, g.floorM + bedUm * 1e-6, now.e, now.surf, now.depth, now.sim, now.counted, now.site, now.box,
@@ -373,10 +373,11 @@ void Measure(ScenarioCtx& c, bool print) {
         for (const auto& row_ : g.hole) for (const State::Hole& o : row_) longest = std::max(longest, o.longest), deep = std::min(deep, o.deep);
         printf("D6504S +%d SO FAR first5s from +1: %.2f; hole columns over 3 m down at most %d ticks in one go (limit 20), deepest %.2f m\n", since, g.nearLater, longest, -deep);
     }
-    // (14073 p.2) what each box holds: the cells a substep computes, split at each column's bed at the start
+    // (14073 p.2, 14105 c) what each box's cells are: the lake's space (at or over each column's bed at the start) and what is
+    // under it; under it, open cells within 0.9 m of a dug sphere are the shaft and the rooms, the others natural holes
     for (int k = 0; k < h.boxCount(); ++k) {
         const swe::Cells& cl = *h.cells(k);
-        long long lake = 0, under = 0, rockUp = 0, rockDown = 0, wetLake = 0, wetUnder = 0;
+        long long lakeWet = 0, lakeDry = 0, shaftWet = 0, shaftDry = 0, roomWet = 0, roomDry = 0, caveWet = 0, caveDry = 0, rockUp = 0, rockDown = 0;
         for (int j = 0; j < cl.ny(); ++j) {
             int lo = cl.nz();
             for (int i = 0; i < cl.nx(); ++i)
@@ -384,19 +385,33 @@ void Measure(ScenarioCtx& c, bool print) {
                     if (!cl.solid(i, j, z)) { lo = z; break; }
             const int hi = std::min(cl.nz(), cl.topK(j) + 2);
             for (int i = 0; i < cl.nx(); ++i) {
-                const auto it = g.bed0.find(Key(ox + h.boxX(k) + i, oy + h.boxY(k) + j));
+                const int wi = ox + h.boxX(k) + i, wj = oy + h.boxY(k) + j;
+                const auto it = g.bed0.find(Key(wi, wj));
                 for (int z = lo; z < hi; ++z) {
                     const bool up = it == g.bed0.end() || cl.cellFloorUm(i, j, z) >= it->second - 500000;
-                    if (cl.solid(i, j, z)) (up ? rockUp : rockDown)++;
-                    else {
-                        (up ? lake : under)++;
-                        if (cl.fillUm(i, j, z) > 0) (up ? wetLake : wetUnder)++;
+                    if (cl.solid(i, j, z)) { (up ? rockUp : rockDown)++; continue; }
+                    const bool wet = cl.fillUm(i, j, z) > 0;
+                    if (up) { (wet ? lakeWet : lakeDry)++; continue; }
+                    int kind = 2; // cave
+                    if (g.reg.layers > 0) {
+                        const float R = c.field->radius;
+                        const Vector3 cd = s0source::ColumnDir(g.reg, wi, wj, R);
+                        const Vector3 at = Vector3Scale(cd, R + (float)(g.floorM + cl.cellFloorUm(i, j, z) * 1e-6 + 0.5));
+                        const Vector3 hd = s0source::ColumnDir(g.reg, g.kI, g.kJ, R);
+                        if (Vector3Distance(at, Vector3Scale(hd, R + (float)g.bed - 1.0f)) <= 2.9f) kind = 0;
+                        for (float ex : { 0.0f, 4.0f, 8.0f })
+                            if (kind == 2 && Vector3Distance(at, Vector3Scale(Offset(hd, ex, 0.0f, R), R + (float)g.bed - 5.0f)) <= 3.9f) kind = 1;
                     }
+                    if (kind == 0) (wet ? shaftWet : shaftDry)++;
+                    else if (kind == 1) (wet ? roomWet : roomDry)++;
+                    else (wet ? caveWet : caveDry)++;
                 }
             }
         }
-        printf("D6504B +%d box %d [%d,%d %dx%d from hole]: %lld cells; at or over the start bed %lld open (%lld wet) %lld rock; under it %lld open (%lld wet) %lld rock\n",
-               since, k, h.boxX(k) - (g.kI - ox), h.boxY(k) - (g.kJ - oy), cl.nx(), cl.ny(), (long long)cl.activeCells(), lake, wetLake, rockUp, under, wetUnder, rockDown);
+        if (print || since % 20 == 0)
+            printf("D6504B +%d box %d [%d,%d %dx%d from hole]: %lld cells; lake space wet %lld dry %lld rock %lld; under the start bed: shaft wet %lld dry %lld, rooms wet %lld dry %lld, caves wet %lld dry %lld, rock %lld\n",
+                   since, k, h.boxX(k) - (g.kI - ox), h.boxY(k) - (g.kJ - oy), cl.nx(), cl.ny(), (long long)cl.activeCells(), lakeWet, lakeDry, rockUp,
+                   shaftWet, shaftDry, roomWet, roomDry, caveWet, caveDry, rockDown);
     }
     printf("D6504S +%d screen-near %.2f (%d cols>1m, at %d,%d from hole)\n", since, near, nNear, qx - g.kI, qy - g.kJ);
     printf("D6504S +%d sim-drawn %.2f (%d cols>1m) screen %.2f (%d cols>1m, at %d,%d from hole) films sim %.2f screen %.2f massErr %lld wall %.0f\n",
@@ -442,7 +457,7 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
     if (g.viewT < 0) g.viewT = c.t;
     if (c.t - g.viewT < 3.0 || (!WorldIdle() && c.t - g.viewT < 12.0)) return false;
-    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_" + kViews[g.view] + ".png";
+    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + ".png";
     Image img = LoadImageFromScreen();
     ExportImage(img, file.c_str());
     UnloadImage(img);
