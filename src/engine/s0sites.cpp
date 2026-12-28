@@ -3049,7 +3049,12 @@ void Site::evenEdge() {
         if (std::getenv("RAYLIBGAME_6504_SRCSTOP") && ox + x == 639 && oy + y >= 438 && oy + y <= 446) // (#6504) throwaway
             printf("D6504I tick %lld (%d,%d) in %.4f surface %.3f outside: level of basin %.3f bed %.3f column water %.4f; back %.4f over %.4f m\n", (long long)h->tickNo(), ox + x, oy + y,
                    in * 1e-6, mine * 1e-6, b.level * 1e-6, e.bed * 1e-6, e.um * 1e-6, back * 1e-6, over * 1e-6);
-        if (over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+        if (over >= kEvenUm && in > 0) {
+            const int64_t before = b.in;
+            b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+            if (std::getenv("RAYLIBGAME_6504_SRCSTOP")) // (#6504) throwaway
+                printf("D6504K2 tick %lld take %d,%d um %lld basin %d\n", (long long)h->tickNo(), ox + x, oy + y, (long long)(b.in - before), owner[(size_t)to]);
+        }
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
@@ -3088,6 +3093,8 @@ void Site::evenEdge() {
             past.leftEdges -= um;
             past.edits -= um; // the write of it adds them again
             basins[(size_t)owner[(size_t)down]]->in += um;
+            if (std::getenv("RAYLIBGAME_6504_SRCSTOP")) // (#6504) throwaway
+                printf("D6504X2 tick %lld exit side %d p %d (%d) um %lld basin %d\n", (long long)h->tickNo(), exits[(size_t)n].side, exits[(size_t)n].p, W, (long long)um, owner[(size_t)down]);
         }
         if (exitUm == 0)
             for (Exit& e : exits) e.passed = e.over = 0;
@@ -3120,6 +3127,12 @@ void Site::evenEdge() {
             const int64_t part = std::min(um, got);
             got -= part;
             if (std::getenv("RAYLIBGAME_6504_SRCSTOP") && at[0] == 639 && at[1] >= 438 && at[1] <= 446) // (#6504) throwaway
+                for (size_t c = 0; basins[id] && c < basins[id]->cells.size() && h->tickNo() % 40 == 0; ++c) {
+                    const int k = basins[id]->cells[c];
+                    const Outside o = outside(k);
+                    printf("D6504B2 tick %lld basin %zu level %.3f column %d,%d bed %.3f water %.4f generated %.4f river %d\n", (long long)h->tickNo(), id, basins[id]->level * 1e-6,
+                           ox + k % (cfg.window + 2 * kEdgeReach) - kEdgeReach, oy + k / (cfg.window + 2 * kEdgeReach) - kEdgeReach, o.bed * 1e-6, o.um * 1e-6, o.generated * 1e-6, (int)o.river);
+                }
                 printf("D6504P2 tick %lld ring pours %.4f m into (%d,%d), basin %zu of %zu columns\n", (long long)h->tickNo(), part * 1e-6, at[0], at[1], id,
                        basins[id] ? basins[id]->cells.size() : (size_t)0);
             if (const int64_t put = pourAt(at[0], at[1], part); put < part) got += part - put;
