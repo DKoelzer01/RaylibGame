@@ -2492,10 +2492,11 @@ bool Site::tick() {
     ++ticked;
     { D6504T_(src); retryShut(); PushSources(h->g, srcs, 1); }
     { D6504T_(htick); h->tick(); }
+    const int W = cfg.window;
     {
     D6504T_(settle);
     h->takeWaterTiles(tiles);
-    const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
+    const int S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
         if (!tiles[(size_t)t]) continue;
         const int x0 = t % tx * S, y0 = t / tx * S;
