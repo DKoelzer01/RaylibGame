@@ -1168,6 +1168,13 @@ TEST(Stack, BudgetedWorkRunsLargestFirstWithinTheCap) {
         EXPECT_GE(maxRunning, 1);
         EXPECT_LE(maxSum, 10);
     }
+    {
+        // Unsorted costs with a tie, one thread: the whole start sequence must
+        // be largest first, ties by index.
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({1, 3, 6, 3}, 100, 1);
+        EXPECT_EQ(starts, (std::vector<int>{2, 1, 3, 0}));
+        for (int v : seen) EXPECT_EQ(v, 1);
+    }
 }
 
 TEST(Stack, BasinsApartSameBits) {
