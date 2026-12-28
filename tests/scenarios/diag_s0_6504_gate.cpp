@@ -325,7 +325,7 @@ void Measure(ScenarioCtx& c, bool print) {
         struct Was { int since = -999; float e = 0, surf = 0, depth = 0, sim = 0, counted = 0, site = 0; int box = -1; };
         static std::vector<Was> was;
         was.resize((size_t)W * W);
-        int told = 0;
+        int told = 0, toldFar = 0;
         for (int y = std::max(0, g.kJ - oy - kNear); y < std::min(W, g.kJ - oy + kNear + 1); ++y)
             for (int x = std::max(0, g.kI - ox - kNear); x < std::min(W, g.kI - ox + kNear + 1); ++x) {
                 const int i = ox + x, j = oy + y;
@@ -341,8 +341,10 @@ void Measure(ScenarioCtx& c, bool print) {
                 now.surf = col.surfM; now.depth = col.depthM; now.sim = (float)(h.columnWaterUm(x, y) * 1e-6);
                 now.counted = (float)(s.countedUm(i, j) * 1e-6); now.site = (float)(um * 1e-6); now.box = h.boxAt(x, y);
                 Was& old = was[(size_t)y * W + x];
-                if (col.depthM >= kFilm && now.e > 1.0f && told < (since >= 0 ? 6 : 2)) {
-                    ++told;
+                // the ring round the hole must not crowd out a far column: columns over 10 m off have their own count
+                const bool far = (i - g.kI) * (i - g.kI) + (j - g.kJ) * (j - g.kJ) > 100;
+                if (col.depthM >= kFilm && now.e > 1.0f && (far ? (now.e > 3.0f || (i == qx && j == qy)) && toldFar < 4 : told < (since >= 0 ? 4 : 2))) {
+                    ++(far ? toldFar : told);
                     printf("D6504W +%d col %d,%d from hole, %s at the start (start surface %.2f, hole lake %.2f, bed now %.2f): over it %.2f, surf %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d | frame before (+%d): over %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d\n",
                            since, i - g.kI, j - g.kJ, it == g.surf0.end() ? "DRY" : "wet", base, g.level, g.floorM + bedUm * 1e-6, now.e, now.surf, now.depth, now.sim, now.counted, now.site, now.box,
                            old.since, old.e, old.depth, old.sim, old.counted, old.site, old.box);
