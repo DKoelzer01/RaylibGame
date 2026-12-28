@@ -13,6 +13,7 @@
 #include "world.h"
 #include "weather.h"
 #include "player.h"
+#include "s0save.h"
 #include "rivers.h"
 #include "swe_tier.h"
 #include "raymath.h"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -103,7 +105,83 @@ struct State {
     long long massWorst = 0;
     // (board 14052/14053) the lake columns over the opening: highest body of 0.5 m or more against the start surface
     struct Hole { int run = 0, longest = 0, under1 = 0; double deep = 0; int deepAt = 0; } hole[5][5];
+    // (14092 p.5) the chain: ticks of the window (saved with it), not of the view
+    long long digWin = -1, lastSave = -1, joinAt = -1;
+    Vector3 holeDir{}, shoreDir{};
+    int view = 0;
+    double viewT = -1;
+    bool resumed = false, stop = false;
 } g;
+
+// (14092 p.5) RAYLIBGAME_6504_RUN=<dir>: state saved there, and gone on from in the next process
+const std::string kRun = std::getenv("RAYLIBGAME_6504_RUN") ? std::getenv("RAYLIBGAME_6504_RUN") : "";
+
+long long WindowTick() {
+    const s0world::World* w = s0world::Active();
+    return w && w->site() && w->site()->window() ? (long long)w->site()->window()->tickNo() : -1;
+}
+int Since() { const long long t = WindowTick(); return g.digWin < 0 || t < 0 ? -1 : (int)(t - g.digWin); }
+
+// what the measurements keep between frames: one function both ways
+template <class F> void GateFields(F&& f) {
+    f(g.kI); f(g.kJ); f(g.floorM); f(g.level); f(g.bed); f(g.digWin); f(g.holeDir); f(g.shoreDir);
+    f(g.drawnPeak); f(g.depthPeak); f(g.drawnAt); f(g.depthAt); f(g.firstDrawn); f(g.lastDrawn); f(g.firstDepth); f(g.lastDepth);
+    f(g.nearLater); f(g.massWorst); f(g.unconv); f(g.unconvLast); f(g.shot); f(g.lastT); f(g.lastRow);
+    for (Track* k : { &g.near, &g.sim, &g.scr }) { f(k->now); f(k->first5); f(k->after5); f(k->film); f(k->after5At); f(k->over1); f(k->over1Last); f(k->cols); }
+    for (auto& row : g.hole) for (auto& o : row) f(o);
+    f(swe::gCGate.substeps); f(swe::gCGate.sweeps); f(swe::gCGate.fullChanges); f(swe::gCGate.unconverged); f(swe::gCGate.overMostUm);
+    f(swe::gCGate.openMost); f(swe::gCGate.openPpm); f(swe::gCGate.films); f(swe::gCGate.filmUm); f(swe::gCGate.filmSubs); f(swe::gCGate.filmDtSubs); f(swe::gCGate.filmMmS);
+}
+
+template <class T> void PutRaw(std::ostream& o, const T& v) { o.write((const char*)&v, sizeof v); }
+void PutRaw(std::ostream& o, const std::atomic<int64_t>& v) { PutRaw(o, v.load()); }
+template <class T> void GetRaw(std::istream& i, T& v) { i.read((char*)&v, sizeof v); }
+void GetRaw(std::istream& i, std::atomic<int64_t>& v) { int64_t x = 0; GetRaw(i, x); v = x; }
+template <class M> void PutMap(std::ostream& o, const M& m) { PutRaw(o, (uint64_t)m.size()); for (const auto& [k, v] : m) { PutRaw(o, k); PutRaw(o, v); } }
+template <class M> void GetMap(std::istream& i, M& m) {
+    uint64_t n = 0;
+    GetRaw(i, n);
+    for (; n > 0 && i; --n) { typename M::key_type k{}; typename M::mapped_type v{}; GetRaw(i, k); GetRaw(i, v); m[k] = v; }
+}
+
+// world.sav (+ .s0) and gate.bin in a folder of their own per state; "latest" names it and is moved over last
+bool SaveState(ScenarioCtx& c) {
+    s0world::Wait();
+    const long long t = WindowTick();
+    const std::string dir = kRun + "/t" + std::to_string(t - g.digWin);
+    std::filesystem::create_directories(dir);
+    const std::string world = dir + "/world.sav";
+    SetWorldSavePath(world.c_str());
+    if (!SaveWorld(c.world) || !FileExists(s0save::PathFor(world.c_str()).c_str())) { printf("D6504K save FAILED at +%lld\n", t - g.digWin); return false; }
+    std::ofstream o(dir + "/gate.bin", std::ios::binary);
+    PutRaw(o, t);
+    GateFields([&](auto& v) { PutRaw(o, v); });
+    PutMap(o, g.surf0);
+    PutMap(o, g.bed0);
+    o.close();
+    if (!o) return false;
+    { std::ofstream l(kRun + "/latest.tmp"); l << dir << "\n"; }
+    std::filesystem::rename(kRun + "/latest.tmp", kRun + "/latest");
+    g.lastSave = t - g.digWin;
+    printf("D6504K saved at +%lld (window tick %lld, hash %016llx), sidecar %d bytes\n", t - g.digWin, t,
+           (unsigned long long)s0world::Active()->site()->window()->stateHashFull(), GetFileLength(s0save::PathFor(world.c_str()).c_str()));
+    fflush(stdout);
+    return true;
+}
+
+long long LoadState(ScenarioCtx& c, const std::string& dir) {
+    std::ifstream i(dir + "/gate.bin", std::ios::binary);
+    long long t = -1;
+    GetRaw(i, t);
+    GateFields([&](auto& v) { GetRaw(i, v); });
+    GetMap(i, g.surf0);
+    GetMap(i, g.bed0);
+    const std::string world = dir + "/world.sav";
+    SetWorldSavePath(world.c_str());
+    if (!i || !LoadWorldSave(c.world)) { printf("D6504K load FAILED from %s: %s\n", dir.c_str(), LastLoadError()); return -1; }
+    g.lastSave = t - g.digWin;
+    return t;
+}
 
 // top of the highest water body of 0.5 m or more in window column (x, y), in window-floor metres
 double BodyTop(const swe::Hybrid& h, int x, int y) {
@@ -153,7 +231,7 @@ void Measure(ScenarioCtx& c, bool print) {
     if (!w || !w->view().now || !w->site() || !w->site()->window()) return;
     const s0sites::Site& s = *w->site();
     const swe::Hybrid& h = *s.window();
-    const int W = w->view().window, ox = s.originX(), oy = s.originY(), t = Tick();
+    const int W = w->view().window, ox = s.originX(), oy = s.originY(), t = (int)h.tickNo();
     const s0snap::Snapshot* snap_ = w->view().now;
     double vis = -1e9, dep = -1e9, visSim = 0, depSim = 0, depCnt = 0;
     int vx = 0, vy = 0, dx = 0, dy = 0, nVis = 0, nDep = 0, nNew = 0;
@@ -202,7 +280,7 @@ void Measure(ScenarioCtx& c, bool print) {
             }
         }
     g.nowDrawn = vis, g.nowDepth = dep;
-    const int since = g.digTick < 0 ? -1 : t - g.digTick;
+    const int since = g.digWin < 0 ? -1 : t - (int)g.digWin;
     if (const long long u = swe::gCGate.unconverged.load(); u != g.unconv) g.unconv = u, g.unconvLast = since;
     {
         double sum = 0;
@@ -241,6 +319,37 @@ void Measure(ScenarioCtx& c, bool print) {
     g.massWorst = std::max(g.massWorst, std::llabs((long long)s.massErrorUm()));
     if (since >= 1 && since <= kSplash) g.nearLater = std::max(g.nearLater, near);
     if (since >= 0) printf("D6504N +%d near %.2f at %d,%d (%d cols>1m)\n", since, near, qx - g.kI, qy - g.kJ, nNear); // every frame
+    if (since >= 0) printf("D6504Z tick %d since %d hash %016llx\n", t, since, (unsigned long long)h.stateHashFull());
+    // (14092 p.1) every column near the hole over 1 m: who says so, now and in the frame before
+    {
+        struct Was { int since = -999; float e = 0, surf = 0, depth = 0, sim = 0, counted = 0, site = 0; int box = -1; };
+        static std::vector<Was> was;
+        was.resize((size_t)W * W);
+        int told = 0;
+        for (int y = std::max(0, g.kJ - oy - kNear); y < std::min(W, g.kJ - oy + kNear + 1); ++y)
+            for (int x = std::max(0, g.kI - ox - kNear); x < std::min(W, g.kI - ox + kNear + 1); ++x) {
+                const int i = ox + x, j = oy + y;
+                if ((i - g.kI) * (i - g.kI) + (j - g.kJ) * (j - g.kJ) > kNear * kNear) continue;
+                const auto it = g.surf0.find(Key(i, j));
+                const double base = it == g.surf0.end() ? g.level : it->second;
+                const s0snap::Column& col = snap->col[(size_t)y * W + x];
+                int64_t um = 0, bedUm = 0;
+                s.columnWater(i, j, um, bedUm);
+                Was now;
+                now.since = since;
+                now.e = std::isnan(col.surfM) ? -999.0f : (float)(floorNow + col.surfM - base);
+                now.surf = col.surfM; now.depth = col.depthM; now.sim = (float)(h.columnWaterUm(x, y) * 1e-6);
+                now.counted = (float)(s.countedUm(i, j) * 1e-6); now.site = (float)(um * 1e-6); now.box = h.boxAt(x, y);
+                Was& old = was[(size_t)y * W + x];
+                if (since >= 0 && col.depthM >= kFilm && now.e > 1.0f && told < 6) {
+                    ++told;
+                    printf("D6504W +%d col %d,%d from hole, %s at the start (start surface %.2f, hole lake %.2f, bed now %.2f): over it %.2f, surf %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d | frame before (+%d): over %.2f depth %.2f sim %.2f counted %.2f site %.2f box %d\n",
+                           since, i - g.kI, j - g.kJ, it == g.surf0.end() ? "DRY" : "wet", base, g.level, g.floorM + bedUm * 1e-6, now.e, now.surf, now.depth, now.sim, now.counted, now.site, now.box,
+                           old.since, old.e, old.depth, old.sim, old.counted, old.site, old.box);
+                }
+                old = now;
+            }
+    }
     char b[200];
     if (vis > g.drawnPeak) {
         g.drawnPeak = vis, g.drawnAt = since;
@@ -307,6 +416,43 @@ void Measure(ScenarioCtx& c, bool print) {
     fflush(stdout);
 }
 
+// coordinator-5's four views (diag_s0_6504_gate_views.cpp), taken in the run itself
+constexpr const char* kViews[] = { "1hole_over", "2hole_under", "3mine", "4edge" };
+Vector3 At(const ScenarioCtx& c, float east, float north, double h) {
+    return Vector3Scale(Offset(g.holeDir, east, north, c.field->radius), c.field->radius + (float)(g.bed + h));
+}
+void Look(ScenarioCtx& c, int view) {
+    const double depth = g.level - g.bed;
+    Vector3 eye{}, target{};
+    if (view == 0) eye = At(c, -5.0f, -5.0f, depth + 22.0), target = At(c, 0.0f, 0.0f, 0.0);
+    else if (view == 1) eye = At(c, -3.0f, -3.0f, 5.0), target = At(c, 0.0f, 0.0f, -1.0);
+    else if (view == 2) eye = At(c, 6.0f, 0.0f, -6.0), target = At(c, 0.0f, 0.0f, -2.5);
+    else {
+        const Vector3 in = Vector3Normalize(Vector3Subtract(g.shoreDir, g.holeDir));
+        const Vector3 out = Vector3Normalize(Vector3Add(g.shoreDir, Vector3Scale(in, 7.0f / c.field->radius)));
+        eye = Vector3Scale(out, c.field->radius + std::max((float)g.level, c.field->elevation(out, 0.0f)) + 6.0f);
+        target = Vector3Scale(Vector3Normalize(Vector3Subtract(g.shoreDir, Vector3Scale(in, 8.0f / c.field->radius))), c.field->radius + (float)g.level);
+    }
+    c.camera(eye, target, Vector3Normalize(eye));
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(g.p.dir, Offset(g.p.dir, -200.0f, -100.0f, c.field->radius))));
+    Weather_Force((int)WeatherKind::Clear);
+}
+// true once all four are saved
+bool Views(ScenarioCtx& c, const std::string& mark) {
+    Look(c, g.view);
+    if (g.viewT < 0) g.viewT = c.t;
+    if (c.t - g.viewT < 3.0 || (!WorldIdle() && c.t - g.viewT < 12.0)) return false;
+    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_" + kViews[g.view] + ".png";
+    Image img = LoadImageFromScreen();
+    ExportImage(img, file.c_str());
+    UnloadImage(img);
+    printf("D6504V picture %s taken at +%d\n", file.c_str(), Since());
+    g.viewT = -1;
+    if (++g.view < 4) return false;
+    g.view = 0;
+    return true;
+}
+
 void Dig(ScenarioCtx& c, float depth, float ex, float radius) {
     const PlanetField& f = *c.field;
     const Vector3 d = Offset(s0source::ColumnDir(g.reg, g.kI, g.kJ, f.radius), ex, 0.0f, f.radius);
@@ -338,6 +484,28 @@ SCENARIO("diag/s0-6504-gate") {
         return c.check("a deep lake", PickLake(*c.field, 10.0f, 30.0f, g.p), g.p.what.c_str());
     });
     s.step("view", 900.0, [](ScenarioCtx& c) {
+        // (14092 p.5) go on from the last saved state, if there is one
+        if (!kRun.empty() && !g.resumed) {
+            if (std::filesystem::exists(kRun + "/done")) { printf("D6504K the run is finished: nothing to do\n"); g.stop = true; return true; }
+            std::string dir;
+            std::ifstream(kRun + "/latest") >> dir;
+            if (!dir.empty()) {
+                g.resumed = true;
+                g.joinAt = LoadState(c, dir);
+                if (!c.check("state loaded", g.joinAt >= 0)) { g.stop = true; return true; }
+                return false;
+            }
+        }
+        if (g.resumed) {
+            LookAtHole(c, false);
+            c.waitingFor("the saved window");
+            const s0world::World* w = s0world::Active();
+            if (!w || !w->view().now || !w->site() || !w->site()->window()) return false;
+            s0world::Wait();
+            printf("D6504K loaded: window tick %lld (saved %lld), +%d, hash %016llx, origin (%d,%d)\n", WindowTick(), g.joinAt, Since(),
+                   (unsigned long long)w->site()->window()->stateHashFull(), w->site()->originX(), w->site()->originY());
+            return true;
+        }
         LookAtHole(c, false);
         if (c.frame < 2) g.t0 = c.t;
         const s0world::World* w = s0world::Active();
@@ -348,6 +516,12 @@ SCENARIO("diag/s0-6504-gate") {
         g.reg = s0source::FitRegion(f, w->view().anchor.up, s0world::kPlanetRegion, s0world::kPlanetRegion);
         if (!c.check("the hole column", s0source::ColumnOf(g.reg, g.p.dir, f.radius, g.kI, g.kJ))) return true;
         g.floorM = (double)w->view().floorRadius - f.radius;
+        g.holeDir = s0source::ColumnDir(g.reg, g.kI, g.kJ, f.radius);
+        for (float best = 1e9f, q = 0; q < 32; ++q)
+            for (float r = 2.0f; r < std::min(best, 200.0f); r += 1.0f) { // the nearest shore, for the edge view
+                const Vector3 d = Offset(g.holeDir, r * std::cos(q * 0.19634954f), r * std::sin(q * 0.19634954f), f.radius);
+                if (f.elevation(d, 0.0f) > f.elevation(g.holeDir, 0.0f) + 12.3f) { best = r, g.shoreDir = d; break; }
+            }
         const s0sites::Site& site = *w->site();
         int64_t um = 0, bed = 0;
         site.columnWater(g.kI, g.kJ, um, bed);
@@ -373,6 +547,7 @@ SCENARIO("diag/s0-6504-gate") {
         return true;
     });
     s.step("sealed", 900.0, [](ScenarioCtx& c) {
+        if (g.resumed || g.stop) return true;
         LookAtHole(c, false);
         Measure(c, false);
         const s0world::World* w = s0world::Active();
@@ -382,54 +557,63 @@ SCENARIO("diag/s0-6504-gate") {
         printf("D6504G pre-dig peak: drawn %.2f depth %.2f after %d ticks\n", g.drawnPeak, g.depthPeak, n);
         g.drawnPeak = g.depthPeak = -1e9;
         g.firstDrawn = g.lastDrawn = g.firstDepth = g.lastDepth = -1;
-        g.digTick = Tick();
-        printf("D6504G dig at tick %d; hole column in the window: %d,%d\n", g.digTick, g.kI - w->site()->originX(), g.kJ - w->site()->originY());
+        s0world::Wait();
+        g.digWin = WindowTick();
+        printf("D6504G dig at window tick %lld; hole column in the window: %d,%d\n", g.digWin, g.kI - w->site()->originX(), g.kJ - w->site()->originY());
         Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
         return true;
     });
     s.step("after", 2800.0, [](ScenarioCtx& c) {
-        const int since = Tick() - g.digTick;
+        if (g.stop) return true;
+        const int since = Since();
         const char* wallS = std::getenv("RAYLIBGAME_6504_WALL");
         const bool out = GetTime() - g.wall0 > (wallS ? std::atof(wallS) : 780.0); // wall-clock: the sandbox kills a command at 900 s
-        static const int marks[] = { 400, 1600, kEnd };
-        static const char* const names[] = { "10s", "40s", "100s" };
-        constexpr int kShots = 3;
-        const bool due = g.shot < kShots && since >= marks[g.shot];
-        // two frames a picture: the view of the hole, then up from the same place
-        const bool up = g.phase >= 3;
-        LookAtHole(c, up);
-        Measure(c, due);
+        // (14092 p.5) RAYLIBGAME_6504_PROOF=a,b: one save at +a, then on to +b and stop; the next process goes on from +a to +b
+        int proofA = 0, proofB = 0;
+        if (const char* e = std::getenv("RAYLIBGAME_6504_PROOF")) std::sscanf(e, "%d,%d", &proofA, &proofB);
+        const bool proofEnd = proofB > 0 && since >= proofB;
+        static const int marks[] = { 80, 400, 1600, kEnd };
+        static const char* const names[] = { "2s", "10s", "40s", "100s" };
+        constexpr int kShots = 4;
+        const bool due = g.shot < kShots && since >= marks[g.shot] && !proofB;
+        if (!due) LookAtHole(c, false);
+        else Look(c, g.view);
+        Measure(c, false);
         c.waitingFor("ticks after the dig");
-        if (due || out) {
-            if (++g.phase < 3) return false;
-            const std::string n = out && !due ? "9end" : names[g.shot];
-            if (g.phase == 3) { Picture(c, n.c_str()); return false; }
-            if (g.phase < 6) return false;
-            Picture(c, (n + "_up").c_str());
-            g.phase = 0;
-            if (due) ++g.shot;
-            if (!out && g.shot < kShots) return false;
-            Measure(c, true);
-            printf("D6504G RESULT seed %u: drawn peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; depth-figure peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; ticks run %d, wall %.0f s\n",
-                   c.body->seed, g.drawnPeak, g.drawnAt, g.drawnInfo.c_str(), g.firstDrawn, g.lastDrawn, g.nowDrawn, g.depthPeak, g.depthAt,
-                   g.depthInfo.c_str(), g.firstDepth, g.lastDepth, g.nowDepth, since, GetTime() - g.wall0); // wall-clock: a metric
-            for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near } })
-                printf("D6504S RESULT seed %u %s: first5s %.2f after5s %.2f (at +%d) end %.2f; over 1 m for %d ticks, last +%d; film max %.2f; massErr worst %lld; ticks %d; %s\n",
-                       c.body->seed, name, k->first5, k->after5, k->after5At, k->now, k->over1, k->over1Last, k->film, g.massWorst, since,
-                       k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 ? "PASS" : "FAIL");
-            printf("D6504C RESULT seed %u: %s at %d ticks; lake mean at end %+.3f m; substeps %lld sweeps %lld full-changes %lld; unconverged substeps %lld, the last at +%d (later than +200 = the 3 m / 1 m lines do not count; any before: splash is \"solver not converged\"); largest overfill %lld um\n",
-                   c.body->seed, since >= kEnd ? "full run" : "SHORT RUN", since, g.lake, (long long)swe::gCGate.substeps.load(), (long long)swe::gCGate.sweeps.load(),
-                   (long long)swe::gCGate.fullChanges.load(), (long long)swe::gCGate.unconverged.load(), g.unconvLast, (long long)swe::gCGate.overMostUm.load());
-            for (int ry = -2; ry <= 2; ++ry)
-                for (int rx = -2; rx <= 2; ++rx)
-                    if (const State::Hole& o = g.hole[ry + 2][rx + 2]; o.under1 > 0)
-                        printf("D6504H RESULT col (%d,%d): deepest %.2f m at +%d; over 3 m down for at most %d ticks in one go (limit 20); over 1 m down %d ticks in all\n",
-                               rx, ry, -o.deep, o.deepAt, o.longest, o.under1);
-            printf("D6504C RESULT2: decisions open after round 3, most %lld in one substep (%.4f %% of wet cells); hanging films most %lld (%lld um), in %lld substeps, face above to %lld mm/s, sets the step in %lld substeps\n",
-                   (long long)swe::gCGate.openMost.load(), swe::gCGate.openPpm.load() * 1e-4, (long long)swe::gCGate.films.load(), (long long)swe::gCGate.filmUm.load(),
-                   (long long)swe::gCGate.filmSubs.load(), (long long)swe::gCGate.filmMmS.load(), (long long)swe::gCGate.filmDtSubs.load());
-            return true;
+        if (due) {
+            if (!Views(c, names[g.shot])) return false;
+            ++g.shot;
+            return false;
         }
-        return false;
+        constexpr int kEvery = 200; // ticks between saved states
+        if (!kRun.empty()) {
+            const bool want = proofB ? !g.resumed && g.lastSave < 0 && since >= proofA : since >= g.lastSave + kEvery || (g.lastSave < 0 && since >= 1);
+            if (want && since >= 0) SaveState(c);
+        }
+        if (!out && !proofEnd && since < kEnd) return false;
+        if (!kRun.empty() && !proofB) {
+            SaveState(c);
+            if (since >= kEnd) std::ofstream(kRun + "/done") << since << "\n";
+        }
+        Measure(c, true);
+        printf("D6504G RESULT seed %u: drawn peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; depth-figure peak %.2f m at +%d (%s), >1m from +%d to +%d, at end %.2f; ticks run %d, wall %.0f s\n",
+               c.body->seed, g.drawnPeak, g.drawnAt, g.drawnInfo.c_str(), g.firstDrawn, g.lastDrawn, g.nowDrawn, g.depthPeak, g.depthAt,
+               g.depthInfo.c_str(), g.firstDepth, g.lastDepth, g.nowDepth, since, GetTime() - g.wall0); // wall-clock: a metric
+        for (const auto& [name, k] : { std::pair{ "sim-drawn", &g.sim }, std::pair{ "screen", &g.scr }, std::pair{ "screen-near", &g.near } })
+            printf("D6504S RESULT seed %u %s: first5s %.2f after5s %.2f (at +%d) end %.2f; over 1 m for %d ticks, last +%d; film max %.2f; massErr worst %lld; ticks %d; %s\n",
+                   c.body->seed, name, k->first5, k->after5, k->after5At, k->now, k->over1, k->over1Last, k->film, g.massWorst, since,
+                   k->first5 < 3.0 && k->after5 <= 1.0 && g.massWorst == 0 ? "PASS" : "FAIL");
+        printf("D6504C RESULT seed %u: %s at %d ticks; lake mean at end %+.3f m; substeps %lld sweeps %lld full-changes %lld; unconverged substeps %lld, the last at +%d (later than +200 = the 3 m / 1 m lines do not count; any before: splash is \"solver not converged\"); largest overfill %lld um\n",
+               c.body->seed, since >= kEnd ? "full run" : "SHORT RUN", since, g.lake, (long long)swe::gCGate.substeps.load(), (long long)swe::gCGate.sweeps.load(),
+               (long long)swe::gCGate.fullChanges.load(), (long long)swe::gCGate.unconverged.load(), g.unconvLast, (long long)swe::gCGate.overMostUm.load());
+        for (int ry = -2; ry <= 2; ++ry)
+            for (int rx = -2; rx <= 2; ++rx)
+                if (const State::Hole& o = g.hole[ry + 2][rx + 2]; o.under1 > 0)
+                    printf("D6504H RESULT col (%d,%d): deepest %.2f m at +%d; over 3 m down for at most %d ticks in one go (limit 20); over 1 m down %d ticks in all\n",
+                           rx, ry, -o.deep, o.deepAt, o.longest, o.under1);
+        printf("D6504C RESULT2: decisions open after round 3, most %lld in one substep (%.4f %% of wet cells); hanging films most %lld (%lld um), in %lld substeps, face above to %lld mm/s, sets the step in %lld substeps\n",
+               (long long)swe::gCGate.openMost.load(), swe::gCGate.openPpm.load() * 1e-4, (long long)swe::gCGate.films.load(), (long long)swe::gCGate.filmUm.load(),
+               (long long)swe::gCGate.filmSubs.load(), (long long)swe::gCGate.filmMmS.load(), (long long)swe::gCGate.filmDtSubs.load());
+        return true;
     });
 }

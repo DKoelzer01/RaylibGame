@@ -9,9 +9,14 @@
 namespace swe {
 
 class Cells;
+struct StateOut;
+struct StateIn;
 
 struct CGate {
     static void substep(Cells& c, int64_t dtUs);
+    // (14092 p.5) with C on: what the next substep reads of the solver's own, after Cells' state
+    static void capture(const Cells& c, StateOut& w);
+    static bool restore(Cells& c, StateIn& r);
     static void adopt(Cells& c, const Cells& o, int di, int dj); // a window rebuild: the face speeds and pieces come along
 };
 bool CGateOn();

@@ -10,6 +10,8 @@
 
 #include "swe3d_cgate.h"
 #include "swe_tier.h"
+#include "swe_state.h"
+#include <cstring>
 
 #include <cstdint>
 #include <string>
@@ -17,7 +19,12 @@
 namespace swe {
 
 CGateTotals gCGate;
-bool CGateOn() { const char* e = std::getenv("RAYLIBGAME_6504_C"); return e && e[0] == '1'; }
+bool CGateOn() {
+    const char* old = std::getenv("RAYLIBGAME_6504_OLD"); // (14092 p.3) the old solver in the same scenario
+    if (old && old[0] == '1') return false;
+    const char* e = std::getenv("RAYLIBGAME_6504_C");
+    return e && e[0] == '1';
+}
 
 namespace {
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
@@ -276,6 +283,40 @@ void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {
             }
 }
 
+namespace {
+// every array the next substep reads (the prototype's CBox::io, and the seam's own), bit for bit
+template <class Box, class Each> void GateArrays(Box& P, Each&& each) {
+    each(P.b.q); each(P.b.own); each(P.full); each(P.gf);
+    for (int a = 0; a < 3; ++a) { each(P.gp[a]); each(P.b.u[a]); each(P.b.rem[a]); each(P.b.pv[a]); each(P.b.tr[a]); }
+}
+}
+
+void CGate::capture(const Cells& c, StateOut& w) {
+    w.u(c.gate != nullptr);
+    if (!c.gate) return;
+    GateArrays(c.gate->p, [&](const auto& v) {
+        w.u(v.size());
+        for (const auto x : v) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &x, sizeof x);
+            w.u(bits);
+        }
+    });
+}
+
+bool CGate::restore(Cells& c, StateIn& r) {
+    if (r.u() == 0) return r.ok;
+    c.gate = Make(c.cfg);
+    GateArrays(c.gate->p, [&](auto& v) {
+        if (r.u() != v.size()) r.fail();
+        for (auto& x : v) {
+            const uint64_t bits = r.u();
+            std::memcpy(&x, &bits, sizeof x);
+        }
+    });
+    return r.ok;
+}
+
 void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t countedUm, int64_t countedMostUm) {
     static int64_t tiles0 = 0, refused0 = 0;
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
@@ -338,4 +379,42 @@ void SeamLake(bool room) {
 }
 TEST(Swe3Gate, SeamLakeRests) { SeamLake(false); }
 TEST(Swe3Gate, SeamRoomFills) { SeamLake(true); }
+// (14092 p.5) a joint changes nothing: the room filling, state taken at substep 40, put into a fresh pair, both go on 100
+TEST(Swe3Gate, StateJoin) {
+    setenv("RAYLIBGAME_6504_C", "1", 1);
+    swe::Config c2; c2.nx = 24; c2.ny = 24;
+    swe::Config3 c3; c3.nx = 8; c3.ny = 8; c3.nz = 12;
+    const int64_t m = 1000000, level = 8 * m, floor = 4 * m;
+    auto make = [&](swe::Grid& g, swe::Cells& c) {
+        for (int j = 0; j < 24; ++j) for (int i = 0; i < 24; ++i) g.setBedUm(i, j, i >= 8 && i < 16 && j >= 8 && j < 16 ? swe::kBlockedBedUm : floor);
+        for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 0; k < 4; ++k) c.setSolid(i, j, k, !(i >= 2 && i < 5 && j >= 2 && j < 5 && k < 3));
+    };
+    swe::Grid g(c2), g2(c2);
+    swe::Cells c(c3), d(c3);
+    make(g, c); make(g2, d);
+    swe::Coupled s(g, c, 8, 8);
+    s.autoPorts(true, false);
+    g.fillToLevelUm(level);
+    for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i) for (int k = 4; k < 8; ++k) c.setFillUm(i, j, k, (int32_t)m);
+    c.setSolid(3, 3, 3, false); make(g2, d); d.setSolid(3, 3, 3, false);
+    swe::Coupled s2(g2, d, 8, 8);
+    s2.autoPorts(true, false);
+    for (int t = 0; t < 40; ++t) s.substep(25000);
+    std::vector<uint8_t> a, b;
+    swe::StateOut wa{ a }, wb{ b };
+    g.captureState(wa);
+    c.captureState(wb);
+    swe::StateIn ra{ a.data(), a.data() + a.size() }, rb{ b.data(), b.data() + b.size() };
+    ASSERT_TRUE(g2.restoreState(ra));
+    ASSERT_TRUE(d.restoreState(rb));
+    for (int t = 0; t < 100; ++t) { s.substep(25000); s2.substep(25000); }
+    std::vector<uint8_t> x, y, gx, gy;
+    swe::StateOut wx{ x }, wy{ y }, wgx{ gx }, wgy{ gy };
+    c.captureState(wx); d.captureState(wy);
+    g.captureState(wgx); g2.captureState(wgy);
+    std::printf("[ G ] join: cells state %zu bytes, equal %d; grid equal %d\n", x.size(), (int)(x == y), (int)(gx == gy));
+    EXPECT_TRUE(x == y);
+    EXPECT_TRUE(gx == gy);
+    unsetenv("RAYLIBGAME_6504_C");
+}
 #endif
