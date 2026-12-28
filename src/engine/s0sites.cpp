@@ -2286,8 +2286,8 @@ static bool Log6643() {
     return on;
 }
 static bool In6643(int i, int j) { return i >= 640 && i <= 645 && j >= 431 && j <= 444; }
-static void Write6643(long long t, const char* kind, int i, int j, int64_t um) {
-    if (Log6643() && um != 0 && In6643(i, j)) printf("D6643W tick %lld kind %s col %d,%d um %lld\n", t, kind, i, j, (long long)um);
+static void Write6643(long long t, const char* kind, int i, int j, int64_t um, int basin = -1) {
+    if (Log6643() && um != 0 && In6643(i, j)) printf("D6643W tick %lld kind %s col %d,%d um %lld basin %d\n", t, kind, i, j, (long long)um, basin);
 }
 
 int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
@@ -2851,7 +2851,7 @@ void Site::write(int id, size_t n, int64_t um) {
     past.edits += um;
     if (Log6643()) {
         const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
-        Write6643((long long)h->tickNo(), "basin", ox + k % L - kEdgeReach, oy + k / L - kEdgeReach, um);
+        Write6643((long long)h->tickNo(), "basin", ox + k % L - kEdgeReach, oy + k / L - kEdgeReach, um, id);
     }
 }
 
@@ -3034,12 +3034,8 @@ void Site::evenEdge() {
         if (over >= kEvenUm && in > 0) {
             const int64_t before = b.in;
             b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
-            const int Lw = cfg.window + 2 * kEdgeReach;
-            const int ti = ox + to % Lw - kEdgeReach, tj = oy + to / Lw - kEdgeReach;
-            bool region = In6643(ti, tj);
-            for (const int32_t k : b.cells) region |= In6643(ox + k % Lw - kEdgeReach, oy + k / Lw - kEdgeReach);
-            if (Log6643() && region && b.in != before)
-                printf("D6643T tick %lld from %d,%d um %lld basin %d cols %zu\n", (long long)h->tickNo(), ox + x, oy + y, (long long)(b.in - before), owner[(size_t)to], b.cells.size());
+            if (Log6643() && b.in != before) // every take: a basin reaches the watched columns only when it is poured
+                printf("D6643T tick %lld from %d,%d um %lld basin %d\n", (long long)h->tickNo(), ox + x, oy + y, (long long)(b.in - before), owner[(size_t)to]);
         }
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
@@ -3079,15 +3075,8 @@ void Site::evenEdge() {
             past.leftEdges -= um;
             past.edits -= um; // the write of it adds them again
             basins[(size_t)owner[(size_t)down]]->in += um;
-            if (Log6643()) {
-                const Basin& d = *basins[(size_t)owner[(size_t)down]];
-                const int Lw = cfg.window + 2 * kEdgeReach;
-                bool region = false;
-                for (const int32_t k : d.cells) region |= In6643(ox + k % Lw - kEdgeReach, oy + k / Lw - kEdgeReach);
-                if (region)
-                    printf("D6643X tick %lld exit side %d p %d um %lld basin %d cols %zu\n", (long long)h->tickNo(), exits[(size_t)n].side, exits[(size_t)n].p, (long long)um,
-                           owner[(size_t)down], d.cells.size());
-            }
+            if (Log6643())
+                printf("D6643X tick %lld exit side %d p %d um %lld basin %d\n", (long long)h->tickNo(), exits[(size_t)n].side, exits[(size_t)n].p, (long long)um, owner[(size_t)down]);
         }
         if (exitUm == 0)
             for (Exit& e : exits) e.passed = e.over = 0;
@@ -3098,6 +3087,7 @@ void Site::evenEdge() {
             if (!basins[id] || basins[id]->in == 0) continue;
             const int64_t um = basins[id]->in;
             basins[id]->in = 0;
+            if (Log6643()) printf("D6643Q tick %lld pour into basin %zu um %lld cols %zu\n", (long long)h->tickNo(), id, (long long)um, basins[id]->cells.size());
             pour((int)id, um);
             more = true;
         }
