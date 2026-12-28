@@ -1,7 +1,8 @@
 // water/s0-river-* (#4176): solved river stretches (Terrain's stack export, #2516) loaded straight into swe::Hybrid: the bed, the
 // reference level as the first water, the inlet columns' discharge, the outlet by its slope. No s0sites window and no planet. The
 // tier settings and seamKeepsHead are the game's (s0sites). The reference level is a model result to compare with, not the truth.
-//   water/s0-river-cut        a 128 x 128 cut of the calm stretch (tests/data/s0-rivers/calm-cut)
+//   water/s0-river-cut        a 128 x 128 cut of the calm stretch (tests/data/s0-rivers/calm-cut), where the river leaves square
+//                             to the outlet edge; fed the reference's own discharge there (50.4 m3/s, in stretch.txt)
 //   water/s0-river-stretches  calm, fall and confluence whole, from RAYLIBGAME_RIVER_STRETCHES (local: 5 MB, not committed)
 // RAYLIBGAME_RIVER_STRETCH: only that one of the three. RAYLIBGAME_RIVER_TICKS: ticks of 25 ms (24000: 10 minutes).
 #include "scenario.h"
@@ -287,8 +288,7 @@ void Common(ScenarioDef& s) {
 } // namespace
 
 SCENARIO("water/s0-river-cut") {
-    // local: the stretch fails the depth and edge gates as of 2026-12-27 (#4176); take the tag off once it passes
-    s.tags = { "water", "local" };
+    s.tags = { "fluid", "water" };
     Common(s);
     s.step("calm cut", 2900.0, [](ScenarioCtx& c) {
         Run(c, "calm-cut", "tests/data/s0-rivers/calm-cut");
@@ -297,6 +297,7 @@ SCENARIO("water/s0-river-cut") {
 }
 
 SCENARIO("water/s0-river-stretches") {
+    // local: needs the uncommitted stretches, and the calm one misses its depth gate as of 2026-12-27 (#4176)
     s.tags = { "water", "local" };
     Common(s);
     s.step("calm, fall, confluence", 2900.0, [](ScenarioCtx& c) {
