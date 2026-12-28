@@ -1,0 +1,12 @@
+#version 430
+#include "stack_fine.glsl"
+// PROBE (board 14122, 5): the cut with a shift in place of its 64-bit division. WRONG BITS, for timing only.
+READ(14, uint, order); READ(15, Level, levels); BOTH(17, Cut, node);
+void main() {
+    uint i = gl_GlobalInvocationID.x; if (i >= levels[level].count) return;
+    int g = int(order[levels[level].base + i]); Cut c = node[g]; int k1 = int(c.way & 15u) - 1, k2 = int(c.way >> 4 & 15u) - 1; if (k1 < 0) return;
+    int low1 = node[g + nb(k1)].z, low2 = k2 >= 0 ? node[g + nb(k2)].z : 0;
+    int64_t f1 = low1 >= c.was ? 0L : int64_t(c.pull1), f2 = k2 < 0 || low2 >= c.was ? 0L : int64_t(c.pull2);
+    int to = int((int64_t(c.was) * 65536L + f1 * int64_t(low1) + f2 * int64_t(low2)) >> (16 + findMSB(uint((65536L + f1 + f2) >> 16))));
+    node[g].lo = max(0, c.lo + to - c.was); node[g].z = to;
+}
