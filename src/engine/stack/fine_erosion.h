@@ -150,6 +150,7 @@ struct FineErosion {
     static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
+    std::vector<int32_t> pLoss; std::vector<uint8_t> pHeld; // PROBE
     uint64_t seed = 0; int threads = 1; bool backwards = false;
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
@@ -826,6 +827,7 @@ struct FineErosion {
             refresh();
             if (quick && mover) ground(); // the river moved
             if (quick) for (int y = 0; y < d; ++y) if (spanA[y] < spanB[y]) for (int k = 0; k < 2; ++k) { const size_t o = (size_t)y * w + spanA[y]; SweepReady(spanB[y] - spanA[y], s.bend, stand.data() + o, crp.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o); }
+            std::vector<int32_t> rock0; if (!pLoss.empty()) { rock0.assign(N, INT32_MIN); for (int32_t c : free_) if (lo[c] > 500) rock0[c] = z[c] - lo[c]; }
             for (int k = 0; k < perStep; ++k) {
                 if (quick) { Sweep(SweepField{ w, d, s.bend, tag.data(), tp.data(), &given, soilStand, soil.data() }, z.data(), lo.data(), rows, span, wetSide); continue; }
                 std::fill(outs.begin(), outs.end(), 0);
@@ -840,6 +842,8 @@ struct FineErosion {
                 }
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
+            if (!pLoss.empty()) for (int32_t c : free_) if (rock0[c] != INT32_MIN) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; pHeld[g] = 1; pLoss[g] += std::max(0, rock0[c] - (z[c] - lo[c])); }
+            { const char* e = getenv("PSPOT"); if (e) { long long a, b; sscanf(e, "%lld,%lld", &a, &b); const int x = (int)(a / 10 - i0) - X, y = (int)(b / 10 - j0) - Y; if (x > 0 && y > 0 && x < w - 1 && y < d - 1 && ty[(size_t)y * w + x] != kNone && (step % 6 == 0 || step == s.steps - 1)) { const int c = y * w + x; printf("SP step %d z %d lo %d hard %d area %lld falls", step, z[c], lo[c], hard[c], (long long)ar[c]); for (int o : nb) if (ty[c + o] == kNone) printf(" none"); else printf(" %d", z[c] - z[c + o]); printf("\n"); } } }
             if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
         }
@@ -1420,7 +1424,19 @@ inline void Fine(const Tile& t) {
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
     FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
-    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
+    m.pLoss.assign((size_t)m.W * m.D, 0); m.pHeld.assign((size_t)m.W * m.D, 0); m.run();
+    { const int W = m.W; int64_t held = 0, any = 0, one = 0, three = 0, most = 0, c1 = 0, c3 = 0, cm = 0, spike = 0, pit = 0; size_t at = 0; int64_t unit[5] = {}, hold[5] = {}, both[3] = {}; 
+      auto near = [&](size_t g, auto&& is) { for (int r = 1; r <= 8; ++r) for (int v = -r; v <= r; ++v) for (int u = -r; u <= r; ++u) if (std::max(std::abs(u), std::abs(v)) == r && is(g + (ptrdiff_t)v * W + u)) return r <= 1 ? 0 : r <= 2 ? 1 : r <= 4 ? 2 : 3; return 4; };
+      for (int y = 1; y + 1 < t.h; ++y) for (int x = 1; x + 1 < t.w; ++x) {
+        const size_t g = (size_t)(m.by + y) * W + m.bx + x; if (m.type[g] == 2) continue; const int64_t l = m.pLoss[g]; held += m.pHeld[g]; any += l > 0; one += l > 1000; three += l > 3000; most = std::max(most, l);
+        int32_t hi = INT32_MIN, low = INT32_MAX; for (int q = 0; q < 8; ++q) { const size_t o = g + (ptrdiff_t)m.kDy[q] * W + m.kDx[q]; const int32_t v = m.type[o] == 2 ? m.level[o] : m.h[o]; hi = std::max(hi, v); low = std::min(low, v); } spike += m.h[g] > hi + 1000; pit += m.h[g] < low;
+        const int64_t v = (int64_t)m.raw.h[g] - m.raw.sed[g] - m.h[g] + m.sed[g]; c1 += v > 1000; c3 += v > 3000; if (v > cm) { cm = v; at = g; }
+        if (v > 3000) { const int a = near(g, [&](size_t o) { return m.type[o] != 2 && m.label[o] != m.label[g]; }), b = m.type[g] == 1 ? 0 : near(g, [&](size_t o) { return m.type[o] == 1; }); ++unit[a]; ++hold[b]; ++both[a < 4 ? 0 : b < 4 ? 1 : 2]; } }
+      printf("SW seed %llu sweeps: held %lld lost rock %lld 1m %lld 3m %lld most %lld | closing: 1m %lld 3m %lld most %lld | spikes %lld low-of-nine %lld\n", (unsigned long long)t.seed, (long long)held, (long long)any, (long long)one, (long long)three, (long long)most, (long long)c1, (long long)c3, (long long)cm, (long long)spike, (long long)pit);
+      printf("SW seed %llu closing 3m by distance to another unit's node 1/2/4/8/more: %lld %lld %lld %lld %lld; to a held node: %lld %lld %lld %lld %lld; unit near %lld, else held near %lld, neither %lld\n", (unsigned long long)t.seed, (long long)unit[0], (long long)unit[1], (long long)unit[2], (long long)unit[3], (long long)unit[4], (long long)hold[0], (long long)hold[1], (long long)hold[2], (long long)hold[3], (long long)hold[4], (long long)both[0], (long long)both[1], (long long)both[2]);
+      printf("SW largest at %lld %lld\n", (long long)(m.i0 + (int64_t)(at % W)) * 10, (long long)(m.j0 + (int64_t)(at / W)) * 10);
+      for (int v = -3; v <= 3; ++v) { printf("SW y%+d:", v); for (int u = -4; u <= 4; ++u) { const size_t g = at + (ptrdiff_t)v * W + u; printf(" %d/%d>%d,t%d,u%d", m.raw.h[g], m.raw.sed[g], m.h[g], m.type[g], (int)m.label[g]); } printf("\n"); }
+      if (const char* f = getenv("PDUMP")) { FILE* q = fopen(f, "wb"); const int32_t head[4] = { (int32_t)t.i0, (int32_t)t.j0, t.w, t.h }; fwrite(head, 4, 4, q); for (int y = 0; y < t.h; ++y) fwrite(&m.h[(size_t)(m.by + y) * W + m.bx], 4, t.w, q); for (int y = 0; y < t.h; ++y) fwrite(&m.type[(size_t)(m.by + y) * W + m.bx], 1, t.w, q); fclose(q); } fflush(stdout); }
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
     for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
