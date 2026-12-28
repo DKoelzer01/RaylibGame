@@ -1407,7 +1407,8 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
     auto beyond = [&](const MovingRiver::Point& p) { // the old channel's cut where the reach ends; -1: it ends at the sea or the world's edge
         const int64_t x = p.x / U, y = p.y / U;
         if (p.z <= 0 || x < m.in.world.x0 + 50 || y < m.in.world.y0 + 50 || x > m.in.world.x1 - 50 || y > m.in.world.y1 - 50) return (int64_t)-1;
-        const int32_t a = area.sample(x, y); return a >= 500 ? PooledBed(a, most, x, y, seed) : (int64_t)-1;
+        int32_t a = 0; for (int q = -1; q <= 1; ++q) for (int k = -1; k <= 1; ++k) a = std::max(a, area.sample(x + 20 * k, y + 20 * q)); // the line stands a little off it
+        return a >= 500 ? PooledBed(a, most, x, y, seed) : (int64_t)-1;
     };
     const int64_t top = beyond(line[0]), foot = beyond(line[n - 1]);
     for (int k = 0; k < n; ++k) {
@@ -1433,7 +1434,7 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
             const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d = Root40(qx * qx + qy * qy);
             if (d >= best[c]) continue;
             const int64_t half = (a.half + (int64_t)(b.half - a.half) * u / len2) / 64; if (d > half + MovedReach::kBeside) continue;
-            best[c] = (int32_t)d; v.near[c] = (int32_t)(a.z + (int64_t)(b.z - a.z) * u / len2);
+            best[c] = (int32_t)d; v.near[c] = line[std::max(0, k - 1)].z; // the highest level a river node beside this one can have
             if (d < half) { v.kind[c] = MovedReach::kRiver; v.cut[c] = (int32_t)((cut[k] + (cut[k + 1] - cut[k]) * u / len2) * (half * half - d * d) / (half * half)); }
             else if (v.kind[c] == MovedReach::kRiver) { v.kind[c] = MovedReach::kGround; v.cut[c] = 0; }
         }
