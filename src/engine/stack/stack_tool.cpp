@@ -148,7 +148,7 @@ TEST(Stack, FineErosionSameBits) {
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
 // The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
 TEST(Stack, SweepRowsAsGive) {
-    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D;
+    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D; int kinds[3] = {};
     for (int run = 0; run < 24; ++run) {
         auto any = [&](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)run * 1000003 + c * 16 + what) * (uint64_t)most) >> 32); };
         const int64_t relief[4] = { 300, 6000, 60000, 6000000 }; const int bend = run % 3 ? 110 : 150;
@@ -156,44 +156,40 @@ TEST(Stack, SweepRowsAsGive) {
         for (int y = 1; y < D - 1; ++y) for (int x = 1; x < W - 1; ++x) {
             const size_t c = (size_t)y * W + x; const int t = any(c, 0, 20); // 0: not there, 1: water, 2: held, else free
             z[c] = any(c, 1, relief[run % 4]) - 1000; if (t < 1) continue;
-            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 2, 900); stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
+            type[c] = std::min(t, 3); tag[c] = t == 1 ? 0 : t == 2 ? 1 : 3; lo[c] = any(c, 8, 3) ? any(c, 2, run % 5 ? 900 : 9000) : 0; stand[c] = 6000 + any(c, 3, 14501); creep[c] = any(c, 4, 8192);
             top[c] = z[c] + any(c, 5, 3000); rim[c] = any(c, 6, 2) ? 100 + any(c, 7, 1400) : 0;
         }
         const int dx[8] = { 1, -1, 0, 0, 1, -1, 1, -1 }, dy[8] = { 0, 0, 1, -1, 1, 1, -1, -1 };
+        // what every node gives, by the rule the closing sweeps have (Shares), then what each node gets
+        const int64_t soilStand = 6000; std::vector<double> soil(N + kSweepPad, 0); std::vector<int32_t> outs(N * 8, 0);
+        for (size_t c = 0; c < N; ++c) if (type[c]) soil[c] = any(c, 9, 8192);
+        auto by = [&](size_t c, int64_t f, int k, int64_t most, int64_t slow) { return type[c + (ptrdiff_t)dy[k] * W + dx[k]] == 1 ? FineErosion::shed(f, most, slow, k, bend, rim[c]) : FineErosion::give(f, most, slow, k, bend); };
+        for (size_t c = 0; c < N; ++c) if (type[c] > 1) {
+            int64_t fall[8], asks = 0; for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; fall[k] = type[o] ? (int64_t)z[c] - z[o] : 0; if (fall[k] > 0) asks += by(c, fall[k], k, soilStand, (int64_t)soil[c]); }
+            FineErosion::Shares(fall, lo[c], [&](int64_t f, int k) { return by(c, f, k, soilStand, (int64_t)soil[c]); }, [&](int64_t f, int k) { return by(c, f, k, stand[c], creep[c]); }, &outs[c * 8]);
+            ++kinds[!lo[c] ? 0 : asks <= lo[c] ? 1 : 2];
+        }
         std::vector<int32_t> want(z), left(lo);
         for (size_t c = 0; c < N; ++c) if (type[c] == 3) {
-            int64_t v = 0;
-            for (int k = 0; k < 8; ++k) {
-                const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (!type[o]) continue; const int64_t f = (int64_t)z[c] - z[o];
-                if (f > 0) v -= type[o] == 1 ? FineErosion::shed(f, stand[c], creep[c], k, bend, rim[c]) : FineErosion::give(f, stand[c], creep[c], k, bend); else if (f < 0 && type[o] != 1) v += FineErosion::give(-f, stand[o], creep[o], k, bend);
-            }
+            int64_t v = 0; for (int k = 0; k < 8; ++k) v += (int64_t)outs[(c + (ptrdiff_t)dy[k] * W + dx[k]) * 8 + FineErosion::kBack[k]] - outs[c * 8 + k];
             want[c] = (int32_t)std::min<int64_t>(z[c] + v, top[c]); left[c] = std::max(0, lo[c] + want[c] - z[c]);
         }
         for (int vectors = 0; vectors <= was; ++vectors) {
             SweepVectors() = vectors;
-            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W);
-            const SweepField g{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data() };
-            Sweep(g, 1, D - 1, to.data(), to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
-                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
-                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
-                    wet[x] = (int32_t)v; }
+            std::vector<int32_t> to(z), loose(lo); SweepRows rows(W); SweepRow given; given.size(N + kSweepPad);
+            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
+            Sweep(SweepField{ W, D, bend, tag.data(), top.data(), &given, (int32_t)soilStand, soil.data() }, to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet, const int32_t* ask) {
+                for (int x = 1; x < W - 1; ++x) {
+                    const size_t c = (size_t)y * W + x; if (type[c] < 2 || (ask && !ask[x])) continue; int64_t v = 0;
+                    for (int k = 0; k < 8; ++k) if (type[c + (ptrdiff_t)dy[k] * W + dx[k]] == 1) v -= ask ? outs[c * 8 + k] : z[c] <= z[c + (ptrdiff_t)dy[k] * W + dx[k]] ? 0 : by(c, (int64_t)z[c] - z[c + (ptrdiff_t)dy[k] * W + dx[k]], k, lo[c] ? soilStand : stand[c], lo[c] ? (int64_t)soil[c] : creep[c]);
+                    wet[x] = (int32_t)v;
+                }
             });
             EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
             EXPECT_EQ(loose, left) << "run " << run << " vectors " << vectors;
-            // The same with what each node gives worked out beforehand for all the ground (`given`, the way work() sweeps).
-            SweepRow given; given.size(N + kSweepPad);
-            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
-            std::vector<int32_t> to2(z), loose2(lo);
-            const SweepField g2{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data(), &given };
-            Sweep(g2, 1, D - 1, to2.data(), to2.data(), loose2.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
-                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
-                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
-                    wet[x] = (int32_t)v; }
-            });
-            EXPECT_EQ(to2, want) << "given, run " << run << " vectors " << vectors;
-            EXPECT_EQ(loose2, left) << "given, run " << run << " vectors " << vectors;
         }
     }
+    for (const int n : kinds) EXPECT_GT(n, 5000); // bare rock, soil enough, too little soil
     SweepVectors() = was;
 }
 
