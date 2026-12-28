@@ -360,7 +360,14 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
                 for (int q = 1; q < 6; q += 2) if (nb[(size_t)i * 6 + q] < m) {
                     const Slot& w = slot[(size_t)i * 6 + q]; const int e = nb[(size_t)i * 6 + q];
                     auto T = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])) > 0; };
-                    turned += w.in != w.out && T(Y, P) != T(Yn, Pn);
+                    const bool tu = w.in != w.out && T(Y, P) != T(Yn, Pn);
+                    turned += tu;
+                    if (tu && out.steps > 2 && turned < 40 && turned % 4 == 1) {
+                        auto V = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])); };
+                        auto D = [&](int c) { return (double)d[c]; };
+                        const int c = cellOf[i]; const int sy = (int)s.stride(1), sz = (int)s.stride(2);
+                        std::printf("    face %d,%d,%d axis %d: in %.3g out %.3g g %.3g lvl %d %d act %d %d Y %.6g %.6g change %.4g %.4g speed %.4g -> %.4g f %.6g %.6g\n", c % sy - 1, c % sz / sy - 1, c / sz - 1, q / 2, (double)w.in, (double)w.out, (double)w.g, lv[i], lv[e], act[i], act[e], Y[i], Y[e], D(i), D(e), V(Y, P), V(Yn, Pn), f[i], f[e]);
+                    }
                 }
             }
             std::printf("  step %2d: leftover %.4g -> %.4g um, part %.4g, cg so far %d, on their bound %d, sent below it %d, freed %d, brim crossed %d, faces turned %d, longest change %.4g um, g0 %.3g\n", out.steps + 1, worst, now, took ? t : 0, out.rounds, bound, landed, freed, brimmed, turned, far, g0);
