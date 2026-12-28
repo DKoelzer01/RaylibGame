@@ -181,24 +181,13 @@ inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& r
     }
 }
 
-// Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
-// into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
-//
-// DIVIDE REFINEMENT (cure.refine, board 11403), at every level before its solve: the labels start as the level before's
-// (the skeleton's for the first). Every node within `band` m of a node of another basin follows steepest descent on this
-// level's START ground (the level before resampled, every course laid in; link lengths from the jittered nodes) for at
-// most `steps` steps. Reaching a node outside the band, it takes that node's label; ending in a pit, in the sea or out of
-// steps, it keeps its own. Nodes on a course keep theirs. So a label depends on ground within band + steps cells only.
-// The level before's ground near a basin belongs partly to its neighbours, so for every level but the last the
-// NEIGHBOURS THE HALO TOUCHES (any basin within 900 m) are built too, whole.
-inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
-                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
-                              bool open = false) { // open: the last level drains anywhere (the baseline for the divides' price)
+// The window (in skeleton nodes) SolveBasins works in for `box` and `take`: with refinement, the union of the
+// rects of the taken basins and their neighbours within 900 m, widened by the margin. Fills `near` with the
+// basins built in the levels before the last, as SolveBasins uses it.
+inline Rect4 BasinWindow(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box,
+                         const std::vector<Level>& levels, const Cure& cure, std::vector<uint8_t>& near) {
     const Skeleton& s = *p.s;
-    BasinStats st;
-    const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
     // the basins built in the levels before the last: those taken, and with refinement their neighbours within 900 m
-    std::vector<uint8_t> near;
     Rect4 all = box;
     if (cure.refine && levels.size() > 1) {
         near.assign(p.label.size(), 0);
@@ -224,7 +213,28 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     // measured (212 km: 0 of 9706 and 9549 basins differ; with 6 or 12 nodes, one did). Not a proof: a window counts its
     // rim as a way out, and pockets up to 6.7 km wide were seen.
     const int margin = cure.margin ? cure.margin : 24 * 200 / s.cell; // 4.8 km // the refinement looks band + steps cells further
-    const int bi0 = std::max(0, all.i0 - margin), bj0 = std::max(0, all.j0 - margin), bi1 = std::min(s.W - 1, all.i1 + margin), bj1 = std::min(s.D - 1, all.j1 + margin);
+    return { std::max(0, all.i0 - margin), std::max(0, all.j0 - margin), std::min(s.W - 1, all.i1 + margin), std::min(s.D - 1, all.j1 + margin) };
+}
+
+// Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
+// into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
+//
+// DIVIDE REFINEMENT (cure.refine, board 11403), at every level before its solve: the labels start as the level before's
+// (the skeleton's for the first). Every node within `band` m of a node of another basin follows steepest descent on this
+// level's START ground (the level before resampled, every course laid in; link lengths from the jittered nodes) for at
+// most `steps` steps. Reaching a node outside the band, it takes that node's label; ending in a pit, in the sea or out of
+// steps, it keeps its own. Nodes on a course keep theirs. So a label depends on ground within band + steps cells only.
+// The level before's ground near a basin belongs partly to its neighbours, so for every level but the last the
+// NEIGHBOURS THE HALO TOUCHES (any basin within 900 m) are built too, whole.
+inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
+                              const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
+                              bool open = false) { // open: the last level drains anywhere (the baseline for the divides' price)
+    const Skeleton& s = *p.s;
+    BasinStats st;
+    const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
+    std::vector<uint8_t> near;
+    const Rect4 win = BasinWindow(p, take, box, levels, cure, near);
+    const int bi0 = win.i0, bj0 = win.j0, bi1 = win.i1, bj1 = win.j1;
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
     for (int j = bj0; j <= bj1; ++j)

@@ -73,17 +73,32 @@ inline void RunWithinBudget(const std::vector<int64_t>& cost, int64_t cap, int t
     for (auto& t : team) t.join();
 }
 
+// Cost of solving a task (a set of basins): 142 bytes times the nodes of its window
+// at the finest level's cell c, the window from BasinWindow (the same one SolveBasins
+// works in): W = bi1 * s.cell / c - bi0 * s.cell / c + 1, the same for D. Measured on
+// seed 1234 (#2516): 142 bytes a node; the process itself needs about 1.25e9 more,
+// counted once (see the default cap below).
+inline int64_t BasinTaskCost(const Parent& p, const std::vector<int32_t>& v, const Rect4& box,
+                             const std::vector<Level>& levels, const Cure& cure) {
+    if (levels.empty()) return 0;
+    std::vector<uint8_t> mine(p.label.size(), 0);
+    for (const int32_t l : v) if (l >= 0 && (size_t)l < mine.size()) mine[l] = 1;
+    std::vector<uint8_t> near;
+    const Rect4 win = BasinWindow(p, [&](int32_t l) { return mine[l] != 0; }, box, levels, cure, near);
+    const Skeleton& s = *p.s;
+    const int c = levels.back().cell;
+    const int64_t W = (int64_t)win.i1 * s.cell / c - (int64_t)win.i0 * s.cell / c + 1;
+    const int64_t D = (int64_t)win.j1 * s.cell / c - (int64_t)win.j0 * s.cell / c + 1;
+    return (int64_t)((__int128)142 * W * D);
+}
+
 // Solves each task (a set of basins) apart, one thread per task at a time within the
-// budget, largest estimated cost first. Cost of a task: 2900000000 + 870000 * land km2
-// of its basins (land counted from p.label, as in the probe); measured on seed 1234
-// (#2516): 338, 1020 and 2974 km2 alone. Returns nodes summed. The result is the
-// same bits in any order: each task writes only its own basins' nodes.
+// budget, largest estimated cost first. Cost of a task: BasinTaskCost. Returns nodes
+// summed. The result is the same bits in any order: each task writes only its own
+// basins' nodes.
 inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<int32_t>>& task, uint64_t seed,
                                const std::vector<Level>& levels, const Cure& cure, int64_t capBytes,
                                int threads, Canvas& out) {
-    const Skeleton& s = *p.s;
-    std::vector<int64_t> land(p.label.size(), 0);
-    for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0) ++land[p.label[k]];
     auto boxOf = [&](const std::vector<int32_t>& v) {
         Rect4 q{ INT32_MAX, INT32_MAX, -1, -1 };
         for (const int32_t l : v) {
@@ -93,11 +108,7 @@ inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<in
         return q;
     };
     std::vector<int64_t> cost(task.size(), 0);
-    for (size_t n = 0; n < task.size(); ++n) {
-        __int128 cells = 0;
-        for (const int32_t l : task[n]) if (l >= 0 && (size_t)l < land.size()) cells += land[l];
-        cost[n] = (int64_t)((__int128)2900000000 + cells * (__int128)870000 * s.cell * s.cell / 1000000);
-    }
+    for (size_t n = 0; n < task.size(); ++n) cost[n] = BasinTaskCost(p, task[n], boxOf(task[n]), levels, cure);
     std::atomic<size_t> nodes{ 0 };
     RunWithinBudget(cost, capBytes, threads, [&](size_t n) {
         std::vector<uint8_t> mine(p.label.size(), 0);
@@ -107,10 +118,12 @@ inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<in
     return nodes.load();
 }
 
-// Default cap: 6800000000 bytes, one thread.
+// Default cap: 6000000000 bytes, one thread. Measured on seed 1234 (#2516), 142 bytes
+// a node; the process itself needs about 1.25e9 more, counted once; two solves together
+// needed more than the sum of their costs, so the cap is below 8.0e9 - 1.25e9.
 inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<int32_t>>& task, uint64_t seed,
                                const std::vector<Level>& levels, const Cure& cure, Canvas& out) {
-    return SolveBasinsApart(p, task, seed, levels, cure, 6800000000LL, 1, out);
+    return SolveBasinsApart(p, task, seed, levels, cure, 6000000000LL, 1, out);
 }
 
 } // namespace stack

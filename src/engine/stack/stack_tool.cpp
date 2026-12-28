@@ -1232,6 +1232,26 @@ TEST(Stack, BasinsApartSameBits) {
     EXPECT_EQ(a.rcv, b.rcv); EXPECT_EQ(a.rcv, c.rcv);
 }
 
+TEST(Stack, BasinTaskCostIsWindowNodesTimes142) {
+    // Made-up parent: 20x20 skeleton at 200 m, every node in basin 5, whose rect is
+    // 10..12 in both axes. Finest level 25 m, refine on, box the single node (11, 11).
+    // By hand: m = (900 + 199) / 200 = 5, so the neighbours of (11, 11) are all basin 5;
+    // `all` is the rect 10..12; margin = 24 * 200 / 200 = 24, clamped to the 0..19
+    // skeleton, so the window is 0..19. At 25 m: W = 19 * 200 / 25 - 0 + 1 = 153, D = 153,
+    // nodes = 153 * 153 = 23,409, cost = 142 * 23,409 = 3,324,078.
+    Skeleton s; s.W = s.D = 20; s.cell = 200;
+    s.rcv.assign(400, -1); s.level.assign(400, 0); s.area.assign(400, 0); s.sea.assign(400, 0);
+    Parent p; p.s = &s; p.label.assign(400, 5); p.rect.assign(6, Rect4{ 0, 0, -1, -1 }); p.rect[5] = Rect4{ 10, 10, 12, 12 };
+    const std::vector<Level> levels = { Level{ 100, 4, 250, 30, 1 }, Level{ 25, 2, 100, 10, 2 } };
+    Cure cure; cure.refine = 1;
+    const Rect4 box{ 11, 11, 11, 11 };
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, cure), 3324078LL);
+    // A smaller window costs less: margin 2 gives the window 8..14, W = 14 * 8 - 8 * 8 + 1
+    // = 49, D = 49, nodes = 2,401, cost = 142 * 2,401 = 340,942.
+    Cure small = cure; small.margin = 2;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), 340942LL);
+}
+
 TEST(Stack, BasinsSmallWorld) {
     if (EnvInt("RAYLIBGAME_STACK_BASINS", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_BASINS=1 (a measurement, about a minute)";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_REGION_KM", 24) * 1000;
