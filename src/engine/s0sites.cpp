@@ -2816,6 +2816,7 @@ void Site::flush(int id) {
 }
 
 void Site::merge(int into, int from) {
+    if (Log6643()) printf("D6643G2 tick %lld merge basin %d into %d\n", (long long)h->tickNo(), from, into);
     flush(from);
     Basin &a = *basins[(size_t)into], &b = *basins[(size_t)from];
     for (size_t n = 0; n < b.cells.size(); ++n) {
@@ -2858,7 +2859,12 @@ void Site::write(int id, size_t n, int64_t um) {
 // um of water the ring gave up, into basin `id`: its level rises, taking in the columns it reaches; over a spill point it
 // goes on down.
 void Site::pour(int id, int64_t um) {
+    int from6643 = id;
     while (um > 0) {
+        if (Log6643() && id != from6643) { // the water goes on down into another basin
+            printf("D6643M tick %lld flows from basin %d on into %d um %lld\n", (long long)h->tickNo(), from6643, id, (long long)um);
+            from6643 = id;
+        }
         Basin& b = *basins[(size_t)id];
         if (b.sea) break;
         const bool grows = (int)b.cells.size() < kBasinCols && joins < kJoinsPerTick && !b.next.empty();
