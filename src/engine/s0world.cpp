@@ -2827,6 +2827,67 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
     EXPECT_EQ(w->site()->massErrorUm(), 0);
 }
 
+// (#6551) Two rooms over each other, both sealed, under a 26 m lake: a pour into the lower one opens a 3D box. The lake stands
+// on its own bed over the upper room, not in it; no water made or lost; nothing of it moves to the count
+TEST(S0World, ABoxOverASealedRoomPutsTheLakeOverItsLid) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 12000000;
+        c.depthUm = 26000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> rooms;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rooms.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    s0world::World w(MakerOf(ground, nullptr, 80));
+    const Vector3 home = Player(kMid, 17.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(w, a, home, 0.1);
+    };
+    run(4);
+    w.SetColumns(a, swe::RockOf::Ground, rooms);
+    run(8);
+    const s0sites::Site& s = *w.site();
+    auto total = [&] { // every column of the window: its water, its count and its cellar
+        int64_t um = 0;
+        for (int y = 0; s.loaded(s.originX(), s.originY() + y); ++y)
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) {
+                const int i = s.originX() + x, j = s.originY() + y;
+                um += s.window()->columnWaterUm(x, y) + s.countedUm(i, j) + s.cellarUm(i, j);
+            }
+        return um;
+    };
+    const int64_t before = total(), counted = s.countedUm(ci, cj);
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+    for (int step = 0; step < 50; ++step) {
+        SCOPED_TRACE(testing::Message() << "step " << step);
+        run(4);
+        int64_t inRoom = 0, maxUpper = 0, maxCounted = 0;
+        for (const swe::ColumnRock& c : rooms) {
+            const int x = c.i - s.originX(), y = c.j - s.originY(), b = s.window()->boxAt(x, y);
+            ASSERT_GE(b, 0);
+            const swe::Cells& cc = *s.window()->cells(b);
+            const int bi = x - s.window()->boxX(b), bj = y - s.window()->boxY(b);
+            for (int k = 0; k < 12; ++k)
+                if (!cc.solid(bi, bj, k)) maxUpper = std::max<int64_t>(maxUpper, (int64_t)cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k));
+            inRoom += s.cellarUm(c.i, c.j);
+            maxCounted = std::max(maxCounted, s.countedUm(c.i, c.j));
+        }
+        EXPECT_LE(maxUpper, 1000) << "a room's cell holds more than it can";
+        EXPECT_EQ(inRoom, 9 * m3);
+        EXPECT_EQ(maxCounted, counted);
+        EXPECT_EQ(total(), before + 9 * m3);
+        EXPECT_NEAR(s.window()->columnWaterUm(ci - s.originX(), cj - s.originY()), 26000000, 1000000) << "the lake over the lid";
+        EXPECT_EQ(s.massErrorUm(), 0);
+        if (HasFailure()) break;
+    }
+    EXPECT_FALSE(s.depthAlarmed());
+}
+
 // (#6427) the published snapshot keeps a cellar's water apart from the water on its roof (what is drawn)
 TEST(S0World, ACellarsWaterIsPublishedApartFromItsRoofs) {
     HomeBody ta;
