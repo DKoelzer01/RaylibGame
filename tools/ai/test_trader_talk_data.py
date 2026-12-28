@@ -1511,5 +1511,65 @@ class Data(unittest.TestCase):
             self.assertIn("1 ok, 1 not ok", buf.getvalue())
 
 
+    def test_cmd_judge_stop_share_exit_repeats_on_rerun(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": i, "cat": "chat", "ctx": ctx} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "no2")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
+                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}},
+                                   {"key": "judge:no2", "out": {"ok": True, "takes_up": False}}])
+            for _ in range(2):  # first run and a rerun with nothing new: same exit
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        td.main(["judge", run, "--stand-in", stand])
+            self.assertEqual(len(td.jsonl(os.path.join(run, "judge.jsonl"))), 3)
+
+    def test_cmd_judge_world_row_world_ok_decides(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "badworld", "cat": "question", "world": True, "ctx": ctx},
+                            {"id": "goodworld", "cat": "question", "world": True, "ctx": ctx}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("badworld", "goodworld")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("badworld", "goodworld")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("badworld", "goodworld")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:badworld", "out": {"ok": True, "takes_up": True, "world_ok": False}},
+                                   {"key": "judge:goodworld", "out": {"ok": True, "takes_up": True, "world_ok": True}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
+            rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
+            self.assertEqual(rows["badworld"], {"id": "badworld", "attempt": 0, "ok": False,
+                                                "decision_ok": True, "takes_up": True, "world_ok": False})
+            self.assertEqual(rows["goodworld"], {"id": "goodworld", "attempt": 0, "ok": True,
+                                                 "decision_ok": True, "takes_up": True, "world_ok": True})
+
+    def test_cmd_lines_copies_world_flag_into_case(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "t00000", "kind": "question", "sub": "asks about this place",
+                             "style": "plain", "world": True, "ctx": {"action": "talk", "tier": "neutral", "name": "Otto"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:t00000", "out": {"line": "zebra quarry friend"}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["lines", run, "--stand-in", stand])
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0]["id"], "t00000")
+            self.assertIs(cases[0].get("world"), True)
+            self.assertEqual(cases[0]["player"], "zebra quarry friend")
+
+
 if __name__ == "__main__":
     unittest.main()
