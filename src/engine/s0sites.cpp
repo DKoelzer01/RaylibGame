@@ -6511,6 +6511,20 @@ TEST(S0Sites, ALoweredOutletLowersADeepLake) {
     ExpectNoHollow(s);
 }
 
+// (#6634) 120 m poured onto one column of flat ground: what is counted over the floor's room comes back and all of it runs off
+TEST(S0Sites, ATallPourOnOneColumnRunsOff) {
+    Config c = Small();
+    c.layers = 64;
+    Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(40 * kM); }));
+    s.update(32, 32);
+    ASSERT_EQ(s.pourUm(30, 30, 120 * kM), 120 * kM);
+    ASSERT_NO_FATAL_FAILURE(RunCapped(s, c, 32, 32, 6000));
+    std::printf("s0sites stuck, pour: %.3f m left (counted %.3f)\n", s.waterUm(30, 30) * 1e-6, s.countedUm(30, 30) * 1e-6);
+    EXPECT_EQ(s.totalUm() + s.ledger().evaporated, 120 * kM);
+    EXPECT_EQ(s.countedUm(30, 30), 0);
+    EXPECT_LT(s.waterUm(30, 30), kM / 10);
+}
+
 // Drops, a move with the lake rippling, a pour, and a take while the lake is out of the window.
 TEST(S0Sites, TheCapHoldsAcrossMovesAndPours) {
     const Config c = Tall(100);
