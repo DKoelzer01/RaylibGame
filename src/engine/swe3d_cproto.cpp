@@ -147,6 +147,16 @@ public:
     std::map<std::array<int, 3>, SideSum> sides;                                               // (k, face 0..3, 0)
     void seeSides(int i, int j, int kLo, int kHi, bool print) {
         static const char* const nm[4] = { "-x", "+x", "-y", "+y" };
+        if (print) for (int n_ = 0; n_ < 5; ++n_) {   // the column and its four neighbours, down to the rock: fill/support/pressure/floor face
+            const int x = i + (n_ == 1 ? -1 : n_ == 2 ? 1 : 0), y = j + (n_ == 3 ? -1 : n_ == 4 ? 1 : 0);
+            std::printf("[ P ]  %s, layer:fill m,S(supported)|U|A(falling),pressure m,floor face m/s,T m:", n_ == 0 ? "own" : n_ == 1 ? "-x" : n_ == 2 ? "+x" : n_ == 3 ? "-y" : "+y");
+            for (int k = kHi; k >= 0; --k) {
+                const size_t e = at(x, y, k);
+                if (sol[e]) { std::printf(" %d:#", k); break; }
+                std::printf(" %d:%.2f,%c,%.1f,%+.1f,%+.3f", k, f[e] * 1e-6, sup[e] ? 'S' : air[e] ? 'A' : 'U', lvl.empty() || lvl[e] ? 0.0 : Y[e] * 1e-6, us[2][e], T[2][e] * 1e-6);
+            }
+            std::printf("\n");
+        }
         for (int k = kHi; k >= kLo; --k) {
             const size_t me = at(i, j, k);
             if (sol[me]) continue;
