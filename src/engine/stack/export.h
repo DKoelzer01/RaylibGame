@@ -5,6 +5,7 @@
 // reads (bakedpreview_format.h). Reads fields by NAME only (height, area, lake, wear, the rock column, table/spring/cavez/
 // caver, gaplo/gaphi), so a changed layer needs no change here. What is decided here and not by a layer is all in this file:
 // water levels, the joined passage with its entrance, the clean-up of cavities, and the walk's places.
+#include <array>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -743,6 +744,17 @@ inline bool Export(const ExportOptions& o) {
     in.area = { innerX, innerY, innerX + o.innerSide, innerY + o.innerSide };
     ExtraOn().creek = true;
     const Result ri = Run(ThinStack(), in);
+    if (ri.ok && o.riverX) { // PROBE notches: nodes of 10 m, one line each
+        const Result& q = ri; const Field &c10 = q.fields.at("course10.height"), &w10 = q.fields.at("course10.water"), &wr = q.fields.at("weather5.wear"), &f10 = q.fields.at("fine10.height"), &hh = q.at("height"), &fl = q.at("area");
+        const Field* st = q.fields.count("course10.still") ? &q.fields.at("course10.still") : nullptr;
+        for (const auto& b : { std::array<int, 4>{ 1725, 1731, 1728, 1734 }, std::array<int, 4>{ 1744, 1753, 1722, 1730 } })
+            for (int j = b[3]; j >= b[2]; --j) for (int i = b[0]; i <= b[1]; ++i) {
+                const int64_t k = Moved().find(i, j), x = i * 10, y = j * 10;
+                printf("NODE %d %d moved h %d sed %d level %d edge %d flow %d | course h %d water %d still %d | fine %d wear %d area %d final %d\n", i * 10, j * 10, Moved().height[k], Moved().sed[k], Moved().level[k] == INT32_MIN ? -1 : Moved().level[k], Moved().water[k], Moved().flow[k],
+                       c10.sample(x, y), w10.sample(x, y), st ? st->sample(x, y) : 0, f10.sample(x, y), wr.sample(x, y), fl.sample(x, y), hh.sample(x, y));
+            }
+        fflush(stdout);
+    }
     const double innerSecs = secs(t1);
     const auto t2 = std::chrono::steady_clock::now();
     if (!ri.ok) { printf("export: %s\n", ri.error.c_str()); return false; }
