@@ -72,6 +72,7 @@ public:
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
     double stale = 0;                                  // > 0: the blocks' sums stay until this part of the cells changed state. Cheaper a step, but a few stale cells at a shaft make the rounds grow with depth
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
+    bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
     CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
     // The plain sweeps of the prototype (red-black, one cell exactly, over-relaxed), as reference

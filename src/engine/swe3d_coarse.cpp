@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #if defined(__x86_64__)
 #include <immintrin.h>
@@ -350,6 +351,19 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
             if (g1 >= 0 || now <= tol || now <= 0.5 * least) { took = true; break; }                 // the function cannot have risen; or half the least leftover so far (can happen only so often)
             ++out.halvings;
             t *= std::min(0.8, std::max(0.1, g0 > 0 ? g0 / (g0 - g1 / t) : 0.5));
+        }
+        if (trace) {
+            int bound = 0, turned = 0, freed = 0, brimmed = 0, landed = 0; double far = 0;
+            for (int i = 0; i < m; ++i) {
+                bound += !act[i]; landed += act[i] && Y[i] + d[i] < lo[i]; far = std::max(far, std::fabs((double)d[i])); freed += Yn[i] > lo[i] && Y[i] <= lo[i];
+                brimmed += lv[i] && (Yn[i] > cap) != (Y[i] > cap);
+                for (int q = 1; q < 6; q += 2) if (nb[(size_t)i * 6 + q] < m) {
+                    const Slot& w = slot[(size_t)i * 6 + q]; const int e = nb[(size_t)i * 6 + q];
+                    auto T = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])) > 0; };
+                    turned += w.in != w.out && T(Y, P) != T(Yn, Pn);
+                }
+            }
+            std::printf("  step %2d: leftover %.4g -> %.4g um, part %.4g, cg so far %d, on their bound %d, sent below it %d, freed %d, brim crossed %d, faces turned %d, longest change %.4g um, g0 %.3g\n", out.steps + 1, worst, now, took ? t : 0, out.rounds, bound, landed, freed, brimmed, turned, far, g0);
         }
         out.checkMs += NowMs() - t3; least = std::min(least, now);
         if (took) { Y.swap(Yn); P.swap(Pn); r.swap(rn); worst = now; continue; }
