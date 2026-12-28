@@ -397,12 +397,13 @@ SCENARIO("preview/corner") {
         const PlanetField& f = *c.field;
         const double ground = f.elevation(f.preview->toDir(x, y, f.radius)), z = f.elevation(f.preview->toDir(x + v.dx, y + v.dy, f.radius));
         static int frames = 0;
-        if (c.t < 0.05) { frames = 0; if (!v.up) Stand(c, x + v.dx, y + v.dy, z + 0.3); }
-        if (v.up) { player.flyMode = true; const Vector3 at = c.body->toWorld(Local(f, x + v.dx, y + v.dy, ground + v.up)); player.position = DVec3{ at.x, at.y, at.z }; }
+        if (c.t < 0.05) frames = 0;
+        player.placeAt(c.world, *c.body, c.body->toWorld(Local(f, x + v.dx, y + v.dy, v.up ? ground + v.up : z + 0.3))); // held there: on foot it slid down the slope
+        player.flyMode = true;
         LookAt(c, x, y, ground);
         if (++frames < 150 || c.t < 4.0 || !WorldIdle()) return false;
         c.grab(v.name);
-        char line[160]; snprintf(line, sizeof line, "LOOK %s: place %.0f %.0f at %.1f m, camera's ground %.1f m", v.name, x, y, ground, z); c.note(line); printf("%s\n", line);
+        char line[160]; snprintf(line, sizeof line, "LOOK %s: place %.0f %.0f at %.1f m, camera's ground %.1f m", v.name, x, y, ground, z); { double px, py, pz; Feet(c, px, py, pz); snprintf(line + strlen(line), sizeof line - strlen(line), ", feet %.0f %.0f %.1f", px, py, pz); } c.note(line); printf("%s\n", line);
         return true;
     });
 }
