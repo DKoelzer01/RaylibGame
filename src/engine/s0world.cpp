@@ -2929,6 +2929,7 @@ TEST(S0World, Diag6551Shaft26) {
     };
     std::vector<int64_t> counted; // the floor's own share, before the pour
     int64_t before = 0;
+    const s0sites::Ledger l0 = s.ledger();
     everyColumn([&](int x, int y, int i, int j) {
         counted.push_back(s.countedUm(i, j));
         before += s.window()->columnWaterUm(x, y) + counted.back() + s.cellarUm(i, j);
