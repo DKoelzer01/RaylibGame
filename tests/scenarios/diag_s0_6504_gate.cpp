@@ -549,8 +549,9 @@ SCENARIO("diag/s0-6504-gate") {
             LookAtHole(c, false);
             c.waitingFor("the saved window");
             const s0world::World* w = s0world::Active();
-            if (!w || !w->view().now || !w->site() || !w->site()->window()) return false;
-            s0world::Wait();
+            if (!w || !w->view().now) return false;
+            s0world::Wait(); // before site(): it is null while a water step is in flight (2619's second process never got past here)
+            if (!w->site() || !w->site()->window()) return false;
             printf("D6504K loaded: window tick %lld (saved %lld), +%d, hash %016llx, origin (%d,%d)\n", WindowTick(), g.joinAt, Since(),
                    (unsigned long long)w->site()->window()->stateHashFull(), w->site()->originX(), w->site()->originY());
             return true;

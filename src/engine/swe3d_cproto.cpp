@@ -785,17 +785,21 @@ private:
         worst = 0;
         if (list[0].empty() && list[1].empty()) return 0;
         const double t0 = nowMs();
+        // only the layers that hold solved cells, two more each side, as writeSystem cuts them; an even first layer keeps the solver's colours and blocks
+        size_t kLo = n / st[2], kHi = 0;
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); }
+        kLo = kLo > 2 ? (kLo - 2) & ~(size_t)1 : 0; kHi = std::min(kHi + 2, n / st[2] - 1);
+        const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;
-        y.nx = nx; y.ny = ny; y.nz = nz; y.cap = cap;
-        y.on = on_; y.lvl = lvl; y.Y = Y; y.cc = cc; y.sh = sh;
-        y.f.resize(n);
-        for (size_t c = 0; c < n; ++c) y.f[c] = (double)f[c];
+        y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap;
+        auto cut = [&](auto& to, const auto& v) { to.assign(v.begin() + from, v.begin() + from + len); };
+        cut(y.on, on_); cut(y.lvl, lvl); cut(y.Y, Y); cut(y.cc, cc); cut(y.sh, sh); cut(y.f, f);
         for (int a = 0; a < 3; ++a) {
-            y.s0[a].assign(n, 0); y.g[a].assign(n, 0); y.up[a].assign(n, 0); y.dn[a].assign(n, 0);
-            for (size_t c = st[2]; c < n - st[2]; ++c) {
-                const size_t b = c - st[a];
-                if (shut(a, c) || kap[a][c] <= 0 || !(on_[c] || on_[b])) continue;
-                y.s0[a][c] = s0[a][c]; y.g[a][c] = kap[a][c] * G; y.up[a][c] = wp[a][c] * (a == 2 ? shr[c] : 1) * tau; y.dn[a][c] = wm[a][c] * tau;
+            y.s0[a].assign(len, 0); y.g[a].assign(len, 0); y.up[a].assign(len, 0); y.dn[a].assign(len, 0);
+            for (size_t c = std::max(from, st[2]); c < std::min(from + len, n - st[2]); ++c) {
+                const size_t b = c - st[a], to = c - from;
+                if (to < st[a] || shut(a, c) || kap[a][c] <= 0 || !(on_[c] || on_[b])) continue;
+                y.s0[a][to] = s0[a][c]; y.g[a][to] = kap[a][c] * G; y.up[a][to] = wp[a][c] * (a == 2 ? shr[c] : 1) * tau; y.dn[a][to] = wm[a][c] * tau;
             }
         }
         if (!coarse) coarse = std::make_shared<swe::CoarseSolver>();
@@ -805,7 +809,7 @@ private:
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
             r = coarse->solve(y, coarseTol());
         });
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) Y[c] = y.Y[c];
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
         return r.rounds + r.sweeps;
