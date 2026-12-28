@@ -690,9 +690,20 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     for (const auto& [i, j] : find.chain) { x0 = std::min(x0, i * 25); x1 = std::max(x1, i * 25); y0 = std::min(y0, j * 25); y1 = std::max(y1, j * 25); }
     x0 = std::max(c.world.x0, x0 - 2000) / 10; y0 = std::max(c.world.y0, y0 - 2000) / 10; x1 = std::min(c.world.x1, x1 + 2000) / 10; y1 = std::min(c.world.y1, y1 + 2000) / 10;
     FineErosion m; m.s.river = 1; m.s.name = "export river";
+    if (const char* q = getenv("PROBE_STEPS")) sscanf(q, "%d,%d,%d", &mv.steps, &m.s.steps, &m.s.sweeps); // PROBE: the test's settings
     FineInputs in = FineInputs::Of(r, c); in.move = &mv;
     if (!m.load(in, x0, y0, (int)(x1 - x0) + 1, (int)(y1 - y0) + 1, c.seed, c.threads)) return false;
     m.run();
+    if (const char* path = getenv("PROBE_DUMP")) { // PROBE: the reach's box as the pass left it
+        m.pond(); const std::vector<int32_t> wa = m.water(); std::vector<int32_t> out(m.h.size(), INT32_MIN);
+        for (const auto& a : m.left) if (a.type == FineErosion::kOut) out[a.g] = a.level;
+        FILE* f = fopen(path, "wb"); const int32_t box[4] = { (int32_t)x0, (int32_t)y0, m.bw, m.bh }; fwrite(box, 4, 4, f);
+        auto put = [&](auto&& at) { for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const int32_t v = at((size_t)(m.by + y) * m.W + m.bx + x); fwrite(&v, 4, 1, f); } };
+        put([&](size_t c) { return m.h[c]; }); put([&](size_t c) { return m.first[c]; }); put([&](size_t c) { return wa[c]; }); put([&](size_t c) { return m.lakes[c]; });
+        put([&](size_t c) { return m.area[c]; }); put([&](size_t c) { return (int32_t)m.type[c]; }); put([&](size_t c) { return (int32_t)(m.label[c] == m.mine_); }); put([&](size_t c) { return out[c]; });
+        put([&](size_t c) { return in.Wa->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); }); put([&](size_t c) { return in.De->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); }); fclose(f);
+        printf("PROBE mv.steps %d steps %d sweeps %d mouths %d bed %d sides %d\n", mv.steps, m.s.steps, m.s.sweeps, m.s.mouths, m.s.bed, m.s.sides);
+    }
     for (size_t k = 0; k + 1 < m.river.line.size(); ++k) if (m.river.line[k + 1].z > m.river.line[k].z) { printf("export: the river's level rises\n"); return false; }
     std::vector<int32_t> level(m.h.size(), INT32_MIN), water = m.water();
     for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
