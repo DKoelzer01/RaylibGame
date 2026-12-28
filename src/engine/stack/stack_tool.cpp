@@ -1691,6 +1691,7 @@ TEST(Stack, LastWindow) {
     const int64_t world = EnvInt("RAYLIBGAME_STACK_KM", 24) * 1000;
     Cure cure; cure.jitter = 400; cure.refine = 1;
     Cure ref = cure; ref.whole = 1;
+    cure.clip = EnvInt("RAYLIBGAME_STACK_CLIP", 0); // nodes of the parent level (experiment)
     Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 1234);
     if (world < 100000) {
         const Result r = stack::Run(WideStack(100), cfg);
