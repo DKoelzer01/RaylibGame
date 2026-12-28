@@ -523,6 +523,28 @@ void PrintLines(ScenarioCtx& c) {
                    g.floorM + BodyTop(h, x, y) - g.level, rel(b.surfM), lo[q] > 1e8f ? -999.0 : rel(lo[q]), hi[q] < -1e8f ? -999.0 : rel(hi[q]), (int)m.drawn[q], v.loaded ? (int)(*v.loaded)[q] : 1);
         }
     printf("P6504S +%d walls in the area %d, in the mesh %d; level %.3f floor %.3f kI %d kJ %d window origin %d %d view origin %d %d\n", Since(), walls, m.walls, g.level, floorNow, g.kI, g.kJ, ox, oy, v.originX, v.originY);
+    // the mesh near the hole in body-local metres, with the camera of the picture: per triangle 3 x (pos, normal), wall flag
+    s0surface::Source fr;
+    fr.radius = v.anchor.radius; fr.floorRadius = v.floorRadius;
+    fr.east = v.anchor.east; fr.north = v.anchor.north; fr.up = v.anchor.up;
+    fr.originX = ((double)v.originX - 0.5 * v.regionNx) * f.cellM;
+    fr.originY = ((double)v.originY - 0.5 * v.regionNy) * f.cellM;
+    std::ofstream o(kOut + "/mesh" + std::to_string(Since()) + ".txt");
+    const Vector3 eye = At(c, -5.0f, -5.0f, g.level - g.bed + 22.0), target = At(c, 0.0f, 0.0f, 0.0);
+    o.precision(10);
+    o << eye.x << " " << eye.y << " " << eye.z << " " << target.x << " " << target.y << " " << target.z << " " << c.world.camera.fovy << "\n";
+    for (const auto& t : m.tiles)
+        for (int k = t.first; k + 2 < t.first + t.top + t.walls * 6; k += 3) {
+            const auto& a = m.verts[k];
+            if (std::abs(a.x / f.cellM + ox - g.kI) > 45 || std::abs(a.y / f.cellM + oy - g.kJ) > 45) continue;
+            o << (k >= t.first + t.top ? 1 : 0);
+            for (int n = 0; n < 3; ++n) {
+                const auto& p = m.verts[k + n];
+                const DVec3 q = s0surface::Local(fr, p.x, p.y, p.z);
+                o << " " << q.x << " " << q.y << " " << q.z << " " << p.nx << " " << p.ny << " " << p.nz << " " << p.x / f.cellM + ox - g.kI - 0.5 << " " << p.y / f.cellM + oy - g.kJ - 0.5 << " " << floorNow + p.z - g.level;
+            }
+            o << "\n";
+        }
     fflush(stdout);
 }
 
@@ -530,14 +552,25 @@ void PrintLines(ScenarioCtx& c) {
 bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
     if (g.viewT < 0) g.viewT = c.t;
-    if (c.t - g.viewT < 0.25 || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
-    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + ".png";
+    const bool diag = s0surface::gDiagFlatNormals || s0surface::gNoWindowTilesForTest;
+    if (c.t - g.viewT < (diag ? 2.0 : 0.25) || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
+    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + (s0surface::gDiagFlatNormals ? "_flatnormals" : s0surface::gNoWindowTilesForTest ? "_nosurface" : "") + ".png";
     Image img = LoadImageFromScreen();
     ExportImage(img, file.c_str());
     UnloadImage(img);
     printf("D6504V picture %s taken at +%d\n", file.c_str(), Since());
     g.viewT = -1;
-    if (std::getenv("RAYLIBGAME_6504_PRINT")) { PrintLines(c); g.stop = true; return false; }
+    if (std::getenv("RAYLIBGAME_6504_PRINT")) {
+        static int phase = 0;
+        if (phase == 0) PrintLines(c);
+        g.view = 0;
+        g.viewT = -1;
+        ++phase;
+        s0surface::gDiagFlatNormals = phase == 1;
+        s0surface::gNoWindowTilesForTest = phase == 2;
+        if (phase == 3) g.stop = true;
+        return false;
+    }
     if (++g.view < 4) return false;
     g.view = 0;
     return true;

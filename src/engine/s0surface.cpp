@@ -711,6 +711,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         }
         n = Vector3Normalize(n);
         v.nx = n.x; v.ny = n.y; v.nz = n.z;
+        if (gDiagFlatNormals) { v.nx = v.ny = 0; v.nz = 1; }
         return v;
     };
 
@@ -734,6 +735,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
         v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
+        if (gDiagFlatNormals) { v.nx = v.ny = 0; v.nz = 1; }
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
         v.velX = c.velX;

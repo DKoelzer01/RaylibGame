@@ -133,6 +133,7 @@ struct Falls {
 Falls WindowFalls();
 // Once a frame, after the water passes: under s0world::DrawOn tells s0world (SetShown) whether the window was drawn.
 void EndFrame();
+inline bool gDiagFlatNormals = false; // (#6504, throwaway) every top normal straight up
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 
 // Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
