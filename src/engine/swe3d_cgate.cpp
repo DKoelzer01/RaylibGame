@@ -323,15 +323,17 @@ bool CGate::restore(Cells& c, StateIn& r) {
 }
 
 void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t countedUm, int64_t countedMostUm) {
-    static int64_t tiles0 = 0, refused0 = 0;
+    static int64_t tiles0 = 0, refused0 = 0, kept0 = 0;
+    const int64_t kept = gPrintStats.kept.load();
     const int64_t tiles = gPrintStats.tiles.load(), refused = gPrintStats.refused.load();
-    std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; "
+    std::printf("D6504C tick %lld: cap30 raise %.3f m in %d cols, counted %.3f m3 (most %.3f m); cell cap: tiles refused %lld edits refused %lld, peak %lld of %lld; kept in 2D by choice %lld (this process: tiles refused %lld, edits refused %lld, kept %lld tile-ticks); "
                 "boxes stepped %lld substeps %lld solver rounds %lld (decisions still open after 3 in %lld substeps) sweeps %lld most %lld full-changes %lld unconverged %lld left %.0f um overfill %.0f um; open most %lld (%.4f %% of wet cells); films most %lld (%lld um) in %lld substeps, face above to %lld mm/s, sets the step in %lld\n",
                 (long long)tick, raiseMostUm * 1e-6, raisedCols, countedUm * 1e-6, countedMostUm * 1e-6, (long long)(tiles - tiles0), (long long)(refused - refused0),
-                (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(), (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
+                (long long)gPrintStats.peak.load(), (long long)gPrintStats.cap.load(),
+                (long long)(kept - kept0), (long long)tiles, (long long)refused, (long long)kept, (long long)gTick.boxes, (long long)gTick.substeps, (long long)gTick.rounds, (long long)gTick.pending, (long long)gTick.sweeps,
                 (long long)gTick.sweepsMost, (long long)gTick.fullChanges, (long long)gTick.unconverged, (double)gTick.leftUm, (double)gTick.overUm,
                 (long long)gTick.openMost, gTick.openPpm * 1e-4, (long long)gTick.films, (long long)gTick.filmUm, (long long)gTick.filmSubs, (long long)gTick.filmMmS, (long long)gTick.filmDtSubs);
-    tiles0 = tiles; refused0 = refused;
+    tiles0 = tiles; refused0 = refused; kept0 = kept;
     if (!gSolve.boxes.empty()) {
         static int64_t ticks = 0;
         static double sum = 0, worst = -1;

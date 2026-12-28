@@ -55,7 +55,7 @@ TierMask::TierMask(int nx_, int ny_, const TierConfig& c) : cfg(c), nx(std::max(
     tierV.assign(n, 0); whyV.assign(n, 0); pendV.assign(n, 0);
     ageV.assign(n, 0); steadyV.assign(n, 0); k1V.assign(n, 0); fallV.assign(n, 0); baseSpeedV.assign(n, 0); changesV.assign(n, 0);
     lastEventV.assign(n, INT64_MIN / 2); lastChangeV.assign(n, INT64_MIN / 2);
-    cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cNeed.assign(n, 0); cSpd.assign(n, 0);
+    cWhy.assign(n, 0); cCalm.assign(n, 1); cK1.assign(n, 0); cNeed.assign(n, 0); cSpd.assign(n, 0); cFall.assign(n, 0);
 }
 
 int TierMask::count(Tier w) const {
@@ -166,6 +166,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
     const int x0 = (t % tx) * S, y0 = (t / tx) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
     uint8_t why = 0, calm = 1, k1face = 0, need = 0;
     int32_t spd = 0;
+    int64_t fall = 0;
     const ColumnProbe* own = P.block(t);   // (#4903) this tile's block (nullptr: dry); a column beside it from the store
     auto at = [&](int i, int j) -> ColumnProbe {
         if (own && i >= x0 && i < x1 && j >= y0 && j < y1) return own[(size_t)(j - y0) * (x1 - x0) + (i - x0)];
@@ -212,6 +213,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
         if (db > cfg.fallDropUm && up.depthUm >= cfg.fallMinDepthUm && dn.bedUm < up.bedUm && (int64_t)up.depthUm * uu > cfg.fallMinQE9 &&
             (__int128)uu * uu * 2 * db * 100 > (__int128)981 * cfg.throwPermilleDx * cfg.throwPermilleDx * cfg.cellMm * cfg.cellMm) {
             why |= WhyG2;
+            fall = std::max(fall, ((int64_t)up.depthUm * uu / 1000) * (db / 1000));   // (#6588) discharge x drop
         }
         if (dn.depthUm >= cfg.wetUm && !src) {
             const int64_t dh = dn.depthUm - up.depthUm;
@@ -232,7 +234,7 @@ void TierMask::scanTile(int t, const ProbeStore& P) {
             const ColumnProbe a = at(i, j), b = at(i, j + 1);
             face(a, b, a.vMmS, b.vMmS);
         }
-    cWhy[t] = why; cCalm[t] = calm; cK1[t] = k1face; cNeed[t] = need; cSpd[t] = spd;
+    cWhy[t] = why; cCalm[t] = calm; cK1[t] = k1face; cNeed[t] = need; cSpd[t] = spd; cFall[t] = fall;
 }
 
 TierDecision TierMask::decide(int64_t tick, const std::vector<ColumnProbe>& P, const std::vector<uint8_t>* changed) {
@@ -1096,7 +1098,7 @@ int64_t Hybrid::regionCells(const std::vector<Rect>& tr) const {
 }
 
 std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, const std::vector<uint8_t>& closing, std::vector<Rect>& held,
-                                         int& refused) const {
+                                         int& refused, const std::vector<uint8_t>& loose) const {
     const int S = mask.config().tileSize, TX = mask.tilesX();
     std::vector<uint8_t> is3 = is3In, isHeld(boxes.size(), 0);
     held.clear();
@@ -1107,6 +1109,8 @@ std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, cons
         if (closing[b]) {                                 // its own tiles go; one promoted this tick was never in it
             for (int y = q.y0; y <= q.y1; ++y)
                 for (int x = q.x0; x <= q.x1; ++x) is3[y * TX + x] = 0;
+        } else if (!loose.empty() && loose[b]) {          // (#6588) no hold: it is what is3 says
+            isHeld[b] = 1;
         } else if (tickN - boxes[b].grownAt < mask.config().regionHoldTicks) {
             isHeld[b] = 1;                                // active within the hold: keeps its rectangle
             held.push_back(q);
@@ -1135,11 +1139,14 @@ std::vector<Hybrid::Rect> Hybrid::settle(const std::vector<uint8_t>& is3In, cons
 // by one, in tile order, each if the region then fits; boxes steady for capCloseTicks close for it, the longest-steady
 // first, unless even all of them would not make room. refusedT: the tiles left out. Boxes over the cap by themselves (their
 // water rose): the steady ones close, then the others, the longest without a trigger first, but none with water 2D cannot hold.
-void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const {
+void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& loose, std::vector<uint8_t>& refusedT,
+                       std::vector<uint8_t>& keptT) const {
     const int TX = mask.tilesX(), TY = mask.tilesY();
     const int64_t cap = mask.config().maxCells3;
     std::vector<uint8_t> todo(is3.size(), 0);
     refusedT.assign(is3.size(), 0);
+    keptT.assign(is3.size(), 0);
+    loose.assign(boxes.size(), 0);
     for (size_t t = 0; t < is3.size(); ++t)
         if (is3[t] && mask.tier((int)t) == Tier::D2) { todo[t] = 1; is3[t] = 0; }
     std::vector<size_t> steady;                           // boxes that may go, the longest-steady first
@@ -1152,7 +1159,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
     auto fits = [&](const std::vector<uint8_t>& with, int64_t limit) {
         std::vector<uint8_t> c = closing;
         for (size_t s = 0;; ++s) {
-            if (regionCells(settle(with, c, held, dummy)) <= limit) { closing = c; return true; }
+            if (regionCells(settle(with, c, held, dummy, loose)) <= limit) { closing = c; return true; }
             while (s < steady.size() && c[steady[s]]) ++s;
             if (s >= steady.size()) return false;
             c[steady[s]] = 1;
@@ -1174,27 +1181,125 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             for (size_t b : steady) closing[b] = 1;
         steady.clear();
     }
-    std::vector<int> group, stack;
-    for (int t0 = 0; t0 < TX * TY; ++t0) {
-        if (!todo[t0]) continue;
-        group.clear();
-        stack.assign(1, t0);
-        todo[t0] = 0;
-        while (!stack.empty()) {
-            const int t = stack.back();
-            stack.pop_back();
-            group.push_back(t);
-            for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
-                for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a)
-                    if (todo[b * TX + a]) { todo[b * TX + a] = 0; stack.push_back(b * TX + a); }
+    const int S = mask.config().tileSize;
+    const int64_t join = cap - cap / 10;
+    // (#6588) the events first, on the tiles of their own columns. mine: those tiles, also the ones already 3D
+    std::vector<uint8_t> mine(is3.size(), 0);
+    std::vector<size_t> falls;                            // boxes that may be dropped for an event: a fall's, no roof
+    for (size_t b = 0; b < boxes.size() && !mask.lastEdits().empty(); ++b) {
+        const Rect& r = boxes[b].r;
+        bool fall = false, may = !closing[b];
+        for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
+            for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) {
+                fall = fall || (mask.why(y * TX + x) & WhyG2);
+                may = may && !mask.needs3D(y * TX + x);
+            }
+        for (int j = r.y0; j < r.y1 && fall && may; ++j)
+            for (int i = r.x0; i < r.x1 && may; ++i) may = !probes.at(i, j).hidden && probes.at(i, j).lidUm == INT64_MAX;
+        if (fall && may) falls.push_back(b);
+    }
+    std::stable_sort(falls.begin(), falls.end(), [&](size_t a, size_t b) { return boxes[a].grownAt < boxes[b].grownAt; });
+    // the 8-connected groups of todo's tiles that pass `in`, in tile order
+    auto groups = [&](auto&& in, auto&& fn) {
+        std::vector<int> group, stack;
+        for (int t0 = 0; t0 < TX * TY; ++t0) {
+            if (!todo[t0] || !in(t0)) continue;
+            group.clear();
+            stack.assign(1, t0);
+            todo[t0] = 0;
+            while (!stack.empty()) {
+                const int t = stack.back();
+                stack.pop_back();
+                group.push_back(t);
+                for (int b = std::max(0, t / TX - 1); b <= std::min(TY - 1, t / TX + 1); ++b)
+                    for (int a = std::max(0, t % TX - 1); a <= std::min(TX - 1, t % TX + 1); ++a)
+                        if (todo[b * TX + a] && in(b * TX + a)) { todo[b * TX + a] = 0; stack.push_back(b * TX + a); }
+            }
+            fn(group);
         }
+    };
+    // the tiles of the groups that hold a fall: only there, or with a fall's box standing, are the events served apart
+    std::vector<uint8_t> byFall(is3.size(), falls.empty() ? 0 : 1);
+    if (!mask.lastEdits().empty()) {
+        const std::vector<uint8_t> was = todo;
+        groups([](int) { return true; }, [&](const std::vector<int>& group) {
+            bool fall = false;
+            for (int t : group) fall = fall || (mask.why(t) & WhyG2);
+            for (int t : group) byFall[t] = byFall[t] || fall;
+        });
+        todo = was;
+    }
+    for (const TierMask::Edit& e : mask.lastEdits()) {
+        std::vector<int> own;
+        bool asks = false, apart = false;
+        for (int y = std::max(0, e.j0) / S; y <= std::min(g.ny() - 1, e.j1) / S; ++y)
+            for (int x = std::max(0, e.i0) / S; x <= std::min(g.nx() - 1, e.i1) / S; ++x) {
+                const int t = y * TX + x;
+                if (!todo[t] && !is3[t]) continue;
+                own.push_back(t);
+                asks = asks || todo[t];
+                apart = apart || byFall[t];
+            }
+        if (!apart) continue;                             // no fall in play: with its group, below
+        std::vector<uint8_t> with = is3;
+        for (int t : own) with[t] = 1;
+        if (asks) {
+            const std::vector<uint8_t> was = loose;
+            std::vector<size_t> took;
+            // the region with the boxes of `loose` cut down to the events' tiles
+            auto without = [&] {
+                std::vector<uint8_t> w = is3;
+                for (size_t b : took) {
+                    if (!loose[b]) continue;
+                    const Rect& r = boxes[b].r;
+                    for (int y = r.y0 / S; y <= (r.y1 - 1) / S; ++y)
+                        for (int x = r.x0 / S; x <= (r.x1 - 1) / S; ++x) w[y * TX + x] = mine[y * TX + x];
+                }
+                for (int t : own) w[t] = 1;
+                return w;
+            };
+            bool ok = fits(with, join);
+            for (size_t b : falls) {
+                if (ok) break;
+                if (loose[b]) continue;
+                loose[b] = 1;
+                took.push_back(b);
+                with = without();
+                ok = fits(with, join);
+            }
+            for (size_t b : took) {                       // a box whose room is not needed stays
+                if (!ok) break;
+                loose[b] = 0;
+                std::vector<uint8_t> w = without();
+                if (fits(w, join)) with = std::move(w);
+                else loose[b] = 1;
+            }
+            if (!ok) {
+                loose = was;
+                for (int t : own)
+                    if (todo[t]) refusedT[t] = 1, todo[t] = 0;
+                continue;
+            }
+        }
+        is3 = std::move(with);
+        for (int t : own) mine[t] = 1, todo[t] = 0;
+    }
+    auto whole = [&](const std::vector<int>& group) {
         std::vector<uint8_t> with = is3;
         for (int t : group) with[t] = 1;
-        if (fits(with, cap - cap / 10)) is3 = std::move(with);
-        else for (int t : group) refusedT[t] = 1;
-        if (std::getenv("RAYLIBGAME_6504_CAP") && refusedT[group[0]]) { // (14073 p.2) print only: each refused group once
+        if (!fits(with, join)) return false;
+        is3 = std::move(with);
+        return true;
+    };
+    auto say = [&](const std::vector<int>& group) { // (#6504, 14073 p.2) print only: each group refused or kept in 2D once
+        if (!std::getenv("RAYLIBGAME_6504_CAP")) return;
+        int ref = 0, kpt = 0;
+        for (int t : group) ref += refusedT[t], kpt += keptT[t];
+        if (ref || kpt) {
+            std::vector<uint8_t> with = is3;
+            for (int t : group) with[t] = 1;
             std::vector<uint8_t> c = closing;
-            const int64_t without = regionCells(settle(is3, c, held, dummy)), withIt = regionCells(settle(with, c, held, dummy));
+            const int64_t without = regionCells(settle(is3, c, held, dummy, loose)), withIt = regionCells(settle(with, c, held, dummy, loose));
             int x0 = TX, x1 = -1, y0 = TY, y1 = -1, why = 0, roofed = 0;
             for (int t : group) {
                 x0 = std::min(x0, t % TX); x1 = std::max(x1, t % TX); y0 = std::min(y0, t / TX); y1 = std::max(y1, t / TX);
@@ -1203,14 +1308,14 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             }
             const int S = mask.config().tileSize;
             char b[256];
-            std::snprintf(b, sizeof b, "%zu tiles, columns x %d..%d y %d..%d, why %#x, roofed %d; region %lld cells without it, %lld with it, limit %lld",
-                          group.size(), x0 * S, x1 * S + S - 1, y0 * S, y1 * S + S - 1, why, roofed, (long long)without, (long long)withIt, (long long)(cap - cap / 10));
+            std::snprintf(b, sizeof b, "%zu tiles (%d refused, %d kept by choice), columns x %d..%d y %d..%d, why %#x, roofed %d; region %lld cells without it, %lld with it, limit %lld",
+                          group.size(), ref, kpt, x0 * S, x1 * S + S - 1, y0 * S, y1 * S + S - 1, why, roofed, (long long)without, (long long)withIt, (long long)(cap - cap / 10));
             static std::mutex m;
             static std::set<std::string> seen;
             const std::string key = std::to_string(group.size()) + " " + std::to_string(x0) + " " + std::to_string(y0) + " " + std::to_string(x1) + " " + std::to_string(y1);
             std::lock_guard<std::mutex> lock(m);
             if (seen.insert(key).second) {
-                std::printf("D6504P tick %lld refused group: %s\n", (long long)tickN, b);
+                std::printf("D6504P tick %lld group left in 2D: %s\n", (long long)tickN, b);
                 std::string tiles;
                 for (int t : group) {
                     double deep = 0; int wet = 0, hidden = 0;
@@ -1225,7 +1330,50 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
                 std::printf("D6504P   tiles (first column; why bits; wet columns; hidden-water columns; deepest m):%s\n", tiles.c_str());
             }
         }
-    }
+    };
+    groups([&](int t) { return (mask.why(t) & WhyEvent) && byFall[t]; }, [&](const std::vector<int>& group) {
+        if (!whole(group))
+            for (int t : group) refusedT[t] = !is3[t];
+        say(group);
+    });
+    groups([](int) { return true; }, [&](const std::vector<int>& group) {
+        if (whole(group)) return;
+        bool fall = false;
+        for (int t : group) fall = fall || (mask.why(t) & WhyG2);
+        if (!fall) {
+            for (int t : group) refusedT[t] = 1;
+            say(group);
+            return;
+        }
+        // what has a trigger of its own, each with its halo: first what is no fall (a roof, airborne water), then the falls
+        std::vector<int> seeds;
+        for (int t : group)
+            if (mask.why(t) & (WhyG1 | WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) seeds.push_back(t);
+        std::sort(seeds.begin(), seeds.end(), [&](int a, int b) {
+            const bool fa = mask.why(a) & WhyG2, fb = mask.why(b) & WhyG2;
+            if (fa != fb) return fb;
+            if (mask.fallStrength(a) != mask.fallStrength(b)) return mask.fallStrength(a) > mask.fallStrength(b);
+            return a < b;
+        });
+        std::vector<uint8_t> in(is3.size(), 0);
+        for (int t : group) in[t] = 1;
+        const int halo = mask.config().halo;
+        for (int s : seeds) {
+            if (is3[s]) continue;
+            std::vector<int> unit;
+            bool back = false;                            // left 3D a short while ago (its box grew over the cap, or went)
+            for (int b = std::max(0, s / TX - halo); b <= std::min(TY - 1, s / TX + halo); ++b)
+                for (int a = std::max(0, s % TX - halo); a <= std::min(TX - 1, s % TX + halo); ++a)
+                    if (in[b * TX + a]) {
+                        unit.push_back(b * TX + a);
+                        back = back || tickN - mask.lastChange(b * TX + a) < mask.config().regionHoldTicks;
+                    }
+            if (!back) whole(unit);                       // else it would open and close in turn
+        }
+        for (int t : group) keptT[t] = !is3[t];
+        say(group);
+    });
+
 }
 
 // (pass n; #4176: rows; #6092: parts) see swe_tier.h
@@ -1399,7 +1547,7 @@ void Hybrid::evaluate() {
                 if (mask.why(y * TX + x) & (WhyG2 | WhyK1 | WhyK2 | WhyK3 | WhyAir)) b.grownAt = tickN;
     }
     // (#4176) a box steady for steadyCloseTicks goes, whatever its step; not while a tile beside it promotes (it would grow)
-    std::vector<uint8_t> closing(boxes.size(), 0), refusedT;
+    std::vector<uint8_t> closing(boxes.size(), 0), loose, refusedT, keptT;
     const TierConfig& tc = mask.config();
     for (size_t b = 0; b < boxes.size(); ++b) {
         watchSteady(boxes[b]);
@@ -1419,7 +1567,7 @@ void Hybrid::evaluate() {
     for (int t = 0; t < TX * TY && !grows; ++t) grows = is3[t] && mask.tier(t) == Tier::D2;
     if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0)) {
         const std::vector<uint8_t> timed = closing;
-        capRegion(is3, closing, refusedT);
+        capRegion(is3, closing, loose, refusedT, keptT);
         for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
         for (const auto& [q, m] : cellars) { // (#6427) the cap takes its box: the water is held, not merged
             const int i = (int)(q % nx), j = (int)(q / nx), b = boxAt(i, j);
@@ -1429,7 +1577,7 @@ void Hybrid::evaluate() {
                 break;
             }
         }
-        tr = settle(is3, closing, held, stepRefused);
+        tr = settle(is3, closing, held, stepRefused, loose);
     }
     nShrinkRefused += stepRefused;
     for (size_t b = 0; b < boxes.size(); ++b)
@@ -1453,6 +1601,7 @@ void Hybrid::evaluate() {
         if (!want && now) d.demote.push_back(t);
     }
     for (int t = 0; t < (int)refusedT.size(); ++t) gPrintStats.tiles += refusedT[t] && !inR(t); // (#6588) print only: tile-ticks
+    for (int t = 0; t < (int)keptT.size(); ++t) gPrintStats.kept += keptT[t] && !inR(t);
     if (!refusedT.empty())
         for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
             bool out = false;
@@ -4975,6 +5124,71 @@ TEST(SweHybrid, EditOverTheCapLandsOn2D) {
     EXPECT_EQ(h->totalUm(), tot2 + put);
     EXPECT_EQ(h->worstLedgerUm(), 0);
     EXPECT_EQ(h->seamErrorUm(), 0);
+}
+
+// (#6588) A river with a 1.5 m fall every 48 columns, one group of fall tiles far over maxCells3: its strongest falls go 3D
+// within the cap and stay; a dig in the bank beside it, after they did, opens its box and is not refused.
+TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
+    constexpr int kNx = 448, kNy = 48, kStep = 48, kDigI = 200, kDigJ = 30;
+    auto run = [](JobSystem* js, bool print) {
+        const int steps = (kNx - 1) / kStep;
+        Terrain3 t(kNx, kNy, (int)(1.5 * steps) + 10);
+        auto bed = [&](int i, int j) { return 2 + 1.5 * (steps - i / kStep) + (j >= 20 && j < 28 ? 0.0 : 3.0); };
+        for (int j = 0; j < kNy; ++j)
+            for (int i = 0; i < kNx; ++i) t.setBedUm(i, j, (int64_t)std::llround(1e6 * bed(i, j)));
+        Config c2;
+        c2.tileSize = 16;
+        c2.edge[East] = Edge::ManningOutflow;
+        c2.edgeSlopeE6[East] = 20000;
+        TierConfig tc;
+        tc.plainIn2D = true;
+        tc.fallTicks = 40;
+        Hybrid h(c2, Config3{}, t, tc);
+        h.setJobs(js);
+        for (int j = 20; j < 28; ++j) {
+            for (int i = 0; i < kNx; ++i) h.setDepthUm(i, j, 500000);
+            h.setSourceMm3s(1, j, 800000000);
+        }
+        h.evaluate();
+        auto threeD = [&] {
+            std::vector<uint8_t> v;
+            for (int n = 0; n < h.mask.tileCount(); ++n) v.push_back(h.mask.tier(n) == Tier::D3);
+            return v;
+        };
+        const int64_t kept0 = gPrintStats.kept.load();
+        for (int k = 0; k < 600; ++k) h.tick();
+        const int before = h.boxCount();
+        EXPECT_GT(before, 0) << "some falls are served";
+        EXPECT_GT(gPrintStats.kept.load(), kept0) << "and not all: more than the cap holds";
+        EXPECT_LE(h.cells3(), tc.maxCells3);
+        h.receiveDrop(kDigI, kDigJ, kDigI, kDigJ, 0);
+        std::vector<uint8_t> was;
+        int dropped = 0;
+        for (int k = 0; k < 300; ++k) {                          // inside the 10 s hold of the dig's box
+            h.tick();
+            EXPECT_LE(h.cells3(), tc.maxCells3) << "tick " << k;
+            if (k >= 10) {
+                EXPECT_GE(h.boxAt(kDigI, kDigJ), 0) << "the box at the dig, tick " << k;
+                const std::vector<uint8_t> now = threeD();
+                for (size_t n = 0; n < was.size(); ++n) dropped += was[n] && !now[n];
+                was = now;
+            }
+        }
+        EXPECT_EQ(h.capRefusedEdits(), 0);
+        EXPECT_EQ(dropped, 0) << "a tile served stays served";
+        EXPECT_EQ(h.worstLedgerUm(), 0);
+        EXPECT_EQ(h.massErrorUm(), 0);
+        EXPECT_EQ(h.seamErrorUm(), 0);
+        EXPECT_EQ(h.stateHash(), h.stateHashFull());
+        if (print)
+            std::printf("[ swe hybrid ] falls over the cap: %d boxes before the dig, %d after, %lld cells, %lld closed for room, refused %lld\n",
+                        before, h.boxCount(), (long long)h.cells3(), (long long)h.capCloses(), (long long)h.capRefusedEdits());
+        return h.stateHash();
+    };
+    JobSystem js4(4), js16(16);
+    const uint64_t a = run(nullptr, true);
+    EXPECT_EQ(run(&js4, false), a) << "4 threads against 1";
+    EXPECT_EQ(run(&js16, false), a) << "16 threads against 1";
 }
 
 // (#4176) A study, skipped unless SWE_BOX_COST is set: what a tick of one 48 x 48 box costs by its layers and its water's

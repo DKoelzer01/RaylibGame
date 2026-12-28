@@ -382,6 +382,7 @@ void Finish(const std::string& verdict, const std::string& reason) {
         for (const std::string& l : { std::string(TextFormat("3D cells, peak %lld (cap %lld)", (long long)swe::gPrintStats.peak.load(), (long long)cap)),
                                       std::string(TextFormat("edits refused by the cell limit %lld", (long long)swe::gPrintStats.refused.load())),
                                       std::string(TextFormat("tiles refused by the cell limit %lld tile-ticks", (long long)swe::gPrintStats.tiles.load())),
+                                      std::string(TextFormat("tiles of falls kept in 2D by choice %lld tile-ticks", (long long)swe::gPrintStats.kept.load())),
                                       std::string(TextFormat("water booked by terrain or roof changes: out %.3f m^3, in %.3f m^3",
                                                              (double)swe::gPrintStats.outUm.load() * 1e-6, (double)swe::gPrintStats.inUm.load() * 1e-6)) }) {
             R.notes.push_back(l);
