@@ -65,6 +65,9 @@ struct FineSettings {
                         // draws, no fewer beads. 2: over the chosen neighbour and the better one beside it, by their weighted slopes
     int corner = 2000;     // a draw of this area (m2) and more that runs diagonally wears the lower of the two nodes it passes between
                         // down to its own bed. 0: off. A channel is a cell wide, and between two diagonal cells it is not (the beads)
+    int cornerPass = 0; // 1: that wear is a pass of its own after the cut: it reads the heights as the cut left them, and a node between several
+                        // draws goes down to the lowest. So the order among nodes at one level changes nothing, which a graphics card needs
+                        // (board 14064). 0: in the middle of the cut, where nodes that come later see it
     int outlet = 40;    // a hollow left at the end runs over: the water cuts its rim down along the way it leaves, if lower ground lies within so
                         // many nodes; else it stays, a pond. And what creep brings into a stream (`stream`) after the last cut, the
                         // stream carries off. 0: off (up to 70 dry hollows over 1 m a 20 km square, most of them where the closing sweeps had dammed a stream)
@@ -139,6 +142,7 @@ struct FineErosion {
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
     uint64_t seed = 0; int threads = 1; bool backwards = false;
+    bool mixed = false; // a test's: in the steps, nodes at one level of the flood are taken in another order
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
     int fx = 0, fy = 0, fw = 0, fh = 0;       // the finished ground, closing sweeps and all: the box; pond() grows it
@@ -567,6 +571,7 @@ struct FineErosion {
         std::vector<uint8_t> seen(N);
         std::vector<int32_t> fifo(N);
         order.resize(N);
+        std::vector<std::pair<int32_t, int32_t>> corners; // cornerPass: the draw's node, then the node to dig and how far down
         auto faceOf = [&](int32_t c) { auto at = [&](int o) { return (int64_t)(ty[o] == kNone ? z[c] : z[o]); }; return std::max(std::abs(at(c + 1) - at(c - 1)), std::abs(at(c + w) - at(c - w))); };
         const int perStep = std::max(1, s.sweeps / std::max(1, s.steps)), all = perStep * s.steps;
         std::vector<int32_t> creepAt(1201); for (int v = 0; v <= 1200; ++v) creepAt[v] = (int32_t)creepOf(v, 0, all); // by hardness
@@ -681,6 +686,7 @@ struct FineErosion {
                     }
                 }
             }
+            if (mixed && step < s.steps) std::sort(order.begin(), order.begin() + (ptrdiff_t)n, [&](int32_t a, int32_t b) { const uint32_t p = Hash32((uint64_t)a), q = Hash32((uint64_t)b); return fill[a] != fill[b] ? fill[a] < fill[b] : p != q ? p < q : a < b; });
             double t1 = mine(); t[1] += t1 - t0; t0 = t1;
             // where each node drains, then the rain
             for (int32_t c : cells) {
@@ -736,6 +742,7 @@ struct FineErosion {
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
+            corners.clear();
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
@@ -748,12 +755,19 @@ struct FineErosion {
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
+                    if (s.cornerPass) { corners.push_back({ c, 0 }); continue; }
                     const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
                     const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
                     if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
                     lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
                 }
             }
+            for (auto& [c, to] : corners) { // cornerPass: all is read first, then the lowest dig of a node counts
+                const int step = r1[c] - c, dx = r1[c] % w - c % w, a = c + dx, b = c + step - dx, from = c; c = -1; if (!dx || step == dx) continue;
+                const int low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
+                if (ty[a] != kNone && ty[b] != kNone && ty[low] == kLand && z[low] > z[from]) { c = low; to = z[from]; }
+            }
+            for (const auto& [c, to] : corners) if (c >= 0 && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
             // slides and creep, from old values
             refresh();
@@ -1324,7 +1338,7 @@ inline void Fine(const Tile& t) {
     }
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
-    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11]; m.s.cornerPass = t.set[12];
     m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.run();
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
@@ -1341,7 +1355,7 @@ inline Layer FineLayer() {
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
-    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear }, { "cornerpass", s.cornerPass } };
     return l;
 }
 

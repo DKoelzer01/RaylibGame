@@ -258,6 +258,25 @@ TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
     SweepVectors() = was;
 }
 
+// With the corner wear as a pass of its own, nodes at one level of the flood may be worked in any order in the steps; in the
+// middle of the cut they may not (else this test would test nothing). `outlet` is off: the hollows at the end run in order.
+TEST(Stack, CornerPassHasNoOrder) {
+    Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    const FineInputs in = FineInputs::Of(r, c);
+    for (const int pass : { 1, 0 }) {
+        FineErosion m[2];
+        for (int k = 0; k < 2; ++k) {
+            m[k].s.box = 4000; m[k].s.atX = m[k].s.atY = 7500; m[k].s.outlet = 0; m[k].s.cornerPass = pass; m[k].mixed = k;
+            ASSERT_TRUE(m[k].load(in, c)); m[k].run();
+        }
+        ASSERT_FALSE(m[0].units.empty());
+        if (pass) { EXPECT_EQ(m[0].h, m[1].h); EXPECT_EQ(m[0].sed, m[1].sed); EXPECT_EQ(m[0].area, m[1].area); }
+        else EXPECT_NE(m[0].h, m[1].h);
+    }
+}
+
 // The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
 TEST(Stack, JoinedStageSameBits) {
     Config c = Small(256, 4, Order::Forward);
