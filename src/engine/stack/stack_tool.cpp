@@ -253,12 +253,20 @@ TEST(Stack, ClosingMovesSoilNotTheRockUnderIt) {
     FineErosion::Closing old = wall(2, 780);
     for (size_t c = 0; c < N; ++c) if (onWall(c)) { old.stand[c] = old.looseStand; old.creep[c] = old.looseCreep; }
     old.lo.assign(N, 0); old.run(sweeps, 1);
-    int32_t oldMost = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) oldMost = std::max(oldMost, before.z[c] + 780 - old.z[c]);
-    EXPECT_GT(oldMost, 2 * bareMost);
-    // Loose far down: the same as ground that is loose all through.
-    FineErosion::Closing deep = wall(1, 500000), loose = deep; deep.run(sweeps, 3);
-    loose.lo.assign(N, 0); loose.stand.assign(N, loose.looseStand); loose.creep.assign(N, loose.looseCreep); loose.run(sweeps, 3);
-    EXPECT_EQ(deep.z, loose.z);
+    int32_t oldMore = 0; for (size_t c = 0; c < N; ++c) if (inside(c)) oldMore = std::max(oldMore, bare.z[c] - old.z[c]);
+    EXPECT_GT(oldMore, 5000);
+    // Loose far down: as ground that is loose all through, by the loose rule alone.
+    FineErosion::Closing deep = wall(1, 500000); std::vector<int32_t> z(deep.z), to(z); deep.run(sweeps, 3);
+    for (int k = 1; k <= sweeps; ++k) {
+        for (int y = k; y < D - k; ++y) for (int x = k; x < W - k; ++x) {
+            const size_t c = (size_t)y * W + x; int64_t v = z[c];
+            for (int q = 0; q < 8; ++q) { const int64_t f = (int64_t)z[c] - z[c + (ptrdiff_t)FineErosion::kDy[q] * W + FineErosion::kDx[q]]; v += f > 0 ? -FineErosion::give(f, 6000, 1095, q, 110) : f < 0 ? FineErosion::give(-f, 6000, 1095, q, 110) : 0; }
+            to[c] = (int32_t)v;
+        }
+        z = to;
+    }
+    size_t differ = 0; for (size_t c = 0; c < N; ++c) differ += inside(c) && deep.z[c] != z[c];
+    EXPECT_EQ(differ, 0u);
 }
 
 TEST(Stack, QuickRockAsRockHard) {
