@@ -6173,6 +6173,138 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
         EXPECT_GT(took, 0) << seed << ": the intake";
     }
 }
+
+// DIAG (#6551): measure only, not for merge
+TEST(S0World, Diag6551) {
+    const OnlyEnv only;
+    struct V { int lake; bool tunnel; bool pour; };
+    for (const V v : { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } }) {
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        const int ci = kMid + 4, cj = kMid;
+        static int lakeUm;
+        lakeUm = v.lake * 1000000;
+        auto ground = [](int, int) {
+            Column c;
+            c.bedUm = 12000000;
+            c.depthUm = lakeUm;
+            return c;
+        };
+        std::vector<swe::ColumnRock> rock;
+        for (int i = ci - 1; i <= ci + 1; ++i)
+            for (int j = cj - 1; j <= cj + 1; ++j) {
+                if (v.tunnel) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+                else rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 12000000 } } });
+            }
+        if (v.tunnel) {
+            for (int i = ci + 2; i <= ci + 3; ++i) rock.push_back({ i, cj, { { 0, 8000000 }, { 10000000, 12000000 } } });
+            rock.push_back({ ci + 4, cj, { { 0, 8000000 } } });
+        }
+        const int64_t m3 = s0spot::kUmPerM3;
+        const Vector3 home = Player(kMid, 17.0f);
+        s0world::Reset();
+        s0world::SetMaker(MakerOf(ground, nullptr, 80));
+        auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
+        for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
+            s0world::Frame(&a, home, 0.0);
+            s0world::Wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(s0world::Active() && s0world::Active()->view().now);
+        auto step = [&] {
+            s0world::Frame(&a, home, 0.1);
+            s0world::Wait();
+        };
+        step();
+        W()->solid = [](const Planetoid&, Vector3 p) {
+            const float z = Vector3Length(p) - kFloor;
+            return z < 4.0f || (z >= 6.0f && z < 8.0f) || (z >= 10.0f && z < 12.0f);
+        };
+        const double lake = 12.0 + v.lake;
+        double e0 = 0;
+        bool first = true;
+        double peakDrawn[2] = { -1e9, -1e9 }, peakRaw[2] = { 0, 0 }, endDrawn = 0, endRaw = 0, maxOver = 0, maxE = -1e300;
+        bool dumped = false;
+        auto measure = [&](double t) {
+            const s0sites::Site& s = *W()->site();
+            const swe::Hybrid& h = *s.window();
+            const int n = h.boxCount() >= 0 ? 0 : 0;
+            (void)n;
+            double e = 0, over = 0, overMax = 0, drawn = -1e9, raw = 0;
+            int rx = 0, ry = 0, dx = 0, dy = 0, W0 = 0;
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) W0 = x + 1;
+            for (int y = 0; y < W0; ++y)
+                for (int x = 0; x < W0; ++x) {
+                    const int i = s.originX() + x, j = s.originY() + y;
+                    const double c = (h.columnWaterUm(x, y) + s.countedUm(i, j)) * 1e-6;
+                    if (c > raw) { raw = c; rx = x; ry = y; }
+                    const int b = h.boxAt(x, y);
+                    double z = -1e9;
+                    if (b < 0) {
+                        const double d = h.columnWaterUm(x, y) * 1e-6, bed = h.bedUm(x, y) * 1e-6;
+                        if (d > 0.3) z = bed + d;
+                        e += d * (bed + d / 2);
+                    } else {
+                        const swe::Cells& cc = *h.cells(b);
+                        const int bi = x - h.boxX(b), bj = y - h.boxY(b);
+                        for (int k = 0; k < cc.nz(); ++k) {
+                            if (cc.solid(bi, bj, k) || cc.fillUm(bi, bj, k) <= 0) continue;
+                            const double f = cc.fillUm(bi, bj, k) * 1e-6, open = cc.openUm(bi, bj, k) * 1e-6, floor = cc.cellFloorUm(bi, bj, k) * 1e-6;
+                            const double o = std::max(0.0, f - open);
+                            double v2 = 0;
+                            for (int ax = 0; ax < 3; ++ax) { const double u = cc.velE9(bi, bj, k, ax) * 1e-9; v2 += u * u; }
+                            e += f * (floor + std::min(f, open) / 2 + v2 / (2 * 9.81)) + 50.0 * o * o / 2;
+                            over += o;
+                            overMax = std::max(overMax, o);
+                            if (cc.supported(bi, bj, k) && f > 0.3) z = std::max(z, floor + std::min(f, open));
+                        }
+                    }
+                    if (z - lake > drawn) { drawn = z - lake; dx = x; dy = y; }
+                }
+            if (first) { e0 = e; first = false; }
+            const int w = t <= 5.0 ? 0 : 1;
+            peakDrawn[w] = std::max(peakDrawn[w], drawn);
+            peakRaw[w] = std::max(peakRaw[w], raw);
+            maxOver = std::max(maxOver, overMax);
+            maxE = std::max(maxE, e - e0);
+            endDrawn = drawn;
+            endRaw = raw;
+            const bool print = std::fmod(t + 1e-6, 2.0) < 0.1 || (t < 2.0 && std::fmod(t + 1e-6, 0.5) < 0.1);
+            if (print)
+                printf("D6551 t %5.1f drawn over lake %6.2f @(%d,%d) maxcol %7.1f m @(%d,%d) overfill sum %7.1f max %5.2f dE %9.0f room %.1f massErr %lld\n",
+                       t, drawn, s.originX() + dx, s.originY() + dy, raw, s.originX() + rx, s.originY() + ry, over, overMax, e - e0,
+                       [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }(),
+                       (long long)s.massErrorUm());
+            if (raw > 100 && !dumped) {
+                dumped = true;
+                const int i = s.originX() + rx, j = s.originY() + ry, b = h.boxAt(rx, ry);
+                printf("D6551 DUMP t %.1f column (%d,%d) water %.1f counted %.1f cellar %.1f under %.1f bed %.2f box %d cellared %d\n", t, i, j,
+                       h.columnWaterUm(rx, ry) * 1e-6, s.countedUm(i, j) * 1e-6, s.cellarUm(i, j) * 1e-6, s.underUm(i, j) * 1e-6, h.bedUm(rx, ry) * 1e-6, b, (int)h.cellared(rx, ry));
+                if (b >= 0) {
+                    const swe::Cells& cc = *h.cells(b);
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(rx - h.boxX(b), ry - h.boxY(b), k) && cc.fillUm(rx - h.boxX(b), ry - h.boxY(b), k) > 0)
+                            printf("D6551   k %d floor %.2f fill %.2f open %.2f sup %d\n", k, cc.cellFloorUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6,
+                                   cc.fillUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6, cc.openUm(rx - h.boxX(b), ry - h.boxY(b), k) * 1e-6, (int)cc.supported(rx - h.boxX(b), ry - h.boxY(b), k));
+                }
+            }
+        };
+        printf("D6551 CASE lake %d tunnel %d pour %d (room columns (%d..%d, %d..%d))\n", v.lake, v.tunnel, v.pour, ci - 1, ci + 1, cj - 1, cj + 1);
+        step();
+        measure(0);
+        W()->SetColumns(a, swe::RockOf::Ground, rock);
+        int f = 0;
+        for (; f < 2; ++f) { step(); measure(f * 0.1); }
+        if (v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+        for (; f < 400; ++f) { step(); measure(f * 0.1); }
+        printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
+               v.lake, v.tunnel, v.pour, peakDrawn[0], peakDrawn[1], endDrawn, peakRaw[0], peakRaw[1], endRaw, maxOver, maxE,
+               (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
+        fflush(stdout);
+        s0world::Reset();
+        s0world::SetMaker(nullptr);
+    }
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
