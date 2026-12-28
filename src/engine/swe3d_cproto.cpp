@@ -9,6 +9,8 @@
 // cap + D the cell only stops the water falling onto it (from free fall to resting); q(x) is what its sides feel.
 // Solve f + inflow(x) = min(x, cap) for all cells: red-black sweeps, Chebyshev over-relaxation, factors fixed by the box height.
 #if defined(RAYLIBGAME_UNIT_TESTS) || defined(CPROTO_CLASS_ONLY)   // (2b) swe3d_cgate.cpp takes the class alone
+#include "diag6504time.h"
+#include <optional>
 #include "jobsystem.h"
 #include "swe3d.h"
 #include "swe3d_coarse.h"
@@ -371,7 +373,7 @@ public:
         films.subs += p; films.subsNo += pNo; films.longer += p > pNo;
     }
     void step(int64_t us_) {
-        seeFilms(us_);
+        if (d6504::diagOn()) { D6504T_(seefilms); seeFilms(us_); }
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
             for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c]));
@@ -380,11 +382,11 @@ public:
             lim = std::max<int64_t>(lim, 100);
             const int64_t parts = (rem + lim - 1) / lim, d = (rem + parts - 1) / parts;
             const auto t0 = std::chrono::steady_clock::now();
-            substep(d * 1e-6);
+            { D6504T_(psub); substep(d * 1e-6); }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             msMost = std::max(msMost, ms); msAll += ms;
             rem -= d;
-            if (each) each(d * 1e-6);
+            if (each) { D6504T_(each); each(d * 1e-6); }
         }
     }
 
@@ -784,6 +786,8 @@ private:
     int coarseRound(int round, double& worst) { // returns the conjugate-gradient rounds (+ plain sweeps)
         worst = 0;
         if (list[0].empty() && list[1].empty()) return 0;
+        std::optional<d6504::Time> tfill;
+        tfill.emplace(d6504::fill);
         const double t0 = nowMs();
         // only the layers that hold solved cells, two more each side, as writeSystem cuts them; an even first layer keeps the solver's colours and blocks
         size_t kLo = n / st[2], kHi = 0;
@@ -804,6 +808,8 @@ private:
         }
         if (!coarse) coarse = std::make_shared<swe::CoarseSolver>();
         const double t1 = nowMs();
+        tfill.reset();
+        D6504T_(solve);
         swe::CoarseStats r;
         swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
@@ -843,6 +849,7 @@ private:
             if (trace) { was = fx.first[round] = minimised(); std::fprintf(trace, "round %d start %.6Lf\n", round + 1, was); }
             const double lim = coarseOn() ? coarseTol() : tolUm, ts = nowMs();
             if (coarseOn()) s = coarseRound(round, worst);
+            std::optional<d6504::Time> tsw; if (!coarseOn()) tsw.emplace(d6504::solve);
             for (; !coarseOn() && s < maxSweeps;) {
                 worst = 0;
                 for (int l = 0; l < 2; ++l) {
@@ -855,11 +862,13 @@ private:
                 if (trace) { const long double now = minimised(); fx.rise[round] = std::max(fx.rise[round], now - was); was = now; std::fprintf(trace, "%d %.6Lf leftover %.3f\n", s, now, worst); }
                 if (worst <= tolUm) break;
             }
+            tsw.reset();
             if (!coarseOn()) solMs += nowMs() - ts;
             if (sysDump) writeSystem(round + 1, Y0, (double)F0, s, worst);
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
             if (worst > lim && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
             if (worst > lim) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
+            D6504T_(decide);
             if (round == 2) { fx.pending = decide(false); openMost = std::max(openMost, fx.pending); break; }
             if (decide(true) == 0) break;
         }
@@ -950,7 +959,7 @@ public:
         int s = 0;
         std::vector<double> X0, q0;
         if (keepWorst) X0 = X, q0 = q;
-        if (fixedSys) { s = solveFixed(); seeOpened(dt); }
+        if (fixedSys) { D6504T_(solvefix); s = solveFixed(); seeOpened(dt); }
         for (; !fixedSys && s < maxSweeps;) {
             double worst = 0;
             for (int col = 0; col < 2; ++col) {
@@ -1024,8 +1033,7 @@ public:
         }
         if (portsOut) portsOut();
         if (atFaces) atFaces();
-        advect();
-        movePieces(dt);
+        { D6504T_(advect); advect(); movePieces(dt); }
         if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
         if (led) bookEnd();
     }

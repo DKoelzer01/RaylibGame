@@ -1,5 +1,6 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
 #include "swe_tier.h"
+#include "diag6504time.h"
 
 #include "jobsystem.h"
 #include "utils/logger.h"
@@ -1346,7 +1347,7 @@ void Hybrid::evaluate() {
             if (mode) { probeMode[t] = mode; probeList.push_back(t); }
         }
     }
-    ForTiles(jobs, probeList, [&](int t) {
+    { D6504T_(probe); ForTiles(jobs, probeList, [&](int t) {
         const int x0 = (t % TX) * S, y0 = (t / TX) * S, x1 = std::min(nx, x0 + S), y1 = std::min(ny, y0 + S);
         const int b = probeMode[t] == 2 ? tileBox[t] : -1;   // probe only the box rows that changed
         const bool all = chgT[t] != 0;                        // every probe new (set-up, rebuild, cache off)
@@ -1362,7 +1363,7 @@ void Hybrid::evaluate() {
         P.trim(t);                                            // (#4903) no block for a tile whose probes are all dry
         chgT[t] = chg;
         probeN[t] = n;
-    });
+    }); }
     for (int t : probeList) { nProbed += probeN[t]; waterT[(size_t)t] = 1; }
     std::fill(reprobeT.begin(), reprobeT.end(), 0);
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
@@ -1419,7 +1420,7 @@ void Hybrid::evaluate() {
     for (int t = 0; t < TX * TY && !grows; ++t) grows = is3[t] && mask.tier(t) == Tier::D2;
     if (tc.maxCells3 > 0 && regionCells(tr) > tc.maxCells3 - (grows ? tc.maxCells3 / 10 : 0)) {
         const std::vector<uint8_t> timed = closing;
-        capRegion(is3, closing, refusedT);
+        { D6504T_(capregion); capRegion(is3, closing, refusedT); }
         for (size_t b = 0; b < boxes.size(); ++b) nCapClosed += closing[b] && !timed[b];
         for (const auto& [q, m] : cellars) { // (#6427) the cap takes its box: the water is held, not merged
             const int i = (int)(q % nx), j = (int)(q / nx), b = boxAt(i, j);
@@ -1475,7 +1476,7 @@ void Hybrid::evaluate() {
     for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
-    if (!same) rebuild(n);
+    if (!same) { D6504T_(rebuild); rebuild(n); }
     // (#6588) the printed peak (gPrintStats); Sites evaluate their Hybrids on the pool
     const int64_t cells = cells3();
     int64_t peak = gPrintStats.peak.load();
@@ -1765,28 +1766,29 @@ void Hybrid::tick() {
             }
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
-    auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
+    auto check = [&]() { D6504T_(check); worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
     if (!boxes.empty()) {
         int64_t rem = 25000;
         while (rem > 0) {                                      // as Coupled::step over every box, checking the ledgers per substep
             int64_t lim = g.config().maxSubstepUs;
-            for (const Box& b : boxes) lim = std::min<int64_t>(lim, b.c->cflLimitUs());
-            int64_t s2 = g.maxWaveSpeedUmS();
+            int64_t s2 = 0;
+            { D6504T_(limits); for (const Box& b : boxes) lim = std::min<int64_t>(lim, b.c->cflLimitUs());
+            s2 = g.maxWaveSpeedUmS(); }
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
-            for (Box& b : boxes) b.s->readHeads();
-            g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            { D6504T_(grid2d); for (Box& b : boxes) b.s->readHeads();
+            g.substep(dt); }                                   // the grid once, then each box's half (Coupled::substep)
+            for (Box& b : boxes) { D6504T_(box); b.s->substepBox(dt); }
             rem -= dt;
             check();
         }
     } else {
-        g.step(25000);
+        { D6504T_(grid2d); g.step(25000); }
         check();
     }
     ++tickN;
-    evaluate();
+    { D6504T_(eval); evaluate(); }
     check();
 }
 

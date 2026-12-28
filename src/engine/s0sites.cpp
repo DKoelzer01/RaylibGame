@@ -1,5 +1,6 @@
 #include "s0sites.h"
 #include "swe3d_cgate.h"
+#include "diag6504time.h"
 #include "s0profile.h"
 #include "s0spot.h"
 #include "jobsystem.h"
@@ -2489,9 +2490,10 @@ bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
     ++ticked;
-    retryShut();
-    PushSources(h->g, srcs, 1);
-    h->tick();
+    { D6504T_(src); retryShut(); PushSources(h->g, srcs, 1); }
+    { D6504T_(htick); h->tick(); }
+    {
+    D6504T_(settle);
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
@@ -2500,6 +2502,9 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    }
+    {
+    D6504T_(exits);
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -2515,7 +2520,9 @@ bool Site::tick() {
                     e.over += r > own ? r - own : 0;
                 }
         }
-    if (swe::CGateOn()) { // (#6504 2b) what the 30 m cap holds off the solver
+    }
+    if (swe::CGateOn() && d6504::diagOn()) { // (#6504 2b) what the 30 m cap holds off the solver
+        D6504T_(capscan);
         int64_t raise = 0, most = 0;
         int cols = 0;
         for (size_t q = 0; q < (size_t)W * W; ++q) {
@@ -2526,6 +2533,7 @@ bool Site::tick() {
         }
         swe::CGatePrintTick((int64_t)h->tickNo(), raise, cols, countedSum, most);
     }
+    D6504T_(edge);
     evenEdge();
     if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
     sinkSea();

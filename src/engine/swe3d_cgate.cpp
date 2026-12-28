@@ -1,5 +1,6 @@
 // (#6504 step 2b) DIAG, throwaway, never merged. See swe3d_cgate.h.
 #include <cassert>
+#include "diag6504time.h"
 #include <iostream>
 #ifndef RAYLIBGAME_UNIT_TESTS
 #define ADD_FAILURE() std::cerr << "D6504C PIECE: "
@@ -12,6 +13,7 @@
 #include "swe_tier.h"
 #include "swe_state.h"
 #include <cstring>
+#include <optional>
 
 #include <cstdint>
 #include <map>
@@ -65,6 +67,8 @@ std::shared_ptr<CGateState> Make(const Config3& c) { return std::shared_ptr<CGat
 
 void CGate::substep(Cells& c, int64_t dtUs) {
     if (!c.gate) c.gate = Make(c.cfg);
+    std::optional<d6504::Time> t6504;
+    t6504.emplace(d6504::cin);
     CGatePorts& P = c.gate->p;
     CBox& b = P.b;
     const int nx = c.cfg.nx, ny = c.cfg.ny, nz = c.cfg.nz;
@@ -201,6 +205,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             ++gCGate.filmSubs; gCGate.filmDtSubs += setsDt; gCGate.filmMmS = std::max<int64_t>(gCGate.filmMmS.load(), (int64_t)(vFilm * 1000));
         }
     };
+    if (!d6504::diagOn()) b.each = nullptr;
     const int64_t capped = b.capped;
     b.cappedLeft = 0; b.overMost = 0;
     std::string sys; // (14073 p.4) RAYLIBGAME_6504_SYS=<prefix>, _SYS_AT=a,b: the a-th and b-th substep of a 32 x 32 box
@@ -213,7 +218,9 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     }
     b.solMs = b.buildMs = 0; b.solCells = 0;
     const int64_t subs0 = gTick.substeps;
-    b.step(dtUs);
+    t6504.reset();
+    { D6504T_(cstep); b.step(dtUs); }
+    t6504.emplace(d6504::cout);
     b.sysDump = nullptr;
     gSolve.ms += b.solMs; gSolve.build += b.buildMs; gSolve.subs += gTick.substeps - subs0; gSolve.threads = b.solveThreads();
     size_t& most = gSolve.boxes[&P];
