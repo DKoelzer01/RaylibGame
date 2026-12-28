@@ -36,6 +36,7 @@ out vec4 finalColor;
 // (#5756) The S0 spot draws its own water (s0surface.cpp): the old surface over its box is left out. s0Hide is
 // 0 (the default) unless s0world::DrawOn draws it, and for S0's own draw.
 uniform int s0Hide;
+uniform int s0Diag; // (#6504, throwaway)
 uniform vec3 s0Anchor;           // render space: the point of the floor's sphere straight up the box's frame
 uniform vec3 s0East, s0North, s0Up; // render space to body metres along the box's axes
 uniform vec4 s0Frame;            // x: planet radius in columns, y: the floor's radius (m), zw: columns east, north
@@ -505,6 +506,7 @@ void main()
         if (abs(det) > 1e-10) n = normalize(n - sign(det) * (dFdx(hw) * r1 + dFdy(hw) * r2) / abs(det));
     }
 
+    if (s0Diag == 5) n = n0;
     float nv = abs(dot(n, v));                                    // also seen from below
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
 
@@ -534,7 +536,7 @@ void main()
     vec3 nRefl = farCalm != 0 ? normalize(mix(n, n0, lookC ? smoothstep(60.0, 220.0, dist) : smoothstep(15.0, 60.0, dist))) : n;
     vec3 rdir = reflect(-v, nRefl);
     vec3 refl = SkyPhysToward(rdir, skyColor) * open;
-    if (ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
+    if (s0Diag != 4 && ssrOn != 0 && fragKind == 0 && dot(normalize(fragNormal), v) > 0.0 && dist < 400.0) { // (#1164 part 3) from above, water only
         vec4 hit = ssrTrace(fragPosition, rdir);
         refl = mix(refl, hit.rgb, hit.a);
     }
@@ -557,6 +559,7 @@ void main()
     // (s0surface::kShownFullM; a 1 cm film shows, #3446). The vertices' depth, not the thickness along the ray.
     float s0Fade = fragS0 > 0.5 ? smoothstep(0.003, 0.01, fragDepth) : 1.0;
     float glint = pow(max(dot(n, h), 0.0), glintExp) * 1.2 * glintPeak * sunVis * s0Fade;
+    if (s0Diag == 6) glint = 0.0;
     color += vec3(1.0, 0.95, 0.85) * glint;
     // Translucent: see into the shallows looking down, mostly sky reflection at grazing angles
     // (Fresnel). Seen from below, the surface is a bright, mostly opaque ceiling. The scene's stencil
@@ -566,7 +569,7 @@ void main()
     // (#6036) The surface is composed here over the refracted bed, films too: the sky's share is the true Fresnel, with no
     // floor (the flow pattern is in the normal and the streaks' shading). The floors above (#3446) made a film change the view
     // more than a 40 cm pool, a hazy rim. Without the depth copy (waterUnder false) or thickOn 0 they stay.
-    if (lookC && !below && thickOn != 0) {
+    if (s0Diag != 3 && lookC && !below && thickOn != 0) {
         vec3 under;
         if (waterUnder(v, n, n0, tintDepth, mix(deep, shallow, Tr), 0.5 * flowAmt, under)) {
             vec3 c = mix(under, refl, fresnel);
@@ -655,4 +658,10 @@ void main()
     float fog = 1.0 - exp(-fogDensity * dist);
     color = mix(color, SkyPhysFog(fragPosition, viewPos, fogColor), clamp(fog, 0.0, 1.0));
     finalColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), alpha);
+    if (s0Diag == 1) finalColor = vec4(0.1, 0.25, 0.35, 1.0);
+    if (s0Diag == 2) { // the drawn triangle's own slope: red full at 1 cm a metre, green at 10 cm a metre
+        vec3 g = normalize(cross(dFdx(fragPosition), dFdy(fragPosition)));
+        float sl = length(cross(g, normalize(fragPosition - sunOccluder.xyz)));
+        finalColor = vec4(clamp(sl * 100.0, 0.0, 1.0), clamp(sl * 10.0, 0.0, 1.0), 0.25, 1.0);
+    }
 }

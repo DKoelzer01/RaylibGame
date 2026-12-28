@@ -556,8 +556,8 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
     if (g.viewT < 0) g.viewT = c.t;
     const bool diag = s0surface::gDiagMode != 0;
-    if (c.t - g.viewT < (diag ? 2.0 : 0.25) || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
-    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + (s0surface::gDiagMode == 1 ? "_nomerge" : s0surface::gDiagMode == 2 ? "_nowalls" : "") + ".png";
+    if (c.t - g.viewT < (diag ? 0.3 : 0.25) || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
+    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + (s0surface::gDiagMode ? "_m" + std::to_string(s0surface::gDiagMode) : std::string()) + ".png";
     Image img = LoadImageFromScreen();
     ExportImage(img, file.c_str());
     UnloadImage(img);
@@ -569,9 +569,8 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
         g.view = 0;
         g.viewT = -1;
         ++phase;
-        s0surface::gDiagMode = phase < 3 ? phase : 0;
-        if (phase == 3) rlEnableWireMode();
-        if (phase == 4) { rlDisableWireMode(); g.stop = true; }
+        s0surface::gDiagMode = phase < 7 ? phase : 0;
+        if (phase == 7) g.stop = true;
         return false;
     }
     if (++g.view < 4) return false;

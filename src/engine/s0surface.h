@@ -135,7 +135,7 @@ struct Falls {
 Falls WindowFalls();
 // Once a frame, after the water passes: under s0world::DrawOn tells s0world (SetShown) whether the window was drawn.
 void EndFrame();
-inline int gDiagMode = 0; // (#6504, throwaway) 1: no merge and snap, 2: no walls
+inline int gDiagMode = 0; // (#6504, throwaway) water.fs s0Diag, S0's surface only
 inline std::mutex gDiagLock;
 inline std::vector<Vertex> gDiagMesh;
 inline std::vector<std::array<int, 3>> gDiagTiles; // first, top, walls

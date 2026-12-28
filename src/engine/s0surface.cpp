@@ -1433,9 +1433,7 @@ Built Prepare(const Input& in) {
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
-    if (gDiagMode != 1) { out.merged = MergeFlat(m, filled); Snap(m, ox, oy); }
-    if (gDiagMode == 2) // (#6504, throwaway) no walls
-        for (Mesh::Tile& t : m.tiles) t.walls = 0;
+    { out.merged = MergeFlat(m, filled); Snap(m, ox, oy); }
     { std::lock_guard<std::mutex> l(gDiagLock); gDiagMesh = m.verts; gDiagTiles.clear(); for (const Mesh::Tile& t : m.tiles) gDiagTiles.push_back({ t.first, t.top, t.walls }); gDiagSheets = (int)out.sheets.size(); }
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
@@ -1936,6 +1934,8 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
+    const int diagLoc = GetShaderLocation(c.waterMaterial->shader, "s0Diag"), diagOff = 0;
+    batch.setUniform(diagLoc, &gDiagMode, SHADER_UNIFORM_INT); // (#6504, throwaway)
     for (; next < order.size() && order[next].first <= d2; ++next) {
         const size_t k = (size_t)order[next].second;
         const ::Mesh& mesh = isWindow ? gScreen.tiles[k].gpu.mesh : gMesh;
@@ -1957,6 +1957,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
+    batch.setUniform(diagLoc, &diagOff, SHADER_UNIFORM_INT);
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
 
