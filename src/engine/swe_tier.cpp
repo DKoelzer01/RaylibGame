@@ -1287,10 +1287,14 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         for (int s : seeds) {
             if (is3[s]) continue;
             std::vector<int> unit;
+            bool back = false;                            // left 3D a short while ago (its box grew over the cap, or went)
             for (int b = std::max(0, s / TX - halo); b <= std::min(TY - 1, s / TX + halo); ++b)
                 for (int a = std::max(0, s % TX - halo); a <= std::min(TX - 1, s % TX + halo); ++a)
-                    if (in[b * TX + a]) unit.push_back(b * TX + a);
-            whole(unit);
+                    if (in[b * TX + a]) {
+                        unit.push_back(b * TX + a);
+                        back = back || tickN - mask.lastChange(b * TX + a) < mask.config().regionHoldTicks;
+                    }
+            if (!back) whole(unit);                       // else it would open and close in turn
         }
         for (int t : group) keptT[t] = !is3[t];
     });

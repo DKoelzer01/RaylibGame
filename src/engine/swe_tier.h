@@ -74,7 +74,7 @@
 //   dropped for them if that is what it takes), then the other tiles of the events, group by group, then the rest. A group
 //   with a fall that does not fit whole is served fall by fall, the strongest first (discharge x drop, then tile index),
 //   each with its halo; what is left stays 2D by choice. Only tiles still in 2D are ranked, so a served one never loses its
-//   place to a change of order.
+//   place to a change of order; one that left 3D is not served in part again for regionHoldTicks.
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
