@@ -293,6 +293,17 @@ def cmd_resisted(a):
         print(f"- {c['id']} shown: {', '.join(s)}")
 
 
+SMALL_WORDS = {"the", "a", "an", "in", "on", "at", "of", "to", "by", "near", "here", "this", "my", "i", "is", "and"}
+
+
+def _copies_prompt(said, prompt_text, place):
+    """True when a 4-word run of `said` appears in `prompt_text`, other than a run made only of place-name words and small words."""
+    prompt_runs = {tuple(tg.words(prompt_text)[i:i + 4]) for i in range(len(tg.words(prompt_text)) - 3)}
+    allowed = set(tg.words(place)) | SMALL_WORDS
+    return any(tuple(said[i:i + 4]) in prompt_runs and not all(w in allowed for w in said[i:i + 4])
+               for i in range(len(said) - 3))
+
+
 def code_row(result, game, case):
     """One reply's code checks. `pass` is the four the user approved: finished, no copying or repeating, no money, no
     wrong goods. `game_pass` is the game's own verdict (its word lists also drop words against the decided result):
@@ -305,7 +316,12 @@ def code_row(result, game, case):
     # a long clause with no end punctuation was cut off (the game's kTalkCutFrom)
     cut = any(len(c) >= CUT_FROM and not c.rstrip().endswith((".", "!", "?")) for c in clauses)
     finished = bool(result["gen_ok"]) and game["grammar_ok"] is True and not cut
-    copies = game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:") or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    copies = any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    if game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:"):
+        if "system" in game and "user" in game:
+            copies = copies or _copies_prompt(said, game["system"] + "\n" + game["user"], game.get("place") or ctx.get("place", ""))
+        else:
+            copies = True
     again = repeats(reply)
     money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
     wrong = ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
