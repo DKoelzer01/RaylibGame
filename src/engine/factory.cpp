@@ -5703,6 +5703,7 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
         rest.clear();
         while (word(w)) { if (const char* now = RetiredItem(w); *now) w = now; rest.push_back(w); } // #1090: item ids only match it
         if (tag == "w") RotationSources_LoadLine(bodyId, plot, part, rest); // (#6429)
+        else if (tag == "n") RotationSources_LoadNearLine(bodyId, plot, part, rest); // (#6489)
         else if (tag == "b") { auto& b = pendingBelts[{ bodyId, plot, part }]; b.insert(b.end(), rest.begin(), rest.end()); } // (#1735 PR 3) a belt's items (part = its run id), lines in order
         else if (tag == "t") { // (#1695) a tube's cursors and items (part = its run id), lines in order
             if (rest.size() < 2) continue;
