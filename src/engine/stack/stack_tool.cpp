@@ -242,6 +242,22 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
     EXPECT_NE(HashIn(b.fields.at("fine10.height"), part.area), HashIn(b.fields.at("course10.height"), part.area));
 }
 
+// Layer fine10 has the same bytes at every vector level of its sweeps (AVX2, SSE2, plain), on every machine and compiler: the
+// numbers are those of the pass before the sweeps were written for vectors (15fa4e177). A change of the layer changes them.
+TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
+    Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
+    const int was = SweepVectors();
+    for (int vectors = was; vectors >= 0; --vectors) {
+        SweepVectors() = vectors;
+        const Result r = stack::Run(ThinStack(), c);
+        ASSERT_TRUE(r.ok) << r.error;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x78fcfa51c3a1fadfull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0xa1ebed6152f20230ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x00f6a15b2fb6fcdaull) << "vectors " << vectors;
+    }
+    SweepVectors() = was;
+}
+
 // The joined stage (board 12177): a moving river inside the pass; the same with other threads, unit order and box, and its level never rises.
 TEST(Stack, JoinedStageSameBits) {
     Config c = Small(256, 4, Order::Forward);
