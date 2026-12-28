@@ -711,31 +711,55 @@ private:
         }
         std::fflush(stdout);
     }
-    // (14073 p.4) one round's fixed system, self-contained, for a stand-alone solver. Arrays over the padded box, x fastest.
+    // (14073 p.4) one round's fixed system, self-contained, for a stand-alone solver (format: dumps-6504/FORMAT.txt).
+    // Only the layers holding solved cells, two more each side. residual: worked out here from the written arrays alone.
     void writeSystem(int round, const std::vector<double>& Y0, double F0, int sweeps, double left_) const {
         char path[256]; std::snprintf(path, sizeof path, "%s-s%lld-r%d.bin", sysDump, (long long)subs + 1, round);
+        std::vector<uint8_t> kind(n, 0), full(n, 0);
+        for (size_t c = 0; c < n; ++c) if (!sol[c]) kind[c] = !on_[c] ? (lvl[c] ? 4 : 3) : lvl[c] ? 2 : 1;
+        size_t kLo = n / st[2], kHi = 0, cells = 0, level = 0;
+        for (size_t c = 0; c < n; ++c) if (kind[c] == 1 || kind[c] == 2) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); ++cells; level += kind[c] == 2; }
+        if (!cells) return;
+        kLo = kLo > 2 ? kLo - 2 : 0; kHi = std::min(kHi + 2, n / st[2] - 1);
+        const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
+        std::vector<double> fill(n), s[3], g[3], up[3], dn[3], net(n, 0), water(n);
+        for (size_t c = 0; c < n; ++c) fill[c] = (double)f[c];
+        for (int a = 0; a < 3; ++a) {
+            s[a].assign(n, 0); g[a].assign(n, 0); up[a].assign(n, 0); dn[a].assign(n, 0);
+            for (size_t c = st[2]; c < n - st[2]; ++c) {
+                const size_t b = c - st[a];
+                const auto solved = [&](size_t e) { return kind[e] == 1 || kind[e] == 2; };
+                if (shut(a, c) || kap[a][c] <= 0 || !(solved(c) || solved(b))) continue;
+                s[a][c] = s0[a][c]; g[a][c] = kap[a][c] * G; up[a][c] = wp[a][c] * (a == 2 ? shr[c] : 1); dn[a][c] = wm[a][c];
+                const double Pb = a == 2 && (kind[b] == 2 || kind[b] == 4) ? std::max(0.0, Y[b] - cap) : Y[b];
+                const double v = s[a][c] + g[a][c] * (Pb - Y[c]), t = tau * (v > 0 ? up[a][c] : dn[a][c]) * v;
+                net[c] += t; net[b] -= t;
+            }
+        }
+        double residual = 0;
+        for (size_t c = 0; c < n; ++c) {
+            water[c] = fill[c];
+            if (kind[c] != 1 && kind[c] != 2) continue;
+            water[c] = fill[c] + net[c];
+            const bool lv = kind[c] == 2;
+            const double r = water[c] - (lv ? std::min(Y[c] - sh[c], cc[c]) : cc[c]);
+            full[c] = lv ? Y[c] >= cap : Y[c] > 0;
+            if (!(Y[c] <= (lv ? sh[c] : 0) && r < 0)) residual = std::max(residual, std::fabs(r));
+        }
         FILE* o = std::fopen(path, "wb");
         if (!o) { std::printf("[ Y ] cannot write %s\n", path); return; }
-        const int hd[6] = { 0x31535953, nx, ny, nz, round, sweeps };
-        const double hv[6] = { tau, cap, tolUm, F0, (double)minimised(), left_ };
+        const int hd[6] = { 0x31535953, nx, ny, (int)(kHi - kLo) - 1, round, sweeps };
+        const double F1 = (double)minimised(), hv[6] = { tau, cap, tolUm, F0, F1, left_ };
         std::fwrite(hd, sizeof hd, 1, o); std::fwrite(hv, sizeof hv, 1, o);
-        std::vector<uint8_t> kind(n, 0);
-        for (size_t c = 0; c < n; ++c) if (!sol[c]) kind[c] = !on_[c] ? 3 : lvl[c] ? 2 : 1;
-        std::fwrite(kind.data(), 1, n, o);
-        std::vector<double> v(n);
-        for (size_t c = 0; c < n; ++c) v[c] = (double)f[c];
-        for (const std::vector<double>* a : std::initializer_list<const std::vector<double>*>{ &v, &cc, &sh, &Y0, &Y }) std::fwrite(a->data(), 8, n, o);
-        for (int a = 0; a < 3; ++a) {
-            std::vector<double> s(n, 0), g(n, 0), up(n, 0), dn(n, 0);
-            for (size_t c = st[2]; c < n - st[2]; ++c)
-                if (!shut(a, c) && kap[a][c] > 0) { s[c] = s0[a][c]; g[c] = kap[a][c] * G; up[c] = wp[a][c] * (a == 2 ? shr[c] : 1); dn[c] = wm[a][c]; }
-            for (const std::vector<double>* x : std::initializer_list<const std::vector<double>*>{ &s, &g, &up, &dn }) std::fwrite(x->data(), 8, n, o);
-        }
+        std::fwrite(kind.data() + from, 1, len, o);
+        for (const std::vector<double>* v : std::initializer_list<const std::vector<double>*>{ &fill, &cc, &sh, &Y0, &Y }) std::fwrite(v->data() + from, 8, len, o);
+        for (int a = 0; a < 3; ++a)
+            for (const std::vector<double>* v : std::initializer_list<const std::vector<double>*>{ &s[a], &g[a], &up[a], &dn[a] }) std::fwrite(v->data() + from, 8, len, o);
+        std::fwrite(water.data() + from, 8, len, o);
+        std::fwrite(full.data() + from, 1, len, o);
         std::fclose(o);
-        size_t cells = list[0].size() + list[1].size(), level = 0;
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) level += lvl[c];
-        std::printf("[ Y ] %s: box %d x %d x %d, %zu solved cells (%zu level), %d sweeps, leftover %.3f um, sum of energy at start %.12g at end %.12g\n",
-                    path, nx, ny, nz, cells, level, sweeps, left_, F0, (double)minimised());
+        std::printf("[ Y ] %s: box %d x %d x %d (from layer %zu), %zu solved cells (%zu level), %d sweeps, leftover %.3f um, residual from the file %.3f um, sum of energy at start %.12g at end %.12g\n",
+                    path, nx, ny, hd[3], kLo, cells, level, sweeps, left_, residual, F0, F1);
         std::fflush(stdout);
     }
     int solveFixed() {
