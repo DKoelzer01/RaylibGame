@@ -760,7 +760,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     for (size_t k = 0; k + 1 < m.river.line.size(); ++k) if (m.river.line[k + 1].z > m.river.line[k].z) { printf("export: the river's level rises\n"); return false; }
     std::vector<int32_t> level(m.h.size(), INT32_MIN), water = m.water();
     for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
-    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa), hold = StreamLevels(m, *in.Wa, true);
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa);
     MovedReach v; v.i0 = x0; v.j0 = y0; v.w = m.bw; v.h = m.bh;
     const Field& still = r.fields.at("fine10.height");
     size_t differ = 0, rim = 0, wet = 0; int32_t low = 0, high = 0;
@@ -768,7 +768,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     // in the middle of the river, up to 2.6 m under its own (seeds 2024 and 3).
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
         const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t bed = level[g] > 200 && m.h[g] < 100 ? 100 : m.h[g], d = bed - still.at(x0 + x, y0 + y);
-        v.height.push_back(bed); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]); v.hold.push_back(hold[g]);
+        v.height.push_back(bed); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]);
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
