@@ -16,6 +16,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <array>
+#include <vector>
 #include <string>
 
 namespace {
@@ -100,6 +102,22 @@ SCENARIO("diag/s0-6643-edge") {
         c.waitingFor("window ticks");
         const char* n = std::getenv("RAYLIBGAME_6643_TICKS");
         if (t >= 0 && g.first < 0) g.first = t;
+        if (std::getenv("RAYLIBGAME_6647_PROBE") && t >= 0 && s0world::Active()->site() && s0world::Active()->site()->window()) {
+            swe::Hybrid& h = *const_cast<swe::Hybrid*>(s0world::Active()->site()->window());
+            const int ox = s0world::Active()->site()->originX(), oy = s0world::Active()->site()->originY();
+            std::vector<std::array<int, 2>> cols;
+            for (int j = 485; j <= 508; ++j)
+                for (int i = 512; i <= 533; ++i) cols.push_back({ i - ox, j - oy });
+            const bool ok = h.openCellarBoxes(cols);
+            static long long lastP = -1;
+            if (t != lastP) {
+                lastP = t;
+                const int b = h.boxAt(522 - ox, 497 - oy);
+                printf("D6647P tick %lld ok %d boxes %d cells %lld", t, (int)ok, h.boxCount(), (long long)h.cells3());
+                if (b >= 0) printf(" box x %d y %d nx %d ny %d nz %d water %.3f", ox + h.boxX(b), oy + h.boxY(b), h.cells(b)->nx(), h.cells(b)->ny(), h.cells(b)->nz(), h.columnWaterUm(522 - ox, 497 - oy) * 1e-6);
+                printf("\n");
+            }
+        }
         if (g.first < 0 || t - g.first < (n ? std::atoll(n) : 700)) return false;
         const s0world::World* w = s0world::Active();
         printf("D6643G end seed %u: %s; window tick %lld (first seen %lld) origin (%d,%d) massError %lld\n", c.body->seed, g.p.what.c_str(), t, g.first, w->site()->originX(), w->site()->originY(),
