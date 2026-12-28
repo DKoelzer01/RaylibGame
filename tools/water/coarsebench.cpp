@@ -181,14 +181,14 @@ Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
     return d;
 }
 
-struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1; bool nosplit = false; std::string dumps, only; bool trace = false, depths = false, ref = true; } opt;
+struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool trace = false, depths = false, ref = true; } opt;
 struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
 
 void RunCase(const std::string& name, const State& st, Total& all, Total* again = nullptr) {
     if (!opt.only.empty() && name != opt.only) return;
     Substep b(st);
     swe::CoarseSolver s1(1), sn(opt.threads), rs(4);
-    for (auto* s : { &s1, &sn }) { s->over = opt.over; s->inner = opt.inner; s->cycleTimes = opt.cycles; s->splitBlocks = !opt.nosplit; s->stale = opt.stale; }
+    for (auto* s : { &s1, &sn }) { s->over = opt.over; s->inner = opt.inner; s->cycleTimes = opt.cycles; s->splitBlocks = !opt.nosplit; s->stale = opt.stale; s->dare = opt.dare; }
     s1.trace = opt.trace; double ms1 = 0, msN = 0, msSet = 0;
     for (int round = 0; round < 3; ++round) {
         b.faces();
@@ -201,8 +201,8 @@ void RunCase(const std::string& name, const State& st, Total& all, Total* again 
             set = std::min(set, t1 - t0); best[w] = std::min(best[w], r.solveMs); load[w] = std::min(load[w], r.loadMs); fresh[w] = std::min(fresh[w], r.refreshMs);
         }
         const bool same = std::memcmp(y1.Y.data(), yn.Y.data(), y1.Y.size() * 8) == 0;
-        std::printf("%-10s r%d %6zu cells %5zu blocks %d levels | steps %2d cg %3d half %d gs %d left %.3f %s | set-up %.2f ms, 1 thr: load %.2f solve %.2f (slopes %.2f, sums %d times, linear %.2f, check %.2f), %d thr: load %.2f solve %.2f ms | bits %s", name.c_str(), round + 1,
-                    r1.cells, r1.coarse, r1.levels, r1.steps, r1.rounds, r1.halvings, r1.sweeps, r1.left, r1.ok ? "ok" : "NOT CONVERGED", set, load[0], best[0], fresh[0], r1.refreshes, r1.linearMs, r1.checkMs, opt.threads, load[1], best[1], same ? "same" : "DIFFER");
+        std::printf("%-10s r%d %6zu cells %5zu blocks %d levels | steps %2d cg %3d half %d dared %d back %d gs %d left %.3f %s | set-up %.2f ms, 1 thr: load %.2f solve %.2f (slopes %.2f, sums %d times, linear %.2f, check %.2f), %d thr: load %.2f solve %.2f ms | bits %s", name.c_str(), round + 1,
+                    r1.cells, r1.coarse, r1.levels, r1.steps, r1.rounds, r1.halvings, r1.dares, r1.backs, r1.sweeps, r1.left, r1.ok ? "ok" : "NOT CONVERGED", set, load[0], best[0], fresh[0], r1.refreshes, r1.linearMs, r1.checkMs, opt.threads, load[1], best[1], same ? "same" : "DIFFER");
         ms1 += best[0] + load[0]; msN += best[1] + load[1]; msSet += set; all.rounds += r1.rounds; if (!r1.ok || !same) ++all.bad;
         if (opt.ref) {
             swe::CoarseSystem a = start, c = start; double left, l2; if (round == 0) rs.setup(a); const double t0 = NowMs();
@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i]; auto next = [&] { return i + 1 < argc ? argv[++i] : "0"; };
         if (a == "--dumps") opt.dumps = next(); else if (a == "--repeat") opt.repeat = std::atoi(next()); else if (a == "--threads") opt.threads = std::atoi(next()); else if (a == "--tol") opt.tol = std::atof(next());
         else if (a == "--inner") opt.inner = std::atof(next()); else if (a == "--over") opt.over = std::atof(next()); else if (a == "--stale") opt.stale = std::atof(next()); else if (a == "--cycles") opt.cycles = std::atoi(next()); else if (a == "--nosplit") opt.nosplit = true;
-        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
+        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--dare") opt.dare = std::atoi(next()); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
     }
     Total dumps, built, warm;
     if (!opt.dumps.empty()) for (int i = 0; i < 8; ++i) {

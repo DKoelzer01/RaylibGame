@@ -316,6 +316,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
     double worst = evaluate(Y, P, r, true);
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
+    int dared = 0; bool careful = false;
     for (; worst > tol && out.steps < 60; ++out.steps) {
         linearise();
         const double t2 = NowMs();
@@ -343,12 +344,20 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         const double t3 = NowMs(); out.linearMs += t3 - t2;
         const double g0 = sum([&](int i) { return r[i] * d[i]; });
         double t = 1, now = 0;
-        bool took = false;
-        for (int h = 0; h < 12 && !took; ++h) {
+        bool took = false, back = false;
+        for (int h = 0; h < 12; ++h) {
             each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { Yn[i] = std::max(lo[i], Y[i] + t * d[i]); Pn[i] = lv[i] ? std::max(0.0, Yn[i] - cap) : Yn[i]; } });
             now = evaluate(Yn, Pn, rn, true);
             const double g1 = sum([&](int i) { return rn[i] * (Yn[i] - Y[i]); });
-            if (g1 >= 0 || now <= tol || now <= 0.5 * least) { took = true; break; }                 // the function cannot have risen; or half the least leftover so far (can happen only so often)
+            if (g1 >= 0 || now <= tol || now <= 0.5 * least) { took = true; if (h == 0) careful = false; if (dared) ++out.dares; dared = 0; break; }   // the function cannot have risen; or half the least leftover so far (can happen only so often)
+            // One-way faces (water may enter a falling column, not leave it) open and shut together: a cut step stops at the first of
+            // them, a full one lands on the right set. So go on from the full step, up to `dare` times, and compare with where that began.
+            if (h == 0 && !careful && dare > 0) {
+                if (dared == 0) { Yref = Y; took = true; dared = 1; break; }
+                if (sum([&](int i) { return rn[i] * (Yn[i] - Yref[i]); }) >= 0) { took = true; dared = 0; ++out.dares; break; }
+                if (dared < dare) { took = true; ++dared; break; }
+                back = true; break;
+            }
             ++out.halvings;
             t *= std::min(0.8, std::max(0.1, g0 > 0 ? g0 / (g0 - g1 / t) : 0.5));
         }
@@ -360,17 +369,14 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
                 for (int q = 1; q < 6; q += 2) if (nb[(size_t)i * 6 + q] < m) {
                     const Slot& w = slot[(size_t)i * 6 + q]; const int e = nb[(size_t)i * 6 + q];
                     auto T = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])) > 0; };
-                    const bool tu = w.in != w.out && T(Y, P) != T(Yn, Pn);
-                    turned += tu;
-                    if (tu && out.steps > 2 && turned < 40 && turned % 4 == 1) {
-                        auto V = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])); };
-                        auto D = [&](int c) { return (double)d[c]; };
-                        const int c = cellOf[i]; const int sy = (int)s.stride(1), sz = (int)s.stride(2);
-                        std::printf("    face %d,%d,%d axis %d: in %.3g out %.3g g %.3g lvl %d %d act %d %d Y %.6g %.6g change %.4g %.4g speed %.4g -> %.4g f %.6g %.6g\n", c % sy - 1, c % sz / sy - 1, c / sz - 1, q / 2, (double)w.in, (double)w.out, (double)w.g, lv[i], lv[e], act[i], act[e], Y[i], Y[e], D(i), D(e), V(Y, P), V(Yn, Pn), f[i], f[e]);
-                    }
+                    turned += w.in != w.out && T(Y, P) != T(Yn, Pn);
                 }
             }
             std::printf("  step %2d: leftover %.4g -> %.4g um, part %.4g, cg so far %d, on their bound %d, sent below it %d, freed %d, brim crossed %d, faces turned %d, longest change %.4g um, g0 %.3g\n", out.steps + 1, worst, now, took ? t : 0, out.rounds, bound, landed, freed, brimmed, turned, far, g0);
+        }
+        if (back) {                                      // no luck: back to where it began, cut steps from there until a full one holds
+            Y = Yref; each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) P[i] = lv[i] ? std::max(0.0, Y[i] - cap) : Y[i]; });
+            worst = evaluate(Y, P, r, true); dared = 0; careful = true; ++out.backs; out.checkMs += NowMs() - t3; continue;
         }
         out.checkMs += NowMs() - t3; least = std::min(least, now);
         if (took) { Y.swap(Yn); P.swap(Pn); r.swap(rn); worst = now; continue; }

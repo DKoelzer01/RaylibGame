@@ -35,6 +35,7 @@ struct CoarseSystem {                                  // all arrays padded: (nx
 struct CoarseStats {
     int steps = 0, rounds = 0, halvings = 0, sweeps = 0, levels = 0, refreshes = 0; // rounds: conjugate-gradient rounds, all steps
     size_t cells = 0, coarse = 0;
+    int dares = 0, backs = 0;                          // runs of unproven full steps that ended well / were taken back
     double left = 0, setupMs = 0, loadMs = 0, refreshMs = 0, linearMs = 0, checkMs = 0, solveMs = 0; // setup: cells, neighbours, blocks; load: this step's numbers; solve: all the rest = refresh (slopes, blocks' sums) + linear (conjugate gradients) + check (leftovers of trial steps)
     bool ok = false;
 };
@@ -72,6 +73,7 @@ public:
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
     double stale = 0;                                  // > 0: the blocks' sums stay until this part of the cells changed state. Cheaper a step, but a few stale cells at a shaft make the rounds grow with depth
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
+    int dare = 4;                                      // full steps in a row that may go without proof of descent before the search returns
     bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
     CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
@@ -89,7 +91,7 @@ private:
     int m = 0, red = 0;
     std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none
     std::vector<Slot> slot;
-    std::vector<double> f, cc, lo, Y, P, Yn, Pn, r, rn;
+    std::vector<double> f, cc, lo, Y, P, Yn, Pn, Yref, r, rn;
     std::vector<float> d, z, p, Ap, a, a0, ex, inv, res, aNew;
     std::vector<uint8_t> lv, act;
     int changedSince = 0;
