@@ -1,10 +1,10 @@
 #version 430
 #include "stack_fine.glsl"
 // A draw that runs diagonally wears the lower of the two nodes it passes between: how far down, from the heights as the cut left them.
-READ(1, uint, at); READ(2, uint, links); READ(3, int, z); READ(10, uint, flow); BOTH(27, int, dig);
+READ(1, uint, at); READ(2, uint, links); READ(3, int, z); READ(17, Cut, node); BOTH(27, int, dig);
 void main() {
     uint n = gl_GlobalInvocationID.x; if (n >= P.n) return;
-    int g = int(at[n]); uint q = flow[g]; int k = int(q & 15u) - 1; if (q >> 31 == 0u || k < 4) return;
+    int g = int(at[n]); uint q = node[g].way; int k = int(q & 15u) - 1; if (q >> 31 == 0u || k < 4) return;
     int ka = DX[k] > 0 ? 0 : 1, kb = DY[k] > 0 ? 2 : 3, a = g + nb(ka), b = g + nb(kb); uint l = links[n];
     if ((l >> ka & 1u) == 0u || (l >> kb & 1u) == 0u) return;
     int za = z[a], zb = z[b], own = z[g]; // plain steps: NVIDIA's compiler fails on the choice inside atomicMin's place

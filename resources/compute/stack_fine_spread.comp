@@ -1,0 +1,11 @@
+#version 430
+#include "stack_fine.glsl"
+// The cut's records back to the fields the other passes read. level 1: before the first step, all heights of the window into the
+// records (an outlet's stays), step x 128 nodes further on.
+READ(1, uint, at); BOTH(3, int, z); BOTH(5, int, lo); BOTH(17, Cut, node);
+void main() {
+    uint a = gl_GlobalInvocationID.x;
+    if (level == 1u) { a += uint(step) * 128u; if (a < P.window) { node[a].z = z[a]; node[a].way = 0u; } return; }
+    if (a >= P.n) return;
+    uint g = at[a]; z[g] = node[g].z; lo[g] = node[g].lo;
+}

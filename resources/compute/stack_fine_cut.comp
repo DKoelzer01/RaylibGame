@@ -1,16 +1,12 @@
 #version 430
 #include "stack_fine.glsl"
 // The cut of one level; the levels of the rain are taken backwards, so its receivers are cut before.
-READ(14, uint, order); READ(15, Level, levels); READ(9, int, fill); READ(11, uvec2, area); READ(17, ivec4, pull); READ(26, int, top);
-BOTH(3, int, z); BOTH(5, int, lo); BOTH(10, uint, flow);
+READ(14, uint, order); READ(15, Level, levels); BOTH(17, Cut, node);
 void main() {
     uint i = gl_GlobalInvocationID.x; if (i >= levels[level].count) return;
-    int g = int(order[levels[level].base + i]); uint q = flow[g]; int k1 = int(q & 15u) - 1, k2 = int(q >> 4 & 15u) - 1; if (k1 < 0) return;
-    ivec4 p = pull[g]; int at = z[g], was = at + p.x, f = fill[uint(step) * P.window + uint(g)];
-    if (f > at + 1) { int to = min(f, min(was + (f - at) / 4, max(top[g], at))); lo[g] += max(0, to - was); z[g] = to; return; }
-    int low1 = z[g + nb(k1)], low2 = k2 >= 0 ? z[g + nb(k2)] : 0;
-    int64_t f1 = low1 >= was ? 0L : int64_t(p.y), f2 = k2 < 0 || low2 >= was ? 0L : int64_t(p.z);
-    int to = int((int64_t(was) * 65536L + f1 * int64_t(low1) + f2 * int64_t(low2)) / (65536L + f1 + f2));
-    lo[g] = max(0, lo[g] + to - was); z[g] = to;
-    if (P.corner > 0 && (area[g].y != 0u || area[g].x >= uint(P.corner))) flow[g] = q | 1u << 31;
+    int g = int(order[levels[level].base + i]); Cut c = node[g]; int k1 = int(c.way & 15u) - 1, k2 = int(c.way >> 4 & 15u) - 1; if (k1 < 0) return;
+    int low1 = node[g + nb(k1)].z, low2 = k2 >= 0 ? node[g + nb(k2)].z : 0;
+    int64_t f1 = low1 >= c.was ? 0L : int64_t(c.pull1), f2 = k2 < 0 || low2 >= c.was ? 0L : int64_t(c.pull2);
+    int to = int((int64_t(c.was) * 65536L + f1 * int64_t(low1) + f2 * int64_t(low2)) / (65536L + f1 + f2));
+    node[g].lo = max(0, c.lo + to - c.was); node[g].z = to;
 }

@@ -17,8 +17,8 @@ namespace {
 
 // The buffers' numbers in the shaders.
 enum Slot { kSettings = 0, kAt, kLinks, kZ, kUnitOf, kLo, kStand, kCreep, kHard, kFill, kFlow, kArea, kOwn, kGivers, kOrder, kLevels, kUnits, kPull, kLen, kWt, kRock, kBedHard, kBedSum, kCreepAt, kWrong, kUp, kTop, kDig, kRim, kNext, kSlots };
-enum Pass { kHardness, kRoute, kSprings, kRain, kTotal, kMissing, kReady, kCut, kCorner, kDigs, kSweep, kPasses };
-const char* const kPassName[kPasses] = { "hardness", "route", "springs", "rain", "total", "missing", "ready", "cut", "corner", "dig", "sweep" };
+enum Pass { kHardness, kRoute, kSprings, kRain, kTotal, kMissing, kReady, kCut, kSpread, kCorner, kDigs, kSweep, kPasses };
+const char* const kPassName[kPasses] = { "hardness", "route", "springs", "rain", "total", "missing", "ready", "cut", "spread", "corner", "dig", "sweep" };
 
 struct Level { uint32_t x, y, z, count, base; };
 struct UnitSums { uint32_t sum[2], gave[2]; int64_t start, before, weight, back; };
@@ -46,7 +46,10 @@ struct Steps { // one run of all steps
     void bind() { for (int s = 0; s < kSlots; ++s) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, (GLuint)s, c.buf[s]); glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, c.buf[kLevels]); }
     void reset() {
         c.put(kZ, t.z0.data(), window * 4); c.put(kNext, t.z0.data(), window * 4); c.put(kUnits, sums.data(), sums.size() * sizeof(UnitSums));
-        c.fillWith(kLo, 0); c.fillWith(kGivers, 0); c.fillWith(kDig, INT32_MAX); c.fillWith(kWrong, 0); bind(); Card::wait(); glFinish();
+        c.fillWith(kLo, 0); c.fillWith(kFlow, 0); c.fillWith(kDig, INT32_MAX); c.fillWith(kWrong, 0); bind(); Card::wait();
+        const GLuint parts = (GLuint)((window + 127) / 128); glUseProgram(c.pass[kSpread].id); glUniform1ui(1, 1);
+        for (GLuint k = 0; k < parts; k += 60000) { glUniform1i(0, (GLint)k); glDispatchCompute(std::min<GLuint>(60000, parts - k), 1, 1); }
+        glUniform1ui(1, 0); Card::wait(); glFinish();
     }
     template <class F> void go(Pass p, int step, F&& run) {
         const double t0 = c.each ? FineErosion::now() : 0;
@@ -70,13 +73,13 @@ struct Steps { // one run of all steps
                 }
                 now = c.read<Level>(kLevels, Card::kMost + 1);
             });
-            bool whole = true; if (!dear) for (size_t l = 0; l < now.size(); ++l) whole &= now[l].count <= (l < room.size() ? room[l] * 64 : 0);
+            bool whole = true; if (!dear) for (size_t l = 0; l < now.size(); ++l) whole &= now[l].count <= (l < room.size() ? room[l] * 128 : 0);
             last = 0; for (int l = 0; l < Card::kMost; ++l) if (now[(size_t)l].count) last = l;
             if (whole) break;
-            ++again; c.fillWith(kGivers, 0); Card::wait();
+            ++again; c.fillWith(kFlow, 0); Card::wait();
         }
         left += now[Card::kMost].count; // what the last level left over: must be 0
-        room.clear(); for (int l = 0; l < std::min(last + 24, Card::kMost); ++l) room.push_back((now[(size_t)l].count * 5 / 4 + 2000) / 64 + 1);
+        room.clear(); for (int l = 0; l < std::min(last + 24, Card::kMost); ++l) room.push_back((now[(size_t)l].count * 5 / 4 + 2000) / 128 + 1);
     }
     template <class Look> double run(int perStep, Look&& look) {
         reset(); room.clear(); again = 0; const double t0 = FineErosion::now();
@@ -84,9 +87,9 @@ struct Steps { // one run of all steps
             rain(step);
             look(step, "rain");
             all(kHardness, step, groups); look(step, "hardness");
-            all(kTotal, step, groups); all(kMissing, step, (GLuint)(sums.size() + 63) / 64); all(kReady, step, groups);
-            go(kCut, step, [&] { for (int l = last; l >= 0; --l) { glUniform1ui(1, (GLuint)l); glDispatchCompute((now[(size_t)l].count + 63) / 64, 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); } });
-            look(step, "cut");
+            all(kTotal, step, groups); all(kMissing, step, (GLuint)(sums.size() + 127) / 128); all(kReady, step, groups);
+            go(kCut, step, [&] { for (int l = last; l >= 0; --l) { glUniform1ui(1, (GLuint)l); glDispatchCompute((now[(size_t)l].count + 127) / 128, 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); } });
+            all(kSpread, step, groups); look(step, "cut");
             all(kCorner, step, groups); all(kDigs, step, groups); look(step, "corner");
             all(kHardness, step, groups);
             for (int k = 0; k < perStep; ++k) { all(kSweep, step, groups); std::swap(c.buf[kZ], c.buf[kNext]); glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kZ, c.buf[kZ]); glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kNext, c.buf[kNext]); }
@@ -104,7 +107,7 @@ bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
     Card c; double t0 = FineErosion::now(); if (!c.shaders()) return false;
     printf("GPUFINE: card %s, driver %s; shaders %.2f s\n", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION), FineErosion::now() - t0);
     struct { uint32_t n, units, window; int32_t W, steps, cut, corner, bend, span, ease, tall; } set{ (uint32_t)t.n, (uint32_t)m.units.size(), (uint32_t)window, m.W, s.steps, s.cut, s.corner, s.bend, s.span, s.cap ? std::max(1, s.ease) : 0, Sequences::TALL * 1000 };
-    Steps run{ m, t, c, window, std::vector<UnitSums>(m.units.size(), UnitSums{}), (GLuint)((t.n + 63) / 64), {}, {} };
+    Steps run{ m, t, c, window, std::vector<UnitSums>(m.units.size(), UnitSums{}), (GLuint)((t.n + 127) / 128), {}, {} };
     for (size_t a = 0; a < t.n; ++a) { run.sums[(size_t)t.unit[a]].start += t.z0[(size_t)t.at[a]]; run.sums[(size_t)t.unit[a]].weight += t.up[a]; }
     while (glGetError() != GL_NO_ERROR) {}
     glFinish(); t0 = FineErosion::now();
@@ -112,8 +115,8 @@ bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
     c.send(kAt, t.at); c.send(kLinks, t.links); c.send(kUnitOf, t.unit); c.send(kOwn, t.own); c.send(kUp, t.up); c.send(kRim, t.rim); c.send(kRock, t.rock); c.send(kLen, t.len); c.send(kWt, t.wt); c.send(kTop, t.top); c.send(kZ, t.z0); c.send(kNext, t.z0); c.send(kUnits, run.sums);
     glFinish(); const double sent = FineErosion::now() - t0; const int64_t up = c.bytes;
     t0 = FineErosion::now(); c.send(kFill, t.fill); glFinish(); const double levels = FineErosion::now() - t0;
-    for (const Slot q : { kLo, kStand, kCreep, kFlow, kGivers, kOrder, kDig }) c.make(c.buf[q], window * 4, nullptr);
-    c.make(c.buf[kHard], t.n * 4, nullptr); c.make(c.buf[kArea], window * 8, nullptr); c.make(c.buf[kPull], window * 16, nullptr); c.make(c.buf[kWrong], 16, nullptr);
+    for (const Slot q : { kLo, kStand, kCreep, kOrder, kDig }) c.make(c.buf[q], window * 4, nullptr);
+    c.make(c.buf[kHard], t.n * 4, nullptr); c.make(c.buf[kFlow], window * 16, nullptr); c.make(c.buf[kPull], window * 32, nullptr); for (const Slot q : { kArea, kGivers }) c.make(c.buf[q], 16, nullptr); c.make(c.buf[kWrong], 16, nullptr);
     const Sequences& b = Beds(); std::vector<int32_t> hard, sum, creepAt(1201);
     for (int q = 0; q < Sequences::STEPS; ++q) { hard.insert(hard.end(), b.hard[q], b.hard[q] + Sequences::TALL); sum.insert(sum.end(), b.sum[q], b.sum[q] + Sequences::TALL + 1); }
     for (int v = 0; v <= 1200; ++v) creepAt[(size_t)v] = (int32_t)m.creepOf(v, 0, perStep * s.steps);
@@ -130,8 +133,10 @@ bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
         if (step != t.look || lookAt < 0) return; const std::string w(what);
         auto ground = [&](const std::vector<int32_t>& z, const std::vector<int32_t>& lo) { differ((w + ", height").c_str(), c.read<int32_t>(kZ, window), z, false); differ((w + ", loose").c_str(), c.read<int32_t>(kLo, window), lo, false); };
         if (w == "rain") {
-            differ("route", c.read<int32_t>(kFlow, window), t.flow, false, 0x7ffff);
-            const std::vector<int64_t> a = c.read<int64_t>(kArea, window); size_t bad = 0; for (const int32_t g : t.at) bad += a[(size_t)g] != t.area[(size_t)g]; printf("GPUFINE: rain: %zu of %zu nodes differ\n", bad, t.n); same &= !bad;
+            const std::vector<uint32_t> f = c.read<uint32_t>(kFlow, window * 4); std::vector<int32_t> way(window); std::vector<int64_t> a(window);
+            for (size_t g = 0; g < window; ++g) { way[g] = (int32_t)f[g * 4 + 3]; a[g] = (int64_t)(f[g * 4] | (uint64_t)f[g * 4 + 1] << 32); }
+            differ("route", way, t.flow, false, 0x7ffff);
+            size_t bad = 0; for (const int32_t g : t.at) bad += a[(size_t)g] != t.area[(size_t)g]; printf("GPUFINE: rain: %zu of %zu nodes differ\n", bad, t.n); same &= !bad;
         }
         else if (w == "hardness") differ("hardness", c.read<int32_t>(kHard, t.n), t.hard, true);
         else if (w == "cut") ground(t.cutZ, t.cutLo);

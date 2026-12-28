@@ -1,19 +1,19 @@
 #version 430
 #include "stack_fine.glsl"
 // The rain of one level goes to its receivers; one that has all its givers' is of the next level.
-READ(10, uint, flow); BOTH(11, uvec2, area); BOTH(13, uint, givers); BOTH(14, uint, order); BOTH(15, Level, levels);
+BOTH(10, Flow, flow); BOTH(14, uint, order); BOTH(15, Level, levels);
 void give(int o, uint64_t v, uint next) {
-    uint l = uint(v & 0xffffffffUL), h = uint(v >> 32), was = atomicAdd(area[o].x, l);
+    uint l = uint(v & 0xffffffffUL), h = uint(v >> 32), was = atomicAdd(flow[o].areaLo, l);
     if (was + l < was) ++h;
-    if (h != 0u) atomicAdd(area[o].y, h);
+    if (h != 0u) atomicAdd(flow[o].areaHi, h);
     memoryBarrierBuffer();
-    if (atomicAdd(givers[o], 0xffffffffu) == 1u) { uint t = atomicAdd(levels[level + 1u].count, 1u); order[next + t] = uint(o); atomicMax(levels[level + 1u].x, t / 64u + 1u); }
+    if (atomicAdd(flow[o].givers, 0xffffffffu) == 1u) { uint t = atomicAdd(levels[level + 1u].count, 1u); order[next + t] = uint(o); atomicMax(levels[level + 1u].x, t / 128u + 1u); }
 }
 void main() {
     uint i = gl_GlobalInvocationID.x, count = levels[level].count, base = levels[level].base; if (i >= count) return;
     if (i == 0u) levels[level + 1u].base = base + count;
-    int g = int(order[base + i]); uint q = flow[g]; int k1 = int(q & 15u) - 1, k2 = int(q >> 4 & 15u) - 1; if (k1 < 0) return;
-    uint64_t all = uint64_t(area[g].x) | uint64_t(area[g].y) << 32, one = k2 < 0 ? all : (all * uint64_t(q >> 8 & 2047u)) >> 10;
+    int g = int(order[base + i]); uint q = flow[g].way; int k1 = int(q & 15u) - 1, k2 = int(q >> 4 & 15u) - 1; if (k1 < 0) return;
+    uint64_t all = uint64_t(flow[g].areaLo) | uint64_t(flow[g].areaHi) << 32, one = k2 < 0 ? all : (all * uint64_t(q >> 8 & 2047u)) >> 10;
     if ((q >> 19 & 1u) == 0u) give(g + nb(k1), one, base + count);
     if (k2 >= 0 && (q >> 20 & 1u) == 0u) give(g + nb(k2), all - one, base + count);
 }

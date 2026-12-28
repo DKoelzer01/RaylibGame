@@ -1,8 +1,9 @@
 #version 430
 #include "stack_fine.glsl"
-// What the cut needs of a node alone: its rise, and how strongly it is drawn to each receiver.
-READ(1, uint, at); READ(4, uint, unitOf); READ(3, int, z); READ(8, int, hard); READ(10, uint, flow); READ(11, uvec2, area); READ(18, int, len);
-READ(25, int, up); READ(26, int, top); BOTH(16, Unit, unit); BOTH(17, ivec4, pull); BOTH(24, uint, wrong);
+// What the cut needs of a node alone: its rise, and how strongly it is drawn to each receiver. A node under water is done here
+// (it silts up): its way is 0 for the cut. Bit 31: a draw large enough for the corner pass.
+READ(1, uint, at); READ(4, uint, unitOf); READ(3, int, z); READ(8, int, hard); READ(10, Flow, flow); READ(5, int, lo); READ(9, int, fill); READ(18, int, len);
+READ(25, int, up); READ(26, int, top); BOTH(16, Unit, unit); BOTH(17, Cut, node); BOTH(24, uint, wrong);
 shared int here;
 void add(uint u, int v) { uint l = uint(v), h = v < 0 ? 0xffffffffu : 0u, was = atomicAdd(unit[u].gaveLo, l); if (was + l < was) ++h; if (h != 0u) atomicAdd(unit[u].gaveHi, h); }
 uint64_t root(uint64_t v) { // cut off to a whole number
@@ -15,21 +16,25 @@ uint64_t root(uint64_t v) { // cut off to a whole number
 void main() {
     if (gl_LocalInvocationIndex == 0u) here = 0;
     barrier();
-    uint a = gl_GlobalInvocationID.x, first = unitOf[min(gl_WorkGroupID.x * 64u, P.n - 1u)];
+    uint a = gl_GlobalInvocationID.x, first = unitOf[min(gl_WorkGroupID.x * 128u, P.n - 1u)];
     if (a < P.n) {
-        int g = int(at[a]); uint q = flow[g]; int k1 = int(q & 15u) - 1, k2 = int(q >> 4 & 15u) - 1;
+        int g = int(at[a]); uint q = flow[g].way; int k1 = int(q & 15u) - 1, k2 = int(q >> 4 & 15u) - 1;
+        Cut own = Cut(z[g], lo[g], z[g], 0, 0, 0u, 0, 0);
         if (k1 >= 0) {
             uint u = unitOf[a]; int64_t rise = unit[u].weight > 0L ? unit[u].back * int64_t(up[a]) / unit[u].weight : 0L, room = int64_t(top[g]) - int64_t(z[g]);
             if (P.ease > 0 && rise > 0L) rise = min(rise * clamp(room, 0L, int64_t(P.ease)) / int64_t(P.ease), max(0L, room));
             if (abs(rise) > 10000000L) atomicAdd(wrong[1], 1u);
             if (u == first) atomicAdd(here, int(rise)); else add(u, int(rise));
-            uint64_t all = uint64_t(area[g].x) | uint64_t(area[g].y) << 32, part = uint64_t(q >> 8 & 2047u);
+            uint64_t all = uint64_t(flow[g].areaLo) | uint64_t(flow[g].areaHi) << 32, part = uint64_t(q >> 8 & 2047u);
             uint64_t F = uint64_t(P.cut) * root(all) * uint64_t(1300 - hard[a]) / 1000UL * 65536UL / uint64_t(P.steps);
             uint64_t f1 = F / uint64_t(10 * len[a * 8u + uint(k1)]), f2 = 0UL;
             if (k2 >= 0) { f1 = (f1 * part) >> 10; f2 = (F / uint64_t(10 * len[a * 8u + uint(k2)]) * (1024UL - part)) >> 10; }
             if (max(f1, f2) > 0x7fffffffUL) atomicAdd(wrong[2], 1u);
-            pull[g] = ivec4(int(rise), int(f1), int(f2), 0);
+            int f = fill[uint(step) * P.window + uint(g)], was = own.z + int(rise); own.was = was;
+            if (f > own.z + 1) { int to = min(f, min(was + (f - own.z) / 4, max(top[g], own.z))); own.lo += max(0, to - was); own.z = to; }
+            else { own.pull1 = int(f1); own.pull2 = int(f2); own.way = (q & 255u) | (P.corner > 0 && all >= uint64_t(P.corner) ? 1u << 31 : 0u); }
         }
+        node[g] = own;
     }
     memoryBarrierShared(); barrier();
     if (gl_LocalInvocationIndex == 0u) add(first, here);

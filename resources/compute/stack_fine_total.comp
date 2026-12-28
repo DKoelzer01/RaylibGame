@@ -7,7 +7,7 @@ void add(uint u, int v) { uint l = uint(v), h = v < 0 ? 0xffffffffu : 0u, was = 
 void main() {
     if (gl_LocalInvocationIndex == 0u) here = 0;
     barrier();
-    uint a = gl_GlobalInvocationID.x, first = unitOf[min(gl_WorkGroupID.x * 64u, P.n - 1u)];
+    uint a = gl_GlobalInvocationID.x, first = unitOf[min(gl_WorkGroupID.x * 128u, P.n - 1u)];
     if (a < P.n) { int v = z[at[a]]; if (unitOf[a] == first) atomicAdd(here, v); else add(unitOf[a], v); }
     memoryBarrierShared(); barrier();
     if (gl_LocalInvocationIndex == 0u) add(first, here);

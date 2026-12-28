@@ -6,7 +6,8 @@ BOTH(5, int, lo); BOTH(29, int, next);
 int give(int f, int most, int c, int by) { // by: 3 straight, 4 diagonal
     if (by == 4) most = most * 1448 >> 10;
     int sc = most * P.bend / 100; uint all = uint(sc * sc), cap = uint(uint64_t(f) * 5461UL >> (by + 13)), rest = f < sc ? all - uint(f * f) : 0u, slow;
-    if (rest * 4u <= all) slow = uint(min(uint64_t(f) * uint64_t(c) * 4UL >> (by + 13), uint64_t(cap)));
+    if (rest <= all >> 2) // rest * 4 runs over 32 bits beside water
+         slow = uint(min(uint64_t(f) * uint64_t(c) * 4UL >> (by + 13), uint64_t(cap)));
     else {
         uint a = uint(f * c), b = all >> 8, d = rest >> 8;
         uint64_t A = uint64_t(a) * uint64_t(b), D = uint64_t(d) << (by + 13);
