@@ -515,6 +515,44 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
     }
 }
 
+// A reach that moved keeps its bed to itself (board 14135): weather5 cuts inside the moved river's water only, so no dry node beside it
+// lies under its level, and the bed does not rise downstream.
+TEST(Stack, WeatherCutsTheMovedRiverOnly) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
+    FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; ASSERT_TRUE(m.load(in, c)); m.run();
+    MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
+    std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
+    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
+    struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
+    Config box = c; box.area = { v.i0 * 10 + 1000, v.j0 * 10 + 1000, (v.i0 + v.w) * 10 - 1000, (v.j0 + v.h) * 10 - 1000 };
+    list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
+    const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
+    const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
+    size_t river = 0, cut = 0, dry = 0, low = 0, outside = 0;
+    for (int64_t j = box.area.y0 / 10 + 2; j < box.area.y1 / 10 - 2; ++j) for (int64_t i = box.area.x0 / 10 + 2; i < box.area.x1 / 10 - 2; ++i) {
+        const int64_t k = v.find(i, j); if (k < 0 || v.level[k] == INT32_MIN) continue;
+        ++river; cut += wear.at(2 * i, 2 * j) < -300;
+        for (const auto& [a, b] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+            const int64_t o = v.find(i + a, j + b); if (o < 0 || v.level[o] != INT32_MIN) continue;
+            const int32_t was = v.level[k] - before.at(i + a, j + b), is = v.level[k] - after.at(2 * (i + a), 2 * (j + b));
+            ++dry; low += is > 100 && was <= 100; outside += wear.at(2 * (i + a), 2 * (j + b)) < 0 && is > 100;
+        }
+    }
+    printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it\n", river, cut, dry, low);
+    EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u);
+    const auto& line = m.river.line; int32_t last = INT32_MAX; size_t up = 0;
+    for (const auto& p : line) { // the bed on the line itself: own bed less the cut at the nearest 5 m node, which is at most a little off it
+        const int64_t o = v.find5(FloorDiv(p.x / MovingRiver::U + 2, 5), FloorDiv(p.y / MovingRiver::U + 2, 5)); if (o < 0 || v.kind[o] != MovedReach::kRiver) continue;
+        const int32_t bed = p.z - (int32_t)MovingRiver::Depth(p) - v.cut[o]; up += last != INT32_MAX && bed > last + 300; last = bed;
+    }
+    EXPECT_EQ(up, 0u) << "the bed rises against the flow";
+}
+
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
 // outside it, over ground the closing sweeps had not reached: two nodes stood 2 cm higher than in the box moved south.
 TEST(Stack, JoinedLakeOfAMovedBoxIsTheSame) {

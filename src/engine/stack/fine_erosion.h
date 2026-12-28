@@ -33,6 +33,7 @@
 #include "fine_sweep.h"
 #include "frame.h"
 #include "layers_rivers.h"
+#include "moved_reach.h"
 #include "moving_river.h"
 
 namespace stack {
@@ -1382,15 +1383,62 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
     return good;
 }
 
-// The export's moving river (export.h): one reach of river=1, worked beforehand over a box that holds its whole ground. Layer fine10
-// puts out these nodes in place of its own, so the layers after it build on them. Empty (always, but in that export): nothing changes.
-struct MovedReach {
-    int64_t i0 = 0, j0 = 0; int w = 0, h = 0;                   // the box, 10 m nodes
-    std::vector<int32_t> height, sed, flow, water, level;       // water: mm to the water's edge; level: of the river's water, INT32_MIN: none
-    std::vector<int32_t> stream;                                // level of the other water in the box: drawn channels and side rivers; INT32_MIN: none
-    int64_t find(int64_t i, int64_t j) const { return i < i0 || j < j0 || i >= i0 + w || j >= j0 + h ? -1 : (j - j0) * w + i - i0; }
-};
-inline MovedReach& Moved() { static MovedReach m; return m; }
+// What weather5 needs of a worked reach: the moved river's bed, on 5 m nodes. v: its box, height, flow (m2) and stream are filled already.
+// area: rivers25's; most: weather5's bed_mm. The river's own bed (a parabola by Manning's depth, moving_river.h) goes down by the same
+// parabola, nothing at the water's edge, in the middle by the depth weather5 gives this flow, but the sides under water never steeper
+// than 1 in 2: narrow places stay shallower. Along the river the bed never rises: a place is no deeper than what lies below it allows.
+// At an end with the river's old channel beyond it, over kBlend m, the cut goes to the one weather5 makes there.
+inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, int64_t most, MovedReach& v) {
+    constexpr int64_t kBlend = 200, U = MovingRiver::U;
+    const auto& line = m.river.line; const int n = (int)line.size();
+    const int w = 2 * v.w, h = 2 * v.h;
+    v.kind.assign((size_t)w * h, MovedReach::kElsewhere); v.cut.assign((size_t)w * h, 0); v.near.assign((size_t)w * h, INT32_MIN);
+    auto mine = [&](int x, int y) { return x >= 0 && y >= 0 && x < v.w && y < v.h && m.label[(size_t)(m.by + y) * m.W + m.bx + x] == m.mine_; };
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const int a = std::min((x + 1) / 2, v.w - 1), b = std::min((y + 1) / 2, v.h - 1); if (!mine(a, b)) continue;
+        bool stream = false;
+        for (int q = -1; q <= 1; ++q) for (int p = -1; p <= 1; ++p) if (mine(a + p, b + q)) stream |= v.flow[(size_t)(b + q) * v.w + a + p] >= 500000;
+        v.kind[(size_t)y * w + x] = stream ? MovedReach::kStream : MovedReach::kGround;
+    }
+    if (n < 2) return;
+    std::vector<int64_t> at(n, 0), bed(n), cut(n); // at: m from the top
+    for (int k = 1; k < n; ++k) at[k] = at[k - 1] + (int64_t)Isqrt((uint64_t)((line[k].x - line[k - 1].x) * (line[k].x - line[k - 1].x) + (line[k].y - line[k - 1].y) * (line[k].y - line[k - 1].y))) ;
+    for (auto& a : at) a /= U;
+    auto beyond = [&](const MovingRiver::Point& p) { // the old channel's cut where the reach ends; -1: it ends at the sea or the world's edge
+        const int64_t x = p.x / U, y = p.y / U;
+        if (p.z <= 0 || x < m.in.world.x0 + 50 || y < m.in.world.y0 + 50 || x > m.in.world.x1 - 50 || y > m.in.world.y1 - 50) return (int64_t)-1;
+        const int32_t a = area.sample(x, y); return a >= 500 ? PooledBed(a, most, x, y, seed) : (int64_t)-1;
+    };
+    const int64_t top = beyond(line[0]), foot = beyond(line[n - 1]);
+    for (int k = 0; k < n; ++k) {
+        const int64_t own = MovingRiver::Depth(line[k]), half = line[k].half / 64; // mm, dm
+        int64_t want = std::min(BedDepth(line[k].area, most), std::max<int64_t>(0, half * 25 - own));
+        if (top >= 0 && at[k] < kBlend) want = top + (want - top) * at[k] / kBlend;
+        if (foot >= 0 && at[n - 1] - at[k] < kBlend) want = foot + (want - foot) * (at[n - 1] - at[k]) / kBlend;
+        const int64_t was = line[k].z - own;
+        bed[k] = std::max(was - want, std::min<int64_t>(was, 100)); // not under the sea: there the game draws the sea's level
+    }
+    for (int k = n - 2; k >= 0; --k) bed[k] = std::max(bed[k], bed[k + 1]);
+    for (int k = 0; k < n; ++k) cut[k] = line[k].z - MovingRiver::Depth(line[k]) - bed[k]; // below 0: the pass's own bed rose here
+    std::vector<int32_t> best((size_t)w * h, INT32_MAX);
+    for (int k = 0; k + 1 < n; ++k) {
+        const auto &a = line[k], &b = line[k + 1];
+        const int64_t ax = a.x * 10 / U, ay = a.y * 10 / U, vx = b.x * 10 / U - ax, vy = b.y * 10 / U - ay, len2 = std::max<int64_t>(1, vx * vx + vy * vy), C = 50;
+        const int64_t far = std::max(a.half, b.half) / 64 + MovedReach::kBeside, i5 = 2 * v.i0, j5 = 2 * v.j0;
+        const int64_t x1 = std::max<int64_t>(0, FloorDiv(std::min(ax, ax + vx) - far, C) - i5), x2 = std::min<int64_t>(w - 1, FloorDiv(std::max(ax, ax + vx) + far, C) + 1 - i5);
+        const int64_t y1 = std::max<int64_t>(0, FloorDiv(std::min(ay, ay + vy) - far, C) - j5), y2 = std::min<int64_t>(h - 1, FloorDiv(std::max(ay, ay + vy) + far, C) + 1 - j5);
+        for (int64_t y = y1; y <= y2; ++y) for (int64_t x = x1; x <= x2; ++x) {
+            const size_t c = (size_t)(y * w + x); if (v.kind[c] == MovedReach::kElsewhere) continue;
+            const int64_t px = (i5 + x) * C - ax, py = (j5 + y) * C - ay, u = std::clamp<int64_t>(px * vx + py * vy, 0, len2);
+            const int64_t qx = px - vx * u / len2, qy = py - vy * u / len2, d = Root40(qx * qx + qy * qy);
+            if (d >= best[c]) continue;
+            const int64_t half = (a.half + (int64_t)(b.half - a.half) * u / len2) / 64; if (d > half + MovedReach::kBeside) continue;
+            best[c] = (int32_t)d; v.near[c] = (int32_t)(a.z + (int64_t)(b.z - a.z) * u / len2);
+            if (d < half) { v.kind[c] = MovedReach::kRiver; v.cut[c] = (int32_t)((cut[k] + (cut[k + 1] - cut[k]) * u / len2) * (half * half - d * d) / (half * half)); }
+            else if (v.kind[c] == MovedReach::kRiver) { v.kind[c] = MovedReach::kGround; v.cut[c] = 0; }
+        }
+    }
+}
 
 // Layer fine10. A region solve: the frame hands it the area with kMargin round it; whole units only are worked on, so the
 // area asked for changes nothing. Outputs: height mm (the bed under water), loose mm, flow m2 (rain-weighted, 0 in rivers).
