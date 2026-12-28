@@ -1491,6 +1491,17 @@ inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& draw
         if (m.type[g] == FineErosion::kOut && !m.moved[g] && m.h[g] > 0 && drawn.at(m.i0 + (int64_t)(g % m.W), m.j0 + (int64_t)(g / m.W)) < 0) stream[g] = m.level[g];
         else if (m.type[g] == FineErosion::kOut && m.moved[g] && !m.wet0[g] && m.h[g] > 0) stream[g] = beyond(g, m.level[g]);
     for (const auto& a : m.left) if (a.type != FineErosion::kOut && m.area[a.g] >= 1000000 && m.h[a.g] > 0) stream[a.g] = m.h[a.g] + 300;
+    // Where a stream steps over a corner, the node in the corner often lies under the upper node's water: it runs down over that node too, at the least
+    // depth, never over the upper node's level. Else the water ended upright beside it. Not beside the river itself: its banks are its own.
+    std::vector<uint8_t> river(stream.size(), 0); for (const auto& a : m.left) river[a.g] = a.type == FineErosion::kOut;
+    const std::vector<int32_t> was(stream);
+    for (int y = 1; y + 1 < m.D; ++y) for (int x = 1; x + 1 < m.W; ++x) {
+        const size_t g = (size_t)y * m.W + x; if (was[g] != INT32_MIN || river[g] || m.h[g] <= 0 || m.type[g] == FineErosion::kOut) continue;
+        const size_t side[4] = { g + 1, g + m.W, g - 1, g - m.W }; int32_t upper = INT32_MIN; bool beside = false;
+        for (const size_t o : side) beside |= river[o] != 0;
+        for (int k = 0; k < 4 && !beside; ++k) if (const int32_t a = was[side[k]], b = was[side[(k + 1) % 4]]; a != INT32_MIN && b != INT32_MIN && a != b) upper = std::max({ upper, a, b });
+        if (upper != INT32_MIN && upper - m.h[g] > 100) stream[g] = std::min(upper, m.h[g] + 300);
+    }
     return stream;
 }
 
