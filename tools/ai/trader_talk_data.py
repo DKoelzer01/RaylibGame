@@ -179,8 +179,10 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
         else:
             row["sub"] = rng.choice(SUBS[kind])
             row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
-        if kind == "question" and rng.random() < 0.1:
-            row["world"] = True  # about a tenth of questions ask about the world, not the trade
+        if kind == "question":
+            rng.random()  # keep the draw, so later rows keep their draws
+            if row["sub"] == "asks about this place":
+                row["world"] = True  # only this sub is compatible with the world line
         out.append(row)
     return out
 
@@ -461,8 +463,8 @@ def reply_messages(row, rejected=None, reason="", case=None):
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
     if isinstance(case, dict) and case.get("world"):
-        system += (" For a world question, say ONE true thing from the system prompt in the trader's own words, tied to "
-                   "the trader's life (e.g. \"my gran had a temple stone for a doorstep\"), say it does not know what "
+        system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
+                   "the trader's life, say it does not know what "
                    "the prompt does not cover, and do not copy a prompt sentence.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if rejected is not None:
@@ -1051,14 +1053,18 @@ def cmd_judge(a):
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     rows = jsonl(path)
-    new_rows = [r for r in rows if (r["id"], r["attempt"]) not in done]
+    latest = {}
+    for r in rows:  # latest attempt per id only, over all judged rows, not only this run
+        if r["id"] not in latest or r.get("attempt", 0) >= latest[r["id"]].get("attempt", 0):
+            latest[r["id"]] = r
+    latest_rows = list(latest.values())
     print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
-    decision_rejections = sum(r.get("decision_ok") is False for r in new_rows)
-    takes_up_rejections = sum(r.get("takes_up") is False for r in new_rows)
+    decision_rejections = sum(r.get("decision_ok") is False for r in latest_rows)
+    takes_up_rejections = sum(r.get("takes_up") is False for r in latest_rows)
     print(f"judge rejections: decision={decision_rejections}, takes_up={takes_up_rejections}")
-    dropped = sum(r.get("ok") is False for r in new_rows)
-    if new_rows and dropped / len(new_rows) > getattr(a, "stop_share", 0.5):
-        sys.exit(f"judge stop-share exceeded: {dropped}/{len(new_rows)} dropped "
+    dropped = sum(r.get("ok") is False for r in latest_rows)
+    if latest_rows and dropped / len(latest_rows) > getattr(a, "stop_share", 0.5):
+        sys.exit(f"judge stop-share exceeded: {dropped}/{len(latest_rows)} dropped "
                  f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 

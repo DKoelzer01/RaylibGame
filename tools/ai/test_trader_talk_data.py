@@ -142,13 +142,17 @@ class Data(unittest.TestCase):
         self.assertIn("When unsure or unreadable, set ok to false.", td.JUDGE_SYSTEM)
     def test_plan_world_flag_about_ten_percent(self):
         sells, buys = td.stock()
-        rows = td.plan_rows(600, 1, sells, buys)
-        self.assertEqual(len(rows), 600)
+        rows = td.plan_rows(6000, 1, sells, buys)
+        self.assertEqual(len(rows), 6000)
         questions = [r for r in rows if r["kind"] == "question"]
         world = [r for r in questions if r.get("world")]
         self.assertTrue(questions)
         self.assertTrue(world)
         self.assertLess(len(world) / len(questions), 0.3)
+        self.assertTrue(all(r["sub"] == "asks about this place" for r in world))
+        self.assertEqual({r["id"] for r in world},
+                         {r["id"] for r in questions if r["sub"] == "asks about this place"})
+        self.assertTrue(all(not r.get("world") for r in rows if r["kind"] != "question"))
 
     def test_line_messages_world(self):
         base = {"kind": "question", "style": "plain", "sub": "asks about this place", "ctx": {}}
@@ -161,7 +165,9 @@ class Data(unittest.TestCase):
     def test_reply_messages_world(self):
         row = {"system": "system", "user": "decided: talk"}
         text = " ".join(m["content"] for m in td.reply_messages(row, case={"world": True}))
-        self.assertIn("ONE true thing from the system prompt", text)
+        self.assertIn("ONE true thing from the PROMPT, system part", text)
+        self.assertNotIn("system prompt", text)
+        self.assertNotIn("temple stone", text)
         self.assertIn("tied to the trader's life", text)
         self.assertIn("does not know what the prompt does not cover", text)
         self.assertIn("do not copy a prompt sentence", text)
