@@ -396,7 +396,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         }
         MovingSettings mv; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.atX = p.x; m.s.atY = p.y;
-        GameRiverPass(mv, m.s);
+        GameRiverPass(mv, m.s); m.s.mouths = 0;
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
