@@ -1440,7 +1440,7 @@ inline void Fine(const Tile& t) {
       printf("SW seed %llu far nodes, last step: rise given sum m %lld, net fall over the step sum m %lld\n", (unsigned long long)t.seed, (long long)riseSum / 1000, (long long)netSum / 1000);
       printf("SW largest at %lld %lld\n", (long long)(m.i0 + (int64_t)(at % W)) * 10, (long long)(m.j0 + (int64_t)(at / W)) * 10);
       for (int v = -3; v <= 3; ++v) { printf("SW y%+d:", v); for (int u = -4; u <= 4; ++u) { const size_t g = at + (ptrdiff_t)v * W + u; printf(" %d/%d>%d,t%d,u%d", m.raw.h[g], m.raw.sed[g], m.h[g], m.type[g], (int)m.label[g]); } printf("\n"); }
-      if (const char* f = getenv("PDUMP")) { FILE* q = fopen(f, "wb"); const int32_t head[4] = { (int32_t)t.i0, (int32_t)t.j0, t.w, t.h }; fwrite(head, 4, 4, q); for (int y = 0; y < t.h; ++y) fwrite(&m.h[(size_t)(m.by + y) * W + m.bx], 4, t.w, q); for (int y = 0; y < t.h; ++y) fwrite(&m.type[(size_t)(m.by + y) * W + m.bx], 1, t.w, q); fclose(q); } fflush(stdout); }
+      if (const char* f = getenv("PDUMP")) { FILE* q = fopen(f, "wb"); const int32_t head[4] = { (int32_t)t.i0, (int32_t)t.j0, t.w, t.h }; fwrite(head, 4, 4, q); for (int y = 0; y < t.h; ++y) fwrite(&m.h[(size_t)(m.by + y) * W + m.bx], 4, t.w, q); for (int y = 0; y < t.h; ++y) fwrite(&m.type[(size_t)(m.by + y) * W + m.bx], 1, t.w, q); for (int y = 0; y < t.h; ++y) fwrite(&m.label[(size_t)(m.by + y) * W + m.bx], 4, t.w, q); fclose(q); } fflush(stdout); }
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
     for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
