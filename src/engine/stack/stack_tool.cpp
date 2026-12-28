@@ -222,7 +222,7 @@ TEST(Stack, GiveAndShedAsByPlainDivision) {
 }
 
 // The closing sweeps (board 14128): a wall of 60 to 75 degrees between flat ground above and below. The rock under thin soil falls no
-// more than the same rock without soil, apart from the soil's depth; deep loose ground moves as loose ground all the way.
+// more than the same rock without soil, apart from the soil's depth (and the whole mm); deep loose ground moves as loose ground all the way.
 TEST(Stack, ClosingMovesSoilNotTheRockUnderIt) {
     const int W = 60, D = 150, sweeps = 8; const size_t N = (size_t)W * D;
     auto any = [](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)c * 16 + what) * (uint64_t)most) >> 32); };
@@ -246,7 +246,7 @@ TEST(Stack, ClosingMovesSoilNotTheRockUnderIt) {
         FineErosion::Closing m = wall(what, soil), many = m; m.run(sweeps, 1); many.run(sweeps, 7);
         EXPECT_EQ(m.z, many.z); EXPECT_EQ(m.lo, many.lo);
         size_t deeper = 0; int32_t most = INT32_MIN;
-        for (size_t c = 0; c < N; ++c) if (inside(c)) { const int32_t more = rock(bare, c) - rock(m, c); deeper += more > soil; most = std::max(most, more); }
+        for (size_t c = 0; c < N; ++c) if (inside(c)) { const int32_t more = rock(bare, c) - rock(m, c); deeper += more > soil + sweeps; /* a mm a sweep: the shares are cut off to whole ones */ most = std::max(most, more); }
         EXPECT_EQ(deeper, 0u) << "soil " << soil << " mm, placed " << what << ": the rock falls up to " << most << " mm more than without it";
     }
     // As it was, with the whole wall counted as loose ground for its 0.78 m of soil: the case tells the two apart.
