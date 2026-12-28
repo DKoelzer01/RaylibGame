@@ -180,9 +180,45 @@ TEST(Stack, SweepRowsAsGive) {
             });
             EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
             EXPECT_EQ(loose, left) << "run " << run << " vectors " << vectors;
+            // The same with what each node gives worked out beforehand for all the ground (`given`, the way work() sweeps).
+            SweepRow given; given.size(N + kSweepPad);
+            for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
+            std::vector<int32_t> to2(z), loose2(lo);
+            const SweepField g2{ W, bend, 0, W, tag.data(), stand.data(), creep.data(), top.data(), &given };
+            Sweep(g2, 1, D - 1, to2.data(), to2.data(), loose2.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet) {
+                for (int x = 1; x < W - 1; ++x) { const size_t c = (size_t)y * W + x; if (type[c] != 3) continue; int64_t v = 0;
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; if (type[o] == 1 && z[c] > z[o]) v -= FineErosion::shed((int64_t)z[c] - z[o], stand[c], creep[c], k, bend, rim[c]); }
+                    wet[x] = (int32_t)v; }
+            });
+            EXPECT_EQ(to2, want) << "given, run " << run << " vectors " << vectors;
+            EXPECT_EQ(loose2, left) << "given, run " << run << " vectors " << vectors;
         }
     }
     SweepVectors() = was;
+}
+
+// The plain give and shed, which the cheap sweep is compared with, divide by QuickDiv: the same numbers as by plain division.
+TEST(Stack, GiveAndShedAsByPlainDivision) {
+    auto give = [](int64_t f, int64_t most, int64_t creep, int k, int bend) {
+        if (k >= 4) most = most * 1448 >> 10;
+        int64_t slow = f * creep;
+        if (bend && creep) { const int64_t sc = most * bend / 100, all = sc * sc, rest = all - f * f; slow = f >= sc || rest * 4 <= all ? slow * 4 : slow * (all >> 8) / (rest >> 8); }
+        slow = std::min(slow, f * (65536 / 12));
+        return (f > most ? (f - most) >> (k < 4 ? 3 : 4) : 0) + (slow >> (k < 4 ? 16 : 17));
+    };
+    size_t differ = 0, bent = 0;
+    for (uint64_t n = 0; n < 200000; ++n) {
+        auto any = [&](int what, int64_t most) { return (int64_t)(((uint64_t)Hash32(n * 16 + what) * (uint64_t)most) >> 32); };
+        const int64_t relief[4] = { 300, 6000, 60000, 6000000 }, f = 1 + any(0, relief[n % 4]), most = 6000 + any(1, 14501), creep = any(2, 8192);
+        const int32_t rim = n % 3 ? 100 + (int32_t)any(3, 1400) : 0; const int k = (int)any(4, 8), bend = n % 5 ? (n % 2 ? 110 : 150) : 0;
+        differ += FineErosion::give(f, most, creep, k, bend) != give(f, most, creep, k, bend);
+        differ += FineErosion::shed(f, most, creep, k, bend, rim) != (rim ? give(f, most * rim / 1000, creep * 1000 / rim, 0, bend) : give(f, most, creep, k, bend));
+        bent += bend && creep && f < most * bend / 100 / 2;
+        // the division itself, also on both sides of 2^53, where it turns to the whole-number one
+        const int64_t big = ((int64_t)1 << 53) - 500 + any(5, 1000), by = 1 + any(6, n % 2 ? 1000 : 2000000000);
+        for (const int64_t a : { big, -big, f * creep * most }) differ += QuickDiv(a, by) != a / by;
+    }
+    EXPECT_EQ(differ, 0u); EXPECT_GT(bent, 10000u);
 }
 
 TEST(Stack, QuickRockAsRockHard) {
