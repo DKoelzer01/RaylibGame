@@ -15,11 +15,11 @@
 //
 // Thread count never changes the bits: red-black order, fixed chunks, sums added in chunk order.
 #include <atomic>
-#include <condition_variable>
 #include <cstdint>
-#include <mutex>
-#include <thread>
+#include <functional>
 #include <vector>
+
+class JobSystem;
 
 namespace swe {
 
@@ -40,34 +40,32 @@ struct CoarseStats {
     bool ok = false;
 };
 
-// A few threads for many tiny loops. The caller takes chunks too, so a helper that comes late or never only costs time.
+// Many tiny loops shared with whoever has time: the owner publishes a loop, helpers call take(). The owner takes chunks too, so a
+// helper that comes late or never only costs time. It owns no threads: CoarseBoxes() below sends helpers.
 class CoarseTeam {
 public:
-    explicit CoarseTeam(int threads);
-    ~CoarseTeam();
-    void open();                                       // helpers spin from here ...
-    void close();                                      // ... to here
     template <class F> void run(int chunks, const F& fn) {
-        if (helpers.empty() || chunks < 2) { for (int c = 0; c < chunks; ++c) fn(c); return; }
+        if (!shared || chunks < 2) { for (int c = 0; c < chunks; ++c) fn(c); return; }
         start([](const void* p, int c) { (*(const F*)p)(c); }, &fn, chunks);
     }
+    bool take();                                       // one chunk of the loop now running; false: nothing to do
+    bool shared = false;                               // set before the boxes start
 private:
     using Call = void (*)(const void*, int);
     void start(Call c, const void* p, int chunks);
-    bool take();
-    void work();
-    std::vector<std::thread> helpers;
     alignas(64) std::atomic<uint64_t> state{ 0 };      // generation << 32 | chunks << 16 | next
     alignas(64) std::atomic<int> done{ 0 };
-    alignas(64) std::atomic<bool> live{ false };
     Call call = nullptr; const void* arg = nullptr;
     uint64_t gen = 0;
-    std::mutex m; std::condition_variable cv; bool quit = false;
 };
+
+// Runs box(0) .. box(n - 1) side by side on the calling thread and up to threads - 1 JobSystem jobs; put the largest first. A thread
+// that finds no box left helps the ones still running (teams[b]). Returns when all boxes are done and no helper is inside any more.
+void CoarseBoxes(JobSystem* js, int threads, const std::vector<CoarseTeam*>& teams, const std::function<void(int)>& box);
 
 class CoarseSolver {
 public:
-    explicit CoarseSolver(int threads = 1) : team(threads) {}
+    CoarseTeam team;                                   // for CoarseBoxes()
     int cycleTimes = 1;                                // visits of each coarser level per cycle, below the first
     double over = 1.6;                                 // coarse corrections are this much larger (blocks are stiffer than the water)
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
@@ -87,7 +85,6 @@ private:
         std::vector<int> blk;                          // block coordinates i | j << 10 | k << 20
         std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
-    CoarseTeam team;
     int m = 0, red = 0;
     std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none
     std::vector<Slot> slot;

@@ -4,6 +4,7 @@
 // only the built cases run. The first part turns such a state into cure C's system, by the rule of the note
 // 2026-12-27-c-flip-6504.md: support, friction and weights once, then at most 3 rounds of solve and decide.
 #include "swe3d_coarse.h"
+#include "jobsystem.h"
 
 #include <algorithm>
 #include <chrono>
@@ -181,13 +182,13 @@ Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
     return d;
 }
 
-struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool trace = false, depths = false, ref = true; } opt;
+struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool ticks = false; double loose = 0; bool trace = false, depths = false, ref = true; } opt;
 struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
 
 void RunCase(const std::string& name, const State& st, Total& all, Total* again = nullptr) {
     if (!opt.only.empty() && name != opt.only) return;
     Substep b(st);
-    swe::CoarseSolver s1(1), sn(opt.threads), rs(4);
+    swe::CoarseSolver s1, sn, rs; static JobSystem js(3); auto onTeam = [&](swe::CoarseSolver& v, int threads, auto&& fn) { swe::CoarseBoxes(&js, threads, { &v.team }, [&](int) { fn(); }); };
     for (auto* s : { &s1, &sn }) { s->over = opt.over; s->inner = opt.inner; s->cycleTimes = opt.cycles; s->splitBlocks = !opt.nosplit; s->stale = opt.stale; s->dare = opt.dare; }
     s1.trace = opt.trace; double ms1 = 0, msN = 0, msSet = 0;
     for (int round = 0; round < 3; ++round) {
@@ -197,7 +198,7 @@ void RunCase(const std::string& name, const State& st, Total& all, Total* again 
         for (int t = 0; t < opt.repeat; ++t) for (int w = 0; w < 2; ++w) {
             swe::CoarseSolver& s = w ? sn : s1; swe::CoarseSystem& y = w ? yn : y1; swe::CoarseStats& r = w ? rn : r1;
             y = start; const double t0 = NowMs(); if (round == 0) s.setup(y); const double t1 = NowMs();   // one set-up a substep: the cells stay the same between rounds
-            r = s.solve(y, opt.tol);
+            onTeam(s, w ? opt.threads : 1, [&] { r = s.solve(y, opt.tol); });
             set = std::min(set, t1 - t0); best[w] = std::min(best[w], r.solveMs); load[w] = std::min(load[w], r.loadMs); fresh[w] = std::min(fresh[w], r.refreshMs);
         }
         const bool same = std::memcmp(y1.Y.data(), yn.Y.data(), y1.Y.size() * 8) == 0;
@@ -206,8 +207,8 @@ void RunCase(const std::string& name, const State& st, Total& all, Total* again 
         ms1 += best[0] + load[0]; msN += best[1] + load[1]; msSet += set; all.rounds += r1.rounds; if (!r1.ok || !same) ++all.bad;
         if (opt.ref) {
             swe::CoarseSystem a = start, c = start; double left, l2; if (round == 0) rs.setup(a); const double t0 = NowMs();
-            const int n1 = rs.sweep(a, 1, 200000, true, left); const double t1 = NowMs();
-            c = a; const int n2 = rs.sweep(c, 2e-3, 400000, true, l2);
+            int n1 = 0, n2 = 0; onTeam(rs, 4, [&] { n1 = rs.sweep(a, 1, 200000, true, left); }); const double t1 = NowMs();
+            c = a; onTeam(rs, 4, [&] { n2 = rs.sweep(c, 2e-3, 400000, true, l2); });
             const Diff d = Compare(y1, c), e = Compare(a, c); const long double J0 = Minimised(start), J1 = Minimised(y1), Ja = Minimised(a), Jc = Minimised(c);
             std::printf(" | sweeps %d (%.1f ms, 4 thr), to %.3f um %d more; water differs %.4f um (the 1 um sweeps: %.4f), head %.3f um, other state %d cells (by at most %.4f um); function start %.6Lf, minus the 1 um sweeps' %.3Lg, minus the fine sweeps' %.3Lg", n1, t1 - t0, l2, n2, d.water, e.water, d.head, d.state, d.stateHead, J0, J1 - Ja, J1 - Jc);
         }
@@ -244,6 +245,94 @@ State Filled(int depth) {
     for (int k = 4; k <= 10; ++k) for (int j = 6; j < 9; ++j) for (int i = 6; i < 9; ++i) s.u[2][s.at(i, j, k)] = -1;
     return s;
 }
+// A small lake, n x n columns, with an open 3 x 3 hole into a room of n x n x 4 below
+State Pool(int n, int depth) {
+    State s; s.size(n, n, depth + 9);
+    for (int k = 0; k < s.nz; ++k) for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+        const int a = n / 2 - 1; const bool hole = i >= a && i < a + 3 && j >= a && j < a + 3;
+        if (k >= 4 && k < 7 && !hole) continue;
+        const size_t c = s.at(i, j, k); s.sol[c] = 0; if (k >= 7 && k < 7 + depth) s.f[c] = 1000000;
+    }
+    s.hydrostatic(); return s;
+}
+
+// All systems one box solves in a substep, in order. loose > 0: a round is first solved to that leftover; only if nothing is left to
+// decide (or it is the third) is it carried on to opt.tol, and then decided again. No state is kept from one substep to the next.
+struct Job { swe::CoarseSystem s; double tol; bool on = false; };   // on: goes on from the pressures the job before ended with
+struct Plan { std::vector<Job> jobs; swe::CoarseSystem end; int rounds = 0, cg = 0; bool ok = true; size_t cells = 0; };
+Plan Record(const State& st, double loose) {
+    Substep b(st); swe::CoarseSolver s; Plan p;
+    b.faces(); s.setup(b.y);
+    for (int round = 0; round < 3; ++round) {
+        ++p.rounds; if (round) b.faces();
+        bool tight = loose <= opt.tol || round == 2;
+        p.jobs.push_back({ b.y, tight ? opt.tol : loose });
+        auto r = s.solve(b.y, p.jobs.back().tol); p.ok &= r.ok; p.cg += r.rounds; p.end = b.y; p.cells = r.cells;
+        int left = round < 2 ? b.decide() : 0;
+        if (!tight && left == 0) {
+            p.jobs.push_back({ b.y, opt.tol, true });
+            r = s.solve(b.y, opt.tol); p.ok &= r.ok; p.cg += r.rounds; p.end = b.y; left = b.decide();
+        }
+        if (left == 0) break;
+    }
+    return p;
+}
+double Load() { double v = -1; if (FILE* f = std::fopen("/proc/loadavg", "r")) { if (std::fscanf(f, "%lf", &v) != 1) v = -1; std::fclose(f); } return v; }
+
+struct Times { double mid = 0, worst = 0; };
+// One tick: every box's set-up and all its rounds. Not in it: turning the state into the system and the decisions (the prototype's part)
+void Tick(const std::string& name, const std::vector<State>& boxes, std::vector<Times>& one, std::vector<Times>& many) {
+    std::vector<Plan> plan; size_t cells = 0; int rounds = 0, cg = 0; double off = 0; int state = 0; bool ok = true, roundsSame = true;
+    for (const State& b : boxes) {
+        plan.push_back(Record(b, opt.loose)); const Plan& p = plan.back(); cells += p.cells; rounds += p.rounds; cg += p.cg; ok &= p.ok;
+        if (opt.loose > 0) { const Plan t = Record(b, 0); const Diff d = Compare(p.end, t.end); off = std::max(off, d.water); state += d.state; roundsSame &= t.rounds == p.rounds; }
+    }
+    std::sort(plan.begin(), plan.end(), [](const Plan& a, const Plan& b) { return a.cells > b.cells; });
+    static JobSystem js(opt.threads - 1);
+    std::vector<swe::CoarseSolver> solver(plan.size()); std::vector<swe::CoarseTeam*> teams; for (auto& s : solver) teams.push_back(&s.team);
+    std::vector<double> ms[2]; bool same = true;
+    for (int t = 0; t < opt.repeat; ++t) for (int w = 0; w < 2; ++w) {
+        std::vector<std::vector<swe::CoarseSystem>> y(plan.size());
+        for (size_t b = 0; b < plan.size(); ++b) for (const Job& q : plan[b].jobs) y[b].push_back(q.s);
+        const double t0 = NowMs();
+        swe::CoarseBoxes(&js, w ? opt.threads : 1, teams, [&](int b) {
+            solver[b].setup(y[b][0]);
+            for (size_t q = 0; q < y[b].size(); ++q) solver[b].solve(y[b][q], plan[b].jobs[q].tol);
+        });
+        ms[w].push_back(NowMs() - t0);
+        for (size_t b = 0; b < plan.size(); ++b) {
+            const auto& e = y[b].back().Y; const auto& want = plan[b].end.Y;                       // the recording's own bits
+            same &= e.size() == want.size() && std::memcmp(e.data(), want.data(), e.size() * 8) == 0;
+        }
+    }
+    Times r[2]; for (int w = 0; w < 2; ++w) { std::sort(ms[w].begin(), ms[w].end()); r[w] = { ms[w][ms[w].size() / 2], ms[w].back() }; }
+    one.push_back(r[0]); many.push_back(r[1]);
+    std::printf("TICK %-12s %zu boxes %6zu cells, largest %6zu, rounds %2d cg %3d %s | 1 thr median %.2f worst %.2f ms, %d thr median %.2f worst %.2f ms (%d runs) | bits %s", name.c_str(), boxes.size(), cells, plan[0].cells, rounds, cg, ok ? "ok" : "NOT CONVERGED",
+                r[0].mid, r[0].worst, opt.threads, r[1].mid, r[1].worst, opt.repeat, same ? "same" : "DIFFER");
+    if (opt.loose > 0) std::printf(" | loose %g: final water differs %.4f um, other state %d cells, rounds %s", opt.loose, off, state, roundsSame ? "as before" : "OTHER");
+    std::printf("\n"); std::fflush(stdout);
+}
+void Ticks() {
+    std::printf("load before %.2f\n", Load());
+    std::vector<Times> one, many;
+    auto end = [&](const char* what) {
+        if (one.empty()) return;
+        double a = 0, b = 0, wa = 0, wb = 0; for (auto& t : one) { a += t.mid / one.size(); wa = std::max(wa, t.mid); } for (auto& t : many) { b += t.mid / many.size(); wb = std::max(wb, t.mid); }
+        std::printf("TICKS %s: 1 thread average %.2f worst %.2f ms, %d threads average %.2f worst %.2f ms (of the medians)\n", what, a, wa, opt.threads, b, wb); one.clear(); many.clear();
+    };
+    std::vector<State> d;
+    if (!opt.dumps.empty()) for (int i = 0; i < 8; ++i) { State s; if (s.read((opt.dumps + "/dump" + std::to_string(i) + ".bin").c_str())) d.push_back(s); }
+    for (size_t i = 0; i < d.size(); ++i) Tick("mine" + std::to_string(i), { d[i] }, one, many);
+    end("dumps, the one box each holds");
+    // the size of c7's fullest tick (6 boxes, 18.9k cells): one box from a dump (or a built lake of that size) and five made-up small lakes
+    auto with = [&](const State& s) { std::vector<State> v{ s }; for (int k = 0; k < 5; ++k) v.push_back(Pool(12, 9 + k)); return v; };
+    for (size_t i = 0; i < d.size(); ++i) Tick("mine" + std::to_string(i) + "+5", with(d[i]), one, many);
+    end("dumps, each with five made-up boxes");
+    Tick("broken10+5", with(Lake(10, true)), one, many); Tick("filled10+5", with(Filled(10)), one, many);
+    end("built only, six boxes");
+    if (opt.depths) { for (int k : { 5, 10, 20, 30, 45, 60 }) { Tick("broken" + std::to_string(k), { Lake(k, true) }, one, many); Tick("filled" + std::to_string(k), { Filled(k) }, one, many); } end("built lakes 5-60 m, one box"); }
+    std::printf("load after %.2f\n", Load());
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -251,8 +340,9 @@ int main(int argc, char** argv) {
         const std::string a = argv[i]; auto next = [&] { return i + 1 < argc ? argv[++i] : "0"; };
         if (a == "--dumps") opt.dumps = next(); else if (a == "--repeat") opt.repeat = std::atoi(next()); else if (a == "--threads") opt.threads = std::atoi(next()); else if (a == "--tol") opt.tol = std::atof(next());
         else if (a == "--inner") opt.inner = std::atof(next()); else if (a == "--over") opt.over = std::atof(next()); else if (a == "--stale") opt.stale = std::atof(next()); else if (a == "--cycles") opt.cycles = std::atoi(next()); else if (a == "--nosplit") opt.nosplit = true;
-        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--dare") opt.dare = std::atoi(next()); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
+        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--dare") opt.dare = std::atoi(next()); else if (a == "--ticks") opt.ticks = true; else if (a == "--loose") opt.loose = std::atof(next()); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
     }
+    if (opt.ticks) { Ticks(); return 0; }
     Total dumps, built, warm;
     if (!opt.dumps.empty()) for (int i = 0; i < 8; ++i) {
         State s; const std::string p = opt.dumps + "/dump" + std::to_string(i) + ".bin";

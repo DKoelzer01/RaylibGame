@@ -1,5 +1,6 @@
 // (#6504 step 3) DIAG, stand-alone: see swe3d_coarse.h.
 #include "swe3d_coarse.h"
+#include "jobsystem.h"
 
 #include <algorithm>
 #include <chrono>
@@ -24,10 +25,6 @@ constexpr int kChunk = 512;                            // cells a chunk; also th
 constexpr int kDense = 48;                             // the last level is solved exactly up to this size
 }
 
-CoarseTeam::CoarseTeam(int threads) { for (int i = 1; i < threads; ++i) helpers.emplace_back([this] { work(); }); }
-CoarseTeam::~CoarseTeam() { { std::lock_guard<std::mutex> l(m); quit = true; } cv.notify_all(); for (auto& t : helpers) t.join(); }
-void CoarseTeam::open() { if (helpers.empty()) return; { std::lock_guard<std::mutex> l(m); live = true; } cv.notify_all(); }
-void CoarseTeam::close() { live = false; }
 bool CoarseTeam::take() {
     uint64_t v = state.load(std::memory_order_acquire);
     for (;;) {
@@ -46,11 +43,22 @@ void CoarseTeam::start(Call c, const void* p, int chunks) {
     while (take()) {}
     while (done.load(std::memory_order_acquire) < chunks) Pause();
 }
-void CoarseTeam::work() {
-    for (;;) {
-        { std::unique_lock<std::mutex> l(m); cv.wait(l, [&] { return quit || live.load(); }); if (quit) return; }
-        while (live.load(std::memory_order_relaxed)) if (!take()) Pause();
-    }
+
+void CoarseBoxes(JobSystem* js, int threads, const std::vector<CoarseTeam*>& teams, const std::function<void(int)>& box) {
+    const int n = (int)teams.size();
+    const bool help = js && threads > 1;
+    for (CoarseTeam* t : teams) t->shared = help;
+    if (!help) { for (int b = 0; b < n; ++b) box(b); return; }
+    struct Gang { std::atomic<int> next{ 0 }, done{ 0 }, inside{ 0 }; std::atomic<bool> closed{ false }; int n = 0; const std::vector<CoarseTeam*>* teams = nullptr; const std::function<void(int)>* box = nullptr; };
+    auto g = std::make_shared<Gang>(); g->n = n; g->teams = &teams; g->box = &box;
+    auto work = [](Gang& w) {
+        for (int b; (b = w.next.fetch_add(1)) < w.n;) { (*w.box)(b); w.done.fetch_add(1); }
+        while (w.done.load() < w.n) { bool any = false; for (CoarseTeam* t : *w.teams) any |= t->take(); if (!any) Pause(); }
+    };
+    for (int t = 1; t < threads; ++t) js->submit(0, [g, work] { g->inside.fetch_add(1); if (!g->closed.load()) work(*g); g->inside.fetch_sub(1); }, JobSystem::inBackgroundJob(), JobTag::Fluid);
+    work(*g);
+    g->closed.store(true);                             // a job that starts from here on touches only the shared counters
+    while (g->inside.load() > 0) Pause();
 }
 
 template <class F> void CoarseSolver::each(int from, int to, const F& fn) {
@@ -309,7 +317,6 @@ void CoarseSolver::precondition() {
 CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
     CoarseStats out;
     const double t0 = NowMs();
-    team.open();
     load(s);
     const double t1 = NowMs();
     refresh = 0; refreshes = 0;
@@ -383,7 +390,6 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
         worst = evaluate(Y, P, r, true);
     }
-    team.close();
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     out.left = worst; out.ok = worst <= tol; out.loadMs = t1 - t0; out.solveMs = NowMs() - t1; out.refreshMs = refresh; out.refreshes = refreshes;
     return out;
@@ -426,7 +432,7 @@ double CoarseSolver::relaxOne(int i, double omega) {
 }
 
 int CoarseSolver::sweep(CoarseSystem& s, double tol, int mostSweeps, bool overRelax, double& left) {
-    team.open(); load(s);
+    load(s);
     const double rho = std::cos(3.14159265358979 / (2 * s.nz + 1)), rho2 = rho * rho;
     double omega = 1; int n = 0;
     for (left = 1e300; n < mostSweeps && left > tol; ++n) {
@@ -438,7 +444,6 @@ int CoarseSolver::sweep(CoarseSystem& s, double tol, int mostSweeps, bool overRe
             if (overRelax) omega = n == 0 && w == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
         }
     }
-    team.close();
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     return n;
 }

@@ -326,7 +326,7 @@ if(RAYLIBGAME_LLM_TOOLS)
 endif()
 
 # (#6504) DIAG, never merged: bench of the stand-alone pressure solver. Not part of any other target; build it by name.
-add_executable(coarsebench EXCLUDE_FROM_ALL tools/water/coarsebench.cpp src/engine/swe3d_coarse.cpp)
+add_executable(coarsebench EXCLUDE_FROM_ALL tools/water/coarsebench.cpp src/engine/swe3d_coarse.cpp src/engine/jobsystem.cpp src/engine/utils/logger.cpp)
 target_include_directories(coarsebench PRIVATE src/engine)
 find_package(Threads REQUIRED)
 target_link_libraries(coarsebench PRIVATE Threads::Threads)
