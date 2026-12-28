@@ -2575,3 +2575,12 @@ The user saw the pictures and clips and answered seven questions.
 - Whoever labels a PR that adds or changes C++ tests first runs `gh workflow run pr-checks.yml -r <branch>` on the final head and waits for its
   Windows parts. A part that hits its time limit counts as unverified, not as passed; say so in the PR.
 - Not needed for docs, for Python tools and for scenarios without C++ test changes.
+
+## Local lanes do the full work, with a Claude review (user, 2026-12-28, 11:19 CST, #2516, #4176)
+- User: "Let the local lanes work as they Claude lanes were, but they must pass a Claude review as per usual. There is no reason they can't also make
+  the fixes or write new code/designs."
+- Replaces the split of 2026-12-27, 21:47 ("Drafts only", and the list that "stays on Claude") and, for the local lanes, "S0-default work stays on Claude":
+  they may also take the water solver, its joins, the 3D water in pieces, erosion rules, river shapes and graphics card code, designs included.
+- Unchanged: a Claude review approves the current content before anything is pushed; the Planner pushes, the lanes don't. Pass lines are fixed before a
+  run. Pictures are judged by Claude (the local models can't see them). Changes to workflows, net protocol and save formats go through the Planner.
+- Planner, revertible: a large piece starts with a design that is reviewed before the code; golden values that move are reported, not re-recorded by a lane.
