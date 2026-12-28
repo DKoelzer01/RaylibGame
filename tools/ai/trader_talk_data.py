@@ -1068,8 +1068,8 @@ def cmd_judge(a):
                  f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
-def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
-    """(train, val): judged replies, one speech at most three times, no held-out line, val disjoint from train."""
+def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False):
+    """(train, val, world): judged replies, one speech at most three times, no held-out line, val disjoint from train; world rows held out unless with_world."""
     ok = {(r["id"], r["attempt"]) for r in judged if r["ok"]}
     held = index([tg.norm(s) for s in heldout_lines])
     ids = sorted(i for i, r in replies.items() if (i, r["attempt"]) in ok)
@@ -1104,10 +1104,18 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
                      "meta": {"intent": c["cat"], "adversarial": None}})
     print("dropped time/weather: " + " ".join(f"{k}={dropped_time_weather[k]}" for k in talk_kinds))
     print(f"dropped wrong-direction buy accept: {dropped_wrong_buy}")
-    cut = int(len(rows) * val_share)
-    train = rows[cut:]
+    if with_world:
+        world = []
+        rest = rows
+    else:  # hold world rows out of train/val so they stay a clean eval set
+        world = [e for e in rows if cases[e["id"]].get("world")]
+        rest = [e for e in rows if not cases[e["id"]].get("world")]
+        for e in world:
+            e["split"] = "world"
+    cut = int(len(rest) * val_share)
+    train = rest[cut:]
     said, asked = index([tg.speech(e) for e in train]), index([tg.player(e["d"]) for e in train])
-    val = [e for e in rows[:cut] if not said.near(tg.speech(e)) and not asked.near(tg.player(e["d"]))]
+    val = [e for e in rest[:cut] if not said.near(tg.speech(e)) and not asked.near(tg.player(e["d"]))]
     for split, name in ((train, "train"), (val, "val")):
         for e in split:
             e["split"] = name
@@ -1122,15 +1130,21 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
         if openings:
             top, top_count = openings.most_common(1)[0]
             print(f'variety {kind}: rows={sum(openings.values())} distinct_openings={len(openings)} top_opening="{top}" top_share={100 * top_count / sum(openings.values()):.1f}%')
-    return train, val
+    return train, val, world
 
 
 def cmd_assemble(a):
     by_id = lambda name: {r["id"]: r for r in jsonl(os.path.join(a.run, name))}
-    train, val = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
-                          jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
+    train, val, world = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
+                          jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)],
+                          with_world=getattr(a, "with_world", False))
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    if not getattr(a, "with_world", False):
+        write_jsonl(os.path.join(a.run, "world.jsonl"), world)
+        print(f"held: world {len(world)}")
+    elif os.path.exists(os.path.join(a.run, "world.jsonl")):
+        os.remove(os.path.join(a.run, "world.jsonl"))
     named, total = talk_good_share(train + val)
     kept = collections.Counter(e['meta']['intent'] for e in train + val)
     print(f"train {len(train)}, val {len(val)}; kinds {dict(kept)}")
@@ -1149,6 +1163,7 @@ def card(run):
             print(f"card: missing required file {name}", file=sys.stderr)
             sys.exit(1)
     train, val = jsonl(path("train.jsonl")), jsonl(path("val.jsonl"))
+    world = jsonl(path("world.jsonl")) if os.path.exists(path("world.jsonl")) else []
     prompts = jsonl(path("prompts.jsonl"))
     prompt_ids = {r["id"] for r in prompts}
     for row in train + val:
@@ -1178,20 +1193,22 @@ def card(run):
                     teacher_models.append(model)
     planned = collections.Counter(r["kind"] for r in plan)
     kept = collections.Counter(r.get("meta", {}).get("intent") for r in train + val)
+    held_world = collections.Counter(r.get("meta", {}).get("intent") for r in world)
     result = {
         "run": os.path.basename(os.path.abspath(run)),
         "teacher_models": teacher_models,
         "train": len(train),
         "val": len(val),
+        "world": len(world),
         "train_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in train)),
         "val_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in val)),
-        "planned_vs_kept": {k: {"planned": planned[k], "kept": kept[k]} for k in sorted(set(planned) | set(kept))},
+        "planned_vs_kept": {k: {"planned": planned[k], "kept": kept[k], "held_world": held_world[k]} for k in sorted(set(planned) | set(kept))},
         "reply_attempts": attempts,
         "reply_rejected": rejected,
         "reply_reject_rate": rejected / attempts if attempts else 0.0,
         "provenance": {"generated_by": "tools/ai/trader_talk_data.py card",
                        "files": {"plan": len(plan), "prompts": len(prompts), "replies": attempts,
-                                 "checked": len(checked), "judge": len(judge), "train": len(train), "val": len(val)}},
+                                 "checked": len(checked), "judge": len(judge), "train": len(train), "val": len(val), "world": len(world)}},
     }
     with open(path("card.json"), "w", encoding="utf-8") as f:
         f.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -1273,6 +1290,8 @@ def main(argv=None):
             p.add_argument("--seed-base", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name == "assemble":
+            p.add_argument("--with-world", action="store_true")
         if name == "lines":
             how = p.add_mutually_exclusive_group()
             how.add_argument("--tests", default=None)

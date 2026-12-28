@@ -455,9 +455,9 @@ class Data(unittest.TestCase):
         line = pilot[30]["player"]
         cases = {1: {"player": line.upper() + "!!", "cat": "chat", "ctx": {"action": "talk"}}}
         prompts = {1: {"system": "s", "user": f"decided: talk\nthem: «{cases[1]['player']}»"}}
-        train, val = td.assemble(cases, prompts, {1: {"attempt": 0, "mood": "warm", "say": ["Fine day."]}},
+        train, val, world = td.assemble(cases, prompts, {1: {"attempt": 0, "mood": "warm", "say": ["Fine day."]}},
                                  [{"id": 1, "attempt": 0, "ok": True}], seen, val_share=0)
-        self.assertEqual((train, val), ([], []))
+        self.assertEqual((train, val, world), ([], [], []))
         example = {"d": prompts[1]["user"], "history": [], "parsed": {"act": "talk", "mood": "warm", "say": ["Fine day."]},
                    "meta": {"intent": "chat", "adversarial": None}}
         rows, _ = tg.training_gates([example], [], tg.gate_set(td.PILOT)[0])
@@ -654,7 +654,7 @@ class Data(unittest.TestCase):
         prompts = {i: {"system": "s", "user": f"decided: talk\nthem: «{c['player']}»"} for i, c in cases.items()}
         replies = {i: {"attempt": 0, "mood": "warm", "say": ["Fine day."]} for i in cases}
         judged = [{"id": i, "attempt": 0, "ok": i != 4} for i in cases]
-        train, val = td.assemble(cases, prompts, replies, judged, ["held out line"], val_share=0)
+        train, val, world = td.assemble(cases, prompts, replies, judged, ["held out line"], val_share=0)
         self.assertEqual((len(train), len(val)), (3, 0))
         self.assertTrue(all(e["id"] not in (4, 5) and e["target"] == "warm\nFine day.\n" for e in train))
 
@@ -679,12 +679,92 @@ class Data(unittest.TestCase):
             judged.append({"id": i, "attempt": 0, "ok": True})
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            train, val = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
         self.assertEqual({e["id"] for e in train}, {2, 3, 4, 6})
         self.assertEqual(val, [])
         lines = buf.getvalue().splitlines()
         self.assertIn("dropped time/weather: question=1 chat=0 offworld=0 insult=0", lines)
         self.assertIn("dropped wrong-direction buy accept: 2", lines)
+
+    def _world_inputs(self):
+        cases = {1: {"player": "Any news from the north road?", "cat": "question", "ctx": {"action": "talk"}, "world": True},
+                 2: {"player": "Good day to you.", "cat": "chat", "ctx": {"action": "talk"}}}
+        prompts = {i: {"system": "s", "user": f"decided: talk\nthem: «{c['player']}»"} for i, c in cases.items()}
+        replies = {1: {"attempt": 0, "mood": "warm", "say": ["Riders came yesterday."]},
+                   2: {"attempt": 0, "mood": "warm", "say": ["Good day to you too."]}}
+        judged = [{"id": i, "attempt": 0, "ok": True} for i in cases]
+        return cases, prompts, replies, judged
+
+    def test_assemble_holds_world_rows_by_default(self):
+        cases, prompts, replies, judged = self._world_inputs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        self.assertEqual([e["id"] for e in train], [2])
+        self.assertEqual(val, [])
+        self.assertEqual([e["id"] for e in world], [1])
+        self.assertEqual(world[0]["split"], "world")
+
+    def test_assemble_with_world_keeps_world_rows(self):
+        cases, prompts, replies, judged = self._world_inputs()
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0, with_world=True)
+        self.assertEqual({e["id"] for e in train}, {1, 2})
+        self.assertEqual(world, [])
+
+    def test_cmd_assemble_world_hold_and_with_world(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), [
+                {"id": 1, "player": "Any news from the north road?", "cat": "question", "ctx": {"action": "talk"}, "world": True},
+                {"id": 2, "player": "Good day to you.", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), [
+                {"id": 1, "system": "s", "user": "decided: talk\nthem: «Any news from the north road?»"},
+                {"id": 2, "system": "s", "user": "decided: talk\nthem: «Good day to you.»"}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), [
+                {"id": 1, "attempt": 0, "mood": "warm", "say": ["Riders came yesterday."], "faults": []},
+                {"id": 2, "attempt": 0, "mood": "warm", "say": ["Good day to you too."], "faults": []}])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [
+                {"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in (1, 2)])
+            td.write_jsonl(os.path.join(run, "judge.jsonl"), [{"id": i, "attempt": 0, "ok": True} for i in (1, 2)])
+            td.write_jsonl(os.path.join(run, "plan.jsonl"), [{"kind": "question"}, {"kind": "chat"}])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["assemble", run])
+            self.assertIn("held: world 1", buf.getvalue())
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "world.jsonl"))], [1])
+            self.assertEqual([r["id"] for r in td.jsonl(os.path.join(run, "train.jsonl"))], [2])
+            self.assertEqual(td.jsonl(os.path.join(run, "val.jsonl")), [])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["assemble", run, "--with-world"])
+            self.assertFalse(os.path.exists(os.path.join(run, "world.jsonl")))
+            self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "train.jsonl"))}, {1, 2})
+
+    def test_card_counts_held_world_rows(self):
+        def row(i, intent, split):
+            return {"id": i, "system": "S", "d": "D", "target": "warm\nHi.\n", "parsed": {},
+                    "meta": {"intent": intent, "adversarial": None}, "split": split}
+        with tempfile.TemporaryDirectory() as run:
+            def dump(name, rows):
+                with open(os.path.join(run, name), "w", encoding="utf-8") as f:
+                    for r in rows:
+                        f.write(json.dumps(r) + "\n")
+            dump("prompts.jsonl", [{"id": i} for i in ("a", "b", "c", "d")])
+            dump("plan.jsonl", [{"kind": "offer"}] * 3 + [{"kind": "chat"}])
+            dump("train.jsonl", [row("a", "offer", "train"), row("b", "offer", "train")])
+            dump("val.jsonl", [row("c", "chat", "val")])
+            dump("world.jsonl", [row("d", "chat", "world")])
+            dump("replies.jsonl", [{"id": i, "attempt": 0, "mood": "warm", "say": ["Hi."], "faults": ["x"] if i == "b" else []}
+                                   for i in ("a", "b", "c", "d")])
+            dump("checked.jsonl", [{"id": i, "attempt": 0, "grammar_ok": i != "c", "why": "", "tokens": 5}
+                                   for i in ("a", "b", "c", "d")])
+            dump("judge.jsonl", [{"id": i, "attempt": 0, "ok": True} for i in ("a", "b", "c")])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["card", run])
+            with open(os.path.join(run, "card.json"), encoding="utf-8") as f:
+                card = json.load(f)
+        self.assertEqual(card["planned_vs_kept"]["chat"]["held_world"], 1)
+        self.assertEqual(card["planned_vs_kept"]["offer"]["held_world"], 0)
+        self.assertEqual(card["world"], 1)
+        self.assertEqual(card["provenance"]["files"]["world"], 1)
 
     def test_decide_mismatch_ignores_price(self):
         output = (
@@ -784,7 +864,7 @@ class Data(unittest.TestCase):
             def fake_assemble(a):
                 calls.append(("assemble", list(a.heldout)))
                 J = lambda n: td.jsonl(os.path.join(a.run, n)); by = lambda n: {r["id"]: r for r in J(n)}
-                train, val = td.assemble(by("cases.jsonl"), by("prompts.jsonl"), by("replies.jsonl"), J("judge.jsonl"), [r["player"] for r in td.jsonl(extra)])
+                train, val, world = td.assemble(by("cases.jsonl"), by("prompts.jsonl"), by("replies.jsonl"), J("judge.jsonl"), [r["player"] for r in td.jsonl(extra)])
                 td.write_jsonl(os.path.join(a.run, "train.jsonl"), train); td.write_jsonl(os.path.join(a.run, "val.jsonl"), val)
             td.cmd_assemble = fake_assemble
             td.tg.reply_faults = lambda user, mood, say: []
@@ -1272,7 +1352,7 @@ class Data(unittest.TestCase):
         self.assertEqual(card["val"], 1)
         self.assertEqual(card["train_by_intent"], {"offer": 2})
         self.assertEqual(card["val_by_intent"], {"chat": 1})
-        self.assertEqual(card["planned_vs_kept"], {"chat": {"planned": 1, "kept": 1}, "offer": {"planned": 3, "kept": 2}})
+        self.assertEqual(card["planned_vs_kept"], {"chat": {"planned": 1, "kept": 1, "held_world": 0}, "offer": {"planned": 3, "kept": 2, "held_world": 0}})
         self.assertEqual(card["reply_attempts"], 4)
         self.assertEqual(card["reply_rejected"], 3)
         self.assertEqual(card["reply_reject_rate"], 0.75)
