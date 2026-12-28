@@ -182,7 +182,8 @@ Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
     return d;
 }
 
-struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool ticks = false; double loose = 0; bool trace = false, depths = false, ref = true; } opt;
+struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool ticks = false; double loose = 3;   // 10 um was too loose: mine2 ended 3.2 um off
+    bool trace = false, depths = false, ref = true; } opt;
 struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
 
 void RunCase(const std::string& name, const State& st, Total& all, Total* again = nullptr) {
@@ -282,10 +283,10 @@ double Load() { double v = -1; if (FILE* f = std::fopen("/proc/loadavg", "r")) {
 struct Times { double mid = 0, worst = 0; };
 // One tick: every box's set-up and all its rounds. Not in it: turning the state into the system and the decisions (the prototype's part)
 void Tick(const std::string& name, const std::vector<State>& boxes, std::vector<Times>& one, std::vector<Times>& many) {
-    std::vector<Plan> plan; size_t cells = 0; int rounds = 0, cg = 0; double off = 0; int state = 0; bool ok = true, roundsSame = true;
+    std::vector<Plan> plan; size_t cells = 0; int rounds = 0, cg = 0; double off = 0; int state = 0; double by = 0; bool ok = true, roundsSame = true;
     for (const State& b : boxes) {
         plan.push_back(Record(b, opt.loose)); const Plan& p = plan.back(); cells += p.cells; rounds += p.rounds; cg += p.cg; ok &= p.ok;
-        if (opt.loose > 0) { const Plan t = Record(b, 0); const Diff d = Compare(p.end, t.end); off = std::max(off, d.water); state += d.state; roundsSame &= t.rounds == p.rounds; }
+        if (opt.loose > 0) { const Plan t = Record(b, 0); const Diff d = Compare(p.end, t.end); off = std::max(off, d.water); state += d.state; by = std::max(by, d.stateHead); roundsSame &= t.rounds == p.rounds; }
     }
     std::sort(plan.begin(), plan.end(), [](const Plan& a, const Plan& b) { return a.cells > b.cells; });
     static JobSystem js(opt.threads - 1);
@@ -309,7 +310,7 @@ void Tick(const std::string& name, const std::vector<State>& boxes, std::vector<
     one.push_back(r[0]); many.push_back(r[1]);
     std::printf("TICK %-12s %zu boxes %6zu cells, largest %6zu, rounds %2d cg %3d %s | 1 thr median %.2f worst %.2f ms, %d thr median %.2f worst %.2f ms (%d runs) | bits %s", name.c_str(), boxes.size(), cells, plan[0].cells, rounds, cg, ok ? "ok" : "NOT CONVERGED",
                 r[0].mid, r[0].worst, opt.threads, r[1].mid, r[1].worst, opt.repeat, same ? "same" : "DIFFER");
-    if (opt.loose > 0) std::printf(" | loose %g: final water differs %.4f um, other state %d cells, rounds %s", opt.loose, off, state, roundsSame ? "as before" : "OTHER");
+    if (opt.loose > 0) std::printf(" | loose %g: final water differs %.4f um, other state %d cells (by at most %.4f um), rounds %s", opt.loose, off, state, by, roundsSame ? "as before" : "OTHER");
     std::printf("\n"); std::fflush(stdout);
 }
 void Ticks() {
