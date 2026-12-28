@@ -857,6 +857,7 @@ private:
             }
             if (!coarseOn()) solMs += nowMs() - ts;
             if (sysDump) writeSystem(round + 1, Y0, (double)F0, s, worst);
+            round6551(round + 1, s, worst);
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
             if (worst > lim && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
             if (worst > lim) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
@@ -886,6 +887,38 @@ private:
             std::printf("D6551F    %c%c face: T %lld (+ axis) speed %.4f before %.4f shut %d | other f %lld sol %d ghost %d sup %d pc %d\n", far ? '+' : '-', "xyz"[a],
                         (long long)T[a][face], us[a][face], u[a][face], (int)shut(a, face), (long long)f[o], sol[o], gh.empty() ? 0 : gh[o], sup[o], pc[o]);
         }
+    }
+    int blown6551 = 0;
+    // after a round's solve: the largest unknown; over 1 km of head (1e9 um), the cell, its faces and the cells it is joined to
+    void round6551(int round, int sweeps, double worst) {
+        size_t at6551 = 0; double most = 0; int big = 0;
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) { if (std::fabs(Y[c]) > 1e9) ++big; if (std::fabs(Y[c]) > most) most = std::fabs(Y[c]), at6551 = c; }
+        if (most <= 1e9 || blown6551 >= 4) return;
+        ++blown6551;
+        std::printf("D6551B call %d sub %lld round %d: %d iterations, leftover %.6g um, largest |Y| %.6g um, cells over 1e9: %d\n", call6551, (long long)subs + 1, round, sweeps, worst, most, big);
+        auto carries = [&](int a, size_t face) { return !shut(a, face) && kap[a][face] > 0 && (wp[a][face] > 0 || wm[a][face] > 0); };
+        std::vector<uint8_t> seen(n, 0); std::vector<size_t> todo{ at6551 }; seen[at6551] = 1;
+        long long cells = 0, level = 0, ports = 0, unsup = 0, over = 0; double water = 0, room = 0;
+        while (!todo.empty()) {
+            const size_t c = todo.back(); todo.pop_back();
+            if (!on_[c]) { ++ports; continue; }                    // a cell that is not solved: a fixed head
+            ++cells; level += lvl[c]; unsup += !sup[c]; over += (double)f[c] > cc[c]; water += (double)f[c]; room += cc[c];
+            for (int a = 0; a < 3; ++a) for (int far = 0; far < 2; ++far) {
+                const size_t face = far ? c + st[a] : c, o = far ? c + st[a] : c - st[a];
+                if (!seen[o] && carries(a, face)) seen[o] = 1, todo.push_back(o);
+            }
+        }
+        std::printf("D6551B  joined: %lld solved cells (%lld level, %lld unsupported, %lld over capacity), %lld unsolved neighbours, water %.6g um, capacity %.6g um\n", cells, level, unsup, over, ports, water, room);
+        for (size_t c : { at6551, at6551 - 1, at6551 + 1, at6551 - st[1], at6551 + st[1], at6551 - st[2], at6551 + st[2] }) {
+            std::printf("D6551B  cell %d,%d,%d sol %d ghost %d on %d %s f %lld cc %.0f sup %d pc %d air %d dec %d gate %d shr %.4g Y %.8g\n", (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1,
+                        sol[c], gh.empty() ? 0 : gh[c], on_[c], lvl[c] ? "level" : "press", (long long)f[c], cc[c], sup[c], pc[c], air[c], dec[c], gate[c], shr[c], Y[c]);
+            if (sol[c] || c < st[2] || c >= n - st[2]) continue;
+            for (int a = 0; a < 3; ++a) for (int far = 0; far < 2; ++far) {
+                const size_t face = far ? c + st[a] : c;
+                if (!shut(a, face)) std::printf("D6551B      %c%c face: kap %.6g wp %.6g wm %.6g s0 %.6g\n", far ? '+' : '-', "xyz"[a], kap[a][face], wp[a][face], wm[a][face], s0[a][face]);
+            }
+        }
+        std::fflush(stdout);
     }
     void below6551(const char* stage) {
         for (size_t c = st[2]; c < n - st[2]; ++c)
