@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -182,7 +184,7 @@ Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
     return d;
 }
 
-struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only; bool ticks = false; double loose = 3;   // 10 um was too loose: mine2 ended 3.2 um off
+struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0, inner = 0.05, over = 1.6; int cycles = 1, dare = 4; bool nosplit = false; std::string dumps, only, systems; bool ticks = false; double loose = 3;   // 10 um was too loose: mine2 ended 3.2 um off
     bool trace = false, depths = false, ref = true; } opt;
 struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
 
@@ -334,6 +336,84 @@ void Ticks() {
     if (opt.depths) { for (int k : { 5, 10, 20, 30, 45, 60 }) { Tick("broken" + std::to_string(k), { Lake(k, true) }, one, many); Tick("filled" + std::to_string(k), { Filled(k) }, one, many); } end("built lakes 5-60 m, one box"); }
     std::printf("load after %.2f\n", Load());
 }
+
+// --systems <folder>: the Terrain lane's own files, one fixed system and its converged answer a round (FORMAT.txt there)
+struct Given { swe::CoarseSystem s; std::vector<double> Y, water; std::vector<uint8_t> full; double tol = 0, F0 = 0, F1 = 0, left = 0; int sweeps = 0; };
+bool ReadGiven(const std::string& path, Given& v) {
+    FILE* o = std::fopen(path.c_str(), "rb"); if (!o) return false;
+    int h[6]; double d[6]; bool ok = std::fread(h, sizeof h, 1, o) == 1 && std::fread(d, sizeof d, 1, o) == 1 && h[0] == 0x31535953;
+    if (ok) {
+        auto& s = v.s; s.nx = h[1]; s.ny = h[2]; s.nz = h[3]; v.sweeps = h[5]; s.cap = d[1]; v.tol = d[2]; v.F0 = d[3]; v.F1 = d[4]; v.left = d[5];
+        const size_t n = s.size(); std::vector<uint8_t> kind(n);
+        auto get = [&](auto& x) { x.resize(n); ok = ok && std::fread(x.data(), sizeof x[0], n, o) == n; };
+        get(kind); get(s.f); get(s.cc); get(s.sh); get(s.Y); get(v.Y);
+        for (int a = 0; a < 3; ++a) { get(s.s0[a]); get(s.g[a]); get(s.up[a]); get(s.dn[a]); for (size_t c = 0; c < n; ++c) { s.up[a][c] *= d[0]; s.dn[a][c] *= d[0]; } }
+        get(v.water); get(v.full); ok = ok && std::fgetc(o) == EOF;
+        s.on.resize(n); s.lvl.resize(n); for (size_t c = 0; c < n; ++c) { s.on[c] = kind[c] == 1 || kind[c] == 2; s.lvl[c] = kind[c] == 2 || kind[c] == 4; }
+    }
+    std::fclose(o); return ok;
+}
+double Held(const swe::CoarseSystem& s, size_t c) {
+    double v = s.f[c];
+    for (int a = 0; a < 3; ++a) for (size_t e : { c, c + s.stride(a) }) if (s.g[a][e] > 0) {
+        const size_t b = e - s.stride(a); const double w = s.s0[a][e] + s.g[a][e] * ((a == 2 && s.lvl[b] ? std::max(0.0, s.Y[b] - s.cap) : s.Y[b]) - s.Y[e]);
+        v += (e == c ? 1 : -1) * w * (w > 0 ? s.up[a][e] : s.dn[a][e]);
+    }
+    return v;
+}
+bool SameShape(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {      // one set-up serves both
+    if (p.nx != q.nx || p.ny != q.ny || p.nz != q.nz || p.on != q.on) return false;
+    for (int a = 0; a < 3; ++a) for (size_t c = 0; c < p.size(); ++c) if ((p.g[a][c] > 0) != (q.g[a][c] > 0) || (p.up[a][c] > 0 || p.dn[a][c] > 0) != (q.up[a][c] > 0 || q.dn[a][c] > 0)) return false;
+    return true;
+}
+int Systems() {
+    std::map<std::string, std::vector<std::string>> group; std::vector<std::string> files;
+    for (auto& e : std::filesystem::directory_iterator(opt.systems)) if (e.path().extension() == ".bin") files.push_back(e.path().stem().string());
+    std::sort(files.begin(), files.end());
+    for (auto& f : files) group[f.substr(0, f.rfind("-r"))].push_back(f);
+    static JobSystem js(std::max(1, opt.threads - 1)); int bad = 0;
+    double sum1 = 0, sumN = 0, top1 = 0, topN = 0; int count = 0;
+    std::printf("load before %.2f\n", Load());
+    for (auto& [name, rounds] : group) {
+        std::vector<Given> g(rounds.size()); bool read = true;
+        for (size_t i = 0; i < g.size(); ++i) read &= ReadGiven(opt.systems + "/" + rounds[i] + ".bin", g[i]);
+        if (!read) { std::printf("%s: not readable\n", name.c_str()); ++bad; continue; }
+        std::vector<std::vector<double>> answer; std::vector<uint8_t> fresh; int setups = 0; size_t cells = 0;
+        for (size_t i = 0; i < g.size(); ++i) {
+            fresh.push_back(i == 0 || !SameShape(g[i - 1].s, g[i].s)); setups += fresh.back();
+            swe::CoarseSolver s; swe::CoarseSystem y = g[i].s; s.setup(y); const auto r = s.solve(y, opt.tol); answer.push_back(y.Y); cells = std::max(cells, (size_t)r.cells);
+            if (!opt.ref) { bad += !r.ok; continue; }
+            swe::CoarseSystem their = g[i].s, fine = their; their.Y = g[i].Y; fine.Y = g[i].Y; double left = 0; swe::CoarseSolver fs; fs.setup(fine);
+            swe::CoarseBoxes(&js, opt.threads, { &fs.team }, [&](int) { fs.sweep(fine, 2e-3, 400000, true, left); });
+            double water = 0, water2 = 0, read_ = 0, edge = 0; int full = 0, full2 = 0;
+            auto isFull = [&](const swe::CoarseSystem& v, size_t c) { return v.lvl[c] ? v.Y[c] >= v.cap : v.Y[c] > 0; };
+            for (size_t c = 0; c < y.size(); ++c) if (y.on[c]) {
+                water = std::max(water, std::fabs(Held(y, c) - g[i].water[c])); water2 = std::max(water2, std::fabs(Held(y, c) - Held(fine, c))); read_ = std::max(read_, std::fabs(Held(their, c) - g[i].water[c]));
+                if (isFull(y, c) != (g[i].full[c] != 0)) { ++full; edge = std::max(edge, std::fabs(y.Y[c] - g[i].Y[c])); }
+                full2 += isFull(y, c) != isFull(fine, c);
+            }
+            const Diff toFine = Compare(y, fine), toTheirs = Compare(y, their); const long double F = Minimised(y), Ft = Minimised(their), Ff = Minimised(fine), Fs = Minimised(g[i].s);
+            std::printf("SYS %-16s %6zu cells steps %2d cg %3d cut %d dared %d back %d %s | their %5d sweeps left %.2f | cell water to theirs %.4f, faces %.4f; to the fine sweeps (left %.4f) %.4f, faces %.4f um | full/open differ: theirs %d (Y by %.4f um), fine %d | F minus theirs %.3Lg, minus fine %.3Lg | format check: F start %.2Lg, end %.2Lg, water %.2g\n", rounds[i].c_str(), (size_t)r.cells, r.steps, r.rounds, r.halvings, r.dares, r.backs, r.ok ? "ok" : "NOT CONVERGED",
+                        g[i].sweeps, g[i].left, water, toTheirs.water, left, water2, toFine.water, full, edge, full2, F - Ft, F - Ff, Fs - g[i].F0, Ft - g[i].F1, read_);
+            bad += !r.ok; std::fflush(stdout);
+        }
+        // the whole substep: set-up where the shape changed, every round's solve; first all rounds to opt.tol, then all but the last to 3 um
+        swe::CoarseSolver s; std::vector<double> ms[4]; bool same = true;
+        for (int t = 0; t < opt.repeat; ++t) for (int w = 0; w < 4; ++w) {
+            std::vector<swe::CoarseSystem> y; for (auto& v : g) y.push_back(v.s);
+            const double t0 = NowMs();
+            swe::CoarseBoxes(&js, w & 1 ? opt.threads : 1, { &s.team }, [&](int) { for (size_t i = 0; i < y.size(); ++i) { if (fresh[i]) s.setup(y[i]); s.solve(y[i], w > 1 && i + 1 < y.size() ? 3 : opt.tol); } });
+            ms[w].push_back(NowMs() - t0);
+            if (w < 2) for (size_t i = 0; i < y.size(); ++i) same &= std::memcmp(y[i].Y.data(), answer[i].data(), answer[i].size() * 8) == 0;
+        }
+        for (auto& v : ms) std::sort(v.begin(), v.end());
+        auto mid = [&](int w) { return ms[w][ms[w].size() / 2]; };
+        std::printf("SUBSTEP %-12s %6zu cells %zu rounds %d set-ups | 1 thr median %.2f worst %.2f, %d thr median %.2f worst %.2f ms | first rounds to 3 um: %.2f, %.2f ms | bits 1/%d threads %s\n", name.c_str(), cells, g.size(), setups, mid(0), ms[0].back(), opt.threads, mid(1), ms[1].back(), mid(2), mid(3), opt.threads, same ? "same" : "DIFFER"); std::fflush(stdout);
+        bad += !same; ++count; sum1 += mid(0); sumN += mid(1); top1 = std::max(top1, mid(0)); topN = std::max(topN, mid(1));
+    }
+    if (count) std::printf("SUBSTEPS %d: 1 thread average %.2f worst %.2f, %d threads average %.2f worst %.2f ms (medians) | load after %.2f | bad %d\n", count, sum1 / count, top1, opt.threads, sumN / count, topN, Load(), bad);
+    return bad ? 1 : 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -341,8 +421,9 @@ int main(int argc, char** argv) {
         const std::string a = argv[i]; auto next = [&] { return i + 1 < argc ? argv[++i] : "0"; };
         if (a == "--dumps") opt.dumps = next(); else if (a == "--repeat") opt.repeat = std::atoi(next()); else if (a == "--threads") opt.threads = std::atoi(next()); else if (a == "--tol") opt.tol = std::atof(next());
         else if (a == "--inner") opt.inner = std::atof(next()); else if (a == "--over") opt.over = std::atof(next()); else if (a == "--stale") opt.stale = std::atof(next()); else if (a == "--cycles") opt.cycles = std::atoi(next()); else if (a == "--nosplit") opt.nosplit = true;
-        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--dare") opt.dare = std::atoi(next()); else if (a == "--ticks") opt.ticks = true; else if (a == "--loose") opt.loose = std::atof(next()); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
+        else if (a == "--depths") opt.depths = true; else if (a == "--only") opt.only = next(); else if (a == "--dare") opt.dare = std::atoi(next()); else if (a == "--ticks") opt.ticks = true; else if (a == "--loose") opt.loose = std::atof(next()); else if (a == "--systems") opt.systems = next(); else if (a == "--trace") opt.trace = true; else if (a == "--noref") opt.ref = false; else { std::fprintf(stderr, "coarsebench: unknown %s\n", a.c_str()); return 2; }
     }
+    if (!opt.systems.empty()) return Systems();
     if (opt.ticks) { Ticks(); return 0; }
     Total dumps, built, warm;
     if (!opt.dumps.empty()) for (int i = 0; i < 8; ++i) {
