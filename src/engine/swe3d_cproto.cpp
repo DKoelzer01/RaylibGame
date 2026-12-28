@@ -151,6 +151,7 @@ public:
     }
     std::function<void(double)> each;       // after every substep, with its length
     // (14053 b, measuring) the side faces of one column: what each side feels, speed, water, and what sets the weight
+    const char* sysDump = nullptr;           // (14073 p.4) write every round's fixed system to <sysDump>-s<substep>-r<round>.bin
     std::function<void()> atFaces;          // faces solved, transfers made, fills and fc still the substep's start
     struct SideSum { double um = 0, s = 0, sLo = 1e30, sHi = -1e30; int64_t subs = 0, ord = 0, noAir = 0, noDry = 0; };
     std::map<std::array<int, 3>, SideSum> sides;                                               // (k, face 0..3, 0)
@@ -710,6 +711,33 @@ private:
         }
         std::fflush(stdout);
     }
+    // (14073 p.4) one round's fixed system, self-contained, for a stand-alone solver. Arrays over the padded box, x fastest.
+    void writeSystem(int round, const std::vector<double>& Y0, double F0, int sweeps, double left_) const {
+        char path[256]; std::snprintf(path, sizeof path, "%s-s%lld-r%d.bin", sysDump, (long long)subs + 1, round);
+        FILE* o = std::fopen(path, "wb");
+        if (!o) { std::printf("[ Y ] cannot write %s\n", path); return; }
+        const int hd[6] = { 0x31535953, nx, ny, nz, round, sweeps };
+        const double hv[6] = { tau, cap, tolUm, F0, (double)minimised(), left_ };
+        std::fwrite(hd, sizeof hd, 1, o); std::fwrite(hv, sizeof hv, 1, o);
+        std::vector<uint8_t> kind(n, 0);
+        for (size_t c = 0; c < n; ++c) if (!sol[c]) kind[c] = !on_[c] ? 3 : lvl[c] ? 2 : 1;
+        std::fwrite(kind.data(), 1, n, o);
+        std::vector<double> v(n);
+        for (size_t c = 0; c < n; ++c) v[c] = (double)f[c];
+        for (const std::vector<double>* a : std::initializer_list<const std::vector<double>*>{ &v, &cc, &sh, &Y0, &Y }) std::fwrite(a->data(), 8, n, o);
+        for (int a = 0; a < 3; ++a) {
+            std::vector<double> s(n, 0), g(n, 0), up(n, 0), dn(n, 0);
+            for (size_t c = st[2]; c < n - st[2]; ++c)
+                if (!shut(a, c) && kap[a][c] > 0) { s[c] = s0[a][c]; g[c] = kap[a][c] * G; up[c] = wp[a][c] * (a == 2 ? shr[c] : 1); dn[c] = wm[a][c]; }
+            for (const std::vector<double>* x : std::initializer_list<const std::vector<double>*>{ &s, &g, &up, &dn }) std::fwrite(x->data(), 8, n, o);
+        }
+        std::fclose(o);
+        size_t cells = list[0].size() + list[1].size(), level = 0;
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) level += lvl[c];
+        std::printf("[ Y ] %s: box %d x %d x %d, %zu solved cells (%zu level), %d sweeps, leftover %.3f um, sum of energy at start %.12g at end %.12g\n",
+                    path, nx, ny, nz, cells, level, sweeps, left_, F0, (double)minimised());
+        std::fflush(stdout);
+    }
     int solveFixed() {
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
@@ -732,6 +760,8 @@ private:
         for (int round = 0; round < 3; ++round) {
             par(n - 2 * st[2], [&](size_t lo, size_t hi, int) { for (size_t c = lo + st[2]; c < hi + st[2]; ++c) for (int a = 0; a < 3; ++a) faceBase(a, c); });
             double omega = 1, worst = 0; int s = 0;
+            std::vector<double> Y0; long double F0 = 0;
+            if (sysDump) { Y0 = Y; F0 = minimised(); }
             long double was = 0;
             if (trace) { was = fx.first[round] = minimised(); std::fprintf(trace, "round %d start %.6Lf\n", round + 1, was); }
             for (; s < maxSweeps;) {
@@ -746,6 +776,7 @@ private:
                 if (trace) { const long double now = minimised(); fx.rise[round] = std::max(fx.rise[round], now - was); was = now; std::fprintf(trace, "%d %.6Lf leftover %.3f\n", s, now, worst); }
                 if (worst <= tolUm) break;
             }
+            if (sysDump) writeSystem(round + 1, Y0, (double)F0, s, worst);
             fx.rounds = round + 1; fx.sweeps[round] = s; fx.left[round] = worst; fx.last[round] = was; all += s;
             if (worst > tolUm && std::getenv("MINE42_DIAG")) seeStuck(round + 1, s, worst);
             if (worst > tolUm) { bad = true; cappedLeft = std::max(cappedLeft, worst); }
@@ -1367,6 +1398,23 @@ TEST(Swe3C, FixedMineDumps) {                                              // th
         std::printf("[ H ] eight alone, old sweeps, no over-relaxation: %lld changes in the last 1000, leftover %.2f um\n", (long long)fl, l);
         CBox h = c; h.holdOthers(w, cs);
         ProveFixed("mine0-eight", h, dt, &js, false);
+    }
+}
+TEST(Swe3C, SysDumps) {                                                     // the 5 earlier dumps as fixed systems (14073 p.4)
+    JobSystem js(4);
+    CBox c = CellarDumps(&js);
+    ASSERT_EQ(c.dumps.size(), 2u);
+    for (size_t i = 0; i < c.dumps.size(); ++i) {
+        CBox b = *c.dumps[i].box; char path[128]; std::snprintf(path, sizeof path, "/cache/6504sys/cellar%lld", (long long)c.dumps[i].no);
+        b.js = &js; b.fixedSys = true; b.maxSweeps = 1000000; b.tolUm = 1; b.sysDump = path; b.substep(c.dumps[i].dt);
+    }
+    for (int i = 0; i < 3; ++i) {
+        char in[80]; std::snprintf(in, sizeof in, "/cache/6504mine/dump%d.bin", i);
+        FILE* o = std::fopen(in, "rb"); ASSERT_TRUE(o) << in;
+        int d[3]; double dt; ASSERT_EQ(std::fread(d, sizeof d, 1, o), 1u); ASSERT_EQ(std::fread(&dt, 8, 1, o), 1u);
+        CBox b(d[0], d[1], d[2]); b.load(o); std::fclose(o);
+        char path[128]; std::snprintf(path, sizeof path, "/cache/6504sys/mine%d", i);
+        b.js = &js; b.maxSweeps = 1000000; b.tolUm = 1; b.sysDump = path; b.substep(dt);
     }
 }
 // The smallest set that did not settle: two full falling cells in a shaft, the water under and over them held (cellar substep 9).

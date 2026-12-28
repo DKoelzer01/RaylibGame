@@ -88,6 +88,8 @@ struct State {
     int kI = 0, kJ = 0;
     double floorM = 0, level = 0, bed = 0, t0 = 0, wall0 = 0, preDrawn = -1e9, preDepth = -1e9;
     std::map<long long, double> surf0; // by region column; absent: dry at the start
+    std::map<long long, long long> bed0; // by region column: the bed at the start, um over the window floor (14073 p.2)
+    double nearLater = -1e9;             // the near figure's maximum from +1 on (the dig tick's own frame left out)
     int digTick = -1, firstDrawn = -1, lastDrawn = -1, firstDepth = -1, lastDepth = -1, drawnAt = 0, depthAt = 0, lastPrint = -1000;
     double drawnPeak = -1e9, depthPeak = -1e9, nowDrawn = 0, nowDepth = 0, total0 = 0, spanTick = 0;
     int phase = 0, shot = 0, mark0 = 0;
@@ -237,6 +239,8 @@ void Measure(ScenarioCtx& c, bool print) {
     g.near.now = near, g.near.cols = nNear, g.near.film = g.scr.film;
     g.near.add(since, dt);
     g.massWorst = std::max(g.massWorst, std::llabs((long long)s.massErrorUm()));
+    if (since >= 1 && since <= kSplash) g.nearLater = std::max(g.nearLater, near);
+    if (since >= 0) printf("D6504N +%d near %.2f at %d,%d (%d cols>1m)\n", since, near, qx - g.kI, qy - g.kJ, nNear); // every frame
     char b[200];
     if (vis > g.drawnPeak) {
         g.drawnPeak = vis, g.drawnAt = since;
@@ -255,6 +259,36 @@ void Measure(ScenarioCtx& c, bool print) {
     g.lastRow = row;
     printf("D6504S +%d SO FAR screen-near: first5s %.2f after5s %.2f (at +%d), over 1 m %d ticks; unconverged %lld; massErr worst %lld\n",
            since, g.near.first5, g.near.after5, g.near.after5At, g.near.over1, (long long)swe::gCGate.unconverged.load(), g.massWorst);
+    {
+        int longest = 0; double deep = 0;
+        for (const auto& row_ : g.hole) for (const State::Hole& o : row_) longest = std::max(longest, o.longest), deep = std::min(deep, o.deep);
+        printf("D6504S +%d SO FAR first5s from +1: %.2f; hole columns over 3 m down at most %d ticks in one go (limit 20), deepest %.2f m\n", since, g.nearLater, longest, -deep);
+    }
+    // (14073 p.2) what each box holds: the cells a substep computes, split at each column's bed at the start
+    for (int k = 0; k < h.boxCount(); ++k) {
+        const swe::Cells& cl = *h.cells(k);
+        long long lake = 0, under = 0, rockUp = 0, rockDown = 0, wetLake = 0, wetUnder = 0;
+        for (int j = 0; j < cl.ny(); ++j) {
+            int lo = cl.nz();
+            for (int i = 0; i < cl.nx(); ++i)
+                for (int z = 0; z < lo; ++z)
+                    if (!cl.solid(i, j, z)) { lo = z; break; }
+            const int hi = std::min(cl.nz(), cl.topK(j) + 2);
+            for (int i = 0; i < cl.nx(); ++i) {
+                const auto it = g.bed0.find(Key(ox + h.boxX(k) + i, oy + h.boxY(k) + j));
+                for (int z = lo; z < hi; ++z) {
+                    const bool up = it == g.bed0.end() || cl.cellFloorUm(i, j, z) >= it->second - 500000;
+                    if (cl.solid(i, j, z)) (up ? rockUp : rockDown)++;
+                    else {
+                        (up ? lake : under)++;
+                        if (cl.fillUm(i, j, z) > 0) (up ? wetLake : wetUnder)++;
+                    }
+                }
+            }
+        }
+        printf("D6504B +%d box %d [%d,%d %dx%d from hole]: %lld cells; at or over the start bed %lld open (%lld wet) %lld rock; under it %lld open (%lld wet) %lld rock\n",
+               since, k, h.boxX(k) - (g.kI - ox), h.boxY(k) - (g.kJ - oy), cl.nx(), cl.ny(), (long long)cl.activeCells(), lake, wetLake, rockUp, under, wetUnder, rockDown);
+    }
     printf("D6504S +%d screen-near %.2f (%d cols>1m, at %d,%d from hole)\n", since, near, nNear, qx - g.kI, qy - g.kJ);
     printf("D6504S +%d sim-drawn %.2f (%d cols>1m) screen %.2f (%d cols>1m, at %d,%d from hole) films sim %.2f screen %.2f massErr %lld wall %.0f\n",
            since, vis, nVis, scr, nScr, sx - g.kI, sy - g.kJ, simFilm, scrFilm, (long long)s.massErrorUm(), GetTime() - g.wall0); // wall-clock: a metric
@@ -323,7 +357,9 @@ SCENARIO("diag/s0-6504-gate") {
         for (int y = 0; y < W; ++y)
             for (int x = 0; x < W; ++x) {
                 int64_t u = 0, b = 0;
-                if (site.columnWater(ox + x, oy + y, u, b) && u > 300000) g.surf0[Key(ox + x, oy + y)] = g.floorM + (b + u) * 1e-6;
+                if (!site.columnWater(ox + x, oy + y, u, b)) continue;
+                g.bed0[Key(ox + x, oy + y)] = b;
+                if (u > 300000) g.surf0[Key(ox + x, oy + y)] = g.floorM + (b + u) * 1e-6;
             }
         const Vector3 eye = c.body->toLocalOf(player.position, c.world.renderOrigin);
         const float off = f.radius * std::acos(std::clamp(Vector3DotProduct(g.p.dir, Vector3Normalize(eye)), -1.0f, 1.0f));
@@ -347,6 +383,7 @@ SCENARIO("diag/s0-6504-gate") {
         g.drawnPeak = g.depthPeak = -1e9;
         g.firstDrawn = g.lastDrawn = g.firstDepth = g.lastDepth = -1;
         g.digTick = Tick();
+        printf("D6504G dig at tick %d; hole column in the window: %d,%d\n", g.digTick, g.kI - w->site()->originX(), g.kJ - w->site()->originY());
         Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
         return true;
     });

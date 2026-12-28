@@ -8,6 +8,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <set>
+#include <mutex>
 
 namespace swe {
 
@@ -1189,6 +1192,39 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         for (int t : group) with[t] = 1;
         if (fits(with, cap - cap / 10)) is3 = std::move(with);
         else for (int t : group) refusedT[t] = 1;
+        if (std::getenv("RAYLIBGAME_6504_CAP") && refusedT[group[0]]) { // (14073 p.2) print only: each refused group once
+            std::vector<uint8_t> c = closing;
+            const int64_t without = regionCells(settle(is3, c, held, dummy)), withIt = regionCells(settle(with, c, held, dummy));
+            int x0 = TX, x1 = -1, y0 = TY, y1 = -1, why = 0, roofed = 0;
+            for (int t : group) {
+                x0 = std::min(x0, t % TX); x1 = std::max(x1, t % TX); y0 = std::min(y0, t / TX); y1 = std::max(y1, t / TX);
+                why |= (int)mask.why(t);
+                roofed += !roofT.empty() && roofT[t];
+            }
+            const int S = mask.config().tileSize;
+            char b[256];
+            std::snprintf(b, sizeof b, "%zu tiles, columns x %d..%d y %d..%d, why %#x, roofed %d; region %lld cells without it, %lld with it, limit %lld",
+                          group.size(), x0 * S, x1 * S + S - 1, y0 * S, y1 * S + S - 1, why, roofed, (long long)without, (long long)withIt, (long long)(cap - cap / 10));
+            static std::mutex m;
+            static std::set<std::string> seen;
+            const std::string key = std::to_string(group.size()) + " " + std::to_string(x0) + " " + std::to_string(y0) + " " + std::to_string(x1) + " " + std::to_string(y1);
+            std::lock_guard<std::mutex> lock(m);
+            if (seen.insert(key).second) {
+                std::printf("D6504P tick %lld refused group: %s\n", (long long)tickN, b);
+                std::string tiles;
+                for (int t : group) {
+                    double deep = 0; int wet = 0, hidden = 0;
+                    for (int j = t / TX * S; j < std::min(g.ny(), t / TX * S + S); ++j)
+                        for (int i = t % TX * S; i < std::min(g.nx(), t % TX * S + S); ++i) {
+                            const ColumnProbe p = probes.at(i, j);
+                            deep = std::max(deep, p.depthUm * 1e-6); wet += p.depthUm >= mask.config().wetUm; hidden += p.hidden;
+                        }
+                    char one[96]; std::snprintf(one, sizeof one, " (%d,%d why %#x wet %d hid %d deep %.1f)", t % TX * S, t / TX * S, (int)mask.why(t), wet, hidden, deep);
+                    tiles += one;
+                }
+                std::printf("D6504P   tiles (first column; why bits; wet columns; hidden-water columns; deepest m):%s\n", tiles.c_str());
+            }
+        }
     }
 }
 
@@ -1424,6 +1460,8 @@ void Hybrid::evaluate() {
                 for (int x = std::max(0, e.i0) / S; x <= std::min(nx - 1, e.i1) / S; ++x) out = out || (refusedT[y * TX + x] && !inR(y * TX + x));
             nCapRefused += out;
             gPrintStats.refused += out;
+            if (out && std::getenv("RAYLIBGAME_6504_CAP"))
+                std::printf("D6504P tick %lld refused edit: columns x %d..%d y %d..%d\n", (long long)tickN, e.i0, e.i1, e.j0, e.j1);
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
         // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)

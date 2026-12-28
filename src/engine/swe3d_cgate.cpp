@@ -12,6 +12,7 @@
 #include "swe_tier.h"
 
 #include <cstdint>
+#include <string>
 
 namespace swe {
 
@@ -187,7 +188,16 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     };
     const int64_t capped = b.capped;
     b.cappedLeft = 0; b.overMost = 0;
+    std::string sys; // (14073 p.4) RAYLIBGAME_6504_SYS=<prefix>, _SYS_AT=a,b: the a-th and b-th substep of a 32 x 32 box
+    if (const char* pre = std::getenv("RAYLIBGAME_6504_SYS"); pre && nx == 32 && ny == 32) {
+        static std::atomic<int> calls{ 0 };
+        const int at = ++calls;
+        int a0 = 0, a1 = 0;
+        if (const char* w = std::getenv("RAYLIBGAME_6504_SYS_AT")) std::sscanf(w, "%d,%d", &a0, &a1);
+        if (at == a0 || at == a1) { sys = std::string(pre) + "-call" + std::to_string(at); b.sysDump = sys.c_str(); }
+    }
     b.step(dtUs);
+    b.sysDump = nullptr;
     b.portsIn = nullptr; b.portsOut = nullptr; b.portsFixed = nullptr; b.each = nullptr;
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
