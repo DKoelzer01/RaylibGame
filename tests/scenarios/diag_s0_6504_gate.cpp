@@ -226,8 +226,108 @@ void LookAtHole(ScenarioCtx& c, bool up) {
     Weather_Force((int)WeatherKind::Clear);
 }
 
+// (board 14337) throwaway: where the water of column (639,444) comes from. RAYLIBGAME_6504_SRC=1
+void SrcPrint(ScenarioCtx& c) {
+    static const bool on = std::getenv("RAYLIBGAME_6504_SRC") != nullptr;
+    if (!on) return;
+    s0world::Wait();
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->view().now || !w->site() || !w->site()->window()) return;
+    const s0sites::Site& s = *w->site();
+    const swe::Hybrid& h = *s.window();
+    const s0snap::Snapshot* snap = w->view().now;
+    const int W = w->view().window, ox = s.originX(), oy = s.originY();
+    const long long t = h.tickNo();
+    static long long last = -1, lastFull = -100000;
+    static int lox = -1, loy = -1;
+    if (t == last) return;
+    last = t;
+    const long long since = g.digWin < 0 ? -1 : t - g.digWin;
+    const double floorNow = (double)w->view().floorRadius - c.field->radius;
+    if (ox != lox || oy != loy) {
+        lox = ox, loy = oy;
+        printf("D6504E origin (%d,%d) window %d tick %lld since %lld; sources in x 560..700 y 370..520:", ox, oy, W, t, since);
+        for (const auto& q : s.sources())
+            if (q.i >= 560 && q.i <= 700 && q.j >= 370 && q.j <= 520) printf(" %d,%d:%.3f", q.i, q.j, q.rate * 1e-9);
+        printf("\n");
+    }
+    // one column: ground, water the site holds, the window's water, the drawn (snapshot) depth, surface and velocity, box
+    auto cell = [&](int i, int j, char* out, size_t n) {
+        const int x = i - ox, y = j - oy;
+        int64_t um = 0, bedUm = 0;
+        const bool held = s.columnWater(i, j, um, bedUm);
+        if (x < 0 || y < 0 || x >= W || y >= W) {
+            std::snprintf(out, n, "(%d,%d) OUT held %d bed %.3f water %.3f", i, j, (int)held, g.floorM + bedUm * 1e-6, um * 1e-6);
+            return;
+        }
+        const s0snap::Column& k = snap->col[(size_t)y * W + x];
+        const bool wet = !std::isnan(k.surfM);
+        std::snprintf(out, n, "(%d,%d) bed %.3f water %.4f counted %.4f drawn %.3f surf %.3f v %+.2f,%+.2f box %d", i, j, g.floorM + h.bedUm(x, y) * 1e-6,
+                      h.columnWaterUm(x, y) * 1e-6, s.countedUm(i, j) * 1e-6, wet ? k.depthM : 0.0f, wet ? floorNow + k.surfM : 0.0, k.velX, k.velY, h.boxAt(x, y));
+    };
+    char b[256];
+    static const int at[][2] = { { 639, 444 }, { 638, 444 }, { 640, 444 }, { 639, 443 }, { 639, 445 }, { 639, 442 }, { 640, 443 }, { 639, 440 } };
+    for (const auto& q : at) {
+        cell(q[0], q[1], b, sizeof b);
+        printf("D6504E t %lld since %lld %s\n", t, since, b);
+    }
+    // the first tick each column of x 608..663, y 416..471 holds 1 mm, 5 cm, 0.5 m; with its four neighbours then and a tick before
+    static std::map<long long, double> was;
+    static std::map<long long, int> level;
+    std::map<long long, double> now;
+    for (int j = 415; j <= 472; ++j)
+        for (int i = 607; i <= 664; ++i) {
+            const int x = i - ox, y = j - oy;
+            if (x >= 0 && y >= 0 && x < W && y < W) now[Key(i, j)] = h.columnWaterUm(x, y) * 1e-6;
+        }
+    static bool started = false;
+    for (int j = 416; j <= 471; ++j)
+        for (int i = 608; i <= 663; ++i) {
+            const auto it = now.find(Key(i, j));
+            if (it == now.end()) continue;
+            const double d = it->second;
+            const int lv = d >= 0.5 ? 3 : d >= 0.05 ? 2 : d >= 0.001 ? 1 : 0;
+            int& old = level[Key(i, j)];
+            const bool seen = was.count(Key(i, j)) != 0;
+            const bool hill = i >= 634 && i <= 645 && j >= 440 && j <= 450; // told in full round the column, else counted only
+            if (lv > old && started && hill) {
+                cell(i, j, b, sizeof b);
+                printf("D6504F t %lld since %lld level %d->%d%s %s |", t, since, old, lv, seen ? "" : " (column new in window)", b);
+                static const int d4[][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+                for (const auto& e : d4) {
+                    cell(i + e[0], j + e[1], b, sizeof b);
+                    const auto p = was.find(Key(i + e[0], j + e[1]));
+                    printf(" N %s (tick before %.4f) |", b, p == was.end() ? -1.0 : p->second);
+                }
+                printf("\n");
+            }
+            old = lv; // falls count again
+        }
+    started = true;
+    was = std::move(now);
+    if (t - lastFull >= 50) {
+        lastFull = t;
+        for (int j = 436; j <= 447; ++j) {
+            printf("D6504M t %lld since %lld row %d (bed/water/surf)", t, since, j);
+            for (int i = 630; i <= 643; ++i) {
+                const int x = i - ox, y = j - oy;
+                if (x < 0 || y < 0 || x >= W || y >= W) {
+                    int64_t um = 0, bedUm = 0;
+                    s.columnWater(i, j, um, bedUm);
+                    printf(" %d:%.2f/%.2fo", i, g.floorM + bedUm * 1e-6, um * 1e-6);
+                } else {
+                    const double bed = g.floorM + h.bedUm(x, y) * 1e-6, d = h.columnWaterUm(x, y) * 1e-6;
+                    printf(" %d:%.2f/%.2f/%.2f", i, bed, d, bed + d);
+                }
+            }
+            printf("\n");
+        }
+    }
+}
+
 // drawn: solver floor + simulated water over 1 m, else the counted water over the true bed. depth: true bed + simulated + counted.
 void Measure(ScenarioCtx& c, bool print) {
+    SrcPrint(c);
     s0world::Wait();
     const s0world::World* w = s0world::Active();
     if (!w || !w->view().now || !w->site() || !w->site()->window()) return;
@@ -621,7 +721,7 @@ SCENARIO("diag/s0-6504-gate") {
         Measure(c, true);
         Picture(c, "0before");
         g.mark0 = Tick();
-        for (float ex : { 0.0f, 4.0f, 8.0f }) Dig(c, 2.0f + 3.0f, ex, 3.0f); // the sealed rooms
+        if (!std::getenv("RAYLIBGAME_6504_NODIG")) for (float ex : { 0.0f, 4.0f, 8.0f }) Dig(c, 2.0f + 3.0f, ex, 3.0f); // the sealed rooms
         return true;
     });
     s.step("sealed", 900.0, [](ScenarioCtx& c) {
@@ -638,7 +738,7 @@ SCENARIO("diag/s0-6504-gate") {
         s0world::Wait();
         g.digWin = WindowTick();
         printf("D6504G dig at window tick %lld; hole column in the window: %d,%d\n", g.digWin, g.kI - w->site()->originX(), g.kJ - w->site()->originY());
-        Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
+        if (!std::getenv("RAYLIBGAME_6504_NODIG")) Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
         return true;
     });
     s.step("after", 2800.0, [](ScenarioCtx& c) {
