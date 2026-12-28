@@ -181,7 +181,7 @@ Diff Compare(const swe::CoarseSystem& p, const swe::CoarseSystem& q) {
     return d;
 }
 
-struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0.02, inner = 0.05, over = 1.6; int cycles = 1; bool nosplit = false; std::string dumps; bool depths = false, ref = true; } opt;
+struct Opt { int repeat = 1, threads = 4; double tol = 0.3, stale = 0.005, inner = 0.05, over = 1.6; int cycles = 1; bool nosplit = false; std::string dumps; bool depths = false, ref = true; } opt;
 struct Total { double one = 0, many = 0, setup = 0; int rounds = 0, bad = 0; };
 
 void RunCase(const std::string& name, const State& st, Total& all, Total* again = nullptr) {

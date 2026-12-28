@@ -70,7 +70,7 @@ public:
     int cycleTimes = 1;                                // visits of each coarser level per cycle, below the first
     double over = 1.6;                                 // coarse corrections are this much larger (blocks are stiffer than the water)
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
-    double stale = 0.02;                               // the blocks' sums stay until this part of the cells changed state: they only steer, the answer does not depend on them
+    double stale = 0.005;                              // the blocks' sums stay until this part of the cells changed state: they only steer, the answer does not depend on them
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
     CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
