@@ -36,6 +36,7 @@ struct OutGrid {
     std::vector<int8_t> massive;
 };
 
+inline bool& ProbeOld() { static bool b = false; return b; } // PROBE: the water as before the fix
 inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int64_t side) {
     OutGrid o;
     const int n = (int)(side / cell) + 1;
@@ -94,7 +95,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             if (const int64_t q = Moved().find(FloorDiv(x + 5, 10), FloorDiv(y + 5, 10)); q >= 0 && course) { // the moved reach's box
                 if (const int32_t level = Moved().level[q]; level != INT32_MIN) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
                 // side streams: the pass's own level. By the weathering's cut (below) they broke up: it follows the 25 m flow, not the channel
-                if (const int32_t level = Moved().stream[q]; level != INT32_MIN) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
+                if (const int32_t level = Moved().stream[q]; level != INT32_MIN && !ProbeOld()) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
                 if (Moved().water[q] >= 0) continue; // the reach left the drawn channel here
             }
             if (course ? course->sample(x, y) < 0 : area.sample(x, y) >= 2000) { // old still water half way up the bed the weathering cut
@@ -703,7 +704,10 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
         auto put = [&](auto&& at) { for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const int32_t v = at((size_t)(m.by + y) * m.W + m.bx + x); fwrite(&v, 4, 1, f); } };
         put([&](size_t c) { return m.h[c]; }); put([&](size_t c) { return m.first[c]; }); put([&](size_t c) { return wa[c]; }); put([&](size_t c) { return m.lakes[c]; });
         put([&](size_t c) { return m.area[c]; }); put([&](size_t c) { return (int32_t)m.type[c]; }); put([&](size_t c) { return (int32_t)(m.label[c] == m.mine_); }); put([&](size_t c) { return out[c]; });
-        put([&](size_t c) { return in.Wa->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); }); put([&](size_t c) { return in.De->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); }); fclose(f);
+        put([&](size_t c) { return in.Wa->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)); }); put([&](size_t c) { // as `stream` below
+            if (m.type[c] == FineErosion::kOut) return !m.moved[c] && m.h[c] > 0 && in.Wa->at(m.i0 + (int64_t)(c % m.W), m.j0 + (int64_t)(c / m.W)) < 0 ? m.level[c] : INT32_MIN;
+            return m.label[c] == m.mine_ && m.area[c] >= 1000000 && m.h[c] > 0 ? m.h[c] + 300 : INT32_MIN; });
+        fclose(f);
         printf("PROBE mv.steps %d steps %d sweeps %d mouths %d bed %d sides %d\n", mv.steps, m.s.steps, m.s.sweeps, m.s.mouths, m.s.bed, m.s.sides);
     }
     for (size_t k = 0; k + 1 < m.river.line.size(); ++k) if (m.river.line[k + 1].z > m.river.line[k].z) { printf("export: the river's level rises\n"); return false; }
@@ -758,14 +762,20 @@ inline bool Export(const ExportOptions& o) {
     const double worldSecs = secs(t0);
     const auto t1 = std::chrono::steady_clock::now();
     if (!r.ok) { printf("export: %s\n", r.error.c_str()); return false; }
-    const int64_t innerX = (o.fineX - o.innerSide / 2) / 10 * 10, innerY = (o.fineY - o.innerSide / 2) / 10 * 10;
+    ExportOptions wide = o; if (const char* v = getenv("PROBE_INNER")) wide.innerSide = atoll(v);
+    const int64_t innerX = (o.fineX - wide.innerSide / 2) / 10 * 10, innerY = (o.fineY - wide.innerSide / 2) / 10 * 10;
     Config in = c;
-    in.area = { innerX, innerY, innerX + o.innerSide, innerY + o.innerSide };
+    in.area = { innerX, innerY, innerX + wide.innerSide, innerY + wide.innerSide };
     ExtraOn().creek = true;
     const Result ri = Run(ThinStack(), in);
     const double innerSecs = secs(t1);
     const auto t2 = std::chrono::steady_clock::now();
     if (!ri.ok) { printf("export: %s\n", ri.error.c_str()); return false; }
+    if (const char* path = getenv("PROBE_GRID")) { // PROBE: the 5 m grid's ground and water, before and after the fix, then stop
+        FILE* f = fopen(path, "wb");
+        for (int k = 0; k < 2; ++k) { ProbeOld() = k == 0; const OutGrid g = SampleGrid(ri, innerX, innerY, 5, in.area.x1 - innerX); if (!k) { fwrite(&g.g, 4, 5, f); fwrite(g.h.data(), 4, g.h.size(), f); } fwrite(g.water.data(), 4, g.water.size(), f); }
+        fclose(f); printf("PROBE grid %s\n", path); return true;
+    }
     ExtraOn().fine = ExtraOn().rock3d = true;
     Config f = c;
     const int64_t half = o.fineSide / 2, fx0 = (o.fineX - half) / 10 * 10, fy0 = (o.fineY - half) / 10 * 10;

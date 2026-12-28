@@ -396,6 +396,7 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         }
         MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        if (const char* q = getenv("PROBE_STEPS")) sscanf(q, "%d,%d,%d", &mv.steps, &m.s.steps, &m.s.sweeps); // PROBE: the export's settings
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
