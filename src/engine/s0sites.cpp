@@ -2280,6 +2280,16 @@ int64_t Site::cellarUm(int i, int j) const {
     return it != store.end() && it->second.seen[TileCell(i, j)] ? it->second.under[TileCell(i, j)] : 0;
 }
 
+// (#6643) DIAG, never merged: prints only, behind RAYLIBGAME_6643_LOG=1. The outside basin's columns seen in the #6643 run.
+static bool Log6643() {
+    static const bool on = std::getenv("RAYLIBGAME_6643_LOG") != nullptr;
+    return on;
+}
+static bool In6643(int i, int j) { return i >= 640 && i <= 645 && j >= 431 && j <= 444; }
+static void Write6643(long long t, const char* kind, int i, int j, int64_t um) {
+    if (Log6643() && um != 0 && In6643(i, j)) printf("D6643W tick %lld kind %s col %d,%d um %lld\n", t, kind, i, j, (long long)um);
+}
+
 int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
     const int W = cfg.window;
     // no window here (water given back after the player left): from under the column's ground it is kept as cellar water
@@ -2818,16 +2828,6 @@ void Site::merge(int into, int from) {
     a.in += b.in;
     a.want.insert(a.want.end(), b.want.begin(), b.want.end());
     basins[(size_t)from].reset();
-}
-
-// (#6643) DIAG, never merged: prints only, behind RAYLIBGAME_6643_LOG=1. The outside basin's columns seen in the #6643 run.
-static bool Log6643() {
-    static const bool on = std::getenv("RAYLIBGAME_6643_LOG") != nullptr;
-    return on;
-}
-static bool In6643(int i, int j) { return i >= 640 && i <= 645 && j >= 431 && j <= 444; }
-static void Write6643(long long t, const char* kind, int i, int j, int64_t um) {
-    if (Log6643() && um != 0 && In6643(i, j)) printf("D6643W tick %lld kind %s col %d,%d um %lld\n", t, kind, i, j, (long long)um);
 }
 
 // um more (or less) in a basin's n-th column, in the store. Its first change visits a column that never was.
