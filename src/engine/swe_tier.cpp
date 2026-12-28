@@ -1117,7 +1117,7 @@ static bool NearFall(const TierMask& mask, int t) {
 int64_t Hybrid::fallCells(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& mine) const {
     std::vector<uint8_t> f(is3.size(), 0);
     for (int t = 0; t < (int)f.size(); ++t)
-        f[t] = is3[t] && !(!mine.empty() && mine[t]) && !mask.edited(t) && !roofT[t] && NearFall(mask, t);
+        f[t] = is3[t] && !(!mine.empty() && mine[t]) && !mask.edited(t) && !(!roofT.empty() && roofT[t]) && NearFall(mask, t);
     return regionCells(regionRects(f, {}));
 }
 
