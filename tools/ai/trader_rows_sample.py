@@ -21,6 +21,15 @@ def dedup(rows, seen):
     return out
 
 
+def decided_of(d, fallback):
+    for line in d.splitlines():
+        if line.startswith("decided: "):
+            value = line[len("decided: "):].strip()
+            if value:
+                return value
+    return fallback
+
+
 def customer_of(d):
     last = d.splitlines()[-1] if d.splitlines() else ""
     prefix, suffix = 'them: «', '»'
@@ -40,7 +49,7 @@ def main():
     p.add_argument("--other", type=int, default=60)
     a = p.parse_args()
 
-    if os.path.exists(a.out):
+    if os.path.exists(os.path.join(a.out, "sheet.jsonl")):
         print(f"refusing: {a.out} already exists", file=sys.stderr)
         return 1
 
@@ -95,7 +104,7 @@ def main():
         for i, (r, is_world) in enumerate(drawn, 1):
             sheet = {"n": i, "set": "world" if is_world else "rows",
                      "system_prompt": r["system"], "customer": customer_of(r["d"]),
-                     "decided": r["parsed"]["act"], "reply": " ".join(r["parsed"]["say"])}
+                     "decided": decided_of(r["d"], r["parsed"]["act"]), "reply": " ".join(r["parsed"]["say"])}
             f.write(json.dumps(sheet, ensure_ascii=False) + "\n")
             k.write(json.dumps({"n": i, "id": r["id"], "intent": r.get("meta", {}).get("intent"), "world": is_world}, ensure_ascii=False) + "\n")
     return 0

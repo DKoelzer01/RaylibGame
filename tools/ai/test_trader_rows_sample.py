@@ -5,7 +5,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trader_rows_s
 
 def row(rid, intent, say=None, act="offer"):
     return {"id": rid, "system": f"sys-{rid}",
-            "d": f"trader: hi\nthem: «player {rid}»",
+            "d": f"decided: {act}/sell/salt/1\ntrader: hi\nthem: «player {rid}»",
             "parsed": {"act": act, "say": say or [f"reply {rid}"]},
             "meta": {"intent": intent, "judge": "secret"}}
 
@@ -103,6 +103,23 @@ class SampleTest(unittest.TestCase):
         key = {k["id"]: k for k in read_jsonl(out + ".key.jsonl")}
         self.assertTrue(key["c1"]["world"])
         self.assertNotIn("c2", key)
+
+    def test_decided_full_value(self):
+        self.make_rows(world=[row("x1", "offworld", act="counter")])
+        out = os.path.join(self.tmp.name, "out")
+        r = run(self.run_dir, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sheet = read_jsonl(os.path.join(out, "sheet.jsonl"))
+        entry = [s for s in sheet if s["customer"] == "player x1"][0]
+        self.assertEqual(entry["decided"], "counter/sell/salt/1")
+
+    def test_empty_existing_out_ok(self):
+        self.make_rows(world=[row("x1", "offworld")])
+        out = os.path.join(self.tmp.name, "out")
+        os.makedirs(out)
+        r = run(self.run_dir, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(out, "sheet.jsonl")))
 
     def test_refuses_existing_sheet(self):
         self.make_rows(world=[row("x1", "offworld")])
