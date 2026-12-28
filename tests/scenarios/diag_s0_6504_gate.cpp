@@ -1,5 +1,6 @@
 // (#6504 step 2b) DIAG, never merged: the headless mine probe's dig in the REAL game (S0 only) with cure C's prototype in the
 // window's 3D cells (RAYLIBGAME_6504_C=1, swe3d_cgate.cpp). Hand values and pass lines: notes/2026-12-27-c-step2b-6504.md.
+#include <array>
 #include "scenario.h"
 #include "s0sites.h"
 #include "s0snapshot.h"
@@ -271,6 +272,17 @@ void SrcPrint(ScenarioCtx& c) {
     for (const auto& q : at) {
         cell(q[0], q[1], b, sizeof b);
         printf("D6504E t %lld since %lld %s\n", t, since, b);
+    }
+    if (std::getenv("RAYLIBGAME_6504_SRCSTOP")) { // (board 14337) by which face the water comes
+        const swe::Grid& gr = h.dbgGrid();
+        printf("D6504Q t %lld edges W %d E %d\n", t, (int)gr.config().edge[swe::West], (int)gr.config().edge[swe::East]);
+        for (const auto& q : { std::array{ 639, 442 }, std::array{ 639, 443 }, std::array{ 639, 444 }, std::array{ 638, 444 } }) {
+            const int x = q[0] - ox, y = q[1] - oy;
+            // velocity of the four faces, m/s, + toward +i / +j
+            printf("D6504Q t %lld (%d,%d) water %.6f west %+.3f east %+.3f south %+.3f north %+.3f\n", t, q[0], q[1], h.columnWaterUm(x, y) * 1e-6,
+                   gr.faceVelE9(0, x, y) * 1e-9, gr.faceVelE9(0, x + 1, y) * 1e-9, gr.faceVelE9(1, x, y) * 1e-9, gr.faceVelE9(1, x, y + 1) * 1e-9);
+        }
+        if (t >= std::atoll(std::getenv("RAYLIBGAME_6504_SRCSTOP"))) { std::fflush(nullptr); std::_Exit(0); }
     }
     // the first tick each column of x 608..663, y 416..471 holds 1 mm, 5 cm, 0.5 m; with its four neighbours then and a tick before
     static std::map<long long, double> was;

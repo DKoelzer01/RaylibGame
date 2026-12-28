@@ -535,6 +535,7 @@ public:
     Grid g;
     TierMask mask;
     int boxCount() const { return (int)boxes.size(); }
+    const Grid& dbgGrid() const { return g; } // (#6504) throwaway
     int boxAt(int i, int j) const;                       // the box holding column (i, j), -1: 2D
     Cells* cells(int b = 0) { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
     const Cells* cells(int b = 0) const { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
