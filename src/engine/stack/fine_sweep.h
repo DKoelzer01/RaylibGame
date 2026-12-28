@@ -5,11 +5,15 @@
 // cheap: the SAME WHOLE NUMBERS as FineErosion::give and RockHard, bit for bit (tests Stack.SweepRowsAsGive, .QuickRockAsRockHard).
 //
 // - Each link's flow is worked out once, for both its ends, a row at a time and several links at once.
+// - A node gives as loose ground only through the loose depth it has (board 14163; FineErosion::Shares, the closing sweeps' rule).
+//   First every link by its giver's top ground: loose where any lies there, else rock. Where a node's loose flows then ask for more
+//   than lies there (it is "short"), its links are done again: each its share of the loose depth, the rest by the rock's rule.
 // - A division of two whole numbers is one of doubles, cut off: if the number above is under 2^53, a quotient that is not whole
 //   lies further below the next whole number than the rounding reaches, so the cut-off value is the whole-number division's.
 //   Every other step on doubles here is a product or a sum of whole numbers under 2^53, so exact.
-// - Three builds of the two inner loops: plain (other machines, and what the others are tested against), SSE2 (every x86-64)
-//   and AVX2, picked at run time. All give the same bits. Written out, as the compiler did not vectorise the plain loop.
+// - The inner loops have builds of their own: plain (other machines, and what the others are tested against), SSE2 (every x86-64)
+//   and AVX2, picked at run time; the flows (SweepFlow) all three, the other loops one vector form or none beside the plain one.
+//   All give the same bits. Written out, as the compiler did not vectorise the plain loop.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -30,21 +34,23 @@ struct SweepRow { // what a node gives, straight [0] and diagonal [1]
     std::vector<int32_t> most[2]; std::vector<double> creep, all[2], part[2];
     void size(size_t n) { creep.assign(n, 0); for (int k = 0; k < 2; ++k) { most[k].assign(n, 0); all[k].assign(n, 0); part[k].assign(n, 0); } }
 };
-// The ground of a sweep, w values a row. tag: 1, flows count (both ends of a link need it), 2, the node moves.
+// The ground of a sweep, w values a row; no node of the first and last row and column has a tag. tag: 1, flows count (both ends of a
+// link need it), 2, the node moves.
 struct SweepField {
-    int w = 0, bend = 0, left = 0, right = 0; // columns left .. right - 1 may move
-    const int32_t *tag = nullptr, *stand = nullptr, *creep = nullptr, *top = nullptr;
-    const SweepRow* given = nullptr; // of all the ground, where several sweeps use the same; else worked out row by row
+    int w = 0, d = 0, bend = 0;
+    const int32_t *tag = nullptr, *top = nullptr;
+    const SweepRow* rock = nullptr; // what each node gives as bare rock (SweepReady)
+    int32_t soilStand = 0; const double* soil = nullptr; // the loose ground's: how steep it stands, its creep at each node
     static bool Fits(int bend, int64_t creepMost) { return bend > 0 && bend <= 150 && creepMost < 8192; } // else a product could pass 2^53
 };
 
-struct SweepRows { // one thread's
+struct SweepRows { // one thread's. Row y is in place y % 2, its flows to the next row in y % 3
     SweepRow at[2];
-    std::vector<int32_t> e, s[2], se[2], sw[2], wet, z, lo; // flows from a node to the four ahead of it; se, sw, s of this row and the one before
+    std::vector<int32_t> e[2], s[3], se[3], sw[3], wet[2], ask[2], z, lo; // e .. sw: flows from a node to the four ahead of it; ask: a short node's loose flows, else 0
     explicit SweepRows(int w) {
         const size_t n = (size_t)w + 2 * kSweepPad;
         for (SweepRow& r : at) r.size(n);
-        for (std::vector<int32_t>* v : { &e, &s[0], &s[1], &se[0], &se[1], &sw[0], &sw[1], &wet, &z, &lo }) v->assign(n, 0);
+        for (auto* v : { &e[0], &e[1], &s[0], &s[1], &s[2], &se[0], &se[1], &se[2], &sw[0], &sw[1], &sw[2], &wet[0], &wet[1], &ask[0], &ask[1], &z, &lo }) v->assign(n, 0);
     }
 };
 
@@ -74,6 +80,22 @@ inline void SweepFlow(int n, int shift, const SweepEnd& a, const SweepEnd& b, in
     }
 }
 
+// The links of short nodes done again. out: as SweepFlow left it, by the loose ground's rule.
+struct SweepDeep { const int32_t *lo, *ask; }; // of the nodes a and b
+inline void SweepShort(int n, int shift, const SweepEnd& a, const SweepEnd& b, const SweepDeep& p, const SweepDeep& q, int32_t* out) {
+    const double down = shift == 3 ? 1.0 / 65536 : 1.0 / 131072;
+    for (int x = 0; x < n; ++x) {
+        const int32_t d = a.z[x] - b.z[x], back = d >> 31; const SweepDeep& r = back ? q : p;
+        if (!r.ask[x] || !(a.tag[x] & b.tag[x] & 1)) continue;
+        const SweepEnd& g = back ? b : a; const int32_t deep = r.lo[x], ask = r.ask[x], loose = (out[x] ^ back) - back, f = std::max(0, (d ^ back) - back - deep);
+        const double F = (double)f, rest = g.all[x] - F * F, over = (double)(int32_t)(std::max(rest, 256.0) * (1.0 / 256));
+        const double bent = rest * 4 <= g.all[x] ? 4 * F * g.creep[x] : F * g.part[x] / over;
+        const int32_t rock = (int32_t)(std::min(bent, F * (65536 / 12)) * down) + (std::max(0, f - g.most[x]) >> shift);
+        const int32_t flow = (int32_t)((double)loose * deep / ask) + (int32_t)((double)rock * (ask - deep) / ask);
+        out[x] = (flow ^ back) - back;
+    }
+}
+
 struct SweepMove { const int32_t *z, *lo, *tag, *top, *wet, *e, *s, *sp, *se, *sep, *sw, *swp; };
 inline void SweepStep(int n, const SweepMove& m, int32_t* zn, int32_t* ln, int x = 0) {
     for (; x < n; ++x) {
@@ -83,7 +105,80 @@ inline void SweepStep(int n, const SweepMove& m, int32_t* zn, int32_t* ln, int x
     }
 }
 
+// Which nodes are short: ask, their loose flows' sum, else 0. True: at least one is.
+inline bool SweepAsks(int n, const SweepMove& m, int32_t* ask, int x = 0) {
+    int32_t any = 0; auto pos = [](int32_t v) { return std::max(v, 0); };
+    for (; x < n; ++x) {
+        const int32_t sum = pos(m.e[x]) + pos(m.s[x]) + pos(m.se[x]) + pos(m.sw[x]) + pos(-m.e[x - 1]) + pos(-m.sp[x]) + pos(-m.sep[x - 1]) + pos(-m.swp[x + 1]) - m.wet[x];
+        ask[x] = m.lo[x] > 0 && sum > m.lo[x] ? sum : 0; any |= ask[x];
+    }
+    return any != 0;
+}
+// What a row's nodes give by their top ground: the loose ground's numbers where any lies there, else the rock's.
+struct SweepSoil { int32_t most; double all, by; }; // by: all >> 8
+inline void SweepTop(int n, const int32_t* lo, const double* soil, const SweepSoil (&k)[2], const SweepRow& rock, size_t o, SweepRow& to, int a, int x = 0) {
+    for (; x < n; ++x) {
+        const bool deep = lo[x] > 0; const size_t c = o + x; const int t = a + x;
+        to.creep[t] = deep ? soil[x] : rock.creep[c];
+        for (int i = 0; i < 2; ++i) { to.most[i][t] = deep ? k[i].most : rock.most[i][c]; to.all[i][t] = deep ? k[i].all : rock.all[i][c]; to.part[i][t] = deep ? soil[x] * k[i].by : rock.part[i][c]; }
+    }
+}
+
 #ifdef STACK_SWEEP_X86
+inline bool SweepAsksSse2(int n, const SweepMove& m, int32_t* ask) {
+    auto at = [](const int32_t* p) { return _mm_loadu_si128((const __m128i*)p); };
+    const __m128i none = _mm_setzero_si128(); __m128i any = none; int x = 0;
+    auto out = [&](const int32_t* p) { const __m128i v = at(p); return _mm_andnot_si128(_mm_srai_epi32(v, 31), v); };
+    auto in = [&](const int32_t* p) { const __m128i v = at(p); return _mm_sub_epi32(none, _mm_and_si128(_mm_srai_epi32(v, 31), v)); };
+    for (; x + 4 <= n; x += 4) {
+        const __m128i lo = at(m.lo + x), ahead = _mm_add_epi32(_mm_add_epi32(out(m.e + x), out(m.s + x)), _mm_add_epi32(out(m.se + x), out(m.sw + x)));
+        const __m128i behind = _mm_add_epi32(_mm_add_epi32(in(m.e + x - 1), in(m.sp + x)), _mm_add_epi32(in(m.sep + x - 1), in(m.swp + x + 1)));
+        const __m128i sum = _mm_sub_epi32(_mm_add_epi32(ahead, behind), at(m.wet + x)), lacks = _mm_and_si128(_mm_and_si128(_mm_cmpgt_epi32(lo, none), _mm_cmpgt_epi32(sum, lo)), sum);
+        _mm_storeu_si128((__m128i*)(ask + x), lacks); any = _mm_or_si128(any, lacks);
+    }
+    const bool rest = SweepAsks(n, m, ask, x);
+    return _mm_movemask_epi8(_mm_cmpeq_epi32(any, none)) != 0xffff || rest;
+}
+__attribute__((target("avx2"))) inline void SweepTopAvx2(int n, const int32_t* lo, const double* soil, const SweepSoil (&k)[2], const SweepRow& rock, size_t o, SweepRow& to, int a) {
+    int x = 0;
+    for (; x + 4 <= n; x += 4) {
+        const __m128i deep = _mm_cmpgt_epi32(_mm_loadu_si128((const __m128i*)(lo + x)), _mm_setzero_si128()); const __m256d wide = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(deep));
+        const __m256d s = _mm256_loadu_pd(soil + x); const size_t c = o + x, t = (size_t)a + x;
+        _mm256_storeu_pd(&to.creep[t], _mm256_blendv_pd(_mm256_loadu_pd(&rock.creep[c]), s, wide));
+        for (int i = 0; i < 2; ++i) {
+            _mm_storeu_si128((__m128i*)&to.most[i][t], _mm_blendv_epi8(_mm_loadu_si128((const __m128i*)&rock.most[i][c]), _mm_set1_epi32(k[i].most), deep));
+            _mm256_storeu_pd(&to.all[i][t], _mm256_blendv_pd(_mm256_loadu_pd(&rock.all[i][c]), _mm256_set1_pd(k[i].all), wide));
+            _mm256_storeu_pd(&to.part[i][t], _mm256_blendv_pd(_mm256_loadu_pd(&rock.part[i][c]), _mm256_mul_pd(s, _mm256_set1_pd(k[i].by)), wide));
+        }
+    }
+    SweepTop(n, lo, soil, k, rock, o, to, a, x);
+}
+__attribute__((target("avx2"))) inline void SweepShortAvx2(int n, int shift, const SweepEnd& a, const SweepEnd& b, const SweepDeep& p, const SweepDeep& q, int32_t* out) {
+    const __m256d down = _mm256_set1_pd(shift == 3 ? 1.0 / 65536 : 1.0 / 131072), least = _mm256_set1_pd(256), part = _mm256_set1_pd(1.0 / 256), four = _mm256_set1_pd(4), cap = _mm256_set1_pd(65536 / 12), unit = _mm256_set1_pd(1);
+    const __m128i one = _mm_set1_epi32(1), none = _mm_setzero_si128(), by = _mm_cvtsi32_si128(shift);
+    #define STACK_AT(v) _mm_loadu_si128((const __m128i*)((v) + x))
+    for (int x = 0; x < n; x += 4) {
+        const __m128i d = _mm_sub_epi32(STACK_AT(a.z), STACK_AT(b.z)), back = _mm_srai_epi32(d, 31), ask = _mm_blendv_epi8(STACK_AT(p.ask), STACK_AT(q.ask), back);
+        const __m128i does = _mm_and_si128(_mm_cmpgt_epi32(ask, none), _mm_cmpeq_epi32(_mm_and_si128(_mm_and_si128(STACK_AT(a.tag), STACK_AT(b.tag)), one), one));
+        if (!_mm_movemask_epi8(does)) continue;
+        const __m128i deep = _mm_blendv_epi8(STACK_AT(p.lo), STACK_AT(q.lo), back), was = STACK_AT(out), f = _mm_max_epi32(_mm_sub_epi32(_mm_abs_epi32(d), deep), none);
+        const __m256d m = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(back)), F = _mm256_cvtepi32_pd(f);
+        const __m256d all = _mm256_blendv_pd(_mm256_loadu_pd(a.all + x), _mm256_loadu_pd(b.all + x), m), rest = _mm256_sub_pd(all, _mm256_mul_pd(F, F));
+        const __m256d over = _mm256_cvtepi32_pd(_mm256_cvttpd_epi32(_mm256_mul_pd(_mm256_max_pd(rest, least), part)));
+        const __m256d slope = _mm256_div_pd(_mm256_mul_pd(F, _mm256_blendv_pd(_mm256_loadu_pd(a.part + x), _mm256_loadu_pd(b.part + x), m)), over);
+        const __m256d steep = _mm256_mul_pd(_mm256_mul_pd(four, F), _mm256_blendv_pd(_mm256_loadu_pd(a.creep + x), _mm256_loadu_pd(b.creep + x), m));
+        const __m256d bent = _mm256_blendv_pd(slope, steep, _mm256_cmp_pd(_mm256_mul_pd(rest, four), all, _CMP_LE_OQ));
+        const __m128i slow = _mm256_cvttpd_epi32(_mm256_mul_pd(_mm256_min_pd(bent, _mm256_mul_pd(F, cap)), down));
+        const __m128i fall = _mm_srl_epi32(_mm_max_epi32(_mm_sub_epi32(f, _mm_blendv_epi8(STACK_AT(a.most), STACK_AT(b.most), back)), none), by);
+        // where nothing is short ask is 0: by 1 there, the result is not taken
+        const __m256d asks = _mm256_blendv_pd(unit, _mm256_cvtepi32_pd(ask), _mm256_castsi256_pd(_mm256_cvtepi32_epi64(does)));
+        const __m128i soil = _mm256_cvttpd_epi32(_mm256_div_pd(_mm256_mul_pd(_mm256_cvtepi32_pd(_mm_abs_epi32(was)), _mm256_cvtepi32_pd(deep)), asks));
+        const __m128i rock = _mm256_cvttpd_epi32(_mm256_div_pd(_mm256_mul_pd(_mm256_cvtepi32_pd(_mm_add_epi32(slow, fall)), _mm256_cvtepi32_pd(_mm_sub_epi32(ask, deep))), asks));
+        const __m128i flow = _mm_add_epi32(soil, rock);
+        _mm_storeu_si128((__m128i*)(out + x), _mm_blendv_epi8(was, _mm_sub_epi32(_mm_xor_si128(flow, back), back), does));
+    }
+    #undef STACK_AT
+}
 inline void SweepFlowSse2(int n, int shift, const SweepEnd& a, const SweepEnd& b, int32_t* out) {
     const __m128d down = _mm_set1_pd(shift == 3 ? 1.0 / 65536 : 1.0 / 131072), least = _mm_set1_pd(256), part = _mm_set1_pd(1.0 / 256), four = _mm_set1_pd(4), cap = _mm_set1_pd(65536 / 12);
     const __m128i one = _mm_set1_epi32(1), none = _mm_setzero_si128(), by = _mm_cvtsi32_si128(shift);
@@ -141,54 +236,73 @@ __attribute__((target("avx2"))) inline void SweepFlowAvx2(int n, int shift, cons
 }
 #endif
 
-// The rows y0 .. y1 - 1 of one sweep from the heights z, with a row before and after them; span(y, a, b): columns a .. b - 1 hold all nodes of row y with a tag; into to and lo (to may be z: a row is
-// written when no later one reads it any more). shore(y, wet): adds what the row's nodes give to water beside them.
+// One sweep over the heights z and loose depths lo, in place (a row is written when no later one reads it any more). span(y, a, b):
+// columns a .. b - 1 hold all nodes of row y with a tag. shore(y, wet, ask): takes from wet[column] what the row's nodes give to water
+// beside them, first by their top ground (ask null), then once more for the short ones, where ask[column] is over 0.
 // how: 0 plain, 1 SSE2, 2 AVX2.
 template <class Span, class Shore>
-inline void SweepBody(int how, const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, Span&& span, Shore&& shore) {
-    const int w = g.w; const size_t bytes = ((size_t)w + 2 * kSweepPad) * sizeof(int32_t);
+inline void SweepBody(int how, const SweepField& g, int32_t* z, int32_t* lo, SweepRows& r, Span&& span, Shore&& shore) {
+    const int w = g.w, d = g.d; const size_t bytes = ((size_t)w + 2 * kSweepPad) * sizeof(int32_t);
     constexpr int P = kSweepPad; // so that e[-1] is there
-    int now = 0; // which of the two rows is this one's
-    auto ready = [&](int slot, int y, int a, int b) {
-        if (g.given) return;
-        SweepRow& q = r.at[slot]; const size_t o = (size_t)y * w + a;
-        for (int k = 0; k < 2; ++k) SweepReady(b - a, g.bend, g.stand + o, g.creep + o, k, q.most[k].data() + a, q.all[k].data() + a, q.part[k].data() + a, q.creep.data() + a);
+    SweepSoil soil[2]; for (int k = 0; k < 2; ++k) { const int32_t m = k ? g.soilStand * 1448 >> 10 : g.soilStand, limit = m * g.bend / 100, a = limit * limit; soil[k] = { m, (double)a, (double)(a >> 8) }; }
+    bool lacks[2] = { false, false }; // a node of the row is short
+    auto clear = [&](std::vector<int32_t>& v) { memset(v.data(), 0, bytes); };
+    auto ready = [&](int y) { // the nodes of row y that a link of a tagged node reaches
+        int a = w, b = 0; for (int q = y - 1; q <= y + 1; ++q) { int u, v; span(q, u, v); if (u < v) { a = std::min(a, std::max(0, u - 1)); b = std::max(b, v + 1); } }
+        if (y >= d || a >= b) return;
+        const size_t o = (size_t)y * w + a; const int n = (b - a + 3) & ~3;
+#ifdef STACK_SWEEP_X86
+        if (how == 2) return SweepTopAvx2(n, lo + o, g.soil + o, soil, *g.rock, o, r.at[y & 1], a);
+#endif
+        SweepTop(n, lo + o, g.soil + o, soil, *g.rock, o, r.at[y & 1], a);
     };
     auto flow = [&](int y, int a, int b, int step, int shift, bool same, std::vector<int32_t>& out) { // to the node `step` ahead, in this row or the next
-        const SweepRow &p = r.at[now], &q = r.at[same ? now : now ^ 1]; const int k = shift - 3; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
-        auto end = [&](size_t c, const SweepRow& row, size_t x) { const SweepRow& e = g.given ? *g.given : row; if (g.given) x = c; return SweepEnd{ z + c, g.tag + c, e.most[k].data() + x, e.all[k].data() + x, e.part[k].data() + x, e.creep.data() + x }; };
-        const SweepEnd u = end(c, p, (size_t)a), v = end(o, q, (size_t)(a + step));
+        const int k = shift - 3; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step;
+        auto end = [&](size_t c, const SweepRow& e, size_t x) { return SweepEnd{ z + c, g.tag + c, e.most[k].data() + x, e.all[k].data() + x, e.part[k].data() + x, e.creep.data() + x }; };
+        const SweepEnd u = end(c, r.at[y & 1], (size_t)a), v = end(o, r.at[(same ? y : y + 1) & 1], (size_t)(a + step));
 #ifdef STACK_SWEEP_X86
         if (how == 2) return SweepFlowAvx2(b - a, shift, u, v, out.data() + P + a);
         if (how == 1) return SweepFlowSse2(b - a, shift, u, v, out.data() + P + a);
 #endif
         SweepFlow(b - a, shift, u, v, out.data() + P + a);
     };
-    auto ahead = [&](int y, int a, int b) { // the flows of row y to the next one
-        memset(r.s[now].data(), 0, bytes); memset(r.se[now].data(), 0, bytes); memset(r.sw[now].data(), 0, bytes);
-        if (a >= b) return;
-        flow(y, a, b, 0, 3, false, r.s[now]); flow(y, a, b, 1, 4, false, r.se[now]); flow(y, std::max(1, a), b, -1, 4, false, r.sw[now]);
+    auto again = [&](int y, int a, int b, int step, int shift, bool same, std::vector<int32_t>& out) { // the same links, where the giver is short
+        const int k = shift - 3; const size_t c = (size_t)y * w + a, o = c + (same ? 0 : w) + step; const SweepRow& e = *g.rock;
+        auto end = [&](size_t c) { return SweepEnd{ z + c, g.tag + c, e.most[k].data() + c, e.all[k].data() + c, e.part[k].data() + c, e.creep.data() + c }; };
+        const SweepDeep p{ lo + c, r.ask[y & 1].data() + a }, q{ lo + o, r.ask[(same ? y : y + 1) & 1].data() + a + step };
+#ifdef STACK_SWEEP_X86
+        if (how == 2) return SweepShortAvx2(b - a, shift, end(c), end(o), p, q, out.data() + P + a);
+#endif
+        SweepShort(b - a, shift, end(c), end(o), p, q, out.data() + P + a);
     };
-    auto wide = [&](int y, int& a, int& b) { a = w; b = 0; for (int q = y - 1; q <= y + 1; ++q) { int u, v; span(q, u, v); if (u < v) { a = std::min(a, std::max(0, u - 1)); b = std::max(b, v + 1); } } };
-    int a, b;
-    wide(y0 - 1, a, b); if (a < b) ready(now, y0 - 1, a, b);
-    wide(y0, a, b); if (a < b) ready(now ^ 1, y0, a, b);
-    span(y0 - 1, a, b); ahead(y0 - 1, a, b);
-    for (int y = y0; y < y1; ++y) {
-        now ^= 1;
-        wide(y + 1, a, b); if (a < b) ready(now ^ 1, y + 1, a, b);
-        span(y, a, b); ahead(y, a, b);
-        if (a >= b) continue;
-        memset(r.e.data(), 0, bytes); flow(y, std::max(0, a - 1), b, 1, 3, true, r.e);
-        memset(r.wet.data(), 0, bytes); shore(y, r.wet.data());
-        a = std::max(a, g.left); b = std::min(b, g.right); if (a >= b) continue;
-        const size_t o = (size_t)y * w + a; const int u = P + a, v = now ^ 1;
-        const SweepMove m{ z + o, lo + o, g.tag + o, g.top + o, r.wet.data() + a, r.e.data() + u, r.s[now].data() + u, r.s[v].data() + u, r.se[now].data() + u, r.se[v].data() + u, r.sw[now].data() + u, r.sw[v].data() + u };
+    auto move = [&](int y, int a) {
+        const size_t o = (size_t)y * w + a; const int u = P + a, n = y % 3, v = (y + 2) % 3;
+        return SweepMove{ z + o, lo + o, g.tag + o, g.top + o, r.wet[y & 1].data() + a, r.e[y & 1].data() + u, r.s[n].data() + u, r.s[v].data() + u, r.se[n].data() + u, r.se[v].data() + u, r.sw[n].data() + u, r.sw[v].data() + u };
+    };
+    auto look = [&](int y) { // the flows of row y by the top ground, and which of its nodes are short
+        const int n = y % 3, i = y & 1; int a, b; span(y, a, b);
+        clear(r.s[n]); clear(r.se[n]); clear(r.sw[n]); clear(r.e[i]); clear(r.wet[i]); clear(r.ask[i]); lacks[i] = false;
+        if (a >= b || y >= d - 1) return;
+        flow(y, a, b, 0, 3, false, r.s[n]); flow(y, a, b, 1, 4, false, r.se[n]); flow(y, std::max(1, a), b, -1, 4, false, r.sw[n]);
+        flow(y, std::max(0, a - 1), b, 1, 3, true, r.e[i]); shore(y, r.wet[i].data(), (const int32_t*)nullptr);
+#ifdef STACK_SWEEP_X86
+        if (how) lacks[i] = SweepAsksSse2(b - a, move(y, a), r.ask[i].data() + a); else
+#endif
+        lacks[i] = SweepAsks(b - a, move(y, a), r.ask[i].data() + a);
+        if (!lacks[i]) return;
+        shore(y, r.wet[i].data(), (const int32_t*)r.ask[i].data()); again(y, std::max(0, a - 1), b, 1, 3, true, r.e[i]);
+    };
+    clear(r.s[0]); clear(r.se[0]); clear(r.sw[0]); ready(1); ready(2); look(1);
+    for (int y = 1; y < d - 1; ++y) {
+        ready(y + 2); look(y + 1);
+        int a, b; span(y, a, b); if (a >= b) continue;
+        const int n = y % 3; if (lacks[0] || lacks[1]) { again(y, a, b, 0, 3, false, r.s[n]); again(y, a, b, 1, 4, false, r.se[n]); again(y, std::max(1, a), b, -1, 4, false, r.sw[n]); }
+        const size_t o = (size_t)y * w + a; const SweepMove m = move(y, a);
 #ifdef STACK_SWEEP_X86
         if (how) SweepStepSse2(b - a, m, r.z.data(), r.lo.data()); else
 #endif
         SweepStep(b - a, m, r.z.data(), r.lo.data());
-        memcpy(to + o, r.z.data(), (size_t)(b - a) * sizeof(int32_t)); memcpy(lo + o, r.lo.data(), (size_t)(b - a) * sizeof(int32_t));
+        memcpy(z + o, r.z.data(), (size_t)(b - a) * sizeof(int32_t)); memcpy(lo + o, r.lo.data(), (size_t)(b - a) * sizeof(int32_t));
     }
 }
 
@@ -204,9 +318,7 @@ inline int& SweepVectors() {
     return on;
 }
 template <class Span, class Shore>
-inline void Sweep(const SweepField& g, int y0, int y1, const int32_t* z, int32_t* to, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) {
-    if (y0 < y1) SweepBody(SweepVectors(), g, y0, y1, z, to, lo, r, span, shore);
-}
+inline void Sweep(const SweepField& g, int32_t* z, int32_t* lo, SweepRows& r, const Span& span, const Shore& shore) { SweepBody(SweepVectors(), g, z, lo, r, span, shore); }
 
 // a / b for whole numbers, b over 0: by doubles where that is exact, a third of the time of a 64-bit division.
 inline int64_t QuickDiv(int64_t a, int64_t b) { return a < (int64_t)1 << 53 && a > -((int64_t)1 << 53) ? (int64_t)((double)a / (double)b) : a / b; }
