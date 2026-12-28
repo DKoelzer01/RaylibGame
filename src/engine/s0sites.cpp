@@ -2227,6 +2227,15 @@ void Site::settle(int i, int j) {
         countedSum += got;
         loadedUm -= got;
     }
+    // (#6634) and back up: counted water over the floor's room (a floor clamped at the window's top, an earlier cap) is in no
+    // solver and on no floor
+    if (const int64_t up = std::min(counted[q] - (f - trueUm[q]), cfg.capUm - sim); up > 0) {
+        const int64_t put = h->pourUm(i, j, up);
+        sim += put;
+        counted[q] -= put;
+        countedSum -= put;
+        loadedUm += put;
+    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
