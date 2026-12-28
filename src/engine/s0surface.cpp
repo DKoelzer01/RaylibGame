@@ -711,7 +711,6 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         }
         n = Vector3Normalize(n);
         v.nx = n.x; v.ny = n.y; v.nz = n.z;
-        if (gDiagFlatNormals) { v.nx = v.ny = 0; v.nz = 1; }
         return v;
     };
 
@@ -735,7 +734,6 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         v.x += running * (((float)(q % nx) + 0.5f) * s.cellM - v.x);
         v.y += running * (((float)(q / nx) + 0.5f) * s.cellM - v.y);
         v.nx = quad[q].x; v.ny = quad[q].y; v.nz = quad[q].z;
-        if (gDiagFlatNormals) { v.nx = v.ny = 0; v.nz = 1; }
         v.z = level[q];
         v.depth = std::max(0.0f, c.depthM + level[q] - surf[q]);
         v.velX = c.velX;
@@ -1434,9 +1432,11 @@ Built Prepare(const Input& in) {
         }
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
-    out.merged = MergeFlat(m, filled);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
-    Snap(m, ox, oy);
+    if (gDiagMode != 1) { out.merged = MergeFlat(m, filled); Snap(m, ox, oy); }
+    if (gDiagMode == 2) // (#6504, throwaway) no walls
+        for (Mesh::Tile& t : m.tiles) t.walls = 0;
+    { std::lock_guard<std::mutex> l(gDiagLock); gDiagMesh = m.verts; gDiagTiles.clear(); for (const Mesh::Tile& t : m.tiles) gDiagTiles.push_back({ t.first, t.top, t.walls }); gDiagSheets = (int)out.sheets.size(); }
     out.box.nx = filled.nx;
     out.box.ny = filled.ny;
     out.box.nz = filled.nz;

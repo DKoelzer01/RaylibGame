@@ -19,6 +19,7 @@
 #include "rivers.h"
 #include "swe_tier.h"
 #include "raymath.h"
+#include "rlgl.h"
 
 #include <algorithm>
 #include <cmath>
@@ -533,15 +534,17 @@ void PrintLines(ScenarioCtx& c) {
     const Vector3 eye = At(c, -5.0f, -5.0f, g.level - g.bed + 22.0), target = At(c, 0.0f, 0.0f, 0.0);
     o.precision(10);
     o << eye.x << " " << eye.y << " " << eye.z << " " << target.x << " " << target.y << " " << target.z << " " << c.world.camera.fovy << "\n";
-    for (const auto& t : m.tiles)
-        for (int k = t.first; k + 2 < t.first + t.top + t.walls * 6; k += 3) {
-            const auto& a = m.verts[k];
+    std::lock_guard<std::mutex> lock(s0surface::gDiagLock);
+    printf("P6504R drawn mesh: %zu tiles, %zu vertices, %d sheets; own build %zu tiles %zu vertices\n", s0surface::gDiagTiles.size(), s0surface::gDiagMesh.size(), s0surface::gDiagSheets, m.tiles.size(), m.verts.size());
+    for (const auto& [tfirst, ttop, twalls] : s0surface::gDiagTiles)
+        for (int k = tfirst; k + 2 < tfirst + ttop + twalls * 6; k += 3) {
+            const auto& a = s0surface::gDiagMesh[k];
             if (std::abs(a.x / f.cellM + ox - g.kI) > 45 || std::abs(a.y / f.cellM + oy - g.kJ) > 45) continue;
-            o << (k >= t.first + t.top ? 1 : 0);
+            o << (k >= tfirst + ttop ? 1 : 0);
             for (int n = 0; n < 3; ++n) {
-                const auto& p = m.verts[k + n];
+                const auto& p = s0surface::gDiagMesh[k + n];
                 const DVec3 q = s0surface::Local(fr, p.x, p.y, p.z);
-                o << " " << q.x << " " << q.y << " " << q.z << " " << p.nx << " " << p.ny << " " << p.nz << " " << p.x / f.cellM + ox - g.kI - 0.5 << " " << p.y / f.cellM + oy - g.kJ - 0.5 << " " << floorNow + p.z - g.level;
+                o << " " << q.x << " " << q.y << " " << q.z << " " << p.nx << " " << p.ny << " " << p.nz << " " << p.x / f.cellM + ox - g.kI - 0.5 << " " << p.y / f.cellM + oy - g.kJ - 0.5 << " " << floorNow + p.z - g.level << " " << p.depth << " " << p.velX << " " << p.velY << " " << p.velZ << " " << p.under;
             }
             o << "\n";
         }
@@ -552,9 +555,9 @@ void PrintLines(ScenarioCtx& c) {
 bool Views(ScenarioCtx& c, const std::string& mark) {
     Look(c, g.view);
     if (g.viewT < 0) g.viewT = c.t;
-    const bool diag = s0surface::gDiagFlatNormals || s0surface::gNoWindowTilesForTest;
+    const bool diag = s0surface::gDiagMode != 0;
     if (c.t - g.viewT < (diag ? 2.0 : 0.25) || (!WorldIdle() && c.t - g.viewT < 0.5)) return false;
-    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + (s0surface::gDiagFlatNormals ? "_flatnormals" : s0surface::gNoWindowTilesForTest ? "_nosurface" : "") + ".png";
+    const std::string file = kOut + "/s" + std::to_string(c.body->seed) + "_" + mark + "_tick" + std::to_string(Since()) + "_" + kViews[g.view] + (s0surface::gDiagMode == 1 ? "_nomerge" : s0surface::gDiagMode == 2 ? "_nowalls" : "") + ".png";
     Image img = LoadImageFromScreen();
     ExportImage(img, file.c_str());
     UnloadImage(img);
@@ -566,9 +569,9 @@ bool Views(ScenarioCtx& c, const std::string& mark) {
         g.view = 0;
         g.viewT = -1;
         ++phase;
-        s0surface::gDiagFlatNormals = phase == 1;
-        s0surface::gNoWindowTilesForTest = phase == 2;
-        if (phase == 3) g.stop = true;
+        s0surface::gDiagMode = phase < 3 ? phase : 0;
+        if (phase == 3) rlEnableWireMode();
+        if (phase == 4) { rlDisableWireMode(); g.stop = true; }
         return false;
     }
     if (++g.view < 4) return false;
