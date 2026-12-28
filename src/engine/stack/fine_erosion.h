@@ -1387,6 +1387,7 @@ inline bool RunFine(const Result& r, const Config& cfg, const FineSettings& s, c
 struct MovedReach {
     int64_t i0 = 0, j0 = 0; int w = 0, h = 0;                   // the box, 10 m nodes
     std::vector<int32_t> height, sed, flow, water, level;       // water: mm to the water's edge; level: of the river's water, INT32_MIN: none
+    std::vector<int32_t> stream;                                // level of the other water in the box: drawn channels and side rivers; INT32_MIN: none
     int64_t find(int64_t i, int64_t j) const { return i < i0 || j < j0 || i >= i0 + w || j >= j0 + h ? -1 : (j - j0) * w + i - i0; }
 };
 inline MovedReach& Moved() { static MovedReach m; return m; }

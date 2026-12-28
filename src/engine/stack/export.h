@@ -93,6 +93,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             if (still) { const int32_t level = still->sample(x, y); if (level > z && still->at(x / still->cell, y / still->cell) > 0) o.water[k] = std::max(o.water[k], level); }
             if (const int64_t q = Moved().find(FloorDiv(x + 5, 10), FloorDiv(y + 5, 10)); q >= 0 && course) { // the moved reach's box
                 if (const int32_t level = Moved().level[q]; level != INT32_MIN) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
+                // side streams: the pass's own level. By the weathering's cut (below) they broke up: it follows the 25 m flow, not the channel
+                if (const int32_t level = Moved().stream[q]; level != INT32_MIN) { if (level > z) o.water[k] = std::max(o.water[k], level); continue; }
                 if (Moved().water[q] >= 0) continue; // the reach left the drawn channel here
             }
             if (course ? course->sample(x, y) < 0 : area.sample(x, y) >= 2000) { // old still water half way up the bed the weathering cut
@@ -696,12 +698,19 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     for (size_t k = 0; k + 1 < m.river.line.size(); ++k) if (m.river.line[k + 1].z > m.river.line[k].z) { printf("export: the river's level rises\n"); return false; }
     std::vector<int32_t> level(m.h.size(), INT32_MIN), water = m.water();
     for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    std::vector<int32_t> stream(m.h.size(), INT32_MIN);
+    for (size_t g = 0; g < stream.size(); ++g) // a drawn channel's level is course10's
+        if (m.type[g] == FineErosion::kOut && !m.moved[g] && m.h[g] > 0 && in.Wa->at(m.i0 + (int64_t)(g % m.W), m.j0 + (int64_t)(g / m.W)) < 0) stream[g] = m.level[g];
+    for (const auto& a : m.left) { // a side river of 1 km2 and more: course10's least depth over the bed the pass left it
+        if (a.type == FineErosion::kOut || m.area[a.g] < 1000000 || m.h[a.g] <= 0) continue;
+        stream[a.g] = m.h[a.g] + 300;
+    }
     MovedReach v; v.i0 = x0; v.j0 = y0; v.w = m.bw; v.h = m.bh;
     const Field& still = r.fields.at("fine10.height");
     size_t differ = 0, rim = 0, wet = 0; int32_t low = 0, high = 0;
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
         const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t d = m.h[g] - still.at(x0 + x, y0 + y);
-        v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]);
+        v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]);
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
