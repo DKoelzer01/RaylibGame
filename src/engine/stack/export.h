@@ -748,12 +748,13 @@ inline void Walk(const ExportOptions& o, const OutGrid& fine, std::vector<bakedf
 // The reach nearest to --export-river, worked as stacksim --erode --fine-set river=1 does, on the finished world run `r`.
 inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, std::vector<std::pair<int64_t, int64_t>>& line) { // line: m
     MovingSettings mv; mv.atX = o.riverX; mv.atY = o.riverY;
+    FineErosion m; m.s.river = 1; m.s.name = "export river";
+    GameRiverPass(mv, m.s);
     MovingRiver find; find.s = mv;
     if (!find.find(r)) { printf("export: no reach fits\n"); return false; }
     int64_t x0 = INT64_MAX, y0 = INT64_MAX, x1 = INT64_MIN, y1 = INT64_MIN;
     for (const auto& [i, j] : find.chain) { x0 = std::min(x0, i * 25); x1 = std::max(x1, i * 25); y0 = std::min(y0, j * 25); y1 = std::max(y1, j * 25); }
     x0 = std::max(c.world.x0, x0 - 2000) / 10; y0 = std::max(c.world.y0, y0 - 2000) / 10; x1 = std::min(c.world.x1, x1 + 2000) / 10; y1 = std::min(c.world.y1, y1 + 2000) / 10;
-    FineErosion m; m.s.river = 1; m.s.name = "export river";
     FineInputs in = FineInputs::Of(r, c); in.move = &mv;
     if (!m.load(in, x0, y0, (int)(x1 - x0) + 1, (int)(y1 - y0) + 1, c.seed, c.threads)) return false;
     m.run();
