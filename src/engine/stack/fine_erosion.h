@@ -1450,13 +1450,18 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
     }
     // Beside a side stream (`stream`, also in a drawn channel, whose ground is not the pass's): the old cut reaches past its water, so the dry points
     // near it keep the highest level near them: within 20 m, as far as the export carries a level out. Not the stream itself: its nodes, and the
-    // points half way between two of them. Between two at a corner too: there its water runs through.
+    // points half way between two of them. Between two at a corner too: there its water runs through. A point half way from a stream's node to a dry
+    // one keeps to that node's own bed (0.3 m under its level): the shore is beyond it, and round a corner the water often runs over two such points.
     if (v.stream.size() != (size_t)v.w * v.h) return;
     auto level = [&](int a, int b) { return a < 0 || b < 0 || a >= v.w || b >= v.h ? INT32_MIN : std::max(v.stream[(size_t)b * v.w + a], v.level[(size_t)b * v.w + a]); };
     auto wet = [&](int a, int b) { return level(a, b) != INT32_MIN; };
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
         const int a = x / 2, b = y / 2, p = x % 2, q = y % 2; const size_t c = (size_t)y * w + x;
         if (v.kind[c] == MovedReach::kRiver || (wet(a, b) && wet(a + p, b + q)) || (p && q && wet(a + 1, b) && wet(a, b + 1))) continue;
+        if (p + q == 1 && wet(a, b) != wet(a + p, b + q)) {
+            const size_t end = (size_t)(wet(a, b) ? b : b + q) * v.w + (wet(a, b) ? a : a + p);
+            if (v.stream[end] != INT32_MIN) { v.near[c] = std::max(v.near[c], v.stream[end] - 300); continue; }
+        }
         for (int t = b - 2 + q; t <= b + 2; ++t) for (int s = a - 2 + p; s <= a + 2; ++s)
             if (s >= 0 && t >= 0 && s < v.w && t < v.h) v.near[c] = std::max(v.near[c], v.stream[(size_t)t * v.w + s]);
     }

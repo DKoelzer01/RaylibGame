@@ -41,7 +41,7 @@ inline void Weather(const Tile& t) {
                     const int64_t wave = TurnedNoise(px * 3, py, 180, t.seed + 83, 3);
                     d = (int32_t)(std::max<int64_t>(0, 9000 - std::abs(wave)) * t.set[3] / 9000 * (t.set[4] - rain[c]) / std::max(1, t.set[4]) * (90 - slope) / 90);
                 }
-                if (const int32_t level = q < 0 ? INT32_MIN : Moved().near[q]; level != INT32_MIN && d < 0) d = std::min(0, std::max(d, level + (kind == MovedReach::kStream ? 0 : 200) - h[c])); // the river's bank
+                if (const int32_t level = q < 0 ? INT32_MIN : Moved().near[q]; level != INT32_MIN && d < 0) d = std::min(0, std::max(d, level + (kind == MovedReach::kGround ? 200 : 0) - h[c])); // the river's bank, or a side stream's
             }
             t.out(0)[o] = h[c] + d;
             t.out(1)[o] = d;
