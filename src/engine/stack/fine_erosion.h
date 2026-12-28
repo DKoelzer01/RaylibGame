@@ -396,12 +396,16 @@ struct FineErosion {
         side.assign(near.size(), 0);
         ParallelCells(near.size(), threads, [&](size_t c) {
             const int64_t i = i0 + (int64_t)(c % W), j = j0 + (int64_t)(c / W);
+            // A drawn channel's bed under 0 with its water over 0 is a river's, not the sea: held at 0, the old bed near a mouth stood as a chain
+            // of sinks beside the river, and the ground between went down to 1.8 m under the river's level.
+            const bool deep = first[c] <= 0 && in.Wa->at(i, j) < 0 && first[c] + in.De->at(i, j) > 0 && S.at(i, j) > 0 && !past(i, j);
+            if (deep) level[c] = first[c] + in.De->at(i, j);
             if (part[near[c]] && past(i, j)) near[c] = mine_;
             else if (part[near[c]]) {
                 near[c] = mine_;
                 if (first[c] > 0 && lakes[c]) { lakes[c] = 0; type[c] = kLand; first[c] = S.at(i, j); } // the 25 m ground's ponds: silt and draws deal with them
-                bool stays = first[c] <= 0 && !(s.sides && Pit(*in.H, i, j));
-                if (s.sides && first[c] <= 0 && !stays) type[c] = kLand;
+                bool stays = first[c] <= 0 && !deep && !(s.sides && Pit(*in.H, i, j));
+                if (s.sides && first[c] <= 0 && !stays && !deep) type[c] = kLand;
                 if (type[c] == kOut && !stays) { // the drawn channel: only that of the main river above and below the reach stays
                     const size_t to = nearest(i, j);
                     stays = to != SIZE_MAX && !onReach[to] && (s.sides ? part[piece[to]] != 2 : part[piece[to]] == 1);
@@ -1471,8 +1475,21 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
 // river's of 1 km2 and more course10's least depth over the bed the pass left it. INT32_MIN: none.
 inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& drawn) { // drawn: course10.water
     std::vector<int32_t> stream(m.h.size(), INT32_MIN);
+    // The drawn channel goes by its nearest 25 m node, the reach's own ones too: past the reach's end a node or two of it had no water between
+    // the river and the channel it goes on in. There, on beyond the end along the line, it keeps the drawn level, at most (at the top: at least) the end's.
+    const auto& line = m.river.line; const int n = (int)line.size(); constexpr int64_t U = MovingRiver::U;
+    auto beyond = [&](size_t g, int32_t level) {
+        const int64_t x = (m.i0 + (int64_t)(g % m.W)) * 10 * U, y = (m.j0 + (int64_t)(g / m.W)) * 10 * U;
+        for (const bool foot : { true, false }) {
+            if (n < 5) break;
+            const auto &e = foot ? line[n - 1] : line[0], &b = foot ? line[n - 5] : line[4]; const int64_t dx = x - e.x, dy = y - e.y;
+            if (dx * dx + dy * dy < 50 * U * 50 * U && dx * (e.x - b.x) + dy * (e.y - b.y) > 0) return foot ? std::min(level, e.z) : std::max(level, e.z);
+        }
+        return INT32_MIN;
+    };
     for (size_t g = 0; g < stream.size(); ++g)
         if (m.type[g] == FineErosion::kOut && !m.moved[g] && m.h[g] > 0 && drawn.at(m.i0 + (int64_t)(g % m.W), m.j0 + (int64_t)(g / m.W)) < 0) stream[g] = m.level[g];
+        else if (m.type[g] == FineErosion::kOut && m.moved[g] && !m.wet0[g] && m.h[g] > 0) stream[g] = beyond(g, m.level[g]);
     for (const auto& a : m.left) if (a.type != FineErosion::kOut && m.area[a.g] >= 1000000 && m.h[a.g] > 0) stream[a.g] = m.h[a.g] + 300;
     return stream;
 }
