@@ -157,7 +157,7 @@ struct UprightSides {
     size_t rivers = 0, sides = 0, bad = 0; int32_t most = 0; int64_t x = 0, y = 0; // x, y: of the worst dry node, m
     void add(int32_t under, int64_t px, int64_t py) { ++sides; if (under <= 100) return; ++bad; if (under > most) { most = under; x = px; y = py; } }
 };
-// Sides of 10 m between two wet nodes, a river's at least on one: how far the water's level steps there (x, y: the upper node of the highest
+// Sides of 10 m between two nodes wet in the file (a river's, or one its level was carried to), not both still water or sea: how far the water's level steps there (x, y: the upper node of the highest
 // step, m). Counted apart from the sides to a dry node; no limit is set yet, so it only warns.
 struct WaterSteps {
     static constexpr int32_t kOver[6] = { 100, 500, 1000, 2000, 5000, 10000 }; // mm
@@ -205,7 +205,8 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
                 to.add(z <= 0 && level <= 100 ? 0 : level - z, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
             }
     }
-    auto wet = [&](int is, int i, int j, int32_t level) { const size_t k = (size_t)j * g.g.w + i; return is != kDry && (is != kWet || g.h[k] <= 0 || (level != bakedfile::kNoLevel && level > g.h[k])); };
+    // wet in the file: a node dry by the pass with a level carried over it too (the corner rule's and the carry's water)
+    auto wet = [&](int is, int i, int j, int32_t level) { const size_t k = (size_t)j * g.g.w + i; return is == kMoved || is == kStayed || is == kStream || (is == kWet && g.h[k] <= 0) || (level != bakedfile::kNoLevel && level > g.h[k]); };
     for (int j = s; j + s < g.g.h; j += s) for (int i = s; i + s < g.g.w; i += s)
         for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ 0, s } }) {
             if (i + u + s >= g.g.w || j + v + s >= g.g.h) continue;

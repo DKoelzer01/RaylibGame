@@ -650,8 +650,9 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     clear();
     for (const auto& [i, level] : { std::pair{ 20, 10000 }, std::pair{ 21, 12000 } }) { Moved().stream[20 * 41 + i] = level; g.h[at(i, 20)] = 5000; g.water[at(i, 20)] = level; }
     for (const auto& [i, level] : { std::pair{ 10, 8000 }, std::pair{ 11, 2000 } }) { Moved().level[30 * 41 + i] = level; g.h[at(i, 30)] = 1000; }
+    g.h[at(22, 20)] = 5000; g.water[at(22, 20)] = 11000; // no river's node: a level carried to it
     count();
-    EXPECT_EQ(steps.sides, 1u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
+    EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
     EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
 }
 
