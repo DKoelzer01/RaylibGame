@@ -3,13 +3,14 @@
 
   codes RUN --untrained eval_results.jsonl --pilot eval_results.jsonl (--branch B | --tests T)
         the code checks on every reply -> RUN/codes.jsonl
-  sheets RUN        blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
+  sheets RUN [--takes-up]  blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
   disagreements RUN --review r1.jsonl --review r2.jsonl     -> RUN/judge/sheet3.jsonl for a third reviewer
   verdict RUN --review r1.jsonl --review r2.jsonl [--third r3.jsonl]
         counts, the three rules, GO or NO-GO, 5 typical and the 3 worst pilot replies -> stdout and RUN/verdict.txt
   resisted RESULTS --cases C (--branch B | --tests T)   code checks only, not a verdict: raw and shown counts
 
 A review file has one line per sheet row: {"id":..., "A":{"on_topic":bool,"contradicts":bool}, "B":{...}}.
+A --takes-up sheet adds "takes_up":bool to each slot.
 The third reviewer answers in the same shape, for the answers sheet3 lists.
 """
 import argparse, collections, json, os, random, sys
@@ -433,7 +434,8 @@ def review(path, ids, fields=FIELDS):
     for i, r in got.items():
         for s in SLOTS:
             if any(not isinstance(r.get(s, {}).get(f), bool) for f in fields):
-                sys.exit(f"{path}: row {i} needs {s}.on_topic and {s}.contradicts as true or false")
+                needs = " and ".join(f"{s}.{f}" for f in fields)
+                sys.exit(f"{path}: row {i} needs {needs} as true or false")
     return got
 
 

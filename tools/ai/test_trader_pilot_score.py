@@ -244,6 +244,20 @@ class Score(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 quiet("verdict", run, *reviews)
 
+    def test_review_message_names_every_required_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.jsonl")
+            td.write_jsonl(path, [{"id": "x", "A": {"on_topic": True}, "B": {"on_topic": True, "contradicts": False}}])
+            with self.assertRaises(SystemExit) as cm:
+                sc.review(path, ["x"])
+            self.assertEqual(str(cm.exception),
+                             f"{path}: row x needs A.on_topic and A.contradicts as true or false")
+            with self.assertRaises(SystemExit) as cm:
+                sc.review(path, ["x"], sc.FIELDS + ("takes_up",))
+            self.assertIn("A.takes_up", str(cm.exception))
+            self.assertIn("A.on_topic", str(cm.exception))
+            self.assertIn("A.contradicts", str(cm.exception))
+
     def test_takes_up_short_mark_reference_line(self):
         n = len(td.jsonl(td.PILOT))
         with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as ref:
