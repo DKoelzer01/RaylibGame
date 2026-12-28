@@ -6067,6 +6067,32 @@ TEST(S0World, Diag6551) {
                        t, drawn, s.originX() + dx, s.originY() + dy, raw, s.originX() + rx, s.originY() + ry, over, overMax, e - e0,
                        [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }(),
                        (long long)s.massErrorUm());
+            if (print) { // DIAG (#6551): speeds, total water, the middle room column
+                double total = 0, vmax = 0, vmaxWet = 0, overVol = 0; int overCells = 0;
+                for (int y = 0; y < W0; ++y)
+                    for (int x = 0; x < W0; ++x) {
+                        total += (h.columnWaterUm(x, y) + s.countedUm(s.originX() + x, s.originY() + y)) * 1e-6;
+                        const int b = h.boxAt(x, y);
+                        if (b < 0) continue;
+                        const swe::Cells& cc = *h.cells(b);
+                        const int bi = x - h.boxX(b), bj = y - h.boxY(b);
+                        for (int k = 0; k < cc.nz(); ++k) {
+                            if (cc.solid(bi, bj, k) || cc.fillUm(bi, bj, k) <= 0) continue;
+                            double v2 = 0;
+                            for (int ax = 0; ax < 3; ++ax) { const double u = cc.velE9(bi, bj, k, ax) * 1e-9; v2 += u * u; }
+                            vmax = std::max(vmax, std::sqrt(v2));
+                            if (cc.fillUm(bi, bj, k) > 100000) vmaxWet = std::max(vmaxWet, std::sqrt(v2));
+                            if (cc.fillUm(bi, bj, k) > cc.openUm(bi, bj, k) + 1000) { ++overCells; overVol += (cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k)) * 1e-6; }
+                        }
+                    }
+                const int mx = ci - s.originX(), my = cj - s.originY(), mb = h.boxAt(mx, my);
+                double run = 0, lid = 0;
+                if (mb >= 0) { const swe::Cells& cc = *h.cells(mb); for (int k = 0; k < cc.nz(); ++k) if (!cc.solid(mx - h.boxX(mb), my - h.boxY(mb), k)) (k >= 8 && k < 10 ? run : k >= 12 ? lid : run) += cc.fillUm(mx - h.boxX(mb), my - h.boxY(mb), k) * 1e-6; }
+                printf("D6551S t %5.1f boxes %d cells %lld total %.3f m3 vmax %.2f (cells over 0.1 m: %.2f) over-capacity cells %d holding %.1f m3 over | middle column: box %d water %.3f m, layers<10 %.3f over lid %.3f | room %.3f\n",
+                       t, h.boxCount(), (long long)h.cells3(), total, vmax, vmaxWet, overCells, overVol, mb, h.columnWaterUm(mx, my) * 1e-6, run, lid,
+                       [&] { int64_t um = 0; for (int i = ci - 1; i <= ci + 1; ++i) for (int j = cj - 1; j <= cj + 1; ++j) um += s.cellarUm(i, j); return um * 1e-6; }());
+                fflush(stdout);
+            }
             if (raw > 100 && !dumped) {
                 dumped = true;
                 const int i = s.originX() + rx, j = s.originY() + ry, b = h.boxAt(rx, ry);
