@@ -2831,7 +2831,6 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
 // roof: a pour into the room opens a 3D box. The lake stays on the floor its column stands on, not squeezed into the tunnel under
 // it; no water made or lost; nothing more of it goes to the count
 TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
-    const OnlyEnv only;
     HomeBody ta;
     Planetoid& a = ta.p;
     const int ci = kMid + 4, cj = kMid;
