@@ -764,7 +764,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
-    int32_t deepest = 3000; for (const auto& s : WeatherLayer().settings) if (s.name == "bed_mm") deepest = s.value;
+    int32_t deepest = 3000; for (const auto& s : WeatherLayer().settings) if (std::string(s.name) == "bed_mm") deepest = s.value;
     CutReachBed(m, r.fields.at("rivers25.area"), c.seed, deepest, v);
     size_t inner = 0, fine = 0; // how much of it lies in the two boxes of detail
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
