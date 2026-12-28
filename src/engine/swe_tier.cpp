@@ -5151,8 +5151,8 @@ struct FallRiver {
 };
 } // namespace
 
-// The group's strongest falls go 3D within the cap and stay; a dig in the bank beside it, after they did, opens its box and
-// is not refused. A fall's box is cut down for it, at the dig's tick, and only tiles of such a box go back to 2D.
+// The group's strongest falls go 3D within half the cap and stay; a dig in the bank beside them, after they did, opens its
+// box and is not refused, and no fall gives way: the other half was left for it.
 TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
     constexpr int kDigI = 200;
     auto run = [](JobSystem* js, bool print) {
@@ -5160,18 +5160,19 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
         Hybrid& h = *r.h;
         const int S = r.tc.tileSize, TX = h.mask.tilesX();
         const int64_t kept0 = gPrintStats.kept.load();
-        for (int k = 0; k < 600; ++k) h.tick();
+        std::vector<uint8_t> served;                             // the falls' tiles when first served
+        for (int k = 0; k < 600; ++k) {
+            h.tick();
+            if (served.empty() && h.boxCount() > 0) {
+                served = r.threeD();
+                EXPECT_LE(h.cells3(), r.tc.maxCells3 / 2) << "falls get at most half the cap, tick " << k;
+            }
+        }
         const int before = h.boxCount();
         EXPECT_GT(before, 0) << "some falls are served";
-        EXPECT_GT(gPrintStats.kept.load(), kept0) << "and not all: more than the cap holds";
-        EXPECT_LE(h.cells3(), r.tc.maxCells3 / 2) << "falls hold at most half the cap";
+        EXPECT_GT(gPrintStats.kept.load(), kept0) << "and not all: more than half the cap holds";
         const std::vector<uint8_t> was = r.threeD();
-        std::vector<int> box(was.size(), -1);                    // the box of each tile before the dig
-        std::vector<uint8_t> fallBox((size_t)before, 0);
-        for (size_t n = 0; n < was.size(); ++n) {
-            box[n] = h.boxAt((int)n % TX * S, (int)n / TX * S);
-            if (box[n] >= 0 && (h.mask.why((int)n) & WhyG2)) fallBox[(size_t)box[n]] = 1;
-        }
+        EXPECT_EQ(was, served) << "no more falls join, nor later";
         const int64_t closes = h.capCloses();
         r.dig(kDigI);
         h.tick();
@@ -5181,10 +5182,9 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
         for (size_t n = 0; n < was.size(); ++n)
             if (was[n] && !now[n]) {
                 ++dropped;
-                EXPECT_TRUE(box[n] >= 0 && fallBox[(size_t)box[n]]) << "tile " << n << " was in no fall's box";
             }
-        EXPECT_GT(dropped, 0) << "a fall's box was cut down for the dig";
-        EXPECT_EQ(h.capCloses(), closes) << "cut, not closed";
+        EXPECT_EQ(dropped, 0) << "the dig's room was left free";
+        EXPECT_EQ(h.capCloses(), closes) << "no box closed for it";
         int later = 0;
         for (int k = 0; k < 300; ++k) {                          // inside the 10 s hold of the dig's box
             h.tick();
@@ -5208,10 +5208,11 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
     EXPECT_EQ(run(&js16, false), a) << "16 threads against 1";
 }
 
-// A second dig elsewhere, 25 s after the first, when the falls have filled the cap again: a fall's box holds the first dig's
-// tiles, and cutting it for the second takes none of them.
+// Three more digs at once, 25 s after the first: together they need more than the falls left free, so a fall's box is cut
+// down for them. It takes none of the first dig's tiles.
 TEST(SweHybrid, ASecondDigBesideFallsTakesNothingOfTheFirst) {
-    constexpr int kDigI = 248, kDig2I = 152;
+    constexpr int kDigI = 248;
+    constexpr int kMore[] = { 56, 152, 344 };
     JobSystem js(4);
     FallRiver r(&js);
     Hybrid& h = *r.h;
@@ -5222,17 +5223,17 @@ TEST(SweHybrid, ASecondDigBesideFallsTakesNothingOfTheFirst) {
     const std::vector<uint8_t> first = r.threeD();
     ASSERT_GE(h.boxAt(kDigI, r.kDigJ), 0);
     const int64_t closes = h.capCloses();
-    r.dig(kDig2I);
+    for (int i : kMore) r.dig(i);
     h.tick();
     const std::vector<uint8_t> dug = r.threeD();
     int dropped = 0;
     for (size_t n = 0; n < first.size(); ++n) dropped += first[n] && !dug[n];
-    EXPECT_GT(dropped, 0) << "a box was cut down for the second dig";
+    EXPECT_GT(dropped, 0) << "a fall's box was cut down for the digs";
     EXPECT_EQ(h.capCloses(), closes) << "cut, not closed";
     for (int k = 0; k < 250; ++k) {
         const std::vector<uint8_t> now = r.threeD();
         ASSERT_GE(h.boxAt(kDigI, r.kDigJ), 0) << "the box at the first dig, tick " << k;
-        ASSERT_GE(h.boxAt(kDig2I, r.kDigJ), 0) << "the box at the second dig, tick " << k;
+        for (int i : kMore) ASSERT_GE(h.boxAt(i, r.kDigJ), 0) << "the box at the dig at " << i << ", tick " << k;
         // the first dig's own tiles: those its event reached
         for (int y = (r.kDigJ - S) / S; y <= std::min((r.kDigJ + S) / S, h.mask.tilesY() - 1); ++y)
             for (int x = (kDigI - S) / S; x <= (kDigI + S) / S; ++x) {
