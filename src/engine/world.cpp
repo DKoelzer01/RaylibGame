@@ -860,7 +860,9 @@ void Planetoid::draw(const RenderContext& ctx) {
     const double probeKids0 = probeOn ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
     if (probeOn) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
+    GpuTimer_CpuMark("parts:children"); // (#2516) names the part of a long "parts" frame
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
+    GpuTimer_CpuMark("parts:far-sphere");
     if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
     if (plots && ctx.partShader) {
         const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
@@ -877,6 +879,7 @@ void Planetoid::draw(const RenderContext& ctx) {
             const Matrix inv = MatrixInvert(rlGetMatrixModelview());
             plots->meshDirty(*this, ctx.renderOrigin, { inv.m12, inv.m13, inv.m14 }, gPlotMeshBudgetMs);
         }
+        GpuTimer_CpuMark("parts:mesh");
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
         PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
