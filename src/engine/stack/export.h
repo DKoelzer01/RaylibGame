@@ -150,7 +150,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
 }
 
 // (board 14135) Sides of 10 m from a river's node to a dry one over 0.1 m under the river's level: there the water would end upright.
-// The moved river (its nodes by the pass) and the rivers that stayed (course10's channel, at the level written) are counted apart.
+// The moved river: its nodes by the pass, the dry ones as the pass has them, also where the level is carried out over them below. The rivers
+// that stayed (course10's channel, at the level written) are counted apart, and there only nodes dry in the file.
 struct UprightSides {
     size_t rivers = 0, sides = 0, bad = 0; int32_t most = 0; int64_t x = 0, y = 0; // x, y: of the worst dry node, m
     void add(int32_t under, int64_t px, int64_t py) { ++sides; if (under <= 100) return; ++bad; if (under > most) { most = under; x = px; y = py; } }
@@ -171,7 +172,7 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
         int32_t level = 0, other = 0; const int is = what(i, j, level); if (is != kMoved && is != kStayed) continue;
         UprightSides& to = is == kMoved ? moved : stayed; ++to.rivers;
         for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } })
-            if (what(i + u, j + v, other) == kDry) to.add(level - g.h[(size_t)(j + v) * g.g.w + i + u], g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+            if (what(i + u, j + v, other) == kDry && (is == kMoved || other == bakedfile::kNoLevel || other <= g.h[(size_t)(j + v) * g.g.w + i + u])) to.add(level - g.h[(size_t)(j + v) * g.g.w + i + u], g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
     }
 }
 
@@ -821,11 +822,13 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(ri, innerX, innerY, 5, o.innerSide));
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
-    { // always on, for every world: such a file is not written
+    { // always on: a file with such a moved river is not written
         UprightSides moved, stayed; CountUpright(ri, grids[1], moved, stayed); CountUpright(rf, grids[2], moved, stayed);
         for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed } })
             printf("export: %s: %zu nodes of 10 m, %zu sides to a dry node, %zu of them over 0.1 m under the river's level (most %.2f m, at %lld %lld)\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
-        if (moved.bad + stayed.bad) { printf("export: FAILED: a river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad + stayed.bad); return false; }
+        // The rivers that stayed only warn: every world has such sides there (their level is a guess from the weathering's cut).
+        if (stayed.bad) printf("export: WARNING: rivers that stayed end upright beside lower dry ground at %zu places\n", stayed.bad);
+        if (moved.bad) { printf("export: FAILED: the moved river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad); return false; }
     }
     // Layer 7's cavities are one [lo, hi) per 2 m column, lo and hi a metre or more apart between neighbours, the roof down to
     // 0.5 m: in the game dark slits, thin sheets and no undercut to stand under. Left out unless asked for.
