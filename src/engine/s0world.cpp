@@ -5663,6 +5663,11 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     const int64_t total = kept();
     // with no window over it nothing is drawn, neither the cellar's water nor the lake's through the roof
     run(away, 100);
+    // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+    for (int k = 0; k < 4000 && w->site()->loaded(ci, cj); ++k) {
+        Lockstep(*w, a, away, 0.1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(w->site()->loaded(ci, cj));
     for (int n = 0; n < 8; ++n) {
         EXPECT_EQ(w->Take(a, inside, 5.0f, m3, 7), 0);
@@ -5698,6 +5703,10 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     run(home, 8);
     ASSERT_EQ(inRoom(), 0);
     run(away, (int)s0world::kExpireTicks + 100);
+    for (int k = 0; k < 4000 && w->site()->loaded(ci, cj); ++k) {
+        Lockstep(*w, a, away, 0.1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(w->site()->loaded(ci, cj));
     EXPECT_EQ(inRoom(), m3) << "away";
     run(home, 100);
@@ -5763,6 +5772,11 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     W()->SetColumns(a, swe::RockOf::Ground, rock);
     run(home, 8);
     run(away, 100);
+    // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+    for (int k = 0; k < 4000 && W()->site()->loaded(ci, cj); ++k) {
+        run(away, 4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(W()->site()->loaded(ci, cj));
     // the cellar's water goes in while no window holds it, as water a pump gives back
     ASSERT_EQ(const_cast<s0sites::Site*>(W()->site())->pourHeightUm(ci, cj, 4500000, m3), m3);
@@ -5912,6 +5926,11 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
         layers("at rest", true);
         // far from any window
         run(away, 100);
+        // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+        for (int k = 0; k < 4000 && W()->site()->loaded(ci, cj); ++k) {
+            run(away, 4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         ASSERT_FALSE(W()->site()->loaded(ci, cj));
         float surf = 0, bed = 0;
         ASSERT_TRUE(W()->FarLevel(a, at(4.5f), surf, bed));
@@ -5924,6 +5943,12 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
         EXPECT_EQ(IsUnderwaterAt(a, at(9.0f)), lake) << "far, on the roof";
         // back again: no box, the water held by the column
         run(home, 100);
+        // as away: the return build is background too, and layers() queries the home window
+        for (int k = 0; k < 4000 && !W()->site()->loaded(ci, cj); ++k) {
+            run(home, 4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(W()->site()->loaded(ci, cj)) << "the home window never came back";
         layers("back", true);
         s0world::Reset();
         s0world::SetMaker(nullptr);
