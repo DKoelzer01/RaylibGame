@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <numeric>
 #include <raylib.h>
 #include "external/glad.h"
 #include "../gpucompute.h"
@@ -24,7 +25,9 @@ struct Level { uint32_t x, y, z, count, base; };
 struct UnitSums { uint32_t sum[2], gave[2]; int64_t start, before, weight, back; };
 struct Card {
     static constexpr int kMost = 400; // levels a step; ways were 257 nodes at most (stage 0). More: the run is refused, not wrong
+    static constexpr int kRow = kMost + 1; // a band's levels in the buffer, and one for what is left over
     ComputeProgram pass[kPasses]; GLuint buf[kSlots] = {}, fresh = 0; int64_t bytes = 0;
+    std::vector<size_t> band; // where each band's nodes start, and the end
     double spent[kPasses] = {}; bool each = false; // each: every pass timed by itself, with a wait after it
 
     ~Card() { glDeleteBuffers(kSlots, buf); glDeleteBuffers(1, &fresh); for (ComputeProgram& p : pass) if (p.id) p.unload(); }
@@ -60,26 +63,35 @@ struct Steps { // one run of all steps
     // Route and rain. The levels' sizes are the card's to find out, and a dispatch that asks the card for its size is dear (55 us
     // against the few of a plain one): so a step's dispatches are as large as the last step's levels were and some more. Then
     // the true sizes are read; where a level was larger than its dispatch, the step's rain is done again the dear way.
-    std::vector<Level> now; std::vector<GLuint> room; int last = 0, again = 0; uint32_t left = 0;
+    // Band by band (job 2636): the cost of a node grows with the ground its level's nodes lie on, and units do not touch each other.
+    std::vector<Level> now; std::vector<std::vector<GLuint>> room; std::vector<int> last; int again = 0; uint32_t left = 0;
     void rain(int step) {
+        const size_t bands = c.band.size() - 1, rows = bands * Card::kRow + 1;
         for (int dear = room.empty(); dear < 2; ++dear) {
             glBindBuffer(GL_COPY_READ_BUFFER, c.fresh); glBindBuffer(GL_COPY_WRITE_BUFFER, c.buf[kLevels]);
-            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)((Card::kMost + 1) * sizeof(Level)));
-            all(kRoute, step, groups); all(kSprings, step, groups);
+            glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, (GLsizeiptr)(rows * sizeof(Level)));
+            all(kRoute, step, groups);
+            go(kSprings, step, [&] { for (size_t b = 0; b < bands; ++b) { glUniform1ui(1, (GLuint)(b * Card::kRow)); glDispatchCompute((GLuint)((c.band[b + 1] - c.band[b] + 127) / 128), 1, 1); } Card::wait(); });
             go(kRain, step, [&] {
-                for (int l = 0; l < (dear ? Card::kMost : (int)room.size()); ++l) {
-                    glUniform1ui(1, (GLuint)l);
-                    if (dear) { glDispatchComputeIndirect((GLintptr)(l * sizeof(Level))); Card::wait(); } else { glDispatchCompute(room[(size_t)l], 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); }
+                for (size_t b = 0; b < bands; ++b) for (int l = 0; l < (dear ? Card::kMost : (int)room[b].size()); ++l) {
+                    const size_t at = b * Card::kRow + (size_t)l; glUniform1ui(1, (GLuint)at);
+                    if (dear) { glDispatchComputeIndirect((GLintptr)(at * sizeof(Level))); Card::wait(); } else { glDispatchCompute(room[b][(size_t)l], 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); }
                 }
-                now = c.read<Level>(kLevels, Card::kMost + 1);
+                now = c.read<Level>(kLevels, rows);
             });
-            bool whole = true; if (!dear) for (size_t l = 0; l < now.size(); ++l) whole &= now[l].count <= (l < room.size() ? room[l] * 128 : 0);
-            last = 0; for (int l = 0; l < Card::kMost; ++l) if (now[(size_t)l].count) last = l;
+            bool whole = true; last.assign(bands, 0);
+            for (size_t b = 0; b < bands; ++b) for (size_t l = 0; l < (size_t)Card::kRow; ++l) {
+                const uint32_t is = now[b * Card::kRow + l].count; if (is && l < (size_t)Card::kMost) last[b] = (int)l;
+                if (!dear) whole &= is <= (l < room[b].size() ? room[b][l] * 128 : 0);
+            }
             if (whole) break;
             ++again; c.fillWith(kFlow, 0); Card::wait();
         }
-        left += now[Card::kMost].count; // what the last level left over: must be 0
-        room.clear(); for (int l = 0; l < std::min(last + 24, Card::kMost); ++l) room.push_back((now[(size_t)l].count * 5 / 4 + 2000) / 128 + 1);
+        room.assign(bands, {});
+        for (size_t b = 0; b < bands; ++b) {
+            left += now[b * Card::kRow + Card::kMost].count; // what the last level left over: must be 0
+            for (int l = 0; l < std::min(last[b] + 24, Card::kMost); ++l) room[b].push_back((now[b * Card::kRow + (size_t)l].count * 5 / 4 + 2000) / 128 + 1);
+        }
     }
     template <class Look> double run(int perStep, Look&& look) {
         reset(); room.clear(); again = 0; const double t0 = FineErosion::now();
@@ -88,7 +100,7 @@ struct Steps { // one run of all steps
             look(step, "rain");
             all(kHardness, step, groups); look(step, "hardness");
             all(kTotal, step, groups); all(kMissing, step, (GLuint)(sums.size() + 127) / 128); all(kReady, step, groups);
-            go(kCut, step, [&] { for (int l = last; l >= 0; --l) { glUniform1ui(1, (GLuint)l); glDispatchCompute((now[(size_t)l].count + 127) / 128, 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); } });
+            go(kCut, step, [&] { for (size_t b = 0; b + 1 < c.band.size(); ++b) for (int l = last[b]; l >= 0; --l) { const size_t at = b * Card::kRow + (size_t)l; glUniform1ui(1, (GLuint)at); glDispatchCompute((now[at].count + 127) / 128, 1, 1); glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT); } });
             all(kSpread, step, groups); look(step, "cut");
             all(kCorner, step, groups); all(kDigs, step, groups); look(step, "corner");
             all(kHardness, step, groups);
@@ -99,15 +111,15 @@ struct Steps { // one run of all steps
     }
 };
 
-int lookAt = -1, timedRuns = 3; bool allSame = false; int fallen = 0;
+int lookAt = -1, timedRuns = 3, bands = 6; std::vector<size_t> bandAt; bool allSame = false; int fallen = 0;
 
 bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
     const FineSettings& s = m.s; const size_t window = (size_t)m.W * m.D; const int perStep = std::max(1, s.sweeps / std::max(1, s.steps));
     if (t.odd || s.river || s.hold || s.plain || s.wall || s.flat || s.split != 2 || s.rule < 2 || !s.cornerPass || !SweepField::Fits(s.bend, m.creepOf(0, 0, perStep * s.steps))) { printf("GPUFINE: these settings or units (%d) are not the card's\n", t.odd.load()); return false; }
-    Card c; double t0 = FineErosion::now(); if (!c.shaders()) return false;
+    Card c; c.band = bandAt; double t0 = FineErosion::now(); if (!c.shaders()) return false;
     printf("GPUFINE: card %s, driver %s; shaders %.2f s\n", (const char*)glGetString(GL_RENDERER), (const char*)glGetString(GL_VERSION), FineErosion::now() - t0);
     struct { uint32_t n, units, window; int32_t W, steps, cut, corner, bend, span, ease, tall; } set{ (uint32_t)t.n, (uint32_t)m.units.size(), (uint32_t)window, m.W, s.steps, s.cut, s.corner, s.bend, s.span, s.cap ? std::max(1, s.ease) : 0, Sequences::TALL * 1000 };
-    Steps run{ m, t, c, window, std::vector<UnitSums>(m.units.size(), UnitSums{}), (GLuint)((t.n + 127) / 128), {}, {} };
+    Steps run{ m, t, c, window, std::vector<UnitSums>(m.units.size(), UnitSums{}), (GLuint)((t.n + 127) / 128), {}, {}, {} };
     for (size_t a = 0; a < t.n; ++a) { run.sums[(size_t)t.unit[a]].start += t.z0[(size_t)t.at[a]]; run.sums[(size_t)t.unit[a]].weight += t.up[a]; }
     while (glGetError() != GL_NO_ERROR) {}
     glFinish(); t0 = FineErosion::now();
@@ -121,7 +133,7 @@ bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
     for (int q = 0; q < Sequences::STEPS; ++q) { hard.insert(hard.end(), b.hard[q], b.hard[q] + Sequences::TALL); sum.insert(sum.end(), b.sum[q], b.sum[q] + Sequences::TALL + 1); }
     for (int v = 0; v <= 1200; ++v) creepAt[(size_t)v] = (int32_t)m.creepOf(v, 0, perStep * s.steps);
     c.send(kBedHard, hard); c.send(kBedSum, sum); c.send(kCreepAt, creepAt);
-    const std::vector<Level> fresh(Card::kMost + 1, Level{ 0, 1, 1, 0, 0 }); c.send(kLevels, fresh); c.make(c.fresh, fresh.size() * sizeof(Level), fresh.data());
+    std::vector<Level> fresh((c.band.size() - 1) * Card::kRow + 1, Level{ 0, 1, 1, 0, 0 }); for (size_t b = 0; b < c.band.size(); ++b) fresh[b * Card::kRow].base = (uint32_t)c.band[b]; c.send(kLevels, fresh); c.make(c.fresh, fresh.size() * sizeof(Level), fresh.data());
     if (const GLenum e = glGetError()) { printf("GPUFINE: the driver refuses the buffers (%x, %.0f MB)\n", e, c.bytes / 1e6); return false; }
 
     bool same = true;
@@ -152,7 +164,7 @@ bool OnCard(const FineErosion& m, const FineTrace& t, FineTrace& out) {
     const std::vector<int32_t> wrong = c.read<int32_t>(kWrong, 4);
     printf("GPUFINE: %zu nodes, %zu units, %.0f MB on the card; the chain, s, each run:%s, mean %.3f; NOT in it: inputs up (%.0f MB) %.3f, the flood's levels from the CPU up %.3f, height and loose back %.3f\n", t.n, m.units.size(), c.bytes / 1e6, times.c_str(), sumT / std::max(1, timedRuns), up / 1e6, sent, levels, back);
     differ("after all steps, height", out.z, t.z, false); differ("after all steps, loose", out.lo, t.lo, false);
-    printf("GPUFINE: out of the card's range: rock %d, rise %d, pull %d; nodes past level %d: %u; rains done again in a run: %d; levels of the last step: %d; driver error %x\n", wrong[0], wrong[1], wrong[2], Card::kMost, run.left, run.again, run.last + 1, glGetError());
+    printf("GPUFINE: out of the card's range: rock %d, rise %d, pull %d; nodes past level %d: %u; rains done again in a run: %d; levels of the last step: %d in %zu bands; driver error %x\n", wrong[0], wrong[1], wrong[2], Card::kMost, run.left, run.again, *std::max_element(run.last.begin(), run.last.end()) + 1, c.band.size() - 1, glGetError());
     c.each = true; run.run(perStep, none);
     printf("GPUFINE: by pass, with a wait after each (s):"); for (int k = 0; k < kPasses; ++k) printf(" %s %.3f", kPassName[k], c.spent[k]); printf("\n");
     allSame = same;
@@ -165,7 +177,12 @@ void Trial(FineErosion& m) {
     const double* p = plain.cpu; const int T = m.threads;
     printf("GPUFINE: CPU, %d threads, thread s: inputs %.2f, flood %.2f, route and rain %.2f, hardness, cut and corner %.2f, hardness and sweeps %.2f; the chain (the last three) by threads %.3f s wall; units and closing %.3f s wall\n", T, p[0], p[1], p[2], p[3], p[4], (p[2] + p[3] + p[4]) / T, plain.wall);
     auto t = std::make_unique<FineTrace>(); t->look = std::max(0, lookAt); t->from.resize(m.units.size());
-    for (size_t k = 0; k < m.units.size(); ++k) { t->from[k] = t->n; t->n += m.units[k].nodes; }
+    // The nodes' numbers: unit after unit, the units from north to south in bands of about as many nodes, in a band from west to east.
+    std::vector<size_t> turn(m.units.size()); std::iota(turn.begin(), turn.end(), size_t(0)); size_t all = 0, sum = 0; for (const auto& u : m.units) all += u.nodes;
+    std::sort(turn.begin(), turn.end(), [&](size_t a, size_t b) { const int p = m.units[a].y0 + m.units[a].y1, q = m.units[b].y0 + m.units[b].y1; return p != q ? p < q : a < b; });
+    std::vector<int> of(turn.size()); for (const size_t k : turn) { of[k] = (int)(sum * (size_t)bands / std::max<size_t>(1, all)); sum += m.units[k].nodes; }
+    std::stable_sort(turn.begin(), turn.end(), [&](size_t a, size_t b) { return of[a] != of[b] ? of[a] < of[b] : m.units[a].x0 + m.units[a].x1 < m.units[b].x0 + m.units[b].x1; });
+    bandAt.clear(); int is = -1; for (const size_t k : turn) { if (of[k] != is) { is = of[k]; bandAt.push_back(t->n); } t->from[k] = t->n; t->n += m.units[k].nodes; } bandAt.push_back(t->n);
     for (auto* v : { &t->at, &t->unit, &t->up, &t->own, &t->rim }) v->assign(t->n, 0);
     for (auto* v : { &t->rock, &t->len, &t->wt }) v->assign(t->n * 8, 0);
     t->links.assign(t->n, 0); t->fill.assign(window * (size_t)m.s.steps, 0); t->top.assign(window, INT32_MAX); t->z0.assign(window, 0); t->area.assign(window, 0);
@@ -184,13 +201,13 @@ void Trial(FineErosion& m) {
 } // namespace
 } // namespace stack
 
-// stackgpu <km> <world km> <seed> <CPU threads> <step to look at pass by pass, -1: none> <timed runs>. Runs fine10 on the CPU,
+// stackgpu <km> <world km> <seed> <CPU threads> <step to look at pass by pass, -1: none> <timed runs> <bands>. Runs fine10 on the CPU,
 // then its steps on the card (the flood's levels come from the CPU run), then the rest on the CPU, and compares every whole
 // number. Ends with 0 where all are the same.
 int main(int argc, char** argv) {
     using namespace stack;
-    int v[6] = { 20, 24, 42, 8, -1, 3 }; for (int k = 1; k < argc && k <= 6; ++k) v[k - 1] = atoi(argv[k]);
-    lookAt = v[4]; timedRuns = v[5]; setvbuf(stdout, nullptr, _IOLBF, 0);
+    int v[7] = { 20, 24, 42, 8, -1, 3, 6 }; for (int k = 1; k < argc && k <= 7; ++k) v[k - 1] = atoi(argv[k]);
+    lookAt = v[4]; timedRuns = v[5]; bands = std::max(1, v[6]); setvbuf(stdout, nullptr, _IOLBF, 0);
     SetConfigFlags(FLAG_WINDOW_HIDDEN); InitWindow(320, 180, "stackgpu");
     if (!Compute_Available()) { printf("GPUFINE: no compute shaders here\n"); return 1; }
     ToolOptions o; o.km = v[0]; o.worldKm = v[1]; o.seed = (uint64_t)v[2]; o.threads = v[3]; o.dir.clear(); o.set = { { "fine10.cornerpass", 1 } };
