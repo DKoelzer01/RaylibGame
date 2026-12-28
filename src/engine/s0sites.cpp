@@ -2481,6 +2481,27 @@ bool Site::tick() {
     sinkSea();
     sourceSea();
     if (ticked % kDepthCheckTicks == 0) checkDepth();
+    if (Log6643()) {
+        const long long t = (long long)h->tickNo();
+        for (int j = 442; j <= 444; ++j) {
+            const bool in = loaded(639, j);
+            printf("D6643C tick %lld col 639,%d loaded %d water %lld\n", t, j, (int)in, (long long)waterUm(639, j));
+        }
+        static std::map<int, int64_t> was; // the outside columns, as columnWater answers
+        int64_t sum = 0;
+        for (int j = 431; j <= 444; ++j)
+            for (int i = 640; i <= 645; ++i) {
+                int64_t um = 0, bed = 0;
+                const bool held = columnWater(i, j, um, bed);
+                sum += um;
+                const auto it = was.find(j * 1000 + i);
+                if (it == was.end() || it->second != um)
+                    printf("D6643V tick %lld col %d,%d water %lld was %lld held %d loaded %d\n", t, i, j, (long long)um, (long long)(it == was.end() ? -1 : it->second), (int)held,
+                           (int)loaded(i, j));
+                was[j * 1000 + i] = um;
+            }
+        printf("D6643S tick %lld region %lld origin %d %d\n", t, (long long)sum, ox, oy);
+    }
     return true;
 }
 
@@ -2799,6 +2820,16 @@ void Site::merge(int into, int from) {
     basins[(size_t)from].reset();
 }
 
+// (#6643) DIAG, never merged: prints only, behind RAYLIBGAME_6643_LOG=1. The outside basin's columns seen in the #6643 run.
+static bool Log6643() {
+    static const bool on = std::getenv("RAYLIBGAME_6643_LOG") != nullptr;
+    return on;
+}
+static bool In6643(int i, int j) { return i >= 640 && i <= 645 && j >= 431 && j <= 444; }
+static void Write6643(long long t, const char* kind, int i, int j, int64_t um) {
+    if (Log6643() && um != 0 && In6643(i, j)) printf("D6643W tick %lld kind %s col %d,%d um %lld\n", t, kind, i, j, (long long)um);
+}
+
 // um more (or less) in a basin's n-th column, in the store. Its first change visits a column that never was.
 void Site::write(int id, size_t n, int64_t um) {
     Basin& b = *basins[(size_t)id];
@@ -2818,6 +2849,10 @@ void Site::write(int id, size_t n, int64_t um) {
     }
     *b.um[n] += um;
     past.edits += um;
+    if (Log6643()) {
+        const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
+        Write6643((long long)h->tickNo(), "basin", ox + k % L - kEdgeReach, oy + k / L - kEdgeReach, um);
+    }
 }
 
 // um of water the ring gave up, into basin `id`: its level rises, taking in the columns it reaches; over a spill point it
@@ -2996,7 +3031,16 @@ void Site::evenEdge() {
         }
         Basin& b = *basins[(size_t)owner[(size_t)to]];
         const int64_t over = mine - std::max(b.level, e.bed), back = b.level - std::max(mine, e.bed);
-        if (over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+        if (over >= kEvenUm && in > 0) {
+            const int64_t before = b.in;
+            b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+            const int Lw = cfg.window + 2 * kEdgeReach;
+            const int ti = ox + to % Lw - kEdgeReach, tj = oy + to / Lw - kEdgeReach;
+            bool region = In6643(ti, tj);
+            for (const int32_t k : b.cells) region |= In6643(ox + k % Lw - kEdgeReach, oy + k / Lw - kEdgeReach);
+            if (Log6643() && region && b.in != before)
+                printf("D6643T tick %lld from %d,%d um %lld basin %d cols %zu\n", (long long)h->tickNo(), ox + x, oy + y, (long long)(b.in - before), owner[(size_t)to], b.cells.size());
+        }
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
@@ -3035,6 +3079,15 @@ void Site::evenEdge() {
             past.leftEdges -= um;
             past.edits -= um; // the write of it adds them again
             basins[(size_t)owner[(size_t)down]]->in += um;
+            if (Log6643()) {
+                const Basin& d = *basins[(size_t)owner[(size_t)down]];
+                const int Lw = cfg.window + 2 * kEdgeReach;
+                bool region = false;
+                for (const int32_t k : d.cells) region |= In6643(ox + k % Lw - kEdgeReach, oy + k / Lw - kEdgeReach);
+                if (region)
+                    printf("D6643X tick %lld exit side %d p %d um %lld basin %d cols %zu\n", (long long)h->tickNo(), exits[(size_t)n].side, exits[(size_t)n].p, (long long)um,
+                           owner[(size_t)down], d.cells.size());
+            }
         }
         if (exitUm == 0)
             for (Exit& e : exits) e.passed = e.over = 0;
@@ -3066,6 +3119,8 @@ void Site::evenEdge() {
         for (const auto& [at, um] : want) {
             const int64_t part = std::min(um, got);
             got -= part;
+            if (Log6643() && at[0] == 639 && at[1] >= 442 && at[1] <= 444 && part > 0)
+                printf("D6643P tick %lld into %d,%d um %lld basin %zu\n", (long long)h->tickNo(), at[0], at[1], (long long)part, id);
             if (const int64_t put = pourAt(at[0], at[1], part); put < part) got += part - put;
         }
         if (got > 0) { // a column holds no more: it is gone
@@ -3161,6 +3216,7 @@ int64_t Site::takeAt(int i, int j, int64_t um) {
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s -= got;
     past.edits -= got;
+    Write6643(h ? (long long)h->tickNo() : -1, "takeAt", i, j, -got);
     return got;
 }
 
@@ -3190,6 +3246,7 @@ int64_t Site::pourAt(int i, int j, int64_t um) {
     unplain(store.find(TileKey(i, j))->second, TileCell(i, j));
     *s += put;
     past.edits += put;
+    Write6643(h ? (long long)h->tickNo() : -1, "pourAt", i, j, put);
     return put;
 }
 
