@@ -629,6 +629,30 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     EXPECT_EQ(up, 0u) << "the bed rises against the flow";
 }
 
+// The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
+// step's two beds, or is a side river's own node; no other node of the window has another height or loose depth than without the rule.
+TEST(Stack, SideRiversRunOverTheirCorners) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; FineErosion with, without; without.s.corners = 0;
+    for (FineErosion* m : { &without, &with }) { m->s.river = 1; m->s.box = 5000; m->s.steps = 8; m->s.sweeps = 24; m->s.atX = mv.atX; m->s.atY = mv.atY; ASSERT_TRUE(m->load(in, c)); m->run(); }
+    std::vector<uint8_t> dry(with.h.size(), 0); for (const auto& a : with.left) dry[a.g] = a.type != FineErosion::kOut && with.area[a.g] < 1000000;
+    std::vector<uint8_t> beside(with.h.size(), 0); size_t steps = 0, shut = 0, was = 0, differ = 0, elsewhere = 0, higher = 0;
+    for (const auto& [a, b] : with.steps) {
+        const int x = a % with.W, y = a / with.W, u = b % with.W, v = b / with.W; const size_t e = (size_t)y * with.W + u, f = (size_t)v * with.W + x; beside[e] = beside[f] = 1;
+        for (const FineErosion* m : { &without, &with }) {
+            const size_t low = m->h[f] < m->h[e] || (m->h[f] == m->h[e] && f < e) ? f : e; if (!dry[low]) continue;
+            (m == &with ? shut : was) += m->h[low] > (m->type[b] == FineErosion::kOut ? m->h[a] : std::max(m->h[a], m->h[b]));
+        }
+        ++steps;
+    }
+    for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
+    printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it; %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
+    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_EQ(shut, 0u); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
+}
+
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
 // outside it, over ground the closing sweeps had not reached: two nodes stood 2 cm higher than in the box moved south.
 TEST(Stack, JoinedLakeOfAMovedBoxIsTheSame) {
