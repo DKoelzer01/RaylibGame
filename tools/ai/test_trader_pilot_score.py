@@ -75,6 +75,17 @@ class Score(unittest.TestCase):
         self.assertTrue(sc.repeats("warm\nFresh, fresh, fresh.\n"))
         self.assertFalse(sc.repeats("warm\nVery very good.|The road is the road.\n"))
 
+    def test_code_checks_place_name_run_exempt(self):
+        case = {"player": "hello", "ctx": {"action": "talk", "place": "in the flower meadow (meadow)",
+                                           "sells": ["egg", "bread"], "buys": ["wool"]}}
+        game = {"grammar_ok": True, "why": "copied the prompt",
+                "system": "[here]\nplace: in the flower meadow (meadow)\nSettlers live in towns and villages.\nin the flower meadow built temples and fell",
+                "user": "them: \u00abhello\u00bb", "place": "in the flower meadow (meadow)"}
+        row = lambda say: sc.code_row({"gen_ok": True, "reply": f"warm\n{say}\n"}, game, case)
+        self.assertEqual(row("I trade in the flower meadow.")["fails"], [])
+        self.assertEqual(row("Settlers live in towns and villages.")["fails"], ["copies"])
+        self.assertEqual(row("in the flower meadow built temples and fell.")["fails"], ["copies"])
+
     def test_talk_deal_detection(self):
         ok = {"grammar_ok": True, "why": ""}
         row = lambda say, case: sc.code_row({"gen_ok": True, "reply": f"warm\n{say}\n"}, ok, case)

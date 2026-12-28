@@ -4181,11 +4181,17 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f session=%u", (int)e.type, (unsigned long long)e.sourceId, e.amount, (unsigned)player); TraceHit(a, "Animals_HitNetEvent", damage, a.health - damage, x); }
     a.health -= damage;
     Contribute(a, player, false, damage); // (#3421)
+    if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
+        // (#5656) A creature: its brain hears who hit it (the joined player) and decides, like Animals_Hit.
+        a.hurtPending = true; a.hurtBy = kPlayerPercept | player; a.hurtFrom = a.pos.toFloat();
+        FxEvent(a, *cs, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat());
+    } else {
     WildEvent(a, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat()); // (#5255)
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
     a.state = State::Flee;
+    }
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
     return false;
 }
@@ -4592,6 +4598,55 @@ TEST(AnimalLoot, HitNetEventRemembersTheHitter) {
     ASSERT_EQ((int)animals.size(), 1);
     EXPECT_EQ(animals[0].hitSession, 9u);
     EXPECT_FALSE(animals[0].hitLocal);
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#5656) A joined player's hit on a surviving creature with a spec reaches its brain: hurtPending, the hitter's
+// session, and one Hurt event. Before the fix Animals_HitNetEvent always took the plain-animal path.
+TEST(AnimalLoot, HitNetEventAlertsBrainDrivenCreature) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec(species[thorn].id), nullptr);
+    animals.clear();
+    { Animal a; a.species = thorn; a.health = 1000.0f; a.netId = 8003; animals.push_back(a); }
+    auto previous = gCreatureEvent;
+    int hurts = 0;
+    gCreatureEvent = [&](const std::string&, CreatureEvent e, uint64_t, Vector3, const std::string&) {
+        if (e == CreatureEvent::Hurt) ++hurts;
+    };
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8003, e, drops, true, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_TRUE(animals[0].hurtPending);
+    EXPECT_EQ(animals[0].hurtBy, kPlayerPercept | 9u);
+    EXPECT_EQ(hurts, 1);
+    gCreatureEvent = previous;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#5656) A species without a spec keeps the old behaviour on a joined player's hit: no hurtPending, it flees.
+TEST(AnimalLoot, HitNetEventPlainAnimalStillFlees) {
+    LoadSpecies();
+    const int wool = SpeciesIndex("woolback");
+    ASSERT_GE(wool, 0);
+    ASSERT_EQ(Creature_Spec(species[wool].id), nullptr);
+    animals.clear();
+    { Animal a; a.species = wool; a.health = 100.0f; a.netId = 8004; animals.push_back(a); }
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8004, e, drops, true, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_FALSE(animals[0].hurtPending);
+    EXPECT_EQ(animals[0].state, State::Flee);
+    EXPECT_TRUE(animals[0].fleeFromPlayer);
     gAnimalTargets.clear();
     pendingBlasts.clear();
     animals.clear();
