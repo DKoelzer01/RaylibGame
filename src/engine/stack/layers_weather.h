@@ -6,7 +6,7 @@
 //   FROST    high steep rock is broken up.
 //   WIND     dry flat ground carries low dunes drawn across one direction.
 //   CHANNEL  river nodes get a bed cut into the ground, with pools and shallows. On the ground of a reach that moved (moved_reach.h)
-//            only that river's own water is cut, and nothing beside it goes under its level.
+//            only that river's own water and the side streams' beds are cut, and nothing beside it goes under its level.
 #include "layers_valley.h"
 #include "moved_reach.h"
 
@@ -27,11 +27,11 @@ inline void Weather(const Tile& t) {
             const int64_t q = t.cell == 5 ? Moved().find5(t.i0 + x, t.j0 + y) : -1;
             const uint8_t kind = q < 0 ? (uint8_t)MovedReach::kElsewhere : Moved().kind[q];
             if (kind == MovedReach::kRiver) d = -Moved().cut[q];
-            else if (h[c] > 0 && kind != MovedReach::kStream) {
+            else if (h[c] > 0 && (kind != MovedReach::kStream || area[c] >= 500)) { // (a side stream keeps its bed, and gets no ledge or dune in it)
                 const int64_t gx = h[c + 2] - h[c - 2], gy = h[c + 2 * S] - h[c - 2 * S];
                 const int64_t slope = (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (4 * t.cell); // permille
                 const int64_t face = std::clamp<int64_t>((slope - 360) * 1024 / 480, 0, 1024);
-                if (area[c] >= 500 && kind == MovedReach::kElsewhere) {
+                if (area[c] >= 500 && kind != MovedReach::kGround) {
                     d = -(int32_t)PooledBed(area[c], t.set[5], px, py, t.seed);
                 } else if (face) {
                     // BedHard: the ledges are no contour stripes, their beds wander and come and go (board 11821 item 4)
@@ -41,7 +41,7 @@ inline void Weather(const Tile& t) {
                     const int64_t wave = TurnedNoise(px * 3, py, 180, t.seed + 83, 3);
                     d = (int32_t)(std::max<int64_t>(0, 9000 - std::abs(wave)) * t.set[3] / 9000 * (t.set[4] - rain[c]) / std::max(1, t.set[4]) * (90 - slope) / 90);
                 }
-                if (const int32_t level = q < 0 ? INT32_MIN : Moved().near[q]; level != INT32_MIN && d < 0) d = std::min(0, std::max(d, level + 200 - h[c])); // the river's bank
+                if (const int32_t level = q < 0 ? INT32_MIN : Moved().near[q]; level != INT32_MIN && d < 0) d = std::min(0, std::max(d, level + (kind == MovedReach::kStream ? 0 : 200) - h[c])); // the river's bank
             }
             t.out(0)[o] = h[c] + d;
             t.out(1)[o] = d;
