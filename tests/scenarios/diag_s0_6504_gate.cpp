@@ -178,7 +178,7 @@ long long LoadState(ScenarioCtx& c, const std::string& dir) {
     GetMap(i, g.bed0);
     const std::string world = dir + "/world.sav";
     SetWorldSavePath(world.c_str());
-    if (!i || !LoadWorldSave(c.world)) { printf("D6504K load FAILED from %s: %s\n", dir.c_str(), LastLoadError()); return -1; }
+    if (!i || !LoadWorldSave(c.world)) { printf("D6504K load FAILED from %s: %s\n", dir.c_str(), LastLoadError().c_str()); return -1; }
     g.lastSave = t - g.digWin;
     return t;
 }
