@@ -288,7 +288,7 @@ void Common(ScenarioDef& s) {
 } // namespace
 
 SCENARIO("water/s0-river-cut") {
-    s.tags = { "water" };
+    s.tags = { "fluid", "water" };
     Common(s);
     s.step("calm cut", 2900.0, [](ScenarioCtx& c) {
         Run(c, "calm-cut", "tests/data/s0-rivers/calm-cut");
