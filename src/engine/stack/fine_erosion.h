@@ -931,7 +931,8 @@ struct FineErosion {
     }
     // The same after the last sweep, at the side rivers of the reaches' units and nowhere else: down to the upper of the step's two beds, all read
     // from the closed ground, so that order and tile change nothing. A corner that is a side river's own node, or under a 25 m lake, has its water
-    // already. One with dry ground beside it that would lie over 0.1 m under the 0.3 m of water on the corner stays: the water would end upright there.
+    // already. One with dry ground beside it that would lie over 0.1 m under the 0.3 m of water on the corner stays: the water would end upright there. So does
+    // one beside a low bank of a higher node of a stream: the export carries the lower of two levels out, and the bank lost its water.
     void wearCorners() {
         const std::vector<int32_t> was(h); std::vector<int32_t> nodes; std::vector<uint8_t> ours(h.size(), 0); worn = {};
         auto dry = [&](size_t o) { return type[o] != kOut && area[o] < 1000000; };
@@ -943,7 +944,9 @@ struct FineErosion {
                 bool may = !underLake(low, was[low]); const int x = low % W, y = low / W;
                 for (int k = 0; k < 4 && may; ++k) {
                     const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
-                    const size_t o = (size_t)v * W + u; may = !dry(o) || was[o] <= 0 || was[o] >= to + 200;
+                    const size_t o = (size_t)v * W + u; if (!dry(o) || was[o] <= 0) continue;
+                    may = was[o] >= to + 200;
+                    for (int q = 0; q < 4 && may; ++q) { const int a = u + kDx[q], b = v + kDy[q]; if (a < 0 || b < 0 || a >= W || b >= D) continue; const size_t n = (size_t)b * W + a; may = type[n] == kOut || dry(n) || was[n] <= to || was[o] >= was[n] + 200; }
                 }
                 worn.stay += !may; return may;
             });
@@ -1022,7 +1025,7 @@ struct FineErosion {
         }
     };
     static constexpr int kBack[8] = { 1, 0, 3, 2, 7, 6, 5, 4 }; // the way back along each of kDx, kDy
-    int closeRing() const { return 2 * s.closing + 1; } // nodes round the finished ground that the closing sweeps read
+    int closeRing() const { return 2 * s.closing + 1 + (s.river != 0); } // nodes round the finished ground that the closing sweeps read; wearCorners() reads two nodes round a corner
 
     // Sweeps over all the ground to be finished, reading worked units only.
     void close() {
