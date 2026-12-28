@@ -3046,6 +3046,9 @@ void Site::evenEdge() {
         }
         Basin& b = *basins[(size_t)owner[(size_t)to]];
         const int64_t over = mine - std::max(b.level, e.bed), back = b.level - std::max(mine, e.bed);
+        if (std::getenv("RAYLIBGAME_6504_SRCSTOP") && ox + x == 639 && oy + y >= 438 && oy + y <= 446) // (#6504) throwaway
+            printf("D6504I tick %lld (%d,%d) in %.4f surface %.3f outside: level of basin %.3f bed %.3f column water %.4f; back %.4f over %.4f m\n", (long long)h->tickNo(), ox + x, oy + y,
+                   in * 1e-6, mine * 1e-6, b.level * 1e-6, e.bed * 1e-6, e.um * 1e-6, back * 1e-6, over * 1e-6);
         if (over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
     }
@@ -3116,6 +3119,9 @@ void Site::evenEdge() {
         for (const auto& [at, um] : want) {
             const int64_t part = std::min(um, got);
             got -= part;
+            if (std::getenv("RAYLIBGAME_6504_SRCSTOP") && at[0] == 639 && at[1] >= 438 && at[1] <= 446) // (#6504) throwaway
+                printf("D6504P2 tick %lld ring pours %.4f m into (%d,%d), basin %zu of %zu columns\n", (long long)h->tickNo(), part * 1e-6, at[0], at[1], id,
+                       basins[id] ? basins[id]->cells.size() : (size_t)0);
             if (const int64_t put = pourAt(at[0], at[1], part); put < part) got += part - put;
         }
         if (got > 0) { // a column holds no more: it is gone
