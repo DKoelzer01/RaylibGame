@@ -764,9 +764,11 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     MovedReach v; v.i0 = x0; v.j0 = y0; v.w = m.bw; v.h = m.bh;
     const Field& still = r.fields.at("fine10.height");
     size_t differ = 0, rim = 0, wet = 0; int32_t low = 0, high = 0;
+    // The river's bed is kept over 0 where its water stands over it: ground at or under 0 is the sea to all who read it, and the game drew the sea's level
+    // in the middle of the river, up to 2.6 m under its own (seeds 2024 and 3).
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
-        const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t d = m.h[g] - still.at(x0 + x, y0 + y);
-        v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]);
+        const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t bed = level[g] > 200 && m.h[g] < 100 ? 100 : m.h[g], d = bed - still.at(x0 + x, y0 + y);
+        v.height.push_back(bed); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]);
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }

@@ -607,7 +607,7 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
         }
     }
     printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it, %zu by the pass\n", river, cut, dry, low, sunk);
-    EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u);
+    EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u); EXPECT_EQ(sunk, 0u) << "the pass left dry ground under its river";
     size_t nodes = 0, bed = 0, beside = 0, under = 0, corner = 0, open = 0;
     for (int64_t j = box.area.y0 / 10 + 3; j < box.area.y1 / 10 - 3; ++j) for (int64_t i = box.area.x0 / 10 + 3; i < box.area.x1 / 10 - 3; ++i) {
         const int64_t k = v.find(i, j); if (k < 0 || v.stream[k] == INT32_MIN || v.level[k] != INT32_MIN) continue;

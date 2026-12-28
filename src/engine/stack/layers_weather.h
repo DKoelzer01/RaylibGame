@@ -26,7 +26,7 @@ inline void Weather(const Tile& t) {
             int32_t d = 0;
             const int64_t q = t.cell == 5 ? Moved().find5(t.i0 + x, t.j0 + y) : -1;
             const uint8_t kind = q < 0 ? (uint8_t)MovedReach::kElsewhere : Moved().kind[q];
-            if (kind == MovedReach::kRiver) d = -Moved().cut[q];
+            if (kind == MovedReach::kRiver) d = std::max(-Moved().cut[q], std::min(0, 100 - h[c])); // (not cut under 0: that is the sea)
             else if (h[c] > 0 && (kind != MovedReach::kStream || area[c] >= 500)) { // (a side stream keeps its bed, and gets no ledge or dune in it)
                 const int64_t gx = h[c + 2] - h[c - 2], gy = h[c + 2 * S] - h[c - 2 * S];
                 const int64_t slope = (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (4 * t.cell); // permille
