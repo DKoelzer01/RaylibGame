@@ -37,7 +37,9 @@
 
 namespace stack {
 
+struct CloseProbe { std::vector<int32_t> steps, z0, lo0, z, lo, stand; std::vector<uint8_t> flagged, type; int64_t i0 = 0, j0 = 0; int w = 0, h = 0; static CloseProbe& Get() { static CloseProbe p; return p; } }; // PROBE
 struct FineSettings {
+    int closeOld = 0; // PROBE: the 0.5 m switch, as before
     int box = 2000;     // m
     int64_t atX = 0, atY = 0; // m: the box's middle
     int steps = 30;
@@ -161,6 +163,7 @@ struct FineErosion {
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
     uint64_t seed = 0; int threads = 1; bool backwards = false;
+    bool probe = false; // PROBE
     bool mixed = false; // a test's: in the steps, nodes at one level of the flood are taken in another order
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
@@ -867,6 +870,7 @@ struct FineErosion {
             refresh();
             if (quick && mover) ground(); // the river moved
             if (quick) for (int y = 0; y < d; ++y) if (spanA[y] < spanB[y]) for (int k = 0; k < 2; ++k) { const size_t o = (size_t)y * w + spanA[y]; SweepReady(spanB[y] - spanA[y], s.bend, stand.data() + o, crp.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o); }
+            std::vector<int32_t> rock0; if (probe) { rock0.assign(N, INT32_MIN); for (int32_t c : free_) if (lo[c] > 500) rock0[c] = z[c] - lo[c]; }
             for (int k = 0; k < perStep; ++k) {
                 if (quick) { SweepField g = field; g.tag = tag.data(); g.top = tp.data(); Sweep(g, 1, d - 1, z.data(), z.data(), lo.data(), rows, span, wetSide); continue; }
                 for (int32_t c : free_) {
@@ -881,6 +885,7 @@ struct FineErosion {
                 for (int32_t c : free_) { lo[c] = std::max(0, lo[c] + z2[c] - z[c]); z[c] = z2[c]; }
             }
             if (look) { put(trace->sweepZ, z); put(trace->sweepLo, lo); }
+            if (probe) for (int32_t c : free_) if (rock0[c] != INT32_MIN) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; CloseProbe::Get().flagged[g] = 1; CloseProbe::Get().steps[g] += std::max(0, rock0[c] - (z[c] - lo[c])); }
             if (mover) for (int32_t c : free_) { mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
             t[4] += mine() - t0;
         }
@@ -959,7 +964,7 @@ struct FineErosion {
 
     // The closing sweeps' ground, w x d nodes. stand, creep: of the ROCK; the loose ground's are one number each.
     struct Closing {
-        int w = 0, d = 0, bend = 0; bool cross = true; int32_t looseStand = 0, looseCreep = 0;
+        int w = 0, d = 0, bend = 0; bool cross = true, old = false; int32_t looseStand = 0, looseCreep = 0;
         std::vector<int32_t> z, lo, stand, creep, top, rim; std::vector<uint8_t> type;
         void size(int W, int D) { w = W; d = D; const size_t n = (size_t)W * D; for (auto* v : { &z, &lo, &stand, &creep, &rim }) v->assign(n, 0); top.assign(n, INT32_MAX); type.assign(n, kLand); }
         // What node c gives to its eight neighbours in one sweep. As loose ground it moves only through the loose depth it has: where
@@ -968,7 +973,7 @@ struct FineErosion {
         // hard rock fell 20 m for 0.8 m of soil, board 14127.) Each share is cut off to whole mm once, for the giver and the taker.
         void gives(size_t c, int32_t* out) const {
             std::fill_n(out, 8, 0); if (type[c] == kOut) return;
-            const int64_t deep = lo[c]; int64_t asks = 0, loose[8] = {}, fall[8];
+            const int64_t deep = old ? 0 : lo[c]; int64_t asks = 0, loose[8] = {}, fall[8];
             for (int q = 0; q < 8; ++q) {
                 const size_t o = c + (ptrdiff_t)kDy[q] * w + kDx[q]; fall[q] = (int64_t)z[c] - z[o];
                 if (deep && fall[q] > 0) asks += loose[q] = type[o] == kOut ? shed(fall[q], looseStand, looseCreep, q, bend, rim[c]) : give(fall[q], looseStand, looseCreep, q, bend);
@@ -1016,13 +1021,13 @@ struct FineErosion {
         const double t0 = now();
         const int ring = closeRing(), X = fx - ring, Y = fy - ring, w = fw + 2 * ring, d = fh + 2 * ring;
         const size_t N = (size_t)w * d; const int sweepsAll = std::max(1, s.sweeps);
-        Closing m; m.size(w, d); m.bend = s.bend; m.cross = s.cross != 0; m.looseStand = (int32_t)Stand(0, INT32_MAX); m.looseCreep = (int32_t)creepOf(0, INT32_MAX, sweepsAll);
+        Closing m; m.size(w, d); m.bend = s.bend; m.cross = s.cross != 0; m.old = s.closeOld != 0; m.looseStand = (int32_t)Stand(0, INT32_MAX); m.looseCreep = (int32_t)creepOf(0, INT32_MAX, sweepsAll);
         ParallelCells(N, threads, [&](size_t c) {
             const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
             m.type[c] = type[g]; m.z[c] = type[g] == kOut ? level[g] : h[g]; m.lo[c] = sed[g]; m.top[c] = top[g]; m.rim[c] = rim[g]; if (type[g] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
-            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), m.z[c], face); m.stand[c] = (int32_t)Stand(hard, 0); m.creep[c] = (int32_t)creepOf(hard, 0, sweepsAll);
+            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), m.z[c], face); m.stand[c] = (int32_t)Stand(hard, s.closeOld ? m.lo[c] : 0); m.creep[c] = (int32_t)creepOf(hard, s.closeOld ? m.lo[c] : 0, sweepsAll); if (probe) CloseProbe::Get().stand[g] = (int32_t)Stand(hard, 0);
         });
         m.run(s.closing, threads);
         for (size_t c = 0; c < N; ++c) if (m.type[c] != kOut) { const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w; h[g] = m.z[c]; sed[g] = m.lo[c]; }
@@ -1457,8 +1462,13 @@ inline void Fine(const Tile& t) {
     }
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
-    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11]; m.s.cornerPass = t.set[12];
-    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); if (FineElsewhere()) FineElsewhere()(m); else m.run();
+    FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11]; m.s.cornerPass = t.set[12]; m.s.closeOld = t.set[13];
+    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads);
+    CloseProbe& p = CloseProbe::Get(); m.probe = true; p.steps.assign((size_t)m.W * m.D, 0); p.flagged.assign((size_t)m.W * m.D, 0); p.stand.assign((size_t)m.W * m.D, 0);
+    m.run();
+    { std::vector<int32_t> st, sw; std::vector<uint8_t> fl; p.i0 = t.i0; p.j0 = t.j0; p.w = t.w; p.h = t.h; p.z0.clear(); p.lo0.clear(); p.z.clear(); p.lo.clear(); p.type.clear();
+      for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) { const size_t c = (size_t)(m.by + y) * m.W + m.bx + x; sw.push_back(p.steps[c]); fl.push_back(p.flagged[c]); st.push_back(p.stand[c]); p.z0.push_back(m.raw.h[c]); p.lo0.push_back(m.raw.sed[c]); p.z.push_back(m.h[c]); p.lo.push_back(m.sed[c]); p.type.push_back(m.type[c]); }
+      p.steps = sw; p.flagged = fl; p.stand = st; }
     int over = 0; for (const auto& u : m.units) over += u.cutOff;
     if (over) printf("fine10: %d units reach over the margin of %d m: their ground depends on the area asked for\n", over, FineErosion::kMargin);
     for (int y = 0; y < t.h; ++y) for (int x = 0; x < t.w; ++x) {
@@ -1474,7 +1484,7 @@ inline Layer FineLayer() {
     for (const char* n : kColumnName) l.in.push_back(n);
     l.nearest = { "area", "down", "lake" };
     l.out = { { "height", "mm" }, { "loose", "mm loose" }, { "flow", "m2" } };
-    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear }, { "cornerpass", s.cornerPass } };
+    l.settings = { { "steps", s.steps }, { "cut", s.cut }, { "sweeps", s.sweeps }, { "creep", s.creep }, { "corner", s.corner }, { "span", s.span }, { "bend", s.bend }, { "cap", s.cap }, { "outlet", s.outlet }, { "stream", s.stream }, { "edge", s.edge }, { "clear", s.clear }, { "cornerpass", s.cornerPass }, { "closeold", s.closeOld } };
     return l;
 }
 
