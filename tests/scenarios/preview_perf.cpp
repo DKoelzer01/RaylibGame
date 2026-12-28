@@ -89,7 +89,7 @@ void Memory(ScenarioCtx& c, const char* when) {
 // One frame of a leg: its time, then the walk. True when the leg is over.
 bool Walk(ScenarioCtx& c, const char* leg, const std::vector<At>& pts, double reach) {
     double x, y, z; Feet(c, x, y, z);
-    const double now = GetTime();
+    const double now = GetTime(); // wall-clock: a frame time is what the machine takes, not sim time
     if (run.last > 0) {
         const double ms = (now - run.last) * 1000.0;
         if (run.csv) fprintf(run.csv, "%s,%d,%.3f,%zu,%.1f,%.1f,%.1f,%d,%.2f\n", leg, run.frames, ms, run.at, x, y, z, run.hold > 0, Load1());
