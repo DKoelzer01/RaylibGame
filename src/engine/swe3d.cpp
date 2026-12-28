@@ -1,4 +1,8 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
+#ifndef _WIN32
+#include <execinfo.h>
+#include <cstdio>
+#endif
 #include "swe3d.h"
 #include "swe3d_cgate.h"
 #include "swe_div.h"
@@ -242,6 +246,16 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
         rem -= put;
         top = k;
     }
+#ifndef _WIN32
+    static int said6551 = 0;                          // DIAG (#6551): more than 1 m of water over what the run holds
+    if (rem > 1000000 && said6551 < 20) {
+        std::printf("D6551F enterColumnUm: column %d,%d run [%d,%d) above %d depth %lld um, over the run's room %lld um into layer %d; open cells over the lid:", i, j, k0, k1, (int)above, (long long)depthUm, (long long)rem, last);
+        int open6551 = 0; for (int k = k1; k < cfg.nz; ++k) open6551 += !solid(i, j, k);
+        std::printf(" %d of %d\n", open6551, cfg.nz - k1);
+        std::fflush(stdout);
+        if (++said6551 <= 2) { void* bt[12]; backtrace_symbols_fd(bt, backtrace(bt, 12), 1); }
+    }
+#endif
     exchangeTierUm(i, j, last, rem);                 // more than the run holds (a lid): overfill
     for (int k = k0; k <= top; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
     return depthUm;
