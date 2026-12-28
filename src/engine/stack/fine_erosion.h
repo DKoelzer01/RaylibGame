@@ -1412,7 +1412,7 @@ inline void Fine(const Tile& t) {
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
     FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
-    m.pLoss.assign((size_t)m.W * m.D, 0); m.pHeld.assign((size_t)m.W * m.D, 0); m.run();
+    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.pLoss.assign((size_t)m.W * m.D, 0); m.pHeld.assign((size_t)m.W * m.D, 0); m.run();
     { const int W = m.W; int64_t held = 0, any = 0, one = 0, three = 0, most = 0, c1 = 0, c3 = 0, cm = 0, spike = 0, pit = 0; size_t at = 0; int64_t unit[5] = {}, hold[5] = {}, both[3] = {}; 
       auto near = [&](size_t g, auto&& is) { for (int r = 1; r <= 8; ++r) for (int v = -r; v <= r; ++v) for (int u = -r; u <= r; ++u) if (std::max(std::abs(u), std::abs(v)) == r && is(g + (ptrdiff_t)v * W + u)) return r <= 1 ? 0 : r <= 2 ? 1 : r <= 4 ? 2 : 3; return 4; };
       for (int y = 1; y + 1 < t.h; ++y) for (int x = 1; x + 1 < t.w; ++x) {
