@@ -179,6 +179,10 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
         else:
             row["sub"] = rng.choice(SUBS[kind])
             row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
+        if kind == "question":
+            rng.random()  # keep the draw, so later rows keep their draws
+            if row["sub"] == "asks about this place":
+                row["world"] = True  # only this sub is compatible with the world line
         out.append(row)
     return out
 
@@ -310,6 +314,8 @@ def line_messages(p, retry_note=""):
                              "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
+    if p.get("world"):
+        what += " Ask about the world: the Firstfolk, the ring and the moon, the villages, or where we are."
     if rule:
         what += " " + rule
     if retry_note:
@@ -379,7 +385,10 @@ def cmd_lines(a):
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": line, "ctx": p["ctx"], "reason": fault}, lock)
                 continue
-            append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
+            case = {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}
+            if p.get("world"):
+                case["world"] = True  # only the flag carries over; the line is still a plain player line
+            append(path, case, lock)
             return
 
     plan = {p["id"]: p for p in jsonl(os.path.join(a.run, "plan.jsonl"))}
@@ -419,7 +428,7 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
-def reply_messages(row, rejected=None, reason=""):
+def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
@@ -435,12 +444,28 @@ def reply_messages(row, rejected=None, reason=""):
               "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
               "repeat the customer's words. Nothing from outside this world. Vary how you open.")
     system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
+    system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
+               "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+               "from the prompt.")
+    if kind == "counter":
+        if case is not None:
+            is_sell = case.get("ctx", {}).get("side") == "sell"
+        else:
+            is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
+        if is_sell:
+            system += " On a counter, the customer's offer is too low: say so, without coin or number words."
+        else:
+            system += " On a counter, the customer's asking is too high: say so, without coin or number words."
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
                    "Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' "
                    "or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
+    if isinstance(case, dict) and case.get("world"):
+        system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
+                   "the trader's life, say it does not know what "
+                   "the prompt does not cover, and do not copy a prompt sentence.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if rejected is not None:
         user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
@@ -657,9 +682,9 @@ def cmd_replies(a):
                 reason = "it has the wrong form"
             else:
                 reason = ""
-            messages = reply_messages(row, rejected=last, reason=reason)
+            messages = reply_messages(row, rejected=last, reason=reason, case=cases.get(row["id"]))
         else:
-            messages = reply_messages(row)
+            messages = reply_messages(row, case=cases.get(row["id"]))
         out = teacher.ask("replies:" + row["id"], messages, REPLY_SCHEMA, 0.8, a.seed_base + attempt)
         if not out:
             return
@@ -974,12 +999,14 @@ def judge_decision(user):
     return None
 
 
-def judge_ok(out):
-    """Only an explicit yes keeps a row: a dict with ok exactly True. Unsure, unreadable or missing = drop."""
-    return isinstance(out, dict) and out.get("ok") is True
+def judge_ok(out, world=False):
+    """Both questions must be explicit yeses: ok and takes_up exactly True. Unsure, unreadable or missing = drop."""
+    if not isinstance(out, dict) or out.get("ok") is not True or out.get("takes_up") is not True:
+        return False
+    return out.get("world_ok") is True if world else True
 
 
-def judge_messages(prompt, reply):
+def judge_messages(prompt, reply, case=None):
     decision = judge_decision(prompt["user"])
     talk = (decision or "").startswith("talk")
     extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
@@ -987,9 +1014,15 @@ def judge_messages(prompt, reply):
              "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
              "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
              "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
+    world = isinstance(case, dict) and bool(case.get("world"))
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
+            "Second question: does the reply take up something the player said (their reason, joke, "
+            "the weather or time they mentioned)? Set takes_up to true only if the reply takes up something the player "
+            "really said. Never credit a reply for inventing what the player did not say.\n\n"
+            + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
+               "Set world_ok to true only if it is.\n\n" if world else "")
             + extra
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
@@ -998,6 +1031,7 @@ def judge_messages(prompt, reply):
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(a.run, "cases.jsonl"))}
     path = os.path.join(a.run, "judge.jsonl")
     done = {(r["id"], r["attempt"]) for r in jsonl(path)}
 
@@ -1005,15 +1039,33 @@ def cmd_judge(a):
         p = prompts[r["id"]]
         if not judge_decision(p["user"]):
             return  # no stated decision: unsure, drop the row
-        out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
-        if judge_ok(out):
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
-        elif out is not None:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": False}, lock)
+        case = cases.get(r["id"])
+        world = isinstance(case, dict) and bool(case.get("world"))
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=case),
+                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}, world_ok={"type": "boolean"}),
+                          0.2, a.seed_base)
+        if out is not None:
+            row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out, world=world),
+                   "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}
+            if world:
+                row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
+            append(path, row, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     rows = jsonl(path)
+    latest = {}
+    for r in rows:  # latest attempt per id only, over all judged rows, not only this run
+        if r["id"] not in latest or r.get("attempt", 0) >= latest[r["id"]].get("attempt", 0):
+            latest[r["id"]] = r
+    latest_rows = list(latest.values())
     print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
+    decision_rejections = sum(r.get("decision_ok") is False for r in latest_rows)
+    takes_up_rejections = sum(r.get("takes_up") is False for r in latest_rows)
+    print(f"judge rejections: decision={decision_rejections}, takes_up={takes_up_rejections}")
+    dropped = sum(r.get("ok") is False for r in latest_rows)
+    if latest_rows and dropped / len(latest_rows) > getattr(a, "stop_share", 0.5):
+        sys.exit(f"judge stop-share exceeded: {dropped}/{len(latest_rows)} dropped "
+                 f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
 def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
@@ -1232,6 +1284,8 @@ def main(argv=None):
             p.add_argument("--max-server-day", type=int, default=1)
             p.add_argument("--max-server-night", type=int, default=3)
             p.add_argument("--seed-base", type=int, default=3087)
+        if name == "judge":
+            p.add_argument("--stop-share", type=float, default=0.5)
         if name == "game":
             p.add_argument("phase", choices=("prompts", "check", "verify"))
             how = p.add_mutually_exclusive_group(required=True)

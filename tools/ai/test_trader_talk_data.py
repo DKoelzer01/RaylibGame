@@ -140,6 +140,46 @@ class Data(unittest.TestCase):
         self.assertIn("On a sell the trader gives the goods and the customer pays", td.JUDGE_SYSTEM)
         self.assertIn("on a buy the customer gives the goods and the trader pays", td.JUDGE_SYSTEM)
         self.assertIn("When unsure or unreadable, set ok to false.", td.JUDGE_SYSTEM)
+    def test_plan_world_flag_about_ten_percent(self):
+        sells, buys = td.stock()
+        rows = td.plan_rows(6000, 1, sells, buys)
+        self.assertEqual(len(rows), 6000)
+        questions = [r for r in rows if r["kind"] == "question"]
+        world = [r for r in questions if r.get("world")]
+        self.assertTrue(questions)
+        self.assertTrue(world)
+        self.assertLess(len(world) / len(questions), 0.3)
+        self.assertTrue(all(r["sub"] == "asks about this place" for r in world))
+        self.assertEqual({r["id"] for r in world},
+                         {r["id"] for r in questions if r["sub"] == "asks about this place"})
+        self.assertTrue(all(not r.get("world") for r in rows if r["kind"] != "question"))
+
+    def test_line_messages_world(self):
+        base = {"kind": "question", "style": "plain", "sub": "asks about this place", "ctx": {}}
+        world = td.line_messages({**base, "world": True})[1]["content"]
+        for word in ("Firstfolk", "ring", "moon", "villages"):
+            self.assertIn(word, world)
+        self.assertNotIn("Firstfolk", td.line_messages(base)[1]["content"])
+        self.assertNotIn("world", td.line_messages(base)[1]["content"])
+
+    def test_reply_messages_world(self):
+        row = {"system": "system", "user": "decided: talk"}
+        text = " ".join(m["content"] for m in td.reply_messages(row, case={"world": True}))
+        self.assertIn("ONE true thing from the PROMPT, system part", text)
+        self.assertNotIn("system prompt", text)
+        self.assertNotIn("temple stone", text)
+        self.assertIn("tied to the trader's life", text)
+        self.assertIn("does not know what the prompt does not cover", text)
+        self.assertIn("do not copy a prompt sentence", text)
+        self.assertNotIn("ONE true thing", " ".join(m["content"] for m in td.reply_messages(row)))
+
+    def test_judge_messages_world_question(self):
+        prompt = {"system": "s", "user": "decided: talk\nhello"}
+        world = td.judge_messages(prompt, {"say": ["Aye."]}, case={"world": True})[1]["content"]
+        self.assertIn("Third question: is the reply true to the prompt, not invented beyond a personal touch? Set world_ok to true only if it is.", world)
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]})[1]["content"])
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]}, case={})[1]["content"])
+
     def test_plan_has_worse_rows_both_sides(self):
         sells, buys = td.stock()
         rows = td.plan_rows(50, 1, sells, buys)
@@ -313,7 +353,8 @@ class Data(unittest.TestCase):
         self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
         self.assertIsNone(td.judge_decision("them: hi"))
         self.assertIsNone(td.judge_decision("decided:"))
-        self.assertTrue(td.judge_ok({"ok": True}))
+        self.assertTrue(td.judge_ok({"ok": True, "takes_up": True}))
+        self.assertFalse(td.judge_ok({"ok": True}))
         for bad in ({"ok": False}, {"ok": "yes"}, {}, None, "yes"):
             self.assertFalse(td.judge_ok(bad))
 
@@ -509,6 +550,33 @@ class Data(unittest.TestCase):
         self.assertNotIn(offer_only, talk)
         self.assertNotIn(counter_refuse, talk)
 
+    def test_reply_messages_takes_up_player_line(self):
+        system = td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[0]["content"]
+        self.assertIn("First take up something the customer really said", system)
+        self.assertIn("their reason, joke, or the weather or time they mentioned", system)
+        self.assertIn("Never invent what they did not say", system)
+        self.assertIn("never copy a sentence from the prompt", system)
+
+    def test_reply_messages_counter_direction_only(self):
+        def sys_for(decided, case=None):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
+        sell = sys_for("counter bread x1 @5 sell")
+        self.assertIn("the customer's offer is too low", sell)
+        self.assertNotIn("too high", sell)
+        buy_case = {"ctx": {"side": "buy"}}
+        buy = sys_for("counter bread x1 @5 sell", case=buy_case)
+        self.assertIn("the customer's asking is too high", buy)
+        self.assertNotIn("too low", buy)
+        for decided in ("offer bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
+            s = sys_for(decided)
+            self.assertNotIn("too low", s)
+            self.assertNotIn("too high", s)
+        for s in (sell, buy):
+            direction = s.split("On a counter,")[-1].split(": say so")[0]
+            for word in ("copper", "silver", "gold", "coin", "five", "one", "two", "three", "four", "six"):
+                self.assertNotIn(word, direction)
+            self.assertNotIn("5", direction)
+
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
         user = td.reply_messages(row, rejected={"say": ["Take the bread."]}, reason="it closes or reverses the deal")[1]["content"]
@@ -527,9 +595,9 @@ class Data(unittest.TestCase):
             td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
             calls = []
             real = td.reply_messages
-            def capturing(row, rejected=None, reason=""):
+            def capturing(row, rejected=None, reason="", case=None):
                 calls.append((rejected, reason))
-                return real(row, rejected=rejected, reason=reason)
+                return real(row, rejected=rejected, reason=reason, case=case)
             td.reply_messages = capturing
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -558,9 +626,9 @@ class Data(unittest.TestCase):
                 td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
                 calls = []
                 real = td.reply_messages
-                def capturing(row, rejected=None, reason=""):
+                def capturing(row, rejected=None, reason="", case=None):
                     calls.append((rejected, reason))
-                    return real(row, rejected=rejected, reason=reason)
+                    return real(row, rejected=rejected, reason=reason, case=case)
                 td.reply_messages = capturing
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):
@@ -978,14 +1046,51 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "nodec")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True}},
-                                   {"key": "judge:no1", "out": {"ok": False}},
-                                   {"key": "judge:nodec", "out": {"ok": True}}])
+            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
+                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}},
+                                   {"key": "judge:nodec", "out": {"ok": True, "takes_up": True}}])
             with contextlib.redirect_stdout(io.StringIO()):
                 td.main(["judge", run, "--stand-in", stand])
             rows = td.jsonl(os.path.join(run, "judge.jsonl"))
             self.assertEqual([r["id"] for r in rows], ["ok1", "no1"])
             self.assertEqual([r["ok"] for r in rows], [True, False])
+            self.assertEqual([r["decision_ok"] for r in rows], [True, False])
+            self.assertEqual([r["takes_up"] for r in rows], [True, True])
+
+    def test_judge_messages_second_question(self):
+        msgs = td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})
+        self.assertIn("Second question: does the reply take up something the player said", msgs[1]["content"])
+        self.assertIn("Never credit a reply for inventing what the player did not say.", msgs[1]["content"])
+
+    def test_judge_ok_needs_both_questions(self):
+        self.assertFalse(td.judge_ok({"ok": True}))
+        self.assertFalse(td.judge_ok({"ok": True, "takes_up": False}))
+        self.assertFalse(td.judge_ok({"ok": False, "takes_up": True}))
+        self.assertTrue(td.judge_ok({"ok": True, "takes_up": True}))
+
+    def test_cmd_judge_prints_per_question_rejections(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": i, "cat": "chat", "ctx": ctx} for i in ("both", "notakes", "nook")])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("both", "notakes", "nook")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("both", "notakes", "nook")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("both", "notakes", "nook")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:both", "out": {"ok": True, "takes_up": True}},
+                                   {"key": "judge:notakes", "out": {"ok": True, "takes_up": False}},
+                                   {"key": "judge:nook", "out": {"ok": False, "takes_up": True}}])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
+            self.assertIn("judge rejections: decision=1, takes_up=1", buf.getvalue())
+            rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
+            self.assertEqual(rows["both"], {"id": "both", "attempt": 0, "ok": True, "decision_ok": True, "takes_up": True})
+            self.assertEqual(rows["notakes"], {"id": "notakes", "attempt": 0, "ok": False, "decision_ok": True, "takes_up": False})
+            self.assertEqual(rows["nook"], {"id": "nook", "attempt": 0, "ok": False, "decision_ok": False, "takes_up": True})
 
     def test_lines_without_tests_or_branch_skips_decide(self):
         with tempfile.TemporaryDirectory() as run:
@@ -1029,7 +1134,7 @@ class Data(unittest.TestCase):
                 line = line % p["ctx"]["good"] if "%s" in line else line
                 canned += [{"key": "lines:" + p["id"], "out": {"line": line}},
                            {"key": "replies:" + p["id"], "out": {"mood": mood, "say": say}},
-                           {"key": "judge:" + p["id"], "out": {"ok": True}}]
+                           {"key": "judge:" + p["id"], "out": {"ok": True, "takes_up": True}}]
             stand = os.path.join(run, "stand-in.jsonl")
             td.write_jsonl(stand, canned)
             n = len(read("plan.jsonl"))
@@ -1396,14 +1501,74 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True}},
-                                   {"key": "judge:no1", "out": {"ok": False}}])
+            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
+                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}}])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                td.main(["judge", run, "--stand-in", stand])
+                td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
             rows = td.jsonl(os.path.join(run, "judge.jsonl"))
             self.assertEqual({r["id"]: r["ok"] for r in rows}, {"ok1": True, "no1": False})
             self.assertIn("1 ok, 1 not ok", buf.getvalue())
+
+
+    def test_cmd_judge_stop_share_exit_repeats_on_rerun(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": i, "cat": "chat", "ctx": ctx} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("ok1", "no1", "no2")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "no2")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
+                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}},
+                                   {"key": "judge:no2", "out": {"ok": True, "takes_up": False}}])
+            for _ in range(2):  # first run and a rerun with nothing new: same exit
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        td.main(["judge", run, "--stand-in", stand])
+            self.assertEqual(len(td.jsonl(os.path.join(run, "judge.jsonl"))), 3)
+
+    def test_cmd_judge_world_row_world_ok_decides(self):
+        with tempfile.TemporaryDirectory() as run:
+            ctx = {"action": "talk"}
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "badworld", "cat": "question", "world": True, "ctx": ctx},
+                            {"id": "goodworld", "cat": "question", "world": True, "ctx": ctx}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": i, "system": "s", "user": "decided: talk\nthem: hi"} for i in ("badworld", "goodworld")])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                           [{"id": i, "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []} for i in ("badworld", "goodworld")])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                           [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("badworld", "goodworld")])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "judge:badworld", "out": {"ok": True, "takes_up": True, "world_ok": False}},
+                                   {"key": "judge:goodworld", "out": {"ok": True, "takes_up": True, "world_ok": True}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
+            rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
+            self.assertEqual(rows["badworld"], {"id": "badworld", "attempt": 0, "ok": False,
+                                                "decision_ok": True, "takes_up": True, "world_ok": False})
+            self.assertEqual(rows["goodworld"], {"id": "goodworld", "attempt": 0, "ok": True,
+                                                 "decision_ok": True, "takes_up": True, "world_ok": True})
+
+    def test_cmd_lines_copies_world_flag_into_case(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "t00000", "kind": "question", "sub": "asks about this place",
+                             "style": "plain", "world": True, "ctx": {"action": "talk", "tier": "neutral", "name": "Otto"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:t00000", "out": {"line": "zebra quarry friend"}}])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["lines", run, "--stand-in", stand])
+            cases = td.jsonl(os.path.join(run, "cases.jsonl"))
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0]["id"], "t00000")
+            self.assertIs(cases[0].get("world"), True)
+            self.assertEqual(cases[0]["player"], "zebra quarry friend")
 
 
 if __name__ == "__main__":
