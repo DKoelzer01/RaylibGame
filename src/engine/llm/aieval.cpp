@@ -91,6 +91,17 @@ bool AiEval_ParseCase(const std::string& line, AiEvalCase* out, std::string* err
         out->ctx = *ctx;
         const AiJson* expect = j.Get("expect");
         out->expect = (expect && expect->kind == AiJson::Obj) ? *expect : AiJson();
+        // Optional history: malformed entries are skipped, never fatal.
+        if (const AiJson* hist = j.Get("history")) {
+            if (hist->kind == AiJson::Arr)
+                for (const AiJson& e : hist->arr) {
+                    if (e.kind != AiJson::Obj) continue;
+                    const AiJson* d = e.Get("d");
+                    const AiJson* reply = e.Get("reply");
+                    if (d && d->kind == AiJson::Str && reply && reply->kind == AiJson::Str)
+                        out->history.push_back({d->s, reply->s});
+                }
+        }
     }
     return true;
 }
