@@ -177,6 +177,16 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
     }
 }
 
+// The most such sides the side streams may have, by seed, river and box, as measured on 2026-12-28 (#2516). What is left is the river pass's own low
+// ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
+inline int64_t StreamCeiling(const ExportOptions& o) {
+    struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
+    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 400 }, { 42, 16300, 4750, 16300, 7000, 361 }, { 2024, 6025, 15575, 6420, 16550, 122 },
+                          { 1234, 12720, 17620, 12720, 17000, 25 }, { 7, 10350, 6670, 9000, 9000, 79 }, { 3, 13050, 18300, 13050, 17000, 49 } })
+        if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
+    return -1;
+}
+
 // Layer 7's cavities, cleaned: small patches go; a column standing alone among cavities (a pillar in front of an undercut)
 // takes their cavity; a roof that no uncut ground carries (a floating piece) keeps its column whole.
 inline std::vector<bakedfile::Gap> CleanGaps(const Field& lo, const Field& hi, const OutGrid& fine, std::string& log) {
@@ -817,12 +827,15 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(ri, innerX, innerY, 5, o.innerSide));
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
-    { // always on: a file with such a moved river is not written
+    { // always on: a file with such a moved river, or with more such sides of its streams than measured, is not written
         UprightSides moved, stayed, streams; CountUpright(ri, grids[1], moved, stayed, streams); CountUpright(rf, grids[2], moved, stayed, streams);
         for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed }, std::pair{ "side streams of the moved river", streams } })
             printf("export: %s: %zu nodes of 10 m, %zu sides to a dry node, %zu of them over 0.1 m under the river's level (most %.2f m, at %lld %lld)\n", name, u.rivers, u.sides, u.bad, u.most / 1000.0, (long long)u.x, (long long)u.y);
         // The rivers that stayed only warn: every world has such sides there (their level is a guess from the weathering's cut).
         if (stayed.bad) printf("export: WARNING: rivers that stayed end upright beside lower dry ground at %zu places\n", stayed.bad);
+        const int64_t most = StreamCeiling(o);
+        if (streams.bad) printf("export: WARNING: side streams end upright beside lower dry ground at %zu places (ceiling %s)\n", streams.bad, most < 0 ? "not measured for this box" : std::to_string(most).c_str());
+        if (most >= 0 && (int64_t)streams.bad > most) { printf("export: FAILED: side streams end upright at more places than this seed's ceiling (%zu, ceiling %lld); no file written\n", streams.bad, (long long)most); return false; }
         if (moved.bad) { printf("export: FAILED: the moved river's water would end upright beside lower dry ground at %zu places; no file written\n", moved.bad); return false; }
     }
     // Layer 7's cavities are one [lo, hi) per 2 m column, lo and hi a metre or more apart between neighbours, the roof down to
