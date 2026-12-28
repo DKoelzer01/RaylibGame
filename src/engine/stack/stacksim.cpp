@@ -34,7 +34,7 @@ static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptio
         for (const Timing& t : r[k].times) if (t.layer == "fine10") printf("CORNER pass %d fine10 wall %.2f s\n", k, t.seconds);
     }
     const Field &A = r[0].fields.at("fine10.height"), &B = r[1].fields.at("fine10.height"), &fa = r[0].fields.at("fine10.flow"), &fb = r[1].fields.at("fine10.flow");
-    const int64_t i0 = CeilDiv(c.area.x0, 10), i1 = FloorDiv(c.area.x1, 10), j0 = CeilDiv(c.area.y0, 10), j1 = FloorDiv(c.area.y1, 10);
+    const int64_t i0 = FloorDiv(c.area.x0 + 9, 10), i1 = FloorDiv(c.area.x1, 10), j0 = FloorDiv(c.area.y0 + 9, 10), j1 = FloorDiv(c.area.y1, 10);
     const int lim[6] = { 0, 10, 100, 500, 1000, 3000 }; int64_t over[6] = {}, land = 0, sum = 0, abs = 0, pits[2] = {}, draw = 0, drawOver = 0; int32_t most = 0; int64_t mx = 0, my = 0; std::map<std::pair<int64_t, int64_t>, int> where; // 1 km squares
     for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
         if (!fa.at(i, j) && !fb.at(i, j)) continue; // rivers, lakes, the sea
