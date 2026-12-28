@@ -20,7 +20,8 @@ struct MovedReach {
     enum : uint8_t { kElsewhere = 0, kGround = 1, kStream = 2, kRiver = 3 }; // not the pass's ground; its ground; at a side stream's bed; the river's water
     std::vector<uint8_t> kind;
     std::vector<int32_t> cut;                                   // mm the river's bed goes down here (kRiver)
-    std::vector<int32_t> near;                                  // the river's level within kBeside of its water, INT32_MIN: farther
+    std::vector<int32_t> near;                                  // the level the cut keeps the ground over: the river's within kBeside of its water, a side stream's
+                                                                // on the dry nodes touching it; INT32_MIN: neither
     static constexpr int kBeside = 300;                         // dm
     int64_t find5(int64_t i, int64_t j) const { return kind.empty() || i < 2 * i0 || j < 2 * j0 || i >= 2 * (i0 + w) || j >= 2 * (j0 + h) ? -1 : (j - 2 * j0) * 2 * w + i - 2 * i0; }
 };

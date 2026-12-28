@@ -1448,6 +1448,28 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
             else if (v.kind[c] == MovedReach::kRiver) { v.kind[c] = MovedReach::kGround; v.cut[c] = 0; }
         }
     }
+    // Beside a side stream (`stream`, also in a drawn channel, whose ground is not the pass's): the old cut reaches past its water, so the dry points
+    // touching it keep the highest level they touch. Not the stream itself: its nodes, and the points half way between two of them. Between two at
+    // a corner too: there its water runs through.
+    if (v.stream.size() != (size_t)v.w * v.h) return;
+    auto level = [&](int a, int b) { return a < 0 || b < 0 || a >= v.w || b >= v.h ? INT32_MIN : std::max(v.stream[(size_t)b * v.w + a], v.level[(size_t)b * v.w + a]); };
+    auto wet = [&](int a, int b) { return level(a, b) != INT32_MIN; };
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const int a = x / 2, b = y / 2, p = x % 2, q = y % 2; const size_t c = (size_t)y * w + x;
+        if (v.kind[c] == MovedReach::kRiver || (wet(a, b) && wet(a + p, b + q)) || (p && q && wet(a + 1, b) && wet(a, b + 1))) continue;
+        for (int t = b - 1 + q; t <= b + 1; ++t) for (int s = a - 1 + p; s <= a + 1; ++s)
+            if (s >= 0 && t >= 0 && s < v.w && t < v.h) v.near[c] = std::max(v.near[c], v.stream[(size_t)t * v.w + s]);
+    }
+}
+
+// The level of the other water in a worked reach's window, by node: a drawn channel's is course10's (where the reach has not left it), a side
+// river's of 1 km2 and more course10's least depth over the bed the pass left it. INT32_MIN: none.
+inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& drawn) { // drawn: course10.water
+    std::vector<int32_t> stream(m.h.size(), INT32_MIN);
+    for (size_t g = 0; g < stream.size(); ++g)
+        if (m.type[g] == FineErosion::kOut && !m.moved[g] && m.h[g] > 0 && drawn.at(m.i0 + (int64_t)(g % m.W), m.j0 + (int64_t)(g / m.W)) < 0) stream[g] = m.level[g];
+    for (const auto& a : m.left) if (a.type != FineErosion::kOut && m.area[a.g] >= 1000000 && m.h[a.g] > 0) stream[a.g] = m.h[a.g] + 300;
+    return stream;
 }
 
 // Layer fine10. A region solve: the frame hands it the area with kMargin round it; whole units only are worked on, so the
