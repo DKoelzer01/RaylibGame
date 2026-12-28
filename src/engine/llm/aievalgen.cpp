@@ -58,7 +58,7 @@ int Int(const AiJson& obj, const char* key) {
 
 } // namespace
 
-// A standing deal is written as in the trader's training turns: "theirs <side> <item> <qty> <price>". trader-v2 cases
+// A standing deal is written as in the trader's training turns: "theirs <side> <item> <qty> <price>". Eval cases
 // carry the game's own [here] strings: "time" is the whole line's text and "them" has no rep.
 TraderPromptCtx AiEval_TraderCtx(const AiJson& j) {
     TraderPromptCtx ctx;

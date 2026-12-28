@@ -114,38 +114,6 @@ struct TraderReply {
     bool usedFallback = false;
     std::string reason;        // validator reason when the model reply was rejected
 };
-// One request. LlmRequest: persona = Trader_BuildSystem(Trader_PromptCtxFor(trader, round, deal))
-// (placeholder defaults); messages = history entries {user d, assistant reply} then
-// {user Trader_BuildTurn(ctx, playerLine)}. maxTokens 44,
-// grammar = AiGrammar_TradeText over Trader_BuildCtxJson (empty when either fails to build),
-// deadlineSec 4.0. Llm_Submit, then Llm_Pump loop (1 ms sleep) until the callback or 4.0 s elapsed
-// (Llm_Cancel). Fallback = AiSchema_Load("trade_reply", ...).fallback, the literal
-// "deflect flat\nNot today, friend.\n-\n" on load failure. Return the fallback, usedFallback true, when:
-// flag off; status != LlmStatus::Ok; or Ai_ValidateTradeReply (out = AiJson Str of the text,
-// ctx = parsed Trader_BuildCtxJson(trader)) fails.
-// An accepted reply is then price-checked (trader_price.h): disagreeing speech clauses are replaced and the deal line
-// gets the rule price (the local player's opening price with this trader), so the deal settles and shows at it.
-// onPartial is forwarded to LlmRequest.onPartial; partials are unvalidated, not price-checked text: never show them
-// to the player (Trader_TalkSpeech is the checked view), replace do not append;
-// the final reply or fallback text arrives as before.
-TraderReply Trader_RequestTrade(const TraderRecord& trader, const std::string& playerLine,
-                                std::function<void(const std::string&)> onPartial = nullptr);
-
-// Request then apply: usedFallback -> return {false, "trader refused", 0, 0}, no state change; else
-// Trader_ApplyTrade on the reply text. *reply gets the TraderReply.
-TraderTradeResult Trader_Converse(TraderRecord& trader, int64_t* playerCopper,
-                                  std::map<std::string, int64_t>* playerItems,
-                                  const std::string& playerLine, TraderReply* reply,
-                                  std::function<void(const std::string&)> onPartial = nullptr);
-
-// Conversation overload (#3104): the request carries conv's history, round and deal; after a
-// non-fallback reply the exchange (sent sanitized turn d, model reply) is recorded in conv.
-// A fallback or refusal records nothing.
-TraderTradeResult Trader_Converse(TraderRecord& trader, const std::string& playerLine,
-                                  Trader_Conversation& conv, int64_t* playerCopper,
-                                  std::map<std::string, int64_t>* playerItems, TraderReply* reply,
-                                  std::function<void(const std::string&)> onPartial = nullptr);
-
 // The SPEECH line of a partial wire2 reply: text after the first '\n' up to the next '\n' or end; "" if no second line yet.
 std::string Trader_PartialSpeech(const std::string& partial);
 
