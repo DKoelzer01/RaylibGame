@@ -62,10 +62,30 @@ static bool CornerCompare(std::vector<stack::Layer> list, const stack::ToolOptio
     return true;
 }
 
+// PROBE: ways, levels and lakes of the finished 25 m drainage (rivers25), over the whole world built.
+static bool RiverCount(std::vector<stack::Layer> list, const stack::ToolOptions& o) {
+    using namespace stack;
+    Config c = ToolConfig(o); c.dir.clear(); c.area = c.world;
+    size_t end = 0; while (end < list.size() && list[end].name != "rivers25") ++end;
+    if (end == list.size()) return false;
+    list.erase(list.begin() + (ptrdiff_t)end + 1, list.end());
+    const Result r = Run(list, c); if (!r.ok) { printf("%s\n", r.error.c_str()); return false; }
+    const Field &dn = r.fields.at("rivers25.down"), &L = r.fields.at("rivers25.lake"), &H = r.fields.at("rivers25.height"); const size_t N = dn.v.size();
+    std::vector<int32_t> to(N, -1), givers(N, 0), down(N, 0), up(N, 0), order; std::vector<uint8_t> wet(N, 0); int64_t land = 0, viaLake = 0, lake = 0;
+    for (size_t k = 0; k < N; ++k) { const int32_t d = dn.v[k]; if (d < 0) continue; const int64_t x = (int64_t)(k % dn.w) + d % 3 - 1, y = (int64_t)(k / dn.w) + d / 3 - 1; if (x >= 0 && y >= 0 && x < dn.w && y < dn.h && d != 4) { to[k] = (int32_t)(y * dn.w + x); ++givers[to[k]]; } }
+    for (size_t k = 0; k < N; ++k) if (!givers[k]) order.push_back((int32_t)k);
+    for (size_t i = 0; i < order.size(); ++i) { const int32_t k = order[i], t = to[k]; if (t < 0) continue; up[t] = std::max(up[t], up[k] + 1); if (!--givers[t]) order.push_back(t); }
+    std::vector<int64_t> byDown(N + 1), byUp(N + 1); int most = 0, mostUp = 0;
+    for (size_t i = order.size(); i-- > 0;) { const int32_t k = order[i], t = to[k]; if (t >= 0) { down[k] = down[t] + 1; wet[k] = wet[t]; } if (L.v[k] > 0) wet[k] = 1; if (H.v[k] <= 0) continue; ++land; viaLake += wet[k]; lake += L.v[k] > 0; ++byDown[down[k]]; ++byUp[up[k]]; most = std::max(most, (int)down[k]); mostUp = std::max(mostUp, (int)up[k]); }
+    int few[2][3] = {}; const int lim[3] = { 64, 1000, 4000 }; for (int k = 0; k <= std::max(most, mostUp); ++k) for (int q = 0; q < 3; ++q) { few[0][q] += k <= most && byDown[k] < lim[q]; few[1][q] += k <= mostUp && byUp[k] < lim[q]; }
+    printf("RIVERS25 seed %llu world %lld km: nodes %zu, in a ring %zu, land %lld; levels from the outlet %d (under 64/1000/4000 nodes: %d %d %d), from the sources %d (%d %d %d); in a lake %lld, way crosses a lake %lld\n", (unsigned long long)o.seed, (long long)((c.world.x1 - c.world.x0) / 1000), N, N - order.size(), (long long)land, most + 1, few[0][0], few[0][1], few[0][2], mostUp + 1, few[1][0], few[1][1], few[1][2], (long long)lake, (long long)viaLake);
+    return true;
+}
+
 int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
-    bool compare = false;
+    bool compare = false, rivers = false;
     bool rocks = false; // the rock measures and maps (board 11499)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
@@ -101,6 +121,7 @@ int main(int argc, char** argv) {
         else if (a == "--floors-real") { if (!RealDirections(next())) return 1; if (k + 1 == argc) return 0; }
         else if (a == "--rocks") rocks = true;
         else if (a == "--corner-compare") compare = true;
+        else if (a == "--river-count") rivers = true;
         else if (a == "--mesh") UseMesh() = atoi(next());
         else if (a == "--mesh-out") MeshOut() = atoi(next());
         else if (a == "--plates") UsePlates() = true;
@@ -131,6 +152,7 @@ int main(int argc, char** argv) {
     }
     std::vector<Layer> list = ToolList(o.list);
     Cures(list, o);
+    if (rivers) return RiverCount(list, o) ? 0 : 1;
     if (compare) return CornerCompare(list, o) ? 0 : 1;
     Result r;
     if (!RunTool(list, o, r)) return 1;
