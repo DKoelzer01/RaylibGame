@@ -150,7 +150,7 @@ struct FineErosion {
     static constexpr int kCell = 10, kMargin = 5000; // m; a unit must lie inside the box and this margin
     enum : uint8_t { kLand = 0, kHeld = 1, kOut = 2 };
     FineSettings s;
-    std::vector<int32_t> pLoss, pLast; std::vector<uint8_t> pHeld; // PROBE
+    std::vector<int32_t> pLoss, pLast, pRise, pNet; std::vector<uint8_t> pHeld; // PROBE
     uint64_t seed = 0; int threads = 1; bool backwards = false;
     int64_t i0 = 0, j0 = 0; int W = 0, D = 0; // the window, nodes
     int bx = 0, by = 0, bw = 0, bh = 0;       // the box in it
@@ -800,6 +800,7 @@ struct FineErosion {
                 back = std::max<int64_t>(0, start - sum + (step ? before + gave - sum : 0)); before = sum; gave = 0;
             }
             auto rise = [&](int32_t c) -> int64_t { return mover ? 0 : s.rule >= 2 ? weight > 0 ? back * up[c] / weight : 0 : (int64_t)up[c] * (step + 1) / s.steps - (int64_t)up[c] * step / s.steps; };
+            if (!pLast.empty() && step == s.steps - 1) for (int32_t c : cells) { const size_t g = (size_t)(Y + c / w) * W + X + c % w; pRise[g] = ty[c] == kLand && r1[c] >= 0 ? (int32_t)rise(c) : 0; pNet[g] = z[c]; }
             for (size_t i = 0; i < n; ++i) {
                 const int32_t c = order[i]; if (ty[c] != kLand || r1[c] < 0) continue;
                 const int64_t more = MovingRiver::Eased(rise(c), (int64_t)tp[c] - z[c], s.cap ? std::max(1, s.ease) : 0), was = z[c] + more; gave += more;
@@ -1425,17 +1426,18 @@ inline void Fine(const Tile& t) {
     FineInputs in; in.H = &f[0]; in.Wa = &f[1]; in.A = &f[2]; in.dn = &f[3]; in.L = &f[4]; in.Up = &f[5]; in.Ra = &f[6]; in.De = &f[7]; in.world = { t.x0, t.y0, t.x1, t.y1 };
     for (int k = 0; k < kColumnFields; ++k) in.F[k] = &f[8 + k];
     FineErosion m; m.s.steps = t.set[0]; m.s.cut = t.set[1]; m.s.sweeps = t.set[2]; m.s.creep = t.set[3]; m.s.corner = t.set[4]; m.s.span = t.set[5]; m.s.bend = t.set[6]; m.s.cap = t.set[7]; m.s.outlet = t.set[8]; m.s.stream = t.set[9]; m.s.edge = t.set[10]; m.s.clear = t.set[11];
-    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.pLoss.assign((size_t)m.W * m.D, 0); m.pHeld.assign((size_t)m.W * m.D, 0); m.pLast.assign((size_t)m.W * m.D, 0); int64_t far = 0, fx = 0, fy = 0, lastSum = 0, closeSum = 0, still = 0; m.run();
+    m.load(in, t.i0, t.j0, t.w, t.h, t.seed, t.threads); m.pLoss.assign((size_t)m.W * m.D, 0); m.pHeld.assign((size_t)m.W * m.D, 0); m.pLast.assign((size_t)m.W * m.D, 0); m.pRise = m.pNet = m.pLast; int64_t riseSum = 0, netSum = 0; int64_t far = 0, fx = 0, fy = 0, lastSum = 0, closeSum = 0, still = 0; m.run();
     { const int W = m.W; int64_t held = 0, any = 0, one = 0, three = 0, most = 0, c1 = 0, c3 = 0, cm = 0, spike = 0, pit = 0; size_t at = 0; int64_t unit[5] = {}, hold[5] = {}, both[3] = {}; 
       auto near = [&](size_t g, auto&& is) { for (int r = 1; r <= 8; ++r) for (int v = -r; v <= r; ++v) for (int u = -r; u <= r; ++u) if (std::max(std::abs(u), std::abs(v)) == r && is(g + (ptrdiff_t)v * W + u)) return r <= 1 ? 0 : r <= 2 ? 1 : r <= 4 ? 2 : 3; return 4; };
       for (int y = 1; y + 1 < t.h; ++y) for (int x = 1; x + 1 < t.w; ++x) {
         const size_t g = (size_t)(m.by + y) * W + m.bx + x; if (m.type[g] == 2) continue; const int64_t l = m.pLoss[g]; held += m.pHeld[g]; any += l > 0; one += l > 1000; three += l > 3000; most = std::max(most, l);
         int32_t hi = INT32_MIN, low = INT32_MAX; for (int q = 0; q < 8; ++q) { const size_t o = g + (ptrdiff_t)m.kDy[q] * W + m.kDx[q]; const int32_t v = m.type[o] == 2 ? m.level[o] : m.h[o]; hi = std::max(hi, v); low = std::min(low, v); } spike += m.h[g] > hi + 1000; pit += m.h[g] < low;
         const int64_t v = (int64_t)m.raw.h[g] - m.raw.sed[g] - m.h[g] + m.sed[g]; c1 += v > 1000; c3 += v > 3000; if (v > cm) { cm = v; at = g; }
-        if (v > 3000) { const int a = near(g, [&](size_t o) { return m.type[o] != 2 && m.label[o] != m.label[g]; }), b = m.type[g] == 1 ? 0 : near(g, [&](size_t o) { return m.type[o] == 1; }); ++unit[a]; ++hold[b]; ++both[a < 4 ? 0 : b < 4 ? 1 : 2]; if (a == 4 && b == 4) { lastSum += m.pLast[g]; closeSum += v; still += m.pLast[g] > 1000; if (v > far) { far = v; fx = (t.i0 + x) * 10; fy = (t.j0 + y) * 10; } } } }
+        if (v > 3000) { const int a = near(g, [&](size_t o) { return m.type[o] != 2 && m.label[o] != m.label[g]; }), b = m.type[g] == 1 ? 0 : near(g, [&](size_t o) { return m.type[o] == 1; }); ++unit[a]; ++hold[b]; ++both[a < 4 ? 0 : b < 4 ? 1 : 2]; if (a == 4 && b == 4) { lastSum += m.pLast[g]; riseSum += m.pRise[g]; netSum += m.pNet[g] - m.raw.h[g]; closeSum += v; still += m.pLast[g] > 1000; if (v > far) { far = v; fx = (t.i0 + x) * 10; fy = (t.j0 + y) * 10; } } } }
       printf("SW seed %llu sweeps: held %lld lost rock %lld 1m %lld 3m %lld most %lld | closing: 1m %lld 3m %lld most %lld | spikes %lld low-of-nine %lld\n", (unsigned long long)t.seed, (long long)held, (long long)any, (long long)one, (long long)three, (long long)most, (long long)c1, (long long)c3, (long long)cm, (long long)spike, (long long)pit);
       printf("SW seed %llu closing 3m by distance to another unit's node 1/2/4/8/more: %lld %lld %lld %lld %lld; to a held node: %lld %lld %lld %lld %lld; unit near %lld, else held near %lld, neither %lld\n", (unsigned long long)t.seed, (long long)unit[0], (long long)unit[1], (long long)unit[2], (long long)unit[3], (long long)unit[4], (long long)hold[0], (long long)hold[1], (long long)hold[2], (long long)hold[3], (long long)hold[4], (long long)both[0], (long long)both[1], (long long)both[2]);
       printf("SW seed %llu far nodes: rock lost in the last step's 3 sweeps, sum m %lld, in the closing 8, sum m %lld; over 1 m in the last step %lld; largest %lld mm at %lld %lld\n", (unsigned long long)t.seed, (long long)lastSum / 1000, (long long)closeSum / 1000, (long long)still, (long long)far, (long long)fx, (long long)fy);
+      printf("SW seed %llu far nodes, last step: rise given sum m %lld, net fall over the step sum m %lld\n", (unsigned long long)t.seed, (long long)riseSum / 1000, (long long)netSum / 1000);
       printf("SW largest at %lld %lld\n", (long long)(m.i0 + (int64_t)(at % W)) * 10, (long long)(m.j0 + (int64_t)(at / W)) * 10);
       for (int v = -3; v <= 3; ++v) { printf("SW y%+d:", v); for (int u = -4; u <= 4; ++u) { const size_t g = at + (ptrdiff_t)v * W + u; printf(" %d/%d>%d,t%d,u%d", m.raw.h[g], m.raw.sed[g], m.h[g], m.type[g], (int)m.label[g]); } printf("\n"); }
       if (const char* f = getenv("PDUMP")) { FILE* q = fopen(f, "wb"); const int32_t head[4] = { (int32_t)t.i0, (int32_t)t.j0, t.w, t.h }; fwrite(head, 4, 4, q); for (int y = 0; y < t.h; ++y) fwrite(&m.h[(size_t)(m.by + y) * W + m.bx], 4, t.w, q); for (int y = 0; y < t.h; ++y) fwrite(&m.type[(size_t)(m.by + y) * W + m.bx], 1, t.w, q); fclose(q); } fflush(stdout); }
