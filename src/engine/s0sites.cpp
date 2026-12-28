@@ -8686,11 +8686,12 @@ struct Scene {
 };
 swe::ColumnRock Roofed(int i, int j) { return { i, j, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } }; }
 swe::ColumnRock Open(int i, int j, int64_t bed = 4 * kM) { return { i, j, { { 0, bed } } }; }
-// the water under the roof of columns [i0, i1] at j: the least and the most
-std::array<int64_t, 2> Under(const Site& s, int i0, int i1, int j, bool cellarWater) {
+// the water of columns [i0, i1] at j (with what a cellar holds): the least and the most. Full under a lake: 3 m over the roof and 2 m
+// in the room
+std::array<int64_t, 2> Under(const Site& s, int i0, int i1, int j) {
     std::array<int64_t, 2> r{ INT64_MAX, 0 };
     for (int i = i0; i <= i1; ++i) {
-        const int64_t um = cellarWater ? s.cellarUm(i, j) : s.waterUm(i, j);
+        const int64_t um = s.waterUm(i, j) + s.cellarUm(i, j);
         r = { std::min(r[0], um), std::max(r[1], um) };
     }
     return r;
@@ -8709,11 +8710,12 @@ TEST(S0Sites, PiecesTunnelAcrossAPieceEdgeFills) {
         r.run(20);
         r.dig({ Open(5, 30) });
         r.run(2000);
-        const auto a = Under(r.s, 6, 7, 30, true), b = Under(r.s, 8, 15, 30, true), c = Under(r.s, 16, 20, 30, true);
-        std::printf("[ s0 pieces ] tunnel, tile %d margin %d: under the roof x 6..7 %lld..%lld um, x 8..15 %lld..%lld, x 16..20 %lld..%lld\n",
+        const auto a = Under(r.s, 6, 7, 30), b = Under(r.s, 8, 15, 30), c = Under(r.s, 16, 20, 30);
+        std::printf("[ s0 pieces ] tunnel, tile %d margin %d: water x 6..7 %lld..%lld um, x 8..15 %lld..%lld, x 16..20 %lld..%lld\n",
                     z.tile, z.margin, (long long)a[0], (long long)a[1], (long long)b[0], (long long)b[1], (long long)c[0], (long long)c[1]);
         r.print("tunnel", z);
         EXPECT_EQ(r.s.massErrorUm(), 0);
+        EXPECT_GT(c[0], 4 * kM) << "full to the far end";
         EXPECT_NEAR(c[0], a[1], kM / 100) << "the far end's level is the near end's";
     }
 }
@@ -8731,7 +8733,7 @@ TEST(S0Sites, PiecesDryTunnelTakesAPourAcrossAPieceEdge) {
         r.run(20);
         for (int n = 0; n < 40; ++n) { r.s.pourUm(5, 30, kM / 2); r.run(10); }
         r.run(1600);
-        const auto a = Under(r.s, 6, 7, 30, false), b = Under(r.s, 8, 15, 30, false), c = Under(r.s, 16, 20, 30, false);
+        const auto a = Under(r.s, 6, 7, 30), b = Under(r.s, 8, 15, 30), c = Under(r.s, 16, 20, 30);
         std::printf("[ s0 pieces ] dry tunnel, tile %d margin %d: water x 6..7 %lld..%lld um, x 8..15 %lld..%lld, x 16..20 %lld..%lld\n",
                     z.tile, z.margin, (long long)a[0], (long long)a[1], (long long)b[0], (long long)b[1], (long long)c[0], (long long)c[1]);
         r.print("dry tunnel", z);
@@ -8753,11 +8755,12 @@ TEST(S0Sites, PiecesRoofedRoomAcrossAPieceEdgeFills) {
         r.run(20);
         r.dig({ Open(30, 29) });
         r.run(2000);
-        const auto a = Under(r.s, 31, 31, 29, true), c = Under(r.s, 32, 35, 29, true);
-        std::printf("[ s0 pieces ] room, tile %d margin %d: under the roof x 31 %lld um, x 32..35 %lld..%lld\n", z.tile, z.margin,
+        const auto a = Under(r.s, 31, 31, 29), c = Under(r.s, 32, 35, 29);
+        std::printf("[ s0 pieces ] room, tile %d margin %d: water x 31 %lld um, x 32..35 %lld..%lld\n", z.tile, z.margin,
                     (long long)a[0], (long long)c[0], (long long)c[1]);
         r.print("room", z);
         EXPECT_EQ(r.s.massErrorUm(), 0);
+        EXPECT_GT(c[0], 4 * kM) << "full across the edge";
         EXPECT_NEAR(c[0], a[1], kM / 100);
     }
 }
@@ -8768,22 +8771,27 @@ TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
     for (const Sizes z : kSizes) {
         SCOPED_TRACE(z.tile * 10 + z.margin);
         Scene r(z, 3);
-        int64_t worst = 0;
-        auto level = [&](int i, int j) { return r.s.window()->bedUm(i, j) + r.s.window()->columnWaterUm(i, j); };
-        auto watch = [&](int n) {
-            for (int k = 0; k < n; ++k) {
-                r.run(1);
-                for (int i = 20; i < 44; ++i) worst = std::max<int64_t>(worst, std::llabs(level(i, 30) - level(i + 1, 30)));
+        auto level = [&](int i) { return r.s.window()->bedUm(i, 30) + r.s.window()->columnWaterUm(i, 30); };
+        // every 100 ticks: the lake's lowest and highest column of the row through the dig, and the largest step between neighbours
+        auto report = [&](const char* when, int n) {
+            for (int k = 0; k < n; k += 100) {
+                r.run(100);
+                int64_t lo = INT64_MAX, hi = 0, step = 0;
+                int at = 0;
+                for (int i = 20; i < 45; ++i) {
+                    lo = std::min(lo, level(i));
+                    hi = std::max(hi, level(i));
+                    if (std::llabs(level(i) - level(i + 1)) > step) { step = std::llabs(level(i) - level(i + 1)); at = i; }
+                }
+                std::printf("[ s0 pieces ] widened dig, tile %d margin %d, %s + %d: levels %lld..%lld um, largest step %lld at x %d, "
+                            "boxes %d\n", z.tile, z.margin, when, k + 100, (long long)lo, (long long)hi, (long long)step, at,
+                            r.s.window()->boxCount());
             }
         };
         r.dig({ Open(30, 30, 7 * kM), Open(31, 30, 7 * kM) });
-        watch(200);
+        report("dug", 300);
         r.dig({ Open(32, 30, 7 * kM) });
-        watch(1800);
-        int64_t lo = INT64_MAX, hi = 0;
-        for (int i = 20; i < 45; ++i) { lo = std::min(lo, level(i, 30)); hi = std::max(hi, level(i, 30)); }
-        std::printf("[ s0 pieces ] widened dig, tile %d margin %d: largest step between neighbours %lld um, at the end %lld..%lld um\n",
-                    z.tile, z.margin, (long long)worst, (long long)lo, (long long)hi);
+        report("widened", 1800);
         r.print("widened dig", z);
         EXPECT_EQ(r.s.massErrorUm(), 0);
     }
