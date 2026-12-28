@@ -630,6 +630,36 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     EXPECT_EQ(up, 0u) << "the bed rises against the flow";
 }
 
+// (#2516, seed 1234) A kElsewhere node inside the moved box beside the river's end kept the old channel's bed cut
+// (area 19441 at 11310 18980) and went under 0, so its side stream's water (1683) was dropped and the moved river
+// ended upright beside it. The 100 mm floor kStream and kRiver already have applies there too; the stayed river's
+// bed at 11330 18990 keeps its cut.
+TEST(Stack, WeatherKeepsElsewhereInsideTheMovedBoxAboveTheSea) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 1234;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 12720; mv.atY = 17620;
+    FineErosion m; m.s.river = 1; m.s.box = 5000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; ASSERT_TRUE(m.load(in, c)); m.run();
+    MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
+    std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]);
+    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
+    struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
+    Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };
+    list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
+    const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
+    const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
+    // (11310, 18980) on 5 m nodes: the floor holds it at or over 100 mm, under its stream's level
+    EXPECT_GE(after.at(2262, 3796), 100) << "the old channel's cut put a kElsewhere node under 0 beside the moved river";
+    EXPECT_LT(after.at(2262, 3796), 1683) << "the node is no longer under its stream's level";
+    EXPECT_EQ(before.at(1131, 1898), 1383) << "the pass left the node at 1383 mm, the floor only stops the weather cut";
+    // (11330, 18990) on 5 m nodes: the stayed river keeps its bed, cut over 0.3 m as before
+    EXPECT_LT(wear.at(2266, 3798), -300) << "the stayed river lost its bed";
+    EXPECT_LT(after.at(2266, 3798), before.at(1133, 1899)) << "the stayed river's node was not cut";
+}
+
 // The export's upright-water check on made-up ground: a hollow under 0 m is no sea, and steps between wet nodes are counted on their own.
 TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
