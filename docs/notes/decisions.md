@@ -2555,3 +2555,16 @@ The user saw the pictures and clips and answered seven questions.
   Outside the unit, and for lakes, nothing changes. Known cost: it no longer notices a hollow closed off only by water that is missing from the result.
 - Reason: five seeds at 99, 100 and 101 river steps gave 0 dry nodes with the cured river mouths and were red in every run without the cure, while the
   old count swung with the number of steps and reported flat ground as pits.
+
+## Graphics card trial for the bake; side work of S0 and terrain on local lanes (user, 2026-12-27, 18:32 and 21:47 CST, #2516, #4176)
+- Trial, user, 18:32: "Try the graphics card trial as well, I imagine if done properly, it could be multiple times faster." This replaces the condition
+  that the card is only tried if it beats the CPU by 10 %. Planner's stop rule, revertible: it ends if the bits differ or if the moved part, copies
+  included, stays slower than the CPU at 8 threads on the mid machine after one round of finding the cause.
+- Asked: "Should I give the local lanes the S0 and terrain side work from the list, as drafts only, and ask Infra to keep them running through the
+  pause?" User, 21:47: "Yes. Have the infra session adjust the # of coordinator lanes and how the tasks are split up based on our capacity".
+  - Local lanes may take: terrain checks (cut-off river mouths, square banks, plants in water), the depth of side streams from their flow, test worlds
+    for lake and mine depths, save and load tests for the new water. Drafts only; Claude reviews them before anything is pushed or merged.
+  - Stays on Claude: the final water solver and its joins to the 2D water, the 3D water in small pieces, erosion rules, river shapes, graphics card
+    code, and judging pictures and results.
+  - For these pieces it replaces "S0-default work stays on Claude" and the Claude-only rule for the terrain lane. The local lanes on them go on when
+    the Claude lanes pause at about 95 % usage. Infra sets the number of local lanes and the split.
