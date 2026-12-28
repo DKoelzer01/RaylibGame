@@ -141,6 +141,38 @@ public:
         one(own.data(), n);
     }
     std::function<void(double)> each;       // after every substep, with its length
+    // (14053 b, measuring) the side faces of one column: what each side feels, speed, water, and what sets the weight
+    std::function<void()> atFaces;          // faces solved, transfers made, fills and fc still the substep's start
+    struct SideSum { double um = 0, s = 0, sLo = 1e30, sHi = -1e30; int64_t subs = 0, ord = 0, noAir = 0, noDry = 0; };
+    std::map<std::array<int, 3>, SideSum> sides;                                               // (k, face 0..3, 0)
+    void seeSides(int i, int j, int kLo, int kHi, bool print) {
+        static const char* const nm[4] = { "-x", "+x", "-y", "+y" };
+        for (int k = kHi; k >= kLo; --k) {
+            const size_t me = at(i, j, k);
+            if (sol[me]) continue;
+            auto cellS = [&](size_t e, double zb) {
+                char t[120];
+                const double felt = lvl.empty() || sol[e] ? 0 : lvl[e] ? Y[e] : std::max(levelFelt(e), zb) + Y[e];
+                std::snprintf(t, sizeof t, "f %.3f %s%s %s Y %.3f felt %.3f", f[e] * 1e-6, sup[e] ? "sup" : "unsup", air[e] ? " AIR" : "", lvl[e] ? "level" : "press", Y[e] * 1e-6, felt * 1e-6);
+                return std::string(t);
+            };
+            if (print) std::printf("[ F ]  layer %d own: %s | floor v %+.3f T %+.4f m, top v %+.3f T %+.4f m\n", k, cellS(me, sh[me]).c_str(), us[2][me], T[2][me] * 1e-6, us[2][me + st[2]], T[2][me + st[2]] * 1e-6);
+            for (int fc_ = 0; fc_ < 4; ++fc_) {
+                const int a = fc_ / 2;
+                const size_t c = fc_ % 2 ? me + st[a] : me, b = c - st[a], o = fc_ % 2 ? c : b;
+                if (shut(a, c) || (f[b] == 0 && f[c] == 0 && T[a][c] == 0)) continue;
+                const double in = (fc_ % 2 ? -1.0 : 1.0) * us[a][c], um = (fc_ % 2 ? -1.0 : 1.0) * (double)T[a][c];   // + : into the column
+                const size_t donor = us[a][c] > 0 ? b : c;
+                const double w = us[a][c] > 0 ? wp[a][c] : wm[a][c];
+                SideSum& z = sides[{ k, fc_, 0 }];
+                ++z.subs; z.um += um; z.s += in; z.sLo = std::min(z.sLo, in); z.sHi = std::max(z.sHi, in);
+                const char* rule = w > 0 ? "ordinary" : air[donor] ? "NONE: donor is falling water (air)" : "NONE: donor has nothing over the lip";
+                if (w > 0) ++z.ord; else if (air[donor]) ++z.noAir; else ++z.noDry;
+                if (print) std::printf("[ F ]   %s other: %s | kap %.3f wp %.3f wm %.3f | v in %+.3f (without new pressure %+.3f) water in %+.5f m | %s\n",
+                                       nm[fc_], cellS(o, zbOf(a, c)).c_str(), kap[a][c], wp[a][c], wm[a][c], in, (fc_ % 2 ? -1.0 : 1.0) * s0[a][c], um * 1e-6, rule);
+            }
+        }
+    }
     // (14015 p.2) the worst substep that stopped at the sweep limit, as it stood before its first sweep
     bool keepWorst = false;
     bool fixedSys = true;                    // (14019 p.2) false: the sweeps of before, for the dumps only
@@ -856,6 +888,7 @@ public:
                 if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
             }
         }
+        if (atFaces) atFaces();
         advect();
         movePieces(dt);
         if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
@@ -1983,6 +2016,16 @@ TEST(Swe3C, Mine42) {
     double hi5 = -1e9; int hiX = 0, hiY = 0; int64_t hiT = 0;
     std::vector<int64_t> deepT; std::vector<std::vector<std::array<int, 2>>> deepC;
     double rise2 = 0, prev2 = c.energy() + c.travelBook();
+    const bool sideLook = std::getenv("MINE42_SIDE") != nullptr;   // (14053 b) ticks 50..119 = 1.25..2.98 s
+    int64_t lastSeen = -1;
+    if (sideLook) c.atFaces = [&] {
+        const int64_t t = st.tick + 1;
+        if (t < 50 || t > 119) return;
+        const bool first = t != lastSeen && (t == 50 || (t - 50) % 10 == 0 || t == 119);
+        lastSeen = t;
+        if (first) std::printf("[ F ] tick %lld (%.3f s), first substep; start level in layer %d\n", (long long)t, t * 0.025, (int)z0);
+        c.seeSides(-kMx, -kMy, std::max(0, (int)z0 - 13), std::min(nz - 1, (int)z0 + 1), first);
+    };
     while (st.tick < ticks && !out) {
         std::shared_ptr<CBox> before;
         if (alone) { before = std::make_shared<CBox>(c); before->worstSub.reset(); before->keepWorst = false; }
@@ -2035,6 +2078,12 @@ TEST(Swe3C, Mine42) {
     ASSERT_EQ(std::fwrite(&st, sizeof st, 1, o), 1u);
     c.io(o, true);
     std::fclose(o);
+    for (const auto& q : c.sides) {
+        static const char* const nm[4] = { "-x", "+x", "-y", "+y" };
+        const CBox::SideSum& z = q.second;
+        std::printf("[ G ] layer %d face %s, %lld substeps with water: ordinary %lld, donor is air %lld, donor nothing over lip %lld; v in mean %+.3f (%+.3f..%+.3f) m/s; water in %+.4f m\n",
+                    q.first[0], nm[q.first[1]], (long long)z.subs, (long long)z.ord, (long long)z.noAir, (long long)z.noDry, z.s / z.subs, z.sLo, z.sHi, z.um * 1e-6);
+    }
     { const CBox::Films& h = c.films;
       std::printf("[ H ] hanging films, %lld ticks since the break: ticks with any %lld, cells per tick mean %.2f most %lld, water per tick mean %.3f most %.3f m3 (of %.0f); fastest floor face %.2f, face above %.2f m/s\n",
                   (long long)h.ticks, (long long)h.withAny, (double)h.cellTicks / std::max<int64_t>(1, h.ticks), (long long)h.mostCells, h.um * 1e-6 / std::max<int64_t>(1, h.ticks), h.mostUm * 1e-6, c.total() * 1e-6, h.vFloor, h.vAbove);
