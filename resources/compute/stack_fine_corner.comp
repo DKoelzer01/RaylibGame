@@ -7,6 +7,8 @@ void main() {
     int g = int(at[n]); uint q = flow[g]; int k = int(q & 15u) - 1; if (q >> 31 == 0u || k < 4) return;
     int ka = DX[k] > 0 ? 0 : 1, kb = DY[k] > 0 ? 2 : 3, a = g + nb(ka), b = g + nb(kb); uint l = links[n];
     if ((l >> ka & 1u) == 0u || (l >> kb & 1u) == 0u) return;
-    int za = z[a], zb = z[b]; bool first = za != zb ? za < zb : a < b;
-    if ((l >> (8 + (first ? ka : kb)) & 1u) == 0u && min(za, zb) > z[g]) atomicMin(dig[first ? a : b], z[g]);
+    int za = z[a], zb = z[b], own = z[g]; // plain steps: NVIDIA's compiler fails on the choice inside atomicMin's place
+    int side = a, bit = 8 + ka, low = za;
+    if (zb < za || (zb == za && b < a)) { side = b; bit = 8 + kb; low = zb; }
+    if ((l >> bit & 1u) == 0u && low > own) atomicMin(dig[side], own);
 }
