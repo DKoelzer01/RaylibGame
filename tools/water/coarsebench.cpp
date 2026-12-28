@@ -258,7 +258,7 @@ State Pool(int n, int depth) {
 
 // All systems one box solves in a substep, in order. loose > 0: a round is first solved to that leftover; only if nothing is left to
 // decide (or it is the third) is it carried on to opt.tol, and then decided again. No state is kept from one substep to the next.
-struct Job { swe::CoarseSystem s; double tol; bool on = false; };   // on: goes on from the pressures the job before ended with
+struct Job { swe::CoarseSystem s; double tol; };
 struct Plan { std::vector<Job> jobs; swe::CoarseSystem end; int rounds = 0, cg = 0; bool ok = true; size_t cells = 0; };
 Plan Record(const State& st, double loose) {
     Substep b(st); swe::CoarseSolver s; Plan p;
@@ -270,7 +270,7 @@ Plan Record(const State& st, double loose) {
         auto r = s.solve(b.y, p.jobs.back().tol); p.ok &= r.ok; p.cg += r.rounds; p.end = b.y; p.cells = r.cells;
         int left = round < 2 ? b.decide() : 0;
         if (!tight && left == 0) {
-            p.jobs.push_back({ b.y, opt.tol, true });
+            p.jobs.push_back({ b.y, opt.tol });
             r = s.solve(b.y, opt.tol); p.ok &= r.ok; p.cg += r.rounds; p.end = b.y; left = b.decide();
         }
         if (left == 0) break;
