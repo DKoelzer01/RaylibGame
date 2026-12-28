@@ -918,6 +918,13 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
     if (k < r.runs[roof + 1]) {
         if (k > r.runs[roof]) r.runs[roof + 1] = k;
         else if (k - 1 > floorK) { r.runs[roof] = k - 1; r.runs[roof + 1] = k; }
+    } else if (k > r.runs[roof + 1]) {
+        // (#6551) a bed raised over the roof run leaves rock between the roof and the bed, so the roof run reaches the bed
+        r.runs[roof + 1] = k;
+        while (roof + 3 < (int)r.runs.size() && r.runs[roof + 2] <= k) {
+            r.runs[roof + 1] = std::max(r.runs[roof + 1], r.runs[roof + 3]);
+            r.runs.erase(r.runs.begin() + roof + 2, r.runs.begin() + roof + 4);
+        }
     }
     cellarRock(q, r, r.runs[roof + 1]);
 }
