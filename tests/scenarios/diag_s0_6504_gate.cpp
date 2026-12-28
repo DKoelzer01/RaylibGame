@@ -115,6 +115,7 @@ struct State {
     int view = 0;
     double viewT = -1;
     bool resumed = false, stop = false;
+    double floorRadiusR = 0; // (#6504, throwaway) the planet's radius, for CurPrint
 } g;
 
 // (14092 p.5) RAYLIBGAME_6504_RUN=<dir>: state saved there, and gone on from in the next process
@@ -229,8 +230,65 @@ void LookAtHole(ScenarioCtx& c, bool up) {
     Weather_Force((int)WeatherKind::Clear);
 }
 
+// (#6504, board 14403; throwaway) RAYLIBGAME_6504_CUR=1: the currents of the columns x -14..15, y -12..11 from the hole
+void CurPrint() {
+    static const bool on = std::getenv("RAYLIBGAME_6504_CUR") != nullptr;
+    if (!on) return;
+    s0world::Wait();
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->view().now || !w->site() || !w->site()->window() || g.digWin < 0) return;
+    static long long last = -1;
+    static bool first = true;
+    const long long t = WindowTick(), since = t - g.digWin;
+    if (t == last) return;
+    last = t;
+    const s0snap::Snapshot& s = *w->view().now;
+    const s0sites::Site& site = *w->site();
+    const int W = w->view().window, ox = site.originX(), oy = site.originY();
+    const double floorNow = (double)w->view().floorRadius - (g.floorRadiusR);
+    constexpr int X0 = -14, X1 = 15, Y0 = -12, Y1 = 11, NX = X1 - X0 + 1, NY = Y1 - Y0 + 1;
+    struct C { bool wet = false; float vx = 0, vy = 0, surf = 0, depth = 0; int box = 0; } c[NY][NX];
+    double sum = 0, mx = 0, surfSum = 0;
+    int n = 0, over5 = 0, pairs = 0, opposed = 0, boxed = 0, atX = 0, atY = 0;
+    for (int dy = Y0; dy <= Y1; ++dy)
+        for (int dx = X0; dx <= X1; ++dx) {
+            const int x = g.kI + dx - ox, y = g.kJ + dy - oy;
+            if (x < 0 || y < 0 || x >= W || y >= W) continue;
+            const s0snap::Column& a = s.col[(size_t)y * W + x];
+            if (std::isnan(a.surfM) || a.depthM <= 0) continue;
+            C& q = c[dy - Y0][dx - X0];
+            q = { true, a.velX, a.velY, (float)(floorNow + a.surfM - g.level), a.depthM, (int)a.box };
+            const double v = std::hypot(a.velX, a.velY);
+            sum += v, surfSum += q.surf, ++n, over5 += v > 0.05, boxed += q.box;
+            if (v > mx) mx = v, atX = dx, atY = dy;
+        }
+    for (int y = 0; y < NY; ++y)
+        for (int x = 0; x < NX; ++x)
+            for (const C* o : { x + 1 < NX ? &c[y][x + 1] : nullptr, y + 1 < NY ? &c[y + 1][x] : nullptr }) {
+                const C& q = c[y][x];
+                if (!o || !q.wet || !o->wet || std::hypot(q.vx, q.vy) <= 0.05f || std::hypot(o->vx, o->vy) <= 0.05f) continue;
+                ++pairs, opposed += q.vx * o->vx + q.vy * o->vy < 0;
+            }
+    printf("P6504V since %lld wet %d box %d mean %.4f max %.4f at %d,%d over5cm %d fastpairs %d opposed %d surfmean %.4f origin %d %d\n", since, n, boxed,
+           n ? sum / n : 0.0, mx, atX, atY, over5, pairs, opposed, n ? surfSum / n : 0.0, ox, oy);
+    static const long long marks[] = { 1620, 2800, 4000 };
+    static size_t next = 0;
+    bool full = first;
+    first = false;
+    while (next < 3 && since >= marks[next]) full = full || since < marks[next] + 40, ++next;
+    if (full)
+        for (int dy = Y0; dy <= Y1; ++dy)
+            for (int dx = X0; dx <= X1; ++dx) {
+                const C& q = c[dy - Y0][dx - X0];
+                printf("P6504U since %lld col %d %d wet %d surf %.4f depth %.3f vx %+.4f vy %+.4f box %d\n", since, dx, dy, (int)q.wet, q.surf, q.depth, q.vx, q.vy, q.box);
+            }
+    std::fflush(stdout);
+}
+
 // drawn: solver floor + simulated water over 1 m, else the counted water over the true bed. depth: true bed + simulated + counted.
 void Measure(ScenarioCtx& c, bool print) {
+    g.floorRadiusR = c.field->radius;
+    CurPrint();
     s0world::Wait();
     const s0world::World* w = s0world::Active();
     if (!w || !w->view().now || !w->site() || !w->site()->window()) return;
@@ -684,6 +742,9 @@ SCENARIO("diag/s0-6504-gate") {
         printf("D6504G start seed %u: %s; only %d; hole col (%d,%d) bed %.2f level %.2f depth %.2f; player %.1f m off horizontally, %.1f m over the level; window %d origin (%d,%d) layers %d floor %.2f tick %d\n",
                c.body->seed, g.p.what.c_str(), (int)s0world::Only(), g.kI, g.kJ, g.bed, g.level, g.level - g.bed, off,
                Vector3Length(eye) - f.radius - (float)g.level, W, ox, oy, g.reg.layers, g.floorM, Tick());
+        const char* roomsS = std::getenv("RAYLIBGAME_6504_ROOMSAT"); // (board 14338) throwaway
+        if (roomsS && WindowTick() < std::atoll(roomsS)) return false;
+        printf("P6504E rooms at window tick %lld\n", WindowTick());
         Measure(c, true);
         Picture(c, "0before");
         g.mark0 = Tick();
@@ -697,14 +758,17 @@ SCENARIO("diag/s0-6504-gate") {
         const s0world::World* w = s0world::Active();
         const int n = Tick() - g.mark0;
         c.waitingFor("the sealed rooms");
-        if (n < 200 || (n < 800 && w->waitingBlocks() > 0)) return false;
+        if (const char* at = std::getenv("RAYLIBGAME_6504_ROOFAT")) {
+            if (WindowTick() < std::atoll(at)) return false;
+        } else if (n < 200 || (n < 800 && w->waitingBlocks() > 0))
+            return false;
         printf("D6504G pre-dig peak: drawn %.2f depth %.2f after %d ticks\n", g.drawnPeak, g.depthPeak, n);
         g.drawnPeak = g.depthPeak = -1e9;
         g.firstDrawn = g.lastDrawn = g.firstDepth = g.lastDepth = -1;
         s0world::Wait();
         g.digWin = WindowTick();
         printf("D6504G dig at window tick %lld; hole column in the window: %d,%d\n", g.digWin, g.kI - w->site()->originX(), g.kJ - w->site()->originY());
-        Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
+        if (!std::getenv("RAYLIBGAME_6504_NODIG")) Dig(c, 1.0f, 0.0f, 2.0f); // the roof broken open
         return true;
     });
     s.step("after", 2800.0, [](ScenarioCtx& c) {
