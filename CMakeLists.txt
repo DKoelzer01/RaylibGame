@@ -403,3 +403,8 @@ if(RAYLIBGAME_RELEASE_BUILD)
         target_compile_definitions(game_tests PRIVATE RAYLIBGAME_RELEASE_BUILD=1)
     endif()
 endif()
+
+# DIAG (#6551), this branch only: line numbers for the crash
+if(NOT MSVC)
+  set_source_files_properties(src/engine/swe3d_cproto.cpp PROPERTIES COMPILE_OPTIONS -g)
+endif()

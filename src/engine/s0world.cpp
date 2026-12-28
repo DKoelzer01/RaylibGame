@@ -5906,7 +5906,31 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
 }
 
 // DIAG (#6551): measure only, not for merge
+// DIAG (#6551), this branch only: where the floating point exception is raised.
+#ifndef _WIN32
+#include <csignal>
+#include <execinfo.h>
+#include <unistd.h>
+#include <cstdio>
+namespace {
+inline void Diag6551Fpe(int, siginfo_t* info, void*) {
+    char b[128];
+    const int n = std::snprintf(b, sizeof b, "D6551F SIGFPE si_code %d (1 = integer divide by zero, 2 = integer overflow) at %p\n", info->si_code, info->si_addr);
+    if (write(2, b, (size_t)n) < 0) _exit(137);
+    void* bt[40];
+    backtrace_symbols_fd(bt, backtrace(bt, 40), 2);
+    _exit(136);
+}
+}
+#endif
+
 TEST(S0World, Diag6551) {
+#ifndef _WIN32
+    struct sigaction sa = {};
+    sa.sa_sigaction = Diag6551Fpe;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGFPE, &sa, nullptr);
+#endif
     const OnlyEnv only;
     struct V { int lake; bool tunnel; bool pour; };
     const std::vector<V> allCases = { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } };
