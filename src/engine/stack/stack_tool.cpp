@@ -394,8 +394,9 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
             for (int64_t y = 5750; y <= 5950; y += 25) for (int64_t x = 10375; x <= 10575; x += 25) most = std::max(most, r.fields.at("rivers25.lake").at(x / 25, y / 25));
             EXPECT_LT(most, 3000) << "a hollow below the fall";
         }
-        MovingSettings mv; mv.steps = 100; mv.atX = p.x; mv.atY = p.y;
-        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = p.x; m.s.atY = p.y;
+        MovingSettings mv; mv.atX = p.x; mv.atY = p.y;
+        FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.atX = p.x; m.s.atY = p.y;
+        GameRiverPass(mv, m.s);
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
