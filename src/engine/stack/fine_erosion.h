@@ -642,13 +642,8 @@ struct FineErosion {
         auto wetSide = [&](int y, int32_t* wet, const int32_t* ask) { // see SweepBody
             for (int32_t q = shoreFrom[y]; q < shoreFrom[y + 1]; ++q) {
                 const int32_t c = shore[q], asks = ask ? ask[c % w] : 0; if (ask && !asks) continue;
-                const int64_t deep = lo[c]; int64_t v = 0;
-                for (int k = 0; k < 8; ++k) {
-                    const int64_t f = (int64_t)z[c] - z[c + nb[k]]; if (ty[c + nb[k]] != kOut || f <= 0) continue;
-                    const int64_t loose = deep ? shed(f, soilStand, (int64_t)soil[c], k, s.bend, rm[c]) : 0; if (deep && !ask) { v -= loose; continue; }
-                    const int64_t bare = f <= deep ? 0 : shed(f - deep, stand[c], crp[c], k, s.bend, rm[c]); v -= ask ? loose * deep / asks + bare * (asks - deep) / asks : bare;
-                }
-                wet[c % w] = (int32_t)v;
+                int64_t fall[8]; for (int k = 0; k < 8; ++k) fall[k] = ty[c + nb[k]] == kOut ? (int64_t)z[c] - z[c + nb[k]] : 0;
+                wet[c % w] = WetGives(fall, lo[c], asks, soilStand, (int64_t)soil[c], stand[c], crp[c], s.bend, rm[c]);
             }
         };
         std::vector<int32_t> outs(quick ? 0 : N * 8, 0); // the plain sweep's: what each node gives to its eight
@@ -930,6 +925,19 @@ struct FineErosion {
             const int64_t bare = fall[q] <= deep ? 0 : rock(fall[q] - deep, q);
             out[q] = (int32_t)(deep ? soil[q] * deep / asks + bare * (asks - deep) / asks : bare);
         }
+    }
+
+    // What a node with water beside it gives to the water in one of fine10's sweeps, 0 and less: the shares of Shares, added up, for
+    // SweepBody's `wet`. fall: how far the water lies below it, 0 and less on every link that is not to water. asks 0: the first pass,
+    // by the node's top ground (loose where any lies there, else rock); over 0: the node is short, what it asks for as loose ground in all.
+    static int32_t WetGives(const int64_t (&fall)[8], int64_t deep, int64_t asks, int64_t soilStand, int64_t soilCreep, int64_t stand, int64_t creep, int bend, int32_t rim) {
+        int64_t v = 0;
+        for (int k = 0; k < 8; ++k) {
+            const int64_t f = fall[k]; if (f <= 0) continue;
+            const int64_t loose = deep ? shed(f, soilStand, soilCreep, k, bend, rim) : 0; if (deep && !asks) { v -= loose; continue; }
+            const int64_t bare = f <= deep ? 0 : shed(f - deep, stand, creep, k, bend, rim); v -= asks ? loose * deep / asks + bare * (asks - deep) / asks : bare;
+        }
+        return (int32_t)v;
     }
 
     // The closing sweeps' ground, w x d nodes. stand, creep: of the ROCK; the loose ground's are one number each.

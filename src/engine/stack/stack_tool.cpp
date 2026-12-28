@@ -148,7 +148,7 @@ TEST(Stack, FineErosionSameBits) {
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
 // The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
 TEST(Stack, SweepRowsAsGive) {
-    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D; int kinds[3] = {};
+    const int was = SweepVectors(), W = 61, D = 47; const size_t N = (size_t)W * D; int kinds[3] = {}, shortShore = 0;
     for (int run = 0; run < 24; ++run) {
         auto any = [&](size_t c, int what, int64_t most) { return (int32_t)(((uint64_t)Hash32((uint64_t)run * 1000003 + c * 16 + what) * (uint64_t)most) >> 32); };
         const int64_t relief[4] = { 300, 6000, 60000, 6000000 }; const int bend = run % 3 ? 110 : 150;
@@ -180,9 +180,10 @@ TEST(Stack, SweepRowsAsGive) {
             for (size_t o = 0; o < N; o += W) for (int k = 0; k < 2; ++k) SweepReady(W, bend, stand.data() + o, creep.data() + o, k, given.most[k].data() + o, given.all[k].data() + o, given.part[k].data() + o, given.creep.data() + o);
             Sweep(SweepField{ W, D, bend, tag.data(), top.data(), &given, (int32_t)soilStand, soil.data() }, to.data(), loose.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < D ? W : 0; }, [&](int y, int32_t* wet, const int32_t* ask) {
                 for (int x = 1; x < W - 1; ++x) {
-                    const size_t c = (size_t)y * W + x; if (type[c] < 2 || (ask && !ask[x])) continue; int64_t v = 0;
-                    for (int k = 0; k < 8; ++k) if (type[c + (ptrdiff_t)dy[k] * W + dx[k]] == 1) v -= ask ? outs[c * 8 + k] : z[c] <= z[c + (ptrdiff_t)dy[k] * W + dx[k]] ? 0 : by(c, (int64_t)z[c] - z[c + (ptrdiff_t)dy[k] * W + dx[k]], k, lo[c] ? soilStand : stand[c], lo[c] ? (int64_t)soil[c] : creep[c]);
-                    wet[x] = (int32_t)v;
+                    const size_t c = (size_t)y * W + x; if (type[c] < 2 || (ask && !ask[x])) continue; int64_t fall[8];
+                    for (int k = 0; k < 8; ++k) { const size_t o = c + (ptrdiff_t)dy[k] * W + dx[k]; fall[k] = type[o] == 1 ? (int64_t)z[c] - z[o] : 0; }
+                    wet[x] = FineErosion::WetGives(fall, lo[c], ask ? ask[x] : 0, soilStand, (int64_t)soil[c], stand[c], creep[c], bend, rim[c]); // work()'s own
+                    shortShore += ask && wet[x] < 0;
                 }
             });
             EXPECT_EQ(to, want) << "run " << run << " vectors " << vectors;
@@ -190,6 +191,28 @@ TEST(Stack, SweepRowsAsGive) {
         }
     }
     for (const int n : kinds) EXPECT_GT(n, 5000); // bare rock, soil enough, too little soil
+    EXPECT_GT(shortShore, 1000);                  // and nodes with water beside them and too little soil
+    // By hand: one node 30 m over the only ground beside it (straight), no creep, loose ground stands 6 m a node, rock 14 m. A sweep
+    // takes an eighth of what stands over that. As loose ground it asks for (30000 - 6000) / 8 = 3000 mm.
+    //   bare: (30000 - 14000) / 8 = 2000.  4 m of soil: the 3000 it asks for.  0.8 m: the 800, and of the rock under it, which falls
+    //   29200, (29200 - 14000) / 8 = 1900 by the 2200 of 3000 the soil did not meet, 1393: 2193 in all. (Before: 3000.)
+    // The ground below is land that takes it, or water: the node loses the same.
+    for (const auto& [soilThere, gives] : { std::pair<int, int>{ 0, 2000 }, { 4000, 3000 }, { 800, 2193 } }) for (const bool water : { false, true }) for (int vectors = 0; vectors <= was; ++vectors) {
+        SweepVectors() = vectors;
+        const int w = 12, d = 5; const size_t n = (size_t)w * d, c = 2 * w + 5, o = c + 1;
+        std::vector<int32_t> z(n + kSweepPad, 0), lo(z), tag(z), stand(n, 14000), creep(n, 0), top(n + kSweepPad, INT32_MAX); std::vector<double> soil(n + kSweepPad, 0);
+        z[c] = 30000; lo[c] = soilThere; tag[c] = 3; tag[o] = water ? 0 : 3;
+        SweepRows rows(w); SweepRow given; given.size(n + kSweepPad);
+        for (size_t at = 0; at < n; at += w) for (int k = 0; k < 2; ++k) SweepReady(w, 110, stand.data() + at, creep.data() + at, k, given.most[k].data() + at, given.all[k].data() + at, given.part[k].data() + at, given.creep.data() + at);
+        Sweep(SweepField{ w, d, 110, tag.data(), top.data(), &given, 6000, soil.data() }, z.data(), lo.data(), rows, [&](int y, int& a, int& b) { a = 0; b = y >= 0 && y < d ? w : 0; }, [&](int y, int32_t* wet, const int32_t* ask) {
+            if (!water || y != 2 || (ask && !ask[5])) return;
+            int64_t fall[8] = {}; fall[0] = 30000; // kDx, kDy: the first link is the one to o
+            wet[5] = FineErosion::WetGives(fall, soilThere, ask ? ask[5] : 0, 6000, 0, 14000, 0, 110, 0);
+        });
+        EXPECT_EQ(z[c], 30000 - gives) << "soil " << soilThere << " water " << water << " vectors " << vectors;
+        EXPECT_EQ(z[o], water ? 0 : gives) << "soil " << soilThere << " water " << water << " vectors " << vectors;
+        EXPECT_EQ(lo[c], std::max(0, soilThere - gives)) << "soil " << soilThere << " water " << water << " vectors " << vectors;
+    }
     SweepVectors() = was;
 }
 
@@ -287,8 +310,8 @@ TEST(Stack, FineLayerOfAPartIsTheSame) {
 }
 
 // Layer fine10 has the same bytes at every vector level of its sweeps (AVX2, SSE2, plain), on every machine and compiler: the
-// numbers are those of the pass before the sweeps were written for vectors (15fa4e177); height and loose ground were recorded
-// again with the closing sweeps' loose-depth rule (#6620). A change of the layer changes them.
+// numbers are those of the pass before the sweeps were written for vectors (15fa4e177), recorded again with the loose-depth rule in
+// the closing sweeps (#6620: height, loose) and in the 90 sweeps (#6635: all three). A change of the layer changes them.
 TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
     Config c = Small(256, 4, Order::Forward); c.world = { 0, 0, 16000, 16000 }; c.area = { 5000, 5000, 10000, 10000 };
     const int was = SweepVectors();
@@ -296,9 +319,9 @@ TEST(Stack, FineLayerSameBitsAtEveryVectorLevel) {
         SweepVectors() = vectors;
         const Result r = stack::Run(ThinStack(), c);
         ASSERT_TRUE(r.ok) << r.error;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x3e6cfb3811e9f147ull) << "vectors " << vectors;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0x5b95302a709e6066ull) << "vectors " << vectors;
-        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x00f6a15b2fb6fcdaull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.height"), c.area), 0x320f6dbef5286948ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.loose"), c.area), 0x3b436d97069d8dd8ull) << "vectors " << vectors;
+        EXPECT_EQ(HashIn(r.fields.at("fine10.flow"), c.area), 0x5c58a36f788bc288ull) << "vectors " << vectors;
     }
     SweepVectors() = was;
 }

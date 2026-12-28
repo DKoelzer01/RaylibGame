@@ -11,8 +11,9 @@
 // - A division of two whole numbers is one of doubles, cut off: if the number above is under 2^53, a quotient that is not whole
 //   lies further below the next whole number than the rounding reaches, so the cut-off value is the whole-number division's.
 //   Every other step on doubles here is a product or a sum of whole numbers under 2^53, so exact.
-// - Three builds of the two inner loops: plain (other machines, and what the others are tested against), SSE2 (every x86-64)
-//   and AVX2, picked at run time. All give the same bits. Written out, as the compiler did not vectorise the plain loop.
+// - The inner loops have builds of their own: plain (other machines, and what the others are tested against), SSE2 (every x86-64)
+//   and AVX2, picked at run time; the flows (SweepFlow) all three, the other loops one vector form or none beside the plain one.
+//   All give the same bits. Written out, as the compiler did not vectorise the plain loop.
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
