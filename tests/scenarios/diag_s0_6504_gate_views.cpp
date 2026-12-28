@@ -196,7 +196,8 @@ SCENARIO("diag/s0-6504-gate-views") {
         s.step(std::string("wait ") + kMarkName[k], 900.0, [k](ScenarioCtx& c) {
             Look(c, 1);
             c.waitingFor("ticks after the dig");
-            return Tick() - g.dig >= kMarks[k];
+            const char* at = std::getenv("RAYLIBGAME_6504_AT"); // the first set's tick, for a run that cannot reach 400
+            return Tick() - g.dig >= (k == 0 && at ? std::atoi(at) : kMarks[k]);
         });
         s.step(std::string("views ") + kMarkName[k], 300.0, [k](ScenarioCtx& c) { return Views(c, kMarkName[k]); });
     }
