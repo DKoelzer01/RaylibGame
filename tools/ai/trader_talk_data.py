@@ -987,11 +987,11 @@ def judge_decision(user):
 
 
 def judge_ok(out):
-    """Only an explicit yes keeps a row: a dict with ok exactly True. Unsure, unreadable or missing = drop."""
-    return isinstance(out, dict) and out.get("ok") is True
+    """Both questions must be explicit yeses: ok and takes_up exactly True. Unsure, unreadable or missing = drop."""
+    return isinstance(out, dict) and out.get("ok") is True and out.get("takes_up") is True
 
 
-def judge_messages(prompt, reply):
+def judge_messages(prompt, reply, case=None):
     decision = judge_decision(prompt["user"])
     talk = (decision or "").startswith("talk")
     extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
@@ -1002,6 +1002,9 @@ def judge_messages(prompt, reply):
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
+            "Second question: does the reply take up something the player said (their reason, joke, "
+            "the weather or time they mentioned)? Set takes_up to true only if the reply takes up something the player "
+            "really said. Never credit a reply for inventing what the player did not say.\n\n"
             + extra
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
@@ -1010,6 +1013,7 @@ def judge_messages(prompt, reply):
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(a.run, "cases.jsonl"))}
     path = os.path.join(a.run, "judge.jsonl")
     done = {(r["id"], r["attempt"]) for r in jsonl(path)}
 
@@ -1017,15 +1021,23 @@ def cmd_judge(a):
         p = prompts[r["id"]]
         if not judge_decision(p["user"]):
             return  # no stated decision: unsure, drop the row
-        out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
-        if judge_ok(out):
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
-        elif out is not None:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": False}, lock)
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=cases.get(r["id"])),
+                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}), 0.2, a.seed_base)
+        if out is not None:
+            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out),
+                          "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     rows = jsonl(path)
+    new_rows = [r for r in rows if (r["id"], r["attempt"]) not in done]
     print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
+    decision_rejections = sum(r.get("decision_ok") is False for r in new_rows)
+    takes_up_rejections = sum(r.get("takes_up") is False for r in new_rows)
+    print(f"judge rejections: decision={decision_rejections}, takes_up={takes_up_rejections}")
+    dropped = sum(r.get("ok") is False for r in new_rows)
+    if new_rows and dropped / len(new_rows) > getattr(a, "stop_share", 0.5):
+        sys.exit(f"judge stop-share exceeded: {dropped}/{len(new_rows)} dropped "
+                 f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
 def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
@@ -1244,6 +1256,8 @@ def main(argv=None):
             p.add_argument("--max-server-day", type=int, default=1)
             p.add_argument("--max-server-night", type=int, default=3)
             p.add_argument("--seed-base", type=int, default=3087)
+        if name == "judge":
+            p.add_argument("--stop-share", type=float, default=0.5)
         if name == "game":
             p.add_argument("phase", choices=("prompts", "check", "verify"))
             how = p.add_mutually_exclusive_group(required=True)
