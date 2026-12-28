@@ -753,6 +753,24 @@ inline bool Export(const ExportOptions& o) {
                 printf("NODE %d %d moved h %d sed %d level %d edge %d flow %d | course h %d water %d still %d | fine %d wear %d area %d final %d\n", i * 10, j * 10, Moved().height[k], Moved().sed[k], Moved().level[k] == INT32_MIN ? -1 : Moved().level[k], Moved().water[k], Moved().flow[k],
                        c10.sample(x, y), w10.sample(x, y), st ? st->sample(x, y) : 0, f10.sample(x, y), wr.sample(x, y), fl.sample(x, y), hh.sample(x, y));
             }
+        // whole moved reach, 10 m nodes in the inner box: a dry node beside a river node and under its level
+        size_t river = 0, sides = 0, before = 0, after = 0, deep = 0; int32_t worst0 = 0, worst1 = 0;
+        size_t cut = 0, off = 0, cutS = 0, offS = 0;
+        const Field& ar = q.fields.at("rivers25.area");
+        for (int64_t j = (innerY + 50) / 10; j <= (innerY + o.innerSide - 50) / 10; ++j) for (int64_t i = (innerX + 50) / 10; i <= (innerX + o.innerSide - 50) / 10; ++i) {
+            const int64_t k = Moved().find(i, j); const int32_t wv = wr.sample(i * 10, j * 10), aa = fl.sample(i * 10, j * 10);
+            const bool in = k >= 0 && Moved().water[k] < 200000; // the moved reach's own ground
+            if (aa >= 500 && wv < -1000) { if (in) { ++cut; off += Moved().water[k] > 0; } else { ++cutS; offS += w10.sample(i * 10, j * 10) > 0; } }
+            if (k < 0 || Moved().level[k] == INT32_MIN) continue;
+            ++river; const int32_t lv = Moved().level[k];
+            for (const auto& [u, v] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+                const int64_t m = Moved().find(i + u, j + v); if (m < 0 || Moved().level[m] != INT32_MIN) continue;
+                ++sides; const int32_t d0 = lv - f10.sample((i + u) * 10, (j + v) * 10), d1 = lv - hh.sample((i + u) * 10, (j + v) * 10);
+                before += d0 > 100; after += d1 > 100; deep += d1 > 1500; worst0 = std::max(worst0, d0); worst1 = std::max(worst1, d1);
+            }
+        }
+        printf("NODE COUNT river nodes %zu, sides to a dry node %zu; dry node over 0.1 m under the river's level: before weather5 %zu (most %d mm), after %zu (most %d mm), over 1.5 m %zu\n", river, sides, before, worst0, after, worst1, deep);
+        printf("NODE COUNT weather5 cuts over 1 m at area >= 500: moved box %zu nodes, %zu of them outside the water; elsewhere %zu, %zu outside the drawn water; area at 17480 17260 of rivers25: %d\n", cut, off, cutS, offS, ar.sample(17480, 17260));
         fflush(stdout);
     }
     const double innerSecs = secs(t1);
