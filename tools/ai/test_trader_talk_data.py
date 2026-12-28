@@ -509,6 +509,33 @@ class Data(unittest.TestCase):
         self.assertNotIn(offer_only, talk)
         self.assertNotIn(counter_refuse, talk)
 
+    def test_reply_messages_takes_up_player_line(self):
+        system = td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[0]["content"]
+        self.assertIn("First take up something the customer really said", system)
+        self.assertIn("their reason, joke, or the weather or time they mentioned", system)
+        self.assertIn("Never invent what they did not say", system)
+        self.assertIn("never copy a sentence from the prompt", system)
+
+    def test_reply_messages_counter_direction_only(self):
+        def sys_for(decided, case=None):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
+        sell = sys_for("counter bread x1 @5 sell")
+        self.assertIn("the customer's offer is too low", sell)
+        self.assertNotIn("too high", sell)
+        buy_case = {"ctx": {"side": "buy"}}
+        buy = sys_for("counter bread x1 @5 sell", case=buy_case)
+        self.assertIn("the customer's asking is too high", buy)
+        self.assertNotIn("too low", buy)
+        for decided in ("offer bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
+            s = sys_for(decided)
+            self.assertNotIn("too low", s)
+            self.assertNotIn("too high", s)
+        for s in (sell, buy):
+            direction = s.split("On a counter,")[-1].split(": say so")[0]
+            for word in ("copper", "silver", "gold", "coin", "five", "one", "two", "three", "four", "six"):
+                self.assertNotIn(word, direction)
+            self.assertNotIn("5", direction)
+
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
         user = td.reply_messages(row, rejected={"say": ["Take the bread."]}, reason="it closes or reverses the deal")[1]["content"]
@@ -527,9 +554,9 @@ class Data(unittest.TestCase):
             td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
             calls = []
             real = td.reply_messages
-            def capturing(row, rejected=None, reason=""):
+            def capturing(row, rejected=None, reason="", case=None):
                 calls.append((rejected, reason))
-                return real(row, rejected=rejected, reason=reason)
+                return real(row, rejected=rejected, reason=reason, case=case)
             td.reply_messages = capturing
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -558,9 +585,9 @@ class Data(unittest.TestCase):
                 td.write_jsonl(stand, [{"key": "replies:r1", "out": {"mood": "warm", "say": ["Would you like the bread?"]}}])
                 calls = []
                 real = td.reply_messages
-                def capturing(row, rejected=None, reason=""):
+                def capturing(row, rejected=None, reason="", case=None):
                     calls.append((rejected, reason))
-                    return real(row, rejected=rejected, reason=reason)
+                    return real(row, rejected=rejected, reason=reason, case=case)
                 td.reply_messages = capturing
                 try:
                     with contextlib.redirect_stdout(io.StringIO()):

@@ -419,7 +419,7 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
-def reply_messages(row, rejected=None, reason=""):
+def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
@@ -435,6 +435,18 @@ def reply_messages(row, rejected=None, reason=""):
               "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
               "repeat the customer's words. Nothing from outside this world. Vary how you open.")
     system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
+    system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
+               "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+               "from the prompt.")
+    if kind == "counter":
+        if case is not None:
+            is_sell = case.get("ctx", {}).get("side") == "sell"
+        else:
+            is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
+        if is_sell:
+            system += " On a counter, the customer's offer is too low: say so, without coin or number words."
+        else:
+            system += " On a counter, the customer's asking is too high: say so, without coin or number words."
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
                    "Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' "
@@ -657,9 +669,9 @@ def cmd_replies(a):
                 reason = "it has the wrong form"
             else:
                 reason = ""
-            messages = reply_messages(row, rejected=last, reason=reason)
+            messages = reply_messages(row, rejected=last, reason=reason, case=cases.get(row["id"]))
         else:
-            messages = reply_messages(row)
+            messages = reply_messages(row, case=cases.get(row["id"]))
         out = teacher.ask("replies:" + row["id"], messages, REPLY_SCHEMA, 0.8, a.seed_base + attempt)
         if not out:
             return
