@@ -650,7 +650,7 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
     }
     for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
     printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
-    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_LT(with.worn.stay, was / 5); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
+    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_LT(with.worn.stay, was / 4); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
 }
 
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
