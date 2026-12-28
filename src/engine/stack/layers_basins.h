@@ -17,7 +17,7 @@
 namespace stack {
 
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0; }; // margin: 0 = as below // board 11309
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0; }; // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
 
 // mask grown by r cells in every direction (a square), by rows and then by columns.
 inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
@@ -181,6 +181,37 @@ inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& r
     }
 }
 
+// The window of a solve, in skeleton nodes: own (the basins' box) and, with `near`, the whole boxes of every basin within
+// 900 m of a node they have (those basins are marked in it), then the margin round all of it.
+// The margin is 24 nodes of 200 m round the basin: what labels its nodes (courses, the refinement, pockets) lies within them
+// on every world measured (212 km: 0 of 9706 and 9549 basins differ; with 6 or 12 nodes, one did). Not a proof: a window
+// counts its rim as a way out, and pockets up to 6.7 km wide were seen.
+inline Rect4 SolveWindow(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& own, const Cure& cure, std::vector<uint8_t>* near = nullptr) {
+    const Skeleton& s = *p.s;
+    Rect4 all = own;
+    if (near) {
+        near->assign(p.label.size(), 0);
+        const int m = (900 + s.cell - 1) / s.cell;
+        for (int j = own.j0; j <= own.j1; ++j)
+            for (int i = own.i0; i <= own.i1; ++i) {
+                const int32_t l = p.label[(size_t)j * s.W + i];
+                if (l < 0 || !take(l)) continue;
+                (*near)[l] = 1;
+                for (int dj = -m; dj <= m; ++dj)
+                    for (int di = -m; di <= m; ++di) {
+                        const int x = i + di, y = j + dj;
+                        if (x < 0 || y < 0 || x >= s.W || y >= s.D) continue;
+                        const int32_t o = p.label[(size_t)y * s.W + x];
+                        if (o >= 0) (*near)[o] = 1;
+                    }
+            }
+        for (size_t l = 0; l < near->size(); ++l)
+            if ((*near)[l]) { const Rect4& r = p.rect[l]; all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
+    }
+    const int margin = cure.margin ? cure.margin : 24 * 200 / s.cell; // 4.8 km // the refinement looks band + steps cells further
+    return { std::max(0, all.i0 - margin), std::max(0, all.j0 - margin), std::min(s.W - 1, all.i1 + margin), std::min(s.D - 1, all.j1 + margin) };
+}
+
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
 //
@@ -190,7 +221,8 @@ inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& r
 // most `steps` steps. Reaching a node outside the band, it takes that node's label; ending in a pit, in the sea or out of
 // steps, it keeps its own. Nodes on a course keep theirs. So a label depends on ground within band + steps cells only.
 // The level before's ground near a basin belongs partly to its neighbours, so for every level but the last the
-// NEIGHBOURS THE HALO TOUCHES (any basin within 900 m) are built too, whole.
+// NEIGHBOURS THE HALO TOUCHES (any basin within 900 m) are built too, whole. The last level builds the taken basins alone, so
+// its window is only their own box (as the level before left their labels) and the margin.
 inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
                               const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
                               bool open = false) { // open: the last level drains anywhere (the baseline for the divides' price)
@@ -199,32 +231,8 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
     // the basins built in the levels before the last: those taken, and with refinement their neighbours within 900 m
     std::vector<uint8_t> near;
-    Rect4 all = box;
-    if (cure.refine && levels.size() > 1) {
-        near.assign(p.label.size(), 0);
-        const int m = (900 + s.cell - 1) / s.cell;
-        std::vector<uint8_t> found(p.label.size(), 0);
-        for (int j = box.j0; j <= box.j1; ++j)
-            for (int i = box.i0; i <= box.i1; ++i) {
-                const int32_t l = p.label[(size_t)j * s.W + i];
-                if (l < 0 || !take(l)) continue;
-                near[l] = 1;
-                for (int dj = -m; dj <= m; ++dj)
-                    for (int di = -m; di <= m; ++di) {
-                        const int x = i + di, y = j + dj;
-                        if (x < 0 || y < 0 || x >= s.W || y >= s.D) continue;
-                        const int32_t o = p.label[(size_t)y * s.W + x];
-                        if (o >= 0) near[o] = 1;
-                    }
-            }
-        for (size_t l = 0; l < near.size(); ++l)
-            if (near[l]) { const Rect4& r = p.rect[l]; all = { std::min(all.i0, r.i0), std::min(all.j0, r.j0), std::max(all.i1, r.i1), std::max(all.j1, r.j1) }; }
-    }
-    // 24 nodes round the basin: what labels its nodes (courses, the refinement, pockets) lies within them on every world
-    // measured (212 km: 0 of 9706 and 9549 basins differ; with 6 or 12 nodes, one did). Not a proof: a window counts its
-    // rim as a way out, and pockets up to 6.7 km wide were seen.
-    const int margin = cure.margin ? cure.margin : 24 * 200 / s.cell; // 4.8 km // the refinement looks band + steps cells further
-    const int bi0 = std::max(0, all.i0 - margin), bj0 = std::max(0, all.j0 - margin), bi1 = std::min(s.W - 1, all.i1 + margin), bj1 = std::min(s.D - 1, all.j1 + margin);
+    const Rect4 win = SolveWindow(p, take, box, cure, cure.refine && levels.size() > 1 ? &near : nullptr);
+    const int bi0 = win.i0, bj0 = win.j0, bi1 = win.i1, bj1 = win.j1;
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
     for (int j = bj0; j <= bj1; ++j)
@@ -241,14 +249,31 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     for (size_t ln = 0; ln < levels.size(); ++ln) {
         const Level& L = levels[ln];
         const int c = L.cell;
-        const int64_t a = (int64_t)bi0 * s.cell / c, b = (int64_t)bj0 * s.cell / c;
-        const int W = (int)((int64_t)bi1 * s.cell / c - a + 1), D = (int)((int64_t)bj1 * s.cell / c - b + 1);
-        const size_t N = (size_t)W * D;
-        // labels: the nearest skeleton node's, then along the skeleton's courses, so that a basin hangs together
-        std::vector<int32_t> lab(N);
+        const bool last = ln + 1 == levels.size();
         const int pc = ln ? levels[ln - 1].cell : s.cell;
         const int64_t pa = (int64_t)bi0 * s.cell / pc, pb = (int64_t)bj0 * s.cell / pc;
         const int pW = (int)((int64_t)bi1 * s.cell / pc - pa + 1), pD = (int)((int64_t)bj1 * s.cell / pc - pb + 1);
+        // this level's window: the first one's, but the last level needs no neighbours. Its own nodes are those the level
+        // before left in a taken basin (refinement and pockets move the divide past the box).
+        Rect4 here = win;
+        if (last && ln && !near.empty() && !cure.whole) {
+            Rect4 own = box;
+            for (int y = 0; y < pD; ++y)
+                for (int x = 0; x < pW; ++x) {
+                    const int32_t l = prevLab[(size_t)y * pW + x];
+                    if (l < 0 || !take(l)) continue;
+                    const int64_t px = (pa + x) * pc, py = (pb + y) * pc;
+                    own = { std::min(own.i0, (int)(px / s.cell)), std::min(own.j0, (int)(py / s.cell)),
+                            std::max(own.i1, (int)((px + s.cell - 1) / s.cell)), std::max(own.j1, (int)((py + s.cell - 1) / s.cell)) };
+                }
+            const Rect4 q = SolveWindow(p, take, own, cure);
+            here = { std::max(win.i0, q.i0), std::max(win.j0, q.j0), std::min(win.i1, q.i1), std::min(win.j1, q.j1) };
+        }
+        const int64_t a = (int64_t)here.i0 * s.cell / c, b = (int64_t)here.j0 * s.cell / c;
+        const int W = (int)((int64_t)here.i1 * s.cell / c - a + 1), D = (int)((int64_t)here.j1 * s.cell / c - b + 1);
+        const size_t N = (size_t)W * D;
+        // labels: the nearest skeleton node's, then along the skeleton's courses, so that a basin hangs together
+        std::vector<int32_t> lab(N);
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const int64_t px = (a + x) * c, py = (b + y) * c;
@@ -382,7 +407,6 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         std::vector<int32_t> h(N), up(N), rain(N), sed(N, 0);
         std::vector<int32_t> rock[kColumnFields];
         for (auto& v : rock) v.resize(N);
-        const bool last = ln + 1 == levels.size();
         auto wanted = [&](size_t n) { return lab[n] >= 0 && (take(lab[n]) || (!last && !near.empty() && near[lab[n]])); };
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {

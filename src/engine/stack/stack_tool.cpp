@@ -1664,6 +1664,109 @@ TEST(Stack, DividesPlanet) {
            land1[big] * (double)cc * cc * 1e-6, w.W * 0.025, w.D * 0.025, Seconds() - t0, (StatusKb("VmHWM:") - rss) / 1024.0, st.cut);
 }
 
+// The last level's own window against the reference that keeps the first level's (Cure::whole): the same bits.
+//   RAYLIBGAME_STACK_WINDOW=1 [_SEED (1234)] [_KM (24)] [_KM2 (212 km: the 100 m basin nearest this size)]
+// Under 100 km: every basin with a river of 4 km2 and more, each alone. Else: the one basin, with window, memory and time.
+size_t DifferentNodes(const char* what, const Canvas& ref, const std::vector<int32_t>& labRef, const Canvas& got, const std::vector<int32_t>& lab) {
+    size_t n4[5] = {}, all = 0, atEdge = 0; int64_t worst = 0;
+    for (size_t n = 0; n < labRef.size(); ++n) {
+        const bool d[5] = { labRef[n] != lab[n], ref.h[n] != got.h[n], ref.area[n] != got.area[n], ref.lake[n] != got.lake[n], ref.rcv[n] != got.rcv[n] };
+        for (int k = 0; k < 5; ++k) n4[k] += d[k];
+        if (!d[0] && !d[1] && !d[2] && !d[3] && !d[4]) continue;
+        ++all;
+        worst = std::max<int64_t>(worst, std::abs((int64_t)ref.h[n] - got.h[n]));
+        bool edge = false; // within 200 m of a node of another label (or of none) in the reference
+        const int x = (int)(n % ref.W), y = (int)(n / ref.W);
+        for (int v = std::max(0, y - 8); v <= std::min(ref.D - 1, y + 8) && !edge; ++v)
+            for (int u = std::max(0, x - 8); u <= std::min(ref.W - 1, x + 8) && !edge; ++u) edge = labRef[(size_t)v * ref.W + u] != labRef[n];
+        atEdge += edge;
+    }
+    printf("window %s: %zu nodes differ (label %zu, height %zu, area %zu, lake %zu, receiver %zu); largest height difference %.3f m; %zu within 200 m of a basin edge, %zu inside\n",
+           what, all, n4[0], n4[1], n4[2], n4[3], n4[4], worst / 1000.0, atEdge, all - atEdge);
+    return all;
+}
+
+TEST(Stack, LastWindow) {
+    if (EnvInt("RAYLIBGAME_STACK_WINDOW", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WINDOW=1";
+    const int64_t world = EnvInt("RAYLIBGAME_STACK_KM", 24) * 1000;
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    Cure ref = cure; ref.whole = 1;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 6; cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 1234);
+    if (world < 100000) {
+        const Result r = stack::Run(WideStack(100), cfg);
+        ASSERT_TRUE(r.ok) << r.error;
+        const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+        const Parent p = MakeParent(s);
+        const std::vector<Rect4> rect = BasinRects(p);
+        std::vector<uint8_t> big(p.label.size(), 0);
+        for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0 && s.area[k] >= 4000000) big[p.label[k]] = 1;
+        std::vector<int32_t> ids; for (size_t l = 0; l < big.size(); ++l) if (big[l]) ids.push_back((int32_t)l);
+        Canvas a, b; a.Size(world, 25); b.Size(world, 25);
+        std::vector<int32_t> la(a.h.size(), -1), lb(a.h.size(), -1);
+        Apart(p, rect, ids, cfg.seed, AfterFirst(), ref, 4, a, la);
+        Apart(p, rect, ids, cfg.seed, AfterFirst(), cure, 4, b, lb);
+        printf("window seed %llu: %zu basins alone\n", (unsigned long long)cfg.seed, ids.size());
+        EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed)).c_str(), a, la, b, lb), 0u);
+        return;
+    }
+    // as DividesPlanet: the 200 m skeleton, the 100 m level in one solve, then one of its basins to 25 m
+    std::vector<Layer> list = SkeletonStack();
+    for (Layer& l : list) for (Setting& x : l.settings) if (std::string(x.name) == "jitter") x.value = cure.jitter;
+    BestStart(list);
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s2 = ReadSkeleton(r, cfg.seed, "rivers200", cure.jitter);
+    const Parent p2 = MakeParent(s2);
+    std::vector<Level> to100 = { Layer4Levels()[0] }; to100[0].burn = 1;
+    const int cc = to100[0].cell;
+    Canvas c; c.Size(world, cc);
+    std::vector<int32_t> lab(c.h.size(), -1);
+    SolveBasins(p2, [](int32_t) { return true; }, { 0, 0, s2.W - 1, s2.D - 1 }, cfg.seed, to100, cure, cfg.threads, c, &lab);
+    Skeleton s1 = s2;
+    Field h1; h1.cell = cc; h1.w = c.W; h1.h = c.D; h1.v = c.h;
+    for (size_t n = 0; n < c.h.size(); ++n) if (lab[n] < 0) h1.v[n] = std::min(0, s2.height->sample((int64_t)(n % c.W) * cc, (int64_t)(n / c.W) * cc));
+    s1.W = c.W; s1.D = c.D; s1.cell = cc; s1.height = &h1; s1.rcv = c.rcv;
+    s1.area.resize(c.h.size()); s1.level.resize(c.h.size()); s1.load.assign(c.h.size(), 0);
+    for (size_t n = 0; n < c.h.size(); ++n) { s1.area[n] = (int64_t)c.area[n] * 1000; s1.level[n] = h1.v[n] + c.lake[n]; }
+    std::vector<uint8_t> coast(lab.size()); for (size_t n = 0; n < lab.size(); ++n) coast[n] = lab[n] < 0;
+    SpreadSea(h1.v.data(), h1.v.size(), coast.data(), s1.sea, [&](size_t n, auto&& visit) {
+        const int x = (int)(n % c.W), y = (int)(n / c.W);
+        for (int v = std::max(0, y - 1); v <= std::min(c.D - 1, y + 1); ++v)
+            for (int u = std::max(0, x - 1); u <= std::min(c.W - 1, x + 1); ++u) visit((size_t)v * c.W + u);
+    });
+    const Parent p1 = MakeParent(s1);
+    const std::vector<Rect4> rect1 = BasinRects(p1);
+    std::vector<size_t> land(p1.label.size(), 0);
+    for (const int32_t l : p1.label) if (l >= 0) ++land[l];
+    const double want = EnvInt("RAYLIBGAME_STACK_KM2", 338), km2 = (double)cc * cc * 1e-6;
+    int32_t id = -1;
+    for (size_t l = 0; l < land.size(); ++l)
+        if (land[l] && (id < 0 || std::abs(land[l] * km2 - want) < std::abs(land[id] * km2 - want))) id = (int32_t)l;
+    ASSERT_GE(id, 0);
+    const Rect4 q = rect1[id];
+    const auto take = [id](int32_t l) { return l == id; };
+    std::vector<uint8_t> near;
+    const Rect4 win = SolveWindow(p1, take, q, cure, &near), own = SolveWindow(p1, take, q, cure);
+    auto nodes = [&](const Rect4& v, int cell) { const int64_t per = cc / cell; return (long long)(((v.i1 - v.i0) * per + 1) * ((v.j1 - v.j0) * per + 1)); };
+    printf("window seed %llu basin %d of %.0f km2: first window %lld nodes at 50 m, %lld at 25 m; the basin's box and margin %lld at 25 m\n",
+           (unsigned long long)cfg.seed, id, land[id] * km2, nodes(win, 50), nodes(win, 25), nodes(own, 25));
+    Canvas out[2]; std::vector<int32_t> ol[2];
+    for (int k = 0; k < 2; ++k) { // 0: the reference
+        Canvas& w = out[k]; w.cell = 25; const int per = cc / 25, pad = 8000 / cc; // room for a divide that moved
+        w.i0 = std::max(0, q.i0 - pad) * per; w.j0 = std::max(0, q.j0 - pad) * per;
+        w.W = (int)(std::min(s1.W - 1, q.i1 + pad) * per - w.i0 + 1); w.D = (int)(std::min(s1.D - 1, q.j1 + pad) * per - w.j0 + 1);
+        w.h.assign((size_t)w.W * w.D, 0); w.area = w.lake = w.sed = w.h; w.rcv.assign(w.h.size(), -1);
+        ol[k].assign(w.h.size(), -1);
+        ResetPeakRss();
+        const long rss = StatusKb("VmRSS:");
+        const double t0 = Seconds();
+        SolveBasins(p1, take, q, cfg.seed, AfterFirst(), k ? cure : ref, 6, w, &ol[k]);
+        printf("window %s: %.1f s, %ld kB more at the peak, process peak %ld kB\n", k ? "new" : "reference", Seconds() - t0, StatusKb("VmHWM:") - rss, StatusKb("VmHWM:"));
+        fflush(stdout);
+    }
+    EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed) + ", " + std::to_string((int)want) + " km2").c_str(), out[0], ol[0], out[1], ol[1]), 0u);
+}
+
 TEST(Stack, Tool) {
     auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };
     if (env("RAYLIBGAME_STACK", "0") != "1") GTEST_SKIP() << "set RAYLIBGAME_STACK=1";
