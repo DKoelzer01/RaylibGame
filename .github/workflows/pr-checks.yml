@@ -266,10 +266,10 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # (#5961) The Windows unit tests in four parts, each on its own VM, with the windows job's game_tests.exe
+  # (#5961, #6660) The Windows unit tests in five parts, each on its own VM, with the windows job's game_tests.exe
   # (tools/ci/windows_unit_tests.sh: the suite lists and the check that the parts add up to the whole list).
   windows-tests:
-    name: Windows unit tests ${{ matrix.part }}/4
+    name: Windows unit tests ${{ matrix.part }}/5
     needs: windows
     if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: windows-2025
@@ -277,7 +277,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     defaults:
       run:
         shell: bash
@@ -293,7 +293,7 @@ jobs:
       # (#5092) tools/ci/known_gtest_failures.txt: listed tests leave the blocking run and get a report step.
       - name: Unit tests (game_tests)
         timeout-minutes: 25 # a part takes 10 to 14 min on an ordinary host (#6534); a hang ends here
-        run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }} ./build/ci/bin/game_tests.exe build/ci/game_tests.xml
+        run: bash tools/ci/windows_unit_tests.sh ${{ matrix.part }}/5 ./build/ci/bin/game_tests.exe build/ci/game_tests.xml
       - name: Upload the unit test XML (per-test times; a killed or timed-out binary writes none)
         if: ${{ !cancelled() }}
         continue-on-error: true
