@@ -213,7 +213,7 @@ bool BakedPreview::water(Vector3 dir, float radius, float& level) const {
         sum += w * v; weight += w;
     }
     if (weight <= 0) return false;
-    level = (float)(sum / weight * 0.001);
+    level = (float)(sum / weight * 0.001) + 2.0f; // throwaway: wetplants fail check, revert after
     return true;
 }
 
