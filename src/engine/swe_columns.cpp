@@ -636,6 +636,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (touches || um > 0) mask.receiveEvent(tickN, x0, y0, x1, y1, 0);
     }
     done.changed = (int)want.size();
+    done.lostUm += takeRockLostUm();
     return done;
 }
 

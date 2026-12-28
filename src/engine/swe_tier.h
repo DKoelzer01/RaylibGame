@@ -88,6 +88,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -98,6 +99,16 @@
 class JobSystem;
 
 namespace swe {
+
+// (#6588) For the scenario runner's print only, over every Hybrid of the process: no water reads it, and it is in no state
+// hash and no save. peak is cells3() of one Hybrid after an evaluate, cap that Hybrid's maxCells3 (-1: none evaluated).
+// tiles: tile-ticks, each tile capRegion left out of the region counted again on every evaluate (openBoxes not counted).
+// out and in: water (um) the ledgers booked away or added across a terrain or roof change, summed change by change.
+struct PrintStats {
+    std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }, tiles{ 0 }, outUm{ 0 }, inUm{ 0 };
+    void booked(int64_t um) { if (um < 0) outUm -= um; else inUm += um; }
+};
+inline PrintStats gPrintStats;
 
 enum class Tier : uint8_t { D2 = 0, D3 = 1, Sum = 2 };
 
@@ -551,6 +562,7 @@ public:
     // (stacked rooms): that room is not filled with rock, nothing changes (canCellar is false).
     bool canCellar(int i, int j, const RockRuns& rock) const;
     void setCellar(int i, int j, const RockRuns& rock);
+    int64_t takeRockLostUm() { return std::exchange(rockLostUm, 0); } // for ColumnsDone::lostUm
     int64_t takeCellar(int i, int j); // the mark off: rock up to the 2D bed again; returns the cellar's water, taken out
     int64_t pourCellarUm(int i, int j, int64_t um); // returns what found room
     int64_t takeCellarUm(int i, int j, int64_t um); // from the top; returns what it took. The mark stays
@@ -700,6 +712,7 @@ private:
     struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
     std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
     int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
+    int64_t rockLostUm = 0;                           // cellarRock's pushed-out water with nowhere to go, not yet reported
     const Cellar* cellar(size_t q) const {
         if (cellars.empty()) return nullptr;
         const auto it = cellars.find(q);

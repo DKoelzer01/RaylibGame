@@ -9,6 +9,7 @@
 #include "playersession.h"
 #include "s0_pit_rig.h"
 #include "s0world.h"
+#include "swe_tier.h"
 #include "weather.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -22,7 +23,7 @@ constexpr float kFloorH = -6.5f; // the cellar's floor, m over the ground
 struct State {
     Vector3 dir{}, east{}, north{};
     float ground = 0; // radius of the ground over the cellar
-    bool found = false, poured = false;
+    bool found = false, poured = false, roofPoured = false, pondPoured = false;
 } D;
 
 // x m east, y m north, h m over the ground over the cellar
@@ -74,6 +75,16 @@ void Picture(ScenarioDef& s, const char* name, Vector3 eye, Vector3 target, bool
     });
 }
 
+// 0.5 m3 once into each of four columns: 2 m3 in all. (Pouring every frame into one column built a water tower of ~40 m,
+// whose 3D cells alone were over the cell limit, #6588.)
+void PourFour(ScenarioCtx& c, const char* what, const float (&x)[2], const float (&y)[2], float h) {
+    for (float px : x)
+        for (float py : y) {
+            const int64_t um = factorywater::Pour(*c.body, At(px, py, h), 500000, 77);
+            c.note(TextFormat("%s pour at %.1f, %.1f: %lld um", what, px, py, (long long)um));
+        }
+}
+
 } // namespace
 
 SCENARIO("world/s0-cellar-draw") {
@@ -87,6 +98,9 @@ SCENARIO("world/s0-cellar-draw") {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
         D = State{};
+        swe::gPrintStats.peak = 0; // print-only counters of the whole process: this scenario's own from here on
+        swe::gPrintStats.refused = 0;
+        swe::gPrintStats.tiles = 0;
         D.found = s0rig::FlatDry(c, D.dir);
         if (!c.check("flat dry ground", D.found)) return true;
         const s0terrain::Frame f = s0terrain::FrameAt(D.dir);
@@ -135,8 +149,10 @@ SCENARIO("world/s0-cellar-draw") {
     Picture(s, "5_over_closed_roof", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
     s.step("pour on the roof", 120.0, [](ScenarioCtx& c) {
         if (!D.found) return true;
-        // every frame of the first half second: well over 2 m3 in all, so the roof has water to see
-        if (c.t < 0.5 && factorywater::Pour(*c.body, At(0, 0, 0.3f), 2 * 1000000, 77) <= 0) c.note("the roof took no water");
+        if (!D.roofPoured) {
+            D.roofPoured = true;
+            PourFour(c, "roof", { -0.5f, 0.5f }, { -0.5f, 0.5f }, 0.3f);
+        }
         return c.t > 8.0;
     });
     Picture(s, "6_over_roof_water", { -5.0f, -5.0f, 6.0f }, { 0.0f, 0.0f, -1.0f }, false);
@@ -160,9 +176,20 @@ SCENARIO("world/s0-cellar-draw") {
         if (!D.found) return true;
         if (c.t < 0.1) Carve(c, { At(10.0f, 10.0f, 0.2f), At(11.0f, 10.0f, 0.2f), At(10.0f, 11.0f, 0.2f), At(11.0f, 11.0f, 0.2f) }, 1.4f);
         if (c.t < 5.0) return false;
-        if (c.t < 5.5) factorywater::Pour(*c.body, At(10.5f, 10.5f, -0.3f), 2 * 1000000, 77);
+        if (!D.pondPoured) {
+            D.pondPoured = true;
+            PourFour(c, "pond", { 10.0f, 11.0f }, { 10.0f, 11.0f }, -0.3f);
+        }
         return c.t > 20.0 && WorldIdle();
     });
     Picture(s, "12_outdoor_water", { 7.0f, 7.0f, 3.0f }, { 10.5f, 10.5f, -0.8f }, false);
-    s.step("done", 10.0, [](ScenarioCtx&) { gScenarioCamera = false; return true; });
+    s.step("done", 10.0, [](ScenarioCtx& c) {
+        gScenarioCamera = false;
+        const long long edits = swe::gPrintStats.refused.load(), tiles = swe::gPrintStats.tiles.load();
+        if (D.found)
+            c.check("the cell limit refused no edit and no tile", edits == 0 && tiles == 0,
+                    TextFormat("edits %lld, tiles %lld tile-ticks; 3D cells, peak %lld (cap %lld)", edits, tiles,
+                               (long long)swe::gPrintStats.peak.load(), (long long)swe::gPrintStats.cap.load()));
+        return true;
+    });
 }
