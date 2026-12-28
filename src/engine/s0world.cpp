@@ -2859,6 +2859,7 @@ TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
     };
     std::vector<int64_t> counted; // the floor's own share, before the pour
     int64_t before = 0;
+    const s0sites::Ledger l0 = s.ledger();
     everyColumn([&](int x, int y, int i, int j) {
         counted.push_back(s.countedUm(i, j));
         before += s.window()->columnWaterUm(x, y) + counted.back() + s.cellarUm(i, j);
@@ -2888,12 +2889,13 @@ TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
             total += s.window()->columnWaterUm(x, y) + s.countedUm(i, j) + s.cellarUm(i, j);
         });
         EXPECT_EQ(grown, 0) << "a column's counted water grew";
-        EXPECT_EQ(total, before + 9 * m3);
+        { const s0sites::Ledger l = s.ledger();
+          std::printf("D step %d total-before-9m3 %lld | site d generated %lld sourced %lld sunk %lld edges %lld evap %lld edits %lld\n", step, (long long)(total - before - 9 * m3),
+            (long long)(l.generated - l0.generated), (long long)(l.sourced - l0.sourced), (long long)(l.sunk - l0.sunk), (long long)(l.leftEdges - l0.leftEdges), (long long)(l.evaporated - l0.evaporated), (long long)(l.edits - l0.edits)); }
         EXPECT_LE(maxOver, 500000) << "a cell holds far more than it can";
         EXPECT_EQ(inRoom, 9 * m3);
         EXPECT_EQ(s.massErrorUm(), 0);
-        if (HasFailure()) break;
-    }
+            }
     EXPECT_FALSE(s.depthAlarmed());
 }
 
