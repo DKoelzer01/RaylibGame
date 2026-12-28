@@ -118,12 +118,13 @@ inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<in
     return nodes.load();
 }
 
-// Default cap: 6000000000 bytes, one thread. Measured on seed 1234 (#2516), 142 bytes
-// a node; the process itself needs about 1.25e9 more, counted once; two solves together
-// needed more than the sum of their costs, so the cap is below 8.0e9 - 1.25e9.
+// Default cap: 5700000000 bytes, one thread. Measured on seed 1234 (#2516): 142 bytes a
+// window node, the process itself about 1.25e9 more; the 338 and 489 km2 basins together
+// (5.77e9 by cost) needed 7.39e9 alone and 8.37e9 within a whole run, so the cap keeps
+// them apart.
 inline size_t SolveBasinsApart(const Parent& p, const std::vector<std::vector<int32_t>>& task, uint64_t seed,
                                const std::vector<Level>& levels, const Cure& cure, Canvas& out) {
-    return SolveBasinsApart(p, task, seed, levels, cure, 6000000000LL, 1, out);
+    return SolveBasinsApart(p, task, seed, levels, cure, 5700000000LL, 1, out);
 }
 
 } // namespace stack
