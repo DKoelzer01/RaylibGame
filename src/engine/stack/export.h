@@ -164,21 +164,21 @@ struct WaterSteps {
     size_t sides = 0, over[6] = {}; int32_t most = 0; int64_t x = 0, y = 0;
     void add(int32_t step, int64_t px, int64_t py) { ++sides; for (int k = 0; k < 6; ++k) over[k] += step > kOver[k]; if (step > most) { most = step; x = px; y = py; } }
 };
-// Which nodes at or under 0 m are the sea's: low ground that reaches the grid's edge or is as large as the river pass asks of a sea
-// (FineErosion::kPit nodes of 10 m). A smaller shut-in hollow is ground like any other.
+// Which nodes at or under 0 m are the sea's: low ground as large, inside the grid, as the river pass asks of a sea (FineErosion::kPit
+// nodes of 10 m). A smaller hollow is ground like any other, also at the grid's edge: the inner box cuts the one at seed 1234's river end.
 inline std::vector<uint8_t> SeaNodes(const OutGrid& g) {
     const int w = g.g.w, h = g.g.h; std::vector<uint8_t> sea(g.h.size(), 0), seen(g.h.size(), 0);
     std::vector<int32_t> low;
     for (size_t k = 0; k < g.h.size(); ++k) {
         if (seen[k] || g.h[k] > 0) continue;
-        low.assign(1, (int32_t)k); seen[k] = 1; bool open = false;
+        low.assign(1, (int32_t)k); seen[k] = 1;
         for (size_t at = 0; at < low.size(); ++at) {
-            const int x = low[at] % w, y = low[at] / w; open |= !x || !y || x == w - 1 || y == h - 1;
+            const int x = low[at] % w, y = low[at] / w;
             for (int v = std::max(0, y - 1); v <= std::min(h - 1, y + 1); ++v)
                 for (int u = std::max(0, x - 1); u <= std::min(w - 1, x + 1); ++u)
                     if (const int32_t o = v * w + u; !seen[o] && g.h[o] <= 0) { seen[o] = 1; low.push_back(o); }
         }
-        if (open || (int64_t)low.size() * g.g.cell * g.g.cell >= (int64_t)FineErosion::kPit * 100) for (const int32_t o : low) sea[o] = 1;
+        if ((int64_t)low.size() * g.g.cell * g.g.cell >= (int64_t)FineErosion::kPit * 100) for (const int32_t o : low) sea[o] = 1;
     }
     return sea;
 }

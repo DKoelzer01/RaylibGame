@@ -645,7 +645,9 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
     clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
     EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
-    for (int i = 22; i < kN; ++i) g.h[(size_t)20 * kN + i] = -1400; // open to the grid's edge: the sea
+    for (int i = 22; i < kN; ++i) g.h[(size_t)20 * kN + i] = -1400; // to the grid's edge, but small: still no sea
+    count(); EXPECT_EQ(moved.bad, 1u) << "a small hollow at the grid's edge was taken for the sea";
+    for (int j = 0; j < kN; ++j) for (int i = 30; i < kN; ++i) g.h[(size_t)j * kN + i] = -1400; // large: the sea
     count(); EXPECT_EQ(moved.bad, 0u); EXPECT_EQ(steps.most, 2360) << "the step down to the sea";
     clear();
     for (const auto& [i, level] : { std::pair{ 20, 10000 }, std::pair{ 21, 12000 } }) { Moved().stream[20 * 41 + i] = level; g.h[at(i, 20)] = 5000; g.water[at(i, 20)] = level; }
