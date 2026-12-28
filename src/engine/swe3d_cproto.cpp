@@ -576,7 +576,8 @@ private:
                 if (nf < fad[t] - 1e-6) { ++changed; if (apply) fad[t] = nf; }
             }
             if (gate[t] && pb > 0) {
-                double s; const double T_ = faceT(2, t, s), sh_ = std::min(1.0, T_ / (freeS(t) * tau));
+                double s; const double T_ = faceT(2, t, s), fr = freeS(t);      // fr may have gone below 0 with the fall share: then nothing was held back
+                const double sh_ = fr > 0 ? std::min(1.0, T_ / (fr * tau)) : 1;
                 if (T_ > 0 && (gate[t] == 1 || sh_ > shr[t] + 1e-6)) {
                     ++changed;
                     if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[b]) { Y[b] = std::max(0.0, Y[b] - cap); lvl[b] = 0; } dec[b] = 1; }
