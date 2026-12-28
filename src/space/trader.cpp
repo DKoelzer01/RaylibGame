@@ -2498,10 +2498,21 @@ static bool TraderTalkData_Row(const std::string& caseLine, const TraderRecord& 
     if (r.time.empty()) r.time = TraderHere_TimeText(static_cast<double>((h >> 16) % 120) + hours[(h >> 32) % 5] / 24.0, 1.0);
 
     const std::string line = Trader_SanitizePlayerLine(c.player);  // as Trader_TalkBegin does
-    const LlmRequest req = Llm_AdapterVariant(Trader_BuildTalkRequest(r, line), true);
+    std::vector<TraderTurn> history;
+    for (const AiEvalHistory& h : c.history) history.push_back({h.d, h.reply});
+    const LlmRequest req = Llm_AdapterVariant(Trader_BuildTalkRequest(r, line, history), true);
     *row = "{\"id\":" + TraderTalkData_Quote(c.id) + ",\"system\":" + TraderTalkData_Quote(req.persona) +
-           ",\"user\":" + TraderTalkData_Quote(req.messages.back().content) + ",\"place\":" +
-           TraderTalkData_Quote(r.place) + ",\"time\":" + TraderTalkData_Quote(r.time);
+           ",\"user\":" + TraderTalkData_Quote(req.messages.back().content);
+    if (!history.empty()) {  // only the last 3 turns, as the request carries
+        const size_t first = history.size() > 3 ? history.size() - 3 : 0;
+        *row += ",\"history\":[";
+        for (size_t i = first; i < history.size(); ++i) {
+            if (i > first) *row += ",";
+            *row += "{\"d\":" + TraderTalkData_Quote(history[i].d) + ",\"reply\":" + TraderTalkData_Quote(history[i].reply) + "}";
+        }
+        *row += "]";
+    }
+    *row += ",\"place\":" + TraderTalkData_Quote(r.place) + ",\"time\":" + TraderTalkData_Quote(r.time);
     if (const AiJson* reply = c.ctx.Get("reply")) {
         LlmGrammar g;
         if (!Gram_CompileText(req.grammar, "root", &g, err)) return false;
@@ -2560,6 +2571,41 @@ TEST(TraderTalkData, RowIsTheGamesRequest) {
 
 // The trainer's side of the prompt check (#3216): the data rows the generator writes for the probe cases, wrapped in ChatML
 // as the trainer wraps a training row, hash to what the eval computes for itself.
+TEST(TraderTalkData, RowWithHistory) {
+    TraderRecord trader;
+    std::string err;
+    ASSERT_TRUE(Trader_LoadStock("resources/data/trader_stock.txt", &trader, &err)) << err;
+    const std::string hist = R"([{"d":"d1","reply":"r1"},{"d":"d2","reply":"r2"},{"d":"d3","reply":"r3"},{"d":"d4","reply":"r4"}])";
+    const std::string line = R"({"id":"h1","player":"hello","ctx":{"action":"talk"},"history":)" + hist + "}";
+    std::string row;
+    ASSERT_TRUE(TraderTalkData_Row(line, trader, nullptr, &row, &err)) << err;
+    AiJson j;
+    ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err << row;
+    const AiJson* h = j.Get("history");
+    ASSERT_TRUE(h && h->kind == AiJson::Arr) << row;
+    ASSERT_EQ(h->arr.size(), 3u);
+    const char* wantD[3] = {"d2", "d3", "d4"};
+    const char* wantR[3] = {"r2", "r3", "r4"};
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(h->arr[i].Get("d")->s, wantD[i]);
+        EXPECT_EQ(h->arr[i].Get("reply")->s, wantR[i]);
+    }
+    const std::vector<TraderTurn> last3 = {{"d2", "r2"}, {"d3", "r3"}, {"d4", "r4"}};
+    TraderTalkResult talk;
+    talk.action = "talk";
+    // Rebuild the expected request from the row's own place/time so defaults match.
+    talk.place = j.Get("place")->s;
+    talk.time = j.Get("time")->s;
+    const LlmRequest game = Llm_AdapterVariant(Trader_BuildTalkRequest(talk, Trader_SanitizePlayerLine("hello"), last3), true);
+    EXPECT_EQ(j.Get("system")->s, game.persona);
+    EXPECT_EQ(j.Get("user")->s, game.messages.back().content);
+
+    const std::string bare = R"({"id":"h2","player":"hello","ctx":{"action":"talk"}})";
+    ASSERT_TRUE(TraderTalkData_Row(bare, trader, nullptr, &row, &err)) << err;
+    ASSERT_TRUE(AiJson_Parse(row, &j, &err)) << err;
+    EXPECT_EQ(j.Get("history"), nullptr);
+}
+
 TEST(TraderTalkData, ProbeRowsHashAsTheEvalRendersThem) {
     TraderRecord trader;
     std::string err;
@@ -2840,7 +2886,20 @@ TEST(TraderTalkData, Decide) {
             if (t.name == file.tier)
                 rel = {t.minPoints, t.name, t.payOpenPct, t.payBestPct, t.receiveOpenPct, t.receiveBestPct};
         ASSERT_EQ(rel.tier, file.tier) << c.id;
-        const TraderTalkResult game = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(c.player), rel);
+        TraderCarriedOffer carried;
+        for (const AiEvalHistory& turn : c.history) {  // replay in order, as Trader_TalkBegin would have
+            std::string line = turn.d;
+            const std::string marker = "them: \xc2\xab";
+            if (const size_t at = turn.d.rfind(marker); at != std::string::npos && turn.d.size() >= 2 &&
+                turn.d.compare(turn.d.size() - 2, 2, "\xc2\xbb") == 0)
+                line = turn.d.substr(at + marker.size(), turn.d.size() - 2 - (at + marker.size()));
+            const TraderTalkResult prev = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(line), rel, &carried);
+            if (prev.action == "offer" || prev.action == "counter")
+                carried = {true, {prev.traderBuys ? "buy" : "sell", prev.good, prev.count, prev.price}, true};
+            else
+                carried = {};
+        }
+        const TraderTalkResult game = Trader_PlanTalk(trader, Trader_SanitizePlayerLine(c.player), rel, &carried);
         const auto text = [](const TraderTalkResult& r) {
             std::string s = r.action;
             if (r.action != "talk")
