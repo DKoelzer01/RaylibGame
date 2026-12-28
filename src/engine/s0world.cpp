@@ -6176,7 +6176,20 @@ TEST(S0World, ACellarTwentyMetresUnderAPlainTakesAndGivesWater) {
 TEST(S0World, Diag6551) {
     const OnlyEnv only;
     struct V { int lake; bool tunnel; bool pour; };
-    for (const V v : { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } }) {
+    const std::vector<V> allCases = { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } };
+    std::vector<V> cases = allCases;
+    if (const char* onlyCase = std::getenv("D6551_CASE")) { const int idx = std::atoi(onlyCase); if (idx >= 0 && idx < (int)allCases.size()) cases = { allCases[idx] }; else cases.clear(); }
+    const int wallSec = (const char* w = std::getenv("D6504_WALL")) ? std::atoi(w) : 780;
+    for (const V v : cases) {
+        const int64_t unconverged0 = swe::gCGate.unconverged.load();
+        const auto runStart = std::chrono::steady_clock::now();
+        auto wallHit = [&] { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= wallSec; };
+        const s0sites::Config cfg;
+        bool afterRock = false, capLimit = false, timedOut = false;
+        int64_t maxCountedUm = 0, massErrMax = 0, cellsPeak = 0;
+        int boxesPeak = 0;
+        std::vector<double> baselineSurf;
+        bool baselineSet = false;
         HomeBody ta;
         Planetoid& a = ta.p;
         const int ci = kMid + 4, cj = kMid;
@@ -6234,6 +6247,8 @@ TEST(S0World, Diag6551) {
             for (int y = 0; y < W0; ++y)
                 for (int x = 0; x < W0; ++x) {
                     const int i = s.originX() + x, j = s.originY() + y;
+                    maxCountedUm = std::max<int64_t>(maxCountedUm, s.countedUm(i, j));
+                    if (afterRock && s.countedUm(i, j) > 0 && h.columnWaterUm(x, y) + s.countedUm(i, j) > cfg.capUm) capLimit = true;
                     const double c = (h.columnWaterUm(x, y) + s.countedUm(i, j)) * 1e-6;
                     if (c > raw) { raw = c; rx = x; ry = y; }
                     const int b = h.boxAt(x, y);
@@ -6259,6 +6274,26 @@ TEST(S0World, Diag6551) {
                     }
                     if (z - lake > drawn) { drawn = z - lake; dx = x; dy = y; }
                 }
+            // drawn: the published snapshot, against each column's own surface at the step before the rock is changed
+            {
+                const s0snap::Snapshot* snap = W()->view().now;
+                const int nn = W()->view().window;
+                if (snap) {
+                    if (!baselineSet) { baselineSurf.assign((size_t)nn * nn, std::nan("")); baselineSet = true; }
+                    drawn = -1e9;
+                    for (int yy = 0; yy < nn; ++yy)
+                        for (int xx = 0; xx < nn; ++xx) {
+                            const s0snap::Column& col = snap->col[(size_t)yy * nn + xx];
+                            if (std::isnan(col.surfM) || col.depthM < 0.5f) continue;
+                            if (!afterRock && baselineSurf.size() == (size_t)nn * nn && std::isnan(baselineSurf[(size_t)yy * nn + xx])) baselineSurf[(size_t)yy * nn + xx] = col.surfM;
+                            const double base = (baselineSurf.size() == (size_t)nn * nn && !std::isnan(baselineSurf[(size_t)yy * nn + xx])) ? baselineSurf[(size_t)yy * nn + xx] : lake;
+                            drawn = std::max(drawn, col.surfM - base);
+                        }
+                }
+            }
+            massErrMax = std::max<int64_t>(massErrMax, std::llabs((long long)s.massErrorUm()));
+            cellsPeak = std::max<int64_t>(cellsPeak, h.cells3());
+            boxesPeak = std::max(boxesPeak, h.boxCount());
             if (first) { e0 = e; first = false; }
             const int w = t <= 5.0 ? 0 : 1;
             peakDrawn[w] = std::max(peakDrawn[w], drawn);
@@ -6289,15 +6324,33 @@ TEST(S0World, Diag6551) {
         };
         printf("D6551 CASE lake %d tunnel %d pour %d (room columns (%d..%d, %d..%d))\n", v.lake, v.tunnel, v.pour, ci - 1, ci + 1, cj - 1, cj + 1);
         step();
-        measure(0);
-        W()->SetColumns(a, swe::RockOf::Ground, rock);
-        int f = 0;
-        for (; f < 2; ++f) { step(); measure(f * 0.1); }
-        if (v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
-        for (; f < 400; ++f) { step(); measure(f * 0.1); }
+        if (wallHit()) timedOut = true;
+        if (!timedOut) {
+            measure(0);
+            W()->SetColumns(a, swe::RockOf::Ground, rock);
+            afterRock = true;
+            int f = 0;
+            for (; f < 2 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
+            if (!timedOut && v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+            for (; f < 400 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
+        }
         printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
                v.lake, v.tunnel, v.pour, peakDrawn[0], peakDrawn[1], endDrawn, peakRaw[0], peakRaw[1], endRaw, maxOver, maxE,
                (long long)W()->site()->massErrorUm(), (int)W()->site()->depthAlarmed());
+        {
+            const swe::Hybrid& hh = *W()->site()->window();
+            const int64_t refused = hh.capRefusedEdits();
+            std::string verdict;
+            if (capLimit) verdict = "FAILED (limit): counted water over the 30 m cap";
+            else if (cellsPeak >= cfg.tier.maxCells3 || refused > 0) verdict = "FAILED (limit): cells3 reached the 20000 limit or cap refused edits";
+            else if (boxesPeak == 0) verdict = "FAILED (limit): no 3D box was built";
+            else if (peakDrawn[0] < 3.00 && peakDrawn[1] <= 1.00 && massErrMax == 0) verdict = "PASS";
+            else verdict = "FAIL";
+            if (timedOut) verdict = "NOT FINISHED at t " + std::to_string((long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count());
+            printf("D6504T ROW 6551 lake %d room 0 start a tunnel %d | first5 %.2f after5 %.2f | massErr %lld unconverged %lld | counted max %.1f cells peak %lld refused %lld boxes %d | %s\n",
+                   v.lake, (int)v.tunnel, peakDrawn[0] < -1e8 ? 0.0 : peakDrawn[0], peakDrawn[1] < -1e8 ? 0.0 : peakDrawn[1], (long long)massErrMax,
+                   (long long)(swe::gCGate.unconverged.load() - unconverged0), maxCountedUm * 1e-6, (long long)cellsPeak, (long long)refused, boxesPeak, verdict.c_str());
+        }
         fflush(stdout);
         s0world::Reset();
         s0world::SetMaker(nullptr);
