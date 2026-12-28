@@ -380,10 +380,21 @@ TEST(Stack, NoReachHasGroundOffTheWorld) {
 
 // The joined reach meets the river above it (board 13139): no more fall over 100 m in its first km than the stack's own river
 // has there. On seed 7 it lay 109 m under it.
+// Settings of the river pass: Linux runs the game's (GameRiverPass) on all five seeds, and seed 7 once more at the old ones
+// (100 river steps, 8 ground steps, 24 sweeps): at the game's settings the check does not catch mouths=0 on seed 7, at the old
+// ones it does. Windows runs the old ones only, for CI time: the result is meant to be the same there, and Linux covers the new.
 TEST(Stack, JoinedReachMeetsTheRiverAbove) {
-    struct Place { uint64_t seed; int64_t x, y; };
-    for (const Place& p : { Place{ 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } }) {
+    struct Place { uint64_t seed; int64_t x, y; bool old = false; };
+    std::vector<Place> places{ { 7, 10350, 6670 }, { 42, 16300, 4750 }, { 1234, 12720, 17620 }, { 2024, 6025, 15575 }, { 3, 13050, 18300 } };
+#ifdef _WIN32
+    for (Place& p : places) p.old = true;
+#else
+    places.push_back({ 7, 10350, 6670, true });
+#endif
+    for (const Place& p : places) {
         if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // one seed of the five, to fit a time limit; unset: all
+        SCOPED_TRACE(p.old ? "river pass at the old settings" : "river pass at the game's settings");
+        printf("join, seed %llu: river pass at the %s settings\n", (unsigned long long)p.seed, p.old ? "old" : "game's");
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
         std::vector<Layer> list = ThinStack();
         while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
@@ -396,7 +407,8 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         }
         MovingSettings mv; mv.atX = p.x; mv.atY = p.y;
         FineErosion m; m.s.river = 1; m.s.box = 2000; m.s.atX = p.x; m.s.atY = p.y;
-        GameRiverPass(mv, m.s);
+        if (p.old) { mv.steps = 100; m.s.steps = 8; m.s.sweeps = 24; }
+        else GameRiverPass(mv, m.s);
         FineInputs from = FineInputs::Of(r, c); from.move = &mv;
         ASSERT_TRUE(m.load(from, c)) << p.seed;
         auto steepest = [](const MovingRiver& v, int64_t way = 1000) { // mm over 100 m, in the first `way` m
