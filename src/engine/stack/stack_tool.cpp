@@ -589,7 +589,7 @@ TEST(Stack, WeatherCutsTheMovedRiverOnly) {
     MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
     std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
-    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]);
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa), hold = StreamLevels(m, *in.Wa, true); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]); v.hold.push_back(hold[(size_t)(m.by + y) * m.W + m.bx + x]); }
     CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
     struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
     Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };

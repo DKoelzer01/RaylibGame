@@ -170,7 +170,7 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side, feeds; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it; feeds: 1 on a drawn channel held outside the work whose water comes into the unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     std::vector<std::pair<int32_t, int32_t>> steps; // the side rivers' diagonal steps, from node to node down the stream
-    struct Corners { size_t nodes = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; } worn; // wearCorners: nodes, mm; the steepest side up from one, permille, after and before, and where
+    struct Corners { size_t nodes = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<std::pair<int32_t, int32_t>> at; } worn; // at: node, its height before. wearCorners: nodes, mm; the steepest side up from one, permille, after and before, and where
     double tRiver = 0;
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
     double wall = 0, tLabels = 0, tClose = 0; // wall s
@@ -935,6 +935,7 @@ struct FineErosion {
         }
         std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end()); worn.nodes = nodes.size();
         for (int32_t e : nodes) {
+            worn.at.push_back({ e, was[e] });
             worn.most = std::max(worn.most, was[e] - h[e]);
             for (int k = 0; k < 8; ++k) {
                 const int x = e % W + kDx[k], y = e / W + kDy[k]; if (x < 0 || y < 0 || x >= W || y >= D) continue;
@@ -1500,7 +1501,8 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
     // near it keep the highest level near them: within 20 m, as far as the export carries a level out. Not the stream itself: its nodes, and the
     // points half way between two of them. Between two at a corner too: there its water runs through. A point half way from a stream's node to a dry
     // one keeps to that node's own bed (0.3 m under its level): the shore is beyond it, and round a corner the water often runs over two such points.
-    if (v.stream.size() != (size_t)v.w * v.h) return;
+    // Held by the levels before the corners were worn (v.hold): the ground round a worn corner stays as it was, and the upper node's level reaches there.
+    if (v.stream.size() != (size_t)v.w * v.h || v.hold.size() != v.stream.size()) return;
     auto level = [&](int a, int b) { return a < 0 || b < 0 || a >= v.w || b >= v.h ? INT32_MIN : std::max(v.stream[(size_t)b * v.w + a], v.level[(size_t)b * v.w + a]); };
     auto wet = [&](int a, int b) { return level(a, b) != INT32_MIN; };
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
@@ -1511,13 +1513,13 @@ inline void CutReachBed(const FineErosion& m, const Field& area, uint64_t seed, 
             if (v.stream[end] != INT32_MIN) { v.near[c] = std::max(v.near[c], v.stream[end] - 300); continue; }
         }
         for (int t = b - 2 + q; t <= b + 2; ++t) for (int s = a - 2 + p; s <= a + 2; ++s)
-            if (s >= 0 && t >= 0 && s < v.w && t < v.h) v.near[c] = std::max(v.near[c], v.stream[(size_t)t * v.w + s]);
+            if (s >= 0 && t >= 0 && s < v.w && t < v.h) v.near[c] = std::max(v.near[c], v.hold[(size_t)t * v.w + s]);
     }
 }
 
 // The level of the other water in a worked reach's window, by node: a drawn channel's is course10's (where the reach has not left it), a side
-// river's of 1 km2 and more course10's least depth over the bed the pass left it. INT32_MIN: none.
-inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& drawn) { // drawn: course10.water
+// river's of 1 km2 and more course10's least depth over the bed the pass left it. INT32_MIN: none. unworn: as it was before wearCorners().
+inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& drawn, bool unworn = false) { // drawn: course10.water
     std::vector<int32_t> stream(m.h.size(), INT32_MIN);
     // The drawn channel goes by its nearest 25 m node, the reach's own ones too: past the reach's end a node or two of it had no water between
     // the river and the channel it goes on in. There, on beyond the end along the line, it keeps the drawn level, at most (at the top: at least) the end's.
@@ -1537,14 +1539,15 @@ inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& draw
     for (const auto& a : m.left) if (a.type != FineErosion::kOut && m.area[a.g] >= 1000000 && m.h[a.g] > 0) stream[a.g] = m.h[a.g] + 300;
     // Where a stream steps over a corner, the node in the corner often lies under the upper node's water: it runs down over that node too, at the least
     // depth, never over the upper node's level. Else the water ended upright beside it. Not beside the river itself: its banks are its own.
+    std::vector<int32_t> ground(m.h); std::vector<uint8_t> worn(stream.size(), 0); for (const auto& [g, z] : m.worn.at) if (unworn) ground[g] = z; else worn[g] = 1;
     std::vector<uint8_t> river(stream.size(), 0); for (const auto& a : m.left) river[a.g] = a.type == FineErosion::kOut;
     const std::vector<int32_t> was(stream);
     for (int y = 1; y + 1 < m.D; ++y) for (int x = 1; x + 1 < m.W; ++x) {
-        const size_t g = (size_t)y * m.W + x; if (was[g] != INT32_MIN || river[g] || m.h[g] <= 0 || m.type[g] == FineErosion::kOut) continue;
+        const size_t g = (size_t)y * m.W + x; if (was[g] != INT32_MIN || river[g] || ground[g] <= 0 || m.type[g] == FineErosion::kOut) continue;
         const size_t side[4] = { g + 1, g + m.W, g - 1, g - m.W }; int32_t upper = INT32_MIN; bool beside = false;
         for (const size_t o : side) beside |= river[o] != 0;
-        for (int k = 0; k < 4 && !beside; ++k) if (const int32_t a = was[side[k]], b = was[side[(k + 1) % 4]]; a != INT32_MIN && b != INT32_MIN && a != b) upper = std::max({ upper, a, b });
-        if (upper != INT32_MIN && upper - m.h[g] > 100) stream[g] = std::min(upper, m.h[g] + 300);
+        for (int k = 0; k < 4 && !beside; ++k) if (const int32_t a = was[side[k]], b = was[side[(k + 1) % 4]]; a != INT32_MIN && b != INT32_MIN && (a != b || worn[g])) upper = std::max({ upper, a, b });
+        if (upper != INT32_MIN && upper - ground[g] > 100) stream[g] = std::min(upper, ground[g] + 300);
     }
     return stream;
 }
