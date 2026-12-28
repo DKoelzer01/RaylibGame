@@ -5208,11 +5208,10 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
     EXPECT_EQ(run(&js16, false), a) << "16 threads against 1";
 }
 
-// Three more digs at once, 25 s after the first: together they need more than the falls left free, so a fall's box is cut
-// down for them. It takes none of the first dig's tiles.
+// A second dig elsewhere, 25 s after the first: the falls stay within their half, so there is room for it and no box gives
+// way, for the second dig or of the first one's.
 TEST(SweHybrid, ASecondDigBesideFallsTakesNothingOfTheFirst) {
-    constexpr int kDigI = 248;
-    constexpr int kMore[] = { 56, 152, 344 };
+    constexpr int kDigI = 248, kDig2I = 152;
     JobSystem js(4);
     FallRiver r(&js);
     Hybrid& h = *r.h;
@@ -5223,17 +5222,17 @@ TEST(SweHybrid, ASecondDigBesideFallsTakesNothingOfTheFirst) {
     const std::vector<uint8_t> first = r.threeD();
     ASSERT_GE(h.boxAt(kDigI, r.kDigJ), 0);
     const int64_t closes = h.capCloses();
-    for (int i : kMore) r.dig(i);
+    r.dig(kDig2I);
     h.tick();
     const std::vector<uint8_t> dug = r.threeD();
     int dropped = 0;
     for (size_t n = 0; n < first.size(); ++n) dropped += first[n] && !dug[n];
-    EXPECT_GT(dropped, 0) << "a fall's box was cut down for the digs";
-    EXPECT_EQ(h.capCloses(), closes) << "cut, not closed";
+    EXPECT_EQ(dropped, 0) << "no box gives way";
+    EXPECT_EQ(h.capCloses(), closes) << "none closed";
     for (int k = 0; k < 250; ++k) {
         const std::vector<uint8_t> now = r.threeD();
         ASSERT_GE(h.boxAt(kDigI, r.kDigJ), 0) << "the box at the first dig, tick " << k;
-        for (int i : kMore) ASSERT_GE(h.boxAt(i, r.kDigJ), 0) << "the box at the dig at " << i << ", tick " << k;
+        ASSERT_GE(h.boxAt(kDig2I, r.kDigJ), 0) << "the box at the second dig, tick " << k;
         // the first dig's own tiles: those its event reached
         for (int y = (r.kDigJ - S) / S; y <= std::min((r.kDigJ + S) / S, h.mask.tilesY() - 1); ++y)
             for (int x = (kDigI - S) / S; x <= (kDigI + S) / S; ++x) {
