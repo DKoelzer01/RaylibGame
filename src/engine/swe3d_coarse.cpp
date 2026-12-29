@@ -140,12 +140,12 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         auto cube = [&](int i) { return (at[i] >> 1 & 0x1ff) | (at[i] >> 11 & 0x1ff) << 10 | (at[i] >> 21 & 0x1ff) << 20; };
         for (int i = 0; i < n; ++i) {
             if (map[i] >= 0) continue;
-            bool any = false; neighbours(i, [&](int, size_t) { any = true; });
-            if (!any) continue;                          // joined to nothing: the sweeps solve it alone
+            bool any = false; neighbours(i, [&](int v, size_t) { if (kind[v] == kind[i]) any = true; });
+            if (!any) continue;                          // joined to nothing of its kind: the sweeps solve it alone
             const int id = (int)cb.size(), q = cube(i);
             cb.push_back(q); colour.push_back(((q & 0x3ff) + (q >> 10 & 0x3ff) + (q >> 20)) & 1);
             map[i] = id; stack.assign(1, i);
-            while (!stack.empty()) { const int u = stack.back(); stack.pop_back(); neighbours(u, [&](int v, size_t) { if (map[v] < 0 && cube(v) == q) { map[v] = id; stack.push_back(v); } }); }
+            while (!stack.empty()) { const int u = stack.back(); stack.pop_back(); neighbours(u, [&](int v, size_t) { if (map[v] < 0 && cube(v) == q && kind[v] == kind[u]) { map[v] = id; stack.push_back(v); } }); }
         }
         if (!splitBlocks) {                             // (test only) one block a cube, rock or not
             std::vector<std::pair<int, int>> by; for (int i = 0; i < (int)cb.size(); ++i) by.push_back({ cb[i], i });
@@ -181,13 +181,13 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         L.push_back(std::move(C));
     };
     std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
-    coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q] && (faNb[q] >= tallFrom) == (i >= tallFrom)) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
+    coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
     while (L.back().n > kDense && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
         const std::vector<uint8_t> bk = L[l].tall;
-        coarsen(L[l].n, at, bk, [&](int i, auto&& fn) { for (int q = ptr[i]; q < ptr[i + 1]; ++q) if (bk[col[q]] == bk[i]) fn(col[q], (size_t)q); }, map, to, col.size());
+        coarsen(L[l].n, at, bk, [&](int i, auto&& fn) { for (int q = ptr[i]; q < ptr[i + 1]; ++q) fn(col[q], (size_t)q); }, map, to, col.size());
         L[l].map = map; L[l].to = to;
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }
