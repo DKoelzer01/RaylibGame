@@ -1764,18 +1764,18 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // (14987 p.4) (a)/(b) vs a cubes control: 25 s, sampled every 0.25 s. Mean top within 0.05 m of the hand value 5.5,
 // first extreme (largest |top0 - top1|) at the same time +-0.25 s and height +-0.2 m as the control.
 struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; std::vector<double> diffs; };
-static double colFillM(CBox& c, int i) { double m = 0; for (int k = 0; k < 10; ++k) m += c.fillM(i, 0, k); return m; }   // level for a flat-floored column
-static LevelTrace runLevelTrace(CBox& c) {
+static double colFillM(CBox& c, int i, double bed) { double m = 0; for (int k = 0; k < 10; ++k) m += c.fillM(i, 0, k); return m + bed; }
+static LevelTrace runLevelTrace(CBox& c, double bed1) {
     LevelTrace r{}; double sum = 0; int samples = 0; double prev = 0; bool crossed = false, done = false;
     for (int s = 0; s < 1000; ++s) { c.step(25000);
-        if ((s + 1) % 10 == 0) { const double t0 = colFillM(c, 0), t1 = colFillM(c, 1), d = t0 - t1; sum += (t0 + t1) / 2; ++samples; r.diffs.push_back(d);
+        if ((s + 1) % 10 == 0) { const double t0 = colFillM(c, 0, 0.0), t1 = colFillM(c, 1, bed1), d = t0 - t1; sum += (t0 + t1) / 2; ++samples; r.diffs.push_back(d);
             if (!done) {   // first extreme = first overshoot: the peak of |diff| in the second after diff first changes sign
                 if (!crossed && samples > 1 && d * prev < 0) { crossed = true; r.extDiff = d; r.extSec = (s + 1) * 0.025; }
                 else if (crossed && std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; }
                 else if (crossed && (s + 1) * 0.025 > r.extSec + 1.0) done = true; }
             prev = d; } }
     if (!crossed) { r.extDiff = 0; r.extSec = 0; }   // no overshoot: settled monotonically
-    r.meanTop = sum / samples; r.end0 = colFillM(c, 0); r.end1 = colFillM(c, 1); return r;
+    r.meanTop = sum / samples; r.end0 = colFillM(c, 0, 0.0); r.end1 = colFillM(c, 1, bed1); return r;
 }
 static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
     std::printf("[ %s ] mean %.4f, first extreme %.2f s diff %+.3f, ends %.3f %.3f (control: mean %.4f, extreme %.2f s diff %+.3f)\n",
@@ -1798,7 +1798,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
         for (int k = 0; k < 4; ++k) c.fill(0, 0, k, 1000000);
         for (int k = 2; k < 7; ++k) c.fill(1, 0, k, 1000000);
-        c.hydrostatic(); ctlA = runLevelTrace(c);
+        c.hydrostatic(); ctlA = runLevelTrace(c, 2.0);
         std::printf("[ T5887ctlA ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 9000000);
     }
     {   // a) col 0: tall from k=0 span 6, fill 4 m (top 4 m). col 1: rock k<2, tall from k=2 span 6, fill 5 m (top 7 m).
@@ -1806,7 +1806,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
         c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
         c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
-        c.hydrostatic(); const LevelTrace t = runLevelTrace(c);
+        c.hydrostatic(); const LevelTrace t = runLevelTrace(c, 2.0);
         std::printf("[ T5887a ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 9000000);
         expectLevelLike("T5887a", t, ctlA);
     }
@@ -1814,14 +1814,14 @@ TEST(Swe3C, TallFacesLevelOut) {
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         for (int k = 0; k < 7; ++k) c.fill(0, 0, k, 1000000);
         for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
-        c.hydrostatic(); ctlB = runLevelTrace(c);
+        c.hydrostatic(); ctlB = runLevelTrace(c, 0.0);
         std::printf("[ T5887ctlB ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 11000000);
     }
     {   // b) (14987 p.4) col 0: tall from k=0 span 8, fill 7 m (top 7 m, inside the cell). col 1: cubes filled 4 m.
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         c.setTall(0, 0, 0, 8); c.fill(0, 0, 0, 7000000);
         for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
-        c.hydrostatic(); const LevelTrace t = runLevelTrace(c);
+        c.hydrostatic(); const LevelTrace t = runLevelTrace(c, 0.0);
         std::printf("[ T5887b ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 11000000);
         expectLevelLike("T5887b", t, ctlB);
     }
