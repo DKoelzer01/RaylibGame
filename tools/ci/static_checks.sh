@@ -54,8 +54,13 @@
 #      #5649): else an error (PR builds would miss the warmed ccache).
 #  24. The sanitizer split's own tests (tools/ci/sanitizer_run.tests.sh, tools/ci/sanitizer_workflow.tests.sh, #3589);
 #      STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  25. Every non-comment line of tools/ci/known_failures.txt points at an OPEN issue (tools/ci/known_open_issues.sh,
+#      #4793), except lines with a `baseline` bracket tag; a closed issue is an error only when the diff touches
+#      the file, else a warning. gh missing/
+#      unauthenticated or KNOWN_OPEN_ISSUES=0 skips with a note; its own tests run too, STATIC_SKIP_SELFTESTS-gated
+#      like checks 13-16.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 and 24). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 and 25). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -349,7 +354,8 @@ errors=$((errors + sim_hits))
 sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc '^#\|^[[:space:]]*$') listed): $sim_hits float/libm use(s)"
 
 # ---- 8. (#2122) every known-failure line names its owner and an expiry, at most 7 days ahead ----
-# The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
+# The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design); extra bracket
+# tags after the date (e.g. ", baseline", #4793) are allowed. A line past its date is a
 # warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
 # error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
 # (#2469) The null-GL shards' lines (#2123) are in the same file, tagged "(nogl only)".
@@ -361,10 +367,10 @@ if [ -f "$KF" ]; then
         /^[[:space:]]*(#|$)/ { next }
         {
             note = $3; sub(/^[[:space:]]+/, "", note)
-            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)\]/) {
+            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)(,[^]]*)?\]/) {
                 printf "::error file=%s,line=%d::known failure line without \"[<owner>, until <YYYY-MM-DD>]\" at the start of its note (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2122)\n", kf, NR; bad++; next
             }
-            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/,.*/, "", d); sub(/\].*/, "", d)
             o = note; sub(/^\[/, "", o); sub(/,.*/, "", o)
             if (d == "never") { never++; next }
             if (d > latest) { printf "::error file=%s,line=%d::known failure expiry %s is more than 7 days ahead (latest %s, #2122)\n", kf, NR, d, latest; bad++; next }
@@ -644,6 +650,22 @@ if [ "$sw_rc" -ne 0 ]; then
     errors=$((errors + 1))
 fi
 sum ""; sum "**sanitizer tests (check 24):** run: $(printf '%s\n' "$sr_out" | grep -c '^ok') ok, $(printf '%s\n' "$sr_out" | grep -c '^FAIL') failed; workflow: $(printf '%s\n' "$sw_out" | grep -c '^FAIL') failed"
+
+# ---- 25. (#4793) known failures point at open issues ----
+# A closed issue is an error only when this diff touches known_failures.txt; without a base it is a warning.
+ko_touched=0
+if [ -n "$BASE" ] && git diff --name-only "$BASE" -- tools/ci/known_failures.txt 2>/dev/null | grep -q .; then ko_touched=1; fi
+ko_out=$("$BASH" tools/ci/known_open_issues.sh tools/ci/known_failures.txt "$ko_touched" 2>&1); ko_rc=$?
+printf '%s\n' "$ko_out" | grep -E '^::' || true
+sum ""; sum "**Known failure issues (check 25):** $(printf '%s\n' "$ko_out" | grep '^known_open_issues:' | sed 's/^known_open_issues: //')"
+[ "$ko_rc" -ne 0 ] && errors=$((errors + 1))
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then ko_t_out="ok (skipped)"; ko_t_rc=0; else
+ko_t_out=$("$BASH" tools/ci/known_open_issues.tests.sh 2>&1); ko_t_rc=$?
+fi
+if [ "$ko_t_rc" -ne 0 ]; then
+    printf '%s\n' "$ko_t_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/known_open_issues.sh::known open issues test /'
+    errors=$((errors + 1))
+fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
