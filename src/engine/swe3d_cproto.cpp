@@ -1220,11 +1220,11 @@ private:
             return d == a ? 0.5 * (T[a][c] + T[a][c + st[a]]) : 0.5 * (T[d][c - st[a] + st[d]] + T[d][c + st[d]]);
         };
         auto newF = [&](size_t c) { double s = (double)f[c]; for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) s += (double)(T[a][sl] - T[a][sl + st[a]]); } return s; };
+        const size_t lo0 = st[2], m = n - 2 * st[2];
+        std::vector<double>& nf = fc;                                  // remade at the next substep
         // (#5887) a merged slot's layer fill: the owner's water fills from the bottom, one cap per layer
         auto layerFill = [&](size_t c) { return merged[c] ? std::min(cap, std::max(0.0, (double)f[owner(c)] - (double)((c / st[2]) - (owner(c) / st[2])) * cap)) : (double)f[c]; };
         auto newLayerFill = [&](size_t c) { return merged[c] ? std::min(cap, std::max(0.0, nf[owner(c)] - (double)((c / st[2]) - (owner(c) / st[2])) * cap)) : nf[c]; };
-        const size_t lo0 = st[2], m = n - 2 * st[2];
-        std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
