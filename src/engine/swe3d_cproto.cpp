@@ -66,7 +66,7 @@ public:
     double floorAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + sh[o]; }   // absolute floor, um
     double sideAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (sup[o] ? q[o] : std::max(0.0, q[o] - ht[o])); }
     double zbAbs(int a, size_t c) const { return std::max(floorAbs(c - st[a]), floorAbs(c)); }
-    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (dec[o] ? ht[o] : sh[o] + fc[o]); }
+    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + levelFelt(o); }
     size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
     // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged into it (never solved)
     void setTall(int i, int j, int k, int spanCells) {
@@ -523,11 +523,12 @@ private:
     // Inside falling water (upper cell unsupported, lower one empty or unsupported) every face with water over it gets 1 g (13955).
     // (14044) A face with an empty cell over falling water gets no pull of its own: it takes the speed of the face under that water.
     // The old sweeps (dumps only) keep the pull of before.
-    bool bareFace(size_t t) const { const size_t b = t - st[2]; return fixedSys && !sol[t] && !sol[b] && f[t] == 0 && !sup[t] && f[b] > 0 && !sup[b]; }
+    bool bareFace(size_t t) const { const size_t b = t - st[2], ot = owner(t), ob = owner(b);
+        return fixedSys && !rockSolid(t) && !rockSolid(b) && f[ot] == 0 && !sup[ot] && f[ob] > 0 && !sup[ob]; }
     double pull(size_t t) const {
-        const size_t b = t - st[2];
-        if (!sup[t] && (f[b] == 0 || !sup[b])) return f[t] > 0 || (!fixedSys && f[b] > 0) ? 1 : 0;
-        return f[t] > 0 ? 2 * fc[t] / (fc[b] + fc[t]) : 0;
+        const size_t b = t - st[2], ot = owner(t), ob = owner(b);
+        if (!sup[ot] && (f[ob] == 0 || !sup[ob])) return f[ot] > 0 || (!fixedSys && f[ob] > 0) ? 1 : 0;
+        return f[ot] > 0 ? 2 * fc[ot] / (fc[ob] + fc[ot]) : 0;
     }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
         const double k = kap[2][t], w = f[t] > 0 ? 1 : 0;
@@ -604,18 +605,16 @@ private:
     std::vector<uint8_t> lvl, dec, gate;     // gate: a face up out of a cell that is not full: 1 its old upward speed is held back, 2 open with the share shr
     std::vector<double> Y, s0[3], off, fad, shr;
     double levelFelt(size_t c) const { return !sup[c] ? 0 : dec[c] ? ht[c] : sh[c] + fc[c]; }
-    double shiftOf(size_t t) const { return f[t] > 0 && !sup[t] ? G * ht[t] * pull(t) / 2 * fad[t] : 0; }   // falling water moves at the mean of old and new speed
+    double shiftOf(size_t t) const { return f[owner(t)] > 0 && !sup[owner(t)] ? G * cap * pull(t) / 2 * fad[t] : 0; }   // falling water moves at the mean of old and new speed
     double freeS(size_t t) const {                                                                        // the up-down face without pressure
-        if (bareFace(t)) { const size_t b = t - st[2]; return us[2][b] - G * ht[b] * pull(b); }
-        return us[2][t] - G * ht[t] * pull(t) + shiftOf(t);
+        if (bareFace(t)) { const size_t b = t - st[2]; return us[2][b] - G * cap * pull(b); }
+        return us[2][t] - G * cap * pull(t) + shiftOf(t);
     }
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
-    // (#5887) the head a side face feels from an owner, minus the levelAbs part faceBase already put in s0: level cells give
-    // layer + Y (their level), pressure cells give layer + ht + Y minus their felt level (their pressure over it).
-    double headTerm(size_t o, double y) const { const double lay = (double)layerOf(o) * 1e6;
-        return lvl[o] ? lay + y : lay + ht[o] + y - (lay + (dec[o] ? ht[o] : sh[o] + fc[o])); }
-    double unHeadTerm(size_t o, double z) const { const double lay = (double)layerOf(o) * 1e6;
-        return lvl[o] ? z - lay : z - lay - ht[o] + (dec[o] ? ht[o] : sh[o] + fc[o]); }
+    // (#5887, Planner 14987 p.0) Y stays bottom-relative, as in edeb0d829: a level cell gives its absolute
+    // level (layer + Y), a pressure cell gives Y alone; faceBase already put the felt level (absolute) in s0.
+    double headTerm(size_t o, double y) const { return lvl[o] ? (double)layerOf(o) * 1e6 + y : y; }
+    double unHeadTerm(size_t o, double z) const { return lvl[o] ? z - (double)layerOf(o) * 1e6 : z; }
     void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute)
         const size_t b = c - st[a], ob = owner(b), oc = owner(c); const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
@@ -643,7 +642,8 @@ private:
             else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2 });
             ++m;
         };
-        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); if (kk == 0) for (int a = 0; a < 3; ++a) addFace(a, s); }
+        // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
+        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); for (int a = 0; a < 2; ++a) addFace(a, s); if (kk == 0) addFace(2, s); }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
@@ -679,8 +679,8 @@ private:
             if (lvl[c]) { const long double y = Y[c] - sh[c], r = cc[c]; s += (y < r ? y * y / 2 : r * r / 2 + r * (y - r)) - (long double)f[c] * y; }
             else s += ((long double)cc[c] - (long double)f[c]) * Y[c];
             for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
-                for (int a = 0; a < 3; ++a) for (size_t e : { sl + st[a], kk == 0 ? sl : sl }) {   // every face of every slot, once per owner pair
-                    if (kk != 0 && e == sl) continue;
+                for (int a = 0; a < 3; ++a) for (size_t e : { sl + st[a], sl }) {   // every face of every slot, once per owner pair
+                    if (e == sl && !(a < 2 || kk == 0)) continue;   // (14987 p.1) side faces at every layer, up-down at s only for kk == 0
                     if (shut(a, e) || kap[a][e] <= 0) continue;
                     const size_t o = owner(e - st[a]) == c ? owner(e) : owner(e - st[a]);          // the other owner
                     if (on_[o] && o < c) continue;
@@ -699,7 +699,7 @@ private:
             if (shut(2, t) || (!on_[t] && !on_[b]) || (!on_[ob] && !on_[ot])) continue;
             const double pb = pTop(ob), pt = lvl[ot] ? 0 : Y[ot];
             if (f[ot] > 0 && !sup[ot]) {
-                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / ht[ot]);
+                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / cap);   // (14987 p.2) fade in decide: CAP, not ht
                 if (nf < fad[t] - 1e-6) { ++changed; if (apply) fad[t] = nf; }
             }
             if (gate[t] && pb > 0) {
@@ -870,8 +870,8 @@ private:
             const bool held = !only.empty() && !only[c], full = f[c] >= cc[c] - 1000;
             lvl[c] = level; dec[c] = full;
             Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - ht[c]) : 0;
-            if (!sol[t] && freeS(t) > 0 && !pc[c] && (f[t] == 0 || pc[t] || f[c] < cc[c] - 20000)) gate[t] = 1;
-            if (full && q[c] > ht[c] && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
+            if (!rockSolid(t) && freeS(t) > 0 && !pc[c] && (f[owner(t)] == 0 || pc[owner(t)] || f[c] < cc[c] - 20000)) gate[t] = 1;   // (14987 p.2) gate through owner()
+            if (full && q[c] > ht[c] && sup[c] && !rockSolid(t) && sup[owner(t)]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
         }
         if (portsFixed) portsFixed();
         solCells = std::max(solCells, list[0].size() + list[1].size() + list[2].size() + list[3].size());
@@ -988,7 +988,7 @@ public:
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t b = c - st[2];
-            sup[c] = sol[b] || (merged[b] ? (sup[owner(b)] && f[owner(b)] >= 0.95 * cc[owner(b)]) : (sup[b] && f[b] >= 0.95 * cc[b]));   // (#5887) a merged slot supports like its tall owner
+            sup[c] = sol[b] || (merged[b] ? (sup[owner(b)] && f[owner(b)] >= cc[owner(b)] - 0.05 * cap) : (sup[b] && f[b] >= 0.95 * cc[b]));   // (14987 p.2) over a tall cell: within 5 cm of full, not 0.95*cc
             // (14063 A) a cell full at the start of the substep is never "air": it has its side faces like any cell, and pushes with its pressure
             air[c] = !sup[c] && !(fixedSys && f[c] >= cc[c] - 1000) && (!sup[b] || f[b] < cc[b] / 2);
             fc[c] = std::min<double>((double)f[c], cc[c]);
@@ -1023,9 +1023,11 @@ public:
                     if (book && a == 0) bud[0][c] += v - u[a][c];
                     if (led) uFr[a][c] = v;
                     if (a == 2) {
-                        const size_t ob = owner(b); const double h = fc[c] / ht[c];
+                        const size_t ob = owner(b), oc = owner(c);
+                        // (14987 p.2) real masses in cubes: H = height of the owner below, h = fill of the owner above
+                        const double H = ht[ob] / cap, h = fc[oc] / cap;
                         if (f[c] == 0 && f[ob] < cc[ob]) v = sup[ob] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
-                        kap[2][c] = 2 / (1 + h); wp[2][c] = pc[ob] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
+                        kap[2][c] = 2 / (H + h); wp[2][c] = pc[ob] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : std::min(1.0, h);
                     } else {
                         const size_t ob = owner(b), oc = owner(c);
                         const double hb = fc[ob] / ht[ob], hc = fc[oc] / ht[oc];
@@ -1042,7 +1044,7 @@ public:
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = topOf(c);
             if (sol[c]) continue;
-            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, ht[t] * pull(t) / kap[2][t] - fc[t]);
+            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);   // (14987 p.2) factor beside pull stays CAP
             const bool full = f[c] >= cc[c] - 1000;
             if (only.empty() || only[c]) q[c] = full ? std::max(q[c], ht[c]) : sh[c] + (double)f[c];
             X[c] = (q[c] > ht[c] || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
