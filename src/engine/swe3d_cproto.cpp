@@ -1764,10 +1764,15 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // first extreme (largest |top0 - top1|) at the same time +-0.25 s and height +-0.2 m as the control.
 struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; };
 static LevelTrace runLevelTrace(CBox& c) {
-    LevelTrace r{}; double sum = 0; int samples = 0; bool first = true;
+    LevelTrace r{}; double sum = 0; int samples = 0; double prev = 0; bool crossed = false, done = false;
     for (int s = 0; s < 1000; ++s) { c.step(25000);
         if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples;
-            if (samples > 1 && (first || std::fabs(d) > std::fabs(r.extDiff))) { r.extDiff = d; r.extSec = (s + 1) * 0.025; first = false; } } }
+            if (!done) {   // first extreme = first overshoot: the peak of |diff| in the second after diff first changes sign
+                if (!crossed && samples > 1 && d * prev < 0) { crossed = true; r.extDiff = d; r.extSec = (s + 1) * 0.025; }
+                else if (crossed && std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; }
+                else if (crossed && (s + 1) * 0.025 > r.extSec + 1.0) done = true; }
+            prev = d; } }
+    if (!crossed) { r.extDiff = 0; r.extSec = 0; }   // no overshoot: settled monotonically
     r.meanTop = sum / samples; r.end0 = c.topM(0, 0); r.end1 = c.topM(1, 0); return r;
 }
 static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
