@@ -1020,6 +1020,15 @@ public:
                     if (shut(a, c) || (f[owner(b)] == 0 && f[owner(c)] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
                     else v = u[a][c];
                     // (14987 p.4) side speed back in for tall faces: v = u, with per-layer masses (p.3).
+                    // Tall against tall: one Y per cell cannot control per-layer momentum, so use the
+                    // mass-weighted mean speed over both cells' layers (each layer's own u, weighted by its water).
+                    if (a < 2 && span[owner(b)] > 1 && span[owner(c)] > 1) {
+                        double num = 0, den = 0;
+                        for (size_t o : { owner(b), owner(c) }) for (int kk = 0; kk < span[o]; ++kk) {
+                            const size_t sl = o + (size_t)kk * st[2], face = o == owner(b) ? sl + st[a] : sl;
+                            const double w = layerWater(sl); num += w * u[a][face]; den += w; }
+                        v = den > 0 ? num / den : 0;
+                    }
                     if (v != 0 && manning > 0 && (sup[b] || sup[c])) {
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
@@ -1755,10 +1764,10 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // first extreme (largest |top0 - top1|) at the same time +-0.25 s and height +-0.2 m as the control.
 struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; };
 static LevelTrace runLevelTrace(CBox& c) {
-    LevelTrace r{}; double sum = 0; int samples = 0; r.extDiff = -1;
+    LevelTrace r{}; double sum = 0; int samples = 0; bool first = true;
     for (int s = 0; s < 1000; ++s) { c.step(25000);
         if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples;
-            if (std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; } } }
+            if (first || std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; first = false; } } }
     r.meanTop = sum / samples; r.end0 = c.topM(0, 0); r.end1 = c.topM(1, 0); return r;
 }
 static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
