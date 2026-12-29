@@ -656,8 +656,21 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     count();
     EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
     EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
-    Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1; count(); // the 12000 node worn down: both its sides
+    auto pack = [](int64_t x, int64_t y) { return (x << 32) | (uint32_t)y; }; // as MoveReach packs a 10 m node coord
+    Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+    Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+    Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); // the step (20,20) -> (22,20) over the worn (21,20)
+    count(); // the 12000 node worn down: both its sides are the stream's own step
     EXPECT_EQ(ownStep.sides, 2u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(ownStep.most, 2000); EXPECT_EQ(steps.sides, 0u);
+    auto node = [&](int i, int j, int32_t level) { Moved().stream[(size_t)j * 41 + i] = level; g.h[at(i, j)] = 5000; g.water[at(i, j)] = level; };
+    auto wornBase = [&] { clear(); node(20, 20, 10000); node(21, 20, 12000); node(22, 20, 11000); // c, worn e, r
+        Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+        Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+        Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); };
+    wornBase(); node(20, 19, 4000); node(21, 19, 6000); count(); // c already had a 6 m side: the new one is an old step one node wider
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 1u); EXPECT_EQ(oldStep.most, 6000); EXPECT_EQ(otherWater.sides, 0u);
+    wornBase(); node(21, 19, 6000); count(); // nothing old beside c or r: the new one is other water
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 1u); EXPECT_EQ(otherWater.most, 6000);
 }
 
 // The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
