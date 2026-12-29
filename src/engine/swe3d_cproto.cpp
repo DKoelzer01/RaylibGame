@@ -1453,7 +1453,7 @@ TEST(Swe3C, PartFloorSillHash) {
     };
     const uint64_t h1 = run(&j1), h4 = run(&j4);
     EXPECT_EQ(h1, h4);
-    EXPECT_EQ(h1, 0ull);   // pinned from edeb0d829 below
+    EXPECT_EQ(h1, 0xbe832e8cf8b8356dull);   // pinned from edeb0d829
 }
 
 // The jet with m cells per metre (the same metres), the lake at rest exactly at the start; 1 s.
