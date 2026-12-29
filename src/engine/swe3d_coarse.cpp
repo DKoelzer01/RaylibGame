@@ -195,6 +195,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }
     if (L.back().n > kDense) L.back().map.clear();
+    for (size_t li = 0; li < L.size(); ++li) std::fprintf(stderr, "DBG L[%zu] n=%d red=%d gB=%d %d %d %d tall=%d\n", li, L[li].n, L[li].red, L[li].gB[0], L[li].gB[1], L[li].gB[2], L[li].gB[3], (int)L[li].tall.empty());
 }
 
 void CoarseSolver::load(const CoarseSystem& s) {
