@@ -66,6 +66,12 @@ public:
     double floorAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + sh[o]; }   // absolute floor, um
     double sideAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (sup[o] ? q[o] : std::max(0.0, q[o] - ht[o])); }
     double zbAbs(int a, size_t c) const { return std::max(floorAbs(c - st[a]), floorAbs(c)); }
+    // (#5887, 14987 p.3) water in one slot of a cell: the owner's level over this slot's own floor, clamped to a cube.
+    int slotK(size_t slot) const { return (int)(slot / st[2] - 1); }
+    double slotFloorAbs(size_t slot) const { return (double)slotK(slot) * 1e6 + sh[owner(slot)]; }
+    double layerWater(size_t slot) const { const size_t o = owner(slot); const double level = (double)layerOf(o) * 1e6 + sh[o] + fc[o];
+        return std::min(cap, std::max(0.0, level - slotFloorAbs(slot))); }
+    double faceFloorAbs(int a, size_t c) const { return std::max(std::max(floorAbs(c - st[a]), floorAbs(c)), std::max(slotFloorAbs(c - st[a]), slotFloorAbs(c))); }
     double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + levelFelt(o); }
     size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
     // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged into it (never solved)
@@ -871,7 +877,8 @@ private:
             const size_t t = topOf(c); const double have = (double)layerOf(c) * 1e6 + sh[c] + fc[c];   // absolute head over the floor
             bool level = sup[c] && (sol[t] || f[t] == 0 || pc[t]);
             for (int kk = 0; kk < span[c] && level; ++kk) { const size_t sl = c + (size_t)kk * st[2];
-                for (int a = 0; a < 2 && level; ++a) for (size_t e : { sl, sl + st[a] }) if (!shut(a, e) && kap[a][e] > 0 && have < zbAbs(a, e)) level = false; }
+                for (int a = 0; a < 2 && level; ++a) for (size_t e : { sl, sl + st[a] })
+                    if (!shut(a, e) && kap[a][e] > 0 && have < zbAbs(a, e) && (layerWater(e - st[a]) > 0 || layerWater(e) > 0)) level = false; }   // (14987 p.3) a layer dry on both sides cannot break level
             const bool held = !only.empty() && !only[c], full = f[c] >= cc[c] - 1000;
             lvl[c] = level; dec[c] = full;
             Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - ht[c]) : 0;
@@ -1035,9 +1042,9 @@ public:
                         kap[2][c] = 2 / (H + h); wp[2][c] = pc[ob] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : std::min(1.0, h);
                     } else {
                         const size_t ob = owner(b), oc = owner(c);
-                        const double hb = fc[ob] / ht[ob], hc = fc[oc] / ht[oc];
-                        const double zb = zbAbs(a, c);             // absolute floor: heads must be absolute for different bottoms
-                        auto wet = [&](size_t slot) { const size_t o = owner(slot); const double head = (double)layerOf(o) * 1e6 + sh[o] + fc[o]; return std::min(1.0, std::max(0.0, head - zb) / cap); }; // one face per cube layer, 1 m high
+                        const double hb = layerWater(b) / cap, hc = layerWater(c) / cap;   // (14987 p.3) per-layer masses, not owner fill
+                        const double zb = faceFloorAbs(a, c);         // higher of both owners' floors and the layer's own floor
+                        auto wet = [&](size_t slot) { return layerWater(slot) / cap; };  // one face per cube layer, 1 m high
                         wp[a][c] = air[ob] || pc[ob] ? 0 : wet(b); wm[a][c] = air[oc] || pc[oc] ? 0 : wet(c);
                         double w = v + G * (std::max(sideAbs(b), zb) - std::max(sideAbs(c), zb)) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
@@ -1054,7 +1061,8 @@ public:
             if (only.empty() || only[c]) q[c] = full ? std::max(q[c], ht[c]) : sh[c] + (double)f[c];
             X[c] = (q[c] > ht[c] || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
             bool on = f[c] > 0;
-            for (int a = 0; a < 3 && !on; ++a) on = f[c - st[a]] > 0 || f[c + st[a]] > 0;
+            for (int kk = 0; kk < span[c] && !on; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 3 && !on; ++a) if (kk == 0 || a < 2) on = f[sl - st[a]] > 0 || f[sl + st[a]] > 0; }   // (14987 p.3) every layer's side neighbours, plus the bottom slot's vertical ones
             if (!only.empty()) on = only[c];
             if (on) list[span[c] > 1 ? 2 + ((i + j) & 1) : (i + j + k) & 1].push_back(c);
         }
