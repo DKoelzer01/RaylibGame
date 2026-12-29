@@ -1703,7 +1703,8 @@ TEST(Swe3C, TallFacesLevelOut) {
         c.hydrostatic();
         for (int s = 0; s < 200; ++s) c.step(25000);
         const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
-        std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both)\n", t0, t1);
+        for (int i = 0; i < 2; ++i) { std::printf("[ T5887a ] col %d fills:", i); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(i, 0, k)); std::printf("\n"); }
+        std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both) total %lld\n", t0, t1, (long long)c.total());
         EXPECT_EQ(c.total(), 9000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
     }
     {   // b) col 0: tall from k=0 span 6, fill 7 m (top 7 m). col 1: cubes k=0..5 filled 4 m (top 4 m).
