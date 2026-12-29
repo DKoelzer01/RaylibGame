@@ -397,7 +397,18 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
             precondition();
             const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
             lastRz1 = rz1;
-            if (!(rz1 > 0)) { cgExit = "rz1<=0"; break; }
+            if (!(rz1 > 0)) {
+                cgExit = "rz1<=0";
+                if (cgDiag && it == 0) {
+                    std::vector<std::pair<double, int>> neg;
+                    for (int i = 0; i < m; ++i) { const double v = (double)res[i] * z[i]; if (v < 0) neg.push_back({ v, i }); }
+                    std::sort(neg.begin(), neg.end());
+                    std::printf("  [CG] it0 rz1<=0: %zu negative res*z, worst:", neg.size());
+                    for (size_t t = 0; t < neg.size() && t < 5; ++t) { const int i = neg[t].second; std::printf(" node %d cell %d span %d ht %.0f inv %.4g res %.4g z %.4g map0 %d grp %d", i, cellOf[i], i >= tallFrom ? 99 : 1, htNode[i], inv[i], (double)res[i], (double)z[i], map0[i], i < red ? 0 : i < tallFrom ? 1 : i < tallSplit ? 2 : 3); }
+                    std::printf("\n");
+                }
+                break;
+            }
             const double beta = it == 0 ? 0 : rz1 / rz;
             rz = rz1;
             // the cycle ends with the red cells solved, so A z is res there: only the black half is worked out
