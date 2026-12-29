@@ -1639,7 +1639,7 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
         if (!open(x, y, k)) c.solid(x, y, k, true);
     if (tall) {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) {
-            if (x == 6 && y == cj) { for (int k = 4; k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000); continue; } // the shaft stays cubes
+            // the shaft itself (k < 4, down to the room) stays cubes; the lake water above it is tall like every lake column
             c.setTall(x, y, 4, lakeM); c.fill(x, y, 4, (int64_t)lakeM * 1000000);
         }
     } else {
@@ -1651,7 +1651,7 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
     auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 2; ++k) v += c.fillM(x, y, k); return v; };
     for (int s = 0; s < steps; ++s) {
         c.step(25000);
-        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) r.splash = std::max(r.splash, c.topM(x, y) - 34.0);
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) r.splash = std::max(r.splash, c.topM(x, y) - (4.0 + lakeM));
         if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) r.roomAtSec[(s + 1) / 40 - 1] = room();
     }
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
