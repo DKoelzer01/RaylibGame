@@ -1639,7 +1639,11 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
         if (!open(x, y, k)) c.solid(x, y, k, true);
     if (tall) {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) {
-            // the shaft itself (k < 4, down to the room) stays cubes; the lake water above it is tall like every lake column
+            if (x == 6 && y == cj) { // the shaft: cubes k < 6 (down to the room, plus a margin over the opening), then tall
+                for (int k = 4; k < 6; ++k) c.fill(x, y, k, 1000000);
+                c.setTall(x, y, 6, lakeM - 2); c.fill(x, y, 6, (int64_t)(lakeM - 2) * 1000000);
+                continue;
+            }
             c.setTall(x, y, 4, lakeM); c.fill(x, y, 4, (int64_t)lakeM * 1000000);
         }
     } else {
