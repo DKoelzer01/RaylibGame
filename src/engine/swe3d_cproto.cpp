@@ -1874,9 +1874,8 @@ TEST(Swe3C, TallOnThroughOwner) {
     c.hydrostatic();
     double worstOver = 0;
     for (int s = 0; s < 40; ++s) { c.step(25000);
-        for (int i = 0; i < 2; ++i) for (int k = 0; k < 12; ++k) {
-            const size_t cell = c.at(i, 0, k); if (c.sol[cell] || c.merged[cell]) continue;
-            worstOver = std::max(worstOver, (double)c.f[cell] - c.cc[cell]); } }
+        for (int i = 0; i < 2; ++i) for (int k = 0; k < 12; ++k)
+            if (!c.isSolid(i, 0, k)) worstOver = std::max(worstOver, (double)c.umOf(i, 0, k) - 1000000.0); }
     std::printf("[ T5887on ] worst over capacity %.0f um, capped %lld, mass %lld\n", worstOver, (long long)c.capped, (long long)(c.total() - 7000000));
     EXPECT_LT(worstOver, 1000.0); EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 7000000);
 }
