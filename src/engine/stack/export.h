@@ -220,10 +220,18 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
                 printf("wet-step: upper %lld %lld, step %.2f m, kinds %d %d, heights %.2f %.2f, corner %d\n",
                        (long long)g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell,
                        std::abs(a - b) / 1000.0, p, q, g.h[(size_t)j * g.g.w + i] / 1000.0, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)atCorner);
-                if (atCorner)
+                if (atCorner) {
                     printf("corner-side: (%lld %lld) level %lld kind %d height %.2f worn %d, (%lld %lld) level %lld kind %d height %.2f worn %d\n",
                            (long long)g.g.x0 + (int64_t)i * g.g.cell, (long long)g.g.y0 + (int64_t)j * g.g.cell, (long long)a, (int)p, g.h[(size_t)j * g.g.w + i] / 1000.0, (int)wornAt(i, j),
                            (long long)g.g.x0 + (int64_t)(i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(j + v) * g.g.cell, (long long)b, (int)q, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)wornAt(i + u, j + v));
+                    const int wi = wornAt(i, j) ? i : i + u, wj = wornAt(i, j) ? j : j + v;
+                    for (const auto& [du, dv] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } }) {
+                        if (wi + du < 0 || wj + dv < 0 || wi + du >= g.g.w || wj + dv >= g.g.h) continue;
+                        int32_t lv = 0; const int kk = what(wi + du, wj + dv, lv);
+                        printf("  worn neighbour (%lld %lld): level %lld kind %d\n",
+                               (long long)g.g.x0 + (int64_t)(wi + du) * g.g.cell, (long long)g.g.y0 + (int64_t)(wj + dv) * g.g.cell, (long long)lv, (int)kk);
+                    }
+                }
             }
             (p == kMoved && q == kMoved ? falls : atCorner ? corner : steps).add(std::abs(a - b), g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell);
         }

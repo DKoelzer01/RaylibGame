@@ -954,12 +954,16 @@ struct FineErosion {
             if (e >= 0) { nodes.push_back(e); wornSteps.push_back({ e, c, r, to }); }
         }
         if (const char* show = getenv("RAYLIBGAME_CORNER_STEPS"); show && show[0])
-            for (const auto& [e, c, r, to] : wornSteps)
+            for (const auto& [e, c, r, to] : wornSteps) {
                 printf("corner-worn: e %lld %lld, step %lld %lld -> %lld %lld, was c %lld r %lld e %lld, to %lld\n",
                        (long long)(i0 + e % W) * kCell, (long long)(j0 + e / W) * kCell,
                        (long long)(i0 + c % W) * kCell, (long long)(j0 + c / W) * kCell,
                        (long long)(i0 + r % W) * kCell, (long long)(j0 + r / W) * kCell,
                        (long long)was[c], (long long)was[r], (long long)was[e], (long long)to);
+                for (int k = 0; k < 4; ++k) { const int x = e % W + kDx[k], y = e / W + kDy[k]; if (x < 0 || y < 0 || x >= W || y >= D) continue; const size_t o = (size_t)y * W + x;
+                    printf("  neighbour %lld %lld: was %lld, type %d, area %lld, dry %d, c %d r %d\n",
+                           (long long)(i0 + x) * kCell, (long long)(j0 + y) * kCell, (long long)was[o], (int)type[o], (long long)area[o], (int)dry(o), (int)(o == (size_t)c), (int)(o == (size_t)r)); }
+            }
         std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end()); worn.nodes = nodes.size(); worn.at = nodes;
         for (int32_t e : nodes) {
             worn.most = std::max(worn.most, was[e] - h[e]);
