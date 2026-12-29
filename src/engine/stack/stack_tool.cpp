@@ -666,7 +666,7 @@ TEST(Stack, ChannelBankNeverUnderTheWaterInADrySpell) {
     MovingRiver m; m.s.steps = 400; m.seed = 7; m.threads = 1;
     m.place(0, 0, 41, 41);
     m.line = { { 200 * MovingRiver::U, 0, 10000, 1000, 193 * 64, 2000 * 64 }, { 200 * MovingRiver::U, 400 * MovingRiver::U, 2000, 1000, 193 * 64, 2000 * 64 } };
-    m.draw();
+    m.draw(); m.mask.assign(m.h.size(), 1);
     m.step = 399; // n is -11237 here: a dry spell
     size_t found = SIZE_MAX;
     for (size_t c = 0; c < m.h.size(); ++c)
