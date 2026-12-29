@@ -229,7 +229,7 @@ bool Trader_StockLoadLine(const char* tok, FILE* f) {
 
 void Trader_Conversation_AddTurn(Trader_Conversation& c, const std::string& d, const std::string& reply) {
     c.history.push_back({d, reply});
-    if (c.history.size() > 3) c.history.erase(c.history.begin());  // keep the last 3 turns
+    if (c.history.size() > kTraderTalkHistoryTurns) c.history.erase(c.history.begin());  // keep the last 3 turns
     if (c.round < 3) ++c.round;  // round counts completed player turns; wire2 max is 3
 }
 
@@ -1747,7 +1747,7 @@ static bool TraderTalkData_Row(const std::string& caseLine, const TraderRecord& 
     *row = "{\"id\":" + TraderTalkData_Quote(c.id) + ",\"system\":" + TraderTalkData_Quote(req.persona) +
            ",\"user\":" + TraderTalkData_Quote(req.messages.back().content);
     if (!history.empty()) {  // only the last 3 turns, as the request carries
-        const size_t first = history.size() > 3 ? history.size() - 3 : 0;
+        const size_t first = history.size() > kTraderTalkHistoryTurns ? history.size() - kTraderTalkHistoryTurns : 0;
         *row += ",\"history\":[";
         for (size_t i = first; i < history.size(); ++i) {
             if (i > first) *row += ",";
@@ -1874,6 +1874,54 @@ TEST(TraderTalkData, ProbeRowsHashAsTheEvalRendersThem) {
     std::string hash;
     ASSERT_TRUE(AiEval_ProbeHash(tok, probes, "trader_talk", &hash, &err)) << err;
     EXPECT_EQ(AiEval_HashPromptIds(trained), hash);
+}
+
+TEST(TraderTalkData, EvalPromptIdsMatchGameWithFourTurns) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(R"({"id":"four","schema":"trader_talk","player":"two loaves","ctx":{"action":"offer","good":"bread","count":2,"price":24,"side":"sell","place":"Longpit, camp","time":"day 2","think":false},"history":[{"d":"d1","reply":"r1"},{"d":"d2","reply":"r2"},{"d":"d3","reply":"r3"},{"d":"d4","reply":"r4"}]})", &c, &err)) << err;
+    const TraderTalkResult r = AiEval_TalkResult(c.ctx);
+    std::vector<TraderTurn> history;
+    for (const AiEvalHistory& h : c.history) history.push_back({h.d, h.reply});
+    for (bool adapter : {false, true}) {
+        SCOPED_TRACE(adapter);
+        const LlmRequest req = Llm_AdapterVariant(Trader_BuildTalkRequest(r, Trader_SanitizePlayerLine(c.player), history), adapter);
+        std::vector<LlmChatMessage> msgs = {{"system", req.persona}};
+        for (const LlmMessage& m : req.messages) msgs.push_back({m.role, m.content});
+        std::vector<int32_t> want, got;
+        ASSERT_TRUE(Tok_ChatML(tok, msgs, true, &want, &err)) << err;
+        ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err, adapter)) << err;
+        EXPECT_EQ(got, want);
+    }
+}
+
+TEST(TraderTalkData, EvalPromptIdsMatchGameWithOneTurn) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(R"({"id":"one","schema":"trader_talk","player":"hello","ctx":{"action":"talk","place":"Longpit, camp","time":"day 2"},"history":[{"d":"d1","reply":"r1"}]})", &c, &err)) << err;
+    const TraderTalkResult r = AiEval_TalkResult(c.ctx);
+    std::vector<TraderTurn> history;
+    for (const AiEvalHistory& h : c.history) history.push_back({h.d, h.reply});
+    for (bool adapter : {false, true}) {
+        SCOPED_TRACE(adapter);
+        const LlmRequest req = Llm_AdapterVariant(Trader_BuildTalkRequest(r, Trader_SanitizePlayerLine(c.player), history), adapter);
+        std::vector<LlmChatMessage> msgs = {{"system", req.persona}};
+        for (const LlmMessage& m : req.messages) msgs.push_back({m.role, m.content});
+        std::vector<int32_t> want, got;
+        ASSERT_TRUE(Tok_ChatML(tok, msgs, true, &want, &err)) << err;
+        ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err, adapter)) << err;
+        EXPECT_EQ(got, want);
+    }
 }
 
 // The command: RG_TALK_CASES=<cases.jsonl> RG_TALK_OUT=<rows.jsonl> game_tests --gtest_filter=TraderTalkData.Build

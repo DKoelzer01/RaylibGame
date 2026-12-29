@@ -3229,9 +3229,10 @@ TEST(SweHybrid, EvaluateCachesBitIdentical) {
     EXPECT_EQ(c, a) << "8 threads";
     // pinned (Linux -O1), under #4908's per-block / per-row hash. Recorded again for #5365 (faces keep a remainder) and
     // #5478 (the ports read the 2D surface before the grid's substep: every run with a box changes) and #6010 (the shear on
-    // water the 2D side sends in is bounded by its speed: a run whose box takes in 2D water changes), so it guards against
-    // later changes of the state; the first pin was the state before the caches (staging adc690696).
-    EXPECT_EQ(a, 0x4b4fd1c963dde104ull) << std::hex << "pinned (#6010: the ports' shear); got 0x" << a;
+    // water the 2D side sends in is bounded by its speed: a run whose box takes in 2D water changes) and #6647 (entering
+    // water takes the outside column's speed along the edge: a run whose box takes in 2D water changes), so it guards
+    // against later changes of the state; the first pin was the state before the caches (staging adc690696).
+    EXPECT_EQ(a, 0x2cb05e569a3cfc10ull) << std::hex << "pinned (#6647: the along-edge speed); got 0x" << a;
 }
 
 // (#4901) What evaluate() costs on a resting lake, 320 x 320 columns (102k) and 32 layers, all 2D and asleep. Gated in
@@ -3720,7 +3721,7 @@ TEST(SweSites, SingleSiteKeepsPinnedHash) {
     const uint64_t a = run(nullptr), b = run(&js4), c = run(&js8);
     std::printf("[ swe sites ] one site = the world: hash 1 thread %016llx, 4 %016llx, 8 %016llx\n", (unsigned long long)a,
                 (unsigned long long)b, (unsigned long long)c);
-    EXPECT_EQ(a, 0x4b4fd1c963dde104ull) << std::hex << "pinned (EvaluateCachesBitIdentical); got 0x" << a;
+    EXPECT_EQ(a, 0x2cb05e569a3cfc10ull) << std::hex << "pinned (EvaluateCachesBitIdentical, #6647: the along-edge speed); got 0x" << a;
     EXPECT_EQ(b, a);
     EXPECT_EQ(c, a);
 }
@@ -4937,6 +4938,191 @@ TEST(SweHybrid, DigInStreamOpensOnceClosesOnce) {
     EXPECT_EQ(run(&js4, 400, false), a) << "4 threads";
     EXPECT_EQ(run(&js8, 400, false), a) << "8 threads";
     EXPECT_EQ(run(&js4, 400, false, false), a) << "every layer computed (Config3::skipDryLayers off)";
+}
+
+// (#6647) A box in a steady current at an angle to its edges, against no box. Flat bed, 1.1 m depth, 128 x 48
+// columns, all edges walls, no cell cap, steadyCloseTicks 0 and regionHoldTicks 100000: the box opens once and never
+// closes. Straight flow: sources down the west column, equal sinks down the east. Angled flow: the same plus sources
+// down the south row (i = 1..126) and equal sinks down the north row, so the current runs at about 34 degrees to the
+// box edges. No ramp: the face velocities start at rate / depth (x faces 0.3 / 1.1 m/s, y faces 0.2 / 1.1 m/s in the
+// angled case) and the sources run at full rate from tick 1, then 400 ticks before the box opens. Checkpoints +500
+// and +1000 average the last 36 ticks. Speeds are compared inside the box, and outside beyond the first ring next to
+// it (the ring is left out: probe() there averages a face that is a wall for the grid, so it reads half). Line: 0.03 m/s.
+TEST(SweHybrid, ABoxKeepsAnAngledCurrent) {
+    constexpr int nx = 128, ny = 48;
+    constexpr int bx0 = 48, bx1 = 79, by0 = 16, by1 = 47; // the box: 32 x 32 = 1024 columns, on tile borders; by1 = 47
+    // is the last row, so the box touches the north wall and the outside set has three sides only
+    constexpr int preTicks = 400;
+    constexpr int cps[2] = { 500, 1000 };
+    struct Avgs { std::vector<double> u, v; };
+    auto run = [&](bool box, bool angled, int maxK = 1000) {
+        TierConfig tc;
+        tc.maxCells3 = 0;           // no cap
+        tc.steadyCloseTicks = 0;    // a box never closes by itself
+        tc.regionHoldTicks = 100000;
+        Terrain3 t(nx, ny, 16);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) t.setBedUm(i, j, 0); // flat bed
+        Config c2;
+        c2.tileSize = 16; // all edges walls (the default)
+        Config3 c3;
+        auto h = std::make_unique<Hybrid>(c2, c3, t, tc);
+        JobSystem js(1);
+        h->setJobs(&js);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) h->setDepthUm(i, j, 1100000); // 1.1 m
+        // start moving: rate / depth in E9 (rate * 1e6 / depthUm), on the interior faces only
+        for (int j = 0; j < ny; ++j)
+            for (int i = 1; i < nx; ++i) h->g.setFaceVelE9(0, i, j, 300000000LL * 1000000LL / 1100000LL);
+        if (angled)
+            for (int j = 1; j < ny; ++j)
+                for (int i = 1; i < nx - 1; ++i) h->g.setFaceVelE9(1, i, j, 200000000LL * 1000000LL / 1100000LL);
+        h->evaluate();
+        auto setForcing = [&] {
+            for (int j = 0; j < ny; ++j) {
+                h->setSourceMm3s(0, j, 300000000LL);         // west: eastward flow
+                h->setSourceMm3s(nx - 1, j, -300000000LL);   // east: equal sink
+            }
+            if (angled) {
+                for (int i = 1; i < nx - 1; ++i) {
+                    h->setSourceMm3s(i, 0, 200000000LL);     // south: northward flow
+                    h->setSourceMm3s(i, ny - 1, -200000000LL); // north: equal sink
+                }
+            }
+        };
+        for (int k = 1; k <= preTicks; ++k) { setForcing(); h->tick(); }
+        double mean0 = 0; // no-box mean speed inside the box rectangle, at the start of the measured phase
+        if (!box) {
+            for (int j = by0; j <= by1; ++j)
+                for (int i = bx0; i <= bx1; ++i) {
+                    const ColumnProbe p = h->probe(i, j);
+                    mean0 += std::hypot(p.uMmS * 1e-3, p.vMmS * 1e-3);
+                }
+            mean0 /= (double)(bx1 - bx0 + 1) * (by1 - by0 + 1);
+        }
+        std::vector<std::array<int, 2>> cols;
+        if (box)
+            for (int j = by0; j <= by1; ++j)
+                for (int i = bx0; i <= bx1; ++i) cols.push_back({ i, j });
+        std::vector<std::array<int, 2>> inside, outside;
+        for (int j = by0; j <= by1; ++j)
+            for (int i = bx0; i <= bx1; ++i) inside.push_back({ i, j });
+        for (int j = std::max(0, by0 - 3); j <= std::min(ny - 1, by1 + 3); ++j)
+            for (int i = std::max(0, bx0 - 3); i <= std::min(nx - 1, bx1 + 3); ++i)
+                if (i < bx0 - 1 || i > bx1 + 1 || j < by0 - 1 || j > by1 + 1) outside.push_back({ i, j });
+        bool allCovered = true;
+        int firstBadTick = -1, firstBadCovered = -1, maxOutsideInBox = 0;
+        std::map<int, std::pair<Avgs, Avgs>> av; // checkpoint -> (inside, outside)
+        for (int k = 1; k <= maxK; ++k) {
+            if (box) {
+                h->openCellarBoxes(cols); // forced every tick: a box left alone demotes during the tick
+                int covered = 0;
+                for (const auto& c : inside) if (h->boxAt(c[0], c[1]) >= 0) ++covered;
+                if (covered != (int)inside.size()) {
+                    allCovered = false;
+                    if (firstBadTick < 0) {
+                        firstBadTick = k; firstBadCovered = covered;
+                        std::printf("[ swe hybrid ] #6647 coverage: first tick with < 1024 covered: k=%d covered=%d boxCount=%d\n",
+                                    k, covered, h->boxCount());
+                        for (int b = 0; b < h->boxCount(); ++b) {
+                            int x1 = h->boxX(b), y1 = h->boxY(b);
+                            for (int j = 0; j < ny; ++j)
+                                for (int i = 0; i < nx; ++i)
+                                    if (h->boxAt(i, j) == b) { x1 = std::max(x1, i); y1 = std::max(y1, j); }
+                            std::printf("[ swe hybrid ] #6647 coverage: box %d rect x %d..%d y %d..%d\n",
+                                        b, h->boxX(b), x1, h->boxY(b), y1);
+                        }
+                    }
+                }
+                int outsideInBox = 0;
+                for (const auto& c : outside) if (h->boxAt(c[0], c[1]) >= 0) ++outsideInBox;
+                maxOutsideInBox = std::max(maxOutsideInBox, outsideInBox);
+            }
+            setForcing(); // full rate through the measured ticks
+            h->tick();
+            for (const int cp : cps) {
+                if (k < cp - 35 || k > cp) continue;
+                auto& e = av[cp];
+                if (e.first.u.empty()) {
+                    e.first.u.assign(inside.size(), 0); e.first.v.assign(inside.size(), 0);
+                    e.second.u.assign(outside.size(), 0); e.second.v.assign(outside.size(), 0);
+                }
+                for (size_t q = 0; q < inside.size(); ++q) {
+                    const ColumnProbe p = h->probe(inside[q][0], inside[q][1]);
+                    e.first.u[q] += p.uMmS * 1e-3; e.first.v[q] += p.vMmS * 1e-3;
+                }
+                for (size_t q = 0; q < outside.size(); ++q) {
+                    const ColumnProbe p = h->probe(outside[q][0], outside[q][1]);
+                    e.second.u[q] += p.uMmS * 1e-3; e.second.v[q] += p.vMmS * 1e-3;
+                }
+            }
+        }
+        for (auto& [cp, e] : av)
+            for (auto* a : { &e.first, &e.second })
+                for (size_t q = 0; q < a->u.size(); ++q) { a->u[q] /= 36; a->v[q] /= 36; }
+        return std::tuple<std::map<int, std::pair<Avgs, Avgs>>, bool, int64_t, double, int>(
+            std::move(av), allCovered, h->massErrorUm(), mean0, maxOutsideInBox);
+    };
+    auto meanDiff = [](const Avgs& a, const Avgs& b) {
+        double sum = 0;
+        for (size_t q = 0; q < a.u.size(); ++q) sum += std::hypot(a.u[q] - b.u[q], a.v[q] - b.v[q]);
+        return sum / (double)a.u.size();
+    };
+    auto meanUV = [](const Avgs& a) {
+        double u = 0, v = 0;
+        for (size_t q = 0; q < a.u.size(); ++q) { u += a.u[q]; v += a.v[q]; }
+        return std::pair<double, double>(u / (double)a.u.size(), v / (double)a.u.size());
+    };
+    const auto [avNA, covNA, massNA, mean0A, outNA] = run(false, true);
+    const auto [avBA, covBA, massBA, mean0BA, outBA] = run(true, true);
+    const auto [avNS, covNS, massNS, mean0S, outNS] = run(false, false, 500); // straight pair only needs +500
+    const auto [avBS, covBS, massBS, mean0BS, outBS] = run(true, false, 500);
+    (void)covNA; (void)covNS; (void)mean0BA; (void)mean0BS; (void)outNA; (void)outNS;
+    std::printf("[ swe hybrid ] #6647 coverage: angled box max outside columns in a box %d, straight box %d\n", outBA, outBS);
+    EXPECT_EQ(outBA, 0) << "angled: an outside comparison column lies in a box";
+    EXPECT_EQ(outBS, 0) << "straight: an outside comparison column lies in a box";
+    auto meanSpeed = [](const Avgs& a) {
+        double s = 0;
+        for (size_t q = 0; q < a.u.size(); ++q) s += std::hypot(a.u[q], a.v[q]);
+        return s / (double)a.u.size();
+    };
+    std::printf("[ swe hybrid ] #6647 no-box mean speed inside: angled 0 %.4f, +500 %.4f, +1000 %.4f m/s; straight 0 %.4f, +500 %.4f m/s\n",
+                mean0A, meanSpeed(avNA.at(500).first), meanSpeed(avNA.at(1000).first),
+                mean0S, meanSpeed(avNS.at(500).first));
+    EXPECT_TRUE(covBA) << "angled: the box did not cover all columns on every tick";
+    EXPECT_TRUE(covBS) << "straight: the box did not cover all columns on every tick";
+    EXPECT_EQ(massNA, 0) << "angled no-box mass error";
+    EXPECT_EQ(massBA, 0) << "angled box mass error";
+    EXPECT_EQ(massNS, 0) << "straight no-box mass error";
+    EXPECT_EQ(massBS, 0) << "straight box mass error";
+    const auto [uA, vA] = meanUV(avNA.at(1000).first);
+    std::printf("[ swe hybrid ] #6647 angled: no-box mean inside u %.4f v %.4f m/s at +1000\n", uA, vA);
+    const double steadyA = 0.5 * (meanDiff(avNA.at(500).first, avNA.at(1000).first) +
+                                  meanDiff(avNA.at(500).second, avNA.at(1000).second));
+    std::printf("[ swe hybrid ] #6647 steady: angled no-box +500 vs +1000 %.4f m/s\n", steadyA);
+    EXPECT_LE(steadyA, 0.01) << "control (a): angled no-box flow is not steady";
+    const double dStraightIn = meanDiff(avNS.at(500).first, avBS.at(500).first);
+    const double dStraightOut = meanDiff(avNS.at(500).second, avBS.at(500).second);
+    std::printf("[ swe hybrid ] #6647 straight: inside %.4f m/s, outside beyond ring %.4f m/s at +500\n", dStraightIn, dStraightOut);
+    EXPECT_LE(dStraightIn, 0.03) << "control (b): straight flow, inside";
+    EXPECT_LE(dStraightOut, 0.03) << "control (b): straight flow, outside beyond ring";
+    const double dAngledIn = meanDiff(avNA.at(1000).first, avBA.at(1000).first);
+    const double dAngledOut = meanDiff(avNA.at(1000).second, avBA.at(1000).second);
+    std::printf("[ swe hybrid ] #6647 angled: inside %.4f m/s, outside beyond ring %.4f m/s at +1000\n", dAngledIn, dAngledOut);
+    // where the rest sits: inside columns on the box's edge rows/columns vs the interior
+    double edgeSum = 0, coreSum = 0; int nEdge = 0, nCore = 0;
+    const Avgs& aIn = avNA.at(1000).first, & bIn = avBA.at(1000).first;
+    for (int j = by0; j <= by1; ++j)
+        for (int i = bx0; i <= bx1; ++i) {
+            const size_t q = (size_t)(j - by0) * (bx1 - bx0 + 1) + (i - bx0);
+            const double d = std::hypot(aIn.u[q] - bIn.u[q], aIn.v[q] - bIn.v[q]);
+            if (i == bx0 || i == bx1 || j == by0 || j == by1) { edgeSum += d; ++nEdge; }
+            else { coreSum += d; ++nCore; }
+        }
+    std::printf("[ swe hybrid ] #6647 angled inside: edge columns %.4f m/s, interior %.4f m/s at +1000\n",
+                edgeSum / nEdge, coreSum / nCore);
+    EXPECT_LE(dAngledIn, 0.03) << "angled flow, inside the box";
+    EXPECT_LE(dAngledOut, 0.03) << "angled flow, outside beyond the first ring";
 }
 
 // Gate: the steady close (10 s here) leaves a box alone while a pump runs in it, and for good while a deck stands within

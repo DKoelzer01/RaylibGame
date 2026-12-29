@@ -183,6 +183,10 @@ bool AiEval_PlanPromptLeak(const std::vector<LlmChatMessage>& msgs, const AiEval
 
 bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<int32_t>* ids, std::string* err, bool adapter) {
     ids->clear();
+    if (!c.history.empty() && c.schema != "trader_talk") {  // never drop history silently
+        if (err) *err = "history is only supported for trader_talk cases: " + c.id;
+        return false;
+    }
     if (c.schema == "layout_hints_building") {
         const std::vector<LlmChatMessage> msgs = {{"user", c.player}};
         return !AiEval_PlanPromptLeak(msgs, c, err) && Tok_ChatML(tok, msgs, true, ids, err);
@@ -190,8 +194,10 @@ bool AiEval_PromptIds(const LlmTokenizer& tok, const AiEvalCase& c, std::vector<
     if (c.schema == "trader_talk") {  // ctx "think" overrides kTraderTalkThinkBlock, ctx "example" the example block (#3087)
         const AiJson* think = c.ctx.Get("think");
         const AiJson* example = c.ctx.Get("example");
+        std::vector<std::pair<std::string, std::string>> history;
+        for (const AiEvalHistory& h : c.history) history.push_back({h.d, h.reply});
         return Trader_TalkPromptIds(tok, AiEval_TalkResult(c.ctx), c.player, think ? think->b : kTraderTalkThinkBlock, ids, err,
-                                    adapter, example && example->kind == AiJson::Str ? example->s.c_str() : nullptr);
+                                    adapter, example && example->kind == AiJson::Str ? example->s.c_str() : nullptr, history);
     }
     if (c.schema.empty() || c.schema == "trade_reply") {
         const TraderPromptCtx ctx = AiEval_TraderCtx(c.ctx);
@@ -630,6 +636,22 @@ TEST(AiEvalGen, TalkPromptIdsEqualBuilder) {
     ASSERT_TRUE(AiEval_PromptIds(tok, c, &got, &err)) << err;
     EXPECT_EQ(got, want);
     EXPECT_FALSE(Trader_TalkPromptIds(tok, r, "two loaves", true, &got, &err));  // the fixture has no think tokens
+}
+
+TEST(AiEvalGen, PromptIdsRefusesHistoryOnOtherSchemas) {
+    std::vector<std::string> tokens, merges;
+    std::vector<uint8_t> types;
+    Tok_FixtureParts(&tokens, &merges, &types);
+    LlmTokenizer tok;
+    std::string err;
+    ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &tok, &err)) << err;
+    AiEvalCase c;
+    ASSERT_TRUE(AiEval_ParseCase(
+        R"({"id":"hist-trade","schema":"trade_reply","player":"hello","ctx":{},"history":[{"d":"d1","reply":"r1"}]})",
+        &c, &err)) << err;
+    std::vector<int32_t> got;
+    EXPECT_FALSE(AiEval_PromptIds(tok, c, &got, &err));
+    EXPECT_NE(err.find("hist-trade"), std::string::npos) << err;
 }
 
 // The adapter runs only when its record matches the prompt this eval builds; a wrong template is refused (#3216).

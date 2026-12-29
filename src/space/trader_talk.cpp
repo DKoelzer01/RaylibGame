@@ -400,7 +400,7 @@ LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string&
     request.sharedPrefix = Trader_TalkSharedPrefix();
     request.adapterPersona = Trader_BuildTalk(r, playerLine, true).system;  // the user turn is the same in both
     request.adapterSharedPrefix = Trader_TalkSharedPrefix(true);
-    for (size_t i = history.size() > 3 ? history.size() - 3 : 0; i < history.size(); ++i) {
+    for (size_t i = history.size() > kTraderTalkHistoryTurns ? history.size() - kTraderTalkHistoryTurns : 0; i < history.size(); ++i) {
         request.messages.push_back({ "user", history[i].d });
         request.messages.push_back({ "assistant", history[i].reply });
     }

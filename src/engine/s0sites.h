@@ -323,6 +323,8 @@ public:
     int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
     int unsteadyBuilds() const { return nUnsteady; }    // built windows dropped: their river did not settle in time
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
+    int lastTicks3D() const { return settle3D; }        // of those, the ticks run with the 3D boxes
+    bool lastLate() const { return lateT; }              // the last swapped-in window went live out of its tick budget
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
@@ -619,7 +621,8 @@ private:
     std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
-    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
+    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0, settle3D = 0;
+    bool lateT = false;
     int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change
     double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;
