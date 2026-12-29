@@ -58,11 +58,20 @@ public:
     // open from the higher floor, zb, up (swe3d.h's rule, #5334).
     std::vector<double> sh, cc, ht;              // (#5887) ht: this cell's height um (cap for a cube, span*cap for a tall cell)
     std::vector<int> span;                        // cubes the cell stands for, from its bottom slot
+    std::vector<size_t> ownCell;                  // (#5887) the solved cell a slot belongs to: a cube: itself; a merged slot: the tall cell's bottom
+    std::vector<uint8_t> merged;                  // (#5887) a slot inside a tall cell (kept apart from rock: sol && !merged)
+    size_t owner(size_t c) const { return ownCell.empty() ? c : ownCell[c]; }
+    bool rockSolid(size_t c) const { return sol[c] && !merged[c]; }
+    int layerOf(size_t c) const { return (int)(c / st[2] - 1); }
+    double floorAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + sh[o]; }   // absolute floor, um
+    double sideAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (sup[o] ? q[o] : std::max(0.0, q[o] - ht[o])); }
+    double zbAbs(int a, size_t c) const { return std::max(floorAbs(c - st[a]), floorAbs(c)); }
+    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (dec[o] ? ht[o] : sh[o] + fc[o]); }
     size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
-    // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged (solid, never solved)
+    // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged into it (never solved)
     void setTall(int i, int j, int k, int spanCells) {
         const size_t c = at(i, j, k); span[c] = spanCells; ht[c] = spanCells * cap; cc[c] = ht[c] - sh[c];
-        for (int kk = 1; kk < spanCells; ++kk) { const size_t m = at(i, j, k + kk); sol[m] = 1; f[m] = 0; }
+        for (int kk = 1; kk < spanCells; ++kk) { const size_t m = at(i, j, k + kk); sol[m] = 1; merged[m] = 1; ownCell[m] = c; f[m] = 0; }
     }
     int64_t umOf(int i, int j, int k) const { return f[at(i, j, k)]; }
     void setShare(int i, int j, int k, double um) { sh[at(i, j, k)] = um; cc[at(i, j, k)] = cap - um; }
@@ -119,6 +128,7 @@ public:
         }
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) sol[at(i, j, k)] = 0;
         sh.assign(n, 0); cc.assign(n, cap); ht.assign(n, cap); span.assign(n, 1);
+        ownCell.resize(n); for (size_t i = 0; i < n; ++i) ownCell[i] = i; merged.assign(n, 0);
     }
     size_t at(int i, int j, int k) const { return (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; }
     void solid(int i, int j, int k, bool s) { sol[at(i, j, k)] = s; if (s) f[at(i, j, k)] = 0; }
@@ -418,7 +428,7 @@ private:
     std::vector<int64_t> f, T[3];
     std::vector<double> rem[3];              // (step 1) what rounding a face's transfers has left over, um
     std::vector<double> q, X, D, fc, u[3], us[3], kap[3], wp[3], wm[3], C[3];
-    std::vector<size_t> list[2];
+    std::vector<size_t> list[4];   // (#5887) 0,1 cubes red/black by i+j+k; 2,3 tall cells by i+j (processed sequentially: a tall cell touches cubes of both colours)
     std::vector<double> uFr[3], us0[3], ps;  // booking only: speeds after friction and before the force, the cells' heads (m)
     std::vector<int64_t> Traw[3];
     std::vector<uint8_t> zn;
@@ -495,7 +505,9 @@ private:
         if (parts == 1) { fn((size_t)0, m, 0); return; }
         ParallelParts(*js, parts, [&](int p) { fn(m * p / parts, m * (p + 1) / parts, p); }, 0.0f, JobTag::Fluid);
     }
-    bool shut(int a, size_t c) const { return sol[c] || sol[c - st[a]] || (!gh.empty() && gh[c] && gh[c - st[a]]); }
+    // (#5887) a face is shut inside one tall cell (same owner, up-down), at rock, or between two ghost cells. A merged slot's
+    // side faces and the face above a tall cell's top are real faces, through owner().
+    bool shut(int a, size_t c) const { const size_t b = c - st[a]; if (a == 2 && owner(b) == owner(c)) return true; return rockSolid(c) || rockSolid(b) || (!gh.empty() && gh[c] && gh[b]); }
 
     double qOf(size_t c, double x) const { return x <= cc[c] ? sh[c] + x : std::max(ht[c], sh[c] + x - D[c]); }
     double side(size_t c, double qc) const { return sup[c] ? qc : std::max(0.0, qc - ht[c]); }       // falling water: no head
@@ -598,28 +610,32 @@ private:
         return us[2][t] - G * ht[t] * pull(t) + shiftOf(t);
     }
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
-    void faceBase(int a, size_t c) {
-        const size_t b = c - st[a]; const double g = kap[a][c] * G;
+    void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute)
+        const size_t b = c - st[a], ob = owner(b), oc = owner(c); const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
         if (a < 2) {
-            const double zb = zbOf(a, c), Cb = lvl[b] ? 0 : std::max(levelFelt(b), zb), Cc = lvl[c] ? 0 : std::max(levelFelt(c), zb);
+            const double zb = zbAbs(a, c), Cb = lvl[ob] ? 0 : std::max(levelFeltAbs(b), zb), Cc = lvl[oc] ? 0 : std::max(levelFeltAbs(c), zb);
             s0[a][c] = us[a][c] + g * (Cb - Cc);
         } else {
-            const double own_ = lvl[c] ? -(sh[c] + fc[c]) : sup[c] && dec[c] ? ht[c] - fc[c] : 0;           // the head over what the cell held
+            const double own_ = lvl[oc] ? -(sh[oc] + fc[oc]) : sup[oc] && dec[oc] ? ht[oc] - fc[oc] : 0;           // the head over what the ahead cell held
             s0[2][c] = (gate[c] == 1 ? std::min(0.0, freeS(c)) : freeS(c)) + g * (off[c] - own_);
         }
     }
     double weight(int a, size_t c, double s) const { return s > 0 ? wp[a][c] * (a == 2 ? shr[c] : 1) : wm[a][c]; }
-    double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(b) : Y[b]) - Y[c]); }
+    double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(owner(b)) : Y[owner(b)]) - Y[owner(c)]); }
     double faceT(int a, size_t c, double& s) const { s = faceS(a, c); return s * tau * weight(a, c, s); }
     double relaxFixed(size_t c, double omega) {
-        struct Fa { double S, g, up, dn; bool behind, top; } fa[6];                                       // behind: c is the face's behind cell
+        struct Fa { double S, g, up, dn; bool behind, top; } fa[24];                                      // behind: c is the face's behind cell
         int m = 0;
-        for (int a = 0; a < 3; ++a) {
-            const size_t e = c + st[a], b = c - st[a];
-            if (!sol[b] && kap[a][c] > 0) fa[m++] = { s0[a][c] + kap[a][c] * G * (a == 2 ? pTop(b) : Y[b]), kap[a][c] * G, wp[a][c] * (a == 2 ? shr[c] : 1), wm[a][c], false, false };
-            if (!sol[e] && kap[a][e] > 0) fa[m++] = { s0[a][e] - kap[a][e] * G * Y[e], kap[a][e] * G, wp[a][e] * (a == 2 ? shr[e] : 1), wm[a][e], true, a == 2 && lvl[c] };
-        }
+        auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead); one entry per face of every slot of c
+            const size_t ob = owner(f - st[a]), oa = owner(f);
+            if (ob != c && oa != c) return;
+            if (shut(a, f) || kap[a][f] <= 0) return;
+            const double g = kap[a][f] * G;
+            if (oa == c) fa[m++] = { s0[a][f] + g * (a == 2 ? pTop(ob) : Y[ob]), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false };
+            else fa[m++] = { s0[a][f] - g * Y[oa], g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c] };
+        };
+        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); if (kk == 0) for (int a = 0; a < 3; ++a) addFace(a, s); }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
@@ -651,14 +667,17 @@ private:
     }
     long double minimised() const {
         long double s = 0;
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {
             if (lvl[c]) { const long double y = Y[c] - sh[c], r = cc[c]; s += (y < r ? y * y / 2 : r * r / 2 + r * (y - r)) - (long double)f[c] * y; }
             else s += ((long double)cc[c] - (long double)f[c]) * Y[c];
-            for (int a = 0; a < 3; ++a) for (size_t e : { c, c + st[a] }) {
-                if (shut(a, e) || kap[a][e] <= 0) continue;
-                const size_t o = e == c ? c - st[a] : e;                                                 // the face's other cell: count it once
-                if (on_[o] && o < c) continue;
-                const long double v = faceS(a, e); s += v * v * weight(a, e, (double)v) * tau / (2 * kap[a][e] * G);
+            for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 3; ++a) for (size_t e : { sl + st[a], kk == 0 ? sl : sl }) {   // every face of every slot, once per owner pair
+                    if (kk != 0 && e == sl) continue;
+                    if (shut(a, e) || kap[a][e] <= 0) continue;
+                    const size_t o = owner(e - st[a]) == c ? owner(e) : owner(e - st[a]);          // the other owner
+                    if (on_[o] && o < c) continue;
+                    const long double v = faceS(a, e); s += v * v * weight(a, e, (double)v) * tau / (2 * kap[a][e] * G);
+                }
             }
         }
         return s;
@@ -668,11 +687,11 @@ private:
     int decide(bool apply) {
         int changed = 0;
         for (size_t t = 2 * st[2]; t < n - st[2]; ++t) {
-            const size_t b = t - st[2];
-            if (shut(2, t) || (!on_[t] && !on_[b])) continue;
-            const double pb = pTop(b), pt = lvl[t] ? 0 : Y[t];
-            if (f[t] > 0 && !sup[t]) {
-                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / ht[t]);
+            const size_t b = t - st[2], ob = owner(b), ot = owner(t);
+            if (shut(2, t) || (!on_[t] && !on_[b]) || (!on_[ob] && !on_[ot])) continue;
+            const double pb = pTop(ob), pt = lvl[ot] ? 0 : Y[ot];
+            if (f[ot] > 0 && !sup[ot]) {
+                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / ht[ot]);
                 if (nf < fad[t] - 1e-6) { ++changed; if (apply) fad[t] = nf; }
             }
             if (gate[t] && pb > 0) {
@@ -680,15 +699,15 @@ private:
                 const double sh_ = fr > 0 ? std::min(1.0, T_ / (fr * tau)) : 1;
                 if (T_ > 0 && (gate[t] == 1 || sh_ > shr[t] + 1e-6)) {
                     ++changed;
-                    if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[b]) { Y[b] = std::max(0.0, Y[b] - ht[b]); lvl[b] = 0; } dec[b] = 1; }
+                    if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[ob]) { Y[ob] = std::max(0.0, Y[ob] - ht[ob]); lvl[ob] = 0; } dec[ob] = 1; }
                 }
             }
-            if (D[b] > 0 && pb > 0) {
-                const double no = std::min(D[b], pb + off[t]);
-                if (no > off[t] + 1) { ++changed; if (apply) { Y[b] = std::max(0.0, Y[b] - (no - off[t])); off[t] = no; } }
+            if (D[ob] > 0 && pb > 0) {
+                const double no = std::min(D[ob], pb + off[t]);
+                if (no > off[t] + 1) { ++changed; if (apply) { Y[ob] = std::max(0.0, Y[ob] - (no - off[t])); off[t] = no; } }
             }
         }
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) if (!lvl[c] && !dec[c] && sup[c] && Y[c] > 0 && sh[c] + fc[c] < ht[c]) { ++changed; if (apply) dec[c] = 1; }
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) if (!lvl[c] && !dec[c] && sup[c] && Y[c] > 0 && sh[c] + fc[c] < ht[c]) { ++changed; if (apply) dec[c] = 1; }
         return changed;
     }
 public:
@@ -833,12 +852,13 @@ private:
         fx = FixedStats();
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
         for (int a = 0; a < 3; ++a) s0[a].assign(n, 0);
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) on_[c] = 1;
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) on_[c] = 1;
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
-            const size_t t = topOf(c); const double have = sh[c] + fc[c];
+            const size_t t = topOf(c); const double have = (double)layerOf(c) * 1e6 + sh[c] + fc[c];   // absolute head over the floor
             bool level = sup[c] && (sol[t] || f[t] == 0 || pc[t]);
-            for (int a = 0; a < 2 && level; ++a) for (size_t e : { c, c + st[a] }) if (!shut(a, e) && kap[a][e] > 0 && have < zbOf(a, e)) level = false;
+            for (int kk = 0; kk < span[c] && level; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 2 && level; ++a) for (size_t e : { sl, sl + st[a] }) if (!shut(a, e) && kap[a][e] > 0 && have < zbAbs(a, e)) level = false; }
             const bool held = !only.empty() && !only[c], full = f[c] >= cc[c] - 1000;
             lvl[c] = level; dec[c] = full;
             Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - ht[c]) : 0;
@@ -846,7 +866,7 @@ private:
             if (full && q[c] > ht[c] && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
         }
         if (portsFixed) portsFixed();
-        solCells = std::max(solCells, list[0].size() + list[1].size());
+        solCells = std::max(solCells, list[0].size() + list[1].size() + list[2].size() + list[3].size());
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
@@ -860,7 +880,8 @@ private:
             if (coarseOn()) s = coarseRound(round, worst);
             for (; !coarseOn() && s < maxSweeps;) {
                 worst = 0;
-                for (int l = 0; l < 2; ++l) {
+                for (int l = 0; l < 4; ++l) {
+                    if (l >= 2) { double m = 0; for (size_t c : list[l]) m = std::max(m, relaxFixed(c, omega)); worst = std::max(worst, m); continue; }  // tall cells: sequential, they touch cubes of both colours
                     double w[64] = {};
                     par(list[l].size(), [&](size_t lo, size_t hi, int p) { double m = 0; for (size_t i = lo; i < hi; ++i) m = std::max(m, relaxFixed(list[l][i], omega)); w[p & 63] = m; });
                     for (double m : w) worst = std::max(worst, m);
@@ -976,13 +997,13 @@ public:
                     const size_t b = c - st[a];
                     double& v = us[a][c];
                     kap[a][c] = wp[a][c] = wm[a][c] = 0;
-                    if (shut(a, c) || (f[b] == 0 && f[c] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
+                    if (shut(a, c) || (f[owner(b)] == 0 && f[owner(c)] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
                     else v = u[a][c];
                     if (v != 0 && manning > 0 && (sup[b] || sup[c])) {
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
                             if (!gh.empty() && gh[e]) continue;
-                            const double h = fc[e] / ht[e];
+                            const double h = fc[owner(e)] / ht[owner(e)];
                             wet += h;
                             if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (fc[e] + sh[e] >= ht[e] && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
                         }
@@ -991,21 +1012,22 @@ public:
                     if (book && a == 0) bud[0][c] += v - u[a][c];
                     if (led) uFr[a][c] = v;
                     if (a == 2) {
-                        const double h = fc[c] / ht[c];
-                        if (f[c] == 0 && f[b] < cc[b]) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
-                        kap[2][c] = 2 / (1 + h); wp[2][c] = pc[b] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
+                        const size_t ob = owner(b); const double h = fc[c] / ht[c];
+                        if (f[c] == 0 && f[ob] < cc[ob]) v = sup[ob] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
+                        kap[2][c] = 2 / (1 + h); wp[2][c] = pc[ob] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
                     } else {
-                        const double hb = fc[b] / ht[b], hc = fc[c] / ht[c];
-                        const double zb = zbOf(a, c);             // what stands over the higher floor is what the face moves
-                        const double ov = std::min(ht[b], ht[c]); // (#5887) a side face is wet over the overlap of the two heights
-                        wp[a][c] = air[b] || pc[b] ? 0 : std::min(ov, std::max(0.0, sh[b] + fc[b] - zb)) / ov; wm[a][c] = air[c] || pc[c] ? 0 : std::min(ov, std::max(0.0, sh[c] + fc[c] - zb)) / ov;
-                        double w = v + G * (std::max(side(b, q[b]), zb) - std::max(side(c, q[c]), zb)) > 0 ? wp[a][c] : wm[a][c];
+                        const size_t ob = owner(b), oc = owner(c);
+                        const double hb = fc[ob] / ht[ob], hc = fc[oc] / ht[oc];
+                        const double zb = zbAbs(a, c);             // absolute floor: heads must be absolute for different bottoms
+                        auto wet = [&](size_t slot) { const size_t o = owner(slot); const double head = (double)layerOf(o) * 1e6 + sh[o] + fc[o]; return std::min(1.0, std::max(0.0, head - zb) / cap); }; // one face per cube layer, 1 m high
+                        wp[a][c] = air[ob] || pc[ob] ? 0 : wet(b); wm[a][c] = air[oc] || pc[oc] ? 0 : wet(c);
+                        double w = v + G * (std::max(sideAbs(b), zb) - std::max(sideAbs(c), zb)) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
                         kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
                     }
                 }
         });
-        list[0].clear(); list[1].clear();
+        for (int l = 0; l < 4; ++l) list[l].clear();
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = topOf(c);
             if (sol[c]) continue;
@@ -1016,9 +1038,9 @@ public:
             bool on = f[c] > 0;
             for (int a = 0; a < 3 && !on; ++a) on = f[c - st[a]] > 0 || f[c + st[a]] > 0;
             if (!only.empty()) on = only[c];
-            if (on) list[(i + j + k) & 1].push_back(c);
+            if (on) list[span[c] > 1 ? 2 + ((i + j) & 1) : (i + j + k) & 1].push_back(c);
         }
-        cellsMost = std::max(cellsMost, list[0].size() + list[1].size());
+        cellsMost = std::max(cellsMost, list[0].size() + list[1].size() + list[2].size() + list[3].size());
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         double omega = 1;
         int s = 0;
@@ -1087,23 +1109,26 @@ public:
         if (wild) { rejected = kRange; lastSweeps = s; ++subs; ++tally().rejects; return; }
         for (int a = 0; a < 3; ++a) us[a].swap(vs[a]);
         for (const auto& bf : bares) if (bf.second <= 0) us[2][bf.first] = us[2][bf.first - st[2]];
-        if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure
+        if (fixedSys) for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure; every slot of a tall cell
             double in = (double)f[c], z; if (lvl[c]) { q[c] = Y[c]; continue; }
-            for (int a = 0; a < 3; ++a) in += (shut(a, c) ? 0 : faceT(a, c, z)) - (shut(a, c + st[a]) ? 0 : faceT(a, c + st[a], z));
+            for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 3; ++a) in += (shut(a, sl) ? 0 : faceT(a, sl, z)) - (shut(a, sl + st[a]) ? 0 : faceT(a, sl + st[a], z)); }
             q[c] = Y[c] > 0 ? ht[c] + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             int64_t out = 0;
-            for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
+            for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][sl]) + std::max<int64_t>(0, T[a][sl + st[a]]); }
             if (pc[c] && out > 0) { cell6551("face out of a piece", c); ADD_FAILURE() << "a face took " << out << " um out of a piece"; }
             if (out <= f[c]) continue;
             if (out == 0) { cell6551("about to divide by out = 0", c); std::fflush(stdout); }
-            for (int a = 0; a < 3; ++a) {
-                if (T[a][c] < 0) { T[a][c] = T[a][c] * f[c] / out; rem[a][c] = 0; }
-                if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
-            }
+            for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
+                for (int a = 0; a < 3; ++a) {
+                    if (T[a][sl] < 0) { T[a][sl] = T[a][sl] * f[c] / out; rem[a][sl] = 0; }
+                    if (T[a][sl + st[a]] > 0) { T[a][sl + st[a]] = T[a][sl + st[a]] * f[c] / out; rem[a][sl + st[a]] = 0; }
+                } }
         }
         below6551("after the limit loop");
         if (portsOut) portsOut();
@@ -1188,7 +1213,7 @@ private:
         auto flux = [&](int a, int d, size_t c) {                      // between face a of c and face a of c + st[d], um
             return d == a ? 0.5 * (T[a][c] + T[a][c + st[a]]) : 0.5 * (T[d][c - st[a] + st[d]] + T[d][c + st[d]]);
         };
-        auto newF = [&](size_t c) { double s = (double)f[c]; for (int a = 0; a < 3; ++a) s += (double)(T[a][c] - T[a][c + st[a]]); return s; };
+        auto newF = [&](size_t c) { double s = (double)f[c]; for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) s += (double)(T[a][sl] - T[a][sl + st[a]]); } return s; };
         const size_t lo0 = st[2], m = n - 2 * st[2];
         std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
@@ -1664,6 +1689,44 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
                 (long long)r.massErr, (long long)r.capped, r.cellsMost, r.msAll, (unsigned long long)r.hash);
     std::fflush(stdout);
     return r;
+}
+// (#5887, Planner 14961) small tall-face tests, each red on the sealed merged-slot version: a) two tall columns, bottoms 2 m
+// apart, levels 3 m apart, level out to the hand value; b) a tall column beside a cube stack, the same; c) water passes a
+// tall cell's top face both ways (poured on from above, drained from below).
+TEST(Swe3C, TallFacesLevelOut) {
+    JobSystem j4(4);
+    {   // a) col 0: tall from k=0 span 6, fill 4 m (top 4 m). col 1: rock k<2, tall from k=2 span 6, fill 5 m (top 7 m).
+        CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
+        c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
+        c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
+        c.hydrostatic();
+        for (int s = 0; s < 200; ++s) c.step(25000);
+        const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
+        std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both)\n", t0, t1);
+        EXPECT_EQ(c.total(), 9000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
+    }
+    {   // b) col 0: tall from k=0 span 6, fill 7 m (top 7 m). col 1: cubes k=0..5 filled 4 m (top 4 m).
+        CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 7000000);
+        for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 200; ++s) c.step(25000);
+        const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
+        std::printf("[ T5887b ] tops %.3f %.3f (hand 5.5 both)\n", t0, t1);
+        EXPECT_EQ(c.total(), 11000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
+    }
+    {   // c) top face both ways: tall span 4 from k=1, fill 2 m (top 3 m); cube above top k=5 filled 1 m, cube below k=0 empty.
+        // After 1 s the cube above must have given water down through the top face and the tall cell must have given water
+        // down through its bottom face into k=0: both fills move from their starts.
+        CBox c(1, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        c.setTall(0, 0, 1, 4); c.fill(0, 0, 1, 2000000); c.fill(0, 0, 5, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 40; ++s) c.step(25000);
+        std::printf("[ T5887c ] tall fill %.3f m, above %.3f m, below %.3f m (start 2.0 / 1.0 / 0.0)\n", c.fillM(0, 0, 1), c.fillM(0, 0, 5), c.fillM(0, 0, 0));
+        EXPECT_EQ(c.total(), 3000000);
+        EXPECT_LT(c.fillM(0, 0, 5), 0.9); EXPECT_GT(c.fillM(0, 0, 0), 0.05);
+    }
 }
 TEST(Swe3C, TallCellClosedBox) {
     JobSystem j1(1), j4(4), j16(16);
