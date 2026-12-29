@@ -622,18 +622,18 @@ private:
         }
     }
     double weight(int a, size_t c, double s) const { return s > 0 ? wp[a][c] * (a == 2 ? shr[c] : 1) : wm[a][c]; }
-    double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(owner(b)) : Y[owner(b)]) - Y[owner(c)]); }
+    double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(owner(b)) : (double)layerOf(owner(b)) * 1e6 + Y[owner(b)]) - (a == 2 ? Y[owner(c)] : (double)layerOf(owner(c)) * 1e6 + Y[owner(c)])); }
     double faceT(int a, size_t c, double& s) const { s = faceS(a, c); return s * tau * weight(a, c, s); }
     double relaxFixed(size_t c, double omega) {
-        struct Fa { double S, g, up, dn; bool behind, top; } fa[24];                                      // behind: c is the face's behind cell
+        struct Fa { double S, g, up, dn; bool behind, top, side; } fa[24];                                      // behind: c is the face's behind cell
         int m = 0;
         auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead); one entry per face of every slot of c
             const size_t ob = owner(f - st[a]), oa = owner(f);
             if (ob != c && oa != c) return;
             if (shut(a, f) || kap[a][f] <= 0) return;
             const double g = kap[a][f] * G;
-            if (oa == c) fa[m++] = { s0[a][f] + g * (a == 2 ? pTop(ob) : Y[ob]), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false };
-            else fa[m++] = { s0[a][f] - g * Y[oa], g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c] };
+            if (oa == c) fa[m++] = { s0[a][f] + g * (a == 2 ? pTop(ob) : (double)layerOf(ob) * 1e6 + Y[ob]), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2 };
+            else fa[m++] = { s0[a][f] - g * (a == 2 ? Y[oa] : (double)layerOf(oa) * 1e6 + Y[oa]), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2 };
         };
         for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); if (kk == 0) for (int a = 0; a < 3; ++a) addFace(a, s); }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
@@ -641,7 +641,7 @@ private:
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
             slope = lvl[c] && y < ht[c] ? -1 : 0;
             for (int i = 0; i < m; ++i) {
-                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
+                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : x.side ? (double)layerOf(c) * 1e6 + y : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
                 r += (x.behind ? -tau : tau) * w * s;
                 if (!x.top || y >= ht[c]) slope -= x.g * tau * w;
             }
@@ -656,7 +656,7 @@ private:
             double stop = r > 0 ? 1e18 : lo;
             auto bend = [&](double z) { if (r > 0 && z > y && z < stop) stop = z; if (r < 0 && z < y && z > stop) stop = z; };
             if (lvl[c]) bend(ht[c]);
-            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(z); else if (z > 0) bend(ht[c] + z); }
+            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(fa[i].side ? z - (double)layerOf(c) * 1e6 : z); else if (z > 0) bend(ht[c] + z); }
             if (r > 0) { if (to > stop) y = stop + 1e-3; else if (to > 1e17) break; else y = to; }        // break: shut in on all sides
             else y = to < stop ? std::max(lo, stop - 1e-3) : to;
         }
