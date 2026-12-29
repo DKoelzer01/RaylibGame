@@ -356,6 +356,13 @@ void CoarseSolver::precondition() {
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
     each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     if (std::getenv("RG_DIAG_ONLY")) { each(red, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; }); return; }
+    if (std::getenv("RG_A_DBG")) {
+        double worstDom = 1e300; int worstI = -1; double mnA = 1e300, mxA = -1e300;
+        for (int i = 0; i < m; ++i) { double s_ = 0; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) { s_ += a[q]; mnA = std::min(mnA, (double)a[q]); mxA = std::max(mxA, (double)a[q]); } if ((double)a0[i] - s_ < worstDom) { worstDom = (double)a0[i] - s_; worstI = i; } }
+        std::vector<double> Ax(m); applyA(res, Ax);
+        double rr = 0, rAr = 0; for (int i = 0; i < m; ++i) { rr += (double)res[i] * res[i]; rAr += (double)res[i] * Ax[i]; }
+        std::fprintf(stderr, "A_DBG domMin %.6g at %d (a0 %.6g) aRange [%g,%g] res.res %.6g res.Ar %.6g\n", worstDom, worstI, (double)a0[worstI], mnA, mxA, rr, rAr);
+    }
     auto rzdbg = [&](const char* s) { if (std::getenv("RG_GS_DBG")) { double v = 0, mn = 1e300, mx = -1e300; for (int i = 0; i < m; ++i) { v += (double)res[i] * z[i]; mn = std::min(mn, (double)z[i]); mx = std::max(mx, (double)z[i]); } std::fprintf(stderr, "GS %s rz %.6g z [%g,%g]\n", s, v, mn, mx); } };
     rzdbg("red");
     gs(red, tallFrom); rzdbg("black");
