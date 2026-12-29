@@ -24,10 +24,10 @@ Jobs, in order:
   the workflow's `env`), builds `game` and `game_tests`, uploads `game_tests.exe` (`game-tests-exe-windows`, 3 days) and
   runs a crash-entry check of `log.txt`; no unit tests here despite the name. Skipped on pull requests into `staging`;
   a PR that touches platform code gets a manual run before `ready`: `gh workflow run pr-checks.yml -r <branch>`.
-- **Windows unit tests 1/4 .. 4/4** (`windows-tests`, windows-2025, 30 min each; the unit test step 25 min; #5961):
+- **Windows unit tests 1/5 .. 5/5** (`windows-tests`, windows-2025, 30 min each; the unit test step 25 min; #5961, #6660):
   needs a successful `windows`; each part runs on its own VM with that job's `game_tests.exe`
-  (`tools/ci/windows_unit_tests.sh`: three suite lists and their complement, with a check that the listed counts add up).
-  `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` / `-4` (3 days).
+  (`tools/ci/windows_unit_tests.sh`: four suite lists and their complement, with a check that the listed counts add up).
+  `fail-fast: false`. XML artifacts `game-tests-xml-windows-1` / `-2` / `-3` / `-4` / `-5` (3 days).
 - **Linux build (headless server, GNS)** (`linux`, ubuntu-24.04, 60 min): builds, smoke-tests and stages the game
   (no unit tests). Plus a dedicated server smoke test and a sandbox-world join test on the null GL. The join test
   step is `continue-on-error`: it only reports until #2708 is fixed. It stages the game binary for the shards.

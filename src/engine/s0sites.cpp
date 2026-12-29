@@ -1059,6 +1059,8 @@ void Site::refuse(const Built& b) {
 // Is a river's water steady? Its mean over a block of time against the two blocks before: the changes shrink by a factor, and
 // what is still to come if they go on so (a geometric series) is under 1 part in 200. Twice in a row.
 constexpr int kSettleBlock = 1200, kSettleStep = 40; // ticks: 30 s, 1 s
+constexpr int kSettleRunIn = 2 * kSettleStep;        // (#6648) 3D ticks run in the build when the 2D budget ran out: the boxes
+                                                     // open off the game thread, then the window goes live late
 struct Steady {
     int64_t last = -1, change = -1;
     int calm = 0;
@@ -1337,6 +1339,20 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         const bool calm = steady.add(sum);
         const bool spent = budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D);
         if (!calm && !spent) continue;
+        if (spent && !calm && !in3D && !plain) { // (#6648) the 2D budget ran out without calm: open the boxes and run a short 3D run-in
+                                       // here, then go live late; the rest of the 3D settle happens while live
+            take();
+            w.evaluate();
+            for (int t = 0; t < kSettleRunIn; ++t) {
+                if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
+                PushSources(w.g, b.srcs, 1);
+                w.tick();
+            }
+            b.settleTicks += kSettleRunIn;
+            b.ticks3D += kSettleRunIn;
+            b.late = true;
+            break;
+        }
         if (calm) b.steady = in3D || plain;
         b.late = !calm && (in3D || plain); // out of budget: 3D, or a flow that asked for no box
         if (in3D) break;
@@ -1662,6 +1678,8 @@ void Site::swapIn(Built b) {
     motion.clear();
     buildMs = b.ms;
     settleT = b.settleTicks;
+    settle3D = b.ticks3D;
+    lateT = b.late;
     if (b.settleTicks > 0 && (b.whole || b.late))
         printf("s0: window (%d, %d) live after %d settle ticks (%d of them 3D), %s, built in %.0f ms\n", b.ox, b.oy,
                b.settleTicks, b.ticks3D, b.late ? "late: still settling" : "steady", b.ms);
@@ -5514,6 +5532,24 @@ TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
     const auto off = open(0, 0, 4, 0);
     EXPECT_GT(off.second, one.second) << "the small budget cut the settling short";
     EXPECT_EQ(open(48000, 48000, 4, 0), off) << "a budget not reached changes nothing";
+}
+
+// (#6648) A river that calms in 2D (no box asked for, so it settles on in 2D) goes live not late, mass exact: the
+// run-in gate, which only fires when the 2D budget runs out without calm, must not fire for it (it would report
+// late with exactly kSettleRunIn 3D ticks).
+TEST(S0Sites, ACalm2DWindowGoesLiveNotLate) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    c.budget2D = 24000; // room to calm in 2D before the run-in gate can fire
+    c.budget3D = 4800;
+    Site s(c, std::make_shared<FnSource>(River(0, 512)));
+    s.update(100, 100);
+    ASSERT_NE(s.window(), nullptr);
+    EXPECT_FALSE(s.lastLate()) << "settleTicks " << s.lastSettleTicks() << ", ticks3D " << s.lastTicks3D();
+    EXPECT_NE(s.lastTicks3D(), s0sites::kSettleRunIn) << "the run-in must not fire for a window that calms in 2D";
+    for (int t = 0; t < 40; ++t) s.tick();
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // (#5854) A teleport onto stored water settles the columns never visited as a strip, and that run has the 2D budget too.
