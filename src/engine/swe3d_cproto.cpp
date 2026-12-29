@@ -2167,6 +2167,18 @@ TEST(Swe3C, TallCoarseMainCase) {
     EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t16.hash, t4.hash);
 }
 
+// (15188) tall 90 m over 5 s, not only 2 s: room, mass, hash on 1/4/16 threads.
+TEST(Swe3C, TallCoarse90) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j1(1), j4(4), j16(16);
+    const TallStats t4 = RunTallCellar(true, 90, &j4, 200);
+    const TallStats t1 = RunTallCellar(true, 90, &j1, 200);
+    const TallStats t16 = RunTallCellar(true, 90, &j16, 200);
+    EXPECT_NEAR(t4.roomAtSec[0], 20.000, 0.01 * 20.000);
+    EXPECT_EQ(t4.massErr, 0); EXPECT_EQ(t4.capped, 0);
+    EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t16.hash, t4.hash);
+}
+
 // (15077 C) cubes alone with RAYLIBGAME_6504_SOLVER=coarse, one run after the other.
 TEST(Swe3C, DeepCubesCoarse) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
