@@ -1847,20 +1847,17 @@ TEST(Swe3C, TallMinimisedNeverRises) {
     c.hydrostatic();
     CBox d = c; d.js = &j4; d.fixedSys = true; d.plain = true; d.maxSweeps = 3000000; d.tolUm = 1; d.capped = 0; d.overMost = 0;
     d.trace = std::fopen("/dev/null", "w"); ASSERT_TRUE(d.trace);
-    d.substep(0.025);   // substep takes SECONDS (step takes microseconds)
+    double worstRiseRatio = 0;
+    for (int i = 0; i < 40; ++i) {   // substep takes SECONDS (step takes microseconds)
+        d.substep(0.025);
+        for (int r = 0; r < d.fx.rounds; ++r) {
+            const long double size = std::max(fabsl(d.fx.first[r]), fabsl(d.fx.last[r]));
+            worstRiseRatio = std::max(worstRiseRatio, (double)(d.fx.rise[r] / (size * 1e-15L)));
+            EXPECT_LE(d.fx.rise[r], size * 1e-15L) << "substep " << i + 1 << " round " << r + 1; } }
     std::fclose(d.trace);
-    std::printf("[ T5887rise ] sweeps %d, capped %lld, most over capacity %.0f um\n", d.lastSweeps, (long long)d.capped, d.overMost);
-    EXPECT_EQ(d.capped, 0); EXPECT_LT(d.overMost, 1000.0);
-    double worst = 0;
-    for (int r = 0; r < d.fx.rounds; ++r) {
-        const long double size = std::max(fabsl(d.fx.first[r]), fabsl(d.fx.last[r]));
-        worst = std::max(worst, (double)(d.fx.rise[r] / (size * 1e-15L)));
-        std::printf("[ T5887rise ] round %d: function %.6Le -> %.6Le, largest rise %.3Le (rounding allows %.3Le)\n",
-                    r + 1, d.fx.first[r], d.fx.last[r], d.fx.rise[r], size * 1e-15L);
-        EXPECT_LE(d.fx.rise[r], size * 1e-15L) << "round " << r + 1;
-    }
-    std::printf("[ T5887rise ] worst rise / allowance %.3g, rounds %d, capped %lld\n", worst, d.fx.rounds, (long long)d.capped);
-    EXPECT_GT(d.fx.rounds, 0);
+    std::printf("[ T5887rise ] sweeps %d, capped %lld, most over capacity %.0f um, worst rise / allowance %.3g\n",
+                d.lastSweeps, (long long)d.capped, d.overMost, worstRiseRatio);
+    EXPECT_EQ(d.capped, 0); EXPECT_LT(d.overMost, 1000.0); EXPECT_GT(d.fx.rounds, 0);
 }
 
 // (15001) `on` through owner(): tall cell full under pressure, empty cubes above and beside its top layer must be
