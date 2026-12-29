@@ -230,19 +230,19 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
                     }
                     return best;
                 };
-                int32_t best = 0;
+                int32_t best = 0; bool noStep = false;
                 for (const auto& [wi, wj, oi, oj] : { std::array{ i, j, i + u, j + v }, std::array{ i + u, j + v, i, j } }) { // both ends: own step if it is so for either
                     if (!wornAt(wi, wj)) continue;
                     const int64_t qq = Moved().find((g.g.x0 + (int64_t)wi * g.g.cell) / 10, (g.g.y0 + (int64_t)wj * g.g.cell) / 10);
                     const int64_t ox = (g.g.x0 + (int64_t)oi * g.g.cell) / 10, oy = (g.g.y0 + (int64_t)oj * g.g.cell) / 10;
                     const int64_t cv = qq >= 0 && qq < (int64_t)Moved().cornerC.size() ? Moved().cornerC[qq] : -1;
                     const int64_t rv = qq >= 0 && qq < (int64_t)Moved().cornerR.size() ? Moved().cornerR[qq] : -1;
-                    if (cv == -1 || rv == -1) { cornerClass = &ownStep; break; } // no step recorded: the old single class
+                    if (cv == -1 || rv == -1) { noStep = true; continue; } // no step recorded for this end: not proof of the stream's own step
                     const auto cp = unpack(cv), rp = unpack(rv);
                     if ((ox == cp.first && oy == cp.second) || (ox == rp.first && oy == rp.second)) { cornerClass = &ownStep; break; }
                     best = std::max({ best, highestSide(cp.first, cp.second), highestSide(rp.first, rp.second) });
                 }
-                if (!cornerClass) cornerClass = best >= std::abs(a - b) - 100 ? &oldStep : &otherWater;
+                if (!cornerClass) cornerClass = noStep ? &otherWater : best >= std::abs(a - b) - 100 ? &oldStep : &otherWater;
             }
             if (const char* show = getenv("RAYLIBGAME_WET_STEPS"); show && show[0] && std::abs(a - b) > 1000) {
                 printf("wet-step: upper %lld %lld, step %.2f m, kinds %d %d, heights %.2f %.2f, corner %d\n",
