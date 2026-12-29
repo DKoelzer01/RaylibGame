@@ -378,7 +378,7 @@ void CoarseSolver::precondition() {
         each(0, N.n, [&](int u, int v) {
             for (int I = u; I < v; ++I) {
                 float s = 0;
-                for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) { const int i = N.child[h]; if (i >= red) break; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s += a[q] * z[faNb[q]]; }
+                for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) { const int i = N.child[h]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s += a[q] * z[faNb[q]]; }
                 N.b[I] = s;
             }
         });
