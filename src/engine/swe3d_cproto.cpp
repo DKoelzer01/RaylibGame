@@ -1695,6 +1695,15 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // tall cell's top face both ways (poured on from above, drained from below).
 TEST(Swe3C, TallFacesLevelOut) {
     JobSystem j4(4);
+    {   // control: same geometry in plain cubes (no tall cells)
+        CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
+        for (int k = 0; k < 4; ++k) c.fill(0, 0, k, 1000000);
+        for (int k = 2; k < 7; ++k) c.fill(1, 0, k, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 200; ++s) c.step(25000);
+        std::printf("[ T5887ctl ] tops %.3f %.3f (hand 5.5 both) total %lld\n", c.topM(0, 0), c.topM(1, 0), (long long)c.total());
+    }
     {   // a) col 0: tall from k=0 span 6, fill 4 m (top 4 m). col 1: rock k<2, tall from k=2 span 6, fill 5 m (top 7 m).
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
