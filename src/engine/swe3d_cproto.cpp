@@ -2142,6 +2142,20 @@ TEST(Swe3C, TallCoarseUnconvergedCounts) {
     EXPECT_GT(c.capped, 0);
 }
 
+// (15115) fault 2: a solved cube high up beside an unsolved tall cell whose bottom lies 21 layers lower;
+// the cut must take the tall cell in, or y.own goes negative.
+TEST(Swe3C, TallCoarseUnsolvedTallBelowCut) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox c(3, 1, 26); c.js = &j4;
+    c.fill(0, 0, 22, 1000000);                       // solved cube high up
+    c.setTall(2, 0, 1, 25);                          // unsolved tall cell, bottom 21 layers lower
+    c.step(25000);
+    int64_t mass = 0; for (int64_t v : c.f) mass += v;
+    EXPECT_EQ(mass, 1000000);
+    EXPECT_EQ(c.rejected, CBox::kKept);
+}
+
 // (15115) main case with tall + coarse (plain sweep): deep30, 5 s, room within 1 % of tall + sweeps, same hash 1/4/16.
 TEST(Swe3C, TallCoarseMainCase) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
