@@ -2119,7 +2119,7 @@ TEST(Swe3C, TallCoarseSymmetryMain) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
     JobSystem j4(4);
     CBox box(9, 5, 44);
-    TallStats t = RunTallCellar(true, 30, &j4, 2, false, &box);
+    TallStats t = RunTallCellar(true, 30, &j4, 3, false, &box);
     const double err = box.coarseSymmetryError();
     std::printf("[ 5887 ] TallCoarseSymmetryMain: err %.3g mass %lld capped %lld\n", err, (long long)t.massErr, (long long)t.capped);
     EXPECT_LT(err, 1e-6);
