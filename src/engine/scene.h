@@ -130,6 +130,7 @@ class Scene {
         Material terrainMaterial{};   // lighting shader + albedo/normal/rough-ao maps + shadow map
         TextureArray terrainLayers{};     // dirt/sand/gravel/grass/snow/ice/stone layers (planet palette)
         Material depthMaterial{};     // depth shader only
+        bool shadowMapsMade = false; // (#5243) until the first draw; a never-drawn scene (the menu) holds no maps
         RenderTexture2D shadowMap{};  // depth-only FBO; shadowMap.depth is the sampled texture
         RenderTexture2D shadowNear{}; // the near cascade (sharp shadows close by)
         // #138: a wide terrain-only cascade (+-2 km, ~2 m texels) past the far one, so mountains shadow valleys at dawn and
@@ -224,6 +225,7 @@ class Scene {
         // Loads the planetoid textures (only the world scene needs them).
         void loadTerrainTextures();
         void drawScene(int gamestate);
+        void ensureShadowMaps(); // (#5243) allocate the three shadow maps at the first draw, not in the constructor
         void drawUI(int gamestate);
 
     private:
