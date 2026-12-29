@@ -918,7 +918,7 @@ private:
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) if (span[c] > 1) hasTall = true;
         if (hasTall) { chainH = 0;
             for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { int run = 0;
-                for (int k = 0; k < nz; ++k) { run = on_[at(i, j, k)] ? run + 1 : 0; chainH = std::max(chainH, run); } } }
+                for (int k = 0; k < nz; ++k) { const size_t cc_ = at(i, j, k); run = on_[cc_] ? run + span[cc_] : 0; chainH = std::max(chainH, run); } } }
         const double rho = std::cos(3.14159265358979 / (2 * chainH + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
