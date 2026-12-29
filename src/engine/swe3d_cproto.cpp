@@ -2137,8 +2137,7 @@ TEST(Swe3C, TallCoarseUnconvergedCounts) {
     for (int k = 0; k < 3; ++k) c.solid(1, 0, k, true);
     c.setTall(1, 0, 3, 4); c.fill(1, 0, 3, 4000000);
     c.fill(1, 0, 7, 1000000); c.fill(1, 0, 8, 1000000);
-    c.hydrostatic();
-    c.step(25000);
+    c.step(25000);   // no hydrostatic(): water flows, so 3 sweeps cannot reach the tolerance
     std::printf("[ 5887 ] TallCoarseUnconvergedCounts: capped %lld\n", (long long)c.capped);
     EXPECT_GT(c.capped, 0);
 }
