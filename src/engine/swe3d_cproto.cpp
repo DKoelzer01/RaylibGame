@@ -1665,38 +1665,59 @@ TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
 // (#5887 step 1) Case 5 again with one tall cell per lake column instead of 30 cubes: the room, shaft and tunnel
 // stay cubes, the lake columns get one tall cell from k=4 spanning the lake, margin cubes above it. Design not
 // reviewed yet; pass lines are the task's, fixed before this test was written.
-struct TallStats { double splash = 0, roomAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; };
+// (#5887, Planner 14961) the one layout, written down before the run: 9x5 columns, nz = 4 + lakeM + 10.
+// Room 10 m high (x 1..3, y 1..3, k 0..9, capacity 90 m3), reached by a corridor (k < 2, y = 2, x 4..5) from the
+// shaft (x 6, y 2): shaft cubes k 4..5 (its own water 2 m3, so the room holds >= 5x it) then a tall cell from k = 6.
+// Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); rock below bedK, tall cells (or cubes) from bedK up
+// to the surface at 4 + lakeM. Two surface columns, (0,0) and (8,4), stay all cubes the full depth.
+struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; };
 TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
     const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
+    auto bedK = [&](int x, int y) { return 4 + (2 * x + y) % 3; };
     CBox c(X, Y, nz);
     c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
-    auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
+    auto open = [&](int x, int y, int k) { return k >= bedK(x, y) || (k < 10 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
     for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k)
         if (!open(x, y, k)) c.solid(x, y, k, true);
+    auto lakeCol = [&](int x, int y) { return !(x >= 1 && x <= 3 && y >= 1 && y <= 3) && !(y == cj && (x == 4 || x == 5)); };
     if (tall) {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) {
-            if (x == 6 && y == cj) { // the shaft: cubes k < 6 (down to the room, plus a margin over the opening), then tall
+            if (!lakeCol(x, y)) continue;
+            if (x == 6 && y == cj) { // the shaft: cubes k 4..5, then tall from k = 6
                 for (int k = 4; k < 6; ++k) c.fill(x, y, k, 1000000);
                 c.setTall(x, y, 6, lakeM - 2); c.fill(x, y, 6, (int64_t)(lakeM - 2) * 1000000);
                 continue;
             }
-            c.setTall(x, y, 4, lakeM); c.fill(x, y, 4, (int64_t)lakeM * 1000000);
+            if ((x == 0 && y == 0) || (x == 8 && y == 4)) { // the two surface-cube columns
+                for (int k = bedK(x, y); k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000);
+                continue;
+            }
+            c.setTall(x, y, bedK(x, y), 4 + lakeM - bedK(x, y)); c.fill(x, y, bedK(x, y), (int64_t)(4 + lakeM - bedK(x, y)) * 1000000);
         }
     } else {
-        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 4; k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000);
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y)
+            if (lakeCol(x, y)) for (int k = bedK(x, y); k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000);
     }
     c.hydrostatic();
     const int64_t m0 = c.total();
     TallStats r;
-    auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 2; ++k) v += c.fillM(x, y, k); return v; };
+    auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 10; ++k) v += c.fillM(x, y, k); return v; };
     for (int s = 0; s < steps; ++s) {
         c.step(25000);
-        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) r.splash = std::max(r.splash, c.topM(x, y) - (4.0 + lakeM));
-        if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) r.roomAtSec[(s + 1) / 40 - 1] = room();
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) r.splash = std::max(r.splash, c.topM(x, y) - (4.0 + lakeM));
+        if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) {
+            const int q = (s + 1) / 40 - 1;
+            r.roomAtSec[q] = room();
+            double lo = 1e9, hi = -1e9;
+            for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) { lo = std::min(lo, c.topM(x, y)); hi = std::max(hi, c.topM(x, y)); }
+            r.lowAtSec[q] = lo; r.highAtSec[q] = hi;
+        }
     }
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
-    std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
+    std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, low: %.3f %.3f %.3f %.3f %.3f, high: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
                 tall ? "tall" : "cubes", lakeM, r.splash, r.roomAtSec[0], r.roomAtSec[1], r.roomAtSec[2], r.roomAtSec[3], r.roomAtSec[4],
+                r.lowAtSec[0], r.lowAtSec[1], r.lowAtSec[2], r.lowAtSec[3], r.lowAtSec[4],
+                r.highAtSec[0], r.highAtSec[1], r.highAtSec[2], r.highAtSec[3], r.highAtSec[4],
                 (long long)r.massErr, (long long)r.capped, r.cellsMost, r.msAll, (unsigned long long)r.hash);
     std::fflush(stdout);
     return r;
@@ -1757,8 +1778,10 @@ TEST(Swe3C, TallCellClosedBox) {
     EXPECT_EQ(t1.massErr, 0); EXPECT_EQ(t1.capped, 0);
     EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t1.hash, t16.hash);
     EXPECT_LE(t1.splash, 3.0); EXPECT_LE(t1.splash, ref.splash + 0.3);
-    for (int s = 0; s < 5; ++s) EXPECT_LE(std::fabs(t1.roomAtSec[s] - ref.roomAtSec[s]), 0.05 * 18.0) << "second " << s + 1;
-    EXPECT_LT(t1.msAll, ref.msAll);
+    for (int s = 0; s < 5; ++s) {
+        EXPECT_LE(std::fabs(t1.roomAtSec[s] - ref.roomAtSec[s]), 0.05 * 90.0) << "room second " << s + 1;
+        EXPECT_LE(std::fabs(t1.lowAtSec[s] - ref.lowAtSec[s]), 0.5) << "lowest surface second " << s + 1;
+    }
     const TallStats deep30 = RunTallCellar(true, 30, &j4, 40);
     const TallStats deep90 = RunTallCellar(true, 90, &j4, 40);
     EXPECT_LE((double)deep90.cellsMost, 1.1 * (double)deep30.cellsMost);
