@@ -170,7 +170,7 @@ struct FineErosion {
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side, feeds; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it; feeds: 1 on a drawn channel held outside the work whose water comes into the unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
     std::vector<std::pair<int32_t, int32_t>> steps; // the side rivers' diagonal steps, from node to node down the stream
-    struct Corners { size_t nodes = 0, stay = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<int32_t> at; } worn; // wearCorners: nodes; steps left as they were; mm; the steepest side up from one, permille, after and before, and where
+    struct Corners { size_t nodes = 0, stay = 0, otherWater = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<int32_t> at; std::vector<std::array<int32_t, 3>> stepAt; } worn; // wearCorners: nodes; steps left as they were; mm; the steepest side up from one, permille, after and before, and where; otherWater: left for other water (board 15028); stepAt: (e, c, r) of each worn node
     double tRiver = 0;
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
     double wall = 0, tLabels = 0, tClose = 0; // wall s
@@ -949,9 +949,15 @@ struct FineErosion {
                     may = was[o] >= to + 200;
                     for (int q = 0; q < 4 && may; ++q) { const int a = u + kDx[q], b = v + kDy[q]; if (a < 0 || b < 0 || a >= W || b >= D) continue; const size_t n = (size_t)b * W + a; may = type[n] == kOut || dry(n) || was[n] <= to || was[o] >= was[n] + 200; }
                 }
+                // (board 15028) other water: a wet side neighbour other than c and r, over 1 m from `to` either way, stays shut.
+                if (may) for (int k = 0; k < 4; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; if (o == (size_t)c || o == (size_t)r || dry(o)) continue;
+                    if (std::abs(was[o] - to) > 1000) { may = false; ++worn.otherWater; break; }
+                }
                 worn.stay += !may; return may;
             });
-            if (e >= 0) { nodes.push_back(e); wornSteps.push_back({ e, c, r, to }); }
+            if (e >= 0) { nodes.push_back(e); wornSteps.push_back({ e, c, r, to }); worn.stepAt.push_back({ e, c, r }); }
         }
         if (const char* show = getenv("RAYLIBGAME_CORNER_STEPS"); show && show[0])
             for (const auto& [e, c, r, to] : wornSteps) {

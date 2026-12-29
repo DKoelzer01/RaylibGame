@@ -15,6 +15,7 @@ struct MovedReach {
     std::vector<int32_t> height, sed, flow, water, level;       // water: mm to the water's edge; level: of the river's water, INT32_MIN: none
     std::vector<int32_t> stream;                                // level of the other water in the box: drawn channels and side rivers; INT32_MIN: none
     std::vector<uint8_t> worn;                                  // 1 where the corner rule wore the node down (fine_erosion.h)
+    std::vector<int64_t> cornerC, cornerR;                      // of a worn node: the 10 m node coords of the step's c and r, -1 where not worn
     int64_t find(int64_t i, int64_t j) const { return i < i0 || j < j0 || i >= i0 + w || j >= j0 + h ? -1 : (j - j0) * w + i - i0; }
 
     // The same box on 5 m nodes, for weather5 (CutReachBed, fine_erosion.h).
