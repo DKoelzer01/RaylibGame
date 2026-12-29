@@ -1272,7 +1272,7 @@ private:
                 const size_t sl = c + (size_t)kk * st[2];
                 double sideIn = 0;
                 for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][sl] - T[a][sl + st[a]]);
-                if (kk + 1 < span[c]) { W += sideIn - (layerRaw(sl, nf) - oldRaw[sl]); innerT[sl + st[2]] = W; }
+                if (kk + 1 < span[c]) { W += sideIn - (newL[sl] - oldL[sl]); innerT[sl + st[2]] = W; }
             }
         }
         auto T2 = [&](size_t c) { return merged[c] ? innerT[c] : T[2][c]; };
@@ -1296,7 +1296,7 @@ private:
                 if (rockSolid(c)) continue;
                 double sideIn = 0;
                 for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][c] - T[a][c + st[a]]);
-                const double err = std::fabs((layerRaw(c, nf) - oldRaw[c]) - (sideIn + T2(c) - T2(c + st[2])));
+                const double err = std::fabs((newL[c] - oldL[c]) - (sideIn + T2(c) - T2(c + st[2])));
                 worst = std::max(worst, err);
             }
             advectWorst = std::max(advectWorst, worst);
