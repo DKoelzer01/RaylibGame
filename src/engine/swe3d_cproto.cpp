@@ -889,15 +889,13 @@ private:
         }
         if (!coarse) coarse = std::make_shared<swe::CoarseSolver>();
         const double t1 = nowMs();
-        swe::CoarseStats r; double left = 0; int sw = 0;
+        swe::CoarseStats r;
         swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
-            if (hasTall) sw = coarse->sweep(y, coarseTol(), maxSweeps, true, left);   // (15093) points 1-3: plain sweep(), no blocks for tall cells yet
-            else r = coarse->solve(y, coarseTol());
+            r = coarse->solve(y, coarseTol());   // (15093 p.5) tall cells use the block solve too
         });
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;
-        if (hasTall) { worst = left; return sw; }   // (15115) hand on `left` when it is above tol, so unconverged counts
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
         return r.rounds + r.sweeps;
     }

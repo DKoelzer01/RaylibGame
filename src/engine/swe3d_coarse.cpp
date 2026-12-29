@@ -98,7 +98,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     for (int parity = 0; parity < 2; ++parity) {   // (15093 p.4) tall nodes in two groups by i+j parity
         for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
             const size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1;
-            if (((i + j) & 1) == parity && s.on[c] && isBottom(c) && !s.span.empty() && s.span[c] > 1) { nodeOf[c] = (int)cellOf.size(); cellOf.push_back((int)c); blk.push_back(i | j << 10 | k << 20); hasTall = true; }
+            if (((i + j) & 1) == parity && s.on[c] && isBottom(c) && !s.span.empty() && s.span[c] > 1) { nodeOf[c] = (int)cellOf.size(); cellOf.push_back((int)c); blk.push_back(i | j << 10); hasTall = true; }   // (15093 p.5) tall blocks key on the 2x2 columns only
         }
         if (parity == 0) tallSplit = (int)cellOf.size();
     }
@@ -131,10 +131,9 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     part.assign(m / kChunk + 2, 0);
 
     // blocks: cells of one 2x2x2 cube that faces join; two parts of one cube never touch, so cube parity colours every level
-    // (#5887 step 4) no blocks for tall cells yet: the plain sweep() solves them until points 4 and 5
+    // (15093 p.5) tall cells block only with tall cells over the same 2x2 columns; never with a cube
     L.clear();
-    if (hasTall) return;
-    auto coarsen = [&](int n, const std::vector<int>& at, auto&& neighbours, std::vector<int>& map, std::vector<int>& to, size_t entries) {
+    auto coarsen = [&](int n, const std::vector<int>& at, const std::vector<uint8_t>& kind, auto&& neighbours, std::vector<int>& map, std::vector<int>& to, size_t entries) {
         Level C;
         std::vector<int> stack, colour, cb;
         map.assign(n, -1);
@@ -160,6 +159,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         std::vector<int> ren(C.n); int at0 = 0;
         for (int w = 0; w < 2; ++w) { for (int i = 0; i < C.n; ++i) if (colour[i] == w) ren[i] = at0++; if (w == 0) C.red = at0; }
         C.blk.resize(C.n); for (int i = 0; i < C.n; ++i) C.blk[ren[i]] = cb[i];
+        C.tall.assign(C.n, 0); for (int i = 0; i < n; ++i) if (map[i] >= 0) C.tall[ren[map[i]]] = kind[i];   // (15093 p.5) every child of a block has the same kind
         C.childPtr.assign(C.n + 1, 0);
         for (int& v : map) if (v >= 0) { v = ren[v]; ++C.childPtr[v + 1]; }
         for (int i = 0; i < C.n; ++i) C.childPtr[i + 1] += C.childPtr[i];
@@ -180,12 +180,14 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         C.val.assign(C.col.size(), 0); for (auto* v : { &C.ex, &C.inv, &C.x, &C.b, &C.r }) v->assign(C.n, 0);
         L.push_back(std::move(C));
     };
-    coarsen(m, blk, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
+    std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
+    coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q] && (faNb[q] >= tallFrom) == (i >= tallFrom)) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
     while (L.back().n > kDense && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
-        coarsen(L[l].n, at, [&](int i, auto&& fn) { for (int q = ptr[i]; q < ptr[i + 1]; ++q) fn(col[q], (size_t)q); }, map, to, col.size());
+        const std::vector<uint8_t> bk = L[l].tall;
+        coarsen(L[l].n, at, bk, [&](int i, auto&& fn) { for (int q = ptr[i]; q < ptr[i + 1]; ++q) if (bk[col[q]] == bk[i]) fn(col[q], (size_t)q); }, map, to, col.size());
         L[l].map = map; L[l].to = to;
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }

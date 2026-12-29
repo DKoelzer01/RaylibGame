@@ -87,6 +87,7 @@ private:
         int n = 0, red = 0;                            // red cells first
         std::vector<int> ptr, col, map, childPtr, child, to; // to: entry of the coarser matrix each entry adds to, -1 inside a block
         std::vector<int> blk;                          // block coordinates i | j << 10 | k << 20
+        std::vector<uint8_t> tall;                     // (15093 p.5) 1 = a block of tall cells only
         std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
     int m = 0, red = 0, tallFrom = 0, tallSplit = 0; bool hasTall = false;
