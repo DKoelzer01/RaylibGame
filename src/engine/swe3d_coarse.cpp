@@ -383,7 +383,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
-    for (; worst > tol && out.steps < 60; ++out.steps) {
+    for (; worst > tol && out.steps < (std::getenv("RG_COARSE_STEPS") ? std::atoi(std::getenv("RG_COARSE_STEPS")) : 60); ++out.steps) {
         linearise();
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
