@@ -875,7 +875,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     }
     printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
            mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
-    printf("export: corners of the side rivers' diagonal steps: %zu nodes worn down, by at most %.2f m, %zu steps left as they were (%zu for other water, a lake, or lower ground beside them); the steepest side beside one %.2f (before %.2f), at %lld %lld\n", m.worn.nodes, m.worn.most / 1000.0, m.worn.stay, m.worn.otherWater, m.worn.steep / 1000.0, m.worn.was / 1000.0, (long long)m.worn.x, (long long)m.worn.y);
+    printf("export: corners of the side rivers' diagonal steps: %zu nodes worn down, by at most %.2f m, %zu steps left as they were (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank of a higher node, %zu other water); the steepest side beside one %.2f (before %.2f), at %lld %lld\n", m.worn.nodes, m.worn.most / 1000.0, m.worn.stay, m.worn.stayOwn, m.worn.stayLake, m.worn.stayDry, m.worn.stayBank, m.worn.otherWater, m.worn.steep / 1000.0, m.worn.was / 1000.0, (long long)m.worn.x, (long long)m.worn.y);
     for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
     Moved() = std::move(v);
     return true;
