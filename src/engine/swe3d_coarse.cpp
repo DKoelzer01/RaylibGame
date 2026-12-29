@@ -160,7 +160,6 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         std::vector<int> grp(C.n); for (int j = 0; j < C.n; ++j) grp[j] = kind_of[j] ? 2 + colour[j] : colour[j];
         std::vector<int> ren(C.n); int at0 = 0;
         for (int w = 0; w < 4; ++w) { for (int j = 0; j < C.n; ++j) if (grp[j] == w) ren[j] = at0++; if (w == 0) C.red = at0; C.gB[w] = at0; }
-        for (int w = 0; w < 2; ++w) { for (int i = 0; i < C.n; ++i) if (colour[i] == w) ren[i] = at0++; if (w == 0) C.red = at0; }
         C.blk.resize(C.n); for (int i = 0; i < C.n; ++i) C.blk[ren[i]] = cb[i];
         C.tall.assign(C.n, 0); for (int i = 0; i < n; ++i) if (map[i] >= 0) C.tall[ren[map[i]]] = kind[i];   // (15093 p.5) every child of a block has the same kind
         C.childPtr.assign(C.n + 1, 0);
