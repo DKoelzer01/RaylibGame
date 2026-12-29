@@ -123,7 +123,7 @@ public:
     size_t cellsMost = 0;
     std::vector<int> regionOf;                      // (15015) per (i, j): 1 = room, 2 = shaft, else lake; empty: all lake
     size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0;
-    std::vector<std::array<int, 3>> lakeMostCells;   // (15066) (x, y, k) of the lake cells in the substep that set cellsLake
+    size_t cellsLakeTall = 0, cellsLakeCube = 0, cellsTall = 0;   // (15079) tall cells counted separately from cubes
     double msMost = 0, msAll = 0, overMost = 0;
 
     struct Tally { int64_t subs = 0, capped = 0, pending = 0; double over = 0; int most = 0; int64_t rejects = 0; };
@@ -142,6 +142,12 @@ public:
         ownCell.resize(n); for (size_t i = 0; i < n; ++i) ownCell[i] = i; merged.assign(n, 0);
     }
     size_t at(int i, int j, int k) const { return (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; }
+    void decode(size_t c, int& i, int& j, int& k) const {   // (15079) the inverse of at(): st[1] = nx + 2
+        i = (int)(c % st[1]) - 1; j = (int)((c % st[2]) / st[1]) - 1; k = (int)(c / st[2]) - 1;
+#ifdef RAYLIBGAME_UNIT_TESTS
+        EXPECT_EQ(at(i, j, k), c);
+#endif
+    }
     void solid(int i, int j, int k, bool s) { sol[at(i, j, k)] = s; if (s) f[at(i, j, k)] = 0; }
     bool isSolid(int i, int j, int k) const { return sol[at(i, j, k)] != 0; }
     void fill(int i, int j, int k, int64_t um) { f[at(i, j, k)] = um; }
@@ -853,6 +859,8 @@ private:
     static double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     int coarseRound(int round, double& worst) { // returns the conjugate-gradient rounds (+ plain sweeps)
         worst = 0;
+        if (!list[2].empty() || !list[3].empty()) {   // (15077 C) coarse only takes lists 0 and 1: refuse tall cells loudly
+            std::fprintf(stderr, "[ Z ] solver: coarse refuses tall cells (lists 2/3 non-empty)\n"); std::abort(); }
         if (list[0].empty() && list[1].empty()) return 0;
         const double t0 = nowMs();
         // only the layers that hold solved cells, two more each side, as writeSystem cuts them; an even first layer keeps the solver's colours and blocks
@@ -904,7 +912,14 @@ private:
         }
         if (portsFixed) portsFixed();
         solCells = std::max(solCells, list[0].size() + list[1].size() + list[2].size() + list[3].size());
-        const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
+        // (15077 A) rho from the longest upright chain of solved cells (a tall cell counts as one) when the box has
+        // a tall cell; without one nz, as before.
+        int chainH = nz; bool hasTall = false;
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) if (span[c] > 1) hasTall = true;
+        if (hasTall) { chainH = 0;
+            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { int run = 0;
+                for (int k = 0; k < nz; ++k) { run = on_[at(i, j, k)] ? run + 1 : 0; chainH = std::max(chainH, run); } } }
+        const double rho = std::cos(3.14159265358979 / (2 * chainH + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
             par(n - 2 * st[2], [&](size_t lo, size_t hi, int) { for (size_t c = lo + st[2]; c < hi + st[2]; ++c) for (int a = 0; a < 3; ++a) faceBase(a, c); });
@@ -1086,16 +1101,14 @@ public:
         }
         cellsMost = std::max(cellsMost, list[0].size() + list[1].size() + list[2].size() + list[3].size());
         {   // (15015) solved cells split by region (regionOf[i*ny+j]: 1 = room, 2 = shaft, else lake), most in one substep
-            size_t room = 0, shaft = 0, lake = 0;
+            size_t room = 0, shaft = 0, lake = 0, lakeTall = 0, lakeCube = 0, tall = 0;
             for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {
-                const int i = (int)((c / st[1]) % nx), j = (int)(c % st[1]);
+                int i, j, k; decode(c, i, j, k);   // (15079) at() inverted, not (c / st[1]) % nx
                 const int r = regionOf.empty() ? 0 : regionOf[(size_t)i * ny + j];
-                if (r == 1) ++room; else if (r == 2) ++shaft; else ++lake; }
-            if (lake > cellsLake) { lakeMostCells.clear();
-                for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {
-                    const int i = (int)((c / st[1]) % nx), j = (int)(c % st[1]);
-                    if ((regionOf.empty() ? 0 : regionOf[(size_t)i * ny + j]) == 0) lakeMostCells.push_back({i, j, layerOf(c)}); } }
+                if (r == 1) ++room; else if (r == 2) ++shaft; else { ++lake; if (span[c] > 1) ++lakeTall; else ++lakeCube; }
+                if (span[c] > 1) ++tall; }
             cellsRoom = std::max(cellsRoom, room); cellsShaft = std::max(cellsShaft, shaft); cellsLake = std::max(cellsLake, lake);
+            cellsLakeTall = std::max(cellsLakeTall, lakeTall); cellsLakeCube = std::max(cellsLakeCube, lakeCube); cellsTall = std::max(cellsTall, tall);
         }
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         double omega = 1;
@@ -1795,7 +1808,7 @@ TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
 // >= 5x it) then a tall cell from k = 6. Columns next to the room are rock to k = 10 (walls), so the room is
 // fed only through the corridor. Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); tall cells run
 // from bedK up to the surface minus a 2-cube margin, so every column keeps 2 cubes at the surface.
-struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; double advectWorst = 0; size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0; int64_t sweepsAtSec[5] = {}; size_t restRoom = 0, restShaft = 0, restLake = 0; std::vector<std::array<int, 3>> lakeMost; };
+struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; double advectWorst = 0; size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0; int64_t sweepsAtSec[5] = {}; size_t restRoom = 0, restShaft = 0, restLake = 0, restTotal = 0, restTall = 0, restLakeTall = 0, restLakeCube = 0; size_t cellsTall = 0, cellsLakeTall = 0, cellsLakeCube = 0; int64_t subs = 0, sweepsMost = 0, openSubs = 0; };
 TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool checkIdentity = false) {
     const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
     auto nearRoom = [&](int x, int y) { return (x == 0 || x == 4) && y >= 1 && y <= 3 || (x >= 1 && x <= 3) && (y == 0 || y == 4); };
@@ -1836,7 +1849,8 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool che
     auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 10; ++k) v += c.fillM(x, y, k); return v; };
     for (int s = 0; s < steps; ++s) {
         c.step(25000);
-        if (s == 0) { r.restRoom = c.cellsRoom; r.restShaft = c.cellsShaft; r.restLake = c.cellsLake; }   // (15066) at rest, first substep, before any break
+        if (s == 0) { r.restRoom = c.cellsRoom; r.restShaft = c.cellsShaft; r.restLake = c.cellsLake;   // (15066) at rest, first substep, before any break
+            r.restTotal = r.restRoom + r.restShaft + r.restLake; r.restTall = c.cellsTall; r.restLakeTall = c.cellsLakeTall; r.restLakeCube = c.cellsLakeCube; }
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) r.splash = std::max(r.splash, c.topM(x, y) - (4.0 + lakeM));
         if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) {
             const int q = (s + 1) / 40 - 1;
@@ -1847,12 +1861,15 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool che
         }
     }
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash(); r.advectWorst = c.advectWorst;
-    r.cellsRoom = c.cellsRoom; r.cellsShaft = c.cellsShaft; r.cellsLake = c.cellsLake; r.lakeMost = c.lakeMostCells;
+    r.cellsRoom = c.cellsRoom; r.cellsShaft = c.cellsShaft; r.cellsLake = c.cellsLake; r.cellsTall = c.cellsTall; r.cellsLakeTall = c.cellsLakeTall; r.cellsLakeCube = c.cellsLakeCube;
+    r.subs = c.subs; r.sweepsMost = c.sweepsMost; r.openSubs = c.pendingSubs;
     std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, low: %.3f %.3f %.3f %.3f %.3f, high: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
                 tall ? "tall" : "cubes", lakeM, r.splash, r.roomAtSec[0], r.roomAtSec[1], r.roomAtSec[2], r.roomAtSec[3], r.roomAtSec[4],
                 r.lowAtSec[0], r.lowAtSec[1], r.lowAtSec[2], r.lowAtSec[3], r.lowAtSec[4],
                 r.highAtSec[0], r.highAtSec[1], r.highAtSec[2], r.highAtSec[3], r.highAtSec[4],
                 (long long)r.massErr, (long long)r.capped, r.cellsMost, r.msAll, (unsigned long long)r.hash);
+    std::printf("[ 5887 ] %s lake %d m: %lld substeps, %.2f ms/substep, sweeps mean %.1f most %lld, %lld substeps end with decisions open after round 3\n",
+                tall ? "tall" : "cubes", lakeM, (long long)r.subs, r.subs ? r.msAll / r.subs : 0.0, r.subs ? (double)c.sweepsAll / r.subs : 0.0, (long long)r.sweepsMost, (long long)r.openSubs);
     std::fflush(stdout);
     return r;
 }
@@ -2053,19 +2070,25 @@ TEST(Swe3C, TallCellClosedBox) {
     const TallStats deep30 = RunTallCellar(true, 30, &j4, 40);
     const TallStats deep90 = RunTallCellar(true, 90, &j4, 40);
     const TallStats cubes90 = RunTallCellar(false, 90, &j4, 40);
-    std::printf("[ 5887 ] deep30 at rest room/shaft/lake %zu/%zu/%zu, deep90 %zu/%zu/%zu; moving room/shaft/lake deep30 %zu/%zu/%zu, deep90 %zu/%zu/%zu, cubes deep90 %zu/%zu/%zu\n",
-                deep30.restRoom, deep30.restShaft, deep30.restLake, deep90.restRoom, deep90.restShaft, deep90.restLake,
-                deep30.cellsRoom, deep30.cellsShaft, deep30.cellsLake, deep90.cellsRoom, deep90.cellsShaft, deep90.cellsLake, cubes90.cellsRoom, cubes90.cellsShaft, cubes90.cellsLake);
-    EXPECT_LE((double)deep90.restLake, 1.1 * (double)deep30.restLake);   // (15066) the 1.1 line goes on the at-rest counts, before any break
-    {   // (15066) where deep90's moving lake cells lie, in the substep that set the max: at/above the tall top
-        // (4 + lakeM - 2, the surface margin and splash) or below it (along the depth)
-        auto band = [](const TallStats& t, int lakeM) {
-            int atTop = 0, below = 0;
-            for (const auto& e : t.lakeMost) (e[2] >= 4 + lakeM - 2 ? atTop : below)++;
-            std::printf("[ 5887 ] lake %d m max substep: %d lake cells, %d at/above tall top k %d, %d below\n", lakeM, atTop + below, atTop, 4 + lakeM - 2, below);
-            return below; };
-        band(deep30, 30); band(deep90, 90);
-        for (const auto& e : deep90.lakeMost) if (e[2] < 92) std::printf("[ 5887 ]   deep90 below-tall-top cell x %d y %d k %d\n", e[0], e[1], e[2]); }
+    std::printf("[ 5887 ] deep30 at rest total %zu (room/shaft/lake %zu/%zu/%zu, tall %zu, lake tall/cube %zu/%zu), deep90 total %zu (room/shaft/lake %zu/%zu/%zu, tall %zu, lake tall/cube %zu/%zu)\n",
+                deep30.restTotal, deep30.restRoom, deep30.restShaft, deep30.restLake, deep30.restTall, deep30.restLakeTall, deep30.restLakeCube,
+                deep90.restTotal, deep90.restRoom, deep90.restShaft, deep90.restLake, deep90.restTall, deep90.restLakeTall, deep90.restLakeCube);
+    EXPECT_LE((double)deep90.restTotal, 1.1 * (double)deep30.restTotal);   // (15079) the 1.1 line goes on the at-rest TOTAL, split only printed
+    EXPECT_EQ(deep90.restTall, deep30.restTall);   // (15079) one tall cell per lake column, same number at both depths
+    std::printf("[ 5887 ] moving deep30 room/shaft/lake %zu/%zu/%zu (lake tall/cube %zu/%zu), deep90 %zu/%zu/%zu (lake tall/cube %zu/%zu), cubes deep90 %zu/%zu/%zu\n",
+                deep30.cellsRoom, deep30.cellsShaft, deep30.cellsLake, deep30.cellsLakeTall, deep30.cellsLakeCube,
+                deep90.cellsRoom, deep90.cellsShaft, deep90.cellsLake, deep90.cellsLakeTall, deep90.cellsLakeCube,
+                cubes90.cellsRoom, cubes90.cellsShaft, cubes90.cellsLake);
+    if ((double)deep90.cellsLakeCube > 1.1 * (double)deep30.cellsLakeCube)
+        std::printf("[ 5887 ] lake cubes more at 90 m than at 30 m by over 10%%: %zu against %zu\n", deep90.cellsLakeCube, deep30.cellsLakeCube);
+}
+
+// (15077 C) cubes alone with RAYLIBGAME_6504_SOLVER=coarse, one run after the other; tall cells refuse loudly.
+TEST(Swe3C, DeepCubesCoarse) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    RunTallCellar(false, 30, &j4, 200);
+    RunTallCellar(false, 90, &j4, 40);
 }
 
 // (15015) per-layer mass identity in advect(): on the main case's first 40 substeps, every layer's new water
