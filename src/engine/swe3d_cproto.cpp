@@ -66,7 +66,7 @@ public:
     double floorAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + sh[o]; }   // absolute floor, um
     double sideAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (sup[o] ? q[o] : std::max(0.0, q[o] - ht[o])); }
     double zbAbs(int a, size_t c) const { return std::max(floorAbs(c - st[a]), floorAbs(c)); }
-    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (dec[o] ? ht[o] : sh[o] + fc[o]); }
+    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + levelFelt(o); }
     size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
     // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged into it (never solved)
     void setTall(int i, int j, int k, int spanCells) {
@@ -613,8 +613,8 @@ private:
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
     // (#5887, Planner 14987 p.0) Y stays bottom-relative, as in edeb0d829: a level cell gives its absolute
     // level (layer + Y), a pressure cell gives Y alone; faceBase already put the felt level (absolute) in s0.
-    double headTerm(size_t o, double y) const { const double lay = (double)layerOf(o) * 1e6; return lvl[o] ? lay + y : lay + ht[o] + y - (lay + (dec[o] ? ht[o] : sh[o] + fc[o])); }
-    double unHeadTerm(size_t o, double z) const { const double lay = (double)layerOf(o) * 1e6; return lvl[o] ? z - lay : z - lay - ht[o] + (dec[o] ? ht[o] : sh[o] + fc[o]); }
+    double headTerm(size_t o, double y) const { return lvl[o] ? (double)layerOf(o) * 1e6 + y : y; }
+    double unHeadTerm(size_t o, double z) const { return lvl[o] ? z - (double)layerOf(o) * 1e6 : z; }
     void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute)
         const size_t b = c - st[a], ob = owner(b), oc = owner(c); const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
@@ -644,7 +644,7 @@ private:
         };
         // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
         // Per-axis order as in edeb0d829, so cubes sum in the same order.
-        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { if (kk == 0 || a < 2) addFace(a, s); addFace(a, s + st[a]); } }
+        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { addFace(a, s + st[a]); if (kk == 0 || a < 2) addFace(a, s); } }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
