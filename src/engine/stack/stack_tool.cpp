@@ -640,8 +640,8 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
         Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
         g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
     };
-    UprightSides moved, stayed, streams; WaterSteps steps, falls;
-    auto count = [&] { moved = stayed = streams = {}; steps = falls = {}; CountUpright(r, g, moved, stayed, streams, steps, falls); };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, corner;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = corner = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, corner); };
     auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
     clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
     EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
@@ -656,6 +656,8 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     count();
     EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
     EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
+    Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1; count(); // the 12000 node worn down
+    EXPECT_EQ(corner.sides, 1u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(corner.most, 2000); EXPECT_EQ(steps.sides, 1u);
 }
 
 // The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
