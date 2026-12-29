@@ -221,8 +221,8 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
 // ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
 inline int64_t StreamCeiling(const ExportOptions& o) {
     struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
-    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 400 }, { 42, 16300, 4750, 16300, 7000, 361 }, { 2024, 6025, 15575, 6420, 16550, 122 },
-                          { 1234, 12720, 17620, 12720, 17000, 25 }, { 7, 10350, 6670, 9000, 9000, 79 }, { 3, 13050, 18300, 13050, 17000, 49 } })
+    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 163 }, { 42, 16300, 4750, 16300, 7000, 166 }, { 2024, 6025, 15575, 6420, 16550, 33 },
+                          { 1234, 12720, 17620, 12720, 17000, 18 }, { 7, 10350, 6670, 9000, 9000, 37 }, { 3, 13050, 18300, 13050, 17000, 18 } })
         if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
     return -1;
 }
@@ -822,6 +822,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     }
     printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
            mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
+    printf("export: corners of the side rivers' diagonal steps: %zu nodes worn down, by at most %.2f m, %zu steps left as they were (a lake, or lower ground beside them); the steepest side beside one %.2f (before %.2f), at %lld %lld\n", m.worn.nodes, m.worn.most / 1000.0, m.worn.stay, m.worn.steep / 1000.0, m.worn.was / 1000.0, (long long)m.worn.x, (long long)m.worn.y);
     for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
     Moved() = std::move(v);
     return true;
