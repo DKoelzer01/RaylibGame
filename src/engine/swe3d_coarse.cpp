@@ -135,7 +135,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     L.clear();
     auto coarsen = [&](int n, const std::vector<int>& at, const std::vector<uint8_t>& kind, auto&& neighbours, std::vector<int>& map, std::vector<int>& to, size_t entries) {
         Level C;
-        std::vector<int> stack, colour, cb;
+        std::vector<int> stack, colour, cb; std::vector<uint8_t> kind_of;
         map.assign(n, -1);
         auto cube = [&](int i) { return (at[i] >> 1 & 0x1ff) | (at[i] >> 11 & 0x1ff) << 10 | (at[i] >> 21 & 0x1ff) << 20; };
         for (int i = 0; i < n; ++i) {
@@ -143,20 +143,23 @@ void CoarseSolver::setup(const CoarseSystem& s) {
             bool any = false; neighbours(i, [&](int v, size_t) { if (kind[v] == kind[i]) any = true; });
             if (!any) continue;                          // joined to nothing of its kind: the sweeps solve it alone
             const int id = (int)cb.size(), q = cube(i);
-            cb.push_back(q); colour.push_back(((q & 0x3ff) + (q >> 10 & 0x3ff) + (q >> 20)) & 1);
+            cb.push_back(q); kind_of.push_back(kind[i]); colour.push_back(((q & 0x3ff) + (q >> 10 & 0x3ff) + (q >> 20)) & 1);
             map[i] = id; stack.assign(1, i);
             while (!stack.empty()) { const int u = stack.back(); stack.pop_back(); neighbours(u, [&](int v, size_t) { if (map[v] < 0 && cube(v) == q && kind[v] == kind[u]) { map[v] = id; stack.push_back(v); } }); }
         }
         if (!splitBlocks) {                             // (test only) one block a cube, rock or not
             std::vector<std::pair<int, int>> by; for (int i = 0; i < (int)cb.size(); ++i) by.push_back({ cb[i], i });
             std::sort(by.begin(), by.end());
-            std::vector<int> ren(cb.size()); std::vector<int> cb2, co2;
-            for (size_t i = 0; i < by.size(); ++i) { if (i == 0 || by[i].first != by[i - 1].first) { cb2.push_back(by[i].first); co2.push_back(colour[by[i].second]); } ren[by[i].second] = (int)cb2.size() - 1; }
+            std::vector<int> ren(cb.size()); std::vector<int> cb2, co2; std::vector<uint8_t> ko2;
+            for (size_t i = 0; i < by.size(); ++i) { if (i == 0 || by[i].first != by[i - 1].first) { cb2.push_back(by[i].first); co2.push_back(colour[by[i].second]); ko2.push_back(kind_of[by[i].second]); } ren[by[i].second] = (int)cb2.size() - 1; }
             for (int& v : map) if (v >= 0) v = ren[v];
-            cb = cb2; colour = co2;
+            cb = cb2; colour = co2; kind_of = ko2;
         }
         C.n = (int)cb.size();
+        // (15093 p.5) four groups: red cubes, black cubes, tall (I+J) even, tall (I+J) odd; neighbours never share a group
+        std::vector<int> grp(C.n); for (int j = 0; j < C.n; ++j) grp[j] = kind_of[j] ? 2 + colour[j] : colour[j];
         std::vector<int> ren(C.n); int at0 = 0;
+        for (int w = 0; w < 4; ++w) { for (int j = 0; j < C.n; ++j) if (grp[j] == w) ren[j] = at0++; if (w == 0) C.red = at0; C.gB[w] = at0; }
         for (int w = 0; w < 2; ++w) { for (int i = 0; i < C.n; ++i) if (colour[i] == w) ren[i] = at0++; if (w == 0) C.red = at0; }
         C.blk.resize(C.n); for (int i = 0; i < C.n; ++i) C.blk[ren[i]] = cb[i];
         C.tall.assign(C.n, 0); for (int i = 0; i < n; ++i) if (map[i] >= 0) C.tall[ren[map[i]]] = kind[i];   // (15093 p.5) every child of a block has the same kind
@@ -330,17 +333,18 @@ void CoarseSolver::cycle(size_t l) {
         return;
     }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.x[i] = w * C.inv[i]; } }); };
-    each(0, C.red, [&](int u, int v) { for (int i = u; i < v; ++i) C.x[i] = C.b[i] * C.inv[i]; });
-    gs(C.red, C.n);
-    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.red); gs(C.red, C.n); } for (int t = 0; t < 8; ++t) { gs(C.red, C.n); gs(0, C.red); } gs(0, C.red); return; }
+    auto fwd = [&]() { each(0, C.gB[0], [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = C.b[i2] * C.inv[i2]; }); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); };
+    auto back = [&]() { gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); gs(0, C.gB[0]); };
+    fwd();
+    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(0, C.gB[0]); return; }
     Level& N = L[l + 1]; const float ov = (float)over;
     for (int t = 0; t < cycleTimes; ++t) {
-        if (t > 0) { gs(0, C.red); gs(C.red, C.n); }
+        if (t > 0) back();
         each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.r[i] = C.inv[i] > 0 ? w - C.x[i] / C.inv[i] : 0; } });
         each(0, N.n, [&](int u, int v) { for (int I = u; I < v; ++I) { float w = 0; for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) w += C.r[N.child[h]]; N.b[I] = w; } });
         cycle(l + 1);
-        each(0, C.red, [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
-        gs(C.red, C.n); gs(0, C.red);
+        each(0, C.gB[0], [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
+        back();
     }
 }
 
