@@ -291,10 +291,18 @@ bool Trader_TalkRepeatsLine(const std::string& speech, const std::string& player
 }
 
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
-                          std::vector<int32_t>* ids, std::string* err, bool adapter, const char* exampleText) {
+                          std::vector<int32_t>* ids, std::string* err, bool adapter, const char* exampleText,
+                          const std::vector<std::pair<std::string, std::string>>& history) {
     ids->clear();
     const TraderTalkPrompt p = Trader_BuildTalk(r, playerLine, adapter, exampleText);
-    if (!Tok_ChatML(tok, {{"system", p.system}, {"user", p.user}}, true, ids, err)) return false;
+    std::vector<LlmChatMessage> msgs = {{"system", p.system}};
+    for (size_t i = history.size() > kTraderTalkHistoryTurns ? history.size() - kTraderTalkHistoryTurns : 0;
+         i < history.size(); ++i) {
+        msgs.push_back({"user", history[i].first});
+        msgs.push_back({"assistant", history[i].second});
+    }
+    msgs.push_back({"user", p.user});
+    if (!Tok_ChatML(tok, msgs, true, ids, err)) return false;
     return !thinkBlock || Trader_AppendEmptyThink(tok, ids, err);
 }
 
