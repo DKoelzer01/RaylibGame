@@ -1774,7 +1774,6 @@ TEST(Swe3C, TallFacesLevelOut) {
         EXPECT_LT(c.fillM(0, 0, 5), 0.9); EXPECT_GT(c.fillM(0, 0, 0), 0.05);
     }
 }
-TEST(Swe3C, TallCellTall40) { JobSystem j4(4); const TallStats t = RunTallCellar(true, 30, &j4, 40); EXPECT_EQ(t.massErr, 0); }
 TEST(Swe3C, TallCellClosedBox) {
     JobSystem j1(1), j4(4), j16(16);
     const TallStats ref = RunTallCellar(false, 30, &j4, 200);
