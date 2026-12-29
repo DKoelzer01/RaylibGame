@@ -66,7 +66,7 @@ public:
     double floorAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + sh[o]; }   // absolute floor, um
     double sideAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (sup[o] ? q[o] : std::max(0.0, q[o] - ht[o])); }
     double zbAbs(int a, size_t c) const { return std::max(floorAbs(c - st[a]), floorAbs(c)); }
-    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + levelFelt(o); }
+    double levelFeltAbs(size_t slot) const { const size_t o = owner(slot); return (double)layerOf(o) * 1e6 + (dec[o] ? ht[o] : sh[o] + fc[o]); }
     size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
     // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged into it (never solved)
     void setTall(int i, int j, int k, int spanCells) {
@@ -613,8 +613,8 @@ private:
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
     // (#5887, Planner 14987 p.0) Y stays bottom-relative, as in edeb0d829: a level cell gives its absolute
     // level (layer + Y), a pressure cell gives Y alone; faceBase already put the felt level (absolute) in s0.
-    double headTerm(size_t o, double y) const { return lvl[o] ? (double)layerOf(o) * 1e6 + y : y; }
-    double unHeadTerm(size_t o, double z) const { return lvl[o] ? z - (double)layerOf(o) * 1e6 : z; }
+    double headTerm(size_t o, double y) const { const double lay = (double)layerOf(o) * 1e6; return lvl[o] ? lay + y : lay + ht[o] + y - (lay + (dec[o] ? ht[o] : sh[o] + fc[o])); }
+    double unHeadTerm(size_t o, double z) const { const double lay = (double)layerOf(o) * 1e6; return lvl[o] ? z - lay : z - lay - ht[o] + (dec[o] ? ht[o] : sh[o] + fc[o]); }
     void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute)
         const size_t b = c - st[a], ob = owner(b), oc = owner(c); const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
