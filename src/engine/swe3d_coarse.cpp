@@ -373,12 +373,6 @@ void CoarseSolver::precondition() {
     gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red);   // backwards
 }
 
-// Diagonal preconditioner only: always positive (res[i]*z[i] = res[i]^2 * inv[i] >= 0), used when the
-// GS/coarse preconditioner gives rz1 <= 0 on the first CG iteration of a step.
-void CoarseSolver::preconditionJacobi() {
-    each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = inv[i] > 0 ? res[i] * inv[i] : 0; });
-}
-
 CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
     if (!hasTall) return solve6(s, tol, maxSteps);
     CoarseStats out;
@@ -401,12 +395,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
         for (int it = 0; it < 100; ++it) {
             ++cgIts;
             precondition();
-            double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
-            if (it == 0 && !(rz1 > 0)) {   // GS/coarse preconditioner not positive for this residual: retry diagonally
-                preconditionJacobi();
-                rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
-                if (cgDiag) std::printf("  [CG] it0 rz1<=0, Jacobi retry rz1 %.4g\n", rz1);
-            }
+            const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
             lastRz1 = rz1;
             if (!(rz1 > 0)) {
                 cgExit = "rz1<=0";

@@ -118,7 +118,6 @@ private:
     void factor();
     void cycle(size_t l);
     void precondition();
-    void preconditionJacobi();
     double relaxOne(int i, double omega);
     // (15115) six-slot path, boxes without a tall cell (setup dispatches)
     void setup6(const CoarseSystem& s);
