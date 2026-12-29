@@ -359,7 +359,8 @@ void CoarseSolver::precondition() {
     if (std::getenv("RG_A_DBG")) {
         double worstDom = 1e300; int worstI = -1; double mnA = 1e300, mxA = -1e300;
         for (int i = 0; i < m; ++i) { double s_ = 0; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) { s_ += a[q]; mnA = std::min(mnA, (double)a[q]); mxA = std::max(mxA, (double)a[q]); } if ((double)a0[i] - s_ < worstDom) { worstDom = (double)a0[i] - s_; worstI = i; } }
-        std::vector<double> Ax(m); applyA(res, Ax);
+        std::vector<double> rd(m); for (int i = 0; i < m; ++i) rd[i] = res[i];
+        std::vector<double> Ax(m); applyA(rd, Ax);
         double rr = 0, rAr = 0; for (int i = 0; i < m; ++i) { rr += (double)res[i] * res[i]; rAr += (double)res[i] * Ax[i]; }
         std::fprintf(stderr, "A_DBG domMin %.6g at %d (a0 %.6g) aRange [%g,%g] res.res %.6g res.Ar %.6g\n", worstDom, worstI, (double)a0[worstI], mnA, mxA, rr, rAr);
     }
