@@ -2002,6 +2002,49 @@ TEST(Swe3C, TallAdvectIdentity) {
     EXPECT_LE(t.advectWorst, 2.0);
 }
 
+// (15015) long basin: 40 columns x 1, depth falling evenly from 6 m to 5 m (mean 5.5), first turn by hand at
+// 40 / sqrt(9.81 * 5.5) = 5.4 s. Cubes vs tall (span 4 from the floor, cubes above): first extreme within 5 %
+// in time and 10 % in height, second extreme at least 80 % of the cubes' (catches a brake).
+struct BasinTrace { double ext1Sec = 0, ext1Diff = 0, ext2Sec = 0, ext2Diff = 0; };
+static BasinTrace runBasin(bool tall) {
+    const int nx = 40, nz = 10;
+    CBox c(nx, 1, nz);
+    c.maxSweeps = 20000; c.tolUm = 1;
+    for (int i = 0; i < nx; ++i) c.solid(i, 0, 0, true);   // the floor
+    for (int i = 0; i < nx; ++i) {
+        const double depth = 6.0 - (double)i / (nx - 1);   // 6 m down to 5 m, evenly
+        if (tall) {
+            c.setTall(i, 0, 1, 4); c.fill(i, 0, 1, 4000000);   // span 4 from the floor
+            const double rest = depth - 4.0;
+            if (rest > 0) c.fill(i, 0, 5, (int64_t)(rest * 1e6));
+        } else {
+            for (int k = 1; k < nz; ++k) if ((double)(k - 1) < depth - 1e-9) c.fill(i, 0, k, 1000000);
+            const double frac = depth - std::floor(depth);
+            if (frac > 1e-9) c.fill(i, 0, (int)std::floor(depth) + 1, (int64_t)(frac * 1e6));
+        }
+    }
+    c.hydrostatic();
+    BasinTrace r; double prev = 0; int phase = 0; double peak = 0; bool done2 = false;
+    for (int s = 0; s < 1000; ++s) { c.step(25000);
+        if ((s + 1) % 10 == 0) { const double d = c.topM(0, 0) - c.topM(nx - 1, 0); const double t = (s + 1) * 0.025;
+            if (phase == 0 && std::fabs(d) > 1e-9 && d * prev < 0) { phase = 1; peak = d; }
+            else if (phase == 1) { if (std::fabs(d) > std::fabs(peak)) { peak = d; r.ext1Sec = t; r.ext1Diff = d; }
+                if (t > r.ext1Sec + 1.0) phase = 2; }
+            else if (phase == 2 && d * prev < 0) { phase = 3; peak = d; r.ext2Sec = t; r.ext2Diff = d; }
+            else if (phase == 3 && !done2) { if (std::fabs(d) > std::fabs(r.ext2Diff)) { r.ext2Diff = d; r.ext2Sec = t; }
+                if (t > r.ext2Sec + 1.0) done2 = true; }
+            prev = d; } }
+    std::printf("[ 5887 ] basin %s: first extreme %.2f s diff %.3f, second %.2f s diff %.3f\n", tall ? "tall" : "cubes", r.ext1Sec, r.ext1Diff, r.ext2Sec, r.ext2Diff);
+    return r;
+}
+TEST(Swe3C, TallLongBasin) {
+    const BasinTrace ctl = runBasin(false);
+    const BasinTrace t = runBasin(true);
+    EXPECT_NEAR(t.ext1Sec, ctl.ext1Sec, 0.05 * ctl.ext1Sec) << "first extreme time";
+    EXPECT_NEAR(std::fabs(t.ext1Diff), std::fabs(ctl.ext1Diff), 0.10 * std::fabs(ctl.ext1Diff)) << "first extreme height";
+    EXPECT_GE(std::fabs(t.ext2Diff), 0.80 * std::fabs(ctl.ext2Diff)) << "second extreme";
+}
+
 // Case 4: the fall tests of swe3d.cpp (blob, steady stream) and a sheet landing in a pool, C beside today's scheme.
 TEST(Swe3C, Case4Falls) {
     {
