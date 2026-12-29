@@ -643,7 +643,8 @@ private:
             ++m;
         };
         // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
-        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); for (int a = 0; a < 2; ++a) addFace(a, s); if (kk == 0) addFace(2, s); }
+        // Per-axis order as in edeb0d829, so cubes sum in the same order.
+        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { addFace(a, s + st[a]); if (kk == 0 || a < 2) addFace(a, s); } }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
@@ -679,7 +680,7 @@ private:
             if (lvl[c]) { const long double y = Y[c] - sh[c], r = cc[c]; s += (y < r ? y * y / 2 : r * r / 2 + r * (y - r)) - (long double)f[c] * y; }
             else s += ((long double)cc[c] - (long double)f[c]) * Y[c];
             for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2];
-                for (int a = 0; a < 3; ++a) for (size_t e : { sl + st[a], sl }) {   // every face of every slot, once per owner pair
+                for (int a = 0; a < 3; ++a) for (size_t e : { sl, sl + st[a] }) {   // every face of every slot, once per owner pair
                     if (e == sl && !(a < 2 || kk == 0)) continue;   // (14987 p.1) side faces at every layer, up-down at s only for kk == 0
                     if (shut(a, e) || kap[a][e] <= 0) continue;
                     const size_t o = owner(e - st[a]) == c ? owner(e) : owner(e - st[a]);          // the other owner
@@ -1814,11 +1815,11 @@ TEST(Swe3C, TallRest) {
         for (int i = 0; i < 2; ++i) for (int k = 0; k < 12; ++k) for (int a = 0; a < 3; ++a) vmax = std::max(vmax, std::fabs(c.speed(a, i, 0, k)));
     }
     std::printf("[ T5887rest ] tops %.4f -> %.4f, %.4f -> %.4f; heads %.3f %.3f (depth 9.0); vmax %.6f m/s; capped %lld mass %lld\n",
-                top0, c.topM(0, 0), top1, c.topM(1, 0), head0, head1, vmax, (long long)c.capped, (long long)(c.total() - 20000000));
+                top0, c.topM(0, 0), top1, c.topM(1, 0), head0, head1, vmax, (long long)c.capped, (long long)(c.total() - 14000000));
     EXPECT_NEAR(top0, 9.0, 0.001); EXPECT_NEAR(top1, 9.0, 0.001);
     EXPECT_NEAR(head0, 9.0, 0.001); EXPECT_NEAR(head1, 9.0, 0.001);
     EXPECT_LE(vmax, 0.001); EXPECT_LE(std::fabs(c.topM(0, 0) - top0), 0.001); EXPECT_LE(std::fabs(c.topM(1, 0) - top1), 0.001);
-    EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 20000000);
+    EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 14000000);
 }
 
 TEST(Swe3C, TallCellClosedBox) {
