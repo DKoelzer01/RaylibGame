@@ -1353,6 +1353,14 @@ TEST(Swe3C, Case1Converged) {
     RunJet(12500, nullptr, "dt/2, converged", 20000, 1);
 }
 
+// (14987 p.0) cubes must not change: the same hashes as on edeb0d829.
+TEST(Swe3C, CubesHashUnchanged) {
+    const Jet a = RunJet(25000, nullptr, "dt, converged", 20000, 1);
+    const Jet h = RunJet(12500, nullptr, "dt/2, converged", 20000, 1);
+    EXPECT_EQ(a.hash, 0xfc0c8b193bea96ccull);
+    EXPECT_EQ(h.hash, 0xe0932111537b875dull);
+}
+
 // The jet with m cells per metre (the same metres), the lake at rest exactly at the start; 1 s.
 void RunMouth(int m, int wide, double n, double tol, JobSystem* js) {
     const int R = 20 * m, L = 10 * m, nz = 31 * m, ny = wide ? m : 1;
@@ -1776,6 +1784,43 @@ TEST(Swe3C, TallFacesLevelOut) {
         EXPECT_LT(c.fillM(0, 0, 5), 0.9); EXPECT_GT(c.fillM(0, 0, 0), 0.05);
     }
 }
+// (14987 p.1) minimised() never rises from sweep to sweep with tall cells at x = 0 and x = 1, uneven beds.
+TEST(Swe3C, TallMinimisedNeverRises) {
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 6000000);
+    for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
+    c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 6000000);
+    c.hydrostatic();
+    ProveFixed("tall rise", c, 25000, &j4, false);
+}
+
+// (14987 p.2) REST: shaft cubes, tall cell, 2 margin cubes, beside a second column with another bed, all full.
+TEST(Swe3C, TallRest) {
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    c.solid(0, 0, 0, true);
+    c.setTall(0, 0, 1, 6); c.fill(0, 0, 1, 6000000);
+    c.fill(0, 0, 7, 1000000); c.fill(0, 0, 8, 1000000);
+    for (int k = 0; k < 3; ++k) c.solid(1, 0, k, true);
+    c.setTall(1, 0, 3, 4); c.fill(1, 0, 3, 4000000);
+    c.fill(1, 0, 7, 1000000); c.fill(1, 0, 8, 1000000);
+    c.hydrostatic();
+    const double top0 = c.topM(0, 0), top1 = c.topM(1, 0);
+    const double head0 = c.headM(0, 0, 1), head1 = c.headM(1, 0, 3);
+    double vmax = 0;
+    for (int s = 0; s < 200; ++s) {
+        c.step(25000);
+        for (int i = 0; i < 2; ++i) for (int k = 0; k < 12; ++k) for (int a = 0; a < 3; ++a) vmax = std::max(vmax, std::fabs(c.speed(a, i, 0, k)));
+    }
+    std::printf("[ T5887rest ] tops %.4f -> %.4f, %.4f -> %.4f; heads %.3f %.3f (depth 9.0); vmax %.6f m/s; capped %lld mass %lld\n",
+                top0, c.topM(0, 0), top1, c.topM(1, 0), head0, head1, vmax, (long long)c.capped, (long long)(c.total() - 20000000));
+    EXPECT_NEAR(top0, 9.0, 0.001); EXPECT_NEAR(top1, 9.0, 0.001);
+    EXPECT_NEAR(head0, 9.0, 0.001); EXPECT_NEAR(head1, 9.0, 0.001);
+    EXPECT_LE(vmax, 0.001); EXPECT_LE(std::fabs(c.topM(0, 0) - top0), 0.001); EXPECT_LE(std::fabs(c.topM(1, 0) - top1), 0.001);
+    EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 20000000);
+}
+
 TEST(Swe3C, TallCellClosedBox) {
     JobSystem j1(1), j4(4), j16(16);
     const TallStats ref = RunTallCellar(false, 30, &j4, 200);
