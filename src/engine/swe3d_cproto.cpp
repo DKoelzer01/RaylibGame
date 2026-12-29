@@ -1045,7 +1045,7 @@ public:
                         const size_t ob = owner(b), oc = owner(c);
                         const double hb = layerWater(b) / cap, hc = layerWater(c) / cap;   // (14987 p.3) per-layer masses, not owner fill
                         const double zb = faceFloorAbs(a, c);         // higher of both owners' floors and the layer's own floor
-                        auto wet = [&](size_t slot) { return layerWater(slot) / cap; };  // one face per cube layer, 1 m high
+                        auto wet = [&](size_t slot) { const size_t o = owner(slot); return std::min(cap, std::max(0.0, (double)layerOf(o) * 1e6 + sh[o] + fc[o] - zb)) / cap; };  // (15060) only what stands over the higher floor moves
                         wp[a][c] = air[ob] || pc[ob] ? 0 : wet(b); wm[a][c] = air[oc] || pc[oc] ? 0 : wet(c);
                         double w = v + G * (std::max(sideAbs(b), zb) - std::max(sideAbs(c), zb)) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
