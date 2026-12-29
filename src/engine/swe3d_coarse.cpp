@@ -392,6 +392,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         for (int it = 0; it < 100; ++it) {
             precondition();
             const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
+            if (std::getenv("RG_COARSE_TRACE") && it == 0) std::fprintf(stderr, "  it0 rz1 %.6g worst %.6g\n", rz1, worst);
             if (!(rz1 > 0)) break;
             const double beta = it == 0 ? 0 : rz1 / rz;
             rz = rz1;
@@ -402,6 +403,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
                 p[i] = it == 0 ? z[i] : z[i] + (float)beta * p[i]; Ap[i] = it == 0 ? az : az + (float)beta * Ap[i];
                 return (double)p[i] * Ap[i];
             });
+            if (std::getenv("RG_COARSE_TRACE") && it == 0) std::fprintf(stderr, "  it0 pAp %.6g\n", pAp);
             if (!(pAp > 0)) break;
             const double al = rz / pAp;
             ++out.rounds;
