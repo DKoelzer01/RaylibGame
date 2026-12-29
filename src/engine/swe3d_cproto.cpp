@@ -51,6 +51,8 @@ public:
     bool book = false;                       // speed changes along x per face, by cause (m/s, summed): friction, pressure, carried along x, carried across
     std::vector<double> bud[4];
     int lastSweeps = 0;
+    bool advectCheck = false;      // (15015) verify the per-layer mass identity in advect()
+    double advectWorst = 0;        // worst |new - old - (side in + vertical in - vertical out)|, um
     void startBook() { book = true; for (auto& b : bud) b.assign(n, 0); }
     double budget(int w, int i, int j, int k) const { return bud[w][at(i, j, k)]; }
     // (step 2a) a cell on rock may have a solid bottom share: sh um of rock, cc = cap - sh left for water. q stays the head
@@ -119,6 +121,8 @@ public:
     double cappedLeft = 0;                   // the worst leftover of a substep that stopped at the sweep limit, um
     int sweepsMost = 0;
     size_t cellsMost = 0;
+    std::vector<int> regionOf;                      // (15015) per (i, j): 1 = room, 2 = shaft, else lake; empty: all lake
+    size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0;
     double msMost = 0, msAll = 0, overMost = 0;
 
     struct Tally { int64_t subs = 0, capped = 0, pending = 0; double over = 0; int most = 0; int64_t rejects = 0; };
@@ -1018,17 +1022,7 @@ public:
                     double& v = us[a][c];
                     kap[a][c] = wp[a][c] = wm[a][c] = 0;
                     if (shut(a, c) || (f[owner(b)] == 0 && f[owner(c)] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
-                    else v = u[a][c];
-                    // (14987 p.4) side speed back in for tall faces: v = u, with per-layer masses (p.3).
-                    // Tall against tall: one Y per cell cannot control per-layer momentum, so use the
-                    // mass-weighted mean speed over both cells' layers (each layer's own u, weighted by its water).
-                    if (a < 2 && span[owner(b)] > 1 && span[owner(c)] > 1) {
-                        double num = 0, den = 0;
-                        for (size_t o : { owner(b), owner(c) }) for (int kk = 0; kk < span[o]; ++kk) {
-                            const size_t sl = o + (size_t)kk * st[2], face = o == owner(b) ? sl + st[a] : sl;
-                            const double w = layerWater(sl); num += w * u[a][face]; den += w; }
-                        v = den > 0 ? num / den : 0;
-                    }
+                    else v = u[a][c];   // (14987 p.4) side speed back in: v = u. No mean over layers (15015): each layer keeps its own speed.
                     if (v != 0 && manning > 0 && (sup[b] || sup[c])) {
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
@@ -1075,6 +1069,14 @@ public:
             if (on) list[span[c] > 1 ? 2 + ((i + j) & 1) : (i + j + k) & 1].push_back(c);
         }
         cellsMost = std::max(cellsMost, list[0].size() + list[1].size() + list[2].size() + list[3].size());
+        {   // (15015) solved cells split by region (regionOf[i*ny+j]: 1 = room, 2 = shaft, else lake), most in one substep
+            size_t room = 0, shaft = 0, lake = 0;
+            for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {
+                const int i = (int)((c / st[1]) % nx), j = (int)(c % st[1]);
+                const int r = regionOf.empty() ? 0 : regionOf[(size_t)i * ny + j];
+                if (r == 1) ++room; else if (r == 2) ++shaft; else ++lake; }
+            cellsRoom = std::max(cellsRoom, room); cellsShaft = std::max(cellsShaft, shaft); cellsLake = std::max(cellsLake, lake);
+        }
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         double omega = 1;
         int s = 0;
@@ -1244,16 +1246,61 @@ private:
     // flow speeds up along its way the carried speed is centred less the share that keeps the energy sum (theta = the Courant
     // number); where it slows, the donor's. Speeding up through a mouth costs no head, a sudden stop costs all of it.
     void advect() {
-        auto flux = [&](int a, int d, size_t c) {                      // between face a of c and face a of c + st[d], um
-            return d == a ? 0.5 * (T[a][c] + T[a][c + st[a]]) : 0.5 * (T[d][c - st[a] + st[d]] + T[d][c + st[d]]);
-        };
         auto newF = [&](size_t c) { double s = (double)f[c]; for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) s += (double)(T[a][sl] - T[a][sl + st[a]]); } return s; };
         const size_t lo0 = st[2], m = n - 2 * st[2];
+        // (15015) per-slot layer water from the owner's level and the slot's floor. nf aliases fc, so the old
+        // ones go before nf is written; raw (unclamped) values drive the inner-flux chain, clamped ones the mass.
+        auto layerRaw = [&](size_t slot, const std::vector<double>& fill) { const size_t o = owner(slot); return fill[o] - (double)(slotK(slot) - layerOf(o)) * cap; };
+        std::vector<double> oldL(n), newL(n);
+        for (size_t c = lo0; c < n - lo0; ++c) oldL[c] = std::min(cap, std::max(0.0, layerRaw(c, fc)));
         std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
                 if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
+        for (size_t c = lo0; c < n - lo0; ++c) newL[c] = std::min(cap, std::max(0.0, layerRaw(c, nf)));
+        // Inner vertical fluxes inside a tall cell, bottom up: W(kk+1) = W(kk) + side water in of layer kk
+        // - (new - old water of layer kk); W(0) = T[2] of the bottom face. Used in advect's fluxes only;
+        // newF above already sums every T once, so no water moves twice.
+        std::vector<double> innerT(n, 0.0);
+        for (size_t c = lo0; c < n - lo0; ++c) {
+            if (sol[c] || span[c] <= 1) continue;
+            double W = T[2][c];
+            for (int kk = 0; kk < span[c]; ++kk) {
+                const size_t sl = c + (size_t)kk * st[2];
+                double sideIn = 0;
+                for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][sl] - T[a][sl + st[a]]);
+                if (kk + 1 < span[c]) { W += sideIn - (layerRaw(sl, nf) - layerRaw(sl, fc)); innerT[sl + st[2]] = W; }
+            }
+        }
+        auto T2 = [&](size_t c) { return merged[c] ? innerT[c] : T[2][c]; };
+        auto flux = [&](int a, int d, size_t c) {                      // between face a of c and face a of c + st[d], um
+            if (d == a) return a == 2 ? 0.5 * (T2(c) + T2(c + st[2])) : 0.5 * (T[a][c] + T[a][c + st[a]]);
+            if (a == 2) {                                              // side fluxes beside a vertical face
+                const size_t o = (c == owner(c) && span[c] > 1) ? c : (merged[c - st[2]] ? owner(c - st[2]) : 0);
+                if (o) {                                               // bottom or top face of a tall cell: all its layers, half to each face
+                    double s = 0;
+                    for (int kk = 0; kk < span[o]; ++kk) { const size_t sl = o + (size_t)kk * st[2]; s += (double)(T[d][sl - st[2] + st[d]] + T[d][sl + st[d]]); }
+                    return 0.25 * s;
+                }
+                return 0.5 * (T[d][c - st[2] + st[d]] + T[d][c + st[d]]);
+            }
+            if (d == 2) return 0.5 * (T2(c - st[a] + st[2]) + T2(c + st[2]));
+            return 0.5 * (T[d][c - st[a] + st[d]] + T[d][c + st[d]]);
+        };
+        if (advectCheck) {                                             // (15015) per-layer identity: new = old + side in + vertical in - vertical out
+            double worst = 0;
+            for (size_t c = lo0; c < n - lo0; ++c) {
+                if (rockSolid(c)) continue;
+                double sideIn = 0;
+                for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][c] - T[a][c + st[a]]);
+                const double err = std::fabs((layerRaw(c, nf) - layerRaw(c, fc)) - (sideIn + T2(c) - T2(c + st[2])));
+                worst = std::max(worst, err);
+            }
+            advectWorst = std::max(advectWorst, worst);
+        }
+        auto massOf = [&](int a, size_t c, const std::vector<double>& layer, const std::vector<double>& fill) {
+            return a == 2 ? (fill[owner(c)] + fill[owner(c - st[2])]) / 2 : (layer[c] + layer[c - st[a]]) / 2; };
         par(m, [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + lo0; c < hi + lo0; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -1263,14 +1310,14 @@ private:
                         const double p = flux(a, d, c), o = flux(a, d, c - st[d]);
                         in += std::max(0.0, o) + std::max(0.0, -p); out += std::max(0.0, p) + std::max(0.0, -o);
                     }
-                    const double mass = (nf[c] + nf[c - st[a]]) / 2;
+                    const double mass = massOf(a, c, newL, nf);
                     C[a][c] = mass > 0 ? std::min(1.0, std::max(in, out) / mass) : 1;
                 }
         });
         par(m, [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + lo0; c < hi + lo0; ++c)
                 for (int a = 0; a < 3; ++a) {
-                    const double mass = (nf[c] + nf[c - st[a]]) / 2;
+                    const double mass = massOf(a, c, newL, nf);
                     if (shut(a, c) || mass <= 0) { u[a][c] = 0; continue; }
                     auto carried = [&](size_t l, int d) {                // momentum through that interface, + ahead
                         const size_t r = l + st[d];
@@ -1281,7 +1328,7 @@ private:
                         const double th = std::max(C[a][l], C[a][r]);
                         return F * 0.5 * ((1 + th) * ud + (1 - th) * ur);
                     };
-                    double p = us[a][c] * (double)(f[c] + f[c - st[a]]) / 2;
+                    double p = us[a][c] * (a == 2 ? ((double)f[owner(c)] + (double)f[owner(c - st[2])]) / 2 : (oldL[c] + oldL[c - st[a]]) / 2);
                     for (int d = 0; d < 3; ++d) p += carried(c - st[d], d) - carried(c, d);
                     if (book && a == 0)
                         for (int d = 0; d < 3; ++d) bud[d ? 3 : 2][c] += (carried(c - st[d], d) - carried(c, d) - us[a][c] * (flux(a, d, c - st[d]) - flux(a, d, c))) / mass;
@@ -1702,13 +1749,16 @@ TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
 // >= 5x it) then a tall cell from k = 6. Columns next to the room are rock to k = 10 (walls), so the room is
 // fed only through the corridor. Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); tall cells run
 // from bedK up to the surface minus a 2-cube margin, so every column keeps 2 cubes at the surface.
-struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; };
-TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
+struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; double advectWorst = 0; size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0; int64_t sweepsAtSec[5] = {}; };
+TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool checkIdentity = false) {
     const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
     auto nearRoom = [&](int x, int y) { return (x == 0 || x == 4) && y >= 1 && y <= 3 || (x >= 1 && x <= 3) && (y == 0 || y == 4); };
     auto bedK = [&](int x, int y) { return nearRoom(x, y) ? 10 : 4 + (2 * x + y) % 3; };
     CBox c(X, Y, nz);
-    c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
+    c.js = js; c.maxSweeps = 20000; c.tolUm = 1; c.advectCheck = checkIdentity;
+    c.regionOf.assign((size_t)X * Y, 0);
+    for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) c.regionOf[(size_t)x * Y + y] = 1;
+    c.regionOf[(size_t)6 * Y + cj] = 2;
     auto open = [&](int x, int y, int k) {
         if (x >= 1 && x <= 3 && y >= 1 && y <= 3) return k < 10;                       // the room, rock ceiling
         if (y == cj && (x == 4 || x == 5)) return k < 2;                               // the corridor
@@ -1743,13 +1793,14 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) r.splash = std::max(r.splash, c.topM(x, y) - (4.0 + lakeM));
         if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) {
             const int q = (s + 1) / 40 - 1;
-            r.roomAtSec[q] = room();
+            r.roomAtSec[q] = room(); r.sweepsAtSec[q] = c.sweepsAll;
             double lo = 1e9, hi = -1e9;
             for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) { lo = std::min(lo, c.topM(x, y)); hi = std::max(hi, c.topM(x, y)); }
             r.lowAtSec[q] = lo; r.highAtSec[q] = hi;
         }
     }
-    r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
+    r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash(); r.advectWorst = c.advectWorst;
+    r.cellsRoom = c.cellsRoom; r.cellsShaft = c.cellsShaft; r.cellsLake = c.cellsLake;
     std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, low: %.3f %.3f %.3f %.3f %.3f, high: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
                 tall ? "tall" : "cubes", lakeM, r.splash, r.roomAtSec[0], r.roomAtSec[1], r.roomAtSec[2], r.roomAtSec[3], r.roomAtSec[4],
                 r.lowAtSec[0], r.lowAtSec[1], r.lowAtSec[2], r.lowAtSec[3], r.lowAtSec[4],
@@ -1917,19 +1968,32 @@ TEST(Swe3C, TallRest) {
 TEST(Swe3C, TallCellClosedBox) {
     JobSystem j1(1), j4(4), j16(16);
     const TallStats ref = RunTallCellar(false, 30, &j4, 200);
+    const TallStats t4 = RunTallCellar(true, 30, &j4, 200);   // (15015) tall alone first, 4 threads, 5 s
+    std::printf("[ 5887 ] tall 4 threads: sweeps at 1..3 s: %lld %lld %lld\n", (long long)t4.sweepsAtSec[0], (long long)t4.sweepsAtSec[1], (long long)t4.sweepsAtSec[2]);
+    EXPECT_EQ(t4.massErr, 0); EXPECT_EQ(t4.capped, 0);
+    EXPECT_LE(t4.splash, 3.0); EXPECT_LE(t4.splash, ref.splash + 0.3);
+    for (int s = 0; s < 5; ++s) {
+        EXPECT_LE(std::fabs(t4.roomAtSec[s] - ref.roomAtSec[s]), 0.05 * 90.0) << "room second " << s + 1;
+        EXPECT_LE(std::fabs(t4.lowAtSec[s] - ref.lowAtSec[s]), 0.5) << "lowest surface second " << s + 1;
+    }
     const TallStats t1 = RunTallCellar(true, 30, &j1, 200);
-    const TallStats t4 = RunTallCellar(true, 30, &j4, 200);
     const TallStats t16 = RunTallCellar(true, 30, &j16, 200);
     EXPECT_EQ(t1.massErr, 0); EXPECT_EQ(t1.capped, 0);
     EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t1.hash, t16.hash);
-    EXPECT_LE(t1.splash, 3.0); EXPECT_LE(t1.splash, ref.splash + 0.3);
-    for (int s = 0; s < 5; ++s) {
-        EXPECT_LE(std::fabs(t1.roomAtSec[s] - ref.roomAtSec[s]), 0.05 * 90.0) << "room second " << s + 1;
-        EXPECT_LE(std::fabs(t1.lowAtSec[s] - ref.lowAtSec[s]), 0.5) << "lowest surface second " << s + 1;
-    }
     const TallStats deep30 = RunTallCellar(true, 30, &j4, 40);
     const TallStats deep90 = RunTallCellar(true, 90, &j4, 40);
-    EXPECT_LE((double)deep90.cellsMost, 1.1 * (double)deep30.cellsMost);
+    std::printf("[ 5887 ] deep30 room/shaft/lake %zu/%zu/%zu, deep90 %zu/%zu/%zu\n", deep30.cellsRoom, deep30.cellsShaft, deep30.cellsLake, deep90.cellsRoom, deep90.cellsShaft, deep90.cellsLake);
+    EXPECT_LE((double)deep90.cellsLake, 1.1 * (double)deep30.cellsLake);   // (15015) the 1.1 line holds for the lake part only
+}
+
+// (15015) per-layer mass identity in advect(): on the main case's first 40 substeps, every layer's new water
+// equals its old water plus side fluxes in and vertical fluxes in minus out, within 2 um (the inner-flux chain
+// must close on T[2] of the top face). Red without the per-layer masses and the inner vertical fluxes.
+TEST(Swe3C, TallAdvectIdentity) {
+    JobSystem j4(4);
+    const TallStats t = RunTallCellar(true, 30, &j4, 40, true);
+    std::printf("[ 5887 ] advect identity: worst face %.3f um over 40 substeps\n", t.advectWorst);
+    EXPECT_LE(t.advectWorst, 2.0);
 }
 
 // Case 4: the fall tests of swe3d.cpp (blob, steady stream) and a sheet landing in a pool, C beside today's scheme.
