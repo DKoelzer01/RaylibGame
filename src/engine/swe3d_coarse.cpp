@@ -356,7 +356,7 @@ void CoarseSolver::precondition() {
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
     each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     if (std::getenv("RG_DIAG_ONLY")) { each(red, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; }); return; }
-    auto rzdbg = [&](const char* s) { if (std::getenv("RG_GS_DBG")) { double v = 0, mn = 1e300, mx = -1e300; for (int i = 0; i < m; ++i) { v += (double)res[i] * z[i]; mn = std::min(mn, z[i]); mx = std::max(mx, z[i]); } std::fprintf(stderr, "GS %s rz %.6g z [%g,%g]\n", s, v, mn, mx); } };
+    auto rzdbg = [&](const char* s) { if (std::getenv("RG_GS_DBG")) { double v = 0, mn = 1e300, mx = -1e300; for (int i = 0; i < m; ++i) { v += (double)res[i] * z[i]; mn = std::min(mn, (double)z[i]); mx = std::max(mx, (double)z[i]); } std::fprintf(stderr, "GS %s rz %.6g z [%g,%g]\n", s, v, mn, mx); } };
     rzdbg("red");
     gs(red, tallFrom); rzdbg("black");
     gs(tallFrom, tallSplit); rzdbg("tallEven");
