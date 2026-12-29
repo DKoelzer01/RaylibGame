@@ -206,7 +206,7 @@ void CoarseSolver::load(const CoarseSystem& s) {
                     if (s.span[oB] > 1 || s.span[oA] > 1) {
                         const double cb = s.lvl[oB] ? (double)(oB / st[2] + s.layerBase) * 1e6 : 0;
                         const double ca = s.lvl[oA] ? (double)(oA / st[2] + s.layerBase) * 1e6 : 0;
-                        x.t0 += x.g * (cb - ca);
+                        x.t0 += x.g * (behind ? (cb - ca) : (ca - cb));   // ahead faces feel the constant the other way round
                     }
                 }
                 if (faNb[q] == m && x.g > 0) {   // a cell not solved: its Y is a number
