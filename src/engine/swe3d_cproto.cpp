@@ -631,15 +631,17 @@ private:
     double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(owner(b)) : headTerm(owner(b), Y[owner(b)])) - (a == 2 ? Y[owner(c)] : headTerm(owner(c), Y[owner(c)]))); }
     double faceT(int a, size_t c, double& s) const { s = faceS(a, c); return s * tau * weight(a, c, s); }
     double relaxFixed(size_t c, double omega) {
-        struct Fa { double S, g, up, dn; bool behind, top, side; } fa[24];                                      // behind: c is the face's behind cell
+        struct Fa { double S, g, up, dn; bool behind, top, side; };                                               // behind: c is the face's behind cell
+        std::vector<Fa> fa;                                                                                       // (#5887) one entry per face of every slot: span * 3 + 3, not 24
         int m = 0;
         auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead); one entry per face of every slot of c
             const size_t ob = owner(f - st[a]), oa = owner(f);
             if (ob != c && oa != c) return;
             if (shut(a, f) || kap[a][f] <= 0) return;
             const double g = kap[a][f] * G;
-            if (oa == c) fa[m++] = { s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2 };
-            else fa[m++] = { s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2 };
+            if (oa == c) fa.push_back({ s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2 });
+            else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2 });
+            ++m;
         };
         for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) addFace(a, s + st[a]); if (kk == 0) for (int a = 0; a < 3; ++a) addFace(a, s); }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
