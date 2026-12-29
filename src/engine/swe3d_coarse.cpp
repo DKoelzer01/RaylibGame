@@ -183,8 +183,9 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         L.push_back(std::move(C));
     };
     std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
-    coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
-    while (L.back().n > kDense && L.size() < 9) {
+    if (std::getenv("RG_NO_TALL_BLOCKS")) { L.clear(); map0.assign(m, -1); to0.assign(faNb.size(), -1); }
+    else coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
+    while (!L.empty() && L.back().n > kDense && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
@@ -193,7 +194,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         L[l].map = map; L[l].to = to;
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }
-    if (L.back().n > kDense) L.back().map.clear();
+    if (!L.empty() && L.back().n > kDense) L.back().map.clear();
     for (size_t li = 0; li < L.size(); ++li) std::fprintf(stderr, "DBG L[%zu] n=%d red=%d gB=%d %d %d %d tall=%d\n", li, L[li].n, L[li].red, L[li].gB[0], L[li].gB[1], L[li].gB[2], L[li].gB[3], (int)L[li].tall.empty());
 }
 
