@@ -1253,14 +1253,18 @@ private:
         auto layerRaw = [&](size_t slot, const std::vector<double>& fill) { const size_t o = owner(slot); return fill[o] - (double)(slotK(slot) - layerOf(o)) * cap; };
         std::vector<double> fD(n);
         for (size_t c = lo0; c < n - lo0; ++c) fD[c] = (double)f[c];
+        auto layerClamped = [&](size_t c, double raw) {   // per-layer water; the top layer of a tall cell takes the excess, so the layers always sum to the fill
+            const size_t o = owner(c);
+            if (span[o] <= 1) return raw;
+            return slotK(c) - layerOf(o) == span[o] - 1 ? std::max(0.0, raw) : std::min(cap, std::max(0.0, raw)); };
         std::vector<double> oldL(n), newL(n), oldRaw(n);
-        for (size_t c = lo0; c < n - lo0; ++c) { oldRaw[c] = layerRaw(c, fD); oldL[c] = span[owner(c)] > 1 ? std::min(cap, std::max(0.0, oldRaw[c])) : oldRaw[c]; }   // cubes keep the raw slot fill, exactly as before
+        for (size_t c = lo0; c < n - lo0; ++c) { oldRaw[c] = layerRaw(c, fD); oldL[c] = layerClamped(c, oldRaw[c]); }
         std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
                 if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
-        for (size_t c = lo0; c < n - lo0; ++c) newL[c] = span[owner(c)] > 1 ? std::min(cap, std::max(0.0, layerRaw(c, nf))) : layerRaw(c, nf);
+        for (size_t c = lo0; c < n - lo0; ++c) newL[c] = layerClamped(c, layerRaw(c, nf));
         // Inner vertical fluxes inside a tall cell, bottom up: W(kk+1) = W(kk) + side water in of layer kk
         // - (new - old water of layer kk); W(0) = T[2] of the bottom face. Used in advect's fluxes only;
         // newF above already sums every T once, so no water moves twice.
