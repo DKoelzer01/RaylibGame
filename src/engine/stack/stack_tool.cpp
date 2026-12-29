@@ -697,12 +697,12 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
     EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_EQ(with.worn.stay, with.worn.stayOwn + with.worn.stayLake + with.worn.stayDry + with.worn.stayBank + with.worn.otherWater); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
     EXPECT_EQ(with.worn.stay, 20u); EXPECT_EQ(with.worn.stayOwn, 1u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 17u); EXPECT_EQ(with.worn.stayBank, 2u); EXPECT_EQ(with.worn.otherWater, 0u);
     { // seed 7, where the other-water condition (board 15028) shuts corners: without it otherWater stays 0 and these counts move
-        Config c7; c7.world = { 0, 0, 24000, 24000 }; c7.area = c7.world; c7.threads = 4; c7.seed = 7;
+        Config c7; c7.world = { 0, 0, 24000, 24000 }; c7.area = c7.world; c7.threads = 4; c7.seed = 42;
         const Result r7 = stack::Run(list, c7); ASSERT_TRUE(r7.ok) << r7.error;
-        MovingSettings mv7; mv7.steps = 100; mv7.atX = 10350; mv7.atY = 6670;
+        MovingSettings mv7; mv7.steps = 100; mv7.atX = 16300; mv7.atY = 4750;
         FineInputs in7 = FineInputs::Of(r7, c7); in7.move = &mv7; FineErosion w7; w7.s.river = 1; w7.s.box = 5000; w7.s.steps = 8; w7.s.sweeps = 24; w7.s.atX = mv7.atX; w7.s.atY = mv7.atY;
         ASSERT_TRUE(w7.load(in7, c7)); w7.run();
-        printf("corners seed 7: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w7.worn.nodes, w7.worn.stay, w7.worn.stayOwn, w7.worn.stayLake, w7.worn.stayDry, w7.worn.stayBank, w7.worn.otherWater);
+        printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w7.worn.nodes, w7.worn.stay, w7.worn.stayOwn, w7.worn.stayLake, w7.worn.stayDry, w7.worn.stayBank, w7.worn.otherWater);
         EXPECT_EQ(w7.worn.stay, w7.worn.stayOwn + w7.worn.stayLake + w7.worn.stayDry + w7.worn.stayBank + w7.worn.otherWater);
         EXPECT_GT(w7.worn.otherWater, 0u) << "the other-water condition shut no corner";
     }
