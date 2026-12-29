@@ -935,6 +935,7 @@ struct FineErosion {
     // one beside a low bank of a higher node of a stream: the export carries the lower of two levels out, and the bank lost its water.
     void wearCorners() {
         const std::vector<int32_t> was(h); std::vector<int32_t> nodes; std::vector<uint8_t> ours(h.size(), 0); worn = {};
+        std::vector<std::array<int32_t, 4>> wornSteps; // (e, c, r, to), for the RAYLIBGAME_CORNER_STEPS print
         auto dry = [&](size_t o) { return type[o] != kOut && area[o] < 1000000; };
         for (const Left& a : left) ours[a.g] = dry(a.g);
         for (const auto& [c, r] : steps) {
@@ -950,8 +951,15 @@ struct FineErosion {
                 }
                 worn.stay += !may; return may;
             });
-            if (e >= 0) nodes.push_back(e);
+            if (e >= 0) { nodes.push_back(e); wornSteps.push_back({ e, c, r, to }); }
         }
+        if (const char* show = getenv("RAYLIBGAME_CORNER_STEPS"); show && show[0])
+            for (const auto& [e, c, r, to] : wornSteps)
+                printf("corner-worn: e %lld %lld, step %lld %lld -> %lld %lld, was c %lld r %lld e %lld, to %lld\n",
+                       (long long)(i0 + e % W) * kCell, (long long)(j0 + e / W) * kCell,
+                       (long long)(i0 + c % W) * kCell, (long long)(j0 + c / W) * kCell,
+                       (long long)(i0 + r % W) * kCell, (long long)(j0 + r / W) * kCell,
+                       (long long)was[c], (long long)was[r], (long long)was[e], (long long)to);
         std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end()); worn.nodes = nodes.size(); worn.at = nodes;
         for (int32_t e : nodes) {
             worn.most = std::max(worn.most, was[e] - h[e]);

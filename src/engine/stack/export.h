@@ -216,10 +216,15 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
             const bool first = a >= b;
             auto wornAt = [&](int ii, int jj) { const int64_t qq = Moved().find((g.g.x0 + (int64_t)ii * g.g.cell) / 10, (g.g.y0 + (int64_t)jj * g.g.cell) / 10); return qq >= 0 && qq < (int64_t)Moved().worn.size() && Moved().worn[qq]; };
             const bool atCorner = wornAt(i, j) || wornAt(i + u, j + v);
-            if (const char* show = getenv("RAYLIBGAME_WET_STEPS"); show && show[0] && std::abs(a - b) > 1000)
+            if (const char* show = getenv("RAYLIBGAME_WET_STEPS"); show && show[0] && std::abs(a - b) > 1000) {
                 printf("wet-step: upper %lld %lld, step %.2f m, kinds %d %d, heights %.2f %.2f, corner %d\n",
                        (long long)g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell,
                        std::abs(a - b) / 1000.0, p, q, g.h[(size_t)j * g.g.w + i] / 1000.0, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)atCorner);
+                if (atCorner)
+                    printf("corner-side: (%lld %lld) level %lld kind %d height %.2f worn %d, (%lld %lld) level %lld kind %d height %.2f worn %d\n",
+                           (long long)g.g.x0 + (int64_t)i * g.g.cell, (long long)g.g.y0 + (int64_t)j * g.g.cell, (long long)a, (int)p, g.h[(size_t)j * g.g.w + i] / 1000.0, (int)wornAt(i, j),
+                           (long long)g.g.x0 + (int64_t)(i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(j + v) * g.g.cell, (long long)b, (int)q, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)wornAt(i + u, j + v));
+            }
             (p == kMoved && q == kMoved ? falls : atCorner ? corner : steps).add(std::abs(a - b), g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell);
         }
 }
