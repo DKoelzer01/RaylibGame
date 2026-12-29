@@ -394,7 +394,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
         const double stop = std::max(0.3 * tol, inner * worst);
-        double rz = 0;
+        double rz = 0; bool cgRan = false;
         for (int it = 0; it < 100; ++it) {
             precondition();
             const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
@@ -412,14 +412,16 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
             if (std::getenv("RG_COARSE_TRACE") && it == 0) std::fprintf(stderr, "  it0 pAp %.6g\n", pAp);
             if (!(pAp > 0)) break;
             const double al = rz / pAp;
-            ++out.rounds;
+            cgRan = true; ++out.rounds;
             if (most([&](int i) { d[i] += (float)al * p[i]; res[i] -= (float)al * Ap[i]; return (double)std::fabs(res[i]); }) <= stop) break;
         }
         const double t3 = NowMs(); out.linearMs += t3 - t2;
         const double g0 = sum([&](int i) { return r[i] * d[i]; });
-        double t = 1, now = 0;
+        double t = 1, now = worst;
         bool took = false, back = false;
-        for (int h = 0; h < 12; ++h) {
+        // CG broke before any round (rz1 or pAp not positive): d is still 0, a line search would "take" the zero step forever.
+        // Fall through to the relaxOne passes below instead.
+        for (int h = 0; cgRan && h < 12; ++h) {
             each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { Yn[i] = std::max(lo[i], Y[i] + t * d[i]); Pn[i] = lv[i] ? std::max(0.0, Yn[i] - htNode[i]) : Yn[i]; } });
             now = evaluate(Yn, Pn, rn, true);
             const double g1 = sum([&](int i) { return rn[i] * (Yn[i] - Y[i]); });
