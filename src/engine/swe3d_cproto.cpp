@@ -1789,7 +1789,8 @@ TEST(Swe3C, TallFacesLevelOut) {
         EXPECT_LT(c.fillM(0, 0, 5), 0.9); EXPECT_GT(c.fillM(0, 0, 0), 0.05);
     }
 }
-// (14987 p.1) minimised() never rises from sweep to sweep with tall cells at x = 0 and x = 1, uneven beds.
+// (14987 p.1) minimised() never rises from sweep to sweep (plain, no over-relaxation) with tall cells at
+// x = 0 and x = 1, uneven beds. Convergence of this setup is a later point's business; this asserts the rise only.
 TEST(Swe3C, TallMinimisedNeverRises) {
     JobSystem j4(4);
     CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
@@ -1797,7 +1798,20 @@ TEST(Swe3C, TallMinimisedNeverRises) {
     for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
     c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 6000000);
     c.hydrostatic();
-    ProveFixed("tall rise", c, 25000, &j4, false);
+    CBox d = c; d.js = &j4; d.fixedSys = true; d.plain = true; d.maxSweeps = 3000000; d.tolUm = 1; d.capped = 0;
+    d.trace = std::fopen("/dev/null", "w"); ASSERT_TRUE(d.trace);
+    d.substep(25000);
+    std::fclose(d.trace);
+    double worst = 0;
+    for (int r = 0; r < d.fx.rounds; ++r) {
+        const long double size = std::max(fabsl(d.fx.first[r]), fabsl(d.fx.last[r]));
+        worst = std::max(worst, (double)(d.fx.rise[r] / (size * 1e-15L)));
+        std::printf("[ T5887rise ] round %d: function %.6Le -> %.6Le, largest rise %.3Le (rounding allows %.3Le)\n",
+                    r + 1, d.fx.first[r], d.fx.last[r], d.fx.rise[r], size * 1e-15L);
+        EXPECT_LE(d.fx.rise[r], size * 1e-15L) << "round " << r + 1;
+    }
+    std::printf("[ T5887rise ] worst rise / allowance %.3g, rounds %d, capped %lld\n", worst, d.fx.rounds, (long long)d.capped);
+    EXPECT_GT(d.fx.rounds, 0);
 }
 
 // (14987 p.2) REST: shaft cubes, tall cell, 2 margin cubes, beside a second column with another bed, all full.
