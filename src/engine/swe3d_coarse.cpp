@@ -185,7 +185,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
     if (std::getenv("RG_NO_TALL_BLOCKS")) { L.clear(); map0.assign(m, -1); to0.assign(faNb.size(), -1); }
     else coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
-    while (!L.empty() && L.back().n > kDense && L.size() < 9) {
+    while (!L.empty() && !std::getenv("RG_TALL_LEVELS") && L.back().n > kDense && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
