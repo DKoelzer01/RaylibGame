@@ -1711,6 +1711,7 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
             double lo = 1e9, hi = -1e9;
             for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) { lo = std::min(lo, c.topM(x, y)); hi = std::max(hi, c.topM(x, y)); }
             r.lowAtSec[q] = lo; r.highAtSec[q] = hi;
+            if (tall && q == 0) { std::printf("[ T5887dbg ] tops:"); for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) std::printf(" (%d,%d)=%.3f", x, y, c.topM(x, y)); std::printf("\n"); }
         }
     }
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
