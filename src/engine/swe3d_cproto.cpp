@@ -2128,7 +2128,7 @@ TEST(Swe3C, TallCoarseSymmetryMain) {
 TEST(Swe3C, TallCoarseUnconvergedCounts) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
     JobSystem j4(4);
-    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 3; c.tolUm = 1;
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 1; c.tolUm = 1;
     c.solid(0, 0, 0, true);
     c.setTall(0, 0, 1, 6); c.fill(0, 0, 1, 6000000);
     c.fill(0, 0, 7, 1000000); c.fill(0, 0, 8, 1000000);
