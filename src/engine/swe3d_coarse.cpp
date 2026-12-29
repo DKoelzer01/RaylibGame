@@ -133,7 +133,6 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     // blocks: cells of one 2x2x2 cube that faces join; two parts of one cube never touch, so cube parity colours every level
     // (15093 p.5) tall cells block only with tall cells over the same 2x2 columns; never with a cube
     L.clear();
-    if (hasTall) return;   // DEBUG bisect
     auto coarsen = [&](int n, const std::vector<int>& at, const std::vector<uint8_t>& kind, auto&& neighbours, std::vector<int>& map, std::vector<int>& to, size_t entries) {
         Level C;
         std::vector<int> stack, colour, cb;
