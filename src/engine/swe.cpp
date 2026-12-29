@@ -757,6 +757,63 @@ void Grid::substep(int64_t dtUs) {
     const int fx1 = (x1 == cfg.nx) ? x1 + 1 : x1; /* owned x-faces i in [x0, fx1) */ \
     const int fy1 = (y1 == cfg.ny) ? y1 + 1 : y1  /* owned y-faces j in [y0, fy1) */
 
+// Pass 0's discharge for one face: q = h_up * u from the current velocity and depths, upwind reconstruction, cuts
+// and edge walls. passVelocity writes it for every owned face; refreshFaceDischarge for one face after an edit.
+int64_t Grid::faceDischarge(int axis, int i, int j, bool cutHere) const {
+    const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
+    auto idx = [nx](int ci, int cj) -> size_t { return (size_t)cj * nx + ci; };
+    auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
+        int64_t bm = std::max(b[a], b[c]);
+        int64_t ea = (int64_t)b[a] + h[a], ec = (int64_t)b[c] + h[c];
+        int64_t ha = std::max<int64_t>(0, ea - bm), hc = std::max<int64_t>(0, ec - bm);
+        return u > 0 ? ha : u < 0 ? hc : std::max(ha, hc);
+    };
+    if (axis == 0) {
+        const size_t f = (size_t)j * (nx + 1) + i;
+        if (cutHere && i > 0 && i < nx) {
+            CutFace cf;
+            if (cutFace(cutX[f], idx(i - 1, j), idx(i, j), cf)) {
+                const int64_t la = levelUm(idx(i - 1, j)), lc = levelUm(idx(i, j));
+                const int64_t up = ux[f] > 0 ? la : ux[f] < 0 ? lc : std::max(la, lc);
+                return up - cf.bed > eps
+                    ? cf.capped((int64_t)DivI128((i128)ux[f] * cf.areaUm(up), 1000000), up, ux[f] > 0 ? lc : ux[f] < 0 ? la : std::min(la, lc))
+                    : 0;
+            }
+        }
+        int64_t hf;
+        bool open = true;
+        if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
+        else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
+        else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
+        return open && hf > eps ? (int64_t)DivI128((i128)ux[f] * hf, 1000000) : 0;
+    }
+    const size_t f = (size_t)j * nx + i;
+    if (cutHere && j > 0 && j < ny) {
+        CutFace cf;
+        if (cutFace(cutY[f], idx(i, j - 1), idx(i, j), cf)) {
+            const int64_t la = levelUm(idx(i, j - 1)), lc = levelUm(idx(i, j));
+            const int64_t up = uy[f] > 0 ? la : uy[f] < 0 ? lc : std::max(la, lc);
+            return up - cf.bed > eps
+                ? cf.capped((int64_t)DivI128((i128)uy[f] * cf.areaUm(up), 1000000), up, uy[f] > 0 ? lc : uy[f] < 0 ? la : std::min(la, lc))
+                : 0;
+        }
+    }
+    int64_t hf;
+    bool open = true;
+    if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
+    else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
+    else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
+    return open && hf > eps ? (int64_t)DivI128((i128)uy[f] * hf, 1000000) : 0;
+}
+
+void Grid::refreshFaceDischarge(int axis, int i, int j) {
+    const int t = axis == 0 ? (j / cfg.tileSize) * tilesX + (std::min(i, cfg.nx - 1) / cfg.tileSize)
+                            : (std::min(j, cfg.ny - 1) / cfg.tileSize) * tilesX + (i / cfg.tileSize);
+    const bool cutHere = !cutT.empty() && cutT[t];
+    if (axis == 0) qx[(size_t)j * (cfg.nx + 1) + i] = faceDischarge(0, i, j, cutHere);
+    else qy[(size_t)j * cfg.nx + i] = faceDischarge(1, i, j, cutHere);
+}
+
 // Pass 0: face discharge q = h_up * u from the state (velocity u and the upwind side's reconstructed depth). The
 // advection of the momentum pass reads it. Also resets the tile's activity.
 void Grid::passVelocity(int t) {
@@ -766,44 +823,12 @@ void Grid::passVelocity(int t) {
     // set active, and mark their own blocks); inactive after means they are all zero again and no depth moved.
     tileChg[t] = active[t];
     active[t] = 0;
-    const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
-    auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
-        int64_t bm = std::max(b[a], b[c]);
-        int64_t ea = (int64_t)b[a] + h[a], ec = (int64_t)b[c] + h[c];
-        int64_t ha = std::max<int64_t>(0, ea - bm), hc = std::max<int64_t>(0, ec - bm);
-        return u > 0 ? ha : u < 0 ? hc : std::max(ha, hc);
-    };
-    // (#6092) the discharge of a face with a cut column; false: neither is cut
-    const bool cutHere = !cutT.empty() && cutT[t];
-    auto cutQ = [&](const FaceWidth& w, size_t a, size_t c, int64_t u, int64_t& q) {
-        CutFace f;
-        if (!cutFace(w, a, c, f)) return false;
-        const int64_t la = levelUm(a), lc = levelUm(c), up = u > 0 ? la : u < 0 ? lc : std::max(la, lc);
-        q = up - f.bed > eps ? f.capped((int64_t)DivI128((i128)u * f.areaUm(up), 1000000), up, u > 0 ? lc : u < 0 ? la : std::min(la, lc)) : 0;
-        return true;
-    };
+    const int nx = cfg.nx, ny = cfg.ny;
+    const bool cutHere = !cutT.empty() && cutT[t]; // once per tile, as before the extraction
     for (int j = y0; j < y1; ++j)
-        for (int i = x0; i < fx1; ++i) {
-            size_t f = (size_t)j * (nx + 1) + i;
-            if (cutHere && i > 0 && i < nx && cutQ(cutX[f], idx(i - 1, j), idx(i, j), ux[f], qx[f])) continue;
-            int64_t hf;
-            bool open = true;
-            if (i == 0) { hf = h[idx(0, j)]; open = cfg.edge[West] != Edge::Wall; }
-            else if (i == nx) { hf = h[idx(nx - 1, j)]; open = cfg.edge[East] != Edge::Wall; }
-            else hf = upDepth(idx(i - 1, j), idx(i, j), ux[f]);
-            qx[f] = open && hf > eps ? (int64_t)DivI128((i128)ux[f] * hf, 1000000) : 0;
-        }
+        for (int i = x0; i < fx1; ++i) qx[(size_t)j * (nx + 1) + i] = faceDischarge(0, i, j, cutHere);
     for (int j = y0; j < fy1; ++j)
-        for (int i = x0; i < x1; ++i) {
-            size_t f = (size_t)j * nx + i;
-            if (cutHere && j > 0 && j < ny && cutQ(cutY[f], idx(i, j - 1), idx(i, j), uy[f], qy[f])) continue;
-            int64_t hf;
-            bool open = true;
-            if (j == 0) { hf = h[idx(i, 0)]; open = cfg.edge[South] != Edge::Wall; }
-            else if (j == ny) { hf = h[idx(i, ny - 1)]; open = cfg.edge[North] != Edge::Wall; }
-            else hf = upDepth(idx(i, j - 1), idx(i, j), uy[f]);
-            qy[f] = open && hf > eps ? (int64_t)DivI128((i128)uy[f] * hf, 1000000) : 0;
-        }
+        for (int i = x0; i < x1; ++i) qy[(size_t)j * nx + i] = faceDischarge(1, i, j, cutHere);
 }
 
 // Pass A: momentum on every owned face, from the old state; result qn and the raw transfer T (before the limiter).

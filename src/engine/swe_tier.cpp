@@ -1653,6 +1653,18 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 faceVel(1, i, j, i, j - 1, i, j); faceVel(1, i, j, i, j + 1, i, j + 1);
             }
     }
+    // (#6651) second loop, after every faceVel: write the discharge of the faces just written, with pass 0's
+    // formula, so velXMmS reads the new speed at once. Not inside the first loop: colU reads velXMmS of 2D
+    // neighbours, and an early discharge would change the next face. Pass 0 overwrites qx / qy next substep.
+    for (size_t gb = 0; gb < gone.size(); ++gb) {
+        const Rect& o = gone[gb].r;
+        for (int j = o.y0; j < o.y1; ++j)
+            for (int i = o.x0; i < o.x1; ++i) {
+                if (!lefts[gb].on[(size_t)(j - o.y0) * (o.x1 - o.x0) + (i - o.x0)]) continue;
+                g.refreshFaceDischarge(0, i, j); g.refreshFaceDischarge(0, i + 1, j);
+                g.refreshFaceDischarge(1, i, j); g.refreshFaceDischarge(1, i, j + 1);
+            }
+    }
     // 2. the new boxes: rock from the terrain, the cells shared with torn-down boxes copied; ledgers start at zero (the
     // torn-down boxes' go to `retired`)
     for (size_t m = 0; m < n.size(); ++m) {
@@ -5564,6 +5576,158 @@ TEST(SweHybrid, Seed42DeepLakeStudy) {
         EXPECT_EQ(h.worstLedgerUm(), 0);
         EXPECT_EQ(h.massErrorUm(), 0);
     }
+}
+
+// (#6651) A box opened over columns whose box closed in the tick just before starts with its water at standstill:
+// rebuild hands a leaving column's speed to the grid as face velocities, but the columns that enter a box take their
+// speed from velXMmS / velYMmS, which read the discharges the grid's next substep has not computed yet.
+// Flat-bed channel, 11 m of water, source ramped up at the west, matched sink spread over the east tile, a box over
+// the middle tile that closes by itself (short holds), then opened again over the same columns.
+struct ReopenChannel {
+    static constexpr int nx = 48, ny = 16, nz = 16;
+    std::unique_ptr<Hybrid> h;
+    explicit ReopenChannel(const TierConfig& tc) {
+        TierConfig t = tc;
+        t.regionHoldTicks = 20;
+        t.steadyCloseTicks = 20;   // the box closes by itself, 20 ticks after it settles
+        t.windowTicks = 20;
+        t.plainIn2D = true;        // a plain channel's slope alone opens no box; openCellarBoxes does
+        t.steadyUm = 12000000;     // above any depth change: the steady close is the close path
+        Terrain3 terr(nx, ny, nz); // flat bed 0 everywhere
+        Config c2; c2.tileSize = 16;
+        h = std::make_unique<Hybrid>(c2, Config3{}, terr, t);
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) h->setDepthUm(i, j, 11000000); // 11 m
+        h->evaluate();
+    }
+    // one tick with the source ramped toward target and the matched sink at the east
+    void step(int k, int64_t target) {
+        const int64_t rate = target * std::min(k + 1, 400) / 400;
+        for (int j = 0; j < ny; ++j) {
+            h->setSourceMm3s(0, j, rate);
+            for (int i = nx - 16; i < nx; ++i) h->takeUm(i, j, (int64_t)(rate / 640000)); // matched sink: 16 x rate/640000 = rate/40000 um per row per tick, as the source adds
+        }
+        h->tick();
+    }
+    int64_t boxMomentum() const { // x-momentum of every box, Cells::totalMomentum's units (um * 1e-9 m/s)
+        int64_t s = 0;
+        for (int b = 0; b < h->boxCount(); ++b) s += h->cells(b)->totalMomentum(0);
+        return s;
+    }
+    int64_t faceMomentum(int x0, int y0, int x1, int y1) const { // east face velocity x column water, over the rect
+        int64_t s = 0;
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) s += (int64_t)h->g.depthUm(i, j) * h->g.faceVelE9(0, i + 1, j);
+        return s;
+    }
+};
+
+struct ReopenResult {
+    int64_t beforeBox = 0;     // box x-momentum on the last tick it was open
+    int64_t afterFace = 0;     // face x-momentum of the same columns right after the closing
+    int64_t reopened = 0;      // box x-momentum right after opening again, before any tick
+    int64_t massError = 0;
+    int perColumnOk = 0;       // columns whose reopened x-speed is within 5% of the grid's face-mean speed after the closing
+    int perColumnN = 0;
+    std::vector<int64_t> colFace, colReopen;   // per box column, row-major
+    uint64_t reopenedHash = 0; // grid state hash right after the reopening
+    bool openedThenClosed = false;
+    bool reopenedAll = false;
+};
+
+bool within5(int64_t got, int64_t want);
+
+ReopenResult runReopenChannel(int gapTicks, bool saveInGap = false) { // gapTicks: ticks run between the closing and the reopening
+    std::unique_ptr<ReopenChannel> chPtr = std::make_unique<ReopenChannel>(TierConfig{});
+    ReopenChannel& ch = *chPtr;
+    Hybrid* h = ch.h.get();
+    const int64_t target = 3000000000LL; // 3 m^3/s per row: 11 m deep at ~0.25 m/s
+    for (int k = 0; k < 800; ++k) ch.step(k, target);
+    EXPECT_TRUE(h->openCellarBoxes({ { 20, 8 }, { 21, 8 } })) << "the box over the middle tile";
+    h->tick();
+    EXPECT_EQ(h->boxCount(), 1);
+    const int x0 = h->boxX(), y0 = h->boxY(), x1 = x0 + h->cells()->nx(), y1 = y0 + h->cells()->ny();
+    ReopenResult r;
+    for (int k = 0; k < 200 && h->hasBox(); ++k) {
+        r.beforeBox = ch.boxMomentum();
+        ch.step(800 + k, target);
+    }
+    r.openedThenClosed = !h->hasBox();
+    r.afterFace = ch.faceMomentum(x0, y0, x1, y1);
+    // the speed the grid holds for each column right after the closing: the mean of its two faces
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) r.colFace.push_back((h->g.faceVelE9(0, i, j) + h->g.faceVelE9(0, i + 1, j)) / 2);
+    if (saveInGap) {   // save and load in the gap, into a fresh Hybrid over the same ground, then open
+        std::vector<uint8_t> buf;
+        h->captureState(buf);
+        chPtr = std::make_unique<ReopenChannel>(TierConfig{});
+        EXPECT_TRUE(chPtr->h->restoreState(buf.data(), buf.size()));
+        h = chPtr->h.get();
+    }
+    for (int k = 0; k < gapTicks; ++k) chPtr->step(1000 + k, target);
+    std::vector<std::array<int, 2>> cols;
+    for (int j = y0; j < y1; ++j) for (int i = x0; i < x1; ++i) cols.push_back({ i, j });
+    EXPECT_TRUE(h->openCellarBoxes(cols)) << "opened again over the same columns";
+    r.reopenedAll = true;
+    for (const auto& c : cols) r.reopenedAll = r.reopenedAll && h->boxAt(c[0], c[1]) >= 0;
+    r.reopened = chPtr->boxMomentum();
+    r.reopenedHash = h->g.stateHash();
+    auto columnSpeeds = [&](std::vector<int64_t>& out) {
+        out.clear();
+        const Cells& c = *h->cells();
+        for (int j = 0; j < c.ny(); ++j)
+            for (int i = 0; i < c.nx(); ++i) {
+                int64_t mom = 0, fill = 0;
+                for (int k = 0; k < c.nz(); ++k) { mom += c.momentum(i, j, k, 0); fill += std::max(0, c.fillUm(i, j, k)); }
+                out.push_back(fill > 0 ? mom / fill : 0);
+            }
+    };
+    columnSpeeds(r.colReopen);
+    r.perColumnN = (int)std::min(r.colFace.size(), r.colReopen.size());
+    for (int q = 0; q < r.perColumnN; ++q)
+        if (within5(r.colReopen[q], r.colFace[q])) ++r.perColumnOk;
+    r.massError = h->massErrorUm();
+    return r;
+}
+
+bool within5(int64_t got, int64_t want) { return (__int128)std::llabs(got - want) * 20 <= (__int128)std::llabs(want); }
+
+// (#6651) Measured on staging: beforeBox 729863660021350328, afterFace 718237376651256586 (98.4%), reopened 0,
+// massError 0. The closing keeps the momentum in the face velocities; the box opened in the same tick gap takes
+// none of it. Red until rebuild writes the discharge of the faces it just wrote.
+TEST(SweHybrid, ReopenInTheSameTickGapKeepsTheCurrent) {
+    const ReopenResult r = runReopenChannel(0);
+    std::printf("[ swe hybrid ] reopen in the same tick gap: before %lld, face after closing %lld, reopened %lld, mass %lld, per-column %d/%d\n",
+                (long long)r.beforeBox, (long long)r.afterFace, (long long)r.reopened, (long long)r.massError, r.perColumnOk, r.perColumnN);
+    EXPECT_TRUE(r.openedThenClosed) << "the box was open, then closed by itself";
+    EXPECT_TRUE(r.reopenedAll) << "all of the box's columns are covered again";
+    EXPECT_TRUE(within5(r.afterFace, r.beforeBox)) << "the closing keeps the x-momentum in the face velocities";
+    EXPECT_TRUE(within5(r.reopened, r.beforeBox)) << "the reopened box keeps the current";
+    EXPECT_EQ(r.perColumnOk, r.perColumnN) << "every column keeps the speed the grid holds right after the closing";
+    EXPECT_EQ(r.massError, 0);
+}
+
+// (#6651) A save and load in the tick gap, then the same reopening: the discharge is in the save, so the state
+// after reopening is the same as without the save.
+TEST(SweHybrid, ReopenAfterLoadInTheGapKeepsTheCurrent) {
+    const ReopenResult plain = runReopenChannel(0);
+    const ReopenResult loaded = runReopenChannel(0, true);
+    EXPECT_EQ(loaded.reopened, plain.reopened) << "a load in the gap changes nothing";
+    EXPECT_EQ(loaded.reopenedHash, plain.reopenedHash) << "the grid state after the reopening is the same";
+    EXPECT_EQ(loaded.massError, 0);
+}
+
+// (#6651) Counter-case: one tick run between the closing and the reopening, and the grid's substep has refreshed
+// the discharges, so the reopened box keeps the current. Green on staging: only the tick gap is at fault.
+TEST(SweHybrid, ReopenAfterOneTickKeepsTheCurrent) {
+    const ReopenResult r = runReopenChannel(1);
+    std::printf("[ swe hybrid ] reopen after one tick: before %lld, face after closing %lld, reopened %lld, mass %lld\n",
+                (long long)r.beforeBox, (long long)r.afterFace, (long long)r.reopened, (long long)r.massError);
+    ASSERT_TRUE(r.openedThenClosed) << "the box was open, then closed by itself";
+    ASSERT_TRUE(r.reopenedAll) << "all of the box's columns are covered again";
+    EXPECT_TRUE(within5(r.afterFace, r.beforeBox)) << "the closing keeps the x-momentum in the face velocities";
+    EXPECT_TRUE(within5(r.reopened, r.beforeBox)) << "after one tick the reopened box keeps the current";
+    EXPECT_EQ(r.massError, 0);
 }
 
 } // namespace
