@@ -222,8 +222,10 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
                 const int64_t qq = Moved().find((g.g.x0 + (int64_t)wi * g.g.cell) / 10, (g.g.y0 + (int64_t)wj * g.g.cell) / 10);
                 const int64_t ox = (g.g.x0 + (int64_t)(wornAt(i, j) ? i + u : i) * g.g.cell) / 10, oy = (g.g.y0 + (int64_t)(wornAt(i, j) ? j + v : j) * g.g.cell) / 10;
                 auto unpack = [](int64_t v) { return std::pair<int64_t, int64_t>{ v >> 32, (uint32_t)v }; };
-                const auto cp = unpack(Moved().cornerC[qq]), rp = unpack(Moved().cornerR[qq]);
-                if ((ox == cp.first && oy == cp.second) || (ox == rp.first && oy == rp.second)) cornerClass = &ownStep;
+                const int64_t cv = qq >= 0 && qq < (int64_t)Moved().cornerC.size() ? Moved().cornerC[qq] : -1;
+                const int64_t rv = qq >= 0 && qq < (int64_t)Moved().cornerR.size() ? Moved().cornerR[qq] : -1;
+                const auto cp = unpack(cv), rp = unpack(rv);
+                if (cv == -1 || rv == -1 || (ox == cp.first && oy == cp.second) || (ox == rp.first && oy == rp.second)) cornerClass = &ownStep;
                 else {
                     auto highestSide = [&](int64_t nx, int64_t ny) { // highest wet-to-wet side of a 10 m node, to a node other than the worn one
                         int32_t best = 0; const int ci = (int)((nx * 10 - g.g.x0) / g.g.cell), cj = (int)((ny * 10 - g.g.y0) / g.g.cell);

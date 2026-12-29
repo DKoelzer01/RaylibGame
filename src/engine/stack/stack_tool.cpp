@@ -657,7 +657,7 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
     EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
     Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1; count(); // the 12000 node worn down: both its sides
-    EXPECT_EQ(corner.sides, 2u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(corner.most, 2000); EXPECT_EQ(steps.sides, 0u);
+    EXPECT_EQ(ownStep.sides, 2u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(ownStep.most, 2000); EXPECT_EQ(steps.sides, 0u);
 }
 
 // The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
