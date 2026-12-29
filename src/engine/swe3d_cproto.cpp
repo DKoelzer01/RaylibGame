@@ -2044,10 +2044,15 @@ TEST(Swe3C, TallCellClosedBox) {
                 deep30.restRoom, deep30.restShaft, deep30.restLake, deep90.restRoom, deep90.restShaft, deep90.restLake,
                 deep30.cellsRoom, deep30.cellsShaft, deep30.cellsLake, deep90.cellsRoom, deep90.cellsShaft, deep90.cellsLake, cubes90.cellsRoom, cubes90.cellsShaft, cubes90.cellsLake);
     EXPECT_LE((double)deep90.restLake, 1.1 * (double)deep30.restLake);   // (15066) the 1.1 line goes on the at-rest counts, before any break
-    {   // (15066) where the deep90 lake cells beyond deep30's lie: column and height, in the substep that set the max
-        std::printf("[ 5887 ] deep90 lake cells beyond deep30's (%zu of %zu):\n", deep90.lakeMost.size() > deep30.lakeMost.size() ? deep90.lakeMost.size() - deep30.lakeMost.size() : 0, deep90.lakeMost.size());
-        for (const auto& e : deep90.lakeMost) if (std::find(deep30.lakeMost.begin(), deep30.lakeMost.end(), e) == deep30.lakeMost.end())
-            std::printf("[ 5887 ]   extra lake cell x %d y %d k %d\n", e[0], e[1], e[2]); }
+    {   // (15066) where deep90's moving lake cells lie, in the substep that set the max: at/above the tall top
+        // (4 + lakeM - 2, the surface margin and splash) or below it (along the depth)
+        auto band = [](const TallStats& t, int lakeM) {
+            int atTop = 0, below = 0;
+            for (const auto& e : t.lakeMost) (e[2] >= 4 + lakeM - 2 ? atTop : below)++;
+            std::printf("[ 5887 ] lake %d m max substep: %d lake cells, %d at/above tall top k %d, %d below\n", lakeM, atTop + below, atTop, 4 + lakeM - 2, below);
+            return below; };
+        band(deep30, 30); band(deep90, 90);
+        for (const auto& e : deep90.lakeMost) if (e[2] < 92) std::printf("[ 5887 ]   deep90 below-tall-top cell x %d y %d k %d\n", e[0], e[1], e[2]); }
 }
 
 // (15015) per-layer mass identity in advect(): on the main case's first 40 substeps, every layer's new water
