@@ -384,16 +384,20 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
+    static const bool cgDiag = [] { const char* e = std::getenv("RAYLIBGAME_5887_CGDIAG"); return e && std::string(e) == "1"; }();
     for (; worst > tol && out.steps < maxSteps; ++out.steps) {
+        const double leftBefore = worst; const int sweepsBefore = out.sweeps, roundsBefore = out.rounds;
         linearise();
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
         const double stop = std::max(0.3 * tol, inner * worst);
-        double rz = 0; bool cgRan = false;
+        double rz = 0; bool cgRan = false; int cgIts = 0; const char* cgExit = "converged"; double lastRz1 = 0, lastPAp = 0;
         for (int it = 0; it < 100; ++it) {
+            ++cgIts;
             precondition();
             const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
-            if (!(rz1 > 0)) break;
+            lastRz1 = rz1;
+            if (!(rz1 > 0)) { cgExit = "rz1<=0"; break; }
             const double beta = it == 0 ? 0 : rz1 / rz;
             rz = rz1;
             // the cycle ends with the red cells solved, so A z is res there: only the black half is worked out
@@ -403,11 +407,13 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
                 p[i] = it == 0 ? z[i] : z[i] + (float)beta * p[i]; Ap[i] = it == 0 ? az : az + (float)beta * Ap[i];
                 return (double)p[i] * Ap[i];
             });
-            if (!(pAp > 0)) break;
+            lastPAp = pAp;
+            if (!(pAp > 0)) { cgExit = "pAp<=0"; break; }
             const double al = rz / pAp;
             cgRan = true; ++out.rounds;
-            if (most([&](int i) { d[i] += (float)al * p[i]; res[i] -= (float)al * Ap[i]; return (double)std::fabs(res[i]); }) <= stop) break;
+            if (most([&](int i) { d[i] += (float)al * p[i]; res[i] -= (float)al * Ap[i]; return (double)std::fabs(res[i]); }) <= stop) { cgExit = "stop"; break; }
         }
+        if (cgDiag) std::printf("  [CG] step %d: leftover %.4g -> (pending) cgIts %d exit %s rz1 %.4g pAp %.4g rounds +%d sweeps +%d\n", out.steps + 1, leftBefore, cgIts, cgExit, lastRz1, lastPAp, out.rounds - roundsBefore, out.sweeps - sweepsBefore);
         const double t3 = NowMs(); out.linearMs += t3 - t2;
         const double g0 = sum([&](int i) { return r[i] * d[i]; });
         double t = 1, now = worst;
@@ -451,7 +457,9 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
         if (took) { Y.swap(Yn); P.swap(Pn); r.swap(rn); worst = now; continue; }
         for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
         worst = evaluate(Y, P, r, true);
+        if (cgDiag) std::printf("  [CG] step %d fallback: leftover -> %.4g, sweeps +%d\n", out.steps + 1, worst, out.sweeps - sweepsBefore);
     }
+    if (cgDiag && out.sweeps > 200) std::printf("  [CG] solve summary: steps %d rounds %d sweeps %d halvings %d backs %d left %.4g ok %d cells %zu coarse %zu\n", out.steps, out.rounds, out.sweeps, out.halvings, out.backs, out.left, (int)out.ok, out.cells, out.coarse);
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     out.left = worst; out.ok = worst <= tol; out.loadMs = t1 - t0; out.solveMs = NowMs() - t1; out.refreshMs = refresh; out.refreshes = refreshes;
     return out;
