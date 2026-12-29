@@ -1716,7 +1716,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
         c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
         c.hydrostatic();
-        for (int s = 0; s < 1000; ++s) { c.step(25000); if (s < 3 || s % 100 == 99) { std::printf("[ T5887a s%d ] col0:", s + 1); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(0, 0, k)); std::printf(" | col1 k2=%.3f k6=%.3f k7=%.3f k8=%.3f\n", c.fillM(1, 0, 2), c.fillM(1, 0, 6), c.fillM(1, 0, 7), c.fillM(1, 0, 8)); } }
+        for (int s = 0; s < 1000; ++s) { c.step(25000); if (s % 10 == 9 || s < 3) { std::printf("[ T5887a s%d ] col0:", s + 1); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(0, 0, k)); std::printf(" | col1 k2=%.3f k6=%.3f k7=%.3f k8=%.3f\n", c.fillM(1, 0, 2), c.fillM(1, 0, 6), c.fillM(1, 0, 7), c.fillM(1, 0, 8)); } }
         const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
         for (int i = 0; i < 2; ++i) { std::printf("[ T5887a ] col %d fills:", i); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(i, 0, k)); std::printf("\n"); }
         std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both) total %lld\n", t0, t1, (long long)c.total());
