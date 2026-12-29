@@ -56,7 +56,14 @@ public:
     // (step 2a) a cell on rock may have a solid bottom share: sh um of rock, cc = cap - sh left for water. q stays the head
     // over the CUBE's bottom (sh + fill when open, cap + pressure when full), so vertical faces need only cc; a side face is
     // open from the higher floor, zb, up (swe3d.h's rule, #5334).
-    std::vector<double> sh, cc;
+    std::vector<double> sh, cc, ht;              // (#5887) ht: this cell's height um (cap for a cube, span*cap for a tall cell)
+    std::vector<int> span;                        // cubes the cell stands for, from its bottom slot
+    size_t topOf(size_t c) const { return c + (size_t)span[c] * st[2]; } // the cell above a tall cell's top
+    // (#5887) one tall cell for a run of cubes from (i,j,k): the slots above its bottom are merged (solid, never solved)
+    void setTall(int i, int j, int k, int spanCells) {
+        const size_t c = at(i, j, k); span[c] = spanCells; ht[c] = spanCells * cap; cc[c] = ht[c] - sh[c];
+        for (int kk = 1; kk < spanCells; ++kk) { const size_t m = at(i, j, k + kk); sol[m] = 1; f[m] = 0; }
+    }
     int64_t umOf(int i, int j, int k) const { return f[at(i, j, k)]; }
     void setShare(int i, int j, int k, double um) { sh[at(i, j, k)] = um; cc[at(i, j, k)] = cap - um; }
     double zbOf(int a, size_t c) const { return std::max(sh[c], sh[c - st[a]]); }
@@ -111,7 +118,7 @@ public:
             u[a].assign(n, 0); us[a].assign(n, 0); rem[a].assign(n, 0); T[a].assign(n, 0); kap[a].assign(n, 0); wp[a].assign(n, 0); wm[a].assign(n, 0); C[a].assign(n, 0);
         }
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) sol[at(i, j, k)] = 0;
-        sh.assign(n, 0); cc.assign(n, cap);
+        sh.assign(n, 0); cc.assign(n, cap); ht.assign(n, cap); span.assign(n, 1);
     }
     size_t at(int i, int j, int k) const { return (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; }
     void solid(int i, int j, int k, bool s) { sol[at(i, j, k)] = s; if (s) f[at(i, j, k)] = 0; }
@@ -122,7 +129,7 @@ public:
     double speed(int a, int i, int j, int k) const { return u[a][at(i, j, k)]; }           // behind face
     int64_t total() const { int64_t s = 0; for (int64_t v : f) s += v; return s; }
     void hydrostatic() {                                                                     // the first guess
-        for (size_t c = n - st[2]; c-- > st[2];) q[c] = sol[c] ? 0 : f[c] < cc[c] ? sh[c] + f[c] : cap + (sol[c + st[2]] ? 0 : q[c + st[2]]);
+        for (size_t c = n - st[2]; c-- > st[2];) { const size_t t = topOf(c); q[c] = sol[c] ? 0 : f[c] < cc[c] ? sh[c] + f[c] : ht[c] + (sol[t] ? 0 : q[t]); }
     }
     double energy() const {                                                                  // J / (kg/m3), per m2 of cell
         double e = 0;
@@ -490,8 +497,8 @@ private:
     }
     bool shut(int a, size_t c) const { return sol[c] || sol[c - st[a]] || (!gh.empty() && gh[c] && gh[c - st[a]]); }
 
-    double qOf(size_t c, double x) const { return x <= cc[c] ? sh[c] + x : std::max(cap, sh[c] + x - D[c]); }
-    double side(size_t c, double qc) const { return sup[c] ? qc : std::max(0.0, qc - cap); }       // falling water: no head
+    double qOf(size_t c, double x) const { return x <= cc[c] ? sh[c] + x : std::max(ht[c], sh[c] + x - D[c]); }
+    double side(size_t c, double qc) const { return sup[c] ? qc : std::max(0.0, qc - ht[c]); }       // falling water: no head
     // The face speeds and transfers from the two cells' unknowns; dT: the transfer's slope against (behind's x, ahead's x)
     double sideT(int a, size_t c, double qb, double qc, double& v) const {
         const double zb = zbOf(a, c);
@@ -512,22 +519,22 @@ private:
     }
     double vertT(size_t t, double xb, double qt, double& v, double& sb, double& stt) const {
         const double k = kap[2][t], w = f[t] > 0 ? 1 : 0;
-        const double pt = w == 0 ? qt : sup[t] ? qt - fc[t] : std::max(0.0, qt - cap);
+        const double pt = w == 0 ? qt : sup[t] ? qt - fc[t] : std::max(0.0, qt - ht[t]);
         const double cb = cc[t - st[2]];                       // the lower cell's room
-        v = us[2][t] + G * (-cap * pull(t) + k * (std::max(0.0, xb - cb) - pt));
+        v = us[2][t] + G * (-ht[t] * pull(t) + k * (std::max(0.0, xb - cb) - pt));
         // (step 1) under a falling cell the water moves at the mean of old and new speed (exact for free fall); under pressure
         // this fades to the new speed over one cell of head. vm: the speed the water moves at, m: its slope over v's
         double vm = v, m = 1;
         if (w != 0 && !sup[t]) {
-            const double P = std::max(0.0, xb - cb) + std::max(0.0, pt), fade = std::max(0.0, 1 - P / cap);
+            const double P = std::max(0.0, xb - cb) + std::max(0.0, pt), fade = std::max(0.0, 1 - P / ht[t]);
             vm = v + (us[2][t] - v) / 2 * fade;
-            if (P < cap) m = std::max(0.0, 1 - fade / 2 - (us[2][t] - v) / (2 * cap * G * k));
+            if (P < ht[t]) m = std::max(0.0, 1 - fade / 2 - (us[2][t] - v) / (2 * ht[t] * G * k));
         }
         const double ka = k * G * tau * m, up = wp[2][t];                  // up: 0 if the lower cell is a piece
-        if (vm <= 0) { sb = xb > cb ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
+        if (vm <= 0) { sb = xb > cb ? ka * wm[2][t] : 0; stt = w != 0 && !sup[t] && qt <= ht[t] ? 0 : ka * wm[2][t]; return vm * tau * wm[2][t]; }
         double r = 1, dr = 0;
         if (ramped(t)) { r = std::max(0.0, std::min(1.0, (xb - cb) / kRamp)); dr = r > 0 && r < 1 ? vm * tau / kRamp : 0; }
-        sb = ((xb > cb ? ka * r : 0) + dr) * up; stt = w != 0 && !sup[t] && qt <= cap ? 0 : ka * r * up;
+        sb = ((xb > cb ? ka * r : 0) + dr) * up; stt = w != 0 && !sup[t] && qt <= ht[t] ? 0 : ka * r * up;
         return vm * tau * r * up;
     }
     // f + inflow(x) - min(x, cap), and its slope (<= 0)
@@ -584,13 +591,13 @@ public:
 private:
     std::vector<uint8_t> lvl, dec, gate;     // gate: a face up out of a cell that is not full: 1 its old upward speed is held back, 2 open with the share shr
     std::vector<double> Y, s0[3], off, fad, shr;
-    double levelFelt(size_t c) const { return !sup[c] ? 0 : dec[c] ? cap : sh[c] + fc[c]; }
-    double shiftOf(size_t t) const { return f[t] > 0 && !sup[t] ? G * cap * pull(t) / 2 * fad[t] : 0; }   // falling water moves at the mean of old and new speed
+    double levelFelt(size_t c) const { return !sup[c] ? 0 : dec[c] ? ht[c] : sh[c] + fc[c]; }
+    double shiftOf(size_t t) const { return f[t] > 0 && !sup[t] ? G * ht[t] * pull(t) / 2 * fad[t] : 0; }   // falling water moves at the mean of old and new speed
     double freeS(size_t t) const {                                                                        // the up-down face without pressure
-        if (bareFace(t)) { const size_t b = t - st[2]; return us[2][b] - G * cap * pull(b); }
-        return us[2][t] - G * cap * pull(t) + shiftOf(t);
+        if (bareFace(t)) { const size_t b = t - st[2]; return us[2][b] - G * ht[b] * pull(b); }
+        return us[2][t] - G * ht[t] * pull(t) + shiftOf(t);
     }
-    double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - cap) : Y[b]; }                     // what the face above a cell feels
+    double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
     void faceBase(int a, size_t c) {
         const size_t b = c - st[a]; const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
@@ -598,7 +605,7 @@ private:
             const double zb = zbOf(a, c), Cb = lvl[b] ? 0 : std::max(levelFelt(b), zb), Cc = lvl[c] ? 0 : std::max(levelFelt(c), zb);
             s0[a][c] = us[a][c] + g * (Cb - Cc);
         } else {
-            const double own_ = lvl[c] ? -(sh[c] + fc[c]) : sup[c] && dec[c] ? cap - fc[c] : 0;           // the head over what the cell held
+            const double own_ = lvl[c] ? -(sh[c] + fc[c]) : sup[c] && dec[c] ? ht[c] - fc[c] : 0;           // the head over what the cell held
             s0[2][c] = (gate[c] == 1 ? std::min(0.0, freeS(c)) : freeS(c)) + g * (off[c] - own_);
         }
     }
@@ -616,11 +623,11 @@ private:
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
-            slope = lvl[c] && y < cap ? -1 : 0;
+            slope = lvl[c] && y < ht[c] ? -1 : 0;
             for (int i = 0; i < m; ++i) {
-                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - cap) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
+                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
                 r += (x.behind ? -tau : tau) * w * s;
-                if (!x.top || y >= cap) slope -= x.g * tau * w;
+                if (!x.top || y >= ht[c]) slope -= x.g * tau * w;
             }
             return r;
         };
@@ -632,12 +639,12 @@ private:
             const double to = sl < -1e-12 ? y - r / sl : r > 0 ? 1e18 : -1e18;
             double stop = r > 0 ? 1e18 : lo;
             auto bend = [&](double z) { if (r > 0 && z > y && z < stop) stop = z; if (r < 0 && z < y && z > stop) stop = z; };
-            if (lvl[c]) bend(cap);
-            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(z); else if (z > 0) bend(cap + z); }
+            if (lvl[c]) bend(ht[c]);
+            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(z); else if (z > 0) bend(ht[c] + z); }
             if (r > 0) { if (to > stop) y = stop + 1e-3; else if (to > 1e17) break; else y = to; }        // break: shut in on all sides
             else y = to < stop ? std::max(lo, stop - 1e-3) : to;
         }
-        const double over = lvl[c] ? cap : 0;
+        const double over = lvl[c] ? ht[c] : 0;
         if (y0 > over && y > over && omega != 1) y = std::max(over, y0 + omega * (y - y0));
         Y[c] = y;
         return first;
@@ -665,7 +672,7 @@ private:
             if (shut(2, t) || (!on_[t] && !on_[b])) continue;
             const double pb = pTop(b), pt = lvl[t] ? 0 : Y[t];
             if (f[t] > 0 && !sup[t]) {
-                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / cap);
+                const double nf = std::max(0.0, 1 - (pb + off[t] + pt) / ht[t]);
                 if (nf < fad[t] - 1e-6) { ++changed; if (apply) fad[t] = nf; }
             }
             if (gate[t] && pb > 0) {
@@ -673,7 +680,7 @@ private:
                 const double sh_ = fr > 0 ? std::min(1.0, T_ / (fr * tau)) : 1;
                 if (T_ > 0 && (gate[t] == 1 || sh_ > shr[t] + 1e-6)) {
                     ++changed;
-                    if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[b]) { Y[b] = std::max(0.0, Y[b] - cap); lvl[b] = 0; } dec[b] = 1; }
+                    if (apply) { shr[t] = gate[t] == 1 ? sh_ : std::max(shr[t], sh_); gate[t] = 2; if (lvl[b]) { Y[b] = std::max(0.0, Y[b] - ht[b]); lvl[b] = 0; } dec[b] = 1; }
                 }
             }
             if (D[b] > 0 && pb > 0) {
@@ -681,7 +688,7 @@ private:
                 if (no > off[t] + 1) { ++changed; if (apply) { Y[b] = std::max(0.0, Y[b] - (no - off[t])); off[t] = no; } }
             }
         }
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) if (!lvl[c] && !dec[c] && sup[c] && Y[c] > 0 && sh[c] + fc[c] < cap) { ++changed; if (apply) dec[c] = 1; }
+        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) if (!lvl[c] && !dec[c] && sup[c] && Y[c] > 0 && sh[c] + fc[c] < ht[c]) { ++changed; if (apply) dec[c] = 1; }
         return changed;
     }
 public:
@@ -740,7 +747,7 @@ private:
                 const auto solved = [&](size_t e) { return kind[e] == 1 || kind[e] == 2; };
                 if (shut(a, c) || kap[a][c] <= 0 || !(solved(c) || solved(b))) continue;
                 s[a][c] = s0[a][c]; g[a][c] = kap[a][c] * G; up[a][c] = wp[a][c] * (a == 2 ? shr[c] : 1); dn[a][c] = wm[a][c];
-                const double Pb = a == 2 && (kind[b] == 2 || kind[b] == 4) ? std::max(0.0, Y[b] - cap) : Y[b];
+                const double Pb = a == 2 && (kind[b] == 2 || kind[b] == 4) ? std::max(0.0, Y[b] - ht[b]) : Y[b];
                 const double v = s[a][c] + g[a][c] * (Pb - Y[c]), t = tau * (v > 0 ? up[a][c] : dn[a][c]) * v;
                 net[c] += t; net[b] -= t;
             }
@@ -752,7 +759,7 @@ private:
             water[c] = fill[c] + net[c];
             const bool lv = kind[c] == 2;
             const double r = water[c] - (lv ? std::min(Y[c] - sh[c], cc[c]) : cc[c]);
-            full[c] = lv ? Y[c] >= cap : Y[c] > 0;
+            full[c] = lv ? Y[c] >= ht[c] : Y[c] > 0;
             if (!(Y[c] <= (lv ? sh[c] : 0) && r < 0)) residual = std::max(residual, std::fabs(r));
         }
         FILE* o = std::fopen(path, "wb");
@@ -829,14 +836,14 @@ private:
         for (int l = 0; l < 2; ++l) for (size_t c : list[l]) on_[c] = 1;
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
-            const size_t t = c + st[2]; const double have = sh[c] + fc[c];
+            const size_t t = topOf(c); const double have = sh[c] + fc[c];
             bool level = sup[c] && (sol[t] || f[t] == 0 || pc[t]);
             for (int a = 0; a < 2 && level; ++a) for (size_t e : { c, c + st[a] }) if (!shut(a, e) && kap[a][e] > 0 && have < zbOf(a, e)) level = false;
             const bool held = !only.empty() && !only[c], full = f[c] >= cc[c] - 1000;
             lvl[c] = level; dec[c] = full;
-            Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - cap) : 0;
+            Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - ht[c]) : 0;
             if (!sol[t] && freeS(t) > 0 && !pc[c] && (f[t] == 0 || pc[t] || f[c] < cc[c] - 20000)) gate[t] = 1;
-            if (full && q[c] > cap && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
+            if (full && q[c] > ht[c] && sup[c] && !sol[t] && sup[t]) off[t] = D[c];                        // already under pressure with resting water above: a part cell under a lake
         }
         if (portsFixed) portsFixed();
         solCells = std::max(solCells, list[0].size() + list[1].size());
@@ -975,22 +982,23 @@ public:
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
                             if (!gh.empty() && gh[e]) continue;
-                            const double h = fc[e] / cap;
+                            const double h = fc[e] / ht[e];
                             wet += h;
-                            if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (fc[e] + sh[e] >= cap && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
+                            if (h > 0) wall += (sol[e - st[2]] ? 1 : 0) + (fc[e] + sh[e] >= ht[e] && sol[e + st[2]] ? 1 : 0) + h * (sol[e - 1] + sol[e + 1] + sol[e - st[1]] + sol[e + st[1]]);
                         }
                         if (wall > 0) v /= 1 + kGr * dt * manning * manning * std::fabs(v) / std::pow(wet / wall * dx, 4.0 / 3);
                     }
                     if (book && a == 0) bud[0][c] += v - u[a][c];
                     if (led) uFr[a][c] = v;
                     if (a == 2) {
-                        const double h = fc[c] / cap;
+                        const double h = fc[c] / ht[c];
                         if (f[c] == 0 && f[b] < cc[b]) v = sup[b] ? std::max(0.0, std::min(v, std::max(0.0, u[2][b]))) : v;
                         kap[2][c] = 2 / (1 + h); wp[2][c] = pc[b] ? 0 : 1; wm[2][c] = f[c] == 0 || pc[c] ? 0 : sup[c] ? 1 : h;
                     } else {
-                        const double hb = fc[b] / cap, hc = fc[c] / cap;
+                        const double hb = fc[b] / ht[b], hc = fc[c] / ht[c];
                         const double zb = zbOf(a, c);             // what stands over the higher floor is what the face moves
-                        wp[a][c] = air[b] || pc[b] ? 0 : std::max(0.0, sh[b] + fc[b] - zb) / cap; wm[a][c] = air[c] || pc[c] ? 0 : std::max(0.0, sh[c] + fc[c] - zb) / cap;
+                        const double ov = std::min(ht[b], ht[c]); // (#5887) a side face is wet over the overlap of the two heights
+                        wp[a][c] = air[b] || pc[b] ? 0 : std::min(ov, std::max(0.0, sh[b] + fc[b] - zb)) / ov; wm[a][c] = air[c] || pc[c] ? 0 : std::min(ov, std::max(0.0, sh[c] + fc[c] - zb)) / ov;
                         double w = v + G * (std::max(side(b, q[b]), zb) - std::max(side(c, q[c]), zb)) > 0 ? wp[a][c] : wm[a][c];
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
                         kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
@@ -999,12 +1007,12 @@ public:
         });
         list[0].clear(); list[1].clear();
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            const size_t c = at(i, j, k), t = c + st[2];
+            const size_t c = at(i, j, k), t = topOf(c);
             if (sol[c]) continue;
-            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
+            D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, ht[t] * pull(t) / kap[2][t] - fc[t]);
             const bool full = f[c] >= cc[c] - 1000;
-            if (only.empty() || only[c]) q[c] = full ? std::max(q[c], cap) : sh[c] + (double)f[c];
-            X[c] = (q[c] > cap || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
+            if (only.empty() || only[c]) q[c] = full ? std::max(q[c], ht[c]) : sh[c] + (double)f[c];
+            X[c] = (q[c] > ht[c] || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
             bool on = f[c] > 0;
             for (int a = 0; a < 3 && !on; ++a) on = f[c - st[a]] > 0 || f[c + st[a]] > 0;
             if (!only.empty()) on = only[c];
@@ -1082,7 +1090,7 @@ public:
         if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure
             double in = (double)f[c], z; if (lvl[c]) { q[c] = Y[c]; continue; }
             for (int a = 0; a < 3; ++a) in += (shut(a, c) ? 0 : faceT(a, c, z)) - (shut(a, c + st[a]) ? 0 : faceT(a, c + st[a], z));
-            q[c] = Y[c] > 0 ? cap + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
+            q[c] = Y[c] > 0 ? ht[c] + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t c = st[2]; c < n - st[2]; ++c) {
@@ -1617,6 +1625,57 @@ TEST(Swe3C, ShaftHand) {
 }
 TEST(Swe3C, Case5Cellar) { RunCellar(20000, 1); }
 TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
+
+// (#5887 step 1) Case 5 again with one tall cell per lake column instead of 30 cubes: the room, shaft and tunnel
+// stay cubes, the lake columns get one tall cell from k=4 spanning the lake, margin cubes above it. Design not
+// reviewed yet; pass lines are the task's, fixed before this test was written.
+struct TallStats { double splash = 0, roomAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; };
+TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
+    const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
+    CBox c(X, Y, nz);
+    c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
+    auto open = [&](int x, int y, int k) { return k >= 4 || (k < 2 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
+    for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k)
+        if (!open(x, y, k)) c.solid(x, y, k, true);
+    if (tall) {
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) {
+            if (x == 6 && y == cj) { for (int k = 4; k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000); continue; } // the shaft stays cubes
+            c.setTall(x, y, 4, lakeM); c.fill(x, y, 4, (int64_t)lakeM * 1000000);
+        }
+    } else {
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 4; k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000);
+    }
+    c.hydrostatic();
+    const int64_t m0 = c.total();
+    TallStats r;
+    auto room = [&] { double v = 0; for (int x = 1; x <= 3; ++x) for (int y = 1; y <= 3; ++y) for (int k = 0; k < 2; ++k) v += c.fillM(x, y, k); return v; };
+    for (int s = 0; s < steps; ++s) {
+        c.step(25000);
+        for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) r.splash = std::max(r.splash, c.topM(x, y) - 34.0);
+        if ((s + 1) % 40 == 0 && (s + 1) / 40 <= 5) r.roomAtSec[(s + 1) / 40 - 1] = room();
+    }
+    r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
+    std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
+                tall ? "tall" : "cubes", lakeM, r.splash, r.roomAtSec[0], r.roomAtSec[1], r.roomAtSec[2], r.roomAtSec[3], r.roomAtSec[4],
+                (long long)r.massErr, (long long)r.capped, r.cellsMost, r.msAll, (unsigned long long)r.hash);
+    std::fflush(stdout);
+    return r;
+}
+TEST(Swe3C, TallCellClosedBox) {
+    JobSystem j1(1), j4(4), j16(16);
+    const TallStats ref = RunTallCellar(false, 30, &j4, 200);
+    const TallStats t1 = RunTallCellar(true, 30, &j1, 200);
+    const TallStats t4 = RunTallCellar(true, 30, &j4, 200);
+    const TallStats t16 = RunTallCellar(true, 30, &j16, 200);
+    EXPECT_EQ(t1.massErr, 0); EXPECT_EQ(t1.capped, 0);
+    EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t1.hash, t16.hash);
+    EXPECT_LE(t1.splash, 3.0); EXPECT_LE(t1.splash, ref.splash + 0.3);
+    for (int s = 0; s < 5; ++s) EXPECT_LE(std::fabs(t1.roomAtSec[s] - ref.roomAtSec[s]), 0.05 * 18.0) << "second " << s + 1;
+    EXPECT_LT(t1.msAll, ref.msAll);
+    const TallStats deep30 = RunTallCellar(true, 30, &j4, 40);
+    const TallStats deep90 = RunTallCellar(true, 90, &j4, 40);
+    EXPECT_LE((double)deep90.cellsMost, 1.1 * (double)deep30.cellsMost);
+}
 
 // Case 4: the fall tests of swe3d.cpp (blob, steady stream) and a sheet landing in a pool, C beside today's scheme.
 TEST(Swe3C, Case4Falls) {
