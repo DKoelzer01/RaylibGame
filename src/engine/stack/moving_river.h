@@ -411,7 +411,7 @@ struct MovingRiver {
                 sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; shut[c] = 0; owe[c] = (int32_t)std::max<int64_t>(0, z + Bar(half) - bed); if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
-            const int64_t top = z + floodTop(half, depth);
+            const int64_t top = z + std::max<int64_t>(floodTop(half, depth), 200); // a dry year builds a lower bank, never one under the water
             const bool off = wetBefore[c]; // the channel moved off it in this step
             if (silt) wetBefore[c] = 0;
             if (!silt || h[c] >= top) return;
