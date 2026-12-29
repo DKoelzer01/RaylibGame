@@ -2151,8 +2151,7 @@ TEST(Swe3C, TallCoarseUnsolvedTallBelowCut) {
     c.fill(0, 0, 22, 1000000);                       // solved cube high up
     c.setTall(2, 0, 1, 25);                          // unsolved tall cell, bottom 21 layers lower
     c.step(25000);
-    int64_t mass = 0; for (int64_t v : c.f) mass += v;
-    EXPECT_EQ(mass, 1000000);
+    EXPECT_EQ(c.total(), 1000000);
     EXPECT_EQ(c.rejected, CBox::kKept);
 }
 
