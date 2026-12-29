@@ -249,8 +249,9 @@ void CoarseSolver::linearise() {
     const int parts = (m + kChunk - 1) / kChunk;
     team.run(parts, [&](int ch) {
         int any = 0;
+        thread_local std::vector<float> w;   // (15115) one work array per thread, not one heap vector per cell
         for (int i = ch * kChunk, to = std::min(m, (ch + 1) * kChunk); i < to; ++i) {
-            std::vector<float> w(faCnt[i], 0); float e = 0, sum_ = 0;
+            w.assign(faCnt[i], 0); float e = 0, sum_ = 0;
             if (act[i]) {
                 const bool top = brim(i);
                 e = lv[i] && !top ? 1 : 0;
@@ -434,7 +435,8 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
 
 // One cell solved exactly, the others held (the prototype's relaxFixed)
 double CoarseSolver::relaxOne(int i, double omega) {
-    std::vector<double> S(faCnt[i]);
+    thread_local std::vector<double> S;   // (15115) one work array per thread, not one heap vector per cell
+    S.assign(faCnt[i], 0);
     for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) S[q - faBeg[i]] = faSlot[q].t0 + faSlot[q].g * (faA[q] == 2 && faBehind[q] ? P[faNb[q]] : Y[faNb[q]]);
     auto eval = [&](double y, double& slope) {
         double rr = f[i] - (lv[i] ? std::min(y - lo[i], cc[i]) : cc[i]);

@@ -867,6 +867,12 @@ private:
         size_t kLo = n / st[2], kHi = 0;
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); }
         kLo = kLo > 2 ? (kLo - 2) & ~(size_t)1 : 0; kHi = std::min(kHi + 2, n / st[2] - 1);
+        // (15115) a tall cell not solved can reach below/above the cut: own[] would go negative. Take in every tall cell with a slot beside the cut.
+        if (!span.empty()) for (size_t b = 0; b < n; ++b) if (span[b] > 1) {
+            const size_t bl = b / st[2], tl = bl + (size_t)span[b] - 1;
+            if (tl + 1 >= kLo && bl <= kHi + 1) { kLo = std::min(kLo, bl); kHi = std::max(kHi, tl); }
+        }
+        kLo &= ~(size_t)1; kHi = std::min(kHi, n / st[2] - 1);
         const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;
         y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap; y.layerBase = (int)kLo - 1;
@@ -891,7 +897,7 @@ private:
         });
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;
-        if (hasTall) { worst = std::min(left, coarseTol()); return sw; }
+        if (hasTall) { worst = left; return sw; }   // (15115) hand on `left` when it is above tol, so unconverged counts
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
         return r.rounds + r.sweeps;
     }
@@ -1812,7 +1818,7 @@ TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
 // fed only through the corridor. Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); tall cells run
 // from bedK up to the surface minus a 2-cube margin, so every column keeps 2 cubes at the surface.
 struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; double advectWorst = 0; size_t cellsRoom = 0, cellsShaft = 0, cellsLake = 0; int64_t sweepsAtSec[5] = {}; size_t restRoom = 0, restShaft = 0, restLake = 0, restTotal = 0, restTall = 0, restLakeTall = 0, restLakeCube = 0; size_t cellsTall = 0, cellsLakeTall = 0, cellsLakeCube = 0; int64_t subs = 0, sweepsMost = 0, openSubs = 0; };
-TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool checkIdentity = false) {
+TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool checkIdentity = false, CBox* keep = nullptr) {
     const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
     auto nearRoom = [&](int x, int y) { return (x == 0 || x == 4) && y >= 1 && y <= 3 || (x >= 1 && x <= 3) && (y == 0 || y == 4); };
     auto bedK = [&](int x, int y) { return nearRoom(x, y) ? 10 : 4 + (2 * x + y) % 3; };
@@ -1866,6 +1872,7 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool che
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash(); r.advectWorst = c.advectWorst;
     r.cellsRoom = c.cellsRoom; r.cellsShaft = c.cellsShaft; r.cellsLake = c.cellsLake; r.cellsTall = c.cellsTall; r.cellsLakeTall = c.cellsLakeTall; r.cellsLakeCube = c.cellsLakeCube;
     r.subs = c.subs; r.sweepsMost = c.sweepsMost; r.openSubs = c.pendingSubs;
+    if (keep) *keep = std::move(c);   // (15115) hand the live box back for symmetry on the main case's system
     std::printf("[ T5887 ] %s lake %d m: splash %.3f, room at 1..5 s: %.3f %.3f %.3f %.3f %.3f, low: %.3f %.3f %.3f %.3f %.3f, high: %.3f %.3f %.3f %.3f %.3f, mass error %lld, unconverged %lld, cells most %zu, msAll %.1f, hash %016llx\n",
                 tall ? "tall" : "cubes", lakeM, r.splash, r.roomAtSec[0], r.roomAtSec[1], r.roomAtSec[2], r.roomAtSec[3], r.roomAtSec[4],
                 r.lowAtSec[0], r.lowAtSec[1], r.lowAtSec[2], r.lowAtSec[3], r.lowAtSec[4],
@@ -2105,6 +2112,48 @@ TEST(Swe3C, TallCoarseSymmetry) {
     std::printf("[ 5887 ] TallCoarseSymmetry: err %.3g capped %lld mass %lld\n", err, (long long)c.capped, (long long)(c.total() - 14000000));
     EXPECT_LT(err, 1e-6);
     EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 14000000);
+}
+
+// (15115) symmetry on the MAIN case's system: deep30 tall, some substeps in, tall beside cubes.
+TEST(Swe3C, TallCoarseSymmetryMain) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox box(9, 5, 44);
+    TallStats t = RunTallCellar(true, 30, &j4, 40, false, &box);
+    const double err = box.coarseSymmetryError();
+    std::printf("[ 5887 ] TallCoarseSymmetryMain: err %.3g mass %lld capped %lld\n", err, (long long)t.massErr, (long long)t.capped);
+    EXPECT_LT(err, 1e-6);
+    EXPECT_EQ(t.massErr, 0);
+}
+
+// (15115) red check for the worst hand-on: maxSweeps = 3 must count unconverged, not report the tolerance.
+TEST(Swe3C, TallCoarseUnconvergedCounts) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 3; c.tolUm = 1;
+    c.solid(0, 0, 0, true);
+    c.setTall(0, 0, 1, 6); c.fill(0, 0, 1, 6000000);
+    c.fill(0, 0, 7, 1000000); c.fill(0, 0, 8, 1000000);
+    for (int k = 0; k < 3; ++k) c.solid(1, 0, k, true);
+    c.setTall(1, 0, 3, 4); c.fill(1, 0, 3, 4000000);
+    c.fill(1, 0, 7, 1000000); c.fill(1, 0, 8, 1000000);
+    c.hydrostatic();
+    c.step(25000);
+    std::printf("[ 5887 ] TallCoarseUnconvergedCounts: capped %lld\n", (long long)c.capped);
+    EXPECT_GT(c.capped, 0);
+}
+
+// (15115) main case with tall + coarse (plain sweep): deep30, 5 s, room within 1 % of tall + sweeps, same hash 1/4/16.
+TEST(Swe3C, TallCoarseMainCase) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j1(1), j4(4), j16(16);
+    const double ref[5] = { 9.092, 25.310, 40.572, 56.005, 70.945 };
+    const TallStats t4 = RunTallCellar(true, 30, &j4, 200);
+    const TallStats t1 = RunTallCellar(true, 30, &j1, 200);
+    const TallStats t16 = RunTallCellar(true, 30, &j16, 200);
+    for (int q = 0; q < 5; ++q) EXPECT_NEAR(t4.roomAtSec[q], ref[q], 0.01 * ref[q]);
+    EXPECT_EQ(t4.massErr, 0); EXPECT_EQ(t4.capped, 0);
+    EXPECT_EQ(t1.hash, t4.hash); EXPECT_EQ(t16.hash, t4.hash);
 }
 
 // (15077 C) cubes alone with RAYLIBGAME_6504_SOLVER=coarse, one run after the other.
