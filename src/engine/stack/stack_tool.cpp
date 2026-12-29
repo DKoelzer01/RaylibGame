@@ -704,7 +704,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
         ASSERT_TRUE(w7.load(in7, c7)); w7.run();
         printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w7.worn.nodes, w7.worn.stay, w7.worn.stayOwn, w7.worn.stayLake, w7.worn.stayDry, w7.worn.stayBank, w7.worn.otherWater);
         EXPECT_EQ(w7.worn.stay, w7.worn.stayOwn + w7.worn.stayLake + w7.worn.stayDry + w7.worn.stayBank + w7.worn.otherWater);
-        EXPECT_GT(w7.worn.otherWater, 0u) << "the other-water condition shut no corner";
+        EXPECT_EQ(w7.worn.nodes, 204u); EXPECT_EQ(w7.worn.stay, 29u); EXPECT_EQ(w7.worn.stayOwn, 2u); EXPECT_EQ(w7.worn.stayLake, 8u);
+        EXPECT_EQ(w7.worn.stayDry, 16u); EXPECT_EQ(w7.worn.stayBank, 2u); EXPECT_EQ(w7.worn.otherWater, 1u) << "the other-water condition shut no corner";
     }
 }
 
