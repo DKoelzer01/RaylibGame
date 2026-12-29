@@ -280,7 +280,7 @@ public:
     // (#6651) one face's discharge from the current velocity and depths, pass 0's formula; Hybrid::rebuild calls it
     // after writing face velocities so velXMmS reads the new speed at once, before the next substep.
     void refreshFaceDischarge(int axis, int i, int j);
-    int64_t faceDischarge(int axis, int i, int j) const;   // pass 0's q for one face, without writing it
+    int64_t faceDischarge(int axis, int i, int j, bool cutHere) const; // pass 0's q for one face, without writing it; cutHere: the face's tile has a cut
     // (#4903) column (i, j)'s film does not dry in the running window (swe3d.h Coupled: the columns beside a 3D box, whose
     // water this grid does not see)
     void holdFilm(int i, int j) { fed[idx(i, j)] |= kSupplied; }

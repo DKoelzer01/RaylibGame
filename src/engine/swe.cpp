@@ -759,7 +759,7 @@ void Grid::substep(int64_t dtUs) {
 
 // Pass 0's discharge for one face: q = h_up * u from the current velocity and depths, upwind reconstruction, cuts
 // and edge walls. passVelocity writes it for every owned face; refreshFaceDischarge for one face after an edit.
-int64_t Grid::faceDischarge(int axis, int i, int j) const {
+int64_t Grid::faceDischarge(int axis, int i, int j, bool cutHere) const {
     const int nx = cfg.nx, ny = cfg.ny, eps = cfg.wetEpsUm;
     auto idx = [nx](int ci, int cj) -> size_t { return (size_t)cj * nx + ci; };
     auto upDepth = [&](size_t a, size_t c, int64_t u) -> int64_t { // the upwind side's depth over the face bed
@@ -770,8 +770,7 @@ int64_t Grid::faceDischarge(int axis, int i, int j) const {
     };
     if (axis == 0) {
         const size_t f = (size_t)j * (nx + 1) + i;
-        const int t = (j / cfg.tileSize) * tilesX + (std::min(i, nx - 1) / cfg.tileSize);
-        if (!cutT.empty() && cutT[t] && i > 0 && i < nx) {
+        if (cutHere && i > 0 && i < nx) {
             CutFace cf;
             if (cutFace(cutX[f], idx(i - 1, j), idx(i, j), cf)) {
                 const int64_t la = levelUm(idx(i - 1, j)), lc = levelUm(idx(i, j));
@@ -789,8 +788,7 @@ int64_t Grid::faceDischarge(int axis, int i, int j) const {
         return open && hf > eps ? (int64_t)DivI128((i128)ux[f] * hf, 1000000) : 0;
     }
     const size_t f = (size_t)j * nx + i;
-    const int t = (std::min(j, ny - 1) / cfg.tileSize) * tilesX + (i / cfg.tileSize);
-    if (!cutT.empty() && cutT[t] && j > 0 && j < ny) {
+    if (cutHere && j > 0 && j < ny) {
         CutFace cf;
         if (cutFace(cutY[f], idx(i, j - 1), idx(i, j), cf)) {
             const int64_t la = levelUm(idx(i, j - 1)), lc = levelUm(idx(i, j));
@@ -809,8 +807,11 @@ int64_t Grid::faceDischarge(int axis, int i, int j) const {
 }
 
 void Grid::refreshFaceDischarge(int axis, int i, int j) {
-    if (axis == 0) qx[(size_t)j * (cfg.nx + 1) + i] = faceDischarge(0, i, j);
-    else qy[(size_t)j * cfg.nx + i] = faceDischarge(1, i, j);
+    const int t = axis == 0 ? (j / cfg.tileSize) * tilesX + (std::min(i, cfg.nx - 1) / cfg.tileSize)
+                            : (std::min(j, cfg.ny - 1) / cfg.tileSize) * tilesX + (i / cfg.tileSize);
+    const bool cutHere = !cutT.empty() && cutT[t];
+    if (axis == 0) qx[(size_t)j * (cfg.nx + 1) + i] = faceDischarge(0, i, j, cutHere);
+    else qy[(size_t)j * cfg.nx + i] = faceDischarge(1, i, j, cutHere);
 }
 
 // Pass 0: face discharge q = h_up * u from the state (velocity u and the upwind side's reconstructed depth). The
@@ -823,10 +824,11 @@ void Grid::passVelocity(int t) {
     tileChg[t] = active[t];
     active[t] = 0;
     const int nx = cfg.nx, ny = cfg.ny;
+    const bool cutHere = !cutT.empty() && cutT[t]; // once per tile, as before the extraction
     for (int j = y0; j < y1; ++j)
-        for (int i = x0; i < fx1; ++i) qx[(size_t)j * (nx + 1) + i] = faceDischarge(0, i, j);
+        for (int i = x0; i < fx1; ++i) qx[(size_t)j * (nx + 1) + i] = faceDischarge(0, i, j, cutHere);
     for (int j = y0; j < fy1; ++j)
-        for (int i = x0; i < x1; ++i) qy[(size_t)j * nx + i] = faceDischarge(1, i, j);
+        for (int i = x0; i < x1; ++i) qy[(size_t)j * nx + i] = faceDischarge(1, i, j, cutHere);
 }
 
 // Pass A: momentum on every owned face, from the old state; result qn and the raw transfer T (before the limiter).
