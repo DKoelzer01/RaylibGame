@@ -1222,9 +1222,6 @@ private:
         auto newF = [&](size_t c) { double s = (double)f[c]; for (int kk = 0; kk < span[c]; ++kk) { const size_t sl = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) s += (double)(T[a][sl] - T[a][sl + st[a]]); } return s; };
         const size_t lo0 = st[2], m = n - 2 * st[2];
         std::vector<double>& nf = fc;                                  // remade at the next substep
-        // (#5887) a merged slot's layer fill: the owner's water fills from the bottom, one cap per layer
-        auto layerFill = [&](size_t c) { return merged[c] ? std::min(cap, std::max(0.0, (double)f[owner(c)] - (double)((c / st[2]) - (owner(c) / st[2])) * cap)) : (double)f[c]; };
-        auto newLayerFill = [&](size_t c) { return merged[c] ? std::min(cap, std::max(0.0, nf[owner(c)] - (double)((c / st[2]) - (owner(c) / st[2])) * cap)) : nf[c]; };
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
@@ -1238,14 +1235,14 @@ private:
                         const double p = flux(a, d, c), o = flux(a, d, c - st[d]);
                         in += std::max(0.0, o) + std::max(0.0, -p); out += std::max(0.0, p) + std::max(0.0, -o);
                     }
-                    const double mass = (newLayerFill(c) + newLayerFill(c - st[a])) / 2;
+                    const double mass = (nf[c] + nf[c - st[a]]) / 2;
                     C[a][c] = mass > 0 ? std::min(1.0, std::max(in, out) / mass) : 1;
                 }
         });
         par(m, [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + lo0; c < hi + lo0; ++c)
                 for (int a = 0; a < 3; ++a) {
-                    const double mass = (newLayerFill(c) + newLayerFill(c - st[a])) / 2;
+                    const double mass = (nf[c] + nf[c - st[a]]) / 2;
                     if (shut(a, c) || mass <= 0) { u[a][c] = 0; continue; }
                     auto carried = [&](size_t l, int d) {                // momentum through that interface, + ahead
                         const size_t r = l + st[d];
@@ -1256,7 +1253,7 @@ private:
                         const double th = std::max(C[a][l], C[a][r]);
                         return F * 0.5 * ((1 + th) * ud + (1 - th) * ur);
                     };
-                    double p = us[a][c] * (layerFill(c) + layerFill(c - st[a])) / 2;
+                    double p = us[a][c] * (double)(f[c] + f[c - st[a]]) / 2;
                     for (int d = 0; d < 3; ++d) p += carried(c - st[d], d) - carried(c, d);
                     if (book && a == 0)
                         for (int d = 0; d < 3; ++d) bud[d ? 3 : 2][c] += (carried(c - st[d], d) - carried(c, d) - us[a][c] * (flux(a, d, c - st[d]) - flux(a, d, c))) / mass;
