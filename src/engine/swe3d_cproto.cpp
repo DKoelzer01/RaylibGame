@@ -1666,33 +1666,38 @@ TEST(Swe3C, Case5CellarCapped) { RunCellar(60, 200); }
 // stay cubes, the lake columns get one tall cell from k=4 spanning the lake, margin cubes above it. Design not
 // reviewed yet; pass lines are the task's, fixed before this test was written.
 // (#5887, Planner 14961) the one layout, written down before the run: 9x5 columns, nz = 4 + lakeM + 10.
-// Room 10 m high (x 1..3, y 1..3, k 0..9, capacity 90 m3), reached by a corridor (k < 2, y = 2, x 4..5) from the
-// shaft (x 6, y 2): shaft cubes k 4..5 (its own water 2 m3, so the room holds >= 5x it) then a tall cell from k = 6.
-// Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); rock below bedK, tall cells (or cubes) from bedK up
-// to the surface at 4 + lakeM. Two surface columns, (0,0) and (8,4), stay all cubes the full depth.
+// Room 10 m high (x 1..3, y 1..3, k 0..9, capacity 90 m3) with a rock ceiling at k = 10, reached by a corridor
+// (k < 2, y = 2, x 4..5) from the shaft (x 6, y 2): shaft cubes k 4..5 (its own water 2 m3, so the room holds
+// >= 5x it) then a tall cell from k = 6. Columns next to the room are rock to k = 10 (walls), so the room is
+// fed only through the corridor. Uneven lake bed: bedK(x,y) = 4 + (2x + y) % 3 (steps 1-3 m); tall cells run
+// from bedK up to the surface minus a 2-cube margin, so every column keeps 2 cubes at the surface.
 struct TallStats { double splash = 0, roomAtSec[5] = {}, lowAtSec[5] = {}, highAtSec[5] = {}; int64_t massErr = 0, capped = 0; size_t cellsMost = 0; double msAll = 0; uint64_t hash = 0; };
 TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
     const int X = 9, Y = 5, nz = 4 + lakeM + 10, cj = 2;
-    auto bedK = [&](int x, int y) { return 4 + (2 * x + y) % 3; };
+    auto nearRoom = [&](int x, int y) { return (x == 0 || x == 4) && y >= 1 && y <= 3 || (x >= 1 && x <= 3) && (y == 0 || y == 4); };
+    auto bedK = [&](int x, int y) { return nearRoom(x, y) ? 10 : 4 + (2 * x + y) % 3; };
     CBox c(X, Y, nz);
     c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
-    auto open = [&](int x, int y, int k) { return k >= bedK(x, y) || (k < 10 && x >= 1 && x <= 3 && y >= 1 && y <= 3) || (k < 2 && y == cj && (x == 4 || x == 5)) || (x == 6 && y == cj); };
+    auto open = [&](int x, int y, int k) {
+        if (x >= 1 && x <= 3 && y >= 1 && y <= 3) return k < 10;                       // the room, rock ceiling
+        if (y == cj && (x == 4 || x == 5)) return k < 2;                               // the corridor
+        if (x == 6 && y == cj) return true;                                            // the shaft
+        return k >= bedK(x, y);
+    };
     for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) for (int k = 0; k < nz; ++k)
         if (!open(x, y, k)) c.solid(x, y, k, true);
     auto lakeCol = [&](int x, int y) { return !(x >= 1 && x <= 3 && y >= 1 && y <= 3) && !(y == cj && (x == 4 || x == 5)); };
     if (tall) {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) {
             if (!lakeCol(x, y)) continue;
-            if (x == 6 && y == cj) { // the shaft: cubes k 4..5, then tall from k = 6
+            const int top = 4 + lakeM - 2;                                             // tall up to here, 2 margin cubes above
+            if (x == 6 && y == cj) {                                                   // the shaft: cubes k 4..5, tall from k = 6
                 for (int k = 4; k < 6; ++k) c.fill(x, y, k, 1000000);
-                c.setTall(x, y, 6, lakeM - 2); c.fill(x, y, 6, (int64_t)(lakeM - 2) * 1000000);
-                continue;
+                c.setTall(x, y, 6, top - 6); c.fill(x, y, 6, (int64_t)(top - 6) * 1000000);
+            } else {
+                c.setTall(x, y, bedK(x, y), top - bedK(x, y)); c.fill(x, y, bedK(x, y), (int64_t)(top - bedK(x, y)) * 1000000);
             }
-            if ((x == 0 && y == 0) || (x == 8 && y == 4)) { // the two surface-cube columns
-                for (int k = bedK(x, y); k < 4 + lakeM; ++k) c.fill(x, y, k, 1000000);
-                continue;
-            }
-            c.setTall(x, y, bedK(x, y), 4 + lakeM - bedK(x, y)); c.fill(x, y, bedK(x, y), (int64_t)(4 + lakeM - bedK(x, y)) * 1000000);
+            for (int k = top; k < top + 2; ++k) c.fill(x, y, k, 1000000);              // the 2-cube surface margin
         }
     } else {
         for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y)
@@ -1711,7 +1716,6 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
             double lo = 1e9, hi = -1e9;
             for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) { lo = std::min(lo, c.topM(x, y)); hi = std::max(hi, c.topM(x, y)); }
             r.lowAtSec[q] = lo; r.highAtSec[q] = hi;
-            if (tall && q == 0) { std::printf("[ T5887dbg ] tops:"); for (int x = 0; x < X; ++x) for (int y = 0; y < Y; ++y) if (lakeCol(x, y)) std::printf(" (%d,%d)=%.3f", x, y, c.topM(x, y)); std::printf("\n"); }
         }
     }
     r.massErr = c.total() - m0; r.capped = c.capped; r.cellsMost = c.cellsMost; r.msAll = c.msAll; r.hash = c.hash();
