@@ -644,28 +644,40 @@ private:
     double faceS(int a, size_t c) const { const size_t b = c - st[a], ob = owner(b), oc = owner(c); const bool abs = a < 2 && tallFace(ob, oc);
         return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(ob) : headTerm(ob, Y[ob], abs)) - (a == 2 ? Y[oc] : headTerm(oc, Y[oc], abs))); }
     double faceT(int a, size_t c, double& s) const { s = faceS(a, c); return s * tau * weight(a, c, s); }
+    // (15077 A) face lists built once per round, in flat arrays with a begin/count per solved cell; relaxFixed only
+    // reads the neighbour's Y. s0 / kap / wp / wm / shr do not change within a round. Same face order as before.
+    struct Fa { double s0, g, up, dn; size_t nb; int a; bool behind, top, side, abs; };  // nb: the other owner; behind: c is the face's behind cell
+    std::vector<Fa> faFlat; std::vector<size_t> faBeg, faCnt;
+    void buildFaces() {
+        faFlat.clear(); faBeg.assign(n, 0); faCnt.assign(n, 0);
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) {
+            faBeg[c] = faFlat.size();
+            auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead)
+                const size_t ob = owner(f - st[a]), oa = owner(f);
+                if (ob != c && oa != c) return;
+                if (shut(a, f) || kap[a][f] <= 0) return;
+                const double g = kap[a][f] * G; const bool abs = a < 2 && tallFace(ob, oa);
+                if (oa == c) faFlat.push_back({ s0[a][f], g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], ob, a, false, false, a < 2, abs });
+                else faFlat.push_back({ s0[a][f], g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], oa, a, true, a == 2 && lvl[c], a < 2, abs });
+            };
+            // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
+            // Backward-then-forward per axis, as in edeb0d829, so cubes sum in the same order.
+            for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { if (kk == 0 || a < 2) addFace(a, s); addFace(a, s + st[a]); } }
+            faCnt[c] = faFlat.size() - faBeg[c];
+        }
+    }
     double relaxFixed(size_t c, double omega) {
-        struct Fa { double S, g, up, dn; bool behind, top, side, abs; };                                          // behind: c is the face's behind cell
-        std::vector<Fa> fa;                                                                                       // (#5887) one entry per face of every slot: span * 3 + 3, not 24
-        int m = 0;
-        auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead); one entry per face of every slot of c
-            const size_t ob = owner(f - st[a]), oa = owner(f);
-            if (ob != c && oa != c) return;
-            if (shut(a, f) || kap[a][f] <= 0) return;
-            const double g = kap[a][f] * G; const bool abs = a < 2 && tallFace(ob, oa);
-            if (oa == c) fa.push_back({ s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2, abs });
-            else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2, abs });
-            ++m;
-        };
-        // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
-        // Backward-then-forward per axis, as in edeb0d829, so cubes sum in the same order.
-        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { if (kk == 0 || a < 2) addFace(a, s); addFace(a, s + st[a]); } }
+        const size_t beg = faBeg[c], m = faCnt[c];
+        auto faceSOf = [&](const Fa& x) {   // S with the neighbour's current Y, as addFace had it
+            const double term = x.a == 2 ? (x.behind ? Y[x.nb] : pTop(x.nb)) : headTerm(x.nb, Y[x.nb], x.abs);
+            return x.behind ? x.s0 - x.g * term : x.s0 + x.g * term; };
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
             slope = lvl[c] && y < ht[c] ? -1 : 0;
-            for (int i = 0; i < m; ++i) {
-                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : x.side ? headTerm(c, y, x.abs) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
+            for (size_t i = 0; i < m; ++i) {
+                const Fa& x = faFlat[beg + i]; const double S = faceSOf(x);
+                const double v = x.top ? std::max(0.0, y - ht[c]) : x.side ? headTerm(c, y, x.abs) : y, s = x.behind ? S + x.g * v : S - x.g * v, w = s > 0 ? x.up : x.dn;
                 r += (x.behind ? -tau : tau) * w * s;
                 if (!x.top || y >= ht[c]) slope -= x.g * tau * w;
             }
@@ -680,7 +692,7 @@ private:
             double stop = r > 0 ? 1e18 : lo;
             auto bend = [&](double z) { if (r > 0 && z > y && z < stop) stop = z; if (r < 0 && z < y && z > stop) stop = z; };
             if (lvl[c]) bend(ht[c]);
-            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(fa[i].side ? unHeadTerm(c, z, fa[i].abs) : z); else if (z > 0) bend(ht[c] + z); }
+            for (size_t i = 0; i < m; ++i) { const Fa& x = faFlat[beg + i]; const double z = (x.behind ? -faceSOf(x) : faceSOf(x)) / x.g; if (!x.top) bend(x.side ? unHeadTerm(c, z, x.abs) : z); else if (z > 0) bend(ht[c] + z); }
             if (r > 0) { if (to > stop) y = stop + 1e-3; else if (to > 1e17) break; else y = to; }        // break: shut in on all sides
             else y = to < stop ? std::max(lo, stop - 1e-3) : to;
         }
@@ -896,6 +908,7 @@ private:
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
             par(n - 2 * st[2], [&](size_t lo, size_t hi, int) { for (size_t c = lo + st[2]; c < hi + st[2]; ++c) for (int a = 0; a < 3; ++a) faceBase(a, c); });
+            buildFaces();   // (15077 A) once per round, after faceBase; relaxFixed only reads the neighbour's Y
             double omega = 1, worst = 0; int s = 0;
             std::vector<double> Y0; long double F0 = 0;
             if (sysDump) { Y0 = Y; F0 = minimised(); }
