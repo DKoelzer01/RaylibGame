@@ -883,7 +883,7 @@ private:
             y.s0[a].assign(len, 0); y.g[a].assign(len, 0); y.up[a].assign(len, 0); y.dn[a].assign(len, 0);
             for (size_t c = std::max(from, st[2]); c < std::min(from + len, n - st[2]); ++c) {
                 const size_t b = c - st[a], to = c - from;
-                if (to < st[a] || shut(a, c) || kap[a][c] <= 0 || !(on_[c] || on_[b])) continue;
+                if (to < st[a] || shut(a, c) || kap[a][c] <= 0 || !(on_[owner(c)] || on_[owner(b)])) continue;   // (15115) gate on owners: a face between two tall slots has on_ = 0 on both slots
                 y.s0[a][to] = s0[a][c]; y.g[a][to] = kap[a][c] * G; y.up[a][to] = wp[a][c] * (a == 2 ? shr[c] : 1) * tau; y.dn[a][to] = wm[a][c] * tau;
             }
         }
@@ -2119,7 +2119,7 @@ TEST(Swe3C, TallCoarseSymmetryMain) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
     JobSystem j4(4);
     CBox box(9, 5, 44);
-    TallStats t = RunTallCellar(true, 30, &j4, 3, false, &box);
+    TallStats t = RunTallCellar(true, 30, &j4, 40, false, &box);
     const double err = box.coarseSymmetryError();
     std::printf("[ 5887 ] TallCoarseSymmetryMain: err %.3g mass %lld capped %lld\n", err, (long long)t.massErr, (long long)t.capped);
     EXPECT_LT(err, 1e-6);
