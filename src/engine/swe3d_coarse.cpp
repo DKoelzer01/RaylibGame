@@ -449,6 +449,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
         worst = evaluate(Y, P, r, true);
     }
+    if (std::getenv("RG_COARSE_TRACE")) std::fprintf(stderr, "COARSE steps %d rounds %d sweeps %d worst %.4g ok %d\n", out.steps, out.rounds, out.sweeps, worst, (int)(worst <= tol));
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     out.left = worst; out.ok = worst <= tol; out.loadMs = t1 - t0; out.solveMs = NowMs() - t1; out.refreshMs = refresh; out.refreshes = refreshes;
     return out;
