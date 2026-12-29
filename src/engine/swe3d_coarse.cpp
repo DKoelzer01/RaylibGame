@@ -184,9 +184,8 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         L.push_back(std::move(C));
     };
     std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
-    if (std::getenv("RG_NO_TALL_BLOCKS")) { L.clear(); map0.assign(m, -1); to0.assign(faNb.size(), -1); }
-    else coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
-    while (!L.empty() && !std::getenv("RG_TALL_LEVELS") && L.back().n > kDense && L.size() < 9) {
+    coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
+    while (!L.empty() && L.back().n > kDense && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
@@ -196,7 +195,6 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }
     if (!L.empty() && L.back().n > kDense) L.back().map.clear();
-    for (size_t li = 0; li < L.size(); ++li) std::fprintf(stderr, "DBG L[%zu] n=%d red=%d gB=%d %d %d %d tall=%d\n", li, L[li].n, L[li].red, L[li].gB[0], L[li].gB[1], L[li].gB[2], L[li].gB[3], (int)L[li].tall.empty());
 }
 
 void CoarseSolver::load(const CoarseSystem& s) {
@@ -358,21 +356,7 @@ void CoarseSolver::precondition() {
     // Initialise every cell, not just red: forward GS reads tall neighbours, and stale z from the previous
     // CG round would make the preconditioner history-dependent (CG needs a fixed linear operator).
     each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
-    if (std::getenv("RG_DIAG_ONLY")) { return; }
-    if (std::getenv("RG_A_DBG")) {
-        double worstDom = 1e300; int worstI = -1; double mnA = 1e300, mxA = -1e300;
-        for (int i = 0; i < m; ++i) { double s_ = 0; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) { s_ += a[q]; mnA = std::min(mnA, (double)a[q]); mxA = std::max(mxA, (double)a[q]); } if ((double)a0[i] - s_ < worstDom) { worstDom = (double)a0[i] - s_; worstI = i; } }
-        std::vector<double> rd(m); for (int i = 0; i < m; ++i) rd[i] = res[i];
-        std::vector<double> Ax(m); applyA(rd, Ax);
-        double rr = 0, rAr = 0; for (int i = 0; i < m; ++i) { rr += (double)res[i] * res[i]; rAr += (double)res[i] * Ax[i]; }
-        std::fprintf(stderr, "A_DBG domMin %.6g at %d (a0 %.6g) aRange [%g,%g] res.res %.6g res.Ar %.6g\n", worstDom, worstI, (double)a0[worstI], mnA, mxA, rr, rAr);
-    }
-    auto rzdbg = [&](const char* s) { if (std::getenv("RG_GS_DBG")) { double v = 0, mn = 1e300, mx = -1e300; for (int i = 0; i < m; ++i) { v += (double)res[i] * z[i]; mn = std::min(mn, (double)z[i]); mx = std::max(mx, (double)z[i]); } std::fprintf(stderr, "GS %s rz %.6g z [%g,%g]\n", s, v, mn, mx); } };
-    rzdbg("red");
-    gs(red, tallFrom); rzdbg("black");
-    gs(tallFrom, tallSplit); rzdbg("tallEven");
-    gs(tallSplit, m); rzdbg("tallOdd");   // (15093 p.4) four groups, forwards
-    if (std::getenv("RG_NO_PRECOND_CYCLE")) { gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red); return; }
+    gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
     if (!L.empty() && L[0].n > 0) {
         Level& N = L[0]; const float ov = (float)over;
         // (15093 p.4) with tall cells the "black cells are exact now" shortcut does not hold: full leftover
@@ -400,7 +384,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
-    for (; worst > tol && out.steps < (std::getenv("RG_COARSE_STEPS") ? std::atoi(std::getenv("RG_COARSE_STEPS")) : 60); ++out.steps) {
+    for (; worst > tol && out.steps < 60; ++out.steps) {
         linearise();
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
@@ -409,7 +393,6 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         for (int it = 0; it < 100; ++it) {
             precondition();
             const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
-            if (std::getenv("RG_COARSE_TRACE") && it == 0) std::fprintf(stderr, "  it0 rz1 %.6g worst %.6g\n", rz1, worst);
             if (!(rz1 > 0)) break;
             const double beta = it == 0 ? 0 : rz1 / rz;
             rz = rz1;
@@ -420,7 +403,6 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
                 p[i] = it == 0 ? z[i] : z[i] + (float)beta * p[i]; Ap[i] = it == 0 ? az : az + (float)beta * Ap[i];
                 return (double)p[i] * Ap[i];
             });
-            if (std::getenv("RG_COARSE_TRACE") && it == 0) std::fprintf(stderr, "  it0 pAp %.6g\n", pAp);
             if (!(pAp > 0)) break;
             const double al = rz / pAp;
             cgRan = true; ++out.rounds;
@@ -470,7 +452,6 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
         for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
         worst = evaluate(Y, P, r, true);
     }
-    if (std::getenv("RG_COARSE_TRACE")) std::fprintf(stderr, "COARSE steps %d rounds %d sweeps %d worst %.4g ok %d\n", out.steps, out.rounds, out.sweeps, worst, (int)(worst <= tol));
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     out.left = worst; out.ok = worst <= tol; out.loadMs = t1 - t0; out.solveMs = NowMs() - t1; out.refreshMs = refresh; out.refreshes = refreshes;
     return out;
