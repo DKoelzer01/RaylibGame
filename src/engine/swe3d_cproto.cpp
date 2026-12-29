@@ -986,7 +986,7 @@ public:
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t b = c - st[2];
-            sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cc[b]);
+            sup[c] = sol[b] || (merged[b] ? (sup[owner(b)] && f[owner(b)] >= 0.95 * cc[owner(b)]) : (sup[b] && f[b] >= 0.95 * cc[b]));   // (#5887) a merged slot supports like its tall owner
             // (14063 A) a cell full at the start of the substep is never "air": it has its side faces like any cell, and pushes with its pressure
             air[c] = !sup[c] && !(fixedSys && f[c] >= cc[c] - 1000) && (!sup[b] || f[b] < cc[b] / 2);
             fc[c] = std::min<double>((double)f[c], cc[c]);
