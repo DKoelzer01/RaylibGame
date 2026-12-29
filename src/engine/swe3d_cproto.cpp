@@ -1019,9 +1019,7 @@ public:
                     kap[a][c] = wp[a][c] = wm[a][c] = 0;
                     if (shut(a, c) || (f[owner(b)] == 0 && f[owner(c)] == 0)) { v = 0; if (a < 2 || shut(a, c)) continue; }
                     else v = u[a][c];
-                    // (#5887) one Y per tall cell cannot control per-layer momentum: side faces
-                    // touching a tall cell are pressure-only (v dropped), so all its layers level together
-                    if (a < 2 && (span[owner(b)] > 1 || span[owner(c)] > 1)) v = 0;
+                    // (14987 p.4) side speed back in for tall faces: v = u, with per-layer masses (p.3).
                     if (v != 0 && manning > 0 && (sup[b] || sup[c])) {
                         double wall = 0, wet = 0;
                         for (size_t e : { b, c }) {
@@ -1753,37 +1751,58 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // (#5887, Planner 14961) small tall-face tests, each red on the sealed merged-slot version: a) two tall columns, bottoms 2 m
 // apart, levels 3 m apart, level out to the hand value; b) a tall column beside a cube stack, the same; c) water passes a
 // tall cell's top face both ways (poured on from above, drained from below).
+// (14987 p.4) (a)/(b) vs a cubes control: 25 s, sampled every 0.25 s. Mean top within 0.05 m of the hand value 5.5,
+// first extreme (largest |top0 - top1|) at the same time +-0.25 s and height +-0.2 m as the control.
+struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; };
+static LevelTrace runLevelTrace(CBox& c) {
+    LevelTrace r{}; double sum = 0; int samples = 0; r.extDiff = -1;
+    for (int s = 0; s < 1000; ++s) { c.step(25000);
+        if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples;
+            if (std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; } } }
+    r.meanTop = sum / samples; r.end0 = c.topM(0, 0); r.end1 = c.topM(1, 0); return r;
+}
+static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
+    std::printf("[ %s ] mean %.4f, first extreme %.2f s diff %+.3f, ends %.3f %.3f (control: mean %.4f, extreme %.2f s diff %+.3f)\n",
+                tag, t.meanTop, t.extSec, t.extDiff, t.end0, t.end1, ctl.meanTop, ctl.extSec, ctl.extDiff);
+    EXPECT_NEAR(t.meanTop, 5.5, 0.05); EXPECT_NEAR(t.extSec, ctl.extSec, 0.25); EXPECT_NEAR(std::fabs(t.extDiff), std::fabs(ctl.extDiff), 0.2);
+    EXPECT_LT(std::fabs(t.end0 - t.end1), 0.05); EXPECT_NEAR(t.end0, 5.5, 0.1); EXPECT_NEAR(t.end1, 5.5, 0.1);
+}
+// (#5887, Planner 14961) small tall-face tests: a) two tall columns, bottoms 2 m apart, levels 3 m apart; b) a tall column
+// beside a cube stack, the same; c) water passes a tall cell's top face both ways (poured on from above, drained from below).
 TEST(Swe3C, TallFacesLevelOut) {
     JobSystem j4(4);
-    {   // control: same geometry in plain cubes (no tall cells)
+    LevelTrace ctlA, ctlB;
+    {   // control a): same geometry in plain cubes (no tall cells)
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
         for (int k = 0; k < 4; ++k) c.fill(0, 0, k, 1000000);
         for (int k = 2; k < 7; ++k) c.fill(1, 0, k, 1000000);
-        c.hydrostatic();
-        for (int s = 0; s < 1000; ++s) c.step(25000);
-        std::printf("[ T5887ctl ] tops %.3f %.3f (hand 5.5 both) total %lld\n", c.topM(0, 0), c.topM(1, 0), (long long)c.total());
+        c.hydrostatic(); ctlA = runLevelTrace(c);
+        std::printf("[ T5887ctlA ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 9000000);
     }
     {   // a) col 0: tall from k=0 span 6, fill 4 m (top 4 m). col 1: rock k<2, tall from k=2 span 6, fill 5 m (top 7 m).
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
         c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
         c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
-        c.hydrostatic();
-        for (int s = 0; s < 1000; ++s) c.step(25000);
-        const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
-        std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both) total %lld\n", t0, t1, (long long)c.total());
-        EXPECT_EQ(c.total(), 9000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
+        c.hydrostatic(); const LevelTrace t = runLevelTrace(c);
+        std::printf("[ T5887a ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 9000000);
+        expectLevelLike("T5887a", t, ctlA);
     }
-    {   // b) col 0: tall from k=0 span 6, fill 7 m (top 7 m). col 1: cubes k=0..5 filled 4 m (top 4 m).
+    {   // control b): cubes, col 0 filled 7 m, col 1 filled 4 m
         CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
-        c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 7000000);
+        for (int k = 0; k < 7; ++k) c.fill(0, 0, k, 1000000);
         for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
-        c.hydrostatic();
-        for (int s = 0; s < 1000; ++s) c.step(25000);
-        const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
-        std::printf("[ T5887b ] tops %.3f %.3f (hand 5.5 both)\n", t0, t1);
-        EXPECT_EQ(c.total(), 11000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
+        c.hydrostatic(); ctlB = runLevelTrace(c);
+        std::printf("[ T5887ctlB ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 11000000);
+    }
+    {   // b) (14987 p.4) col 0: tall from k=0 span 8, fill 7 m (top 7 m, inside the cell). col 1: cubes filled 4 m.
+        CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        c.setTall(0, 0, 0, 8); c.fill(0, 0, 0, 7000000);
+        for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
+        c.hydrostatic(); const LevelTrace t = runLevelTrace(c);
+        std::printf("[ T5887b ] total %lld\n", (long long)c.total()); EXPECT_EQ(c.total(), 11000000);
+        expectLevelLike("T5887b", t, ctlB);
     }
     {   // c) top face both ways: tall span 4 from k=1, fill 2 m (top 3 m); cube above top k=5 filled 1 m, cube below k=0 empty.
         // After 1 s the cube above must have given water down through the top face and the tall cell must have given water
