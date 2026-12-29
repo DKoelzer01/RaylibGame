@@ -353,9 +353,11 @@ void CoarseSolver::cycle(size_t l) {
 void CoarseSolver::precondition() {
     if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
-    // Initialise every cell, not just red: forward GS reads tall neighbours, and stale z from the previous
-    // CG round would make the preconditioner history-dependent (CG needs a fixed linear operator).
-    each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
+    // As precondition6: initialise only the first group, forward GS over the rest, coarse correction on the
+    // first group only, then GS backwards. Correcting every cell at once (as before) let a block's correction
+    // hit tall and cube rows together and the per-layer faces amplified it (z ~1e4 on near-isolated cubes,
+    // rz1 <= 0 at it 0); the backward GS now re-solves every row given its neighbours.
+    each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
     if (!L.empty() && L[0].n > 0) {
         Level& N = L[0]; const float ov = (float)over;
@@ -368,7 +370,7 @@ void CoarseSolver::precondition() {
             }
         });
         cycle(0);
-        each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
+        each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
     }
     gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red);   // backwards
 }
