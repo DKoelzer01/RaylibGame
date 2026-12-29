@@ -95,9 +95,12 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         if (colour == 0) red = (int)cellOf.size();
     }
     tallFrom = (int)cellOf.size();
-    for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
-        const size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1;
-        if (s.on[c] && isBottom(c) && !s.span.empty() && s.span[c] > 1) { nodeOf[c] = (int)cellOf.size(); cellOf.push_back((int)c); blk.push_back(i | j << 10 | k << 20); hasTall = true; }
+    for (int parity = 0; parity < 2; ++parity) {   // (15093 p.4) tall nodes in two groups by i+j parity
+        for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
+            const size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1;
+            if (((i + j) & 1) == parity && s.on[c] && isBottom(c) && !s.span.empty() && s.span[c] > 1) { nodeOf[c] = (int)cellOf.size(); cellOf.push_back((int)c); blk.push_back(i | j << 10 | k << 20); hasTall = true; }
+        }
+        if (parity == 0) tallSplit = (int)cellOf.size();
     }
     m = (int)cellOf.size(); map0.assign(m, -1);
     // face lists: cubes get 6 entries (behind then ahead per axis, as before); a tall node one per layer slot
@@ -344,21 +347,21 @@ void CoarseSolver::precondition() {
     if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
     each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
-    gs(red, m);
+    gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
     if (!L.empty() && L[0].n > 0) {
         Level& N = L[0]; const float ov = (float)over;
-        // black cells are exact now, red ones miss just what the black ones gave
+        // (15093 p.4) with tall cells the "black cells are exact now" shortcut does not hold: full leftover
         each(0, N.n, [&](int u, int v) {
             for (int I = u; I < v; ++I) {
                 float s = 0;
-                for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) { const int i = N.child[h]; if (i >= red) break; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s += a[q] * z[faNb[q]]; }
+                for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) { const int i = N.child[h]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s += a[q] * z[faNb[q]]; }
                 N.b[I] = s;
             }
         });
         cycle(0);
-        each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
+        each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
     }
-    gs(red, m); gs(0, red);
+    gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red);   // backwards
 }
 
 CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
@@ -488,13 +491,14 @@ int CoarseSolver::sweep(CoarseSystem& s, double tol, int mostSweeps, bool overRe
     double omega = 1; int n = 0;
     for (left = 1e300; n < mostSweeps && left > tol; ++n) {
         left = 0;
-        for (int w = 0; w < 2; ++w) {
-            const int from = w ? red : 0, to = w ? (hasTall ? tallFrom : m) : red, parts = (to - from + kChunk - 1) / kChunk;
+        // (15093 p.4) four groups, forwards: red cubes, black cubes, tall i+j even, tall i+j odd; no two of a group touch
+        const int grp[4][2] = { { 0, red }, { red, tallFrom }, { tallFrom, tallSplit }, { tallSplit, m } };
+        for (int w = 0; w < 4; ++w) {
+            const int from = grp[w][0], to = grp[w][1], parts = (to - from + kChunk - 1) / kChunk;
             team.run(parts, [&](int c) { double v = 0; for (int i = from + c * kChunk; i < std::min(to, from + (c + 1) * kChunk); ++i) v = std::max(v, relaxOne(i, omega)); part[c] = v; });
             for (int c = 0; c < parts; ++c) left = std::max(left, part[c]);
             if (overRelax) omega = n == 0 && w == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
         }
-        if (hasTall) for (int i = tallFrom; i < m; ++i) left = std::max(left, relaxOne(i, omega));   // tall nodes touch cubes of both colours: sequential
     }
     for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
     return n;

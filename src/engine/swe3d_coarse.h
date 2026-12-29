@@ -89,7 +89,7 @@ private:
         std::vector<int> blk;                          // block coordinates i | j << 10 | k << 20
         std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
-    int m = 0, red = 0, tallFrom = 0; bool hasTall = false;
+    int m = 0, red = 0, tallFrom = 0, tallSplit = 0; bool hasTall = false;
     std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none (six-slot path only)
     std::vector<Slot> slot;                            // six-slot path only (15115)
     // nodeOf: bottom slot -> node, -1 otherwise
