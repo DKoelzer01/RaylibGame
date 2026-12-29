@@ -640,8 +640,8 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
         Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
         g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
     };
-    UprightSides moved, stayed, streams; WaterSteps steps, falls, corner;
-    auto count = [&] { moved = stayed = streams = {}; steps = falls = corner = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, corner); };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = ownStep = oldStep = otherWater = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); };
     auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
     clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
     EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
