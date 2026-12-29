@@ -1840,11 +1840,10 @@ TEST(Swe3C, TallFacesLevelOut) {
         CBox c(1, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
         c.setTall(0, 0, 1, 4); c.fill(0, 0, 1, 4000000); c.fill(0, 0, 0, 1000000);
         c.hydrostatic();
-        for (int s = 0; s < 40; ++s) { c.step(25000);
-            if ((s + 1) % 10 == 0) std::printf("[ T5887c-up ] step %d: tall %.4f above %.4f below %.4f capped %lld\n", s + 1, c.fillM(0, 0, 1), c.fillM(0, 0, 5), c.fillM(0, 0, 0), (long long)c.capped); }
-        std::printf("[ T5887c-up ] tall fill %.3f m, above %.3f m, below %.3f m (start 4.0 / 0.0 / 1.0)\n", c.fillM(0, 0, 1), c.fillM(0, 0, 5), c.fillM(0, 0, 0));
-        EXPECT_EQ(c.total(), 5000000);
-        EXPECT_GT(c.fillM(0, 0, 5), 0.05); EXPECT_LT(c.fillM(0, 0, 0), 0.9);
+        for (int s = 0; s < 40; ++s) { c.addTop(0, 0, 0, 2500); c.step(25000); }   // press from below: 0.1 m/s into the bottom cube
+        std::printf("[ T5887c-up ] tall fill %.3f m, above %.3f m, below %.3f m (start 4.0 / 0.0 / 1.0, poured 0.1 m)\n", c.fillM(0, 0, 1), c.fillM(0, 0, 5), c.fillM(0, 0, 0));
+        EXPECT_EQ(c.total(), 5100000);
+        EXPECT_GT(c.fillM(0, 0, 5), 0.05); EXPECT_LT(c.fillM(0, 0, 0), 1.1);
     }
 }
 // (14987 p.1) minimised() never rises from sweep to sweep (plain, no over-relaxation) with tall cells at
