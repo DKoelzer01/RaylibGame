@@ -848,6 +848,7 @@ public:
     size_t solCells = 0;                     // most cells solved in a substep since last read
     static bool coarseOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
+    double coarseSymmetryError() { return coarse ? coarse->symmetryError(csys) : -1; }   // (15093) on the last coarseRound's system
     int solveThreads() const {
         if (!js) return 1;
         const int all = (int)js->threadCount() + 1;
@@ -859,19 +860,19 @@ private:
     static double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     int coarseRound(int round, double& worst) { // returns the conjugate-gradient rounds (+ plain sweeps)
         worst = 0;
-        if (!list[2].empty() || !list[3].empty()) {   // (15077 C) coarse only takes lists 0 and 1: refuse tall cells loudly
-            std::fprintf(stderr, "[ Z ] solver: coarse refuses tall cells (lists 2/3 non-empty)\n"); std::abort(); }
-        if (list[0].empty() && list[1].empty()) return 0;
+        if (list[0].empty() && list[1].empty() && list[2].empty() && list[3].empty()) return 0;
+        const bool hasTall = !list[2].empty() || !list[3].empty();
         const double t0 = nowMs();
         // only the layers that hold solved cells, two more each side, as writeSystem cuts them; an even first layer keeps the solver's colours and blocks
         size_t kLo = n / st[2], kHi = 0;
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); }
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); }
         kLo = kLo > 2 ? (kLo - 2) & ~(size_t)1 : 0; kHi = std::min(kHi + 2, n / st[2] - 1);
         const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;
-        y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap;
+        y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap; y.layerBase = (int)kLo - 1;
         auto cut = [&](auto& to, const auto& v) { to.assign(v.begin() + from, v.begin() + from + len); };
-        cut(y.on, on_); cut(y.lvl, lvl); cut(y.Y, Y); cut(y.cc, cc); cut(y.sh, sh); cut(y.f, f);
+        cut(y.on, on_); cut(y.lvl, lvl); cut(y.Y, Y); cut(y.cc, cc); cut(y.sh, sh); cut(y.f, f); cut(y.ht, ht); cut(y.span, span);
+        y.own.resize(len); for (size_t i = 0; i < len; ++i) y.own[i] = (int)(ownCell[from + i] - from);
         for (int a = 0; a < 3; ++a) {
             y.s0[a].assign(len, 0); y.g[a].assign(len, 0); y.up[a].assign(len, 0); y.dn[a].assign(len, 0);
             for (size_t c = std::max(from, st[2]); c < std::min(from + len, n - st[2]); ++c) {
@@ -882,13 +883,15 @@ private:
         }
         if (!coarse) coarse = std::make_shared<swe::CoarseSolver>();
         const double t1 = nowMs();
-        swe::CoarseStats r;
+        swe::CoarseStats r; double left = 0; int sw = 0;
         swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
-            r = coarse->solve(y, coarseTol());
+            if (hasTall) sw = coarse->sweep(y, coarseTol(), maxSweeps, true, left);   // (15093) points 1-3: plain sweep(), no blocks for tall cells yet
+            else r = coarse->solve(y, coarseTol());
         });
-        for (int l = 0; l < 2; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
+        for (int l = 0; l < 4; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;
+        if (hasTall) { worst = std::min(left, coarseTol()); return sw; }
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
         return r.rounds + r.sweeps;
     }
@@ -912,8 +915,8 @@ private:
         }
         if (portsFixed) portsFixed();
         solCells = std::max(solCells, list[0].size() + list[1].size() + list[2].size() + list[3].size());
-        // (15077 A) rho from the longest upright chain of solved cells (a tall cell counts as one) when the box has
-        // a tall cell; without one nz, as before.
+        // (15077 A, 15093) rho from the longest upright chain of solved cells, a tall cell counting its span,
+        // when the box has a tall cell; without one nz, as before.
         int chainH = nz; bool hasTall = false;
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) if (span[c] > 1) hasTall = true;
         if (hasTall) { chainH = 0;
@@ -1870,6 +1873,8 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps, bool che
                 (long long)r.massErr, (long long)r.capped, r.cellsMost, r.msAll, (unsigned long long)r.hash);
     std::printf("[ 5887 ] %s lake %d m: %lld substeps, %.2f ms/substep, sweeps mean %.1f most %lld, %lld substeps end with decisions open after round 3\n",
                 tall ? "tall" : "cubes", lakeM, (long long)r.subs, r.subs ? r.msAll / r.subs : 0.0, r.subs ? (double)c.sweepsAll / r.subs : 0.0, (long long)r.sweepsMost, (long long)r.openSubs);
+    std::printf("[ 5887 split ] %s lake %d m: solve %.2f ms/sub, build %.2f, rest %.2f (of %.2f)\n",
+                tall ? "tall" : "cubes", lakeM, r.subs ? c.solMs / r.subs : 0.0, r.subs ? c.buildMs / r.subs : 0.0, r.subs ? (c.msAll - c.solMs - c.buildMs) / r.subs : 0.0, r.subs ? r.msAll / r.subs : 0.0);
     std::fflush(stdout);
     return r;
 }
@@ -2083,7 +2088,26 @@ TEST(Swe3C, TallCellClosedBox) {
         std::printf("[ 5887 ] lake cubes more at 90 m than at 30 m by over 10%%: %zu against %zu\n", deep90.cellsLakeCube, deep30.cellsLakeCube);
 }
 
-// (15077 C) cubes alone with RAYLIBGAME_6504_SOLVER=coarse, one run after the other; tall cells refuse loudly.
+// (15093) tall cells with coarse: plain sweep() over face lists; the linearised matrix is symmetric.
+TEST(Swe3C, TallCoarseSymmetry) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    c.solid(0, 0, 0, true);
+    c.setTall(0, 0, 1, 6); c.fill(0, 0, 1, 6000000);
+    c.fill(0, 0, 7, 1000000); c.fill(0, 0, 8, 1000000);
+    for (int k = 0; k < 3; ++k) c.solid(1, 0, k, true);
+    c.setTall(1, 0, 3, 4); c.fill(1, 0, 3, 4000000);
+    c.fill(1, 0, 7, 1000000); c.fill(1, 0, 8, 1000000);
+    c.hydrostatic();
+    c.step(25000);
+    const double err = c.coarseSymmetryError();
+    std::printf("[ 5887 ] TallCoarseSymmetry: err %.3g capped %lld mass %lld\n", err, (long long)c.capped, (long long)(c.total() - 14000000));
+    EXPECT_LT(err, 1e-6);
+    EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 14000000);
+}
+
+// (15077 C) cubes alone with RAYLIBGAME_6504_SOLVER=coarse, one run after the other.
 TEST(Swe3C, DeepCubesCoarse) {
     if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
     JobSystem j4(4);

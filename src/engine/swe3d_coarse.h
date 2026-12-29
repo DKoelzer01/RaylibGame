@@ -27,7 +27,9 @@ struct CoarseSystem {                                  // all arrays padded: (nx
     int nx = 0, ny = 0, nz = 0;
     double cap = 1e6;
     std::vector<uint8_t> on, lvl;                      // on: solved; other cells keep their Y
-    std::vector<double> f, cc, sh, s0[3], g[3], up[3], dn[3], Y;
+    std::vector<double> f, cc, sh, ht, s0[3], g[3], up[3], dn[3], Y;
+    std::vector<int> span, own;                        // (#5887) span / owner (bottom slot) of a slot; ht: cell height
+    int layerBase = 0;                                 // layer of cut index 0 (headTerm constant)
     size_t stride(int a) const { return a == 0 ? 1 : a == 1 ? (size_t)nx + 2 : (size_t)(nx + 2) * (ny + 2); }
     size_t size() const { return (size_t)(nx + 2) * (ny + 2) * (nz + 2); }
 };
@@ -77,6 +79,8 @@ public:
     CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
     // The plain sweeps of the prototype (red-black, one cell exactly, over-relaxed), as reference
     int sweep(CoarseSystem& s, double tolUm, int most, bool overRelax, double& left);
+    // (#5887 step 4) relative |x.(Ay) - y.(Ax)| for two fixed vectors on the linearised system
+    double symmetryError(const CoarseSystem& s);
 private:
     struct Slot { double t0; float g, in, out, pad; };            // flow into me: t = t0 + g (other - me), times in or out
     struct Level {
@@ -85,10 +89,13 @@ private:
         std::vector<int> blk;                          // block coordinates i | j << 10 | k << 20
         std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
-    int m = 0, red = 0;
-    std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none
-    std::vector<Slot> slot;
-    std::vector<double> f, cc, lo, Y, P, Yn, Pn, Yref, r, rn;
+    int m = 0, red = 0, tallFrom = 0; bool hasTall = false;
+    std::vector<int> cellOf, nodeOf;                   // nodeOf: bottom slot -> node, -1 otherwise
+    // (#5887 step 4) one face list per node (cubes: 6 entries, behind then ahead per axis; tall: one per layer slot)
+    std::vector<int> faBeg, faCnt, faNb, faA, faF;     // faNb: neighbour node, m = none; faF: the face's ahead slot
+    std::vector<uint8_t> faBehind, faJoined;
+    std::vector<Slot> faSlot;
+    std::vector<double> f, cc, lo, Y, P, Yn, Pn, Yref, r, rn, htNode;
     std::vector<float> d, z, p, Ap, a, a0, ex, inv, res, aNew;
     std::vector<uint8_t> lv, act;
     int changedSince = 0;
@@ -96,6 +103,7 @@ private:
     std::vector<Level> L;
     std::vector<double> chol, cholInv, cholX;
     double cap = 1e6, refresh = 0; int refreshes = 0; bool first = true;
+    void applyA(const std::vector<double>& v, std::vector<double>& out) const;
     template <class F> void each(int from, int to, const F& fn);
     template <class F> double most(const F& fn);
     template <class F> double sum(const F& fn);
