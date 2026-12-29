@@ -613,13 +613,16 @@ private:
     double pTop(size_t b) const { return lvl[b] ? std::max(0.0, Y[b] - ht[b]) : Y[b]; }                     // what the face above a cell feels
     // (#5887, Planner 14987 p.0) Y stays bottom-relative, as in edeb0d829: a level cell gives its absolute
     // level (layer + Y), a pressure cell gives Y alone; faceBase already put the felt level (absolute) in s0.
-    double headTerm(size_t o, double y) const { return lvl[o] ? (double)layerOf(o) * 1e6 + y : y; }
-    double unHeadTerm(size_t o, double z) const { return lvl[o] ? z - (double)layerOf(o) * 1e6 : z; }
-    void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute)
+    // Absolute only when a tall cell is on the face: cube-cube faces keep edeb0d829's relative arithmetic exactly.
+    bool tallFace(size_t ob, size_t oc) const { return span[ob] > 1 || span[oc] > 1; }
+    double headTerm(size_t o, double y, bool abs) const { return lvl[o] && abs ? (double)layerOf(o) * 1e6 + y : y; }
+    double unHeadTerm(size_t o, double z, bool abs) const { return lvl[o] && abs ? z - (double)layerOf(o) * 1e6 : z; }
+    void faceBase(int a, size_t c) {   // c: the face's ahead slot; owners carry the heads (absolute when tall)
         const size_t b = c - st[a], ob = owner(b), oc = owner(c); const double g = kap[a][c] * G;
         if (shut(a, c)) { s0[a][c] = 0; return; }
         if (a < 2) {
-            const double zb = zbAbs(a, c), Cb = lvl[ob] ? 0 : std::max(levelFeltAbs(b), zb), Cc = lvl[oc] ? 0 : std::max(levelFeltAbs(c), zb);
+            const double Cb = lvl[ob] ? 0 : std::max(tallFace(ob, oc) ? levelFeltAbs(b) : levelFelt(ob), tallFace(ob, oc) ? zbAbs(a, c) : zbOf(a, c));
+            const double Cc = lvl[oc] ? 0 : std::max(tallFace(ob, oc) ? levelFeltAbs(c) : levelFelt(oc), tallFace(ob, oc) ? zbAbs(a, c) : zbOf(a, c));
             s0[a][c] = us[a][c] + g * (Cb - Cc);
         } else {
             const double own_ = lvl[oc] ? -(sh[oc] + fc[oc]) : sup[oc] && dec[oc] ? ht[oc] - fc[oc] : 0;           // the head over what the ahead cell held
@@ -627,30 +630,31 @@ private:
         }
     }
     double weight(int a, size_t c, double s) const { return s > 0 ? wp[a][c] * (a == 2 ? shr[c] : 1) : wm[a][c]; }
-    double faceS(int a, size_t c) const { const size_t b = c - st[a]; return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(owner(b)) : headTerm(owner(b), Y[owner(b)])) - (a == 2 ? Y[owner(c)] : headTerm(owner(c), Y[owner(c)]))); }
+    double faceS(int a, size_t c) const { const size_t b = c - st[a], ob = owner(b), oc = owner(c); const bool abs = a < 2 && tallFace(ob, oc);
+        return s0[a][c] + kap[a][c] * G * ((a == 2 ? pTop(ob) : headTerm(ob, Y[ob], abs)) - (a == 2 ? Y[oc] : headTerm(oc, Y[oc], abs))); }
     double faceT(int a, size_t c, double& s) const { s = faceS(a, c); return s * tau * weight(a, c, s); }
     double relaxFixed(size_t c, double omega) {
-        struct Fa { double S, g, up, dn; bool behind, top, side; };                                               // behind: c is the face's behind cell
+        struct Fa { double S, g, up, dn; bool behind, top, side, abs; };                                          // behind: c is the face's behind cell
         std::vector<Fa> fa;                                                                                       // (#5887) one entry per face of every slot: span * 3 + 3, not 24
         int m = 0;
         auto addFace = [&](int a, size_t f) {   // face f: between f-st[a] (behind) and f (ahead); one entry per face of every slot of c
             const size_t ob = owner(f - st[a]), oa = owner(f);
             if (ob != c && oa != c) return;
             if (shut(a, f) || kap[a][f] <= 0) return;
-            const double g = kap[a][f] * G;
-            if (oa == c) fa.push_back({ s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2 });
-            else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa])), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2 });
+            const double g = kap[a][f] * G, abs = a < 2 && tallFace(ob, oa);
+            if (oa == c) fa.push_back({ s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2, abs });
+            else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2, abs });
             ++m;
         };
         // (14987 p.1) every layer contributes its side faces, both sides; the up-down face at s only for kk == 0.
-        // Per-axis order as in edeb0d829, so cubes sum in the same order.
-        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { addFace(a, s + st[a]); if (kk == 0 || a < 2) addFace(a, s); } }
+        // Backward-then-forward per axis, as in edeb0d829, so cubes sum in the same order.
+        for (int kk = 0; kk < span[c]; ++kk) { const size_t s = c + (size_t)kk * st[2]; for (int a = 0; a < 3; ++a) { if (kk == 0 || a < 2) addFace(a, s); addFace(a, s + st[a]); } }
         const double lo = lvl[c] ? sh[c] : 0, y0 = Y[c];
         auto eval = [&](double y, double& slope) {
             double r = (double)f[c] - (lvl[c] ? std::min(y - sh[c], cc[c]) : cc[c]);
             slope = lvl[c] && y < ht[c] ? -1 : 0;
             for (int i = 0; i < m; ++i) {
-                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : x.side ? headTerm(c, y) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
+                const Fa& x = fa[i]; const double v = x.top ? std::max(0.0, y - ht[c]) : x.side ? headTerm(c, y, x.abs) : y, s = x.behind ? x.S + x.g * v : x.S - x.g * v, w = s > 0 ? x.up : x.dn;
                 r += (x.behind ? -tau : tau) * w * s;
                 if (!x.top || y >= ht[c]) slope -= x.g * tau * w;
             }
@@ -665,7 +669,7 @@ private:
             double stop = r > 0 ? 1e18 : lo;
             auto bend = [&](double z) { if (r > 0 && z > y && z < stop) stop = z; if (r < 0 && z < y && z > stop) stop = z; };
             if (lvl[c]) bend(ht[c]);
-            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(fa[i].side ? unHeadTerm(c, z) : z); else if (z > 0) bend(ht[c] + z); }
+            for (int i = 0; i < m; ++i) { const double z = (fa[i].behind ? -fa[i].S : fa[i].S) / fa[i].g; if (!fa[i].top) bend(fa[i].side ? unHeadTerm(c, z, fa[i].abs) : z); else if (z > 0) bend(ht[c] + z); }
             if (r > 0) { if (to > stop) y = stop + 1e-3; else if (to > 1e17) break; else y = to; }        // break: shut in on all sides
             else y = to < stop ? std::max(lo, stop - 1e-3) : to;
         }
