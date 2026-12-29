@@ -355,6 +355,7 @@ void CoarseSolver::precondition() {
     if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
     each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
+    if (std::getenv("RG_DIAG_ONLY")) { each(red, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; }); return; }
     gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
     if (std::getenv("RG_NO_PRECOND_CYCLE")) { gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red); return; }
     if (!L.empty() && L[0].n > 0) {
