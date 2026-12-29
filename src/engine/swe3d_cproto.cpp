@@ -1928,6 +1928,29 @@ TEST(Swe3C, TallMinimisedNeverRises) {
     EXPECT_EQ(d.capped, 0); EXPECT_LT(d.overMost, 1000.0); EXPECT_GT(d.fx.rounds, 0);
 }
 
+// (15015) same rise check on (a)'s layout (levels 3 m apart, really moving), same 40 substeps of 0.025 s.
+TEST(Swe3C, TallMinimisedNeverRisesA) {
+    JobSystem j4(4);
+    CBox c(2, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
+    c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
+    c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
+    c.hydrostatic();
+    CBox d = c; d.js = &j4; d.fixedSys = true; d.plain = true; d.maxSweeps = 3000000; d.tolUm = 1; d.capped = 0; d.overMost = 0;
+    d.trace = std::fopen("/dev/null", "w"); ASSERT_TRUE(d.trace);
+    double worstRiseRatio = 0;
+    for (int i = 0; i < 40; ++i) {
+        d.substep(0.025);
+        for (int r = 0; r < d.fx.rounds; ++r) {
+            const long double size = std::max(fabsl(d.fx.first[r]), fabsl(d.fx.last[r]));
+            worstRiseRatio = std::max(worstRiseRatio, (double)(d.fx.rise[r] / (size * 1e-15L)));
+            EXPECT_LE(d.fx.rise[r], size * 1e-15L) << "substep " << i + 1 << " round " << r + 1; } }
+    std::fclose(d.trace);
+    std::printf("[ T5887riseA ] sweeps %d, capped %lld, most over capacity %.0f um, worst rise / allowance %.3g\n",
+                d.lastSweeps, (long long)d.capped, d.overMost, worstRiseRatio);
+    EXPECT_EQ(d.capped, 0); EXPECT_LT(d.overMost, 1000.0); EXPECT_GT(d.fx.rounds, 0);
+}
+
 // (15001) `on` through owner(): tall cell full under pressure, empty cubes above and beside its top layer must be
 // solved (a merged slot's f = 0 must not leave them open ends). After each substep, no cube over capacity by > 1 mm.
 TEST(Swe3C, TallOnThroughOwner) {
