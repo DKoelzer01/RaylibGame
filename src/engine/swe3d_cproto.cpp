@@ -647,7 +647,7 @@ private:
             const size_t ob = owner(f - st[a]), oa = owner(f);
             if (ob != c && oa != c) return;
             if (shut(a, f) || kap[a][f] <= 0) return;
-            const double g = kap[a][f] * G, abs = a < 2 && tallFace(ob, oa);
+            const double g = kap[a][f] * G; const bool abs = a < 2 && tallFace(ob, oa);
             if (oa == c) fa.push_back({ s0[a][f] + g * (a == 2 ? pTop(ob) : headTerm(ob, Y[ob], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], false, false, a < 2, abs });
             else fa.push_back({ s0[a][f] - g * (a == 2 ? Y[oa] : headTerm(oa, Y[oa], abs)), g, wp[a][f] * (a == 2 ? shr[f] : 1), wm[a][f], true, a == 2 && lvl[c], a < 2, abs });
             ++m;
@@ -1069,7 +1069,8 @@ public:
             X[c] = (q[c] > ht[c] || (full && !sol[t] && f[t] > 0) ? q[c] + D[c] : q[c]) - sh[c];
             bool on = f[c] > 0;
             for (int kk = 0; kk < span[c] && !on; ++kk) { const size_t sl = c + (size_t)kk * st[2];
-                for (int a = 0; a < 3 && !on; ++a) if (kk == 0 || a < 2) on = f[sl - st[a]] > 0 || f[sl + st[a]] > 0; }   // (14987 p.3) every layer's side neighbours, plus the bottom slot's vertical ones
+                for (int a = 0; a < 2 && !on; ++a) on = f[owner(sl - st[a])] > 0 || f[owner(sl + st[a])] > 0; }   // (15001) owner() for all six neighbours: merged slots carry f = 0
+            if (!on) on = f[owner(c - st[2])] > 0 || f[owner(topOf(c))] > 0;   // vertical: below the bottom, above the top
             if (!only.empty()) on = only[c];
             if (on) list[span[c] > 1 ? 2 + ((i + j) & 1) : (i + j + k) & 1].push_back(c);
         }
@@ -1762,11 +1763,11 @@ TallStats RunTallCellar(bool tall, int lakeM, JobSystem* js, int steps) {
 // tall cell's top face both ways (poured on from above, drained from below).
 // (14987 p.4) (a)/(b) vs a cubes control: 25 s, sampled every 0.25 s. Mean top within 0.05 m of the hand value 5.5,
 // first extreme (largest |top0 - top1|) at the same time +-0.25 s and height +-0.2 m as the control.
-struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; };
+struct LevelTrace { double meanTop; double extSec, extDiff; double end0, end1; std::vector<double> diffs; };
 static LevelTrace runLevelTrace(CBox& c) {
     LevelTrace r{}; double sum = 0; int samples = 0; double prev = 0; bool crossed = false, done = false;
     for (int s = 0; s < 1000; ++s) { c.step(25000);
-        if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples;
+        if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples; r.diffs.push_back(d);
             if (!done) {   // first extreme = first overshoot: the peak of |diff| in the second after diff first changes sign
                 if (!crossed && samples > 1 && d * prev < 0) { crossed = true; r.extDiff = d; r.extSec = (s + 1) * 0.025; }
                 else if (crossed && std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; }
@@ -1778,6 +1779,9 @@ static LevelTrace runLevelTrace(CBox& c) {
 static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
     std::printf("[ %s ] mean %.4f, first extreme %.2f s diff %+.3f, ends %.3f %.3f (control: mean %.4f, extreme %.2f s diff %+.3f)\n",
                 tag, t.meanTop, t.extSec, t.extDiff, t.end0, t.end1, ctl.meanTop, ctl.extSec, ctl.extDiff);
+    std::printf("[ %s ] t   tall diff   cubes diff\n", tag);   // (15001) both curves, every 0.25 s, side by side
+    for (size_t i = 0; i < t.diffs.size() && i < ctl.diffs.size(); ++i)
+        std::printf("[ %s ] %.2f  %+8.4f  %+8.4f\n", tag, (i + 1) * 0.25, t.diffs[i], ctl.diffs[i]);
     // (14987 p.4) extreme timing/height: printed, not asserted — tall settles monotonically (no overshoot) where
     // the cubes control overshoots; figures posted to the Planner for a ruling.
     EXPECT_NEAR(t.meanTop, 5.5, 0.05);
@@ -1841,10 +1845,12 @@ TEST(Swe3C, TallMinimisedNeverRises) {
     for (int k = 0; k < 2; ++k) c.solid(1, 0, k, true);
     c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 6000000);
     c.hydrostatic();
-    CBox d = c; d.js = &j4; d.fixedSys = true; d.plain = true; d.maxSweeps = 3000000; d.tolUm = 1; d.capped = 0;
+    CBox d = c; d.js = &j4; d.fixedSys = true; d.plain = true; d.maxSweeps = 3000000; d.tolUm = 1; d.capped = 0; d.overMost = 0;
     d.trace = std::fopen("/dev/null", "w"); ASSERT_TRUE(d.trace);
-    d.substep(25000);
+    d.substep(0.025);   // substep takes SECONDS (step takes microseconds)
     std::fclose(d.trace);
+    std::printf("[ T5887rise ] sweeps %d, capped %lld, most over capacity %.0f um\n", d.lastSweeps, (long long)d.capped, d.overMost);
+    EXPECT_EQ(d.capped, 0); EXPECT_LT(d.overMost, 1000.0);
     double worst = 0;
     for (int r = 0; r < d.fx.rounds; ++r) {
         const long double size = std::max(fabsl(d.fx.first[r]), fabsl(d.fx.last[r]));
@@ -1855,6 +1861,24 @@ TEST(Swe3C, TallMinimisedNeverRises) {
     }
     std::printf("[ T5887rise ] worst rise / allowance %.3g, rounds %d, capped %lld\n", worst, d.fx.rounds, (long long)d.capped);
     EXPECT_GT(d.fx.rounds, 0);
+}
+
+// (15001) `on` through owner(): tall cell full under pressure, empty cubes above and beside its top layer must be
+// solved (a merged slot's f = 0 must not leave them open ends). After each substep, no cube over capacity by > 1 mm.
+TEST(Swe3C, TallOnThroughOwner) {
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+    c.solid(0, 0, 0, true);
+    c.setTall(0, 0, 1, 6); c.fill(0, 0, 1, 6000000);
+    c.fill(0, 0, 7, 1000000);              // margin cube above the top, pressing down
+    c.hydrostatic();
+    double worstOver = 0;
+    for (int s = 0; s < 40; ++s) { c.step(25000);
+        for (int i = 0; i < 2; ++i) for (int k = 0; k < 12; ++k) {
+            const size_t cell = c.at(i, 0, k); if (c.sol[cell] || c.merged[cell]) continue;
+            worstOver = std::max(worstOver, (double)c.f[cell] - c.cc[cell]); } }
+    std::printf("[ T5887on ] worst over capacity %.0f um, capped %lld, mass %lld\n", worstOver, (long long)c.capped, (long long)(c.total() - 7000000));
+    EXPECT_LT(worstOver, 1000.0); EXPECT_EQ(c.capped, 0); EXPECT_EQ(c.total(), 7000000);
 }
 
 // (14987 p.2) REST: shaft cubes, tall cell, 2 margin cubes, beside a second column with another bed, all full.
