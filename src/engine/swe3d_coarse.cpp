@@ -173,7 +173,8 @@ void CoarseSolver::setup(const CoarseSystem& s) {
             const int from = (int)C.col.size();
             for (int q = C.childPtr[I]; q < C.childPtr[I + 1]; ++q) neighbours(C.child[q], [&](int v, size_t e) {
                 const int J = map[v];
-                if (J == I) return;
+                if (J < 0 || J == I) return;   // (15115) a neighbour with no block of its kind: no coarse entry, to[e] stays -1
+
                 if (seen[J] < from) { seen[J] = (int)C.col.size(); C.col.push_back(J); }
                 to[e] = seen[J];
             });
