@@ -1835,6 +1835,16 @@ TEST(Swe3C, TallFacesLevelOut) {
         EXPECT_EQ(c.total(), 3000000);
         EXPECT_LT(c.fillM(0, 0, 5), 0.9); EXPECT_GT(c.fillM(0, 0, 0), 0.05);
     }
+    {   // (14987 p.5) the way up: tall cell full (top 5 m), water pressed in from below (k=0 filled 1 m), cube above
+        // the top (k=5) empty. After 1 s the cube above must have risen and the cube below given water up.
+        CBox c(1, 1, 10); c.js = &j4; c.maxSweeps = 20000; c.tolUm = 1;
+        c.setTall(0, 0, 1, 4); c.fill(0, 0, 1, 4000000); c.fill(0, 0, 0, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 40; ++s) c.step(25000);
+        std::printf("[ T5887c-up ] tall fill %.3f m, above %.3f m, below %.3f m (start 4.0 / 0.0 / 1.0)\n", c.fillM(0, 0, 1), c.fillM(0, 0, 5), c.fillM(0, 0, 0));
+        EXPECT_EQ(c.total(), 5000000);
+        EXPECT_GT(c.fillM(0, 0, 5), 0.05); EXPECT_LT(c.fillM(0, 0, 0), 0.9);
+    }
 }
 // (14987 p.1) minimised() never rises from sweep to sweep (plain, no over-relaxation) with tall cells at
 // x = 0 and x = 1, uneven beds. Convergence of this setup is a later point's business; this asserts the rise only.
