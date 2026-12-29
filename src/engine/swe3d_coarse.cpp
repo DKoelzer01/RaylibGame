@@ -108,9 +108,10 @@ void CoarseSolver::setup(const CoarseSystem& s) {
                 if (s.own.empty() ? false : s.own[f_ - st[a]] == s.own[f_]) continue;   // inside one tall cell
                 if (!(s.g[a][f_] > 0)) continue;
                 const size_t oc = behind ? f_ - st[a] : f_;
-                faNb.push_back(nodeOf[s.own.empty() ? oc : s.own[oc]] < 0 ? m : nodeOf[s.own.empty() ? oc : s.own[oc]]);
+                const int nbv = nodeOf[s.own.empty() ? oc : s.own[oc]];
+                faNb.push_back(nbv < 0 ? m : nbv);
                 faA.push_back(a); faF.push_back((int)f_); faBehind.push_back((uint8_t)behind);
-                faJoined.push_back((uint8_t)(s.up[a][f_] > 0 || s.dn[a][f_] > 0));
+                faJoined.push_back((uint8_t)(nbv >= 0 && (s.up[a][f_] > 0 || s.dn[a][f_] > 0)));   // joined only to a solved neighbour
                 faSlot.push_back(Slot{});
             } }
         faCnt[i] = (int)faNb.size() - faBeg[i];
