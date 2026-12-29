@@ -660,6 +660,24 @@ TEST(Stack, WeatherKeepsElsewhereInsideTheMovedBoxAboveTheSea) {
     EXPECT_LT(after.at(2266, 3798), before.at(1133, 1899)) << "the stayed river's node was not cut";
 }
 
+
+// A left bed in a dry spell is built to z + floodTop; floodTop can be under 0, so without the floor the bank is built under the water.
+TEST(Stack, ChannelBankNeverUnderTheWaterInADrySpell) {
+    MovingRiver m; m.s.steps = 400; m.seed = 7; m.threads = 1;
+    m.place(0, 0, 41, 41);
+    m.line = { { 200 * MovingRiver::U, 0, 10000, 1000, 193 * 64, 2000 * 64 }, { 200 * MovingRiver::U, 400 * MovingRiver::U, 2000, 1000, 193 * 64, 2000 * 64 } };
+    m.draw();
+    m.step = 399; // n is -11237 here: a dry spell
+    size_t found = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c)
+        if (m.nearD[c] != INT32_MAX && m.nearD[c] >= m.nearHalf[c] && m.nearD[c] < 3 * m.nearHalf[c]) { found = c; break; }
+    ASSERT_NE(found, SIZE_MAX) << "no cell beside the channel";
+    EXPECT_LT(m.floodTop(m.nearHalf[found], m.nearDeep[found]), 0) << "the step is not dry for this cell";
+    m.h[found] = m.nearZ[found] - 500; m.wetBefore[found] = 1;
+    m.channel(true);
+    EXPECT_GE(m.h[found], m.nearZ[found] + 200) << "a left bed in a dry spell was built under the water";
+}
+
 // The export's upright-water check on made-up ground: a hollow under 0 m is no sea, and steps between wet nodes are counted on their own.
 TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
