@@ -1251,14 +1251,14 @@ private:
         // (15015) per-slot layer water from the owner's level and the slot's floor. nf aliases fc, so the old
         // ones go before nf is written; raw (unclamped) values drive the inner-flux chain, clamped ones the mass.
         auto layerRaw = [&](size_t slot, const std::vector<double>& fill) { const size_t o = owner(slot); return fill[o] - (double)(slotK(slot) - layerOf(o)) * cap; };
-        std::vector<double> oldL(n), newL(n);
-        for (size_t c = lo0; c < n - lo0; ++c) oldL[c] = std::min(cap, std::max(0.0, layerRaw(c, fc)));
+        std::vector<double> oldL(n), newL(n), oldRaw(n);
+        for (size_t c = lo0; c < n - lo0; ++c) { oldRaw[c] = layerRaw(c, fc); oldL[c] = span[owner(c)] > 1 ? std::min(cap, std::max(0.0, oldRaw[c])) : oldRaw[c]; }   // cubes keep the raw slot fill, exactly as before
         std::vector<double>& nf = fc;                                  // remade at the next substep
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
                 if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
-        for (size_t c = lo0; c < n - lo0; ++c) newL[c] = std::min(cap, std::max(0.0, layerRaw(c, nf)));
+        for (size_t c = lo0; c < n - lo0; ++c) newL[c] = span[owner(c)] > 1 ? std::min(cap, std::max(0.0, layerRaw(c, nf))) : layerRaw(c, nf);
         // Inner vertical fluxes inside a tall cell, bottom up: W(kk+1) = W(kk) + side water in of layer kk
         // - (new - old water of layer kk); W(0) = T[2] of the bottom face. Used in advect's fluxes only;
         // newF above already sums every T once, so no water moves twice.
@@ -1270,7 +1270,7 @@ private:
                 const size_t sl = c + (size_t)kk * st[2];
                 double sideIn = 0;
                 for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][sl] - T[a][sl + st[a]]);
-                if (kk + 1 < span[c]) { W += sideIn - (layerRaw(sl, nf) - layerRaw(sl, fc)); innerT[sl + st[2]] = W; }
+                if (kk + 1 < span[c]) { W += sideIn - (layerRaw(sl, nf) - oldRaw[sl]); innerT[sl + st[2]] = W; }
             }
         }
         auto T2 = [&](size_t c) { return merged[c] ? innerT[c] : T[2][c]; };
@@ -1294,7 +1294,7 @@ private:
                 if (rockSolid(c)) continue;
                 double sideIn = 0;
                 for (int a = 0; a < 2; ++a) sideIn += (double)(T[a][c] - T[a][c + st[a]]);
-                const double err = std::fabs((layerRaw(c, nf) - layerRaw(c, fc)) - (sideIn + T2(c) - T2(c + st[2])));
+                const double err = std::fabs((layerRaw(c, nf) - oldRaw[c]) - (sideIn + T2(c) - T2(c + st[2])));
                 worst = std::max(worst, err);
             }
             advectWorst = std::max(advectWorst, worst);
