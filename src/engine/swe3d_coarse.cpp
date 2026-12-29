@@ -354,8 +354,10 @@ void CoarseSolver::cycle(size_t l) {
 void CoarseSolver::precondition() {
     if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
-    each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
-    if (std::getenv("RG_DIAG_ONLY")) { each(red, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; }); return; }
+    // Initialise every cell, not just red: forward GS reads tall neighbours, and stale z from the previous
+    // CG round would make the preconditioner history-dependent (CG needs a fixed linear operator).
+    each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
+    if (std::getenv("RG_DIAG_ONLY")) { return; }
     if (std::getenv("RG_A_DBG")) {
         double worstDom = 1e300; int worstI = -1; double mnA = 1e300, mxA = -1e300;
         for (int i = 0; i < m; ++i) { double s_ = 0; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) { s_ += a[q]; mnA = std::min(mnA, (double)a[q]); mxA = std::max(mxA, (double)a[q]); } if ((double)a0[i] - s_ < worstDom) { worstDom = (double)a0[i] - s_; worstI = i; } }
