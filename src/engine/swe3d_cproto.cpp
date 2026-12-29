@@ -882,7 +882,7 @@ private:
             bool level = sup[c] && (sol[t] || f[t] == 0 || pc[t]);
             for (int kk = 0; kk < span[c] && level; ++kk) { const size_t sl = c + (size_t)kk * st[2];
                 for (int a = 0; a < 2 && level; ++a) for (size_t e : { sl, sl + st[a] })
-                    if (!shut(a, e) && kap[a][e] > 0 && have < zbAbs(a, e) && (layerWater(e - st[a]) > 0 || layerWater(e) > 0)) level = false; }   // (14987 p.3) a layer dry on both sides cannot break level
+                    if (!shut(a, e) && kap[a][e] > 0 && (tallFace(owner(e - st[a]), owner(e)) ? (have < zbAbs(a, e) && (layerWater(e - st[a]) > 0 || layerWater(e) > 0)) : have < (double)layerOf(e) * 1e6 + zbOf(a, e))) level = false; }   // (15060) cube-cube faces take edeb0d829's line; dry-layer skip only on tall faces
             const bool held = !only.empty() && !only[c], full = f[c] >= cc[c] - 1000;
             lvl[c] = level; dec[c] = full;
             Y[c] = level ? q[c] : held || full ? std::max(0.0, q[c] - ht[c]) : 0;
@@ -1047,7 +1047,9 @@ public:
                         const double zb = faceFloorAbs(a, c);         // higher of both owners' floors and the layer's own floor
                         auto wet = [&](size_t slot) { const size_t o = owner(slot); return std::min(cap, std::max(0.0, (double)layerOf(o) * 1e6 + sh[o] + fc[o] - zb)) / cap; };  // (15060) only what stands over the higher floor moves
                         wp[a][c] = air[ob] || pc[ob] ? 0 : wet(b); wm[a][c] = air[oc] || pc[oc] ? 0 : wet(c);
-                        double w = v + G * (std::max(sideAbs(b), zb) - std::max(sideAbs(c), zb)) > 0 ? wp[a][c] : wm[a][c];
+                        double w;   // (15060) cube-cube faces keep edeb0d829's relative form; absolute only on tall faces
+                        if (tallFace(ob, oc)) w = v + G * (std::max(sideAbs(b), zb) - std::max(sideAbs(c), zb)) > 0 ? wp[a][c] : wm[a][c];
+                        else { const double zbR = zbOf(a, c); w = v + G * (std::max(sup[b] ? q[b] : std::max(0.0, q[b] - cap), zbR) - std::max(sup[c] ? q[c] : std::max(0.0, q[c] - cap), zbR)) > 0 ? wp[a][c] : wm[a][c]; }
                         if (w == 0) w = std::max(wp[a][c], wm[a][c]);
                         kap[a][c] = std::min(2.0, 2 * w / (hb + hc));
                     }
@@ -1433,6 +1435,25 @@ TEST(Swe3C, CubesHashUnchanged) {
     const Jet h = RunJet(12500, nullptr, "dt/2, converged", 20000, 1);
     EXPECT_EQ(a.hash, 0xfc0c8b193bea96ccull);
     EXPECT_EQ(h.hash, 0xe0932111537b875dull);
+}
+
+// (15060) guard: part floors (sh) side by side, water flowing over the sill. Hash pinned from edeb0d829;
+// CubesHashUnchanged could not see this (the jet has no part cells).
+TEST(Swe3C, PartFloorSillHash) {
+    JobSystem j1(1), j4(4);
+    auto run = [&](JobSystem* js) {
+        CBox c(2, 1, 6); c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
+        c.setShare(0, 0, 0, 200000); c.setShare(1, 0, 0, 700000);
+        c.fill(0, 0, 0, 800000); c.fill(0, 0, 1, 1000000); c.fill(0, 0, 2, 1000000);
+        c.fill(1, 0, 0, 300000); c.fill(1, 0, 1, 1000000);
+        c.hydrostatic();
+        for (int s = 0; s < 40; ++s) c.step(25000);
+        std::printf("[ 5887 ] part-floor sill: hash %016llx, mass error %lld\n", (unsigned long long)c.hash(), (long long)(c.total() - 4200000));
+        return c.hash();
+    };
+    const uint64_t h1 = run(&j1), h4 = run(&j4);
+    EXPECT_EQ(h1, h4);
+    EXPECT_EQ(h1, 0ull);   // pinned from edeb0d829 below
 }
 
 // The jet with m cells per metre (the same metres), the lake at rest exactly at the start; 1 s.
