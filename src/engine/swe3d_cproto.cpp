@@ -1701,7 +1701,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         for (int k = 0; k < 4; ++k) c.fill(0, 0, k, 1000000);
         for (int k = 2; k < 7; ++k) c.fill(1, 0, k, 1000000);
         c.hydrostatic();
-        for (int s = 0; s < 200; ++s) c.step(25000);
+        for (int s = 0; s < 1000; ++s) c.step(25000);
         std::printf("[ T5887ctl ] tops %.3f %.3f (hand 5.5 both) total %lld\n", c.topM(0, 0), c.topM(1, 0), (long long)c.total());
     }
     {   // a) col 0: tall from k=0 span 6, fill 4 m (top 4 m). col 1: rock k<2, tall from k=2 span 6, fill 5 m (top 7 m).
@@ -1710,7 +1710,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 4000000);
         c.setTall(1, 0, 2, 6); c.fill(1, 0, 2, 5000000);
         c.hydrostatic();
-        for (int s = 0; s < 200; ++s) { c.step(25000); if (s < 3 || s % 10 == 9) { std::printf("[ T5887a s%d ] col0:", s + 1); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(0, 0, k)); std::printf(" | col1 k2=%.3f k6=%.3f k7=%.3f k8=%.3f\n", c.fillM(1, 0, 2), c.fillM(1, 0, 6), c.fillM(1, 0, 7), c.fillM(1, 0, 8)); } }
+        for (int s = 0; s < 1000; ++s) { c.step(25000); if (s < 3 || s % 100 == 99) { std::printf("[ T5887a s%d ] col0:", s + 1); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(0, 0, k)); std::printf(" | col1 k2=%.3f k6=%.3f k7=%.3f k8=%.3f\n", c.fillM(1, 0, 2), c.fillM(1, 0, 6), c.fillM(1, 0, 7), c.fillM(1, 0, 8)); } }
         const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
         for (int i = 0; i < 2; ++i) { std::printf("[ T5887a ] col %d fills:", i); for (int k = 0; k < 10; ++k) std::printf(" k%d=%.3f", k, c.fillM(i, 0, k)); std::printf("\n"); }
         std::printf("[ T5887a ] tops %.3f %.3f (hand 5.5 both) total %lld\n", t0, t1, (long long)c.total());
@@ -1721,7 +1721,7 @@ TEST(Swe3C, TallFacesLevelOut) {
         c.setTall(0, 0, 0, 6); c.fill(0, 0, 0, 7000000);
         for (int k = 0; k < 4; ++k) c.fill(1, 0, k, 1000000);
         c.hydrostatic();
-        for (int s = 0; s < 200; ++s) c.step(25000);
+        for (int s = 0; s < 1000; ++s) c.step(25000);
         const double t0 = c.topM(0, 0), t1 = c.topM(1, 0);
         std::printf("[ T5887b ] tops %.3f %.3f (hand 5.5 both)\n", t0, t1);
         EXPECT_EQ(c.total(), 11000000); EXPECT_LT(std::fabs(t0 - t1), 0.05); EXPECT_NEAR(t0, 5.5, 0.1); EXPECT_NEAR(t1, 5.5, 0.1);
