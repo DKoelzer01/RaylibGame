@@ -79,6 +79,9 @@ template <class F> double CoarseSolver::sum(const F& fn) {
 }
 
 void CoarseSolver::setup(const CoarseSystem& s) {
+    hasTall = false;
+    if (!s.span.empty()) for (size_t c = 0; c < s.size(); ++c) if (s.on[c] && s.span[c] > 1) hasTall = true;
+    if (!hasTall) { setup6(s); return; }   // (15115) no tall cell: the old six-slot path
     const size_t st[3] = { s.stride(0), s.stride(1), s.stride(2) };
     cellOf.clear(); nodeOf.assign(s.size(), -1); hasTall = false;
     std::vector<int> blk;
@@ -187,6 +190,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
 }
 
 void CoarseSolver::load(const CoarseSystem& s) {
+    if (!hasTall) { load6(s); return; }
     cap = s.cap;
     const size_t st[3] = { s.stride(0), s.stride(1), s.stride(2) };
     htNode.assign(m, cap);
@@ -220,6 +224,7 @@ void CoarseSolver::load(const CoarseSystem& s) {
 
 // Leftovers at y (pt: what the face above feels); weights: also every slot's slope into a. Returns the worst.
 double CoarseSolver::evaluate(const std::vector<double>& y, const std::vector<double>& pt, std::vector<double>& out, bool weights) {
+    if (!hasTall) return evaluate6(y, pt, out, weights);
     const int parts = (m + kChunk - 1) / kChunk;
     team.run(parts, [&](int ch) {
         double worst = 0;
@@ -243,6 +248,7 @@ double CoarseSolver::evaluate(const std::vector<double>& y, const std::vector<do
 
 // The linear system at Y: cells on their bound out, slopes of this piece in; then the blocks' sums.
 void CoarseSolver::linearise() {
+    if (!hasTall) { linearise6(); return; }
     const double t0 = NowMs();
     auto brim = [&](int i) { return lv[i] && (Y[i] > htNode[i] || (Y[i] == htNode[i] && r[i] > 0)); };          // full to the cell's top: holds no more, pushes on the face above
     each(0, m, [&](int from, int to) { for (int i = from; i < to; ++i) act[i] = Y[i] > lo[i] || r[i] > 0; });
@@ -294,6 +300,7 @@ void CoarseSolver::linearise() {
 }
 
 void CoarseSolver::factor() {
+    if (!hasTall) { factor6(); return; }
     chol.clear();
     if (L.empty() || L.back().n > kDense || L.back().n == 0) return;
     const Level& C = L.back(); const int n = C.n;
@@ -309,6 +316,7 @@ void CoarseSolver::factor() {
 
 // L[l].x = about A^-1 L[l].b, the same forwards and backwards (conjugate gradients need that)
 void CoarseSolver::cycle(size_t l) {
+    if (!hasTall) { cycle6(l); return; }
     Level& C = L[l];
     if (l + 1 == L.size() && !chol.empty()) {
         const int n = C.n;
@@ -333,6 +341,7 @@ void CoarseSolver::cycle(size_t l) {
 
 // z = about A^-1 res
 void CoarseSolver::precondition() {
+    if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
     each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     gs(red, m);
@@ -353,6 +362,7 @@ void CoarseSolver::precondition() {
 }
 
 CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
+    if (!hasTall) return solve6(s, tol);
     CoarseStats out;
     const double t0 = NowMs();
     load(s);
@@ -435,6 +445,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
 
 // One cell solved exactly, the others held (the prototype's relaxFixed)
 double CoarseSolver::relaxOne(int i, double omega) {
+    if (!hasTall) return relaxOne6(i, omega);
     thread_local std::vector<double> S;   // (15115) one work array per thread, not one heap vector per cell
     S.assign(faCnt[i], 0);
     for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) S[q - faBeg[i]] = faSlot[q].t0 + faSlot[q].g * (faA[q] == 2 && faBehind[q] ? P[faNb[q]] : Y[faNb[q]]);
@@ -471,6 +482,7 @@ double CoarseSolver::relaxOne(int i, double omega) {
 }
 
 int CoarseSolver::sweep(CoarseSystem& s, double tol, int mostSweeps, bool overRelax, double& left) {
+    if (!hasTall) return sweep6(s, tol, mostSweeps, overRelax, left);
     load(s);
     const double rho = std::cos(3.14159265358979 / (2 * s.nz + 1)), rho2 = rho * rho;
     double omega = 1; int n = 0;
@@ -488,6 +500,373 @@ int CoarseSolver::sweep(CoarseSystem& s, double tol, int mostSweeps, bool overRe
     return n;
 }
 
+
+
+// (15115) the six-slot path, kept for boxes without a tall cell; the face-list versions above run when hasTall.
+void CoarseSolver::setup6(const CoarseSystem& s) {
+    const size_t st[3] = { s.stride(0), s.stride(1), s.stride(2) };
+    cellOf.clear(); nodeOf.assign(s.size(), -1);
+    std::vector<int> blk;
+    for (int colour = 0; colour < 2; ++colour) {
+        for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) {
+            size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + 1 + ((j + k + colour) & 1);
+            for (int i = (j + k + colour) & 1; i < s.nx; i += 2, c += 2) if (s.on[c]) { nodeOf[c] = (int)cellOf.size(); cellOf.push_back((int)c); blk.push_back(i | j << 10 | k << 20); }
+        }
+        if (colour == 0) red = (int)cellOf.size();
+    }
+    m = (int)cellOf.size();
+    nb.assign((size_t)m * 6, m); map0.assign(m, -1);
+    std::vector<uint8_t> joined((size_t)m * 6, 0);
+    for (int i = 0; i < m; ++i) for (int a = 0; a < 3; ++a) {
+        const size_t c = cellOf[i], e = c + st[a];
+        if (s.g[a][c] > 0 && nodeOf[c - st[a]] >= 0) { nb[i * 6 + 2 * a] = nodeOf[c - st[a]]; joined[i * 6 + 2 * a] = s.up[a][c] > 0 || s.dn[a][c] > 0; }
+        if (s.g[a][e] > 0 && nodeOf[e] >= 0) { nb[i * 6 + 2 * a + 1] = nodeOf[e]; joined[i * 6 + 2 * a + 1] = s.up[a][e] > 0 || s.dn[a][e] > 0; }
+    }
+    for (auto* v : { &f, &cc, &lo, &r, &rn }) v->assign(m, 0);
+    for (auto* v : { &Y, &P, &Yn, &Pn }) v->assign(m + 1, 0);
+    for (auto* v : { &a0, &ex, &inv }) v->assign(m, 0);
+    for (auto* v : { &d, &z, &p, &Ap, &res }) v->assign(m + 1, 0);
+    a.resize((size_t)m * 6); aNew.resize((size_t)m * 6); first = true; slot.resize((size_t)m * 6);   // all written before they are read
+    lv.assign(m, 0); act.assign(m + 1, 0);
+    part.assign(m / kChunk + 2, 0);
+
+    // blocks: cells of one 2x2x2 cube that faces join; two parts of one cube never touch, so cube parity colours every level
+    L.clear();
+    auto coarsen = [&](int n, const std::vector<int>& at, auto&& neighbours, std::vector<int>& map, std::vector<int>& to, size_t entries) {
+        Level C;
+        std::vector<int> stack, colour, cb;
+        map.assign(n, -1);
+        auto cube = [&](int i) { return (at[i] >> 1 & 0x1ff) | (at[i] >> 11 & 0x1ff) << 10 | (at[i] >> 21 & 0x1ff) << 20; };
+        for (int i = 0; i < n; ++i) {
+            if (map[i] >= 0) continue;
+            bool any = false; neighbours(i, [&](int, size_t) { any = true; });
+            if (!any) continue;                          // joined to nothing: the sweeps solve it alone
+            const int id = (int)cb.size(), q = cube(i);
+            cb.push_back(q); colour.push_back(((q & 0x3ff) + (q >> 10 & 0x3ff) + (q >> 20)) & 1);
+            map[i] = id; stack.assign(1, i);
+            while (!stack.empty()) { const int u = stack.back(); stack.pop_back(); neighbours(u, [&](int v, size_t) { if (map[v] < 0 && cube(v) == q) { map[v] = id; stack.push_back(v); } }); }
+        }
+        if (!splitBlocks) {                             // (test only) one block a cube, rock or not
+            std::vector<std::pair<int, int>> by; for (int i = 0; i < (int)cb.size(); ++i) by.push_back({ cb[i], i });
+            std::sort(by.begin(), by.end());
+            std::vector<int> ren(cb.size()); std::vector<int> cb2, co2;
+            for (size_t i = 0; i < by.size(); ++i) { if (i == 0 || by[i].first != by[i - 1].first) { cb2.push_back(by[i].first); co2.push_back(colour[by[i].second]); } ren[by[i].second] = (int)cb2.size() - 1; }
+            for (int& v : map) if (v >= 0) v = ren[v];
+            cb = cb2; colour = co2;
+        }
+        C.n = (int)cb.size();
+        std::vector<int> ren(C.n); int at0 = 0;
+        for (int w = 0; w < 2; ++w) { for (int i = 0; i < C.n; ++i) if (colour[i] == w) ren[i] = at0++; if (w == 0) C.red = at0; }
+        C.blk.resize(C.n); for (int i = 0; i < C.n; ++i) C.blk[ren[i]] = cb[i];
+        C.childPtr.assign(C.n + 1, 0);
+        for (int& v : map) if (v >= 0) { v = ren[v]; ++C.childPtr[v + 1]; }
+        for (int i = 0; i < C.n; ++i) C.childPtr[i + 1] += C.childPtr[i];
+        C.child.resize(C.childPtr[C.n]);
+        { std::vector<int> w(C.childPtr.begin(), C.childPtr.end() - 1); for (int i = 0; i < n; ++i) if (map[i] >= 0) C.child[w[map[i]]++] = i; }
+        to.assign(entries, -1); C.ptr.assign(C.n + 1, 0);
+        std::vector<int> seen(C.n, -1);
+        for (int I = 0; I < C.n; ++I) {
+            const int from = (int)C.col.size();
+            for (int q = C.childPtr[I]; q < C.childPtr[I + 1]; ++q) neighbours(C.child[q], [&](int v, size_t e) {
+                const int J = map[v];
+                if (J == I) return;
+                if (seen[J] < from) { seen[J] = (int)C.col.size(); C.col.push_back(J); }
+                to[e] = seen[J];
+            });
+            C.ptr[I + 1] = (int)C.col.size();
+        }
+        C.val.assign(C.col.size(), 0); for (auto* v : { &C.ex, &C.inv, &C.x, &C.b, &C.r }) v->assign(C.n, 0);
+        L.push_back(std::move(C));
+    };
+    coarsen(m, blk, [&](int i, auto&& fn) { for (int q = i * 6; q < i * 6 + 6; ++q) if (joined[q]) fn(nb[q], (size_t)q); }, map0, to0, (size_t)m * 6);
+    while (L.back().n > kDense && L.size() < 9) {
+        const size_t l = L.size() - 1;
+        std::vector<int> map, to;
+        const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
+        coarsen(L[l].n, at, [&](int i, auto&& fn) { for (int q = ptr[i]; q < ptr[i + 1]; ++q) fn(col[q], (size_t)q); }, map, to, col.size());
+        L[l].map = map; L[l].to = to;
+        if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
+    }
+    if (L.back().n > kDense) L.back().map.clear();
+}
+
+void CoarseSolver::load6(const CoarseSystem& s) {
+    cap = s.cap;
+    const size_t st[3] = { s.stride(0), s.stride(1), s.stride(2) };
+    each(0, m, [&](int from, int to) {
+        for (int i = from; i < to; ++i) {
+            const size_t c = cellOf[i];
+            f[i] = s.f[c]; cc[i] = s.cc[c]; lv[i] = s.lvl[c]; lo[i] = s.lvl[c] ? s.sh[c] : 0; Y[i] = std::max(lo[i], s.Y[c]); P[i] = lv[i] ? std::max(0.0, Y[i] - cap) : Y[i];
+            for (int a_ = 0; a_ < 3; ++a_) {
+                const size_t b = c - st[a_], e = c + st[a_];
+                Slot& x = slot[i * 6 + 2 * a_]; Slot& w = slot[i * 6 + 2 * a_ + 1];
+                x = { s.s0[a_][c], (float)s.g[a_][c], (float)s.up[a_][c], (float)s.dn[a_][c], 0 };
+                w = { -s.s0[a_][e], (float)s.g[a_][e], (float)s.dn[a_][e], (float)s.up[a_][e], 0 };
+                if (nb[i * 6 + 2 * a_] == m && x.g > 0) x.t0 += x.g * (a_ == 2 && s.lvl[b] ? std::max(0.0, s.Y[b] - cap) : s.Y[b]);   // a cell not solved: its Y is a number
+                if (nb[i * 6 + 2 * a_ + 1] == m && w.g > 0) w.t0 += w.g * s.Y[e];
+            }
+        }
+    });
+}
+
+double CoarseSolver::evaluate6(const std::vector<double>& y, const std::vector<double>& pt, std::vector<double>& out, bool weights) {
+    const int parts = (m + kChunk - 1) / kChunk;
+    team.run(parts, [&](int ch) {
+        double worst = 0;
+        for (int i = ch * kChunk, to = std::min(m, (ch + 1) * kChunk); i < to; ++i) {
+            const Slot* s = &slot[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; float* w = &aNew[(size_t)i * 6];
+            double rr = f[i] - (lv[i] ? std::min(y[i] - lo[i], cc[i]) : cc[i]);
+            for (int q = 0; q < 6; ++q) {
+                const double t = s[q].t0 + s[q].g * ((q == 4 ? pt[n[q]] : y[n[q]]) - (q == 5 ? pt[i] : y[i]));
+                const double k = t > 0 || (t == 0 && (q & 1)) ? s[q].in : s[q].out;            // at 0 both sides must pick the same
+                rr += t * k;
+                if (weights) w[q] = (float)(s[q].g * k);
+            }
+            out[i] = rr;
+            worst = std::max(worst, y[i] <= lo[i] && rr < 0 ? 0 : std::fabs(rr));
+        }
+        part[ch] = worst;
+    });
+    double worst = 0; for (int c = 0; c < parts; ++c) worst = std::max(worst, part[c]);
+    return worst;
+}
+
+void CoarseSolver::linearise6() {
+    const double t0 = NowMs();
+    auto brim = [&](int i) { return lv[i] && (Y[i] > cap || (Y[i] == cap && r[i] > 0)); };          // full to the cube's top: holds no more, pushes on the face above
+    each(0, m, [&](int from, int to) { for (int i = from; i < to; ++i) act[i] = Y[i] > lo[i] || r[i] > 0; });
+    const int parts = (m + kChunk - 1) / kChunk;
+    team.run(parts, [&](int ch) {
+        int any = 0;
+        for (int i = ch * kChunk, to = std::min(m, (ch + 1) * kChunk); i < to; ++i) {
+            const int* n = &nb[(size_t)i * 6];
+            float w[6], e = 0, sum_ = 0;
+            if (act[i]) {
+                const bool top = brim(i);
+                e = lv[i] && !top ? 1 : 0;
+                for (int q = 0; q < 6; ++q) w[q] = aNew[(size_t)i * 6 + q];
+                if (lv[i] && !top) w[5] = 0;
+                for (int q = 0; q < 6; ++q) if (!act[n[q]] || (q == 4 && lv[n[q]] && !brim(n[q]))) { e += w[q]; w[q] = 0; } else sum_ += w[q];
+            } else for (float& v : w) v = 0;
+            any += ex[i] != e || std::memcmp(w, &a[(size_t)i * 6], sizeof w) != 0;
+            std::memcpy(&a[(size_t)i * 6], w, sizeof w);
+            ex[i] = e; a0[i] = e + sum_; inv[i] = a0[i] > 1e-12f ? 1 / a0[i] : 0;
+        }
+        part[ch] = any;
+    });
+    for (int c = 0; c < parts; ++c) changedSince += (int)part[c];
+    if (!first && changedSince <= stale * m) { refresh += NowMs() - t0; return; }                                                   
+    ++refreshes; first = false; changedSince = 0;
+    for (size_t l = 0; l < L.size(); ++l) {
+        Level& C = L[l];
+        const std::vector<int>& to_ = l == 0 ? to0 : L[l - 1].to;
+        each(0, C.n, [&](int from, int to) {
+            for (int I = from; I < to; ++I) {
+                for (int q = C.ptr[I]; q < C.ptr[I + 1]; ++q) C.val[q] = 0;
+                float e = 0;
+                for (int h = C.childPtr[I]; h < C.childPtr[I + 1]; ++h) {
+                    const int c = C.child[h];
+                    if (l == 0) { e += ex[c]; for (int q = c * 6; q < c * 6 + 6; ++q) if (to_[q] >= 0) C.val[to_[q]] += a[q]; }
+                    else { const Level& F = L[l - 1]; e += F.ex[c]; for (int q = F.ptr[c]; q < F.ptr[c + 1]; ++q) if (to_[q] >= 0) C.val[to_[q]] += F.val[q]; }
+                }
+                float dg = e; for (int q = C.ptr[I]; q < C.ptr[I + 1]; ++q) dg += C.val[q];
+                C.ex[I] = e; C.inv[I] = dg > 1e-12f ? 1 / dg : 0;
+            }
+        });
+    }
+    factor();
+    refresh += NowMs() - t0;
+}
+
+void CoarseSolver::factor6() {
+    chol.clear();
+    if (L.empty() || L.back().n > kDense || L.back().n == 0) return;
+    const Level& C = L.back(); const int n = C.n;
+    chol.assign((size_t)n * n, 0); cholInv.assign(n, 0); cholX.assign(n, 0);
+    std::vector<double> dg(n);
+    for (int i = 0; i < n; ++i) { dg[i] = C.ex[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) dg[i] += C.val[q]; chol[i * n + i] = dg[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) if (C.col[q] < i) chol[i * n + C.col[q]] = -C.val[q]; }
+    for (int j = 0; j < n; ++j) {
+        double v = chol[j * n + j]; for (int k = 0; k < j; ++k) v -= chol[j * n + k] * chol[j * n + k];
+        cholInv[j] = v > 1e-10 * dg[j] && v > 0 ? 1 / std::sqrt(v) : 0;                               // a room shut on all sides: one value free, held at 0
+        for (int i = j + 1; i < n; ++i) { double w = chol[i * n + j]; for (int k = 0; k < j; ++k) w -= chol[i * n + k] * chol[j * n + k]; chol[i * n + j] = w * cholInv[j]; }
+    }
+}
+
+void CoarseSolver::cycle6(size_t l) {
+    Level& C = L[l];
+    if (l + 1 == L.size() && !chol.empty()) {
+        const int n = C.n;
+        for (int i = 0; i < n; ++i) { double w = C.b[i]; for (int k = 0; k < i; ++k) w -= chol[i * n + k] * cholX[k]; cholX[i] = w * cholInv[i]; }
+        for (int i = n; i-- > 0;) { double w = cholX[i]; for (int k = i + 1; k < n; ++k) w -= chol[k * n + i] * cholX[k]; cholX[i] = w * cholInv[i]; C.x[i] = (float)cholX[i]; }
+        return;
+    }
+    auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.x[i] = w * C.inv[i]; } }); };
+    each(0, C.red, [&](int u, int v) { for (int i = u; i < v; ++i) C.x[i] = C.b[i] * C.inv[i]; });
+    gs(C.red, C.n);
+    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.red); gs(C.red, C.n); } for (int t = 0; t < 8; ++t) { gs(C.red, C.n); gs(0, C.red); } gs(0, C.red); return; }
+    Level& N = L[l + 1]; const float ov = (float)over;
+    for (int t = 0; t < cycleTimes; ++t) {
+        if (t > 0) { gs(0, C.red); gs(C.red, C.n); }
+        each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.r[i] = C.inv[i] > 0 ? w - C.x[i] / C.inv[i] : 0; } });
+        each(0, N.n, [&](int u, int v) { for (int I = u; I < v; ++I) { float w = 0; for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) w += C.r[N.child[h]]; N.b[I] = w; } });
+        cycle(l + 1);
+        each(0, C.red, [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
+        gs(C.red, C.n); gs(0, C.red);
+    }
+}
+
+void CoarseSolver::precondition6() {
+    auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { const float* w = &a[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; z[i] = (res[i] + w[0] * z[n[0]] + w[1] * z[n[1]] + w[2] * z[n[2]] + w[3] * z[n[3]] + w[4] * z[n[4]] + w[5] * z[n[5]]) * inv[i]; } }); };
+    each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
+    gs(red, m);
+    if (!L.empty() && L[0].n > 0) {
+        Level& N = L[0]; const float ov = (float)over;
+        // black cells are exact now, red ones miss just what the black ones gave
+        each(0, N.n, [&](int u, int v) {
+            for (int I = u; I < v; ++I) {
+                float s = 0;
+                for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) { const int i = N.child[h]; if (i >= red) break; const float* w = &a[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; for (int q = 0; q < 6; ++q) s += w[q] * z[n[q]]; }
+                N.b[I] = s;
+            }
+        });
+        cycle(0);
+        each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) if (map0[i] >= 0 && inv[i] > 0) z[i] += ov * N.x[map0[i]]; });
+    }
+    gs(red, m); gs(0, red);
+}
+
+CoarseStats CoarseSolver::solve6(CoarseSystem& s, double tol) {
+    CoarseStats out;
+    const double t0 = NowMs();
+    load(s);
+    const double t1 = NowMs();
+    refresh = 0; refreshes = 0;
+    double worst = evaluate(Y, P, r, true);
+    out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
+    double least = worst;
+    int dared = 0; bool careful = false;
+    for (; worst > tol && out.steps < 60; ++out.steps) {
+        linearise();
+        const double t2 = NowMs();
+        each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
+        const double stop = std::max(0.3 * tol, inner * worst);
+        double rz = 0;
+        for (int it = 0; it < 100; ++it) {
+            precondition();
+            const double rz1 = sum([&](int i) { return (double)res[i] * z[i]; });
+            if (!(rz1 > 0)) break;
+            const double beta = it == 0 ? 0 : rz1 / rz;
+            rz = rz1;
+            // the cycle ends with the red cells solved, so A z is res there: only the black half is worked out
+            const double pAp = sum([&](int i) {
+                float az = res[i];
+                if (i >= red) { const float* w = &a[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6]; az = a0[i] * z[i] - (w[0] * z[n[0]] + w[1] * z[n[1]] + w[2] * z[n[2]] + w[3] * z[n[3]] + w[4] * z[n[4]] + w[5] * z[n[5]]); }
+                p[i] = it == 0 ? z[i] : z[i] + (float)beta * p[i]; Ap[i] = it == 0 ? az : az + (float)beta * Ap[i];
+                return (double)p[i] * Ap[i];
+            });
+            if (!(pAp > 0)) break;
+            const double al = rz / pAp;
+            ++out.rounds;
+            if (most([&](int i) { d[i] += (float)al * p[i]; res[i] -= (float)al * Ap[i]; return (double)std::fabs(res[i]); }) <= stop) break;
+        }
+        const double t3 = NowMs(); out.linearMs += t3 - t2;
+        const double g0 = sum([&](int i) { return r[i] * d[i]; });
+        double t = 1, now = 0;
+        bool took = false, back = false;
+        for (int h = 0; h < 12; ++h) {
+            each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { Yn[i] = std::max(lo[i], Y[i] + t * d[i]); Pn[i] = lv[i] ? std::max(0.0, Yn[i] - cap) : Yn[i]; } });
+            now = evaluate(Yn, Pn, rn, true);
+            const double g1 = sum([&](int i) { return rn[i] * (Yn[i] - Y[i]); });
+            if (g1 >= 0 || now <= tol || now <= 0.5 * least) { took = true; if (h == 0) careful = false; if (dared) ++out.dares; dared = 0; break; }   // the function cannot have risen; or half the least leftover so far (can happen only so often)
+            // One-way faces (water may enter a falling column, not leave it) open and shut together: a cut step stops at the first of
+            // them, a full one lands on the right set. So go on from the full step, up to `dare` times, and compare with where that began.
+            if (h == 0 && !careful && dare > 0) {
+                if (dared == 0) { Yref = Y; took = true; dared = 1; break; }
+                if (sum([&](int i) { return rn[i] * (Yn[i] - Yref[i]); }) >= 0) { took = true; dared = 0; ++out.dares; break; }
+                if (dared < dare) { took = true; ++dared; break; }
+                back = true; break;
+            }
+            ++out.halvings;
+            t *= std::min(0.8, std::max(0.1, g0 > 0 ? g0 / (g0 - g1 / t) : 0.5));
+        }
+        if (trace) {
+            int bound = 0, turned = 0, freed = 0, brimmed = 0, landed = 0; double far = 0;
+            for (int i = 0; i < m; ++i) {
+                bound += !act[i]; landed += act[i] && Y[i] + d[i] < lo[i]; far = std::max(far, std::fabs((double)d[i])); freed += Yn[i] > lo[i] && Y[i] <= lo[i];
+                brimmed += lv[i] && (Yn[i] > cap) != (Y[i] > cap);
+                for (int q = 1; q < 6; q += 2) if (nb[(size_t)i * 6 + q] < m) {
+                    const Slot& w = slot[(size_t)i * 6 + q]; const int e = nb[(size_t)i * 6 + q];
+                    auto T = [&](const std::vector<double>& y, const std::vector<double>& pt) { return w.t0 + w.g * (y[e] - (q == 5 ? pt[i] : y[i])) > 0; };
+                    turned += w.in != w.out && T(Y, P) != T(Yn, Pn);
+                }
+            }
+            std::printf("  step %2d: leftover %.4g -> %.4g um, part %.4g, cg so far %d, on their bound %d, sent below it %d, freed %d, brim crossed %d, faces turned %d, longest change %.4g um, g0 %.3g\n", out.steps + 1, worst, now, took ? t : 0, out.rounds, bound, landed, freed, brimmed, turned, far, g0);
+        }
+        if (back) {                                      // no luck: back to where it began, cut steps from there until a full one holds
+            Y = Yref; each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) P[i] = lv[i] ? std::max(0.0, Y[i] - cap) : Y[i]; });
+            worst = evaluate(Y, P, r, true); dared = 0; careful = true; ++out.backs; out.checkMs += NowMs() - t3; continue;
+        }
+        out.checkMs += NowMs() - t3; least = std::min(least, now);
+        if (took) { Y.swap(Yn); P.swap(Pn); r.swap(rn); worst = now; continue; }
+        for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
+        worst = evaluate(Y, P, r, true);
+    }
+    for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
+    out.left = worst; out.ok = worst <= tol; out.loadMs = t1 - t0; out.solveMs = NowMs() - t1; out.refreshMs = refresh; out.refreshes = refreshes;
+    return out;
+}
+
+double CoarseSolver::relaxOne6(int i, double omega) {
+    const Slot* s = &slot[(size_t)i * 6]; const int* n = &nb[(size_t)i * 6];
+    double S[6];
+    for (int q = 0; q < 6; ++q) S[q] = s[q].t0 + s[q].g * (q == 4 ? P[n[q]] : Y[n[q]]);
+    auto eval = [&](double y, double& slope) {
+        double rr = f[i] - (lv[i] ? std::min(y - lo[i], cc[i]) : cc[i]);
+        slope = lv[i] && y < cap ? -1 : 0;
+        for (int q = 0; q < 6; ++q) {
+            const bool top = q == 5 && lv[i];
+            const double t = S[q] - s[q].g * (top ? std::max(0.0, y - cap) : y), w = t > 0 || (t == 0 && (q & 1)) ? s[q].in : s[q].out;
+            rr += t * w;
+            if (!top || y >= cap) slope -= s[q].g * w;
+        }
+        return rr;
+    };
+    const double y0 = Y[i];
+    double y = y0, first = 0;
+    for (int it = 0; it < 24; ++it) {
+        double sl; const double rr = eval(y, sl);
+        if (it == 0) first = y <= lo[i] && rr < 0 ? 0 : std::fabs(rr);
+        if (std::fabs(rr) < 1e-3 || (y <= lo[i] && rr < 0)) break;
+        const double to = sl < -1e-12 ? y - rr / sl : rr > 0 ? 1e18 : -1e18;
+        double stop = rr > 0 ? 1e18 : lo[i];
+        auto bend = [&](double v) { if (rr > 0 && v > y && v < stop) stop = v; if (rr < 0 && v < y && v > stop) stop = v; };
+        if (lv[i]) bend(cap);
+        for (int q = 0; q < 6; ++q) if (s[q].g > 0) { const double v = S[q] / s[q].g; if (q == 5 && lv[i]) { if (v > 0) bend(cap + v); } else bend(v); }
+        if (rr > 0) { if (to > stop) y = stop + 1e-3; else if (to > 1e17) break; else y = to; }
+        else y = to < stop ? std::max(lo[i], stop - 1e-3) : to;
+    }
+    const double brim = lv[i] ? cap : 0;
+    if (y0 > brim && y > brim && omega != 1) y = std::max(brim, y0 + omega * (y - y0));
+    Y[i] = y; P[i] = lv[i] ? std::max(0.0, y - cap) : y;
+    return first;
+}
+
+int CoarseSolver::sweep6(CoarseSystem& s, double tol, int mostSweeps, bool overRelax, double& left) {
+    load(s);
+    const double rho = std::cos(3.14159265358979 / (2 * s.nz + 1)), rho2 = rho * rho;
+    double omega = 1; int n = 0;
+    for (left = 1e300; n < mostSweeps && left > tol; ++n) {
+        left = 0;
+        for (int w = 0; w < 2; ++w) {
+            const int from = w ? red : 0, to = w ? m : red, parts = (to - from + kChunk - 1) / kChunk;
+            team.run(parts, [&](int c) { double v = 0; for (int i = from + c * kChunk; i < std::min(to, from + (c + 1) * kChunk); ++i) v = std::max(v, relaxOne(i, omega)); part[c] = v; });
+            for (int c = 0; c < parts; ++c) left = std::max(left, part[c]);
+            if (overRelax) omega = n == 0 && w == 0 ? 1 / (1 - rho2 / 2) : 1 / (1 - rho2 * omega / 4);
+        }
+    }
+    for (int i = 0; i < m; ++i) s.Y[cellOf[i]] = Y[i];
+    return n;
+}
 void CoarseSolver::applyA(const std::vector<double>& v, std::vector<double>& out) const {
     out.assign(m, 0);
     for (int i = 0; i < m; ++i) { double s_ = 0; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faNb[q] < m) s_ += a[q] * v[faNb[q]]; out[i] = a0[i] * v[i] - s_; }

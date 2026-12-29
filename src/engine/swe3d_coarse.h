@@ -90,7 +90,9 @@ private:
         std::vector<float> val, ex, inv, x, b, r;     // the linear part only corrects: the leftover itself is always taken in doubles
     };
     int m = 0, red = 0, tallFrom = 0; bool hasTall = false;
-    std::vector<int> cellOf, nodeOf;                   // nodeOf: bottom slot -> node, -1 otherwise
+    std::vector<int> cellOf, nodeOf, nb;               // nb: 6 a cell, m = none (six-slot path only)
+    std::vector<Slot> slot;                            // six-slot path only (15115)
+    // nodeOf: bottom slot -> node, -1 otherwise
     // (#5887 step 4) one face list per node (cubes: 6 entries, behind then ahead per axis; tall: one per layer slot)
     std::vector<int> faBeg, faCnt, faNb, faA, faF;     // faNb: neighbour node, m = none; faF: the face's ahead slot
     std::vector<uint8_t> faBehind, faJoined;
@@ -115,6 +117,17 @@ private:
     void cycle(size_t l);
     void precondition();
     double relaxOne(int i, double omega);
+    // (15115) six-slot path, boxes without a tall cell (setup dispatches)
+    void setup6(const CoarseSystem& s);
+    void load6(const CoarseSystem& s);
+    double evaluate6(const std::vector<double>& y, const std::vector<double>& pt, std::vector<double>& out, bool weights);
+    void linearise6();
+    void factor6();
+    void cycle6(size_t l);
+    void precondition6();
+    CoarseStats solve6(CoarseSystem& s, double tol);
+    double relaxOne6(int i, double omega);
+    int sweep6(CoarseSystem& s, double tol, int mostSweeps, bool overRelax, double& left);
 };
 
 } // namespace swe
