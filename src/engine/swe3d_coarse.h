@@ -76,7 +76,7 @@ public:
     int dare = 4;                                      // full steps in a row that may go without proof of descent before the search returns
     bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
-    CoarseStats solve(CoarseSystem& s, double tolUm);  // s must match the last setup(): same cells, no new faces
+    CoarseStats solve(CoarseSystem& s, double tolUm, int maxSteps = 60);  // s must match the last setup(): same cells, no new faces
     // The plain sweeps of the prototype (red-black, one cell exactly, over-relaxed), as reference
     int sweep(CoarseSystem& s, double tolUm, int most, bool overRelax, double& left);
     // (#5887 step 4) relative |x.(Ay) - y.(Ax)| for two fixed vectors on the linearised system
@@ -127,7 +127,7 @@ private:
     void factor6();
     void cycle6(size_t l);
     void precondition6();
-    CoarseStats solve6(CoarseSystem& s, double tol);
+    CoarseStats solve6(CoarseSystem& s, double tol, int maxSteps = 60);
     double relaxOne6(int i, double omega);
     int sweep6(CoarseSystem& s, double tol, int mostSweeps, bool overRelax, double& left);
 };

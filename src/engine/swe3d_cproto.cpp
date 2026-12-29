@@ -892,7 +892,7 @@ private:
         swe::CoarseStats r;
         swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
-            r = coarse->solve(y, coarseTol());   // (15093 p.5) tall cells use the block solve too
+            r = coarse->solve(y, coarseTol(), maxSweeps);   // (15093 p.5) tall cells use the block solve too; (15115) maxSweeps bounds the coarse solve too
         });
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;

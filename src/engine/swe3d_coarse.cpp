@@ -373,8 +373,8 @@ void CoarseSolver::precondition() {
     gs(tallSplit, m); gs(tallFrom, tallSplit); gs(red, tallFrom); gs(0, red);   // backwards
 }
 
-CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
-    if (!hasTall) return solve6(s, tol);
+CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
+    if (!hasTall) return solve6(s, tol, maxSteps);
     CoarseStats out;
     const double t0 = NowMs();
     load(s);
@@ -384,7 +384,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
-    for (; worst > tol && out.steps < 60; ++out.steps) {
+    for (; worst > tol && out.steps < maxSteps; ++out.steps) {
         linearise();
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
@@ -750,7 +750,7 @@ void CoarseSolver::precondition6() {
     gs(red, m); gs(0, red);
 }
 
-CoarseStats CoarseSolver::solve6(CoarseSystem& s, double tol) {
+CoarseStats CoarseSolver::solve6(CoarseSystem& s, double tol, int maxSteps) {
     CoarseStats out;
     const double t0 = NowMs();
     load(s);
@@ -760,7 +760,7 @@ CoarseStats CoarseSolver::solve6(CoarseSystem& s, double tol) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
-    for (; worst > tol && out.steps < 60; ++out.steps) {
+    for (; worst > tol && out.steps < maxSteps; ++out.steps) {
         linearise();
         const double t2 = NowMs();
         each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) { d[i] = 0; res[i] = act[i] && inv[i] > 0 ? (float)r[i] : 0; } });
