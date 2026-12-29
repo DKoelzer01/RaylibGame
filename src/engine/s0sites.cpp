@@ -871,6 +871,11 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     }
     b.river.assign(col.size(), 0);
     for (size_t q = 0; q < col.size(); ++q) b.river[q] = !b.wall[q] && col[q].flow != Flow::None;
+    b.outCross.assign(col.size(), 0);
+    for (size_t q = 0; q < col.size(); ++q)
+        if (!b.wall[q])
+            for (int s = 0; s < 4; ++s)
+                if (col[q].flow == out[s] || col[q].cross == out[s]) b.outCross[q] |= (uint8_t)(1 << s);
     for (int s = 0; open && s < 4; ++s) { // (#6047) an exit for each run of river columns leaving by a side
         const size_t first = b.exits.size();
         for (int p = 1; leaves[s] && p < W - 1; ++p) {
@@ -1729,6 +1734,7 @@ void Site::swapIn(Built b) {
     plainUm = std::move(b.plainUm);
     land = std::move(b.land);
     river = b.river;
+    outCross = b.outCross;
     exits = b.exits;
     basinsStale = true; // the window, and what it wrote to the store
     refloor = again;
@@ -2146,6 +2152,7 @@ bool Site::restoreMotion(Built& b) {
     plainUm = std::move(b.plainUm);
     land = std::move(b.land);
     river = std::move(b.river);
+    outCross = std::move(b.outCross);
     counted.assign(n, 0);
     countedSum = 0;
     for (size_t q = 0; q < n; ++q) {
@@ -2998,9 +3005,10 @@ void Site::evenEdge() {
         const int x = side == swe::West ? 0 : side == swe::East ? W - 1 : p;
         const int y = side == swe::South ? 0 : side == swe::North ? W - 1 : p;
         const size_t q = (size_t)y * W + x;
-        if (wall[q] || river[q]) continue;
+        if (wall[q]) continue; // (#6643) a river column may take back (below), never give
+        if (river[q] && (outCross[q] & (1 << side))) continue; // (#6643) where the river leaves by this side, as on staging
         const int entry = (y + kEdgeReach + (side == swe::North) - (side == swe::South)) * L + x + kEdgeReach + (side == swe::East) - (side == swe::West);
-        const int64_t in = h->columnWaterUm(x, y) + counted[q], 
+        const int64_t in = h->columnWaterUm(x, y) + counted[q],
                       mine = trueUm[q] + counted[q] + (h->boxAt(x, y) < 0 ? h->g.surfaceUm(x, y) - h->g.bedUm(x, y) : in - counted[q]); // (#6092)
         const Outside e = outside(entry);
         // nothing to give, and nothing outside that stands over it
@@ -3014,8 +3022,8 @@ void Site::evenEdge() {
         }
         Basin& b = *basins[(size_t)owner[(size_t)to]];
         const int64_t over = mine - std::max(b.level, e.bed), back = b.level - std::max(mine, e.bed);
-        if (over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
-        else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 });
+        if (!river[q] && over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+        else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 }); // (#6643) a river column takes back, never gives
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
     if (exitUm >= kExitUm) { // all of it, each exit its share of what passed
@@ -4407,6 +4415,69 @@ TEST(S0Sites, ARiverOutsideGivesBackOnlyWhatIsNotItsOwn) {
     for (int t = 0; t < 4000; ++t) s.tick();
     EXPECT_GT(window(), 0);
     river(495000, 530000);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6643) A river column on the window's edge takes water back from a basin outside, but never gives. On staging the
+// ring skipped river columns entirely, so a basin outside poured into the dry columns beside the river instead. The river
+// comes in here (flow West at the east edge); where it leaves, the exit test below takes nothing.
+TEST(S0Sites, ARiverColumnAtTheWindowsEdgeTakesBackButNeverGives) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (i == 127 && j >= 90 && j < 110) {
+            Column c = Ground(4000000, 500000);
+            c.flow = Flow::West;
+            return c;
+        }
+        return i >= 128 ? Ground(4000000, 1500000) : Ground(9000000); // outside flat at the river's bed, standing 1 m over it
+    }));
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
+    for (int t = 0; t < 400; ++t) s.tick();
+    int gained = 0;
+    for (int j = 90; j < 110; ++j) if (s.waterUm(127, j) > 600000) ++gained;
+    EXPECT_GE(gained, 10) << "the edge river columns take back from the outside basin";
+    EXPECT_EQ(s.massErrorUm(), 0);
+    int took = 0;
+    for (int j = 90; j < 110; ++j)
+        for (int i = 128; i < 132; ++i) if (s.takeUm(i, j, 10000000) > 0) ++took; // outside dry again, where visited
+    ASSERT_GE(took, 10) << "the outside basin was visited and emptied";
+    const int64_t before = [&] { int64_t um = 0; for (int j = 90; j < 110; ++j) um += std::max<int64_t>(0, s.waterUm(127, j)); return um; }();
+    for (int t = 0; t < 400; ++t) s.tick();
+    int64_t after = 0;
+    for (int j = 90; j < 110; ++j) after += std::max<int64_t>(0, s.waterUm(127, j));
+    EXPECT_GE(after, before) << "a river column never gives to the ring";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6643) Where the river leaves the window by a side, the exit columns take nothing back, as on staging. Measured: the
+// edge columns are loaded at their generated 500000 and the outside stands at 1500000 over the same bed, before and after.
+TEST(S0Sites, ARiverExitColumnTakesNothingBack) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (i == 127 && j >= 90 && j < 110) {
+            Column c = Ground(4000000, 500000);
+            c.flow = Flow::East;
+            return c;
+        }
+        return i >= 128 ? Ground(4000000, 1500000) : Ground(9000000);
+    }));
+    s.update(100, 100);
+    ASSERT_EQ(s.originX(), 64);
+    auto check = [&](const char* when) {
+        int64_t outUm = 0, bed = 0;
+        for (int j = 90; j < 110; ++j) {
+            ASSERT_GE(s.waterUm(127, j), 0) << when << " j=" << j; // loaded
+            s.columnWater(128, j, outUm, bed); // unvisited: the generated water and bed
+            EXPECT_EQ(bed, 4000000) << when << " j=" << j;
+            EXPECT_GT(outUm, s.waterUm(127, j)) << when << " j=" << j; // the outside stands over the edge
+        }
+        std::printf("s0sites exit, %s: edge %lld, outside %lld\n", when, (long long)s.waterUm(127, 100), (long long)outUm);
+    };
+    check("before");
+    for (int t = 0; t < 400; ++t) s.tick();
+    check("after");
+    int gained = 0;
+    for (int j = 90; j < 110; ++j) if (s.waterUm(127, j) > 600000) ++gained;
+    EXPECT_EQ(gained, 0) << "an exit column takes nothing back";
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 

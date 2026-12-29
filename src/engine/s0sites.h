@@ -10,8 +10,10 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
-// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
-// evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
+// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring evens its
+// surface with the water outside, both ways, at most to level; a river column only takes back, never gives, and where the
+// river leaves the window by that side it does neither (#6643).
+// What leaves goes downhill from the column just
 // outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
 // columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
 // the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
@@ -411,6 +413,7 @@ private:
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
+        std::vector<uint8_t> outCross; // window * window: bit s set where the column's flow or cross leaves by side s
         std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
@@ -588,6 +591,7 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<uint8_t> outCross;               // window * window, with wall: bit s where the column leaves by side s
     std::vector<Exit> exits;                     // see Built
     // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
     int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
