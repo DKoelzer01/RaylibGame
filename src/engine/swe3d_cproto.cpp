@@ -1767,7 +1767,7 @@ static LevelTrace runLevelTrace(CBox& c) {
     LevelTrace r{}; double sum = 0; int samples = 0; bool first = true;
     for (int s = 0; s < 1000; ++s) { c.step(25000);
         if ((s + 1) % 10 == 0) { const double t0 = c.topM(0, 0), t1 = c.topM(1, 0), d = t0 - t1; sum += (t0 + t1) / 2; ++samples;
-            if (first || std::fabs(d) > std::fabs(r.extDiff)) { r.extDiff = d; r.extSec = (s + 1) * 0.025; first = false; } } }
+            if (samples > 1 && (first || std::fabs(d) > std::fabs(r.extDiff))) { r.extDiff = d; r.extSec = (s + 1) * 0.025; first = false; } } }
     r.meanTop = sum / samples; r.end0 = c.topM(0, 0); r.end1 = c.topM(1, 0); return r;
 }
 static void expectLevelLike(const char* tag, const LevelTrace& t, const LevelTrace& ctl) {
