@@ -384,7 +384,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
     out.cells = m; out.levels = (int)L.size(); out.coarse = L.empty() ? 0 : L[0].n;
     double least = worst;
     int dared = 0; bool careful = false;
-    static const bool cgDiag = [] { const char* e = std::getenv("RAYLIBGAME_5887_CGDIAG"); return e && std::string(e) == "1"; }();
+    static const bool cgDiag = [] { const char* e = std::getenv("RAYLIBGAME_5887_CGDIAG"); return e && std::strcmp(e, "1") == 0; }();
     for (; worst > tol && out.steps < maxSteps; ++out.steps) {
         const double leftBefore = worst; const int sweepsBefore = out.sweeps, roundsBefore = out.rounds;
         linearise();
