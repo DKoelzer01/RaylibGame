@@ -338,7 +338,7 @@ void CoarseSolver::cycle(size_t l) {
     auto fwd = [&]() { each(0, C.n, [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = 0; }); each(0, C.gB[0], [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = C.b[i2] * C.inv[i2]; }); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); };
     auto back = [&]() { gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); gs(0, C.gB[0]); };
     fwd();
-    if (l + 1 == L.size()) { for (int t = 0; t < 7; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(0, C.gB[0]); return; }   // (15204) 7 forwards after fwd: one forward too many with four groups
+    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); return; }   // (15204) backward is the exact reverse of the forward GS sequence, not back() plus a first-group sweep
     Level& N = L[l + 1]; const float ov = (float)over;
     for (int t = 0; t < cycleTimes; ++t) {
         if (t > 0) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); }   // (15204) forward groups, as cycle6
