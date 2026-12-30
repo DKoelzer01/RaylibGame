@@ -2252,6 +2252,15 @@ void Site::settle(int i, int j) {
         countedSum += got;
         loadedUm -= got;
     }
+    // (#6634) and back up: counted water over the floor's room (a floor clamped at the window's top, an earlier cap) is in no
+    // solver and on no floor
+    if (const int64_t up = std::min(counted[q] - (f - trueUm[q]), cfg.capUm - sim); up > 0) {
+        const int64_t put = h->pourUm(i, j, up);
+        sim += put;
+        counted[q] -= put;
+        countedSum -= put;
+        loadedUm += put;
+    }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
@@ -6622,6 +6631,56 @@ TEST(S0Sites, ALoweredOutletLowersADeepLake) {
     EXPECT_LT(hi, 42 * kM);
     EXPECT_GT(s.waterUm(44, 32), 2 * kM);
     ExpectNoHollow(s);
+}
+
+// (#6634) 120 m poured onto one column of flat ground: what is counted over the floor's room comes back and all of it runs off.
+// The residual is not 0 (about 0.02-0.03 m at 6000 ticks): why it stays is not known; the line is 0.1 m, not 0.
+// Pinned swaps (pinSwap, swapTicks 40) so a swap lands at the same tick on every thread count; ticks are counted by
+// window()->tickNo(), since a pinned site does not tick while a build is overdue. The state hash at tick 1000 (after
+// at least one swap) must be the same on 1, 4 and 16 threads and for two 1-thread runs; the full 6000 ticks, where
+// counted reaches 0, run on 4 threads only.
+TEST(S0Sites, ATallPourOnOneColumnRunsOff) {
+    Config c = Small();
+    c.layers = 64;
+    c.pinSwap = true;
+    c.swapTicks = 40;
+    auto advance = [&](Site& s, int64_t target) {
+        while (s.window()->tickNo() < target) {
+            s.update(32, 32);
+            if (!s.tick()) std::this_thread::yield(); // overdue build: no tick, wait, do not count
+            else EXPECT_NO_FATAL_FAILURE(ExpectCapped(s, c));
+        }
+    };
+    auto start = [&](unsigned threads, Site& s) {
+        do { s.update(32, 32); std::this_thread::yield(); } while (s.building());
+        EXPECT_EQ(s.pourUm(30, 30, 120 * kM), 120 * kM);
+    };
+    JobSystem js4(4);
+    Site s4(c, std::make_shared<FnSource>([](int, int) { return Ground(40 * kM); }), &js4);
+    start(4, s4);
+    advance(s4, 1000);
+    const uint64_t hash1000 = s4.savedHash();
+    std::printf("s0sites stuck, pour (4 threads, tick 1000): swaps %d, hash %llu\n", s4.moves() + s4.rebuilds(), (unsigned long long)hash1000);
+    EXPECT_GE(s4.moves() + s4.rebuilds(), 1);
+    advance(s4, 6000);
+    std::printf("s0sites stuck, pour (4 threads, tick 6000): %.3f m left (counted %.3f)\n", s4.waterUm(30, 30) * 1e-6,
+                s4.countedUm(30, 30) * 1e-6);
+    EXPECT_EQ(s4.totalUm() + s4.ledger().evaporated, 120 * kM);
+    EXPECT_EQ(s4.countedUm(30, 30), 0);
+    EXPECT_LT(s4.waterUm(30, 30), kM / 10);
+    auto hashAt1000 = [&](unsigned threads) {
+        JobSystem js(threads);
+        Site s(c, std::make_shared<FnSource>([](int, int) { return Ground(40 * kM); }), &js);
+        start(threads, s);
+        advance(s, 1000);
+        std::printf("s0sites stuck, pour (%u threads, tick 1000): swaps %d, hash %llu\n", threads, s.moves() + s.rebuilds(),
+                    (unsigned long long)s.savedHash());
+        EXPECT_GE(s.moves() + s.rebuilds(), 1);
+        return s.savedHash();
+    };
+    EXPECT_EQ(hashAt1000(1), hash1000);
+    EXPECT_EQ(hashAt1000(1), hash1000);
+    EXPECT_EQ(hashAt1000(16), hash1000);
 }
 
 // Drops, a move with the lake rippling, a pour, and a take while the lake is out of the window.
