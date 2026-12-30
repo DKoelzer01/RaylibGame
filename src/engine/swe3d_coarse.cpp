@@ -951,4 +951,32 @@ double CoarseSolver::preconditionSymmetryError(const CoarseSystem& s, bool withC
     return worst;
 }
 
+double CoarseSolver::cycleSymmetryError(const CoarseSystem& s) {
+    load(s);
+    std::vector<double> r_(m);
+    evaluate(Y, P, r_, true);
+    linearise();
+    if (L.empty()) return -1;
+    std::mt19937 rng(777);
+    std::uniform_real_distribution<double> dist(-1.0, 1.0);
+    double worst = 0;
+    for (int pair = 0; pair < 20; ++pair) {
+        std::vector<double> u(L[0].n), v(L[0].n);
+        for (int i = 0; i < L[0].n; ++i) { u[i] = dist(rng); v[i] = dist(rng); }
+        auto applyC = [&](const std::vector<double>& w, std::vector<double>& out) {
+            for (int i = 0; i < L[0].n; ++i) L[0].b[i] = (float)w[i];
+            cycle(0);
+            out.assign(L[0].n, 0);
+            for (int i = 0; i < L[0].n; ++i) out[i] = L[0].x[i];
+        };
+        std::vector<double> Cu, Cv;
+        applyC(u, Cu); applyC(v, Cv);
+        double uCu = 0, vCv = 0, uCv = 0, vCu = 0;
+        for (int i = 0; i < L[0].n; ++i) { uCu += u[i] * Cu[i]; vCv += v[i] * Cv[i]; uCv += u[i] * Cv[i]; vCu += v[i] * Cu[i]; }
+        if (!(uCu > 0) || !(vCv > 0)) worst = std::max(worst, 1.0);
+        else worst = std::max(worst, std::fabs(uCv - vCu) / std::sqrt(uCu * vCv));
+    }
+    return worst;
+}
+
 } // namespace swe

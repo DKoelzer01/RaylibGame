@@ -850,6 +850,7 @@ public:
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
     double coarseSymmetryError() { return coarse ? coarse->symmetryError(csys) : -1; }   // (15093) on the last coarseRound's system
     double coarsePreconditionSymmetryError(bool withCoarse) { return coarse ? coarse->preconditionSymmetryError(csys, withCoarse) : -1; }   // (15204)
+    double coarseCycleSymmetryError() { return coarse ? coarse->cycleSymmetryError(csys) : -1; }   // (15204 debug)
     int solveThreads() const {
         if (!js) return 1;
         const int all = (int)js->threadCount() + 1;
@@ -2138,7 +2139,7 @@ TEST(Swe3C, TallCoarsePreconditionSymmetry) {
     CBox cubeBox(9, 5, 44);
     RunTallCellar(false, 30, &j4, 40, false, &cubeBox);
     const double cubeYes = cubeBox.coarsePreconditionSymmetryError(true);
-    std::printf("[ 5887 ] precondition symmetry: tall no-coarse %.3g, tall with-coarse %.3g, cubes %.3g\n", tallNo, tallYes, cubeYes);
+    std::printf("[ 5887 ] precondition symmetry: tall no-coarse %.3g, tall with-coarse %.3g, cubes %.3g, cycle %.3g\n", tallNo, tallYes, cubeYes, tallBox.coarseCycleSymmetryError());
     EXPECT_LE(tallNo, 1e-5);
     EXPECT_LE(tallYes, 1e-5);
 }

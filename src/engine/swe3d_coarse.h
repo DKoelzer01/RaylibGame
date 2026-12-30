@@ -84,6 +84,7 @@ public:
     double symmetryError(const CoarseSystem& s);
     // (15204) worst |u.M(v) - v.M(u)| / sqrt(u.M(u) * v.M(v)) over 20 fixed pairs, M = precondition()
     double preconditionSymmetryError(const CoarseSystem& s, bool withCoarse);
+    double cycleSymmetryError(const CoarseSystem& s);   // (15204 debug) same probe for cycle(0)
 private:
     struct Slot { double t0; float g, in, out, pad; };            // flow into me: t = t0 + g (other - me), times in or out
     struct Level {
