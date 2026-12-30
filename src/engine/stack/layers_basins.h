@@ -376,8 +376,9 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 int64_t x0, y0, x1, y1; atGrid(from, x0, y0); atGrid(to, x1, y1);
                 if (std::max(x0, x1) < a || std::min(x0, x1) >= a + W || std::max(y0, y1) < b || std::min(y0, y1) >= b + D) continue; // box misses the window
                 const int64_t steps = std::max(std::llabs(x1 - x0), std::llabs(y1 - y0));
-                for (int64_t t = 0; t <= steps; ++t)
-                    stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1), y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1));
+                for (int64_t t = 0; t <= steps; ++t) // one node wide around the line: prevLab sea spread wider than the line
+                    for (int64_t dy = -1; dy <= 1; ++dy) for (int64_t dx = -1; dx <= 1; ++dx)
+                        stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1) + dx, y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1) + dy);
             }
             for (const int32_t mouth : p.mouths) { int64_t gx, gy; atGrid(mouth, gx, gy); stamp(gx, gy); } // every mouth, whatever its parent
             for (int32_t k = 0; k < (int32_t)s.W * s.D; ++k) if (s.sea[(size_t)k] && p.seaParent[(size_t)k] == -2) { int64_t gx, gy; atGrid(k, gx, gy); stamp(gx, gy); } // inland sea: no link, keep each node sea
