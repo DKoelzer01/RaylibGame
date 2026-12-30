@@ -119,11 +119,11 @@ TEST(Stack, BasinsLayerMatchesDirectSolveBasins) {
     const Parent p = MakeParent(s);
     Canvas canvas; canvas.Size(8000, 25);
     std::vector<int32_t> labels(canvas.h.size(), -1);
-    Cure cure; cure.refine = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+    Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
     SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 1, canvas, &labels);
     for (size_t k = 0; k < canvas.h.size(); ++k) // the kernel's fallback for nodes SolveBasins does not write
         if (labels[k] < 0) { const int64_t px = (int64_t)(k % canvas.W) * 25, py = (int64_t)(k / canvas.W) * 25;
-            canvas.h[k] = s.SeaAt(px, py) ? std::min(0, s.height->sample(px, py)) : s.height->sample(px, py); }
+            canvas.h[k] = std::min(0, s.height->sample(px, py)); }
     int diffH = 0, diffA = 0, diffL = 0;
     const Field& h1 = on.at("height"), &a1 = on.at("area"), &l1 = on.at("lake");
     for (int64_t j = 0; j < canvas.D; ++j) for (int64_t i = 0; i < canvas.W; ++i) {
