@@ -289,7 +289,6 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 // Only then, with coast on, the sea/land rules below move the coast off the 100 m grid.
                 const int32_t prevL = ln ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)] : -1;
                 int32_t l = cure.refine && ln ? prevL : PieceAt(s, p.label, px, py);
-                if (ln && prevL >= 0 && l >= 0 && l != prevL) ++st.startLabelChanges; // land before and now, starting on another label
                 if (cure.coast) {
                     // Sea/land follows the smooth skeleton height z, so the coast is not copied from the
                     // 100 m grid. A sea label on ground above 0 takes the nearest skeleton corner that has
@@ -318,6 +317,9 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 } else {
                     lab[(size_t)y * W + x] = l;
                 }
+                // Test a (15597): count AFTER the coast rules — land on the level before and land in the
+                // final lab, but a different label. The rules only move sea <-> land, so this stays 0.
+                if (ln && prevL >= 0 && l >= 0 && l != prevL) ++st.startLabelChanges;
             }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;
@@ -538,17 +540,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         { // a basin over 1 km2 with land nodes here but no node the flood reached (g.rcv >= 0) is left unsolved at this level
             std::unordered_map<int32_t, std::pair<int64_t, int64_t>> byLab; // label -> land nodes, reached nodes
             for (size_t n = 0; n < N; ++n) if (lab[n] >= 0) { auto& e = byLab[lab[n]]; ++e.first; if (g.rcv[n] >= 0) ++e.second; }
-            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) {
-                ++st.unsolvedBigBasins;
-                // fault-2 print (15590): mouth on the skeleton is the label node itself; walk its rcv chain
-                int32_t m = l; std::string chain;
-                for (int q = 0; q < 3 && m >= 0 && m < (int32_t)s.rcv.size(); ++q) {
-                    char buf[96];
-                    std::snprintf(buf, sizeof buf, " (%lld,%lld) lab %d z %lld ->", (long long)(m % s.W) * s.cell, (long long)(m / s.W) * s.cell, (int)p.label[(size_t)m], (long long)s.height->sample((m % s.W) * s.cell, (m / s.W) * s.cell));
-                    chain += buf; m = s.rcv[(size_t)m];
-                }
-                std::printf("unsolved big basin level %zu cell %d: label %d nodes %lld skeleton area %lld mouth chain%s\n", ln, c, (int)l, (long long)e.first, (long long)basinArea[l], chain.c_str());
-            }
+            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) ++st.unsolvedBigBasins;
         }
         if (ln + 1 < levels.size()) {
             tree = Tree{ c, W, D, a, b, g.rcv, h, g.area };
