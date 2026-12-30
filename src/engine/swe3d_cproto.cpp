@@ -2204,6 +2204,7 @@ TEST(Swe3C, DeepCubesCoarse) {
     JobSystem j4(4);
     RunTallCellar(false, 30, &j4, 200);
     RunTallCellar(false, 90, &j4, 40);
+    RunTallCellar(false, 90, &j4, 200);   // (15204) cubes 90 m over 5 s, for the time table
 }
 
 // (15015) per-layer mass identity in advect(): on the main case's first 40 substeps, every layer's new water
