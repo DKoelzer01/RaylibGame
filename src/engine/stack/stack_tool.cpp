@@ -89,9 +89,9 @@ std::vector<Layer> BasinsStack() { // the skeleton with the basins layer (25 m) 
 TEST(Stack, BasinsLayerOverlapAreasAgree) {
     Config c = Small(128, 1, Order::Forward); // world {0,0,8000,8000}, tile 128, threads 1, seed 42
     c.area = { 0, 0, 3200, 3200 };
-    const Result a = Run(BasinsStack(), c);
+    const Result a = stack::Run(BasinsStack(), c);
     c.area = { 1600, 1600, 8000, 8000 };
-    const Result b = Run(BasinsStack(), c);
+    const Result b = stack::Run(BasinsStack(), c);
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
     const Box overlap{ 1600, 1600, 3200, 3200 }; // the part both runs cover
     for (const char* name : { "height", "area", "lake" })
@@ -105,9 +105,9 @@ TEST(Stack, BasinsLayerOverlapAreasAgree) {
 
 TEST(Stack, BasinsLayerThreadsAgree) {
     Config c = Small(128, 1, Order::Forward); // world {0,0,8000,8000}, tile 128, seed 42; area {2000,2000,6000,6000}
-    const Result a = Run(BasinsStack(), c);
+    const Result a = stack::Run(BasinsStack(), c);
     c.threads = 8;
-    const Result b = Run(BasinsStack(), c);
+    const Result b = stack::Run(BasinsStack(), c);
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
     EXPECT_EQ(a.at("height").hash, b.at("height").hash);
     EXPECT_EQ(a.at("area").hash, b.at("area").hash);
