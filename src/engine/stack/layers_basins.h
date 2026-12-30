@@ -522,6 +522,84 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     return st;
 }
 
+// Known differences from the Rivers100/50/25 chain: MeshOntoGrid lay is fixed 10 in SolveBasins (layers_basins.h:495)
+// while Rivers100/50/25 use lay 10/1/1 with keep=1, drop=20, and Level has no keep/drop field; burn is 1 on every
+// level (Layer4Levels first has 0); hand-down is SolveBasins ground() instead of frame smooth=5.
+inline std::vector<Level> BasinsLevels() {
+    if (UseMesh() > 3) return { { 50, 4, 250, 30, 1, 0, 1, 100, 100 }, { 25, 6, 150, 20, 1, 0, 1, 100, 50 }, { 25, 2, 100, 10, 2, 0, 1, 100, 25 } };
+    std::vector<Level> levels = Layer4Levels();
+    for (Level& l : levels) l.burn = 1;
+    return levels;
+}
+
+// Inputs: height, lake, load, uplift, rain, then kColumnName[0..6]. Outputs: height, area, lake, sediment, load, down
+// (same units as RiversLayer). The 200 m skeleton is rebuilt from the inputs (every 8th node, cell 25 to 200 m) and
+// solved by basins, so a tile's result does not depend on the tile.
+inline void BasinsKernel(const Tile& t) {
+    const auto ceilDiv = [](int64_t a, int64_t b) { return -FloorDiv(-a, b); };
+    const int64_t I0 = ceilDiv(t.i0 - t.halo, 8), I1 = FloorDiv(t.i0 + t.w - 1 + t.halo, 8);
+    const int64_t J0 = ceilDiv(t.j0 - t.halo, 8), J1 = FloorDiv(t.j0 + t.h - 1 + t.halo, 8);
+    const int W = (int)(I1 - I0 + 1), D = (int)(J1 - J0 + 1);
+    auto makeField = [&](size_t k) {
+        Field f; f.cell = 200; f.i0 = I0; f.j0 = J0; f.w = W; f.h = D; f.v.resize((size_t)W * D);
+        const int32_t* src = t.in(k);
+        for (int64_t J = J0; J <= J1; ++J)
+            for (int64_t I = I0; I <= I1; ++I)
+                f.v[(size_t)(J - J0) * W + (I - I0)] = src[(size_t)(8 * J - t.j0) * t.stride + (8 * I - t.i0)];
+        return f;
+    };
+    Field heightF = makeField(0), lakeF = makeField(1), loadF = makeField(2), upF = makeField(3), rainF = makeField(4);
+    Field rockF[kColumnFields];
+    for (int k = 0; k < kColumnFields; ++k) rockF[k] = makeField(5 + k);
+    Skeleton s; s.W = W; s.D = D; s.cell = 200; s.height = &heightF; s.up = &upF; s.rain = &rainF;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &rockF[k];
+    const size_t N = (size_t)W * D;
+    std::vector<int32_t> ground = heightF.v, sed(N, 0), rain(N);
+    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % W) * s.cell, (int64_t)(c / W) * s.cell);
+    RiverGrid g; g.W = W; g.D = D; g.cell = s.cell; g.seed = t.seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data();
+    g.jitter = t.set[0]; g.rough = 0; g.world = true; g.steps = 0;
+    SolveRivers(g);
+    FindSea(heightF.v.data(), N, (int64_t)s.cell * s.cell, s.sea,
+        [&](size_t k) { const int x = (int)(k % W), y = (int)(k / W); return x == 0 || y == 0 || x == W - 1 || y == D - 1; },
+        [&](size_t k, auto&& visit) {
+            const int x = (int)(k % W), y = (int)(k / W);
+            for (int v = std::max(0, y - 1); v <= std::min(D - 1, y + 1); ++v)
+                for (int u = std::max(0, x - 1); u <= std::min(W - 1, x + 1); ++u) visit((size_t)v * W + u);
+        });
+    s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
+    for (size_t c = 0; c < N; ++c) { s.level[c] = heightF.v[c] + lakeF.v[c]; s.load[c] = loadF.v[c]; }
+    const Parent p = MakeParent(s);
+    const Rect4 box{ (int)FloorDiv(t.i0, 8), (int)FloorDiv(t.j0, 8), (int)FloorDiv(t.i0 + t.w - 1, 8), (int)FloorDiv(t.j0 + t.h - 1, 8) };
+    Canvas canvas; canvas.W = t.w; canvas.D = t.h; canvas.cell = 25; canvas.i0 = t.i0; canvas.j0 = t.j0;
+    const size_t M = (size_t)t.w * t.h;
+    canvas.h.assign(M, 0); canvas.area = canvas.lake = canvas.sed = canvas.h; canvas.rcv.assign(M, -1);
+    std::vector<int32_t> labels(M, -1);
+    Cure cure; cure.refine = 1; cure.jitter = t.set[0]; cure.band = 200; cure.steps = 16;
+    SolveBasins(p, [](int32_t) { return true; }, box, t.seed, BasinsLevels(), cure, t.threads, canvas, &labels);
+    for (size_t k = 0; k < M; ++k) {
+        if (labels[k] >= 0) {
+            t.out(0)[k] = canvas.h[k]; t.out(1)[k] = canvas.area[k]; t.out(2)[k] = canvas.lake[k];
+            t.out(3)[k] = 0; t.out(4)[k] = 0;
+            int32_t down = -1;
+            if (canvas.rcv[k] >= 0) { const int dx = canvas.rcv[k] % t.w - (int)(k % (size_t)t.w), dy = canvas.rcv[k] / t.w - (int)(k / (size_t)t.w); down = (dy + 1) * 3 + dx + 1; }
+            t.out(5)[k] = down;
+        } else {
+            const int64_t px = (t.i0 + (int64_t)(k % (size_t)t.w)) * 25, py = (t.j0 + (int64_t)(k / (size_t)t.w)) * 25;
+            t.out(0)[k] = s.SeaAt(px, py) ? std::min(0, s.height->sample(px, py)) : s.height->sample(px, py);
+            t.out(1)[k] = 0; t.out(2)[k] = 0; t.out(3)[k] = 0; t.out(4)[k] = 0; t.out(5)[k] = -1;
+        }
+    }
+}
+
+inline Layer BasinsLayer() {
+    Layer l; l.name = "basins25"; l.cell = 25; l.kind = Kind::Solve; l.scope = Scope::Region; l.halo = 216; l.smooth = 0; l.version = 1; l.cpu = BasinsKernel;
+    l.in = { "height", "lake", "load", "uplift", "rain" };
+    for (const char* n : kColumnName) l.in.push_back(n);
+    l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
+    l.settings = { { "jitter", 400 } };
+    return l;
+}
+
 } // namespace stack
 
 #endif // STACK_LAYERS_BASINS_H

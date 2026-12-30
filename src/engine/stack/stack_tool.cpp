@@ -80,6 +80,53 @@ TEST(Stack, StoredOutputsRerunOnlyWhatChanged) {
     EXPECT_FALSE(stack::Run(list, c).ok); // nothing frozen to run it on
 }
 
+std::vector<Layer> BasinsStack() { // the skeleton with the basins layer (25 m) over it
+    std::vector<Layer> l = SkeletonStack();
+    l.push_back(BasinsLayer());
+    return l;
+}
+
+TEST(Stack, BasinsLayerOverlapAreasAgree) {
+    Config c = Small(128, 1, Order::Forward); // world {0,0,8000,8000}, tile 128, threads 1, seed 42
+    c.area = { 0, 0, 3200, 3200 };
+    const Result a = Run(BasinsStack(), c);
+    c.area = { 1600, 1600, 8000, 8000 };
+    const Result b = Run(BasinsStack(), c);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    const Box overlap{ 1600, 1600, 3200, 3200 }; // the part both runs cover
+    for (const char* name : { "height", "area", "lake" })
+        EXPECT_EQ(HashIn(a.at(name), overlap), HashIn(b.at(name), overlap)) << name;
+    const Field& area = a.at("area");
+    int big = 0; // nodes draining over 1000: the basins layer must have carved real rivers in the overlap
+    for (int64_t j = area.j0; j < area.j0 + area.h; ++j)
+        for (int64_t i = area.i0; i < area.i0 + area.w; ++i) big += area.at(i, j) > 1000;
+    EXPECT_GT(big, 0);
+}
+
+TEST(Stack, BasinsLayerThreadsAgree) {
+    Config c = Small(128, 1, Order::Forward); // world {0,0,8000,8000}, tile 128, seed 42; area {2000,2000,6000,6000}
+    const Result a = Run(BasinsStack(), c);
+    c.threads = 8;
+    const Result b = Run(BasinsStack(), c);
+    ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
+    EXPECT_EQ(a.at("height").hash, b.at("height").hash);
+    EXPECT_EQ(a.at("area").hash, b.at("area").hash);
+    EXPECT_EQ(a.at("lake").hash, b.at("lake").hash);
+}
+
+TEST(Stack, BasinsLayerOffIsTheThreeRivers) {
+    ASSERT_FALSE(UseBasins()); // the default environment: basins off
+    std::vector<std::string> names;
+    for (const Layer& l : ThinStack()) names.push_back(l.name);
+    auto pos = [&](const char* n) { return std::find(names.begin(), names.end(), n) - names.begin(); };
+    EXPECT_LT(pos("rivers100"), names.size());
+    EXPECT_LT(pos("rivers50"), names.size());
+    EXPECT_LT(pos("rivers25"), names.size());
+    EXPECT_EQ(pos("rivers100") + 1, pos("rivers50"));
+    EXPECT_EQ(pos("rivers50") + 1, pos("rivers25"));
+    EXPECT_EQ(std::find(names.begin(), names.end(), "basins25"), names.end());
+}
+
 TEST(Stack, ThinStackSameBitsAndHasRivers) {
     Config c = Small(128, 1, Order::Forward);
     c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
