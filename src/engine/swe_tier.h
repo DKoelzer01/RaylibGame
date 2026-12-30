@@ -251,6 +251,7 @@ class TierMask {
 public:
     TierMask(int nx, int ny, const TierConfig& cfg);
     const TierConfig& config() const { return cfg; }
+    void setMaxCells3ForTest(int64_t v) { cfg.maxCells3 = v; }   // set-up only (tests): lower the cap once boxes stand
     int tilesX() const { return tx; }
     int tilesY() const { return ty; }
     int tileCount() const { return tx * ty; }
@@ -548,6 +549,8 @@ public:
     TierMask mask;
     int boxCount() const { return (int)boxes.size(); }
     int boxAt(int i, int j) const;                       // the box holding column (i, j), -1: 2D
+    std::array<int, 4> boxRect(int b) const { const Rect& r = boxes[(size_t)b].r; return { r.x0, r.y0, r.x1, r.y1 }; }
+    bool isDigBox(size_t b) const;   // (#6626) an edit opened some tile of the box (mask.edited: from saved state)
     Cells* cells(int b = 0) { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
     const Cells* cells(int b = 0) const { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
     Coupled* coupled(int b = 0) { return b < (int)boxes.size() ? boxes[b].s.get() : nullptr; }
@@ -593,6 +596,7 @@ public:
     int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
     int64_t capRefusedEdits() const { return nCapRefused; }    // edits left on 2D water by maxCells3
     int64_t steadyTicks(int b) const { return boxes[(size_t)b].ref.empty() ? 0 : tickN - boxes[(size_t)b].stillAt; }
+    int64_t grownAt(int b) const { return boxes[(size_t)b].grownAt; }
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
     // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
