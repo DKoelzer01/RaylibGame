@@ -116,6 +116,7 @@ struct Parent {
     std::vector<Rect4> rect;             // by label; unused entries are empty (i1 < 0)
     std::vector<int32_t> seaParent;      // BFS parent over sea nodes from the open sea (-1: open sea, -2: land or unreachable)
     std::vector<int32_t> mouths;         // distinct labels that are sea nodes (basin mouths)
+    std::vector<std::pair<int32_t, int32_t>> links; // marked links once: each reached sea node to its parent
 };
 
 inline Parent MakeParent(const Skeleton& s) {
@@ -138,15 +139,16 @@ inline Parent MakeParent(const Skeleton& s) {
         const int i = (int)(k % s.W), j = (int)(k / s.W);
         Rect4& q = p.rect[l]; q = { std::min(q.i0, i), std::min(q.j0, j), std::max(q.i1, i), std::max(q.j1, j) };
     }
-    // Mouth links (15610 pt 5): open sea = a sea node whose four diagonal neighbours are all sea, or a node on the
-    // world's edge. Breadth-first over sea nodes (8 neighbours, lowest index first) from every open sea node.
+    // Mouth links (15610 pt 5, 15624 pt 3): open sea = a sea node whose eight neighbours are all sea, or a node on
+    // the world's edge. Breadth-first over sea nodes (8 neighbours, lowest index first) from every open sea node.
     p.seaParent.assign(N, -2);
     std::deque<int32_t> q;
     for (int32_t k = 0; k < (int32_t)N; ++k) {
         if (!s.sea[(size_t)k]) continue;
         const int i = k % s.W, j = k / s.W;
         bool open = i == 0 || j == 0 || i == s.W - 1 || j == s.D - 1;
-        if (!open) for (const auto [di, dj] : { std::pair<int, int>{ 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) {
+        if (!open) for (int dj = -1; dj <= 1 && open; ++dj) for (int di = -1; di <= 1; ++di) {
+            if (!di && !dj) continue;
             const int ni = i + di, nj = j + dj;
             if (ni < 0 || nj < 0 || ni >= s.W || nj >= s.D || !s.sea[(size_t)nj * s.W + ni]) { open = false; break; }
         }
@@ -170,10 +172,12 @@ inline Parent MakeParent(const Skeleton& s) {
         const int32_t l = p.label[k];
         if (l >= 0 && s.sea[(size_t)l] && !seen[(size_t)l]) { seen[(size_t)l] = 1; p.mouths.push_back(l); }
     }
+    // Marked links once, in index order: each reached sea node to its parent (15624 cost).
+    for (int32_t k = 0; k < (int32_t)N; ++k) if (p.seaParent[(size_t)k] >= 0) p.links.emplace_back(k, p.seaParent[(size_t)k]);
     return p;
 }
 
-struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; size_t startLabelChanges = 0, unsolvedBigBasins = 0; std::vector<int32_t> joinedBig; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label // startLabelChanges: land on the level before and now, starting on another label; unsolvedBigBasins: basins over 1 km2 with land nodes at a level but no solved node there; joinedBig: old labels of pockets over 1 km2 joined to a neighbour
+struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; size_t startLabelChanges = 0, unsolvedBigBasins = 0, stampedLast = 0; std::vector<int32_t> joinedBig; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label // startLabelChanges: land on the level before and now, starting on another label; unsolvedBigBasins: basins over 1 km2 with land nodes at a level but no solved node there; stampedLast: grid nodes stamped sea by the mouth links at the last level; joinedBig: old labels of pockets over 300000 m2 joined to a neighbour
 
 // Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
 // another basin that touches it (key: skeleton ground, then global index), which no window changes. rim: ways out;
@@ -356,23 +360,26 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 if (ln && prevL >= 0 && l >= 0 && l != prevL) ++st.startLabelChanges;
             }
         if (cure.coast) {
-            // The sea/land rules may never close a mouth (15610 pt 5c): stamp each marked link as sea, 8-connected
-            // straight between the two skeleton nodes, before the courses write where lab >= 0.
-            auto atGrid = [&](int32_t skel, int64_t& gx, int64_t& gy) {
-                gx = std::clamp<int64_t>(FloorDiv((skel % s.W) * s.cell + c / 2, c) - a, 0, W - 1);
-                gy = std::clamp<int64_t>(FloorDiv((skel / s.W) * s.cell + c / 2, c) - b, 0, D - 1);
+            // The sea/land rules may never close a mouth (15610 pt 5c, 15624 pt 1): stamp each marked link and every
+            // mouth's own node as sea, 8-connected straight between the two skeleton nodes, in GLOBAL grid
+            // coordinates, writing only nodes inside this window, before the courses write where lab >= 0.
+            auto stamp = [&](int64_t gx, int64_t gy) {
+                if (gx < a || gx >= a + W || gy < b || gy >= b + D) return;
+                lab[(size_t)(gy - b) * W + (gx - a)] = -1;
+                if (last) ++st.stampedLast;
             };
-            auto line = [&](int32_t from, int32_t to) {
+            auto atGrid = [&](int32_t skel, int64_t& gx, int64_t& gy) {
+                gx = FloorDiv((skel % s.W) * s.cell + c / 2, c);
+                gy = FloorDiv((skel / s.W) * s.cell + c / 2, c);
+            };
+            for (const auto& [from, to] : p.links) {
                 int64_t x0, y0, x1, y1; atGrid(from, x0, y0); atGrid(to, x1, y1);
+                if (std::max(x0, x1) < a || std::min(x0, x1) >= a + W || std::max(y0, y1) < b || std::min(y0, y1) >= b + D) continue; // box misses the window
                 const int64_t steps = std::max(std::llabs(x1 - x0), std::llabs(y1 - y0));
                 for (int64_t t = 0; t <= steps; ++t)
-                    lab[(size_t)(y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1)) * W + (x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1))] = -1;
-            };
-            for (const int32_t mouth : p.mouths) {
-                int32_t cur = mouth;
-                while (cur >= 0 && p.seaParent[(size_t)cur] >= 0) { const int32_t par = p.seaParent[(size_t)cur]; line(cur, par); cur = par; }
-                if (p.seaParent[(size_t)mouth] == -2) { int64_t gx, gy; atGrid(mouth, gx, gy); lab[(size_t)gy * W + gx] = -1; } // inland sea: keep its own node
+                    stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1), y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1));
             }
+            for (const int32_t mouth : p.mouths) { int64_t gx, gy; atGrid(mouth, gx, gy); stamp(gx, gy); } // every mouth, whatever its parent
         }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;
@@ -495,7 +502,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     st.span = std::max(st.span, std::max(x1 - x0, y1 - y0) * c);
                     st.pockets += nodes.size();
                     const int32_t oldL = lab[nodes[0]];
-                    if (oldL >= 0 && basinArea.count(oldL) && basinArea[oldL] > 1000000) st.joinedBig.push_back(oldL);
+                    if (oldL >= 0 && (int64_t)nodes.size() * c * c > 300000) st.joinedBig.push_back(oldL); // b2 (15624 pt 5): the pocket's own size
                 });
         }
         std::vector<uint8_t> type(N, kOutside), coast(N, 0); // coast: beside this basin's sea nodes, whose labels come from the skeleton's sea
@@ -549,13 +556,37 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 const int px0 = (int)(k % ms.m.W), py0 = (int)(k / ms.m.W);
                 rim[k] = px0 == 0 || py0 == 0 || px0 == ms.m.W - 1 || py0 == ms.m.D - 1 || px == 0 || py == 0 || px == worldX || py == worldY;
             }
+            if (cure.coast) {
+                // Mesh stamp (15624 pt 2): mesh points within L.space / 2 of a marked link are sea, before JoinPockets.
+                const int64_t half = L.space / 2;
+                for (const auto& [from, to] : p.links) {
+                    const int64_t x0 = (from % s.W) * s.cell, y0 = (from / s.W) * s.cell;
+                    const int64_t x1 = (to % s.W) * s.cell, y1 = (to / s.W) * s.cell;
+                    const int64_t i0 = std::max<int64_t>(ms.m.i0, FloorDiv(std::min(x0, x1) - half, L.space));
+                    const int64_t i1 = std::min<int64_t>(ms.m.i0 + ms.m.W - 1, FloorDiv(std::max(x0, x1) + half, L.space));
+                    const int64_t j0 = std::max<int64_t>(ms.m.j0, FloorDiv(std::min(y0, y1) - half, L.space));
+                    const int64_t j1 = std::min<int64_t>(ms.m.j0 + ms.m.D - 1, FloorDiv(std::max(y0, y1) + half, L.space));
+                    if (i1 < i0 || j1 < j0) continue;
+                    const int64_t dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
+                    for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
+                        const size_t k = (size_t)(j - ms.m.j0) * ms.m.W + (i - ms.m.i0);
+                        const int64_t vx = ms.m.p[k].x - x0, vy = ms.m.p[k].y - y0;
+                        bool near = false;
+                        if (len2 == 0) near = vx * vx + vy * vy <= half * half;
+                        else if (vx * dx + vy * dy <= 0) near = vx * vx + vy * vy <= half * half;
+                        else if (vx * dx + vy * dy >= len2) { const int64_t wx = ms.m.p[k].x - x1, wy = ms.m.p[k].y - y1; near = wx * wx + wy * wy <= half * half; }
+                        else { const int64_t cr = vx * dy - vy * dx; near = cr * cr <= half * half * len2; }
+                        if (near) ms.lab[k] = -1;
+                    }
+                }
+            }
             JoinPockets(ms.lab, rim,
                 [&](int32_t k, auto&& fn) { for (int n = ms.m.first[k]; n < ms.m.first[k + 1]; ++n) fn(ms.m.link[n]); },
                 [&](int32_t k) { int64_t px, py; at(k, px, py); return std::pair<int64_t, int64_t>{ s.height->sample(px, py), ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x }; },
                 [&](const std::vector<int32_t>& nodes, int32_t) {
                     st.pockets += nodes.size();
                     const int32_t oldL = ms.lab[nodes[0]];
-                    if (oldL >= 0 && basinArea.count(oldL) && basinArea[oldL] > 1000000) st.joinedBig.push_back(oldL);
+                    if (oldL >= 0 && (int64_t)nodes.size() * L.space * L.space > 300000) st.joinedBig.push_back(oldL); // b2: mesh points at their own spacing
                 });
             auto mineAt = [&](int32_t l) { return l >= 0 && (take(l) || (!last && !near.empty() && near[l])); };
             ParallelCells(P, threads, [&](size_t k) {

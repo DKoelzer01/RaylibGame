@@ -416,6 +416,33 @@ TEST(Stack, BasinsLayerCoastJoinsNoNewBigPockets) {
     }
 }
 
+// (#2516, 15624 pt 1) Mouth-link stamps in global coordinates: a window ending beside a link and one cutting it
+// give the whole-area run's labels on the shared nodes.
+TEST(Stack, BasinsLayerMouthLinksWindowEdge) {
+    Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = 42; c.order = Order::Forward;
+    const Result skel = stack::Run(SkeletonStack(), c);
+    ASSERT_TRUE(skel.ok) << skel.error;
+    const Skeleton s = ReadSkeleton(skel, c.seed);
+    const Parent p = MakeParent(s);
+    Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+    Canvas whole; whole.Size(24000, 25);
+    std::vector<int32_t> wholeLab(whole.h.size(), -1);
+    SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, whole, &wholeLab);
+    for (const Rect4 box : { Rect4{ 0, 0, s.W / 2 - 1, s.D - 1 }, Rect4{ 0, 0, s.W / 2, s.D - 1 } }) {
+        Canvas sub; sub.Size(24000, 25);
+        std::vector<int32_t> subLab(sub.h.size(), -1);
+        SolveBasins(p, [](int32_t) { return true; }, box, c.seed, BasinsLevels(), cure, 6, sub, &subLab);
+        int64_t diffs = 0;
+        for (int64_t j = 0; j < sub.D; ++j) for (int64_t i = 0; i < sub.W; ++i) {
+            const int64_t px = i * 25, py = j * 25;
+            if (px < (int64_t)box.i0 * s.cell || px >= (int64_t)(box.i1 + 1) * s.cell || py < (int64_t)box.j0 * s.cell || py >= (int64_t)(box.j1 + 1) * s.cell) continue;
+            diffs += subLab[(size_t)j * sub.W + i] != wholeLab[(size_t)j * whole.W + i];
+        }
+        printf("mouth-link window edge box i1=%d: label diffs vs whole %lld\n", (int)box.i1, (long long)diffs);
+        EXPECT_EQ(diffs, 0);
+    }
+}
+
 // (#2516, 15484) The coast must not be cut into grid squares: share of the coast's edge length lying in straight
 // runs of 4 edges or more along the grid, basins25 ON against rivers25 OFF. Sea: the flood from the world's edge
 // through height <= 0 (the RiversOnLand definition), so the edge is the label-free shore both layers draw.
