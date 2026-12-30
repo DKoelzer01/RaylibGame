@@ -544,8 +544,8 @@ inline void BasinsKernel(const Tile& t) {
     const Parent p = MakeParent(s);
     // the tile's skeleton nodes, rounded outward on the far side, clamped to the world
     const auto ceilDiv = [](int64_t a, int64_t b) { return -FloorDiv(-a, b); };
-    const Rect4 box{ (int)std::clamp<int64_t>(FloorDiv(t.i0 * 25, 200), 0, s.W - 1), (int)std::clamp<int64_t>(FloorDiv(t.j0 * 25, 200), 0, s.D - 1),
-                     (int)std::clamp<int64_t>(ceilDiv((t.i0 + t.w - 1) * 25, 200), 0, s.W - 1), (int)std::clamp<int64_t>(ceilDiv((t.j0 + t.h - 1) * 25, 200), 0, s.D - 1) };
+    const Rect4 box{ (int)std::clamp<int64_t>(FloorDiv(t.i0 * 25, s.cell), 0, s.W - 1), (int)std::clamp<int64_t>(FloorDiv(t.j0 * 25, s.cell), 0, s.D - 1),
+                     (int)std::clamp<int64_t>(ceilDiv((t.i0 + t.w - 1) * 25, s.cell), 0, s.W - 1), (int)std::clamp<int64_t>(ceilDiv((t.j0 + t.h - 1) * 25, s.cell), 0, s.D - 1) };
     Canvas canvas; canvas.W = t.w; canvas.D = t.h; canvas.cell = 25; canvas.i0 = t.i0; canvas.j0 = t.j0;
     const size_t M = (size_t)t.w * t.h;
     canvas.h.assign(M, 0); canvas.area = canvas.lake = canvas.sed = canvas.h; canvas.rcv.assign(M, -1);
@@ -561,7 +561,7 @@ inline void BasinsKernel(const Tile& t) {
             t.out(5)[k] = down;
         } else {
             const int64_t px = (t.i0 + (int64_t)(k % (size_t)t.w)) * 25, py = (t.j0 + (int64_t)(k / (size_t)t.w)) * 25;
-            t.out(0)[k] = s.SeaAt(px, py) ? std::min(0, s.height->sample(px, py)) : s.height->sample(px, py);
+            t.out(0)[k] = std::min(0, s.height->sample(px, py)); // label < 0 is the solver's sea: one authority for the coast (15455)
             t.out(1)[k] = 0; t.out(2)[k] = 0; t.out(3)[k] = 0; t.out(4)[k] = 0; t.out(5)[k] = -1;
         }
     }

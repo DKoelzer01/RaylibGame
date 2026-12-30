@@ -294,6 +294,127 @@ int RiversOnLand(const char* what, uint64_t seed, int W, int D, int cell, const 
     return rivers;
 }
 
+// (#2516, 15432/15455) Guard: a node the solver left label < 0 is sea by the solver's say-so; the kernel writes it at
+// most 0. Such a node on skeleton land ("turned to sea") must lie within 2 nodes of skeleton sea, and all of them
+// together under 1 permille of the land. Rivers of 5 km2 and more must end in the sea or at the world's edge.
+TEST(Stack, BasinsLayer24KmNoDeadNodes) {
+    const auto check = [&](uint64_t seed, const char* what, const char* layer, bool expectClean) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
+        const Result skel = stack::Run(SkeletonStack(), c);
+        ASSERT_TRUE(skel.ok) << skel.error;
+        const Skeleton s = ReadSkeleton(skel, seed);
+        const Parent p = MakeParent(s);
+        const Result r = stack::Run(layer == std::string("basins25") ? BasinsStack() : ThinStack(), c);
+        ASSERT_TRUE(r.ok) << r.error;
+        const std::string key = layer;
+        const Field& h = r.fields.at(key + ".height"), &area = r.fields.at(key + ".area"), &lake = r.fields.at(key + ".lake"), &down = r.fields.at(key + ".down");
+        int64_t turned = 0, land = 0, farFromSea = 0;
+        for (int64_t j = h.j0; j < h.j0 + h.h; ++j) for (int64_t i = h.i0; i < h.i0 + h.w; ++i) {
+            const int64_t px = i * h.cell, py = j * h.cell;
+            if (PieceAt(s, p.label, px, py) < 0) continue;
+            ++land;
+            if (area.at(i, j) != 0 || down.at(i, j) != -1 || lake.at(i, j) != 0 || h.at(i, j) != std::min(0, s.height->sample(px, py))) continue;
+            ++turned;
+            bool nearSea = false;
+            for (int dj = -2; dj <= 2 && !nearSea; ++dj) for (int di = -2; di <= 2; ++di)
+                if (s.SeaAt(px + (int64_t)di * h.cell, py + (int64_t)dj * h.cell)) { nearSea = true; break; }
+            farFromSea += !nearSea;
+        }
+        printf("basins guard %s seed %llu: turned-to-sea %lld of %lld land (%.4f permille), %lld far from skeleton sea\n",
+               what, (unsigned long long)seed, (long long)turned, (long long)land, 1000.0 * (double)turned / (double)std::max<int64_t>(1, land), (long long)farFromSea);
+        if (expectClean) {
+            EXPECT_EQ(farFromSea, 0);
+            EXPECT_LT(turned * 1000, land); // under 1 permille of the land
+        }
+        std::vector<int32_t> hv(h.v), av(area.v);
+        auto downOf = [&](int k) -> int {
+            const int32_t code = down.v[k]; if (code < 0) return -1;
+            const int dx = code % 3 - 1, dy = code / 3 - 1, x = k % (int)h.w + dx, y = k / (int)h.w + dy;
+            return x < 0 || y < 0 || x >= (int)h.w || y >= (int)h.h ? -1 : y * (int)h.w + x;
+        };
+        RiversOnLand(what, seed, (int)h.w, (int)h.h, h.cell, hv, av, downOf); // ADD_FAILURE per bad end
+    };
+    for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) check(seed, "basins25", "basins25", true);
+    check(42, "rivers25", "rivers25", true);
+}
+
+// (#2516, 15455) The layer against ONE direct SolveBasins of the whole 24 km world, seed 42: height, area, lake, down,
+// bit for bit, all nodes, threads 1 and 6.
+TEST(Stack, BasinsLayer24KmMatchesDirect) {
+    for (const int threads : { 1, 6 }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = threads; c.seed = 42; c.order = Order::Forward;
+        const Result on = stack::Run(BasinsStack(), c);
+        ASSERT_TRUE(on.ok) << on.error;
+        const Result skel = stack::Run(SkeletonStack(), c);
+        ASSERT_TRUE(skel.ok) << skel.error;
+        const Skeleton s = ReadSkeleton(skel, c.seed);
+        const Parent p = MakeParent(s);
+        Canvas canvas; canvas.Size(24000, 25);
+        std::vector<int32_t> labels(canvas.h.size(), -1);
+        Cure cure; cure.refine = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+        SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, threads, canvas, &labels);
+        const Field& h1 = on.fields.at("basins25.height"), &a1 = on.fields.at("basins25.area"), &l1 = on.fields.at("basins25.lake"), &d1 = on.fields.at("basins25.down");
+        int64_t diffH = 0, diffA = 0, diffL = 0, diffD = 0, worst = 0; int64_t wi = -1, wj = -1;
+        for (int64_t j = 0; j < canvas.D; ++j) for (int64_t i = 0; i < canvas.W; ++i) {
+            const size_t k = (size_t)j * canvas.W + i;
+            int32_t eh, ea, el, ed;
+            if (labels[k] < 0) { const int64_t px = i * 25, py = j * 25; eh = std::min(0, s.height->sample(px, py)); ea = 0; el = 0; ed = -1; }
+            else {
+                eh = canvas.h[k]; ea = canvas.area[k]; el = canvas.lake[k];
+                ed = -1;
+                if (canvas.rcv[k] >= 0) { const int dx = canvas.rcv[k] % canvas.W - (int)i, dy = canvas.rcv[k] / canvas.W - (int)j; ed = (dy + 1) * 3 + dx + 1; }
+            }
+            diffH += eh != h1.at(i, j); diffA += ea != a1.at(i, j); diffL += el != l1.at(i, j); diffD += ed != d1.at(i, j);
+            const int64_t dv = std::max<int64_t>({ std::llabs((int64_t)eh - h1.at(i, j)), std::llabs((int64_t)ea - a1.at(i, j)), std::llabs((int64_t)el - l1.at(i, j)) });
+            if (dv > worst) { worst = dv; wi = i; wj = j; }
+        }
+        printf("basins 24 km gate t=%d: height diffs %lld, area diffs %lld, lake diffs %lld, down diffs %lld; worst %lld at (%lld,%lld) m, tile border %lld m away\n",
+               threads, (long long)diffH, (long long)diffA, (long long)diffL, (long long)diffD, (long long)worst, (long long)wi * 25, (long long)wj * 25,
+               (long long)std::min<int64_t>({ wi * 25 % 3200, 3200 - wi * 25 % 3200, wj * 25 % 3200, 3200 - wj * 25 % 3200 }));
+        EXPECT_EQ(diffH, 0); EXPECT_EQ(diffA, 0); EXPECT_EQ(diffL, 0); EXPECT_EQ(diffD, 0);
+    }
+}
+
+// (#2516, 15455) Short form of the 24 km table on five seeds: height diff, river length over 2 km2, lakes over 5 ha, seconds.
+TEST(Stack, BasinsLayerSeedsShortForm) {
+    for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
+        const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
+        ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+        const Field& h1 = on.fields.at("basins25.height"), &h0 = off.fields.at("rivers25.height");
+        std::vector<double> d; double sum = 0, mx = 0; int64_t mi = 0, mj = 0;
+        for (int64_t j = h0.j0; j < h0.j0 + h0.h; ++j) for (int64_t i = h0.i0; i < h0.i0 + h0.w; ++i) {
+            const double v = std::abs((double)h1.at(i, j) - (double)h0.at(i, j)) / 1000.0; d.push_back(v); sum += v;
+            if (v > mx) { mx = v; mi = i * h0.cell; mj = j * h0.cell; }
+        }
+        std::sort(d.begin(), d.end());
+        const auto riverKm = [&](const Field& a) { int64_t n = 0; for (int64_t j = a.j0; j < a.j0 + a.h; ++j) for (int64_t i = a.i0; i < a.i0 + a.w; ++i) n += a.at(i, j) > 2000; return (double)n * a.cell / 1000.0; };
+        const auto lakes = [&](const Field& l) {
+            std::vector<uint8_t> seen(l.v.size(), 0); int count = 0; double ha = 0;
+            for (int64_t j = l.j0; j < l.j0 + l.h; ++j) for (int64_t i = l.i0; i < l.i0 + l.w; ++i) {
+                const size_t k = (size_t)(j - l.j0) * l.w + (i - l.i0);
+                if (seen[k] || l.v[k] <= 0) continue;
+                std::vector<int64_t> open{ (int64_t)k }; seen[k] = 1; int64_t nodes = 0;
+                while (!open.empty()) { const int64_t q = open.back(); open.pop_back(); ++nodes;
+                    for (const auto [di, dj] : { std::pair<int64_t, int64_t>{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) {
+                        const int64_t ni = q % l.w + di, nj = q / l.w + dj;
+                        if (ni < 0 || nj < 0 || ni >= l.w || nj >= l.h) continue;
+                        const size_t o = (size_t)nj * l.w + ni;
+                        if (!seen[o] && l.v[o] > 0) { seen[o] = 1; open.push_back((int64_t)o); }
+                    } }
+                if (nodes * (int64_t)l.cell * l.cell >= 50000) { ++count; ha += (double)nodes * l.cell * l.cell / 10000.0; }
+            }
+            return std::pair<int, double>{ count, ha };
+        };
+        const auto [onL, onHa] = lakes(on.fields.at("basins25.lake"));
+        const auto [offL, offHa] = lakes(off.fields.at("rivers25.lake"));
+        printf("basins short seed %llu: height diff mean %.4f m, p99 %.4f m, max %.4f m at (%lld,%lld); river>2km2 ON %.1f km OFF %.1f km; lakes>5ha ON %d (%.2f ha) OFF %d (%.2f ha); seconds ON %.2f OFF %.2f\n",
+               (unsigned long long)seed, sum / d.size(), d[(size_t)(d.size() * 0.99)], mx, (long long)mi, (long long)mj,
+               riverKm(on.fields.at("basins25.area")), riverKm(off.fields.at("rivers25.area")), onL, onHa, offL, offHa, on.seconds, off.seconds);
+        EXPECT_LT(mx, 1e9);
+    }
+}
+
 // The 25 m rivers of five whole test worlds.
 TEST(Stack, RiversEndInTheSea) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
