@@ -53,7 +53,7 @@ inline std::vector<Layer> ThinStack() {
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().course) l.push_back(CourseLayer());
-    if (ExtraOn().erode && ExtraOn().course) { l.push_back(FineLayer()); if (ExtraOn().weather) l.push_back(WeatherLayer()); if (ExtraOn().rock3d) l.push_back(Rock3dLayer()); return l; }
+    if (ExtraOn().erode && ExtraOn().course) { l.push_back(FineLayer()); if (ExtraOn().weather) l.push_back(WeatherLayer()); if (ExtraOn().rock3d) l.push_back(Rock3dLayer()); if (ExtraOn().detail) l.push_back(DetailMaskLayer()); return l; }
     // the drawn draws, benches and ledges (--drawn)
     if (ExtraOn().valley) l.push_back(ValleyLayer("gully10", 10, ExtraOn().course));
     if (ExtraOn().weather) l.push_back(WeatherLayer());
@@ -61,6 +61,7 @@ inline std::vector<Layer> ThinStack() {
     if (ExtraOn().fine) l.push_back(LedgeLayer());
     if (ExtraOn().creek) l.push_back(CreekLayer(ExtraOn().fine ? 2 : 5));
     if (ExtraOn().rock3d) l.push_back(Rock3dLayer());
+    if (ExtraOn().detail) l.push_back(DetailMaskLayer());
     return l;
 }
 
