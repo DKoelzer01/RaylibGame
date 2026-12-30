@@ -22,9 +22,12 @@ struct KarstGrid { int w = 0, d = 0, cell = 25; std::vector<int32_t> h, area, la
 struct KarstSettings {
     int rise = 40, riseSol = 5;          // mm per m, insoluble / soluble (under25)
     int deepMm = 60000;                  // table never more than this below ground
-    int factorFull = 3, factorPartial = 6, factorHard = 12; // by solubility at the table's height
+    int factorFull = 3, factorPartial = 6, factorHard = 12; // by solubility at the roof
     int factorFaultDiv = 3;              // inside a fault zone: a third of the solubility factor
     int factorRise = 4;                  // where the table would rise on the way to the outlet
+    int deepBelowMm = 100000;            // mm below the water-table cap scanned for a soluble roof
+    int openMm = 2000;                   // cap - roofZ at most this: the passage can reach the surface
+    int springMm = 5000;                 // h - roofZ at most this for a spring outlet
 };
 
 inline bool KarstSoluble(const KarstGrid& g, size_t c) { return RockSoluble(g.col[c], g.h[c]) >= 500; } // at the bed, for holders and sinks
@@ -44,6 +47,11 @@ struct KarstResult {
     int64_t ownMilli = 0, leftMilli = 0; // sum of own water; water left at stream ends. own == in + left, or water was counted twice
     int zeroPassageEntries = 0;          // entries that are themselves an outlet: 0 m passage
     int solubleNodes = 0;
+    std::vector<int32_t> roofZ, spanBot; // mm; -1 = no soluble metre in the scan; span: contiguous soluble run below roofZ
+    int passableNodes = 0, underPressureNodes = 0;
+    int32_t deepestRoofZ = -1;
+    std::vector<int32_t> widthMm, heightMm, floorZ; // per flow-carrying node; floorZ = roofZ - heightMm, -1 where no size
+    std::vector<char> chamber, fault, underPressure; // chamber cause or neighbour; fault zone; roof below the cap
 };
 
 inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = KarstSettings{}, bool reverseBodies = false) {
@@ -86,6 +94,28 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     auto solubleAtTable = [&](size_t c) { return RockSoluble(g.col[c], r.table[c] >= kUnreached ? g.h[c] : r.table[c]) >= 500; };
     std::vector<char> soluble(n);
     for (size_t c = 0; c < n; ++c) { soluble[c] = solubleAtTable(c); if (soluble[c]) ++r.solubleNodes; }
+
+    // Roof: first soluble metre at or below the water-table cap, scanned down in 1 m steps; the span is
+    // the contiguous soluble run around it, so bodies join only where their spans overlap.
+    r.roofZ.assign(n, -1); r.spanBot.assign(n, -1);
+    std::vector<char> hasRoof(n, 0); // roofs can be negative heights, so -1 in roofZ is not a safe "found" test
+    for (size_t c = 0; c < n; ++c) {
+        int32_t cap = (r.table[c] >= kUnreached) ? g.h[c] : r.table[c];
+        cap = std::min(cap, g.h[c]); // never above the bed
+        const int32_t floorZ = cap - s.deepBelowMm;
+        int32_t roof = 0; bool found = false;
+        for (int32_t z = cap; z >= floorZ; z -= 1000)
+            if (RockSoluble(g.col[c], z) >= 500) { roof = z; found = true; break; }
+        if (!found) continue;
+        hasRoof[c] = 1;
+        // roof is the first soluble metre from the cap down, so nothing soluble lies above it: the span top is the roof.
+        int32_t bot = roof;
+        while (bot - 1000 >= floorZ && RockSoluble(g.col[c], bot - 1000) >= 500) bot -= 1000;
+        r.roofZ[c] = roof; r.spanBot[c] = bot;
+        ++r.passableNodes;
+        if (roof < cap) ++r.underPressureNodes; // roof below the cap: the passage is under pressure
+        if (r.passableNodes == 1 || roof < r.deepestRoofZ) r.deepestRoofZ = roof;
+    }
 
     // Entries by one walk down the streams (rivers25.down, (dy+1)*3+dx+1 or -1; dx = down%3-1, dy = down/3-1,
     // as in fine_erosion.h). A sink candidate is a soluble (at the bed) stream node over the table that is not
@@ -147,10 +177,10 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     for (size_t c = 0; c < n; ++c) if (receiver(c) < 0) r.leftMilli += left[c];
     std::sort(r.entries.begin(), r.entries.end());
 
-    // Bodies: 4-connected nodes soluble at the table's height (sink entries, soluble at the bed,
-    // join too: a passage starts at the sink), excluding holders. Scanned in index order
-    // (reverseBodies scans from the end; the result must be the same either way).
-    auto bodyNode = [&](size_t c) { return (soluble[c] || candidate[c]) && !holder[c]; };
+    // Bodies: 4-connected nodes with a roof (bodyNode = hasRoof && !holder), joined only where
+    // their spans overlap. Scanned in index order (reverseBodies scans from the end; the result
+    // must be the same either way).
+    auto bodyNode = [&](size_t c) { return hasRoof[c] && !holder[c]; };
     r.body.assign(n, -1);
     for (int si = 0; si < (int)n; ++si) {
         const size_t startCell = reverseBodies ? n - 1 - (size_t)si : (size_t)si;
@@ -163,7 +193,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 const int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
                 const size_t t = idx(nx, ny);
-                if (bodyNode(t) && r.body[t] < 0) { r.body[t] = r.bodies; q.push(t); }
+                if (bodyNode(t) && r.body[t] < 0 && r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c]) { r.body[t] = r.bodies; q.push(t); }
             }
         }
         ++r.bodies;
@@ -204,44 +234,45 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             }
         }
         std::sort(touched.begin(), touched.end());
-        if (touched.empty()) {
-            int best = -1; // lowest edge node, else lowest node next to non-body ground
-            for (int pass = 0; pass < 2 && best < 0; ++pass)
-                for (size_t c : bodyNodes[(size_t)b]) {
-                    const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
-                    bool ok = (x == 0 || y == 0 || x == w - 1 || y == hgt - 1);
-                    if (!ok && pass == 1)
-                        for (int dy = -1; dy <= 1 && !ok; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-                            if (!dx && !dy) continue;
-                            const int nx = x + dx, ny = y + dy;
-                            if (nx < 0 || ny < 0 || nx >= w || ny >= hgt || r.body[idx(nx, ny)] < 0) ok = true;
-                        }
-                    if (ok && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
-                }
-            if (best >= 0) r.outlets.push_back(best);
-            continue;
-        }
-        for (int wid : touched) {
-            int best = -1;
-            for (size_t c : bodyNodes[(size_t)b]) {
-                const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
-                bool adj = false;
-                for (int dy = -1; dy <= 1 && !adj; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-                    if (!dx && !dy) continue;
-                    const int nx = x + dx, ny = y + dy;
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
-                    if (waterId[idx(nx, ny)] == wid) adj = true;
-                }
-                if (adj && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
+        // OPEN: the roof is close enough to the cap that water can reach the surface there.
+        auto capOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
+        auto openNode = [&](size_t c) { return hasRoof[c] && capOf(c) - r.roofZ[c] <= s.openMm; };
+        auto adjacentTo = [&](size_t c, int wid) {
+            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dy) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+                if (waterId[idx(nx, ny)] == wid) return true;
             }
-            if (best >= 0) r.outlets.push_back(best);
+            return false;
+        };
+        int found = 0;
+        for (int wid : touched) { // lowest-h OPEN node beside that water; no open node = no outlet there
+            int best = -1;
+            for (size_t c : bodyNodes[(size_t)b])
+                if (openNode(c) && adjacentTo(c, wid) && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
+            if (best >= 0) { r.outlets.push_back(best); ++found; }
         }
+        if (found > 0) continue;
+        // No water outlet: pass 0 edge of the box; then pass 1 spring for every body without a
+        // water outlet and without an edge node: the lowest-h OPEN node with the roof within
+        // springMm of the ground. Otherwise the body has no outlet.
+        int best = -1;
+        for (size_t c : bodyNodes[(size_t)b]) {
+            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+            if ((x == 0 || y == 0 || x == w - 1 || y == hgt - 1) && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
+        }
+        if (best >= 0) { r.outlets.push_back(best); continue; }
+        for (size_t c : bodyNodes[(size_t)b])
+            if (openNode(c) && g.h[c] - r.roofZ[c] <= s.springMm && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
+        if (best >= 0) r.outlets.push_back(best);
     }
     std::sort(r.outlets.begin(), r.outlets.end());
     r.outlets.erase(std::unique(r.outlets.begin(), r.outlets.end()), r.outlets.end());
 
     // Dijkstra from the outlets, whole numbers, ties by index. Cost = length * factor of the target:
-    // solubility at the table's height, fault zone, and factorRise where the table rises toward the outlet.
+    // solubility at the roof, fault zone, and factorRise where the table rises toward the outlet.
     // Diagonal steps may not cut a holder's corner.
     r.parent.assign(n, -2);
     std::vector<int64_t> cost(n, std::numeric_limits<int64_t>::max());
@@ -258,15 +289,19 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
             const size_t t = idx(nx, ny);
             if (r.body[t] < 0) continue;
+            if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue; // spans must overlap to pass between nodes
             if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
             int factor;
             if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
-                const int32_t sol = RockSoluble(g.col[t], r.table[t] >= kUnreached ? g.h[t] : r.table[t]);
+                const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
                 factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
-            } else { const int32_t sol = RockSoluble(g.col[t], r.table[t] >= kUnreached ? g.h[t] : r.table[t]);
+            } else { const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
                    factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
             if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
-            const int64_t nc = cv + (int64_t)distM(dx, dy) * factor;
+            const int32_t capT = (r.table[t] < kUnreached ? std::min(r.table[t], g.h[t]) : g.h[t]);
+            const int32_t depthM = (capT - r.roofZ[t]) / 1000; // whole metres the roof lies below the cap
+            // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
+            const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
             if (nc < cost[t]) {
                 if (r.parent[t] == -2) order.push_back(t); // first discovery; parents are re-set on better cost
                 cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t});
@@ -275,6 +310,15 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     }
     // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cost[a] < cost[b] || (cost[a] == cost[b] && a < b); });
+
+    // No-z sink entries: candidate sinks with no soluble roof are their own outlet (zero passage);
+    // not body nodes, so no neighbour can parent into them, and they are not Dijkstra seeds.
+    std::vector<int> noZEntries;
+    for (const int e : r.entries)
+        if (e >= 0 && (size_t)e < n && candidate[(size_t)e] && !hasRoof[(size_t)e]) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
+    // Any other entry the search never reached (its body has no outlet): own outlet, zero passage, counted in and out.
+    for (const int e : r.entries)
+        if (e >= 0 && (size_t)e < n && r.parent[(size_t)e] == -2) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
 
     for (const int e : r.entries) if (e >= 0 && (size_t)e < r.parent.size() && r.parent[(size_t)e] == -1) ++r.zeroPassageEntries;
 
@@ -300,6 +344,52 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     }
     if (r.passageMm < r.longestMm) printf("karst: fault: passage %lld mm shorter than longest passage %lld mm\n", (long long)r.passageMm, (long long)r.longestMm);
     for (const int o : r.outlets) r.outMilli += r.flow[o];
+    for (const int e : noZEntries) r.outMilli += r.flow[(size_t)e]; // no-z entries exit at themselves, after flow has passed up
+
+    // Sizes: integer square root of the flow, then the span cap wins over the 2000 mm minimum.
+    // The passage occupies [floorZ, roofZ]; the no-z placeholder [cap - 2 m, cap] is exempt.
+    r.widthMm.assign(n, 0); r.heightMm.assign(n, 0); r.floorZ.assign(n, -1);
+    r.chamber.assign(n, 0); r.fault.assign(n, 0); r.underPressure.assign(n, 0);
+    std::vector<char> isNoZ(n, 0);
+    for (const int e : noZEntries) if (e >= 0 && (size_t)e < n) isNoZ[(size_t)e] = 1;
+    auto capOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
+    for (size_t c = 0; c < n; ++c) {
+        r.fault[c] = (g.col[c].faultw > 0 && std::abs(g.col[c].fault) < 225) ? 1 : 0;
+        if (hasRoof[c] && r.flow[c] > 0) r.underPressure[c] = (r.roofZ[c] < capOf(c)) ? 1 : 0;
+    }
+    // Chamber causes: a join (two children with flow, smaller at least a third of the larger), or a fault zone.
+    std::vector<std::vector<size_t>> children(n);
+    for (size_t c = 0; c < n; ++c) if (r.parent[c] >= 0 && r.flow[c] > 0) children[(size_t)r.parent[c]].push_back(c);
+    std::vector<char> cause(n, 0);
+    for (size_t c = 0; c < n; ++c) {
+        if (r.fault[c] && r.flow[c] > 0) cause[c] = 1;
+        if (children[c].size() >= 2) {
+            int64_t small = -1, large = -1;
+            for (const size_t ch : children[c]) { if (r.flow[ch] <= 0) continue; if (large < 0 || r.flow[ch] > large) { small = large; large = r.flow[ch]; } else if (small < 0 || r.flow[ch] > small) small = r.flow[ch]; }
+            if (small >= 0 && large > 0 && small * 3 >= large) cause[c] = 1;
+        }
+    }
+    for (size_t c = 0; c < n; ++c) if (cause[c]) {
+        r.chamber[c] = 1;
+        if (r.parent[c] >= 0) r.chamber[(size_t)r.parent[c]] = 1; // one node up the chain
+        for (const size_t ch : children[c]) r.chamber[ch] = 1;    // one node down the chain
+    }
+    auto isqrt = [](int64_t v) { int64_t x = 0; while ((x + 1) * (x + 1) <= v) ++x; return x; };
+    for (size_t c = 0; c < n; ++c) if (r.flow[c] > 0) {
+        int32_t width = (int32_t)std::min<int64_t>(30000, 1000 + 174 * isqrt(r.flow[c]));
+        if (isNoZ[c]) { // placeholder: [cap - 2 m, cap], height 2000, no cap, no widening
+            r.widthMm[c] = width; r.heightMm[c] = 2000; r.floorZ[c] = capOf(c) - 2000; continue;
+        }
+        if (!hasRoof[c]) continue;
+        int32_t height = width * 7 / 10;
+        if (r.chamber[c]) { width = (int32_t)std::min<int64_t>(30000, (int64_t)width * 3 / 2); height = height * 3 / 2; }
+        const int32_t thickness = r.roofZ[c] - r.spanBot[c]; // height limit: roof minus the lower end of the span
+        const int32_t uncapped = std::max<int32_t>(height, 2000);
+        const int32_t capped = std::min(uncapped, thickness);
+        if (capped < uncapped && capped > 0) // span thinner than wanted: widen to keep the area
+            width = (int32_t)std::min<int64_t>(30000, (int64_t)width * uncapped / capped);
+        r.widthMm[c] = width; r.heightMm[c] = capped; r.floorZ[c] = r.roofZ[c] - capped;
+    }
     return r;
 }
 
@@ -376,11 +466,26 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
     printf("karst: outlets %zu (%zu carry flow)\n", k.outlets.size(), outletsWithFlow);
     printf("karst: bodies %d\n", k.bodies);
     printf("karst: soluble %d permille\n", solublePermille);
+    printf("karst: passable %d nodes, under pressure %d permille\n", k.passableNodes, k.passableNodes ? (int)(k.underPressureNodes * 1000 / k.passableNodes) : 0);
+    printf("karst: deepest roof %lld mm\n", (long long)k.deepestRoofZ);
     printf("karst: passage %.3f km\n", passageKm);
     printf("karst: passage per km2 %.6f\n", passagePerKm2);
     printf("karst: longest passage %.3f km\n", k.longestMm / 1e6);
     printf("karst: largest body %d nodes (%.2f ha)\n", largestBody, largestBody * (double)g.cell * g.cell / 10000.0);
     printf("karst: entries on outlet (0 m passage) %d\n", k.zeroPassageEntries);
+    { // entries with no outlet at all: own outlet, zero passage. Share of passage km under pressure.
+        std::vector<char> isOutlet(nodes, 0);
+        for (int o : k.outlets) if (o >= 0 && (size_t)o < nodes) isOutlet[(size_t)o] = 1;
+        int noOutlet = 0; int64_t noOutletFlow = 0;
+        for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size() && k.parent[(size_t)e] == -1 && !isOutlet[(size_t)e]) { ++noOutlet; noOutletFlow += k.flow[(size_t)e]; }
+        int64_t upMm = 0;
+        for (size_t c = 0; c < k.parent.size() && c < nodes; ++c) if (k.parent[c] >= 0 && k.flow[c] > 0 && c < k.underPressure.size() && k.underPressure[c]) {
+            const size_t p = (size_t)k.parent[c];
+            upMm += (c % (size_t)g.w != p % (size_t)g.w && c / (size_t)g.w != p / (size_t)g.w) ? (int64_t)g.cell * 1414 / 1000 * 1000 : (int64_t)g.cell * 1000;
+        }
+        printf("karst: entries without outlet %d, water without outlet %d permille\n", noOutlet, k.inMilli ? (int)(noOutletFlow * 1000 / k.inMilli) : 0);
+        printf("karst: passage under pressure %d permille of km\n", k.passageMm ? (int)(upMm * 1000 / k.passageMm) : 0);
+    }
     int windingOver4 = 0; double largestRatio = 0.0; // entry-to-outlet path length over the straight line between them
     for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size()) {
         int64_t pathM = 0; int outlet = e;
