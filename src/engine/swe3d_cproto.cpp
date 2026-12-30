@@ -2171,6 +2171,7 @@ TEST(Swe3C, TallCoarseLastLevelNoDenseSymmetry) {
     // after setup: coarsening stops at the limit, so the limit must bite in factor() (called by linearise)
     // on the already-built levels, leaving the last level above it and chol empty.
     box.coarse->denseLimitOverride = 4;
+    box.coarse->stale = -1;   // force factor() on the next linearise, not the stale shortcut
     box.coarse->hitLastLevelNoDense = false;
     const double err = box.coarseCycleSymmetryError();
     std::printf("[ 5887 ] last-level-no-dense: cycle err %.3g hit %d\n", err, (int)box.coarse->hitLastLevelNoDense);
