@@ -611,7 +611,7 @@ void World::Poll() {
             const std::string aside = s0save::KeepAside(s0save::PathFor(WorldSavePath()));
             LOG_ERROR("World", "S0 water: %s: the saved water of a region (%lld um) is NOT loaded, it fills as new; %s %s\n",
                       sameGen ? "it does not fit" : "the terrain or water generator changed since this save", (long long)from->um,
-                      aside.empty() ? "no copy could be made, the next save drops it" : "the file with it is kept as", aside.c_str());
+                      aside.empty() ? "no copy could be made, the next save keeps it aside by rename" : "the file with it is kept as", aside.c_str());
             sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
         }
         const auto it = std::find_if(kept.regions.begin(), kept.regions.end(), [&](const Stored& s) {
@@ -1939,7 +1939,12 @@ void SaveLoaded() {
     uint64_t serial = 0;
     const s0save::Result res = s0save::Load(path, *gLoaded, &serial);
     if (res == s0save::Result::Ok) { s0save::CheckSerial(path, serial); return; } // (#6244) older water is kept
-    if (res != s0save::Result::NoFile) LOG_ERROR("World", "%s: the S0 water was refused, it fills as new\n", path.c_str());
+    if (res != s0save::Result::NoFile) {
+        // (#6303) the next save has new water in its place: the file as it is now stays beside it
+        const std::string aside = s0save::KeepAside(path);
+        LOG_ERROR("World", "%s: the S0 water was refused, it fills as new; %s %s\n", path.c_str(),
+                  aside.empty() ? "no copy could be made, the next save keeps it aside by rename" : "the file with it is kept as", aside.c_str());
+    }
     gLoaded.reset();
 }
 void SaveUnloaded() {
@@ -4830,6 +4835,108 @@ TEST(S0World, ARegionSavedWithAnotherGeneratorFillsAsNew) {
         EXPECT_EQ(kept.totalUm(), out.totalUm());
     }
     for (const std::string& f : { path, aside, path + ".refused-2" }) fs::remove(f);
+    SetWorldSavePath(before.c_str());
+}
+
+// (#6303) A whole file that does not load is kept aside, so the next save's new water does not drop it.
+TEST(S0World, WholeDamagedFileIsKeptAsideOnLoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    namespace fs = std::filesystem;
+    const std::string before = WorldSavePath(), world = (fs::temp_directory_path() / "s0world-whole-damaged.sav").string();
+    const std::string path = s0save::PathFor(world), aside = path + ".refused-1";
+    SetWorldSavePath(world.c_str());
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    s0world::Saved out;
+    w.Save(out);
+    ASSERT_TRUE(s0save::Save(path, out));
+    std::vector<unsigned char> snapshot;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        snapshot.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(snapshot.data(), 1, snapshot.size(), f), snapshot.size());
+        std::fclose(f);
+    }
+    ASSERT_FALSE(snapshot.empty());
+    snapshot[snapshot.size() / 2] ^= 0x40; // one middle byte, as the game would find it
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        ASSERT_EQ(std::fwrite(snapshot.data(), 1, snapshot.size(), f), snapshot.size());
+        std::fclose(f);
+    }
+    s0save::AfterWorldLoad(1);
+    s0world::Saved next, loaded;
+    w.Save(next);
+    ASSERT_TRUE(s0save::Save(path, next));
+    ASSERT_EQ(s0save::Load(path, loaded), s0save::Result::Ok);
+    ASSERT_EQ(s0save::Load(aside, loaded), s0save::Result::Damaged);
+    std::vector<unsigned char> kept;
+    if (FILE* f = std::fopen(aside.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        kept.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(kept.data(), 1, kept.size(), f), kept.size());
+        std::fclose(f);
+    }
+    EXPECT_EQ(kept, snapshot); // the refused file, byte for byte
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    SetWorldSavePath(before.c_str());
+}
+
+// (#6303) A whole file of another version is kept aside, so the next save's new water does not drop it.
+TEST(S0World, WholeMismatchFileIsKeptAsideOnLoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    namespace fs = std::filesystem;
+    const std::string before = WorldSavePath(), world = (fs::temp_directory_path() / "s0world-whole-mismatch.sav").string();
+    const std::string path = s0save::PathFor(world), aside = path + ".refused-1";
+    SetWorldSavePath(world.c_str());
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    s0world::Saved out;
+    w.Save(out);
+    ASSERT_TRUE(s0save::Save(path, out));
+    std::vector<unsigned char> bytes;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        bytes.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(bytes.data(), 1, bytes.size(), f), bytes.size());
+        std::fclose(f);
+    }
+    ASSERT_GT(bytes.size(), 56u);
+    uint32_t version = 99;
+    std::memcpy(bytes.data() + 4, &version, sizeof(version));
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < 40; ++i) h = (h ^ bytes[i]) * 0x100000001b3ull;
+    for (size_t i = 48; i < 56; ++i) h = (h ^ bytes[i]) * 0x100000001b3ull; // the serial, after sum
+    for (size_t i = 56; i < bytes.size(); ++i) h = (h ^ bytes[i]) * 0x100000001b3ull;
+    std::memcpy(bytes.data() + 40, &h, sizeof(h));
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        ASSERT_EQ(std::fwrite(bytes.data(), 1, bytes.size(), f), bytes.size());
+        std::fclose(f);
+    }
+    s0world::Saved fresh;
+    ASSERT_EQ(s0save::Load(path, fresh), s0save::Result::Mismatch);
+    s0save::AfterWorldLoad(1);
+    s0world::Saved next, loaded;
+    w.Save(next);
+    ASSERT_TRUE(s0save::Save(path, next));
+    ASSERT_EQ(s0save::Load(path, loaded), s0save::Result::Ok);
+    ASSERT_EQ(s0save::Load(aside, loaded), s0save::Result::Mismatch);
+    std::vector<unsigned char> kept;
+    if (FILE* f = std::fopen(aside.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        kept.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(kept.data(), 1, kept.size(), f), kept.size());
+        std::fclose(f);
+    }
+    EXPECT_EQ(kept, bytes); // the refused file, byte for byte
+    for (const std::string& f : { path, aside }) fs::remove(f);
     SetWorldSavePath(before.c_str());
 }
 
