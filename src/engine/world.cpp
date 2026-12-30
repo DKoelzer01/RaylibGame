@@ -1448,52 +1448,6 @@ static void CollectRing(const RingParams& rp, const NodeKey& key, std::vector<No
             CollectRing(rp, { key.level - 1, key.x * 2 + (i & 1), key.y * 2 + ((i >> 1) & 1), key.z * 2 + ((i >> 2) & 1) }, out);
 }
 
-// A set of node keys for the LOD selection: open addressing, buffers kept between calls (#258/#204: the selection
-// rebuilt six std::unordered_sets of thousands of keys every time the camera moved, a heap allocation per insert;
-// it was ~2 ms a frame flying).
-struct FlatKeySet {
-    std::vector<NodeKey> keys;
-    std::vector<uint8_t> used;
-    size_t mask = 0, n = 0;
-    static size_t Hash(const NodeKey& k) {
-        uint64_t h = (uint64_t)(uint32_t)k.x * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)k.y * 0xC2B2AE3D27D4EB4Full ^
-                     (uint64_t)(uint32_t)k.z * 0x165667B19E3779F9ull ^ (uint64_t)(uint32_t)k.level * 0x27D4EB2F165667C5ull;
-        h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 29;
-        return (size_t)h;
-    }
-    void reset(size_t expected) {
-        size_t cap = 16;
-        while (cap < expected * 2 + 16) cap <<= 1;
-        if (keys.size() != cap) { keys.resize(cap); used.assign(cap, 0); }
-        else std::fill(used.begin(), used.end(), 0);
-        mask = cap - 1; n = 0;
-    }
-    bool insert(const NodeKey& k) { // true if it was not in yet
-        if ((n + 1) * 2 > keys.size()) grow();
-        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
-            if (!used[i]) { used[i] = 1; keys[i] = k; ++n; return true; }
-            if (keys[i] == k) return false;
-        }
-    }
-    size_t count(const NodeKey& k) const {
-        if (keys.empty()) return 0;
-        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
-            if (!used[i]) return 0;
-            if (keys[i] == k) return 1;
-        }
-    }
-    bool empty() const { return n == 0; }
-private:
-    void grow() {
-        std::vector<NodeKey> old;
-        std::vector<uint8_t> oldUsed;
-        old.swap(keys); oldUsed.swap(used);
-        keys.resize(old.size() * 2); used.assign(keys.size(), 0);
-        mask = keys.size() - 1; n = 0;
-        for (size_t i = 0; i < old.size(); ++i) if (oldUsed[i]) insert(old[i]);
-    }
-};
-
 // A body's preload ring (#294/#296): its node keys (nearest/coarsest first), requested in spare streaming time,
 // kept resident but not drawn. Main thread only.
 struct PreloadRing {
@@ -1522,35 +1476,19 @@ static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (o
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
 // overlaps them is ready, so LOD changes never open holes; near the camera they give way a level at a time, through
 // bridge nodes (#2723). Returns how many builds it requested.
-static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
-    PROFILE_FUNCTION();
-    const Vector3 camLocal = p.toLocal(cameraRender);
-    LodView view; view.cam = camLocal;
-    if (lodSettings.zoom > 1.0f) {
-        view.dir = p.dirToLocal(lodSettings.zoomDir);
-        // (#1579, telescope 64x at ~10 FPS) The LOD refines what's in view as if at most 16x closer (GUESS): 64x asked for far
-        // more nodes than the narrow view can show (8x already 20 k desired against 7.5 k, a selection 9 ms of CPU).
-        view.zoom = std::min(lodSettings.zoom, kMaxLodZoom);
-        view.halfAngle = lodSettings.zoomHalfAngle;
-    }
-    // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
-    // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
-    if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
-    // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
-    // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
-    const double nowSel = GetTime();
-    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
-    p.lodSelectedAt = nowSel;
-    p.lodDirty = false;
-    p.lodCamLocal = camLocal;
+// (#5302) Phase 1 of a split selection: collect, request, telescope set. Stores the pending
+// selection in the Planetoid; returns the number of requests made.
+// (#5302) Record a part's elapsed ms into the body's running worst for that part.
+static void LodPartMax(double& slot, std::chrono::steady_clock::time_point t0) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ms > slot) slot = ms;
+}
+static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view) {
+    const auto partT0 = std::chrono::steady_clock::now();
+    const double now = GetTime();
     std::vector<NodeKey> desired;
     { PROFILE_SCOPE("UpdateLod: collect"); ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, view, desired); }); }
     { static size_t peak = 0; if (desired.size() > peak) { peak = desired.size(); if (getenv("RAYLIBGAME_LOD_LOG")) printf("lod: %s desired %zu (zoom %.0f)\n", p.name.c_str(), desired.size(), view.zoom); } }
-    static FlatKeySet desiredSet;
-    desiredSet.reset(desired.size());
-    for (const NodeKey& k : desired) desiredSet.insert(k);
-    const double now = GetTime();
-
     // New builds, nearest and coarsest first, at most kMaxNewRequests a frame (#258): flying fast asked for every
     // newly desired node at once and filled the queue with builds that were stale before they started.
     const size_t kMaxNewRequests = gStreamOld ? SIZE_MAX : 96;
@@ -1574,18 +1512,37 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     for (const NodeKey& k : desired) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
     // Telescope (#261): while zoomed, the normal selection stays resident (not drawn), so closing it has nothing
     // to regenerate - closing froze the game while the coarse nodes in the view cone were built again.
-    static FlatKeySet keepSet;
-    keepSet.reset(64);
+    std::vector<NodeKey> keep;
     if (view.zoom > 1.0f && !gStreamOld) {
         std::vector<NodeKey> unzoomed;
         LodView plain; plain.cam = camLocal;
         ForEachRoot(p, camLocal, [&](const NodeKey& r) { CollectDesired(p, r, plain, unzoomed); });
-        for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keepSet.insert(k); it->second->lastWanted = now; }
+        for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keep.push_back(k); it->second->lastWanted = now; }
     }
 
+    p.lodPendDesired = std::move(desired);
+    p.lodPendKeep = std::move(keep);
+    p.lodPendCam = camLocal; p.lodPendNow = now;
+    LodPartMax(p.lodMaxPhase1Ms, partT0);
+    return (int)toRequest.size();
+}
+
+// (#5302) Phase 2 of a split selection: keep and draw, publish. Uses the pending state from
+// phase 1; returns the number of bridge requests made.
+static int LodPhase2(Planetoid& p) {
+    const auto partT0 = std::chrono::steady_clock::now();
+    PROFILE_SCOPE("UpdateLod: keepDraw");
     // Previously drawn nodes that are no longer desired, kept while a desired overlap is pending.
     // Overlap tests walk ancestors through hash sets (comparing every drawn node with every desired
     // one cost ~3 ms a frame with thousands of nodes while flying).
+    const auto& desired = p.lodPendDesired;
+    const Vector3& camLocal = p.lodPendCam;
+    const double now = p.lodPendNow;
+    static FlatKeySet desiredSet, keepSet; // buffers live on between selections (as on staging); swapped with the body below
+    desiredSet.reset(desired.size());
+    for (const NodeKey& k : desired) desiredSet.insert(k);
+    keepSet.reset(p.lodPendKeep.size() + 64);
+    for (const NodeKey& k : p.lodPendKeep) keepSet.insert(k);
     auto parentOf = [](const NodeKey& k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
     static FlatKeySet pendingDesired, pendingWithin; // pending nodes, and every node containing one
     pendingDesired.reset(desired.size()); pendingWithin.reset(desired.size());
@@ -1672,6 +1629,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         }
         if (retainedSet.insert(c->key)) retained.push_back(c);
     }
+    std::vector<std::pair<float, NodeKey>> toRequest;
     for (const auto& b : bridges) { RequestNode(p, b.second, b.first); toRequest.push_back(b); }
     std::vector<Chunk*> draw = retained;
     for (const NodeKey& d : desired) {
@@ -1761,7 +1719,7 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
 
     // Clip the one-cell overlap on axes where the +neighbour is drawn at the same level (it would
     // duplicate that neighbour's surface and z-fight); keep it toward other levels to hide cracks.
-    static FlatKeySet drawn; // also "on screen" for the frees below
+    static FlatKeySet drawn; // also "on screen" for the frees below; buffers live on, swapped with the body
     drawn.reset(p.drawList.size());
     for (Chunk* c : p.drawList) drawn.insert(c->key);
     for (Chunk* c : p.drawList) {
@@ -1777,6 +1735,23 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     }
     p.syncDrawRecs(); // (#4869) the list, its fades and clips are final
 
+    p.lodPendDrawn.clear();
+    for (Chunk* c : p.drawList) p.lodPendDrawn.push_back(c->key);
+    // (#5302) Keep this published selection's sets on the body for the free sweeps: keepSet here
+    // includes the bridge nodes (inserted by requestBridges), so a bridge still building is
+    // spared by the sweep instead of being freed and re-requested (#2723).
+    // Swap, not move: the body's old buffers serve the next selection.
+    std::swap(p.lodDesiredSet, desiredSet);
+    std::swap(p.lodKeepSet, keepSet);
+    std::swap(p.lodDrawnSet, drawn);
+    LodPartMax(p.lodMaxKeepDrawMs, partT0);
+    return (int)toRequest.size();
+}
+
+// (#5302) The free sweep, on its own frame in a split selection. Uses the pending sets of the
+// last published selection of this body.
+static void LodSweep(Planetoid& p, double now) {
+    PROFILE_SCOPE("UpdateLod: sweep");
     // Free nodes that are neither desired, on screen, kept for the telescope nor in the preload ring (late results for
     // them are dropped). A node still building is freed at once, which cancels its queued work. Built ones go to the
     // chunk cache (#295): they stay until the cached nodes hold more than cacheVertices or the body has more than
@@ -1785,14 +1760,17 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     // once (closing the telescope) hitched.
     const int kMaxFrees = gStreamOld ? INT_MAX : 256;
     // The full pass costs ~1-3 ms with the preload ring's ~40k nodes: at most 4 times a second (or straight on when it
-    // stopped at kMaxFrees). Undesired builds are cancelled up to 0.25 s later.
-    if (!gStreamOld && now - p.lastFreeSweep < 0.25) return (int)toRequest.size();
+    // stopped at kMaxFrees). Undesired builds are cancelled up to 0.25 s later. Due check first:
+    // the sets below are the body's stored ones, built once in LodPhase2.
+    if (!gStreamOld && now - p.lastFreeSweep < 0.25) return;
     p.lastFreeSweep = now;
+    const auto& desiredSet = p.lodDesiredSet; const auto& drawn = p.lodDrawnSet; const auto& keepSet = p.lodKeepSet;
     std::vector<std::pair<double, NodeKey>> cached;
     int frees = 0;
 
     auto vertsOf = [](const Chunk& c) -> long long { return c.arena.valid() ? c.arena.vCount : c.mesh.vertexCount; };
     long long cachedVerts = 0; // the cache's own vertices: the preload ring and the view are not counted against it
+    const auto walkT0 = std::chrono::steady_clock::now();
     for (auto it = p.nodes.begin(); it != p.nodes.end();) {
         const Chunk* c = it->second.get();
         if (c->inRing) { ++it; continue; } // most nodes: no lookups
@@ -1804,6 +1782,8 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         it = p.nodes.erase(it);
         ++frees;
     }
+    LodPartMax(p.lodMaxSweepWalkMs, walkT0);
+    const auto freesT0 = std::chrono::steady_clock::now();
 
     size_t cachedCount = cached.size();
     // Also while the terrain arena is over 85% full: the cache must never make it regrow (a GB-sized copy: a 30 ms frame
@@ -1833,9 +1813,188 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
         }
         cached.erase(cached.begin(), cached.begin() + (std::ptrdiff_t)i);
     }
+    LodPartMax(p.lodMaxSweepFreesMs, freesT0);
     gCachedCount[p.id] = (int)cached.size();
     gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
-    return (int)toRequest.size();
+}
+
+static int gLodSplitTest = -1; // -1: ask the environment; tests set 0/1 and restore -1 (MinGW has no setenv)
+static bool LodSplitOn() {
+    if (gLodSplitTest >= 0) return gLodSplitTest == 1;
+    static const bool on = getenv("RAYLIBGAME_LOD_SPLIT") && getenv("RAYLIBGAME_LOD_SPLIT")[0] == '1'; return on;
+}
+
+// (#5302) The free sweep sliced by bucket: each sweep frame walks one eighth of the
+// unordered_map's buckets (begin(b) .. end(b)), collecting ready candidates (key, lastWanted,
+// vertex count) and freeing unready nodes at once. After the last slice the list is sorted
+// once and freed from a read position, at most 256 a frame and at most 512 entries looked at.
+// The pass ends when the list is used up or the body is under budget again; only then does the
+// next walk start. Every free re-checks the node is
+// still there, not in the ring, not in the body's current desired/drawn/keep sets, and its
+// lastWanted is unchanged. A changed bucket count restarts the walk; more than 3 restarts in
+// a row finish the walk in one frame. No iterator is kept between frames.
+static void LodSweepSliced(Planetoid& p, double now) {
+    const auto walkT0 = std::chrono::steady_clock::now();
+    PROFILE_SCOPE("UpdateLod: sweep");
+    auto vertsOf = [](const Chunk& c) -> long long { return c.arena.valid() ? c.arena.vCount : c.mesh.vertexCount; };
+    const int kMaxFrees = 256, kMaxLook = 512;
+    if (!p.lodSweepActive) {
+        if (now - p.lastFreeSweep < 0.25) return; // not due
+        p.lodSweepActive = true; p.lodSweepBucket = 0; p.lodSweepRestarts = 0;
+        p.lodSweepBucketCount = p.nodes.bucket_count();
+        p.lodSweepPending.clear(); p.lodSweepPendingPos = 0; p.lodSweepCached.clear(); p.lodSweepPos = 0; p.lodSweepVerts = 0;
+        p.lastFreeSweep = now;
+    }
+    bool finishAll = false;
+    if (p.lodSweepBucket <= 7 && p.nodes.bucket_count() != p.lodSweepBucketCount) {
+        // Bucket count changed mid-walk: start again from the first bucket.
+        if (++p.lodSweepRestarts > 3) {
+            finishAll = true; // finish this walk in one frame, so it can't restart forever
+            p.lodSweepBucket = 0; p.lodSweepPending.clear(); p.lodSweepPendingPos = 0; p.lodSweepCached.clear();
+            p.lodSweepPos = 0; p.lodSweepVerts = 0; p.lodSweepBucketCount = p.nodes.bucket_count();
+        } else {
+            p.lodSweepBucket = 0; p.lodSweepPending.clear(); p.lodSweepPendingPos = 0; p.lodSweepCached.clear();
+            p.lodSweepPos = 0; p.lodSweepVerts = 0; p.lodSweepBucketCount = p.nodes.bucket_count();
+        }
+    }
+    int frees = 0;
+    auto processKey = [&](const NodeKey& k) -> bool { // false = cap hit, resume this key next frame
+        auto it = p.nodes.find(k);
+        if (it == p.nodes.end()) return true;
+        const Chunk* c = it->second.get();
+        if (c->inRing) return true;
+        if (p.lodDesiredSet.count(k) || p.lodDrawnSet.count(k) || p.lodKeepSet.count(k)) return true;
+        if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
+        if (frees >= kMaxFrees) return false;
+        p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
+    };
+    while (p.lodSweepBucket <= 7) {
+        if (!p.lodSweepPending.empty()) {
+            // Resume a cap-hit slice from its pending keys (read position, no erase): once drained,
+            // advance to the next bucket range instead of collecting this one again.
+            while (p.lodSweepPendingPos < p.lodSweepPending.size() && frees < kMaxFrees) {
+                if (!processKey(p.lodSweepPending[p.lodSweepPendingPos])) break;
+                ++p.lodSweepPendingPos;
+            }
+            if (p.lodSweepPendingPos < p.lodSweepPending.size()) break; // cap hit again: resume next frame
+            p.lodSweepPending.clear(); p.lodSweepPendingPos = 0;
+            ++p.lodSweepBucket;
+            if (!finishAll || frees >= kMaxFrees) break;
+            continue;
+        }
+        if (frees >= kMaxFrees) break;
+        const size_t total = p.nodes.bucket_count();
+        const size_t b0 = total * (size_t)p.lodSweepBucket / 8, b1 = total * (size_t)(p.lodSweepBucket + 1) / 8;
+        std::vector<NodeKey> slice;
+        for (size_t b = b0; b < b1; ++b)
+            for (auto it = p.nodes.begin((size_t)b); it != p.nodes.end((size_t)b); ++it) slice.push_back(it->first);
+        for (size_t i = 0; i < slice.size(); ++i) {
+            if (!processKey(slice[i])) { // cap hit: keep this key and the rest for next frame, no re-collection
+                p.lodSweepPending.assign(slice.begin() + (std::ptrdiff_t)i, slice.end());
+                p.lodSweepPendingPos = 0;
+                break;
+            }
+        }
+        if (p.lodSweepPending.empty()) ++p.lodSweepBucket;
+        if (!finishAll || frees >= kMaxFrees || !p.lodSweepPending.empty()) break;
+    }
+    LodPartMax(p.lodMaxSweepWalkMs, walkT0);
+    if (p.lodSweepBucket <= 7) return; // walk continues next frame
+    if (p.lodSweepBucket == 8) { // walk done: sort once, then free from the list
+        std::sort(p.lodSweepCached.begin(), p.lodSweepCached.end(), [](const auto& a, const auto& b) { return a.lastWanted < b.lastWanted; });
+        p.lodSweepBucket = 9;
+    }
+    const ArenaStats as = TerrainArena_Stats();
+    long long arenaUsed = as.vertices;
+    const long long arenaLimit = (long long)as.vertexCapacity * 85 / 100;
+    long long othersVerts = 0; size_t othersCount = 0;
+    for (const auto& [id, use] : gCacheUse) if (id != p.id) { othersVerts += use.first; othersCount += use.second; }
+    const long long budgetVerts = (long long)(lodSettings.cacheVertices * DetailScale());
+    const size_t budgetNodes = (size_t)(lodSettings.cacheNodes * DetailScale());
+    auto over = [&] { return p.lodSweepVerts + othersVerts > budgetVerts || (p.lodSweepCached.size() - p.lodSweepPos) + othersCount > budgetNodes || (as.vertexCapacity > 0 && arenaUsed > arenaLimit); };
+    const auto freesT0 = std::chrono::steady_clock::now();
+    int looked = 0;
+    while (p.lodSweepPos < p.lodSweepCached.size() && over() && frees < kMaxFrees && looked < kMaxLook) {
+        const auto cand = p.lodSweepCached[p.lodSweepPos];
+        auto it = p.nodes.find(cand.key);
+        ++looked;
+        if (it == p.nodes.end()) { p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; } // gone already
+        const Chunk* c = it->second.get();
+        if (c->inRing || c->lastWanted != cand.lastWanted || p.lodDesiredSet.count(cand.key) || p.lodDrawnSet.count(cand.key) || p.lodKeepSet.count(cand.key)) {
+            p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; // no longer a candidate
+        }
+        p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
+        p.requestedVersion.erase(it->first); p.nodes.erase(it);
+        ++p.lodSweepPos; ++frees; ++gEvicted;
+    }
+    LodPartMax(p.lodMaxSweepFreesMs, freesT0);
+    // A pass ends when the candidate list is used up or the body is under budget again (as the
+    // unsliced sweep does): publish what is left in the list first, then drop the list.
+    gCachedCount[p.id] = (int)(p.lodSweepCached.size() - p.lodSweepPos);
+    gCacheUse[p.id] = { p.lodSweepVerts, p.lodSweepCached.size() - p.lodSweepPos }; // (#1603) its share of the shared budget
+    if (p.lodSweepPos >= p.lodSweepCached.size() || !over()) {
+        p.lodSweepCached.clear(); p.lodSweepPos = 0; p.lodSweepVerts = 0;
+        p.lodSweepActive = false; p.lodSweepBucket = 0; ++p.lodSweepPasses;
+    }
+}
+static bool LodOneFrame(Planetoid& p, const Vector3& camLocal) {
+    return p.drawList.empty() || gStreamOld || lodSettings.zoom > 1.0f || GetTime() - gCamJumpAt < 1.0 ||
+           (p.lodPhase != 0 && p.field.get() != p.lodPendField);
+}
+static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
+    PROFILE_FUNCTION();
+    const Vector3 camLocal = p.toLocal(cameraRender);
+    LodView view; view.cam = camLocal;
+    if (lodSettings.zoom > 1.0f) {
+        view.dir = p.dirToLocal(lodSettings.zoomDir);
+        // (#1579, telescope 64x at ~10 FPS) The LOD refines what's in view as if at most 16x closer (GUESS): 64x asked for far
+        // more nodes than the view shows and the selection cost several ms a frame.
+        view.zoom = std::min(lodSettings.zoom, kMaxLodZoom);
+        view.halfAngle = lodSettings.zoomHalfAngle;
+    }
+    if (LodSplitOn() && !LodOneFrame(p, camLocal)) {
+        if (p.lodSweepActive && p.lodPhase != 1) LodSweepSliced(p, GetTime()); // no sweep while a selection is pending: it would read the previous selection's sets and free a node only the pending one wants; frame 3 starts it after LodPhase2
+        if (p.lodPhase == 1) { // frame 2: keep and draw, publish
+            ++p.lodSplitPhases;
+            const int bridges = LodPhase2(p);
+            p.lodPhase = 2;
+            return bridges;
+        }
+        if (p.lodPhase == 2) { // frame 3: start the sliced sweep if it is due
+            ++p.lodSplitPhases;
+            if (!p.lodSweepActive) LodSweepSliced(p, GetTime());
+            p.lodPhase = 0;
+            return 0;
+        }
+        if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
+        const double nowSel = GetTime();
+        if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
+        p.lodSelectedAt = nowSel;
+        p.lodDirty = false;
+        p.lodCamLocal = camLocal;
+        p.lodPendField = p.field.get();
+        ++p.lodSplitPhases;
+        const int req = LodPhase1(p, camLocal, view);
+        p.lodPhase = 1;
+        return req;
+    }
+    if (p.lodPhase != 0) { p.lodPhase = 0; p.lodDirty = true; } // one-frame case in the middle: drop the running selection and do a whole one below this frame (frame 1 already cleared lodDirty)
+    // Nothing to do while the camera (in body space) stays within 1 m of the last selection and no
+    // results or edits arrived: the smallest node splits at lodFactor * 32 m, so 1 m is invisible.
+    if (!p.lodDirty && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f) return 0;
+    const double nowSel = GetTime();
+    // (#1579) Zoomed, the streaming's arriving builds made it dirty every frame, and each zoomed selection costs several ms:
+    // with the camera still (under 1 m), re-select at most 10 times a second (it stays dirty meanwhile).
+    if (lodSettings.zoom > 1.0f && Vector3DistanceSqr(camLocal, p.lodCamLocal) < 1.0f && nowSel - p.lodSelectedAt < 0.1) return 0;
+    p.lodSelectedAt = nowSel;
+    p.lodDirty = false;
+    p.lodCamLocal = camLocal;
+    p.lodPendField = p.field.get();
+    const int req = LodPhase1(p, camLocal, view);
+    const int bridges = LodPhase2(p);
+    if (LodSplitOn() && p.lodSweepActive) LodSweepSliced(p, GetTime()); // a sliced walk goes on until done, even on a one-frame selection
+    else LodSweep(p, GetTime());
+    return req + bridges;
 }
 
 // Preload ring step (#294/#296) for one body: re-centre on the camera when it moved a quarter of the radius, then
@@ -2517,10 +2676,12 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades;
     stats.avgBuildMs = buildCount ? (float)(buildMsTotal / buildCount) : 0.0f;
     stats.avgSampleMs = buildCount ? (float)(sampleMsTotal / buildCount) : 0.0f;
-    stats.chunks = stats.nodes = stats.edits = 0;
+    stats.chunks = stats.nodes = stats.edits = 0; stats.lodSplitPhases = 0; stats.lodSweepPasses = 0;
     for (auto& obj : world.objects) {
         if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
             stats.nodes += (int)p->nodes.size();
+            stats.lodSplitPhases += p->lodSplitPhases;
+            stats.lodSweepPasses += p->lodSweepPasses;
             { PROFILE_SCOPE("drawList:stats"); for (Chunk* c : p->drawList) stats.chunks += c->hasMesh() ? 1 : 0; }
             stats.edits += (int)p->edits->strokes;
         }
@@ -4762,5 +4923,66 @@ TEST(WorldIdleWait, ZeroWhenIdle) {
     EXPECT_FALSE(w.foregroundJobsBusy);
     EXPECT_EQ(w.foregroundResults, 0);
     EXPECT_EQ(w.foregroundPendingUploads, 0);
+}
+
+// (#5302, fault 1) A bridge node still building is spared by both free sweeps only because it is in
+// the body's keep set: with the key in lodKeepSet the node survives a due sweep, without it the
+// sweep frees (and cancels) it.
+TEST(LodSweep, KeepSetSparesBuildingNode) {
+    const NodeKey k{ 3, 1, 2, 3 };
+    auto addUnready = [&](Planetoid& p) {
+        p.nodes[k] = std::make_unique<Chunk>();
+        p.nodes[k]->key = k; p.nodes[k]->ready = false; p.nodes[k]->lastWanted = 999.0;
+    };
+    { // unsliced sweep
+        auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+        p->lastFreeSweep = -1e9;
+        addUnready(*p);
+        LodSweep(*p, 1000.0);
+        EXPECT_EQ(p->nodes.find(k), p->nodes.end()) << "no keep entry: the sweep frees the unready node";
+        auto p2 = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+        p2->lastFreeSweep = -1e9;
+        p2->lodKeepSet.reset(4); p2->lodKeepSet.insert(k);
+        addUnready(*p2);
+        LodSweep(*p2, 1000.0);
+        EXPECT_NE(p2->nodes.find(k), p2->nodes.end()) << "keep entry: the sweep spares the building bridge";
+    }
+    { // sliced sweep: run frames until the walk and frees finish
+        auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+        p->lastFreeSweep = -1e9;
+        addUnready(*p);
+        LodSweepSliced(*p, 1000.0); for (int i = 0; i < 24 && p->lodSweepActive; ++i) LodSweepSliced(*p, 1000.0);
+        EXPECT_EQ(p->nodes.find(k), p->nodes.end()) << "sliced, no keep entry: the node is freed";
+        auto p2 = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+        p2->lastFreeSweep = -1e9;
+        p2->lodKeepSet.reset(4); p2->lodKeepSet.insert(k);
+        addUnready(*p2);
+        LodSweepSliced(*p2, 1000.0); for (int i = 0; i < 24 && p2->lodSweepActive; ++i) LodSweepSliced(*p2, 1000.0);
+        EXPECT_NE(p2->nodes.find(k), p2->nodes.end()) << "sliced, keep entry: the node survives";
+        EXPECT_TRUE(p2->lodSweepPasses >= 1) << "the sliced pass completes";
+    }
+}
+
+// (#5302, fault found in review of 287a568e9) Frame 2 of a split selection must not run the sliced
+// sweep before LodPhase2: the sweep would read the previous selection's sets and free an unready node
+// only the pending selection wants. Through UpdateLod, not LodSweepSliced alone: the order is the test.
+TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
+    struct LodSplitOnGuard { LodSplitOnGuard() { gLodSplitTest = 1; } ~LodSplitOnGuard() { gLodSplitTest = -1; } }; // restores on every way out
+    LodSplitOnGuard guard;
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    const NodeKey k{ 3, 1, 2, 3 };
+    p->nodes[k] = std::make_unique<Chunk>();
+    p->nodes[k]->key = k; p->nodes[k]->ready = false; p->nodes[k]->lastWanted = 999.0;
+    p->drawList.push_back(p->nodes[k].get()); // not the one-frame case
+    p->requestedVersion[k] = 7;
+    p->lodPhase = 1; // frame 1 done, selection pending
+    p->lodPendField = p->field.get(); // same field: not the one-frame case
+    p->lodSweepActive = true; p->lodSweepBucket = 0; p->lodSweepBucketCount = p->nodes.bucket_count();
+    p->lodSweepPending = { k }; p->lodSweepPendingPos = 0; // a cap-hit slice holding the node: the next frame resumes at it
+    p->lastFreeSweep = -1e9;
+    UpdateLod(*p, Vector3{ 0, 0, 0 });
+    EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
+    EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
+    EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
 }
 #endif
