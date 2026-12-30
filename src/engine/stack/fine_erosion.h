@@ -845,18 +845,19 @@ struct FineErosion {
             t[4] += mine() - t0;
         }
         if (s.outlet) {
-            auto dig = [&](int32_t c, int32_t to) { if (ty[c] == kLand && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; if (mover) { mover->h[c] = to; mover->sed[c] = lo[c]; } } };
+            auto dig = [&](int32_t c, int32_t to, bool heldOk = false) { if ((ty[c] == kLand || (heldOk && ty[c] == kHeld)) && z[c] > to) { lo[c] = std::max(0, lo[c] - (z[c] - to)); z[c] = to; if (mover) { mover->h[c] = to; mover->sed[c] = lo[c]; } } };
             for (size_t i = 0; i < n; ++i) { // downstream first, so a hollow finds the outlets below it cut
-                const int32_t c = order[i]; if (ty[c] != kLand || fill[c] <= z[c] + 100 || r1[c] < 0) continue;
+                const int32_t c = order[i]; if ((ty[c] != kLand && !(ty[c] == kHeld && runs(c))) || fill[c] <= z[c] + 100 || r1[c] < 0) continue;
                 bool pit = true; for (int k = 0; k < 8 && pit; ++k) { const int o = c + nb[k]; pit = ty[o] == kNone || feed[o] || z[o] > z[c] || (z[o] == z[c] && o > c); }
                 if (!pit) continue;
+                const bool old = ty[c] == kHeld; // only a stream in an old bed may walk and dig there
                 int32_t o = r1[c]; int far = 1; bool way = true;
-                while (way && ty[o] != kOut && z[o] >= z[c]) { way = ty[o] == kLand && r1[o] >= 0 && ++far <= s.outlet; o = r1[o]; }
+                while (way && ty[o] != kOut && z[o] >= z[c]) { way = (ty[o] == kLand || (old && ty[o] == kHeld)) && r1[o] >= 0 && ++far <= s.outlet; o = r1[o]; }
                 if (!way) continue;
                 const int32_t from = std::max(z[c], z[o]), down = from - z[o]; int32_t a = c; // evenly down to the lower ground; where a river stands higher, to its level: backwater
                 for (int k = 1; a != o; ++k) {
                     const int32_t b = r1[a]; const int step = b - a, dx = b % w - a % w;
-                    if (b != o) { dig(b, from - (int32_t)((int64_t)down * k / far)); if (s.clear && ty[b] == kLand) tp[b] = std::min(tp[b], z[b]); }
+                    if (b != o) { dig(b, from - (int32_t)((int64_t)down * k / far), old); if (s.clear && ty[b] == kLand) tp[b] = std::min(tp[b], z[b]); }
                     if (dx && step != dx) { // between two diagonal nodes the lower one beside goes down too, as in the cut
                         const int e = a + dx, f = a + step - dx, q = z[e] != z[f] ? (z[e] < z[f] ? e : f) : std::min(e, f);
                         if (ty[e] != kNone && ty[f] != kNone) dig(q, std::max(z[a], from - (int32_t)((int64_t)down * k / far)));
