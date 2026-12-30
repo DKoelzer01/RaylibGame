@@ -3960,6 +3960,22 @@ Vector3 RiverCurrent(Planetoid* p, Vector3 renderPoint) {
     return Vector3Scale(p->dirToWorld(Vector3Scale(flow, 1.0f / fl)), speed); // dirToWorld normalizes: scale after (#2205)
 }
 
+Vector3 RiverCurrentBody(Planetoid* p, Vector3 renderFeet, Vector3 up, float heightM) {
+    // (#6647) asked at feet + 0.9 m, as RiverCurrent was: only the velocity is replaced by the band feet..head
+    // when that point lies in a box column with cells. Without a box the answer is bit for bit today's.
+    const Vector3 sample = Vector3Add(renderFeet, Vector3Scale(up, 0.9f));
+    if (p && p->field && heightM > 0) {
+        s0spot::Sample s;
+        if (s0world::BodyCurrent(*p, p->toLocal(sample), p->toLocal(renderFeet),
+                                 p->toLocal(Vector3Add(renderFeet, Vector3Scale(up, heightM))), s)) {
+            const float v = Vector3Length(s.velocity);
+            return v > 0.0f ? Vector3Scale(p->dirToWorld(Vector3Scale(s.velocity, 1.0f / v)), v) : Vector3{ 0, 0, 0 };
+        }
+        return RiverCurrent(p, sample);
+    }
+    return RiverCurrent(p, sample);
+}
+
 bool IsUnderwater(Scene& world, Vector3 renderPoint) {
     Planetoid* p = NearestPlanetoid(world, renderPoint);
     return p && IsUnderwaterAt(*p, p->toLocal(renderPoint));
@@ -4005,6 +4021,37 @@ std::unique_ptr<Planetoid> MakeBody(DVec3 pos, Vector3 rot, float radius = 60000
     return b;
 }
 double Dist(const DVec3& a, const DVec3& b) { return (a - b).length(); }
+}
+
+// (#6647) Without S0, RiverCurrentBody falls back to RiverCurrent at feet + 0.9 m, exactly as the player asked
+// before: on a generated river the two agree, and the current is not zero.
+TEST(Frames, RiverCurrentBodyFallsBackToTheSampleOnGeneratedRivers) {
+    auto b = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 16000.0f);
+    b->field = std::make_shared<PlanetField>(42u, 16000.0f, false);
+    Planetoid* body = b.get();
+    const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+    const RiverNetwork* net = pf ? pf->rivers() : nullptr;
+    ASSERT_NE(net, nullptr);
+    int found = 0;
+    for (int lat = -80; lat <= 80 && found < 5; lat += 2)
+        for (int lon = 0; lon < 360 && found < 5; lon += 2) {
+            const float th = lat * 0.0174533f, ph = lon * 0.0174533f;
+            const Vector3 dir{ std::cos(th) * std::cos(ph), std::sin(th), std::cos(th) * std::sin(ph) };
+            const RiverNetwork::Hit h = net->nearest(dir, 60.0f);
+            if (!h.found || h.dist >= h.halfWidth) continue; // on the river, not beside it
+            const Vector3 local = Vector3Scale(dir, 16001.0f);
+            const Vector3 render = body->toWorld(local);
+            const Vector3 v = RiverCurrent(body, render);
+            if (Vector3Length(v) <= 0.0f) continue;
+            const Vector3 up = body->dirToWorld(dir);
+            const Vector3 got = RiverCurrentBody(body, render, up, 1.7f);
+            const Vector3 want = RiverCurrent(body, Vector3Add(render, Vector3Scale(up, 0.9f)));
+            EXPECT_NEAR(got.x, want.x, 1e-5f) << "lat " << lat << " lon " << lon;
+            EXPECT_NEAR(got.y, want.y, 1e-5f);
+            EXPECT_NEAR(got.z, want.z, 1e-5f);
+            if (++found >= 5) return;
+        }
+    EXPECT_GE(found, 1) << "no generated river point with current found";
 }
 
 // local -> world -> local is exact to micrometres 60 km from the centre, the body 100 km from the origin, at any angle.
