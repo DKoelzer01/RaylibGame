@@ -386,7 +386,7 @@ TEST(Stack, BasinsLayerBigBasinsSolvedAtEveryLevel) {
         std::vector<int32_t> labels(canvas.h.size(), -1);
         Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
         const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, canvas, &labels);
-        printf("basins big-basin guard seed %llu: unsolved big basins %zu, start-label changes %zu\n", (unsigned long long)seed, st.unsolvedBigBasins, st.startLabelChanges);
+        printf("basins big-basin guard seed %llu: unsolved big basins %zu, start-label changes %zu, stamped at last level %zu\n", (unsigned long long)seed, st.unsolvedBigBasins, st.startLabelChanges, st.stampedLast);
         EXPECT_EQ(st.unsolvedBigBasins, 0);
         EXPECT_EQ(st.startLabelChanges, 0);
     }
