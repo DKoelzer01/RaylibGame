@@ -895,7 +895,7 @@ private:
             r = coarse->solve(y, coarseTol(), maxSweeps);   // (15093 p.5) tall cells use the block solve too; (15115) maxSweeps bounds the coarse solve too
         });
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
-        if (r.sweeps > 200) std::printf("  [CG] substep %lld round %d: steps %d rounds %d sweeps %d halvings %d backs %d left %.4g ok %d cells %zu coarse %zu\n", (long long)subs + 1, round, r.steps, r.rounds, r.sweeps, r.halvings, r.backs, r.left, (int)r.ok, r.cells, r.coarse);
+        if (r.sweeps > 200 && std::getenv("RAYLIBGAME_5887_CGDIAG")) std::printf("  [CG] substep %lld round %d: steps %d rounds %d sweeps %d halvings %d backs %d left %.4g ok %d cells %zu coarse %zu\n", (long long)subs + 1, round, r.steps, r.rounds, r.sweeps, r.halvings, r.backs, r.left, (int)r.ok, r.cells, r.coarse);
         buildMs += t1 - t0; solMs += nowMs() - t1;
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
         return r.rounds + r.sweeps;
