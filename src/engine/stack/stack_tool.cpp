@@ -87,13 +87,17 @@ std::vector<Layer> BasinsStack() { // the skeleton with the basins layer (25 m) 
 }
 
 TEST(Stack, BasinsLayerOverlapAreasAgree) {
-    Config c = Small(128, 1, Order::Forward); // world {0,0,8000,8000}, tile 128, threads 1, seed 42
-    c.area = { 0, 0, 3200, 3200 };
+    Config c = Small(128, 1, Order::Forward); // tile 128 nodes = 3200 m, threads 1, seed 42
+    c.world = { 0, 0, 16000, 16000 };
+    c.area = { 0, 0, 10000, 10000 }; // starts on tile 0
     const Result a = stack::Run(BasinsStack(), c);
-    c.area = { 1600, 1600, 8000, 8000 };
+    c.area = { 6400, 6400, 16000, 16000 }; // starts on tile 2, a different tile
     const Result b = stack::Run(BasinsStack(), c);
     ASSERT_TRUE(a.ok && b.ok) << a.error << b.error;
-    const Box overlap{ 1600, 1600, 3200, 3200 }; // the part both runs cover
+    printf("basins overlap: first area node origin %lld,%lld, second %lld,%lld\n", (long long)a.at("height").i0, (long long)a.at("height").j0, (long long)b.at("height").i0, (long long)b.at("height").j0);
+    EXPECT_NE(a.at("height").i0, b.at("height").i0);
+    EXPECT_NE(a.at("height").j0, b.at("height").j0);
+    const Box overlap{ 6400, 6400, 10000, 10000 }; // the part both runs cover, 3.6 km
     for (const char* name : { "height", "area", "lake" })
         EXPECT_EQ(HashIn(a.at(name), overlap), HashIn(b.at(name), overlap)) << name;
     const Field& area = a.at("area");
@@ -101,6 +105,33 @@ TEST(Stack, BasinsLayerOverlapAreasAgree) {
     for (int64_t j = area.j0; j < area.j0 + area.h; ++j)
         for (int64_t i = area.i0; i < area.i0 + area.w; ++i) big += area.at(i, j) > 1000;
     EXPECT_GT(big, 0);
+}
+
+// (#2516, 15406) The gate: the basins layer ON, whole world, against ReadSkeleton + SolveBasins called directly
+// on the same world. The kernel must build the same skeleton and solve the same box, so 0 nodes differ.
+TEST(Stack, BasinsLayerMatchesDirectSolveBasins) {
+    Config c = Small(128, 1, Order::Forward);
+    c.area = { 0, 0, 8000, 8000 };
+    const Result on = stack::Run(BasinsStack(), c);
+    const Result skel = stack::Run(SkeletonStack(), c);
+    ASSERT_TRUE(on.ok && skel.ok) << on.error << skel.error;
+    const Skeleton s = ReadSkeleton(skel, c.seed);
+    const Parent p = MakeParent(s);
+    Canvas canvas; canvas.Size(8000, 25);
+    std::vector<int32_t> labels(canvas.h.size(), -1);
+    Cure cure; cure.refine = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+    SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 1, canvas, &labels);
+    for (size_t k = 0; k < canvas.h.size(); ++k) // the kernel's fallback for nodes SolveBasins does not write
+        if (labels[k] < 0) { const int64_t px = (int64_t)(k % canvas.W) * 25, py = (int64_t)(k / canvas.W) * 25;
+            canvas.h[k] = s.SeaAt(px, py) ? std::min(0, s.height->sample(px, py)) : s.height->sample(px, py); }
+    int diffH = 0, diffA = 0, diffL = 0;
+    const Field& h1 = on.at("height"), &a1 = on.at("area"), &l1 = on.at("lake");
+    for (int64_t j = 0; j < canvas.D; ++j) for (int64_t i = 0; i < canvas.W; ++i) {
+        const size_t k = (size_t)j * canvas.W + i;
+        diffH += canvas.h[k] != h1.at(i, j); diffA += canvas.area[k] != a1.at(i, j); diffL += canvas.lake[k] != l1.at(i, j);
+    }
+    printf("basins gate: direct SolveBasins vs layer ON, whole 8 km world: height diffs %d, area diffs %d, lake diffs %d\n", diffH, diffA, diffL);
+    EXPECT_EQ(diffH, 0); EXPECT_EQ(diffA, 0); EXPECT_EQ(diffL, 0);
 }
 
 TEST(Stack, BasinsLayerThreadsAgree) {

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include "layers_region.h"
@@ -533,43 +534,18 @@ inline std::vector<Level> BasinsLevels() {
 }
 
 // Inputs: height, lake, load, uplift, rain, then kColumnName[0..6]. Outputs: height, area, lake, sediment, load, down
-// (same units as RiversLayer). The 200 m skeleton is rebuilt from the inputs (every 8th node, cell 25 to 200 m) and
-// solved by basins, so a tile's result does not depend on the tile.
+// (same units as RiversLayer). The skeleton is built from the inputs' own fields, whole world from (0, 0), exactly as
+// ReadSkeleton does, so a tile's result does not depend on the tile.
 inline void BasinsKernel(const Tile& t) {
-    const auto ceilDiv = [](int64_t a, int64_t b) { return -FloorDiv(-a, b); };
-    const int64_t I0 = ceilDiv(t.i0 - t.halo, 8), I1 = FloorDiv(t.i0 + t.w - 1 + t.halo, 8);
-    const int64_t J0 = ceilDiv(t.j0 - t.halo, 8), J1 = FloorDiv(t.j0 + t.h - 1 + t.halo, 8);
-    const int W = (int)(I1 - I0 + 1), D = (int)(J1 - J0 + 1);
-    auto makeField = [&](size_t k) {
-        Field f; f.cell = 200; f.i0 = I0; f.j0 = J0; f.w = W; f.h = D; f.v.resize((size_t)W * D);
-        const int32_t* src = t.in(k);
-        for (int64_t J = J0; J <= J1; ++J)
-            for (int64_t I = I0; I <= I1; ++I)
-                f.v[(size_t)(J - J0) * W + (I - I0)] = src[(size_t)(8 * J - t.j0) * t.stride + (8 * I - t.i0)];
-        return f;
-    };
-    Field heightF = makeField(0), lakeF = makeField(1), loadF = makeField(2), upF = makeField(3), rainF = makeField(4);
-    Field rockF[kColumnFields];
-    for (int k = 0; k < kColumnFields; ++k) rockF[k] = makeField(5 + k);
-    Skeleton s; s.W = W; s.D = D; s.cell = 200; s.height = &heightF; s.up = &upF; s.rain = &rainF;
-    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &rockF[k];
-    const size_t N = (size_t)W * D;
-    std::vector<int32_t> ground = heightF.v, sed(N, 0), rain(N);
-    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % W) * s.cell, (int64_t)(c / W) * s.cell);
-    RiverGrid g; g.W = W; g.D = D; g.cell = s.cell; g.seed = t.seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data();
-    g.jitter = t.set[0]; g.rough = 0; g.world = true; g.steps = 0;
-    SolveRivers(g);
-    FindSea(heightF.v.data(), N, (int64_t)s.cell * s.cell, s.sea,
-        [&](size_t k) { const int x = (int)(k % W), y = (int)(k / W); return x == 0 || y == 0 || x == W - 1 || y == D - 1; },
-        [&](size_t k, auto&& visit) {
-            const int x = (int)(k % W), y = (int)(k / W);
-            for (int v = std::max(0, y - 1); v <= std::min(D - 1, y + 1); ++v)
-                for (int u = std::max(0, x - 1); u <= std::min(W - 1, x + 1); ++u) visit((size_t)v * W + u);
-        });
-    s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
-    for (size_t c = 0; c < N; ++c) { s.level[c] = heightF.v[c] + lakeF.v[c]; s.load[c] = loadF.v[c]; }
+    if (t.fields.size() < 5 + (size_t)kColumnFields || t.fields[0]->i0 != 0 || t.fields[0]->j0 != 0) std::abort(); // the skeleton counts places as array index * cell: the world must start at (0, 0)
+    const Field* rock[kColumnFields];
+    for (int k = 0; k < kColumnFields; ++k) rock[k] = t.fields[5 + k];
+    Skeleton s = SkeletonFromFields(*t.fields[0], *t.fields[1], *t.fields[2], *t.fields[3], *t.fields[4], rock, t.seed, t.fields[0]->jitter, 0);
     const Parent p = MakeParent(s);
-    const Rect4 box{ (int)FloorDiv(t.i0, 8), (int)FloorDiv(t.j0, 8), (int)FloorDiv(t.i0 + t.w - 1, 8), (int)FloorDiv(t.j0 + t.h - 1, 8) };
+    // the tile's skeleton nodes, rounded outward on the far side, clamped to the world
+    const auto ceilDiv = [](int64_t a, int64_t b) { return -FloorDiv(-a, b); };
+    const Rect4 box{ (int)std::clamp<int64_t>(FloorDiv(t.i0 * 25, 200), 0, s.W - 1), (int)std::clamp<int64_t>(FloorDiv(t.j0 * 25, 200), 0, s.D - 1),
+                     (int)std::clamp<int64_t>(ceilDiv((t.i0 + t.w - 1) * 25, 200), 0, s.W - 1), (int)std::clamp<int64_t>(ceilDiv((t.j0 + t.h - 1) * 25, 200), 0, s.D - 1) };
     Canvas canvas; canvas.W = t.w; canvas.D = t.h; canvas.cell = 25; canvas.i0 = t.i0; canvas.j0 = t.j0;
     const size_t M = (size_t)t.w * t.h;
     canvas.h.assign(M, 0); canvas.area = canvas.lake = canvas.sed = canvas.h; canvas.rcv.assign(M, -1);
@@ -592,7 +568,7 @@ inline void BasinsKernel(const Tile& t) {
 }
 
 inline Layer BasinsLayer() {
-    Layer l; l.name = "basins25"; l.cell = 25; l.kind = Kind::Solve; l.scope = Scope::Region; l.halo = 216; l.smooth = 0; l.version = 1; l.cpu = BasinsKernel;
+    Layer l; l.name = "basins25"; l.cell = 25; l.kind = Kind::Solve; l.scope = Scope::Region; l.halo = 1; l.smooth = 0; l.version = 1; l.cpu = BasinsKernel; // halo 1: the frame asks a Region SOLVE for one; the kernel builds the whole skeleton from t.fields and carries nothing in it
     l.in = { "height", "lake", "load", "uplift", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };

@@ -28,19 +28,18 @@ struct Skeleton {
     const Field *height = nullptr, *up = nullptr, *rain = nullptr, *rock[kColumnFields] = {};
 };
 
-// The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0). Flow directions are those of the
-// layer's last flood (the same flood again on its final ground).
-// `layer`: the river layer that plays the skeleton (the 200 m one, or a finer one built for the whole world).
-inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = -1, int rough = 0) { // jitter -1: the layer's
-    const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
+// The shared skeleton build: `h` (and lake/load) are the skeleton layer's own fields over a world from (0, 0);
+// up and rain stay layer 1's 400 m fields, rock the 400 m column fields, as ReadSkeleton reads them.
+// Flow directions are those of the layer's last flood (the same flood again on its final ground).
+inline Skeleton SkeletonFromFields(const Field& h, const Field& lake, const Field& load, const Field& up, const Field& rain,
+                                   const Field* const* rock, uint64_t seed, int jitter, int rough) {
     Skeleton s; s.W = h.w; s.D = h.h; s.cell = h.cell; s.height = &h;
-    if (jitter < 0) jitter = h.jitter;
-    s.up = &r.at("uplift"); s.rain = &r.at("rain"); // layer 1's, rock400 or plates400
-    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &r.at(kColumnName[k]);
+    s.up = &up; s.rain = &rain;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = rock[k];
     const size_t N = h.v.size();
-    std::vector<int32_t> ground = h.v, sed(N, 0), rain(N);
-    for (size_t c = 0; c < N; ++c) rain[c] = s.rain->spline((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
-    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rain.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough; g.world = true;
+    std::vector<int32_t> ground = h.v, sed(N, 0), rainV(N);
+    for (size_t c = 0; c < N; ++c) rainV[c] = s.rain->spline((int64_t)(c % s.W) * s.cell, (int64_t)(c / s.W) * s.cell);
+    RiverGrid g; g.W = s.W; g.D = s.D; g.cell = s.cell; g.seed = seed; g.rain = rainV.data(); g.h = ground.data(); g.sed = sed.data(); g.jitter = jitter; g.rough = rough; g.world = true;
     SolveRivers(g); // no steps: flood, directions and flow only
     FindSea(h.v.data(), N, (int64_t)s.cell * s.cell, s.sea, [&](size_t k) { const int x = (int)(k % s.W), y = (int)(k / s.W); return x == 0 || y == 0 || x == s.W - 1 || y == s.D - 1; },
         [&](size_t k, auto&& visit) {
@@ -51,6 +50,16 @@ inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& 
     s.rcv = g.rcv; s.area = g.area; s.level.resize(N); s.load.resize(N);
     for (size_t c = 0; c < N; ++c) { s.level[c] = h.v[c] + lake.v[c]; s.load[c] = load.v[c]; }
     return s;
+}
+
+// The skeleton of a run that holds rock400 and rivers200 over a world from (0, 0).
+// `layer`: the river layer that plays the skeleton (the 200 m one, or a finer one built for the whole world).
+inline Skeleton ReadSkeleton(const Result& r, uint64_t seed, const std::string& layer = "rivers200", int jitter = -1, int rough = 0) { // jitter -1: the layer's
+    const Field &h = r.fields.at(layer + ".height"), &lake = r.fields.at(layer + ".lake"), &load = r.fields.at(layer + ".load");
+    if (jitter < 0) jitter = h.jitter;
+    const Field* rock[kColumnFields];
+    for (int k = 0; k < kColumnFields; ++k) rock[k] = &r.at(kColumnName[k]);
+    return SkeletonFromFields(h, lake, load, r.at("uplift"), r.at("rain"), rock, seed, jitter, rough);
 }
 
 // burn: before the steps, lay the skeleton's river courses (2 km2 and more) into the ground this level starts from, straight
