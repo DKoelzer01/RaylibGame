@@ -392,6 +392,30 @@ TEST(Stack, BasinsLayerBigBasinsSolvedAtEveryLevel) {
     }
 }
 
+// (#2516, 15610 b2) No pocket over 1 km2 is joined with coast on that isn't joined with coast off, five seeds.
+TEST(Stack, BasinsLayerCoastJoinsNoNewBigPockets) {
+    for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
+        std::set<int32_t> offSet, onSet;
+        for (const int coast : { 0, 1 }) {
+            Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
+            const Result skel = stack::Run(SkeletonStack(), c);
+            ASSERT_TRUE(skel.ok) << skel.error;
+            const Skeleton s = ReadSkeleton(skel, c.seed);
+            const Parent p = MakeParent(s);
+            Canvas canvas; canvas.Size(24000, 25);
+            std::vector<int32_t> labels(canvas.h.size(), -1);
+            Cure cure; cure.refine = 1; cure.coast = coast; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+            const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, canvas, &labels);
+            (coast ? onSet : offSet).insert(st.joinedBig.begin(), st.joinedBig.end());
+        }
+        std::set<int32_t> extra; std::set_difference(onSet.begin(), onSet.end(), offSet.begin(), offSet.end(), std::inserter(extra, extra.begin()));
+        printf("basins coast joins seed %llu: coast-off big joins %zu, coast-on %zu, new with coast %zu", (unsigned long long)seed, offSet.size(), onSet.size(), extra.size());
+        for (const int32_t l : extra) printf(" %d", (int)l);
+        printf("\n");
+        EXPECT_TRUE(extra.empty()) << "pockets joined only with coast on";
+    }
+}
+
 // (#2516, 15484) The coast must not be cut into grid squares: share of the coast's edge length lying in straight
 // runs of 4 edges or more along the grid, basins25 ON against rivers25 OFF. Sea: the flood from the world's edge
 // through height <= 0 (the RiversOnLand definition), so the edge is the label-free shore both layers draw.
