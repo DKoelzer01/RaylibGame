@@ -2418,7 +2418,13 @@ int64_t Site::takeHeightUm(float x, float y, float z, float reachM, int64_t want
     // water from bottomUm to topUm in window column (i, j) is in sight
     auto seen = [&](int i, int j, int64_t bottomUm, int64_t topUm) {
         const int64_t lo = bottomUm + kCellUm / 20, hi = std::max(lo, topUm - kCellUm / 20);
-        return clearLine(from, { (float)i + 0.5f, (float)j + 0.5f, (float)std::clamp(zUm, lo, hi) * 1e-6f });
+        const float tz = (float)std::clamp(zUm, lo, hi) * 1e-6f;
+        if (clearLine(from, { (float)i + 0.5f, (float)j + 0.5f, tz })) return true; // as on staging
+        if (tz >= from.z) return false;
+        // (#6547) in addition: a lower sump next door, where the straight line clips the taker's
+        // own floor edge. Go level to the column first, then down; both legs must be free of rock.
+        const Vector3 over{ (float)i + 0.5f, (float)j + 0.5f, from.z };
+        return clearLine(from, over) && clearLine(over, { (float)i + 0.5f, (float)j + 0.5f, tz });
     };
     for (const s0spot::Reachable& r : cols) {
         const size_t q = (size_t)r.j * W + r.i;
@@ -8084,6 +8090,83 @@ TEST(S0Sites, ADryGroundCellarIsNotTakenThroughItsRoof) {
     EXPECT_EQ(s.totalUm(), total);
     EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM, 9 * kM), 0) << "less than the least asked for";
     EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 4.5f, 8.0f, 9 * kM), 2 * kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6547) a take from a higher room reaches a lower sump next door: the straight line clips the
+// taker's own floor edge, so the line is tested level first, then down. Rock in the level leg,
+// or a lid over the sump, still gives nothing.
+TEST(S0Sites, ACellarTakeReachesALowerSumpNextDoor) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); });
+    // taker room 5 to 7 m in column (29, 29); sump room 3 to 6 m in (30, 29), water to 4 m
+    const std::vector<swe::ColumnRock> dug = {
+        { 29, 29, { { 0, 5 * kM }, { 7 * kM, 10 * kM } } },
+        { 30, 29, { { 0, 3 * kM }, { 6 * kM, 10 * kM } } },
+    };
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, dug);
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(30, 29, 9 * kM / 2, kM), kM);
+    ASSERT_EQ(s.cellarUm(30, 29), kM);
+    EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 5.5f, 8.0f, kM), kM) << "level, then down, over the floor edge";
+    EXPECT_EQ(s.cellarUm(30, 29), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+
+    // rock between the rooms in the level leg: a solid column (30, 29), sump two columns over
+    const std::vector<swe::ColumnRock> blocked = {
+        { 29, 29, { { 0, 5 * kM }, { 7 * kM, 10 * kM } } },
+        { 30, 29, { { 0, 10 * kM } } },
+        { 31, 29, { { 0, 3 * kM }, { 6 * kM, 10 * kM } } },
+    };
+    Site b(c, src);
+    b.update(32, 32);
+    b.setColumns(swe::RockOf::Ground, blocked);
+    for (int t = 0; t < 20; ++t) b.tick();
+    ASSERT_EQ(b.pourHeightUm(31, 29, 9 * kM / 2, kM), kM);
+    ASSERT_EQ(b.cellarUm(31, 29), kM);
+    EXPECT_EQ(b.takeHeightUm(29.5f, 29.5f, 5.5f, 8.0f, kM), 0) << "rock in the level leg";
+    EXPECT_EQ(b.cellarUm(31, 29), kM);
+    EXPECT_EQ(b.massErrorUm(), 0);
+
+    // a lid over the sump: rock from 4.2 m up in the sump column, water to 4 m under it
+    const std::vector<swe::ColumnRock> lidded = {
+        { 29, 29, { { 0, 5 * kM }, { 7 * kM, 10 * kM } } },
+        { 30, 29, { { 0, 3 * kM }, { 42 * kM / 10, 10 * kM } } },
+    };
+    Site l(c, src);
+    l.update(32, 32);
+    l.setColumns(swe::RockOf::Ground, lidded);
+    for (int t = 0; t < 20; ++t) l.tick();
+    ASSERT_EQ(l.pourHeightUm(30, 29, 7 * kM / 2, kM), kM);
+    ASSERT_EQ(l.cellarUm(30, 29), kM);
+    EXPECT_EQ(l.takeHeightUm(29.5f, 29.5f, 5.5f, 8.0f, kM), 0) << "the lid is in the level leg";
+    EXPECT_EQ(l.cellarUm(30, 29), kM);
+    EXPECT_EQ(l.massErrorUm(), 0);
+}
+
+// (#6547) a tunnel sloping down in steps: the straight line drops under the middle column's
+// low roof (5.2 m), but the level leg at the taker's height (5.5 m) hits that roof. The
+// straight line alone must still take.
+TEST(S0Sites, ACellarTakeDownASlopingTunnelUsesTheStraightLine) {
+    using namespace cellar;
+    const Config c = Cfg();
+    const auto src = std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); });
+    const std::vector<swe::ColumnRock> dug = {
+        { 29, 29, { { 0, 4 * kM }, { 7 * kM, 10 * kM } } },
+        { 30, 29, { { 0, 3 * kM }, { 52 * kM / 10, 10 * kM } } },
+        { 31, 29, { { 0, 3 * kM }, { 6 * kM, 10 * kM } } },
+    };
+    Site s(c, src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, dug);
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_EQ(s.pourHeightUm(31, 29, 9 * kM / 2, kM), kM);
+    ASSERT_EQ(s.cellarUm(31, 29), kM);
+    EXPECT_EQ(s.takeHeightUm(29.5f, 29.5f, 5.5f, 8.0f, kM), kM) << "straight line down the slope";
+    EXPECT_EQ(s.cellarUm(31, 29), 0);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
