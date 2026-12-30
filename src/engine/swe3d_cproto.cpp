@@ -849,6 +849,7 @@ public:
     static bool coarseOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
     double coarseSymmetryError() { return coarse ? coarse->symmetryError(csys) : -1; }   // (15093) on the last coarseRound's system
+    double coarsePreconditionSymmetryError(bool withCoarse) { return coarse ? coarse->preconditionSymmetryError(csys, withCoarse) : -1; }   // (15204)
     int solveThreads() const {
         if (!js) return 1;
         const int all = (int)js->threadCount() + 1;
@@ -2123,6 +2124,23 @@ TEST(Swe3C, TallCoarseSymmetryMain) {
     std::printf("[ 5887 ] TallCoarseSymmetryMain: err %.3g mass %lld capped %lld\n", err, (long long)t.massErr, (long long)t.capped);
     EXPECT_LT(err, 1e-6);
     EXPECT_EQ(t.massErr, 0);
+}
+
+// (15204) the tall preconditioner must be symmetric: |u.M(v) - v.M(u)| <= 1e-5 sqrt(u.M(u) v.M(v)), u.M(u) > 0,
+// with and without the coarse levels; cubes on the same box printed as the bound's basis.
+TEST(Swe3C, TallCoarsePreconditionSymmetry) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox tallBox(9, 5, 44);
+    RunTallCellar(true, 30, &j4, 40, false, &tallBox);
+    const double tallNo = tallBox.coarsePreconditionSymmetryError(false);
+    const double tallYes = tallBox.coarsePreconditionSymmetryError(true);
+    CBox cubeBox(9, 5, 44);
+    RunTallCellar(false, 30, &j4, 40, false, &cubeBox);
+    const double cubeYes = cubeBox.coarsePreconditionSymmetryError(true);
+    std::printf("[ 5887 ] precondition symmetry: tall no-coarse %.3g, tall with-coarse %.3g, cubes %.3g\n", tallNo, tallYes, cubeYes);
+    EXPECT_LE(tallNo, 1e-5);
+    EXPECT_LE(tallYes, 1e-5);
 }
 
 // (15115) red check for the worst hand-on: maxSweeps = 3 must count unconverged, not report the tolerance.

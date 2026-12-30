@@ -73,6 +73,7 @@ public:
     double inner = 0.05;                               // a step's linear solve stops at this part of the leftover
     double stale = 0;                                  // > 0: the blocks' sums stay until this part of the cells changed state. Cheaper a step, but a few stale cells at a shaft make the rounds grow with depth
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
+    bool noCoarse = false;                             // (15204 test) precondition() skips the coarse correction
     int dare = 4;                                      // full steps in a row that may go without proof of descent before the search returns
     bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
@@ -81,6 +82,8 @@ public:
     int sweep(CoarseSystem& s, double tolUm, int most, bool overRelax, double& left);
     // (#5887 step 4) relative |x.(Ay) - y.(Ax)| for two fixed vectors on the linearised system
     double symmetryError(const CoarseSystem& s);
+    // (15204) worst |u.M(v) - v.M(u)| / sqrt(u.M(u) * v.M(v)) over 20 fixed pairs, M = precondition()
+    double preconditionSymmetryError(const CoarseSystem& s, bool withCoarse);
 private:
     struct Slot { double t0; float g, in, out, pad; };            // flow into me: t = t0 + g (other - me), times in or out
     struct Level {

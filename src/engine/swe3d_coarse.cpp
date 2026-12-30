@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <random>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -357,7 +358,7 @@ void CoarseSolver::precondition() {
     // CG round would make the preconditioner history-dependent (CG needs a fixed linear operator).
     each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
-    if (!L.empty() && L[0].n > 0) {
+    if (!noCoarse && !L.empty() && L[0].n > 0) {
         Level& N = L[0]; const float ov = (float)over;
         // (15093 p.4) with tall cells the "black cells are exact now" shortcut does not hold: full leftover
         each(0, N.n, [&](int u, int v) {
@@ -917,6 +918,35 @@ double CoarseSolver::symmetryError(const CoarseSystem& s) {
     double xy = 0, yx = 0;
     for (int i = 0; i < m; ++i) { xy += x[i] * Ay[i]; yx += y[i] * Ax[i]; }
     return std::fabs(xy - yx) / std::max(1.0, std::fabs(xy) + std::fabs(yx));
+}
+
+double CoarseSolver::preconditionSymmetryError(const CoarseSystem& s, bool withCoarse) {
+    load(s);
+    std::vector<double> r_(m);
+    evaluate(Y, P, r_, true);
+    linearise();
+    noCoarse = !withCoarse;
+    std::mt19937 rng(12345);
+    std::uniform_real_distribution<double> dist(-1.0, 1.0);
+    double worst = 0;
+    for (int pair = 0; pair < 20; ++pair) {
+        std::vector<double> u(m), v(m);
+        for (int i = 0; i < m; ++i) { u[i] = dist(rng); v[i] = dist(rng); }
+        auto applyM = [&](const std::vector<double>& w, std::vector<double>& out) {
+            each(0, m, [&](int a, int b) { for (int i = a; i < b; ++i) res[i] = (float)w[i]; });
+            precondition();
+            out.assign(m, 0);
+            for (int i = 0; i < m; ++i) out[i] = z[i];
+        };
+        std::vector<double> Mu, Mv;
+        applyM(u, Mu); applyM(v, Mv);
+        double uMu = 0, vMv = 0, uMv = 0, vMu = 0;
+        for (int i = 0; i < m; ++i) { uMu += u[i] * Mu[i]; vMv += v[i] * Mv[i]; uMv += u[i] * Mv[i]; vMu += v[i] * Mu[i]; }
+        if (!(uMu > 0) || !(vMv > 0)) worst = std::max(worst, 1.0);   // not positive: worse than any asymmetry
+        else worst = std::max(worst, std::fabs(uMv - vMu) / std::sqrt(uMu * vMv));
+    }
+    noCoarse = false;
+    return worst;
 }
 
 } // namespace swe
