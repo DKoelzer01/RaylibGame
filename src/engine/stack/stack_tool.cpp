@@ -189,6 +189,69 @@ TEST(Stack, BasinsLayerOnDiffersFromOff) { // measurement only: ON against OFF, 
     EXPECT_NE(h1.hash, h0.hash); // ON is not today's world
 }
 
+// (#2516, 15324 point 4 / 15421) The 24 km table, seed 42: basins25 against rivers25 on the same box, height
+// difference, river length over 2 km2, lakes over 5 ha, seconds and peak memory, and the middle and largest basin alone.
+TEST(Stack, BasinsLayer24KmTable) {
+    Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = 42; c.order = Order::Forward;
+    const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& h1 = on.fields.at("basins25.height"), h0 = off.fields.at("rivers25.height");
+    EXPECT_EQ(h1.cell, h0.cell);
+    std::vector<double> d; double sum = 0, signedSum = 0, mx = 0; int64_t mi = 0, mj = 0;
+    for (int64_t j = h0.j0; j < h0.j0 + h0.h; ++j) for (int64_t i = h0.i0; i < h0.i0 + h0.w; ++i) {
+        const double v = (double)h1.at(i, j) - (double)h0.at(i, j); d.push_back(std::abs(v) / 1000.0); sum += std::abs(v) / 1000.0; signedSum += v / 1000.0;
+        if (std::abs(v) / 1000.0 > mx) { mx = std::abs(v) / 1000.0; mi = i * h0.cell; mj = j * h0.cell; }
+    }
+    std::sort(d.begin(), d.end());
+    const auto riverKm = [&](const Field& a) { int64_t n = 0; for (int64_t j = a.j0; j < a.j0 + a.h; ++j) for (int64_t i = a.i0; i < a.i0 + a.w; ++i) n += a.at(i, j) > 2000; return (double)n * a.cell / 1000.0; };
+    const auto lakes = [&](const Field& l) { // connected (4-neighbour) lake>0 components of at least 5 ha; returns {number, ha}
+        std::vector<uint8_t> seen(l.v.size(), 0); int count = 0; double ha = 0;
+        const int64_t cellArea = (int64_t)l.cell * l.cell;
+        for (int64_t j = l.j0; j < l.j0 + l.h; ++j) for (int64_t i = l.i0; i < l.i0 + l.w; ++i) {
+            const size_t k = (size_t)(j - l.j0) * l.w + (i - l.i0);
+            if (seen[k] || l.v[k] <= 0) continue;
+            std::vector<int64_t> open{ (int64_t)k }; seen[k] = 1; int64_t nodes = 0;
+            while (!open.empty()) { const int64_t q = open.back(); open.pop_back(); ++nodes;
+                for (const auto [di, dj] : { std::pair<int64_t, int64_t>{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) {
+                    const int64_t ni = q % l.w + di, nj = q / l.w + dj;
+                    if (ni < 0 || nj < 0 || ni >= l.w || nj >= l.h) continue;
+                    const size_t o = (size_t)nj * l.w + ni;
+                    if (!seen[o] && l.v[o] > 0) { seen[o] = 1; open.push_back((int64_t)o); }
+                } }
+            if (nodes * cellArea >= 50000) { ++count; ha += (double)nodes * cellArea / 10000.0; }
+        }
+        return std::pair<int, double>{ count, ha };
+    };
+    const auto [onLakes, onLakeHa] = lakes(on.fields.at("basins25.lake"));
+    const auto [offLakes, offLakeHa] = lakes(off.fields.at("rivers25.lake"));
+    printf("basins 24 km table (seed 42, 24000 m box): height diff mean %.4f m, signed mean %.4f m, p99 %.4f m, max %.4f m at (%lld, %lld)\n",
+           sum / d.size(), signedSum / d.size(), d[(size_t)(d.size() * 0.99)], mx, (long long)mi, (long long)mj);
+    printf("basins 24 km: river length over 2 km2: ON %.1f km, OFF %.1f km; lakes over 5 ha: ON %d (%.2f ha), OFF %d (%.2f ha)\n",
+           riverKm(on.fields.at("basins25.area")), riverKm(off.fields.at("rivers25.area")), onLakes, onLakeHa, offLakes, offLakeHa);
+    const auto peakOf = [](const Result& r, const char* name) { for (const Timing& t : r.times) if (t.layer == name) return t.peakKb; return 0L; };
+    printf("basins 24 km: seconds ON %.2f, OFF %.2f; peak memory basins25 %ld KB, rivers25 %ld KB\n", on.seconds, off.seconds, peakOf(on, "basins25"), peakOf(off, "rivers25"));
+    // the middle and largest basin alone, by skeleton node count
+    const Result skel = stack::Run(SkeletonStack(), c);
+    ASSERT_TRUE(skel.ok) << skel.error;
+    const Skeleton s = ReadSkeleton(skel, c.seed);
+    const Parent p = MakeParent(s);
+    std::vector<size_t> byLabel(p.label.size(), 0);
+    for (int32_t l : p.label) if (l >= 0) ++byLabel[l];
+    std::vector<std::pair<size_t, int32_t>> ranked;
+    for (size_t l = 0; l < byLabel.size(); ++l) if (byLabel[l] > 0) ranked.push_back({ byLabel[l], (int32_t)l });
+    std::sort(ranked.begin(), ranked.end());
+    const auto alone = [&](int32_t id) {
+        Canvas canvas; canvas.Size(24000, 25);
+        Cure cure; cure.refine = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+        const auto t0 = std::chrono::steady_clock::now();
+        SolveBasins(p, [id](int32_t l) { return l == id; }, p.rect[id], c.seed, BasinsLevels(), cure, 6, canvas, nullptr);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    };
+    printf("basins 24 km: %zu basins; middle (%zu skeleton nodes) alone %.2f s, largest (%zu skeleton nodes) alone %.2f s\n",
+           ranked.size(), ranked[ranked.size() / 2].first, alone(ranked[ranked.size() / 2].second), ranked.back().first, alone(ranked.back().second));
+    EXPECT_LT(mx, 1e9); // print-only table; the gate is BasinsLayerMatchesDirectSolveBasins
+}
+
 TEST(Stack, ThinStackSameBitsAndHasRivers) {
     Config c = Small(128, 1, Order::Forward);
     c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
