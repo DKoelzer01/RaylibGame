@@ -372,12 +372,24 @@ TEST(Stack, BasinsLayer24KmMatchesDirect) {
     }
 }
 
-// (#2516, 15484) The coast must not be cut into grid squares: share of the coast's edge length (height > 0
-// against <= 0) lying in straight runs of 4 edges or more along the grid, basins25 ON against rivers25 OFF.
+// (#2516, 15484) The coast must not be cut into grid squares: share of the coast's edge length lying in straight
+// runs of 4 edges or more along the grid, basins25 ON against rivers25 OFF. Sea: the flood from the world's edge
+// through height <= 0 (the RiversOnLand definition), so the edge is the label-free shore both layers draw.
 TEST(Stack, BasinsLayerCoastStraightRuns) {
     const auto share = [](const Field& h) -> double {
         const int W = (int)h.w, D = (int)h.h;
-        const auto land = [&](int i, int j) { return h.at((int64_t)h.i0 + i, (int64_t)h.j0 + j) > 0; };
+        std::vector<uint8_t> sea((size_t)W * D, 0); std::vector<int> open;
+        for (int i = 0; i < W; ++i) for (const int j : { 0, D - 1 }) if (h.at((int64_t)h.i0 + i, (int64_t)h.j0 + j) <= 0) { sea[(size_t)j * W + i] = 1; open.push_back(j * W + i); }
+        for (int j = 0; j < D; ++j) for (const int i : { 0, W - 1 }) if (h.at((int64_t)h.i0 + i, (int64_t)h.j0 + j) <= 0 && !sea[(size_t)j * W + i]) { sea[(size_t)j * W + i] = 1; open.push_back(j * W + i); }
+        while (!open.empty()) {
+            const int k = open.back(); open.pop_back();
+            for (int dj = -1; dj <= 1; ++dj) for (int di = -1; di <= 1; ++di) {
+                const int i = k % W + di, j = k / W + dj;
+                if (i < 0 || j < 0 || i >= W || j >= D || sea[(size_t)j * W + i]) continue;
+                if (h.at((int64_t)h.i0 + i, (int64_t)h.j0 + j) <= 0) { sea[(size_t)j * W + i] = 1; open.push_back(j * W + i); }
+            }
+        }
+        const auto land = [&](int i, int j) { return !sea[(size_t)j * W + i]; };
         // vertical edges between i-1 and i, per row; horizontal edges between j-1 and j, per column
         std::vector<std::vector<uint8_t>> vert(D, std::vector<uint8_t>(W, 0)), horz(W, std::vector<uint8_t>(D, 0));
         int64_t total = 0;
