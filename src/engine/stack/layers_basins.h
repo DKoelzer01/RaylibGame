@@ -249,7 +249,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
     // largest skeleton drainage area of each basin in the window, for the unsolvedBigBasins count
     std::unordered_map<int32_t, int64_t> basinArea;
     for (int j = bj0; j <= bj1; ++j) for (int i = bi0; i <= bi1; ++i) {
-        const int32_t l = s.label[(size_t)j * s.W + i];
+        const int32_t l = p.label[(size_t)j * s.W + i];
         if (l >= 0) basinArea[l] = std::max(basinArea[l], s.area[(size_t)j * s.W + i]);
     }
     std::vector<int32_t> prevH, prevLab; // the level before
