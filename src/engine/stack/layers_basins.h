@@ -535,10 +535,20 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         }
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
-        { // a basin over 1 km2 with land nodes here but no solved node (type != kOutside) is left unsolved at this level
-            std::unordered_map<int32_t, std::pair<int64_t, int64_t>> byLab; // label -> land nodes, solved nodes
-            for (size_t n = 0; n < N; ++n) if (lab[n] >= 0) { auto& e = byLab[lab[n]]; ++e.first; if (type[n] != kOutside) ++e.second; }
-            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) ++st.unsolvedBigBasins;
+        { // a basin over 1 km2 with land nodes here but no node the flood reached (g.rcv >= 0) is left unsolved at this level
+            std::unordered_map<int32_t, std::pair<int64_t, int64_t>> byLab; // label -> land nodes, reached nodes
+            for (size_t n = 0; n < N; ++n) if (lab[n] >= 0) { auto& e = byLab[lab[n]]; ++e.first; if (g.rcv[n] >= 0) ++e.second; }
+            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) {
+                ++st.unsolvedBigBasins;
+                // fault-2 print (15590): mouth on the skeleton is the label node itself; walk its rcv chain
+                int32_t m = l; std::string chain;
+                for (int q = 0; q < 3 && m >= 0 && m < (int32_t)s.rcv.size(); ++q) {
+                    char buf[96];
+                    std::snprintf(buf, sizeof buf, " (%lld,%lld) lab %d z %lld ->", (long long)(m % s.W) * s.cell, (long long)(m / s.W) * s.cell, (int)p.label[(size_t)m], (long long)s.height->sample((m % s.W) * s.cell, (m / s.W) * s.cell));
+                    chain += buf; m = s.rcv[(size_t)m];
+                }
+                std::printf("unsolved big basin level %zu cell %d: label %d nodes %lld skeleton area %lld mouth chain%s\n", ln, c, (int)l, (long long)e.first, (long long)basinArea[l], chain.c_str());
+            }
         }
         if (ln + 1 < levels.size()) {
             tree = Tree{ c, W, D, a, b, g.rcv, h, g.area };
