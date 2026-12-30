@@ -878,7 +878,7 @@ private:
             if (tl + 1 >= kLo && bl <= kHi + 1) { kLo = std::min(kLo, bl); kHi = std::max(kHi, tl); }
         }
         kLo &= ~(size_t)1; kHi = std::min(kHi, n / st[2] - 1);
-        for (int l = 2; l < 4; ++l) for (size_t c : list[l]) { ++coarseCutSolvedTall; if (c / st[2] + (size_t)span[c] > kHi + 1) ++coarseCutViolations; }   // (15244) tl + 1 must be inside the cut
+        for (int l = 2; l < 4; ++l) for (size_t c : list[l]) { ++coarseCutSolvedTall; if (c / st[2] + (size_t)span[c] > kHi) ++coarseCutViolations; }   // (15244) tl + 1 (= bottom + span) must be inside the cut
         const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;
         y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap; y.layerBase = (int)kLo - 1;
