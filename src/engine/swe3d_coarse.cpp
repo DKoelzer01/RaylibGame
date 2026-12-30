@@ -296,8 +296,8 @@ void CoarseSolver::linearise() {
                 float e = 0;
                 for (int h = C.childPtr[I]; h < C.childPtr[I + 1]; ++h) {
                     const int c = C.child[h];
-                    if (l == 0) { e += ex[c]; for (int q = faBeg[c]; q < faBeg[c] + faCnt[c]; ++q) if (to_[q] >= 0) C.val[to_[q]] += a[q]; }
-                    else { const Level& F = L[l - 1]; e += F.ex[c]; for (int q = F.ptr[c]; q < F.ptr[c + 1]; ++q) if (to_[q] >= 0) C.val[to_[q]] += F.val[q]; }
+                    if (l == 0) { e += ex[c]; for (int q = faBeg[c]; q < faBeg[c] + faCnt[c]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += a[q]; else e += a[q]; } }   // (15204) a face to a cell with no block keeps its weight in the diagonal: the neighbour's correction is 0
+                    else { const Level& F = L[l - 1]; e += F.ex[c]; for (int q = F.ptr[c]; q < F.ptr[c + 1]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += F.val[q]; else e += F.val[q]; } }
                 }
                 float dg = e; for (int q = C.ptr[I]; q < C.ptr[I + 1]; ++q) dg += C.val[q];
                 C.ex[I] = e; C.inv[I] = dg > 1e-12f ? 1 / dg : 0;
