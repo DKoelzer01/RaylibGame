@@ -1818,7 +1818,11 @@ static void LodSweep(Planetoid& p, double now) {
     gCacheUse[p.id] = { cachedVerts, cached.size() }; // (#1603) its share of the shared budget
 }
 
-static bool LodSplitOn() { static const bool on = getenv("RAYLIBGAME_LOD_SPLIT") && getenv("RAYLIBGAME_LOD_SPLIT")[0] == '1'; return on; }
+static int gLodSplitTest = -1; // -1: ask the environment; tests set 0/1 and restore -1 (MinGW has no setenv)
+static bool LodSplitOn() {
+    if (gLodSplitTest >= 0) return gLodSplitTest == 1;
+    static const bool on = getenv("RAYLIBGAME_LOD_SPLIT") && getenv("RAYLIBGAME_LOD_SPLIT")[0] == '1'; return on;
+}
 
 // (#5302) The free sweep sliced by bucket: each sweep frame walks one eighth of the
 // unordered_map's buckets (begin(b) .. end(b)), collecting ready candidates (key, lastWanted,
@@ -4963,7 +4967,8 @@ TEST(LodSweep, KeepSetSparesBuildingNode) {
 // sweep before LodPhase2: the sweep would read the previous selection's sets and free an unready node
 // only the pending selection wants. Through UpdateLod, not LodSweepSliced alone: the order is the test.
 TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
-    setenv("RAYLIBGAME_LOD_SPLIT", "1", 1); // LodSplitOn caches on first call; no earlier unit test calls UpdateLod
+    struct LodSplitOnGuard { LodSplitOnGuard() { gLodSplitTest = 1; } ~LodSplitOnGuard() { gLodSplitTest = -1; } }; // restores on every way out
+    LodSplitOnGuard guard;
     auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
     const NodeKey k{ 3, 1, 2, 3 };
     p->nodes[k] = std::make_unique<Chunk>();
