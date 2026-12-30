@@ -873,11 +873,17 @@ private:
         for (int l = 0; l < 4; ++l) for (size_t c : list[l]) { kLo = std::min(kLo, c / st[2]); kHi = std::max(kHi, c / st[2]); }
         kLo = kLo > 2 ? (kLo - 2) & ~(size_t)1 : 0; kHi = std::min(kHi + 2, n / st[2] - 1);
         // (15115) a tall cell not solved can reach below/above the cut: own[] would go negative. Take in every tall cell with a slot beside the cut.
-        if (!span.empty()) for (size_t b = 0; b < n; ++b) if (span[b] > 1) {
-            const size_t bl = b / st[2], tl = bl + (size_t)span[b] - 1;
-            if (tl + 1 >= kLo && bl <= kHi + 1) { kLo = std::min(kLo, bl); kHi = std::max(kHi, tl); }
+        // (15244) repeat until nothing changes, rounding included: a tall cell skipped early can be cut
+        // when kLo falls later. kHi reaches tl + 1, not tl: setup reads the slot above the top.
+        for (;;) {
+            const size_t oldLo = kLo, oldHi = kHi;
+            if (!span.empty()) for (size_t b = 0; b < n; ++b) if (span[b] > 1) {
+                const size_t bl = b / st[2], tl = bl + (size_t)span[b] - 1;
+                if (tl + 1 >= kLo && bl <= kHi + 1) { kLo = std::min(kLo, bl); kHi = std::max(kHi, tl + 1); }
+            }
+            kLo &= ~(size_t)1; kHi = std::min(kHi, n / st[2] - 1);
+            if (kLo == oldLo && kHi == oldHi) break;
         }
-        kLo &= ~(size_t)1; kHi = std::min(kHi, n / st[2] - 1);
         for (int l = 2; l < 4; ++l) for (size_t c : list[l]) { ++coarseCutSolvedTall; if (c / st[2] + (size_t)span[c] > kHi) ++coarseCutViolations; }   // (15244) tl + 1 (= bottom + span) must be inside the cut
         const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;

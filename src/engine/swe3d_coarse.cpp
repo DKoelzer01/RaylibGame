@@ -87,6 +87,13 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     cellOf.clear(); nodeOf.assign(s.size(), -1); hasTall = false;
     std::vector<int> blk;
     auto isBottom = [&](size_t c) { return s.own.empty() || s.own[c] == (int)c; };
+    // (15244) rule: one tall cell per column. Two in one column would share an (i + j) group and relax
+    // at the same time on several threads. Count it as a fault, do not solve in silence.
+    for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
+        int count = 0;
+        for (int k = 0; k < s.nz; ++k) { const size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + i + 1; if (s.on[c] && isBottom(c) && !s.span.empty() && s.span[c] > 1) ++count; }
+        if (count > 1) { ++tallColumnFaults; std::fprintf(stderr, "[ 5887 ] two tall cells in column (%d,%d)\n", i, j); }
+    }
     for (int colour = 0; colour < 2; ++colour) {
         for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) {
             size_t c = (size_t)(k + 1) * st[2] + (size_t)(j + 1) * st[1] + 1 + ((j + k + colour) & 1);
