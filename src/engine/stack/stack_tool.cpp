@@ -477,20 +477,6 @@ TEST(Stack, BasinsLayerSeedsShortForm) {
     }
 }
 
-// (#2516, 15455) Pictures: full ThinStack, 24 km, seed 42, to BASINS_PICS_DIR (ON with the env switch, OFF without).
-TEST(Stack, BasinsDiagPictures) {
-    Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = 42; c.order = Order::Forward;
-    const Result r = stack::Run(ThinStack(), c);
-    ASSERT_TRUE(r.ok) << r.error;
-    const std::string dir = getenv("BASINS_PICS_DIR") ? getenv("BASINS_PICS_DIR") : "/cache/basins-on-pics";
-    const std::string top = UseBasins() ? "basins25" : "rivers25";
-    Picture(r.fields.at(top + ".height"), c.area, dir + "/" + top + "-height.png");
-    Picture(r.fields.at(top + ".area"), c.area, dir + "/" + top + "-area.png");
-    Map(r.fields.at(top + ".height"), r.fields.at(top + ".area"), r.fields.at(top + ".lake"), 2000, c.area, dir + "/" + top + "-map.png");
-    if (r.fields.count("slopes10.height")) Picture(r.fields.at("slopes10.height"), c.area, dir + "/slopes10-height.png");
-    printf("basins pictures (%s) in %s\n", top.c_str(), dir.c_str());
-}
-
 // The 25 m rivers of five whole test worlds.
 TEST(Stack, RiversEndInTheSea) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
