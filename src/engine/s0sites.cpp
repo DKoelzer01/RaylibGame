@@ -536,69 +536,188 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 }
             }
         // Inflow reaches: runs of river columns flowing in along a side; the discharge over the deep ones, one column in.
-        // Flood guard: none when no river leaves the window.
-        for (int s = 0; anyOut && s < 4; ++s)
-            for (int p = 1; p < W - 1; ++p) {
-                if (!crosses(col[at(s, p, 0)], in[s])) continue;
-                int q = p;
-                bool comes = false, dry = pass == 2;
-                int64_t rate = 0;
-                int32_t carved = 0, width = 0, slope = 0;
-                for (; q < W - 1 && crosses(col[at(s, q, 0)], in[s]); ++q) {
-                    comes |= goes(col[at(s, q, 0)], in[s]);
-                    dry = dry && !fed[at(s, q, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
-                        const int k = (int)at(s, q, 0);
-                        return std::max(std::abs(o.i - k % W), std::abs(o.j - k / W)) <= W / 8;
-                    });
-                    rate = std::max(rate, col[at(s, q, 0)].riverMm3s);
-                    carved = std::max(carved, col[at(s, q, 0)].carvedUm);
-                    width = std::max(width, col[at(s, q, 0)].widthMm);
-                    slope = std::max(slope, col[at(s, q, 0)].slopeE6);
+        // Flood guard: none when no river leaves the window. (#6671) The edge is a ring: coming runs are ordered round it
+        // (south, east, north, west), neighbours are consecutive runs, also over a corner and last with first. Two neighbours
+        // are one reach when their rates are within 1%, no edge column between them leaves (checked on each side with that
+        // side's out direction, over the corner too), and river columns join them: one 8-neighbour flood in window
+        // coordinates, at most 8 columns inside the edge, at most M outside (the square beyond a corner included), no
+        // further along the edge than 8 beyond either run (inside: flow != None; outside: Land::river). A reach shares one
+        // discharge (the largest rate) over all its runs' deep columns by depth^(5/3); each run keeps its own side for the
+        // velocity. Pass 2 keeps runs separate.
+        struct RunIn { int s, p, q; bool comes; int64_t rate; int32_t carved, width, slope; };
+        auto alongOf = [](int s, int x, int y) { return s == swe::West || s == swe::East ? y : x; };
+        auto depthOf = [&](int s, int x, int y) { // columns inside the side (0: the edge); negative outside
+            return s == swe::West ? x : s == swe::East ? W - 1 - x : s == swe::South ? y : W - 1 - y;
+        };
+        auto edgeXY = [&](int s, int p) -> std::pair<int, int> { // the edge column p of side s, in window coordinates
+            return s == swe::West ? std::make_pair(0, p) : s == swe::East ? std::make_pair(W - 1, p)
+                   : s == swe::South ? std::make_pair(p, 0) : std::make_pair(p, W - 1);
+        };
+        auto stripJoined = [&](const RunIn& a, const RunIn& nxt) {
+            auto riverAt = [&](int x, int y) {
+                if (x >= 0 && x < W && y >= 0 && y < W) return col[(size_t)y * W + x].flow != Flow::None;
+                return b.land[(size_t)(y + M) * L + (x + M)].river;
+            };
+            // a cell is ground when a run's side covers it: no further along the edge than 8 beyond that run, and inside
+            // the window at most 8 columns in from that side
+            auto covered = [&](int x, int y, const RunIn& r) {
+                const int along = alongOf(r.s, x, y);
+                if (along < r.p - 8 || along > r.q + 8) return false;
+                return !(x >= 0 && x < W && y >= 0 && y < W) || depthOf(r.s, x, y) <= 8;
+            };
+            std::vector<char> seen((size_t)L * L, 0);
+            std::vector<std::pair<int, int>> open;
+            for (int k = a.p; k < a.q; ++k) {
+                const auto [x, y] = edgeXY(a.s, k);
+                if (riverAt(x, y)) { seen[(size_t)(y + M) * L + (x + M)] = 1; open.push_back({ x, y }); }
+            }
+            while (!open.empty()) {
+                const auto [x, y] = open.back();
+                open.pop_back();
+                if (depthOf(nxt.s, x, y) == 0 && alongOf(nxt.s, x, y) >= nxt.p && alongOf(nxt.s, x, y) < nxt.q) return true;
+                for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) {
+                    if (!dx && !dy) continue;
+                    const int nx = x + dx, ny = y + dy;
+                    if (nx < -M || nx >= W + M || ny < -M || ny >= W + M || seen[(size_t)(ny + M) * L + (nx + M)]) continue;
+                    if ((covered(nx, ny, a) || covered(nx, ny, nxt)) && riverAt(nx, ny)) {
+                        seen[(size_t)(ny + M) * L + (nx + M)] = 1;
+                        open.push_back({ nx, ny });
+                    }
                 }
-                if (pass == 2 ? !dry : !comes) { p = q - 1; continue; }
-                std::vector<size_t> deep;
-                for (int k = p; k < q; ++k) {
-                    if (col[at(s, k, 0)].carvedUm < carved / 2) continue;
+            }
+            return false;
+        };
+        auto noExit = [&](const RunIn& a, const RunIn& second) {
+            auto gap = [&](int s, int lo, int hi) { // edge columns [lo, hi) of side s
+                for (int k = lo; k < hi; ++k) if (crosses(col[at(s, k, 0)], out[s])) return false;
+                return true;
+            };
+            if (a.s == second.s) return gap(a.s, a.p < second.p ? a.q : second.q, a.p < second.p ? second.p : a.p);
+            // Only forward ring neighbours (south->east, east->north, north->west, west->south): the corner below is the
+            // one between a and second going forward. A reversed or opposite pair is no neighbour here.
+            if (!((a.s == swe::South && second.s == swe::East) || (a.s == swe::East && second.s == swe::North)
+                || (a.s == swe::North && second.s == swe::West) || (a.s == swe::West && second.s == swe::South))) return false;
+            // over a corner: from each run toward the corner, the corner column included
+            auto toward = [&](const RunIn& r, int corner) { return corner < r.p ? gap(r.s, 0, r.p) : gap(r.s, r.q, W); };
+            const int ca = a.s == swe::West || a.s == swe::North ? 0 : W - 1; // the corner's along on a's side
+            const int cb = second.s == swe::East || second.s == swe::South ? 0 : W - 1;
+            return toward(a, ca) && toward(second, cb);
+        };
+        auto give = [&](const std::vector<RunIn>& segs) {
+            bool comes = false, dry = pass == 2;
+            int64_t rate = 0;
+            int32_t carved = 0, width = 0, slope = 0;
+            for (const RunIn& r : segs) {
+                comes |= r.comes;
+                rate = std::max(rate, r.rate);
+                carved = std::max(carved, r.carved);
+                width = std::max(width, r.width);
+                slope = std::max(slope, r.slope);
+                if (pass == 2)
+                    for (int k = r.p; k < r.q; ++k)
+                        dry = dry && !fed[at(r.s, k, 0)] && std::none_of(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& o) { // nor where one came in
+                            const int kk = (int)at(r.s, k, 0);
+                            return std::max(std::abs(o.i - kk % W), std::abs(o.j - kk / W)) <= W / 8;
+                        });
+            }
+            if (pass == 2 ? !dry : !comes) return;
+            std::vector<size_t> deep;
+            std::vector<int> deepSide;
+            std::vector<char> taken(col.size(), 0); // a column named by two sides gets one source, not two
+            for (const RunIn& r : segs)
+                for (int k = r.p; k < r.q; ++k) {
+                    if (col[at(r.s, k, 0)].carvedUm < carved / 2) continue;
                     // an edge column the river does not leave by is a wall on an open side: no source there
-                    deep.push_back(col[at(s, k, 1)].flow == Flow::None && !leaves[s] ? at(s, k, 0) : at(s, k, 1));
+                    const size_t d = col[at(r.s, k, 1)].flow == Flow::None && !leaves[r.s] ? at(r.s, k, 0) : at(r.s, k, 1);
+                    if (taken[d]) continue;
+                    taken[d] = 1;
+                    deep.push_back(d);
+                    deepSide.push_back(r.s);
                 }
-                int64_t area = 0; // um * 1 m, over the source columns
-                std::vector<__int128> share; // of the discharge, as Manning's law shares it: depth^(5/3)
-                __int128 all = 0;
-                for (const size_t k : deep) {
-                    const __int128 c = swe::CbrtE4(col[k].depthUm);
-                    area += col[k].depthUm;
-                    share.push_back(area > 0 ? c * c * col[k].depthUm : 0);
-                    all += share.back();
-                }
-                // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
-                const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
-                const int64_t vx = s == swe::West ? v : s == swe::East ? -v : 0, vy = s == swe::South ? v : s == swe::North ? -v : 0;
-                int64_t have = 0, full = 0; // the river just outside: its water, and the least it holds untouched
-                for (int k = p; k < q; ++k) {
-                    const int x = s == swe::West ? -1 : s == swe::East ? W : k, y = s == swe::South ? -1 : s == swe::North ? W : k;
+            int64_t area = 0; // um * 1 m, over the source columns
+            std::vector<__int128> share; // of the discharge, as Manning's law shares it: depth^(5/3)
+            __int128 all = 0;
+            for (const size_t k : deep) {
+                const __int128 c = swe::CbrtE4(col[k].depthUm);
+                area += col[k].depthUm;
+                share.push_back(area > 0 ? c * c * col[k].depthUm : 0);
+                all += share.back();
+            }
+            // no faster than the waves of the river's mean depth (PushSources takes the speed from the live depth)
+            const int64_t v = area > 0 ? 1000 * (int64_t)swe::ISqrt((uint64_t)(9810000ll * (area / (int64_t)deep.size()))) : 0;
+            int64_t have = 0, full = 0; // the river just outside: its water, and the least it holds untouched
+            for (const RunIn& r : segs)
+                for (int k = r.p; k < r.q; ++k) {
+                    const int x = r.s == swe::West ? -1 : r.s == swe::East ? W : k, y = r.s == swe::South ? -1 : r.s == swe::North ? W : k;
                     const Built::Land& l = b.land[(size_t)(y + M) * L + (x + M)];
                     if (!l.river || l.depthUm <= 0) continue;
-                    const int64_t um = above[(size_t)s * W + k];
+                    const int64_t um = above[(size_t)r.s * W + k];
                     // not the generated depth: a low river on a steep bed runs far under it
                     const int64_t least = ShallowestUm(width, slope, rate, l.depthUm);
                     const int64_t film = std::min<int64_t>(kEvenUm, least / 2); // a film is dry
                     have += um < 0 ? least : um < film ? 0 : std::min(um, least);
                     full += least;
                 }
-                int64_t given = 0;
-                __int128 upTo = 0;
-                for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
-                    upTo += all > 0 ? share[k] : 1;
-                    const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
-                    given = to;
-                    if (part > 0) b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part, vx, vy });
-                    // all of it from 1/4 of that, none up to 1/8 (a reach still draining), linear between
-                    if (part > 0 && 4 * have < full)
-                        b.srcs.back().lowRate = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
+            int64_t given = 0;
+            __int128 upTo = 0;
+            for (size_t k = 0; k < deep.size() && rate > 0; ++k) {
+                upTo += all > 0 ? share[k] : 1;
+                const int64_t to = (int64_t)(rate * upTo / (all > 0 ? all : (__int128)deep.size())), part = to - given;
+                given = to;
+                if (part > 0) {
+                    const int s = deepSide[k];
+                    b.srcs.push_back({ (int)(deep[k] % W), (int)(deep[k] / W), part,
+                                       s == swe::West ? v : s == swe::East ? -v : 0, s == swe::South ? v : s == swe::North ? -v : 0 });
                 }
-                p = q - 1;
+                // all of it from 1/4 of that, none up to 1/8 (a reach still draining), linear between
+                if (part > 0 && 4 * have < full)
+                    b.srcs.back().lowRate = (int64_t)((__int128)part * std::max<int64_t>(0, 8 * have - full) / full);
             }
+        };
+        if (anyOut) {
+            std::vector<RunIn> bySide[4];
+            for (int s = 0; s < 4; ++s) {
+                for (int p = 1; p < W - 1; ++p) {
+                    if (!crosses(col[at(s, p, 0)], in[s])) continue;
+                    RunIn r{ s, p, p, false, 0, 0, 0, 0 };
+                    for (; r.q < W - 1 && crosses(col[at(s, r.q, 0)], in[s]); ++r.q) {
+                        r.comes |= goes(col[at(s, r.q, 0)], in[s]);
+                        r.rate = std::max(r.rate, col[at(s, r.q, 0)].riverMm3s);
+                        r.carved = std::max(r.carved, col[at(s, r.q, 0)].carvedUm);
+                        r.width = std::max(r.width, col[at(s, r.q, 0)].widthMm);
+                        r.slope = std::max(r.slope, col[at(s, r.q, 0)].slopeE6);
+                    }
+                    bySide[s].push_back(r);
+                    p = r.q - 1;
+                }
+                if (pass == 2) for (const RunIn& r : bySide[s]) give({ r });
+            }
+            if (pass < 2) {
+                // the ring: south, east, north, west; north and west run from the far corner back
+                std::vector<RunIn> ring;
+                for (const int s : { swe::South, swe::East, swe::North, swe::West }) {
+                    if (s == swe::South || s == swe::East) ring.insert(ring.end(), bySide[s].begin(), bySide[s].end());
+                    else ring.insert(ring.end(), bySide[s].rbegin(), bySide[s].rend());
+                }
+                auto oneReach = [&](const RunIn& a, const RunIn& second) {
+                    return 100 * std::min(a.rate, second.rate) >= 99 * std::max(a.rate, second.rate) // within 1%
+                        && noExit(a, second) && stripJoined(a, second);
+                };
+                std::vector<std::vector<RunIn>> groups;
+                for (const RunIn& r : ring) {
+                    if (!r.comes) continue; // only runs that come in may merge; the exit check still spans over the rest
+                    if (!groups.empty() && oneReach(groups.back().back(), r)) groups.back().push_back(r);
+                    else groups.push_back({ r });
+                }
+                if (groups.size() > 1 && groups.back().back().s != groups.front().front().s
+                    && oneReach(groups.back().back(), groups.front().front())) {
+                    // last with first over the ring's join: one reach, its runs in ring order
+                    groups.back().insert(groups.back().end(), groups.front().begin(), groups.front().end());
+                    groups.erase(groups.begin());
+                }
+                for (const auto& g : groups) give(g);
+            }
+        }
     }
     // (#6008) A stream that starts inside the window has no edge to come in by: its head is a source of the discharge it
     // starts with. One whose start is beside an edge inflow has that already.
@@ -4201,6 +4320,250 @@ std::function<Column(int, int)> River(int x0, int x1) {
     };
 }
 
+// (#6671) A river meeting the east edge in two runs: run 1 (j 98..101) a sliver wet only on the edge column i=127,
+// run 2 (j 105..108) wet one column in; gap j 102..104 (3 columns). Window origin (64, 64) via update(96, 96).
+// `joined` joins the runs by river columns outside the edge; `exitBetween` makes the gap leave by the east side;
+// `different` gives run 2 a smaller discharge. Sum of the sources at i >= 126.
+std::function<Column(int, int)> EastRuns(bool joined, bool exitBetween, bool different) {
+    const int64_t r1 = s0sites::InflowMm3s(6000, 500000, 5000), r2 = s0sites::InflowMm3s(6000, different ? 300000 : 500000, 5000);
+    auto river = [&](int depth, int64_t rate) {
+        Column c = Ground(4000000, depth);
+        c.flow = Flow::West;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        c.riverMm3s = rate;
+        return c;
+    };
+    return [=](int i, int j) {
+        const bool run1 = j >= 98 && j <= 101, run2 = j >= 105 && j <= 108, gap = j >= 102 && j <= 104;
+        if (!run1 && !run2 && !gap) return Ground(6000000);
+        if (gap) {
+            if (exitBetween && i >= 127) { Column c = river(500000, r1); c.flow = Flow::East; return c; }
+            if (joined && i >= 128) return river(500000, r1);
+            return Ground(6000000);
+        }
+        if (run1 && i < 127) return Ground(6000000); // the sliver: wet on the edge column only
+        if (run2 && i < 32) return Ground(6000000);
+        return river(different && run2 ? 300000 : 500000, run2 && different ? r2 : r1);
+    };
+}
+int64_t EastSources(Site& s) {
+    int64_t sum = 0;
+    for (const Site::SourceAt& o : s.sources()) if (o.i >= 126) sum += o.rate;
+    return sum;
+}
+
+// (#6671) One river, two runs, joined only outside the edge: one discharge, not two.
+TEST(S0Sites, TwoRunsJoinedOutsideAreOneReach) {
+    Site s(Small(), std::make_shared<FnSource>(EastRuns(true, false, false)));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(EastSources(s), s0sites::InflowMm3s(6000, 500000, 5000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Enters, leaves by the same side, enters again: stays two full discharges.
+TEST(S0Sites, EnterLeaveEnterOnOneSideStaysTwo) {
+    Site s(Small(), std::make_shared<FnSource>(EastRuns(true, true, false)));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(EastSources(s), 2 * s0sites::InflowMm3s(6000, 500000, 5000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Two rivers, same rate, no exit between, not joined in the strip: both full.
+TEST(S0Sites, TwoRiversSameRateNotJoinedStayTwo) {
+    Site s(Small(), std::make_shared<FnSource>(EastRuns(false, false, false)));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(EastSources(s), 2 * s0sites::InflowMm3s(6000, 500000, 5000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Corner: one diagonal river enters over the south-west corner (west run local j 0..2, south run local i
+// 0..2, wet only on the edge columns, joined outside along the diagonal), a second river enters by the south side
+// only (local i 19..21) and leaves by the east edge, and a north exit river (local j 63) makes anyOut true. After
+// the corner merge the corner river is fed once: total 2 x rate, one discharge per river.
+TEST(S0Sites, TwoRunsRoundACornerAreOneReach) {
+    const int64_t rate = s0sites::InflowMm3s(6000, 500000, 5000);
+    Site s(Small(), std::make_shared<FnSource>([rate](int i, int j) {
+        auto river = [&](Flow f) {
+            Column c = Ground(4000000, 500000);
+            c.flow = f;
+            c.widthMm = 6000;
+            c.carvedUm = 2000000;
+            c.slopeE6 = 5000;
+            c.riverMm3s = rate;
+            return c;
+        };
+        if (j == 127 && i >= 100 && i <= 102) return river(Flow::North); // the exit on the north edge (local j 63)
+        if (std::abs(i - j) <= 1) { // the corner river: sliver on the window's edge columns only, joined outside
+            if (i > 64 && j > 64) return Ground(6000000);
+            return river(i < j ? Flow::East : Flow::North);
+        }
+        if (std::abs(i - j - 20) <= 1 && i >= 32) // a second river: in by the south only, out by the east edge
+            return river(i >= 120 ? Flow::East : Flow::North);
+        return Ground(6000000);
+    }));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    int64_t sum = 0;
+    for (const Site::SourceAt& o : s.sources()) sum += o.rate;
+    EXPECT_EQ(sum, 2 * rate);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Two DIFFERENT rivers at one corner, same rate, not joined in the strip (the outside corner is dry): stay
+// two full discharges. The west river runs west outside, the south river south outside, nothing joins them.
+TEST(S0Sites, TwoRiversAtACornerNotJoinedStayTwo) {
+    const int64_t rate = s0sites::InflowMm3s(6000, 500000, 5000);
+    Site s(Small(), std::make_shared<FnSource>([rate](int i, int j) {
+        auto river = [&](Flow f) {
+            Column c = Ground(4000000, 500000);
+            c.flow = f;
+            c.widthMm = 6000;
+            c.carvedUm = 2000000;
+            c.slopeE6 = 5000;
+            c.riverMm3s = rate;
+            return c;
+        };
+        if (j == 127 && i >= 100 && i <= 102) return river(Flow::North); // the exit on the north edge
+        if (j >= 64 && j <= 66 && i <= 63) return river(Flow::East); // the west river, outside only
+        if (i == 64 && j >= 64 && j <= 66) return river(Flow::East); // its edge sliver (local j 0..2)
+        if (i >= 66 && i <= 67 && j <= 62) return river(Flow::North); // the south river, outside only
+        if (j == 64 && i >= 66 && i <= 67) return river(Flow::North); // its edge sliver (local i 2..3), one dry column from the corner
+        return Ground(6000000);
+    }));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    int64_t sum = 0;
+    for (const Site::SourceAt& o : s.sources()) sum += o.rate;
+    EXPECT_EQ(sum, 2 * rate);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Two runs round a corner, equal rates, joined outside by a band one column outside both sides: a leaving
+// column between the corner and either run keeps them two; a leaving column beyond the second run, away from the
+// corner, does not. Turned to all four corners (the ring order: S-E, E-N, N-W, W-S).
+TEST(S0Sites, ExitBetweenCornerAndRunBlocksMergeAtEveryCorner) {
+    const int64_t rate = s0sites::InflowMm3s(6000, 500000, 5000);
+    const Flow inFlow[4] = { Flow::East, Flow::West, Flow::North, Flow::South }; // by swe::Side: West, East, South, North
+    const Flow outFlow[4] = { Flow::West, Flow::East, Flow::South, Flow::North };
+    const int aSide[4] = { swe::South, swe::East, swe::North, swe::West };
+    const int bSide[4] = { swe::East, swe::North, swe::West, swe::South };
+    const int cornerX[4] = { 127, 127, 64, 64 };
+    const int cornerY[4] = { 64, 127, 127, 64 };
+    auto river = [&](Flow f) {
+        Column c = Ground(4000000, 500000);
+        c.flow = f;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        c.riverMm3s = rate;
+        return c;
+    };
+    for (int corner = 0; corner < 4; ++corner) {
+        for (int place = 0; place < 3; ++place) {
+            SCOPED_TRACE(corner);
+            SCOPED_TRACE(place);
+            const int a = aSide[corner], b = bSide[corner], cx = cornerX[corner], cy = cornerY[corner];
+            auto atEdge = [&](int s, int p) -> std::pair<int, int> { // p along the edge from the corner
+                if (s == swe::South) return { cx == 64 ? 64 + p : 127 - p, 64 };
+                if (s == swe::North) return { cx == 64 ? 64 + p : 127 - p, 127 };
+                if (s == swe::West) return { 64, cy == 64 ? 64 + p : 127 - p };
+                return { 127, cy == 64 ? 64 + p : 127 - p };
+            };
+            auto outside = [&](int s, int p) -> std::pair<int, int> { // one column outside the side, p from the corner
+                if (s == swe::South) return { cx == 64 ? 64 + p : 127 - p, 63 };
+                if (s == swe::North) return { cx == 64 ? 64 + p : 127 - p, 128 };
+                if (s == swe::West) return { 63, cy == 64 ? 64 + p : 127 - p };
+                return { 128, cy == 64 ? 64 + p : 127 - p };
+            };
+            Site s(Small(), std::make_shared<FnSource>([&](int i, int j) {
+                if (j == 127 && i >= 100 && i <= 102) return river(Flow::North); // the exit on the north edge
+                for (const int side : { a, b }) {
+                    for (int p = 3; p <= 5; ++p) if (atEdge(side, p) == std::make_pair(i, j)) return river(inFlow[side]);
+                    for (int p = 0; p <= 6; ++p) if (outside(side, p) == std::make_pair(i, j)) return river(inFlow[side]);
+                }
+                const int leaveSide = place == 1 ? a : b, leaveP = place == 2 ? 8 : 1;
+                if (atEdge(leaveSide, leaveP) == std::make_pair(i, j)) return river(outFlow[leaveSide]);
+                return Ground(6000000);
+            }));
+            s.update(96, 96);
+            ASSERT_EQ(s.originX(), 64);
+            int64_t sum = 0;
+            for (const Site::SourceAt& o : s.sources()) sum += o.rate;
+            EXPECT_EQ(sum, place == 2 ? rate : 2 * rate);
+            EXPECT_EQ(s.massErrorUm(), 0);
+        }
+    }
+}
+
+// (#6671) A river that enters by the west side and leaves by the south side beside the corner: one source, no merge,
+// the south exit untouched. The west run is fed once; the south run is an exit, not a second inflow.
+TEST(S0Sites, EntersWestLeavesSouthBesideCornerIsOne) {
+    const int64_t rate = s0sites::InflowMm3s(6000, 500000, 5000);
+    Site s(Small(), std::make_shared<FnSource>([rate](int i, int j) {
+        auto river = [&](Flow f) {
+            Column c = Ground(4000000, 500000);
+            c.flow = f;
+            c.widthMm = 6000;
+            c.carvedUm = 2000000;
+            c.slopeE6 = 5000;
+            c.riverMm3s = rate;
+            return c;
+        };
+        if (j == 64 && i >= 65 && i <= 66) return river(Flow::South); // the exit on the south edge (local i 1..2)
+        if (i <= 72 && j >= 64 && j <= 66) return river(Flow::East); // the band coming in by the west
+        return Ground(6000000);
+    }));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    int64_t sum = 0;
+    for (const Site::SourceAt& o : s.sources()) sum += o.rate;
+    EXPECT_EQ(sum, rate);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) A run that crosses only by `cross` (flow North, cross West) between two runs that come in, with a different
+// rate, joined outside: the two coming runs merge, the middle run gets no source.
+TEST(S0Sites, MinorRunBetweenTwoComingRunsDoesNotBlockTheMerge) {
+    const int64_t r1 = s0sites::InflowMm3s(6000, 500000, 5000), r2 = s0sites::InflowMm3s(6000, 300000, 5000);
+    auto river = [&](Flow f, int64_t rate) {
+        Column c = Ground(4000000, 500000);
+        c.flow = f;
+        c.widthMm = 6000;
+        c.carvedUm = 2000000;
+        c.slopeE6 = 5000;
+        c.riverMm3s = rate;
+        return c;
+    };
+    Site s(Small(), std::make_shared<FnSource>([&](int i, int j) {
+        const bool run1 = j >= 98 && j <= 101, mid = j >= 103 && j <= 105, run3 = j >= 107 && j <= 110;
+        const bool gap = (j == 102 || j == 106);
+        if (!run1 && !mid && !run3 && !gap) return Ground(6000000);
+        if (gap) return i >= 128 ? river(Flow::West, r1) : Ground(6000000);
+        if (run3 && i < 32) return Ground(6000000); // run 3 wet inside, like EastRuns' second run
+        if ((run1 || mid) && i < 127) return Ground(6000000); // runs 1 and the middle run: wet on the edge column only
+        if (mid) { Column c = river(Flow::North, r2); c.cross = Flow::West; return c; }
+        return river(Flow::West, r1);
+    }));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(EastSources(s), r1);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6671) Two rivers, different rates, joined in the strip: both full (the join never merges different rates).
+TEST(S0Sites, TwoRiversDifferentRatesJoinedStayTwo) {
+    Site s(Small(), std::make_shared<FnSource>(EastRuns(true, false, true)));
+    s.update(96, 96);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(EastSources(s), s0sites::InflowMm3s(6000, 500000, 5000) + s0sites::InflowMm3s(6000, 300000, 5000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // A trickle down a steep bed (10%), generated 0.5 m deep, runs a few cm deep. Nobody touched it: walking downstream, over
 // water stored that shallow, the edge keeps the river's whole discharge.
 TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
@@ -4229,29 +4592,42 @@ TEST(S0Sites, AnUntouchedLowSteepRiverKeepsItsInflow) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
-// A river at a slant comes in over the window's south-west corner: column (1, 1) is both reaches'. Both low, the west one in
-// part, the south one dry: what the window says comes in is what goes in.
+// A river at a slant comes in over the window's south-west corner: column (1, 1) is both reaches'. Both low: judged by
+// both sides' water together, what the window says comes in is what goes in. Drained by the old numbers (500000 on the
+// south side) both sides are too low together: nothing is said and nothing goes in.
 TEST(S0Sites, ACornerColumnOfTwoLowReachesKeepsTheWetterOnes) {
-    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
-        if (std::abs(i - j) > 3) return Ground(6000000);
-        Column c = River(0, 512)(0, 100);
-        const bool north = (i + j < 256) == (i > j); // in by the west and south sides, out by the east and north ones
-        c.flow = north ? Flow::North : Flow::East;
-        c.cross = north ? Flow::East : Flow::North;
-        return c;
-    }));
-    s.update(96, 96);
-    for (const int j : { 97, 98 }) ASSERT_EQ(s.takeUm(95, j, 410000), 410000);
-    for (const int i : { 97, 98 }) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
-    s.update(128, 128);
-    ASSERT_EQ(s.originX(), 96);
-    const int64_t before = s.ledger().sourced;
-    for (int t = 0; t < 400; ++t) s.tick(); // 10 s: a column-um is 1000 mm^3
-    const int64_t went = s.ledger().sourced - before, said = s.sourceRateMm3s() / 100;
-    std::printf("s0sites edge inflow, corner: %lld um went in, %lld said\n", (long long)went, (long long)said);
-    ASSERT_GT(said, 0);
-    EXPECT_NEAR((double)went, (double)said, 10);
-    EXPECT_EQ(s.massErrorUm(), 0);
+    for (const bool oldNumbers : { false, true }) {
+        SCOPED_TRACE(oldNumbers);
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+            if (std::abs(i - j) > 3) return Ground(6000000);
+            Column c = River(0, 512)(0, 100);
+            const bool north = (i + j < 256) == (i > j); // in by the west and south sides, out by the east and north ones
+            c.flow = north ? Flow::North : Flow::East;
+            c.cross = north ? Flow::East : Flow::North;
+            return c;
+        }));
+        s.update(96, 96);
+        for (const int j : { 97, 98 }) ASSERT_EQ(s.takeUm(95, j, 410000), 410000);
+        if (oldNumbers) {
+            for (const int i : { 97, 98 }) ASSERT_EQ(s.takeUm(i, 95, 500000), 500000);
+        } else {
+            for (const int i : { 97, 98 }) ASSERT_EQ(s.takeUm(i, 95, 100000), 100000); // (#6671) one reach over the corner
+        }
+        s.update(128, 128);
+        ASSERT_EQ(s.originX(), 96);
+        const int64_t before = s.ledger().sourced;
+        for (int t = 0; t < 400; ++t) s.tick(); // 10 s: a column-um is 1000 mm^3
+        const int64_t went = s.ledger().sourced - before, said = s.sourceRateMm3s() / 100;
+        std::printf("s0sites edge inflow, corner (old %d): %lld um went in, %lld said\n", (int)oldNumbers, (long long)went, (long long)said);
+        if (oldNumbers) {
+            EXPECT_EQ(said, 0);
+            EXPECT_EQ(went, 0);
+        } else {
+            ASSERT_GT(said, 0);
+            EXPECT_NEAR((double)went, (double)said, 10);
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // A river dammed, then the window walked down until its upper edge lies below the dam: the reach stored dry gets no water
