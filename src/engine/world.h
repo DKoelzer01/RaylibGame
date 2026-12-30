@@ -85,6 +85,8 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
+    int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
     long long waterFullBuilds = 0; long long waterCacheBytes = 0; // full builds asked for by water; chunk water caches now
 };
