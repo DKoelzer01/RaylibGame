@@ -13,6 +13,7 @@
 #include <string>
 #include "layers_course.h"
 #include "layers_creek.h"
+#include "layers_detail.h"
 #include "layers_ice.h"
 #include "layers_rock3d.h"
 #include "layers_under.h"
@@ -21,7 +22,7 @@
 
 namespace stack {
 
-struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = true, valley = true, fine = false, creek = true, erode = true; };
+struct Extras { bool ice = false, under = false, rock3d = false, weather = false, course = true, valley = true, fine = false, creek = true, erode = true, detail = false; };
 inline Extras& ExtraOn() {
     static Extras e = [] {
         auto on = [](const char* n) { const char* v = getenv(n); return v && v[0] == '1'; };
@@ -30,12 +31,12 @@ inline Extras& ExtraOn() {
                        !getenv("RAYLIBGAME_STACK_COURSE") || on("RAYLIBGAME_STACK_COURSE"),
                        !getenv("RAYLIBGAME_STACK_VALLEY") || on("RAYLIBGAME_STACK_VALLEY"), fine,
                        !getenv("RAYLIBGAME_STACK_CREEK") || on("RAYLIBGAME_STACK_CREEK"),
-                       !fine && (!getenv("RAYLIBGAME_STACK_ERODE") || on("RAYLIBGAME_STACK_ERODE")) };
+                       !fine && (!getenv("RAYLIBGAME_STACK_ERODE") || on("RAYLIBGAME_STACK_ERODE")), on("RAYLIBGAME_STACK_DETAIL") };
     }();
     return e;
 }
 inline bool ExtraArg(const std::string& a) {
-    bool* f = a == "--ice" ? &ExtraOn().ice : a == "--under" ? &ExtraOn().under : a == "--rock3d" ? &ExtraOn().rock3d : a == "--weather" ? &ExtraOn().weather : a == "--course" ? &ExtraOn().course : nullptr;
+    bool* f = a == "--ice" ? &ExtraOn().ice : a == "--under" ? &ExtraOn().under : a == "--rock3d" ? &ExtraOn().rock3d : a == "--weather" ? &ExtraOn().weather : a == "--detail" ? &ExtraOn().detail : a == "--course" ? &ExtraOn().course : nullptr;
     if (f) *f = true;
     if (a == "--no-course") { ExtraOn().course = false; return true; }
     if (a == "--no-valley") { ExtraOn().valley = false; return true; }

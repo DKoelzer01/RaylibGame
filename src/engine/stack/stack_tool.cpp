@@ -299,6 +299,64 @@ TEST(Stack, QuickRockAsRockHard) {
     EXPECT_EQ(differ, 0u); EXPECT_GT(quick, 100000u);
 }
 
+// (#2516 detail trial, step 1) The mask: a 10 m step over 6 m is marked on a hard bed, not on a soft one, and flat
+// ground is not marked at all.
+TEST(Stack, DetailMaskSteepHardOnly) {
+    auto run = [](int32_t granite, int32_t low) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = i >= 5 ? low + 10000 : low;
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), granite); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto hard = run(20000, 100000); // granite core: RockHard 1000 at any height here
+    EXPECT_EQ(hard[2 * 5 + 2], 1); // on the step
+    EXPECT_EQ(hard[2 * 5 + 0], 0); // flat ground
+    int32_t softH = -1; // a height on a soft bed, 10 m above the flat ground of the run
+    for (int32_t h = 10000; h < 640000; h += 1000) if (RockHard(Column{ 0, 0, 0, 0, 0 }, h, 2) <= WEAK_HARD) { softH = h; break; }
+    ASSERT_GE(softH, 0);
+    const auto soft = run(0, softH - 10000);
+    EXPECT_EQ(soft[2 * 5 + 2], 0); // the same step on a soft bed
+    EXPECT_EQ(soft[2 * 5 + 0], 0);
+}
+
+// (#2516, board 15411) A slope of 0.9 on a hard bed is marked along x and at 45 degrees; 0.6 at 45 degrees is not.
+// The fall is per axis, so the diagonal is measured by its true fall, not by 0.71 of it on each axis.
+TEST(Stack, DetailMaskDiagonalSlope) {
+    auto run = [](int perNode, bool diagonal) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = 100000 + perNode * (diagonal ? i + j : i);
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), 20000); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto alongX = run(1800, false); // 0.9 per node along x
+    const auto diag09 = run(1273, true);  // 0.9 at 45 degrees: 0.636 per axis
+    const auto diag06 = run(849, true);   // 0.6 at 45 degrees: 0.424 per axis
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(alongX[(size_t)j * 5 + i], 1) << "x " << i << " " << j;
+            EXPECT_EQ(diag09[(size_t)j * 5 + i], 1) << "diag 0.9 " << i << " " << j;
+            EXPECT_EQ(diag06[(size_t)j * 5 + i], 0) << "diag 0.6 " << i << " " << j;
+        }
+}
+
 TEST(Stack, FineLayerOfAPartIsTheSame) {
     Config whole = Small(256, 4, Order::Forward);
     whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
