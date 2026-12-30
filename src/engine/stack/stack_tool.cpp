@@ -769,8 +769,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
     for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
     printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay: %zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, with.worn.stayOwn, with.worn.stayLake, with.worn.stayDry, with.worn.stayBank, with.worn.otherWater, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
     EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_EQ(with.worn.stay, with.worn.stayOwn + with.worn.stayLake + with.worn.stayDry + with.worn.stayBank + with.worn.otherWater); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
-    // bank floor 7fbcdd6ac raises the dry ground beside three more corners on each seed, so the corner stays (2024: 20->23, dry 17->20; 42: 29->32, dry 16->19)
-    EXPECT_EQ(with.worn.stay, 23u); EXPECT_EQ(with.worn.stayOwn, 1u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 20u); EXPECT_EQ(with.worn.stayBank, 2u); EXPECT_EQ(with.worn.otherWater, 0u);
+    // the frame merge changes the ground (2024: stay 23->31; 42: 32->24)
+    EXPECT_EQ(with.worn.stay, 31u); EXPECT_EQ(with.worn.stayOwn, 3u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 25u); EXPECT_EQ(with.worn.stayBank, 3u); EXPECT_EQ(with.worn.otherWater, 0u);
     { // seed 42, where the other-water condition (board 15028) shuts corners: without it otherWater stays 0 and these counts move
         Config c42; c42.world = { 0, 0, 24000, 24000 }; c42.area = c42.world; c42.threads = 4; c42.seed = 42;
         const Result r42 = stack::Run(list, c42); ASSERT_TRUE(r42.ok) << r42.error;
@@ -779,8 +779,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
         ASSERT_TRUE(w42.load(in42, c42)); w42.run();
         printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w42.worn.nodes, w42.worn.stay, w42.worn.stayOwn, w42.worn.stayLake, w42.worn.stayDry, w42.worn.stayBank, w42.worn.otherWater);
         EXPECT_EQ(w42.worn.stay, w42.worn.stayOwn + w42.worn.stayLake + w42.worn.stayDry + w42.worn.stayBank + w42.worn.otherWater);
-        EXPECT_EQ(w42.worn.nodes, 204u); EXPECT_EQ(w42.worn.stay, 32u); EXPECT_EQ(w42.worn.stayOwn, 2u); EXPECT_EQ(w42.worn.stayLake, 8u);
-        EXPECT_EQ(w42.worn.stayDry, 19u); EXPECT_EQ(w42.worn.stayBank, 2u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
+        EXPECT_EQ(w42.worn.nodes, 206u); EXPECT_EQ(w42.worn.stay, 24u); EXPECT_EQ(w42.worn.stayOwn, 1u); EXPECT_EQ(w42.worn.stayLake, 11u);
+        EXPECT_EQ(w42.worn.stayDry, 10u); EXPECT_EQ(w42.worn.stayBank, 1u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
     }
 }
 
