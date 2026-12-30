@@ -2596,3 +2596,11 @@ The user saw the pictures and clips and answered seven questions.
 - Planner's reading of "performs as expected", unchanged: mass exact, the same result for every thread count and after save and
   load, no growing waves, the speed limits, and the look the user asked for.
 - Not touched: checks that a pure speed or memory change of the terrain bake gives the same ground.
+
+## The rest of the terrain bake and the underground rework go to the local lanes (user, 2026-12-29, 23:09 and 23:12 CST, #2516, #615, #1465)
+
+- User, 23:09: "Why is terrain paused until the usage reset? If there is work available for it, it should be handed off to the local stack".
+  23:12: a lot is left "of the entire multi-layer bake setup", "and then the entire underground rework to go with it".
+- So terrain work no longer waits for the paused Claude terrain lane. It confirms the entry of 2026-12-28, 11:19 (local lanes do the full work, with a
+  Claude review). The Claude review, the Planner's push and the judging of pictures by Claude stay.
+- Planner, revertible: the underground starts with an inventory and one design now. It still goes into the game after the new surface (2026-12-25).
