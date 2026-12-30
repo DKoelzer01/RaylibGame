@@ -174,7 +174,8 @@ void CoarseSolver::setup(const CoarseSystem& s) {
             const int from = (int)C.col.size();
             for (int q = C.childPtr[I]; q < C.childPtr[I + 1]; ++q) neighbours(C.child[q], [&](int v, size_t e) {
                 const int J = map[v];
-                if (J < 0 || J == I) return;   // (15115) a neighbour with no block of its kind: no coarse entry, to[e] stays -1
+                if (J < 0) return;                 // (15115) neighbour with no block of its kind: to[e] stays -1 (no block)
+                if (J == I) { to[e] = -2; return; }  // (15233) same block: inner face, cancels in the block sum; not -1
 
                 if (seen[J] < from) { seen[J] = (int)C.col.size(); C.col.push_back(J); }
                 to[e] = seen[J];
@@ -186,7 +187,8 @@ void CoarseSolver::setup(const CoarseSystem& s) {
     };
     std::vector<uint8_t> kind(m, 0); for (int i = tallFrom; i < m; ++i) kind[i] = 1;
     coarsen(m, blk, kind, [&](int i, auto&& fn) { for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) if (faJoined[q]) fn(faNb[q], (size_t)q); }, map0, to0, faNb.size());
-    while (!L.empty() && L.back().n > kDense && L.size() < 9) {
+    const int denseLim = denseLimitOverride > 0 ? denseLimitOverride : kDense;   // (15233 test only)
+    while (!L.empty() && L.back().n > denseLim && L.size() < 9) {
         const size_t l = L.size() - 1;
         std::vector<int> map, to;
         const std::vector<int> ptr = L[l].ptr, col = L[l].col, at = L[l].blk;
@@ -195,7 +197,7 @@ void CoarseSolver::setup(const CoarseSystem& s) {
         L[l].map = map; L[l].to = to;
         if (L.back().n == 0 || L.back().n * 10 > L[l].n * 9) { L.pop_back(); break; }
     }
-    if (!L.empty() && L.back().n > kDense) L.back().map.clear();
+    if (!L.empty() && L.back().n > denseLim) L.back().map.clear();
 }
 
 void CoarseSolver::load(const CoarseSystem& s) {
@@ -296,8 +298,8 @@ void CoarseSolver::linearise() {
                 float e = 0;
                 for (int h = C.childPtr[I]; h < C.childPtr[I + 1]; ++h) {
                     const int c = C.child[h];
-                    if (l == 0) { e += ex[c]; for (int q = faBeg[c]; q < faBeg[c] + faCnt[c]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += a[q]; else e += a[q]; } }   // (15204) a face to a cell with no block keeps its weight in the diagonal: the neighbour's correction is 0
-                    else { const Level& F = L[l - 1]; e += F.ex[c]; for (int q = F.ptr[c]; q < F.ptr[c + 1]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += F.val[q]; else e += F.val[q]; } }
+                    if (l == 0) { e += ex[c]; for (int q = faBeg[c]; q < faBeg[c] + faCnt[c]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += a[q]; else if (to_[q] == -1) e += a[q]; } }   // (15233) only -1 (no block) keeps its weight in the diagonal; -2 (same block) cancels
+                    else { const Level& F = L[l - 1]; e += F.ex[c]; for (int q = F.ptr[c]; q < F.ptr[c + 1]; ++q) { if (to_[q] >= 0) C.val[to_[q]] += F.val[q]; else if (to_[q] == -1) e += F.val[q]; } }
                 }
                 float dg = e; for (int q = C.ptr[I]; q < C.ptr[I + 1]; ++q) dg += C.val[q];
                 C.ex[I] = e; C.inv[I] = dg > 1e-12f ? 1 / dg : 0;
@@ -311,7 +313,7 @@ void CoarseSolver::linearise() {
 void CoarseSolver::factor() {
     if (!hasTall) { factor6(); return; }
     chol.clear();
-    if (L.empty() || L.back().n > kDense || L.back().n == 0) return;
+    if (L.empty() || L.back().n > (denseLimitOverride > 0 ? denseLimitOverride : kDense) || L.back().n == 0) return;
     const Level& C = L.back(); const int n = C.n;
     chol.assign((size_t)n * n, 0); cholInv.assign(n, 0); cholX.assign(n, 0);
     std::vector<double> dg(n);
@@ -338,7 +340,7 @@ void CoarseSolver::cycle(size_t l) {
     auto fwd = [&]() { each(0, C.n, [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = 0; }); each(0, C.gB[0], [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = C.b[i2] * C.inv[i2]; }); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); };
     auto back = [&]() { gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); gs(0, C.gB[0]); };
     fwd();
-    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); return; }   // (15204) backward is the exact reverse of the forward GS sequence, not back() plus a first-group sweep
+    if (l + 1 == L.size()) { hitLastLevelNoDense = true; for (int t = 0; t < 7; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); return; }   // (15233) fwd() + 7 forwards = (0123)^8, then (3210)^8 = 8 back(); nothing after
     Level& N = L[l + 1]; const float ov = (float)over;
     for (int t = 0; t < cycleTimes; ++t) {
         if (t > 0) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); }   // (15204) forward groups, as cycle6
@@ -930,6 +932,30 @@ double CoarseSolver::preconditionSymmetryError(const CoarseSystem& s, bool withC
         else worst = std::max(worst, std::fabs(uMv - vMu) / std::sqrt(uMu * vMv));
     }
     noCoarse = false;
+    return worst;
+}
+
+double CoarseSolver::blockDiagError(const CoarseSystem& s) {
+    if (!hasTall) return -1;
+    load(s);
+    std::vector<double> r_(m);
+    evaluate(Y, P, r_, true);
+    linearise();
+    if (L.empty()) return -1;
+    const Level& C = L[0];
+    double worst = -1;
+    for (int I = 0; I < C.n; ++I) {
+        bool outside = false; double sumVal = 0;
+        for (int q = C.ptr[I]; q < C.ptr[I + 1]; ++q) sumVal += C.val[q];
+        for (int h = C.childPtr[I]; h < C.childPtr[I + 1] && !outside; ++h) {
+            const int c = C.child[h];
+            if (ex[c] != 0) outside = true;   // ex is part of e, so dg != sum(C.val) by design
+            for (int q = faBeg[c]; q < faBeg[c] + faCnt[c] && !outside; ++q) if (to0[q] == -1) outside = true;   // neighbour without a block
+        }
+        if (outside || sumVal <= 0) continue;
+        const double dg = C.ex[I] + sumVal;
+        worst = std::max(worst, std::fabs(dg - sumVal) / sumVal);
+    }
     return worst;
 }
 

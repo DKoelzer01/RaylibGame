@@ -850,7 +850,8 @@ public:
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
     double coarseSymmetryError() { return coarse ? coarse->symmetryError(csys) : -1; }   // (15093) on the last coarseRound's system
     double coarsePreconditionSymmetryError(bool withCoarse) { return coarse ? coarse->preconditionSymmetryError(csys, withCoarse) : -1; }   // (15204)
-    double coarseCycleSymmetryError() { return coarse ? coarse->cycleSymmetryError(csys) : -1; }   // (15204 debug)
+    double coarseCycleSymmetryError() { return coarse ? coarse->cycleSymmetryError(csys) : -1; }   // (15204)
+    double coarseBlockDiagError() { return coarse ? coarse->blockDiagError(csys) : -1; }   // (15233)
     int solveThreads() const {
         if (!js) return 1;
         const int all = (int)js->threadCount() + 1;
@@ -2138,9 +2139,42 @@ TEST(Swe3C, TallCoarsePreconditionSymmetry) {
     CBox cubeBox(9, 5, 44);
     RunTallCellar(false, 30, &j4, 40, false, &cubeBox);
     const double cubeYes = cubeBox.coarsePreconditionSymmetryError(true);
-    std::printf("[ 5887 ] precondition symmetry: tall no-coarse %.3g, tall with-coarse %.3g, cubes %.3g, cycle %.3g\n", tallNo, tallYes, cubeYes, tallBox.coarseCycleSymmetryError());
+    const double cycleErr = tallBox.coarseCycleSymmetryError();
+    std::printf("[ 5887 ] precondition symmetry: tall no-coarse %.3g, tall with-coarse %.3g, cubes %.3g, cycle %.3g, last-level-no-dense hit %d\n", tallNo, tallYes, cubeYes, cycleErr, tallBox.coarse ? (int)tallBox.coarse->hitLastLevelNoDense : -1);
     EXPECT_LE(tallNo, 1e-5);
     EXPECT_LE(tallYes, 1e-5);
+    EXPECT_LE(cycleErr, 1e-5);
+    EXPECT_FALSE(tallBox.coarse && tallBox.coarse->hitLastLevelNoDense);   // (15233) normal boxes take the exact solve on the last level
+}
+
+// (15233) inner faces (same block) must cancel in the block diagonal: a block with no outside face has
+// dg == sum(C.val). Red on 52e49225b, where -1 covered both no-block and same-block.
+TEST(Swe3C, TallCoarseBlockDiag) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox box(9, 5, 44);
+    RunTallCellar(true, 30, &j4, 40, false, &box);
+    const double err = box.coarseBlockDiagError();
+    std::printf("[ 5887 ] block diag: err %.3g\n", err);
+    EXPECT_GE(err, 0.0);   // at least one qualifying block
+    EXPECT_LE(err, 1e-5);
+}
+
+// (15233) last level without the exact solve: with a test-only dense limit of 4 the cycle must still be
+// symmetric, and the no-dense branch must actually run.
+TEST(Swe3C, TallCoarseLastLevelNoDenseSymmetry) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox box(9, 5, 44);
+    RunTallCellar(true, 30, &j4, 40, false, &box);
+    ASSERT_TRUE(box.coarse);
+    box.coarse->denseLimitOverride = 4;
+    box.step(25000);
+    box.coarse->hitLastLevelNoDense = false;
+    const double err = box.coarseCycleSymmetryError();
+    std::printf("[ 5887 ] last-level-no-dense: cycle err %.3g hit %d\n", err, (int)box.coarse->hitLastLevelNoDense);
+    EXPECT_TRUE(box.coarse->hitLastLevelNoDense);
+    EXPECT_LE(err, 1e-5);
 }
 
 // (15115) red check for the worst hand-on: maxSweeps = 3 must count unconverged, not report the tolerance.

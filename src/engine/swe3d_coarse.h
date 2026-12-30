@@ -74,6 +74,8 @@ public:
     double stale = 0;                                  // > 0: the blocks' sums stay until this part of the cells changed state. Cheaper a step, but a few stale cells at a shaft make the rounds grow with depth
     bool splitBlocks = true;                           // false (test only): blocks ignore rock
     bool noCoarse = false;                             // (15204 test) precondition() skips the coarse correction
+    int denseLimitOverride = 0;                        // (15233 test only) smaller kDense, so the last level skips the exact solve
+    bool hitLastLevelNoDense = false;                  // (15233 test) set when cycle() takes the no-exact-solve last level
     int dare = 4;                                      // full steps in a row that may go without proof of descent before the search returns
     bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
@@ -84,7 +86,10 @@ public:
     double symmetryError(const CoarseSystem& s);
     // (15204) worst |u.M(v) - v.M(u)| / sqrt(u.M(u) * v.M(v)) over 20 fixed pairs, M = precondition()
     double preconditionSymmetryError(const CoarseSystem& s, bool withCoarse);
-    double cycleSymmetryError(const CoarseSystem& s);   // (15204 debug) same probe for cycle(0)
+    double cycleSymmetryError(const CoarseSystem& s);   // (15204) same probe for cycle(0)
+    // (15233) worst |dg - sum(C.val)| / sum(C.val) over level-0 blocks with no outside face (no ex, no face to a
+    // neighbour without a block); -1 when no such block. Inner faces must not add to dg.
+    double blockDiagError(const CoarseSystem& s);
 private:
     struct Slot { double t0; float g, in, out, pad; };            // flow into me: t = t0 + g (other - me), times in or out
     struct Level {
