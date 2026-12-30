@@ -334,18 +334,18 @@ void CoarseSolver::cycle(size_t l) {
         return;
     }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.x[i] = w * C.inv[i]; } }); };
-    // Initialise every x first: later groups read earlier ones, and stale x from the previous cycle call would make the operator history-dependent.
-    auto fwd = [&]() { each(0, C.n, [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = C.b[i2] * C.inv[i2]; }); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); };
+    // (15204) first group = b * inv, the rest 0, as in precondition(): the way there mirrors the way back.
+    auto fwd = [&]() { each(0, C.n, [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = 0; }); each(0, C.gB[0], [&](int u, int v) { for (int i2 = u; i2 < v; ++i2) C.x[i2] = C.b[i2] * C.inv[i2]; }); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); };
     auto back = [&]() { gs(C.gB[2], C.n); gs(C.gB[1], C.gB[2]); gs(C.gB[0], C.gB[1]); gs(0, C.gB[0]); };
     fwd();
-    if (l + 1 == L.size()) { for (int t = 0; t < 8; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(0, C.gB[0]); return; }
+    if (l + 1 == L.size()) { for (int t = 0; t < 7; ++t) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); } for (int t = 0; t < 8; ++t) back(); gs(0, C.gB[0]); return; }   // (15204) 7 forwards after fwd: one forward too many with four groups
     Level& N = L[l + 1]; const float ov = (float)over;
     for (int t = 0; t < cycleTimes; ++t) {
-        if (t > 0) back();
+        if (t > 0) { gs(0, C.gB[0]); gs(C.gB[0], C.gB[1]); gs(C.gB[1], C.gB[2]); gs(C.gB[2], C.n); }   // (15204) forward groups, as cycle6
         each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) { float w = C.b[i]; for (int q = C.ptr[i]; q < C.ptr[i + 1]; ++q) w += C.val[q] * C.x[C.col[q]]; C.r[i] = C.inv[i] > 0 ? w - C.x[i] / C.inv[i] : 0; } });
         each(0, N.n, [&](int u, int v) { for (int I = u; I < v; ++I) { float w = 0; for (int h = N.childPtr[I]; h < N.childPtr[I + 1]; ++h) w += C.r[N.child[h]]; N.b[I] = w; } });
         cycle(l + 1);
-        each(0, C.gB[0], [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });
+        each(0, C.n, [&](int u, int v) { for (int i = u; i < v; ++i) if (C.map[i] >= 0 && C.inv[i] > 0) C.x[i] += ov * N.x[C.map[i]]; });   // (15204) all cells: the leftover came from all cells
         back();
     }
 }
@@ -354,9 +354,11 @@ void CoarseSolver::cycle(size_t l) {
 void CoarseSolver::precondition() {
     if (!hasTall) { precondition6(); return; }
     auto gs = [&](int from, int to) { each(from, to, [&](int u, int v) { for (int i = u; i < v; ++i) { float s_ = res[i]; for (int q = faBeg[i]; q < faBeg[i] + faCnt[i]; ++q) s_ += a[q] * z[faNb[q]]; z[i] = s_ * inv[i]; } }); };
-    // Initialise every cell, not just red: forward GS reads tall neighbours, and stale z from the previous
-    // CG round would make the preconditioner history-dependent (CG needs a fixed linear operator).
-    each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
+    // (15204) red = res * inv, all other cells 0: the way there must be the mirror of the way back. Starting
+    // every cell at res * inv is history-free, but black and tall even then read tall start values that are not
+    // their own, and the backward pass ends with the red cells only. 0 is as history-free as res * inv.
+    each(0, m, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = 0; });
+    each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) z[i] = res[i] * inv[i]; });
     gs(red, tallFrom); gs(tallFrom, tallSplit); gs(tallSplit, m);   // (15093 p.4) four groups, forwards
     if (!noCoarse && !L.empty() && L[0].n > 0) {
         Level& N = L[0]; const float ov = (float)over;
@@ -467,7 +469,7 @@ CoarseStats CoarseSolver::solve(CoarseSystem& s, double tol, int maxSteps) {
         }
         out.checkMs += NowMs() - t3; least = std::min(least, now);
         if (took) { Y.swap(Yn); P.swap(Pn); r.swap(rn); worst = now; continue; }
-        for (int q = 0; q < 10; ++q) { for (int w = 0; w < 2; ++w) each(w ? red : 0, w ? m : red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }
+        for (int q = 0; q < 10; ++q) { each(0, red, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); each(red, tallFrom, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); each(tallFrom, tallSplit, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); each(tallSplit, m, [&](int u, int v) { for (int i = u; i < v; ++i) relaxOne(i, 1); }); ++out.sweeps; }   // (15204) four groups: black and tall cells touch each other, so they may not relax together in parallel
         worst = evaluate(Y, P, r, true);
         if (cgDiag) std::printf("  [CG] step %d fallback: leftover -> %.4g, sweeps +%d\n", out.steps + 1, worst, out.sweeps - sweepsBefore);
     }
