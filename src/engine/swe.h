@@ -363,6 +363,19 @@ public:
     static constexpr int kHashBlock = 16;
     uint64_t stateHash() const;
     uint64_t stateHashFull() const;
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#5348) test access only: rows where the flag differs from "holds a kFilmPend mark", and one column's marks
+    int filmFlagMismatches() const {
+        int rows = 0;
+        for (int j = 0; j < cfg.ny; ++j) {
+            bool hasMark = false;
+            for (int i = 0; i < cfg.nx; ++i) if (fed[(size_t)j * (size_t)cfg.nx + (size_t)i] & kFilmPend) { hasMark = true; break; }
+            if ((filmRowPend[(size_t)j] != 0) != hasMark) ++rows;
+        }
+        return rows;
+    }
+    uint8_t fedAt(int i, int j) const { return fed[(size_t)j * (size_t)cfg.nx + (size_t)i]; }
+#endif
     int64_t hashWords() const { return hashWordsN; }   // state words stateHash has read since set-up (tests: its work)
     int64_t hashBlocks() const { return hashBlocksN; } // blocks stateHash has recomputed since set-up
     int hashBlockCount() const { return hbX * hbY; }
@@ -500,8 +513,12 @@ private:
     // (#4903) per column, this window's marks: flowing (or a sink's), supplied from outside the faces (#6220), and, at the
     // window's end only, reached from a supply (dryFilms)
     static constexpr uint8_t kMoved = 1, kSupplied = 2, kReached = 4;
+    // (#5348) spread over the window by row: the scan marks only 0 < h < film; the drying decision is taken at the
+    // window's end, so a save in the middle of a window carries the mark in the saved fed array
+    static constexpr uint8_t kFilmPend = 8;
     std::vector<uint8_t> fed;
     int64_t filmUs = 0;                 // time into the window
+    std::vector<uint8_t> filmRowPend;   // (#5348) rows scanned this window holding a kFilmPend column (fed carries the mark)
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;
