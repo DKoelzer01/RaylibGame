@@ -1044,6 +1044,7 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
             out.surfM = water > 0 ? std::min(floor + water, ceil) : NAN;
             out.heightM = p.z;
             out.underwater = p.z >= floor && p.z < out.surfM; // the cellar's water has no current
+            out.cellar = true;
             return true;
         }
     }
@@ -1060,6 +1061,29 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
     if (out.underwater && p.z >= c.bedM)
         out.velocity = Vector3Add(Vector3Scale(r->anchor.east, c.velX), Vector3Scale(r->anchor.north, c.velY));
+    return true;
+}
+
+// (#6647, 15336) The band only when the sample is at the column's bed or above: below it, Query gives no current
+// (counted water under the bed), and the head reaching over the bed must not give that water the band's speed.
+bool BandAboveBed(const s0snap::Snapshot& snap, int i, int j, float sampleZ) {
+    return sampleZ >= snap.at(i, j).bedM;
+}
+
+bool World::BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out) const {
+    if (!Query(body, localSample, out)) return false;
+    if (!out.underwater) return true; // dry or over the surface: the column mean (zero) stands
+    Point p, f, h;
+    const Own* r = At(body, localSample, p);
+    if (!r || !Place(*r, localFeet, f) || !Place(*r, localHead, h)) return true;
+    const Shot& s = *r->shot();
+    const int i = (int)p.x - s.ox, j = (int)p.y - s.oy;
+    if (i < 0 || i >= s.water.nx || j < 0 || j >= s.water.ny) return true;
+    if (out.cellar) return true; // a cellar answered: its water has no current (Query's flag, not the bed: under > 0 lowers it too)
+    if (!BandAboveBed(s.water, i, j, p.z)) return true; // sample below the bed: Query's zero stands
+    float vx, vy;
+    if (s.water.BodyBandVelocity(i, j, f.z, h.z, vx, vy)) // the band feet..head, in the sample's column
+        out.velocity = Vector3Add(Vector3Scale(r->anchor.east, vx), Vector3Scale(r->anchor.north, vy));
     return true;
 }
 
@@ -2123,6 +2147,10 @@ bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
 }
 
+bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out) {
+    return s0spot::BodyCurrent(body, localSample, localFeet, localHead, out) || (gWorld && gWorld->BodyCurrent(body, localSample, localFeet, localHead, out));
+}
+
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) {
     return gWorld && gWorld->River(body, local, dir, backM, out);
 }
@@ -2393,6 +2421,38 @@ TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
     EXPECT_EQ(w.Pour(a, Over(kMid + 100, kMid, 3.0f), 1000, 1), s0spot::kNotS0);
     EXPECT_EQ(w.Scoop(a, Over(kMid + 100, kMid, 3.0f), 1.5f, 1000, 1), s0spot::kNotS0);
     EXPECT_EQ(w.Tip(a, Over(kMid + 100, kMid, 3.0f), 1000, 1), s0spot::kNotS0);
+}
+
+// (#6647) World::BodyCurrent is asked at feet + 0.9 m: feet 0.3 m under the lake's bed (2 m, surface 4 m) still
+// take the sample's answer, and without a box the velocity is Query's column mean exactly.
+TEST(S0World, BodyCurrentAsksAtTheSampleNotTheFeet) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(w.view().now, nullptr);
+    s0spot::Sample s, q;
+    for (const float feetZ : { 1.7f, 2.0f, 3.0f }) { // bed 2 m, surface 4 m
+        ASSERT_TRUE(w.BodyCurrent(a, Over(kMid, kMid, feetZ + 0.9f), Over(kMid, kMid, feetZ), Over(kMid, kMid, feetZ + 1.7f), s));
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, feetZ + 0.9f), q));
+        EXPECT_TRUE(s.underwater) << "feet " << feetZ;
+        EXPECT_FLOAT_EQ(s.velocity.x, q.velocity.x);
+        EXPECT_FLOAT_EQ(s.velocity.y, q.velocity.y);
+        EXPECT_FLOAT_EQ(s.velocity.z, q.velocity.z);
+    }
+    ASSERT_TRUE(w.BodyCurrent(a, Over(kMid, kMid, 4.5f), Over(kMid, kMid, 3.6f), Over(kMid, kMid, 5.3f), s)); // sample over the surface
+    EXPECT_FALSE(s.underwater);
+    EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+}
+
+TEST(S0World, BandOnlyWhenTheSampleIsAtTheBedOrAbove) { // (#6647, 15336) counted water below the column's bed has no current in Query; the band must not give it one
+    s0snap::Snapshot s;
+    s.nx = s.ny = 1;
+    s.col.resize(1);
+    s.col[0].bedM = 2.0f;
+    EXPECT_FALSE(s0world::BandAboveBed(s, 0, 0, 1.5f)) << "sample in counted water below the bed: Query's zero stands";
+    EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.0f));
+    EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.5f));
 }
 
 TEST(S0World, ATakeArrivesOneStepLaterAndAPourIsExact) {
@@ -5885,7 +5945,13 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             ASSERT_TRUE(W()->Query(a, at(4.5f), s)) << "in the cellar";
             EXPECT_EQ(s.underwater, wet);
             EXPECT_NEAR(s.bedM, 4.0f, 0.01f);
-            if (wet) { EXPECT_NEAR(s.surfM, 5.0f, tolM); }
+            EXPECT_TRUE(s.cellar) << "the answer at 4.5 m comes from the cellar, wet or dry";
+            if (wet) {
+                EXPECT_NEAR(s.surfM, 5.0f, tolM);
+                s0spot::Sample b;
+                ASSERT_TRUE(W()->BodyCurrent(a, at(4.5f), at(4.1f), at(5.8f), b));
+                EXPECT_FLOAT_EQ(Vector3Length(b.velocity), 0.0f) << "cellar water has no current";
+            }
             else { EXPECT_TRUE(std::isnan(s.surfM)); }
             EXPECT_EQ(IsUnderwaterAt(a, at(4.5f)), wet);
             ASSERT_TRUE(W()->Query(a, at(5.6f), s)) << "the gap over it";
@@ -5897,6 +5963,7 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             EXPECT_EQ(section.dischargeM3s, 0.0f);
             if (!W()->Query(a, at(9.0f), s)) { EXPECT_FALSE(lake) << "on the roof"; }
             else {
+                EXPECT_FALSE(s.cellar) << "on the roof the answer is the column's, not the cellar's";
                 EXPECT_EQ(s.underwater, lake);
                 EXPECT_NEAR(s.bedM, 8.0f, 0.01f);
                 if (lake) { EXPECT_NEAR(s.surfM, 11.0f, 0.2f); }
