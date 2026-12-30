@@ -5504,6 +5504,25 @@ static void AddLodSkirts(ChunkMeshData& out) {
     }
 }
 
+// (#5242) The ore kind (tangents z, (1 + kind) / 256; 0 = none) is decoded as an integer in the fragment
+// shader, so it must be constant over a triangle: interpolated, a border triangle sweeps through every
+// kind below the ore's. fragOreKind is `flat` (lighting.fs:16) and no glProvokingVertex is set anywhere,
+// so the card takes it from the LAST corner. A triangle with an ore corner is therefore turned
+// (a b c -> b c a -> c a b) until an ore corner is last: turning keeps the winding, and no vertex is
+// copied. fragClimate is flat too and now reads from that corner in these few triangles.
+static void OreCornerLast(ChunkMeshData& out) {
+    const size_t nv = out.positions.size() / 3;
+    if (nv == 0 || out.tangents.size() < nv * 4 || out.indices.size() < 3) return;
+    for (size_t t = 0; t + 2 < out.indices.size(); t += 3) {
+        const float z[3] = { out.tangents[out.indices[t] * 4 + 2], out.tangents[out.indices[t + 1] * 4 + 2], out.tangents[out.indices[t + 2] * 4 + 2] };
+        if (z[2] > 0.0f) continue; // already an ore corner last (or an all-rock triangle)
+        if (z[0] <= 0.0f && z[1] <= 0.0f) continue; // no ore corner: nothing to show
+        const uint32_t c[3] = { out.indices[t], out.indices[t + 1], out.indices[t + 2] };
+        if (z[0] > 0.0f) { out.indices[t] = c[1]; out.indices[t + 1] = c[2]; out.indices[t + 2] = c[0]; } // ore corner first: one turn puts it last
+        else { out.indices[t] = c[2]; out.indices[t + 1] = c[0]; out.indices[t + 2] = c[1]; } // ore corner second: two turns
+    }
+}
+
 // (#2581) Translucent ground (a spell's mana field): marks the block's samples (E^3, `ext` with the edits in) whose
 // edit-lattice point carries a translucent material (VoxelMaterialTranslucent): 1 where solid (the field), 2 where air (the
 // air a field's fill raised round it). Placed materials live only in the delta channel, so a block without delta
@@ -5968,6 +5987,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
     }
     ScatterGrass(field, out); // foliage: grass tufts on the finest level (in the build time)
     AddLodSkirts(out); // (#2370) after the grass: no tufts on the skirts
+    OreCornerLast(out); // (#5242) ore corner last, before either draw path packs it
     if (TerrainArena_PackOnWorkers() && !out.positions.empty()) TerrainArena_Pack(out, out.arena); // #302: off the main thread
     out.buildMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -7621,6 +7641,45 @@ TEST(Voxel, MoonOreKindFollowsBodyResources) {
     m.setBodyResources({}); // a body whose list names no ore places nothing
     for (int i = 0; i < 1000; ++i) EXPECT_EQ(m.oreKind(at(i, 1000), 10.0f), -1);
     PlanetField::tIgnoreBake = false;
+}
+
+// (#5242) fragOreKind is flat and read from the last corner: a triangle with an ore corner must end
+// with an ore corner last, turned without copying vertices, keeping the same three vertices in the
+// same winding. An all-rock triangle is untouched.
+TEST(Voxel, OreCornerLast) {
+    ChunkMeshData m;
+    const auto vertex = [&](float z) { // positions/normals/colors/texcoords/texcoords2/tangents/occlusion/matIds, all zero but z
+        m.positions.insert(m.positions.end(), { 0.0f, 0.0f, 0.0f });
+        m.normals.insert(m.normals.end(), { 0.0f, 1.0f, 0.0f });
+        m.colors.insert(m.colors.end(), { 0, 0, 0, 0 });
+        m.texcoords.insert(m.texcoords.end(), { 0.0f, 0.0f });
+        m.texcoords2.insert(m.texcoords2.end(), { 0.0f, 0.0f });
+        m.tangents.insert(m.tangents.end(), { 0.0f, 0.0f, z, 0.0f });
+        m.occlusion.push_back(0.0f);
+        m.matIds.push_back(3);
+    };
+    vertex(4.0f / 256.0f); vertex(0.0f); vertex(1.0f / 256.0f); vertex(2.0f / 256.0f); vertex(0.0f); // 0: kind 3, 1: rock, 2: kind 0, 3: kind 1, 4: rock
+    m.indices = { 0, 1, 2, 2, 1, 0, 0, 2, 3, 0, 1, 4, 1, 2, 4, 1, 1, 1 }; // border, border, ore/ore, ore-first, ore-second, all-rock
+    OreCornerLast(m);
+    const auto lastZ = [&](size_t t) { return m.tangents[m.indices[t + 2] * 4 + 2]; };
+    const auto rotationOf = [&](size_t t, unsigned short a, unsigned short b, unsigned short c) { // same three, only turned
+        const unsigned short got[3] = { m.indices[t], m.indices[t + 1], m.indices[t + 2] };
+        return (got[0] == a && got[1] == b && got[2] == c) || (got[0] == b && got[1] == c && got[2] == a) || (got[0] == c && got[1] == a && got[2] == b);
+    };
+    EXPECT_GT(lastZ(0), 0.0f) << "ore corner last in the first border triangle";
+    EXPECT_GT(lastZ(3), 0.0f) << "ore corner last in the second border triangle";
+    EXPECT_GT(lastZ(6), 0.0f) << "ore/ore triangle shows one kind by itself";
+    EXPECT_GT(lastZ(9), 0.0f) << "ore-first triangle turned once";
+    EXPECT_EQ(m.indices[9], 1u); EXPECT_EQ(m.indices[10], 4u); EXPECT_EQ(m.indices[11], 0u) << "turned to (1, 4, 0)";
+    EXPECT_GT(lastZ(12), 0.0f) << "ore-second triangle turned twice";
+    EXPECT_EQ(m.indices[12], 4u); EXPECT_EQ(m.indices[13], 1u); EXPECT_EQ(m.indices[14], 2u) << "turned to (4, 1, 2)";
+    EXPECT_EQ(lastZ(15), 0.0f) << "the all-rock triangle stays as built";
+    EXPECT_EQ(m.indices[15], 1u); EXPECT_EQ(m.indices[16], 1u); EXPECT_EQ(m.indices[17], 1u);
+    EXPECT_TRUE(rotationOf(0, 0, 1, 2)) << "first triangle only turned, winding kept";
+    EXPECT_TRUE(rotationOf(3, 2, 1, 0)) << "second triangle only turned, winding kept";
+    EXPECT_TRUE(rotationOf(6, 0, 2, 3)) << "ore/ore triangle only turned, winding kept";
+    EXPECT_EQ(m.positions.size() / 3, 5u) << "vertex count unchanged";
+    EXPECT_EQ(m.tangents[1 * 4 + 2], 0.0f) << "the shared rock vertex is left alone";
 }
 
 // (#1276) A moon whose resources list names two ores places both (the old (int) cast always picked kinds[0]).
