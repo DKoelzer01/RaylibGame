@@ -846,6 +846,8 @@ public:
     swe::CoarseSystem csys;
     double solMs = 0, buildMs = 0;           // the rounds' solves (coarse: with set-up) and the filling of csys, since last read
     size_t solCells = 0;                     // most cells solved in a substep since last read
+    int coarseCutViolations = 0;             // (15244) rounds where a solved tall cell's top + 1 lay past kHi
+    int coarseCutSolvedTall = 0;             // (15244) rounds with a tall cell in the lists
     static bool coarseOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
     double coarseSymmetryError() { return coarse ? coarse->symmetryError(csys) : -1; }   // (15093) on the last coarseRound's system
@@ -876,6 +878,7 @@ private:
             if (tl + 1 >= kLo && bl <= kHi + 1) { kLo = std::min(kLo, bl); kHi = std::max(kHi, tl); }
         }
         kLo &= ~(size_t)1; kHi = std::min(kHi, n / st[2] - 1);
+        for (int l = 2; l < 4; ++l) for (size_t c : list[l]) { ++coarseCutSolvedTall; if (c / st[2] + (size_t)span[c] > kHi + 1) ++coarseCutViolations; }   // (15244) tl + 1 must be inside the cut
         const size_t from = kLo * st[2], len = (kHi - kLo + 1) * st[2];
         swe::CoarseSystem& y = csys;
         y.nx = nx; y.ny = ny; y.nz = (int)(kHi - kLo) - 1; y.cap = cap; y.layerBase = (int)kLo - 1;
@@ -2206,6 +2209,36 @@ TEST(Swe3C, TallCoarseUnsolvedTallBelowCut) {
     c.step(25000);
     EXPECT_EQ(c.total(), 1000000);
     EXPECT_EQ(c.rejected, CBox::kKept);
+}
+
+// (15244 A) empty tall cell (span 8) beside a wet cube at its lowest layer, nothing above: the cut must
+// reach one layer past the tall cell's top, or setup reads past the cut and loses the top face.
+TEST(Swe3C, TallCoarseEmptyTallCutPastTop) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4;
+    c.solid(0, 0, 0, true);
+    c.setTall(0, 0, 1, 8); c.fill(0, 0, 1, 0);
+    c.fill(1, 0, 1, 1000000);
+    c.step(25000);
+    std::printf("[ 5887 ] empty tall cut: solvedTall %d violations %d mass %lld\n", c.coarseCutSolvedTall, c.coarseCutViolations, (long long)c.total());
+    EXPECT_GT(c.coarseCutSolvedTall, 0);
+    EXPECT_EQ(c.coarseCutViolations, 0);
+    EXPECT_EQ(c.total(), 1000000);
+}
+
+// (15244 C) two tall cells in one column must be counted as a fault, not solved in silence.
+TEST(Swe3C, TallCoarseTwoTallOneColumnFault) {
+    if (!CBox::coarseOn()) GTEST_SKIP() << "needs RAYLIBGAME_6504_SOLVER=coarse";
+    JobSystem j4(4);
+    CBox c(2, 1, 12); c.js = &j4;
+    c.setTall(0, 0, 1, 4); c.fill(0, 0, 1, 4000000);
+    c.setTall(0, 0, 6, 4); c.fill(0, 0, 6, 4000000);
+    c.fill(1, 0, 1, 1000000);
+    c.step(25000);
+    ASSERT_TRUE(c.coarse);
+    std::printf("[ 5887 ] two tall one column: faults %d\n", c.coarse->tallColumnFaults);
+    EXPECT_GT(c.coarse->tallColumnFaults, 0);
 }
 
 // (15115) main case with tall + coarse (plain sweep): deep30, 5 s, room within 1 % of tall + sweeps, same hash 1/4/16.

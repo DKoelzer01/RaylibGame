@@ -76,6 +76,7 @@ public:
     bool noCoarse = false;                             // (15204 test) precondition() skips the coarse correction
     int denseLimitOverride = 0;                        // (15233 test only) smaller kDense, so the last level skips the exact solve
     bool hitLastLevelNoDense = false;                  // (15233 test) set when cycle() takes the no-exact-solve last level
+    int tallColumnFaults = 0;                          // (15244) setups with two tall cells in one column (rule: one per column)
     int dare = 4;                                      // full steps in a row that may go without proof of descent before the search returns
     bool trace = false;                                // print every step of the search
     void setup(const CoarseSystem& s);                 // due when the cells solved or the faces between them change
