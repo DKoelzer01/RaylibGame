@@ -18,7 +18,7 @@
 namespace stack {
 
 // refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0; }; // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0, coast = 0; }; // coast (15484): the label's sea/land line follows the skeleton's smooth height at every level, not the nearest skeleton node // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
 
 // mask grown by r cells in every direction (a square), by rows and then by columns.
 inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
@@ -278,9 +278,38 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const int64_t px = (a + x) * c, py = (b + y) * c;
-                lab[(size_t)y * W + x] = cure.refine && ln
-                    ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)]
-                    : PieceAt(s, p.label, px, py);
+                if (cure.coast) {
+                    // From the skeleton at every level, not prevLab: sea/land follows the smooth skeleton
+                    // height z, so the coast is not copied from the 100 m grid. A sea label on ground
+                    // above 0 takes the nearest skeleton corner that has a label; a land label on
+                    // ground at or below 0 goes to sea only beside a skeleton sea corner.
+                    int32_t l = PieceAt(s, p.label, px, py);
+                    const int64_t z = s.height->spline(px, py);
+                    const int64_t ci = FloorDiv(px, s.cell), cj = FloorDiv(py, s.cell);
+                    if (l < 0 && z > 0) {
+                        int64_t bestD = -1; int32_t best = -1;
+                        for (int dj = 0; dj < 2; ++dj) for (int di = 0; di < 2; ++di) {
+                            const int64_t i = std::clamp<int64_t>(ci + di, 0, s.W - 1), j = std::clamp<int64_t>(cj + dj, 0, s.D - 1);
+                            const int32_t cl = p.label[(size_t)j * s.W + i];
+                            if (cl < 0) continue;
+                            const int64_t d = std::llabs(i * s.cell - px) + std::llabs(j * s.cell - py);
+                            if (bestD < 0 || d < bestD) { bestD = d; best = cl; } // ties keep the lowest index, scanned in index order
+                        }
+                        if (best >= 0) l = best;
+                    } else if (l >= 0 && z <= 0) {
+                        bool seaCorner = false;
+                        for (int dj = 0; dj < 2 && !seaCorner; ++dj) for (int di = 0; di < 2; ++di) {
+                            const int64_t i = std::clamp<int64_t>(ci + di, 0, s.W - 1), j = std::clamp<int64_t>(cj + dj, 0, s.D - 1);
+                            seaCorner = s.sea[(size_t)j * s.W + i] != 0;
+                        }
+                        if (seaCorner) l = -1;
+                    }
+                    lab[(size_t)y * W + x] = l;
+                } else {
+                    lab[(size_t)y * W + x] = cure.refine && ln
+                        ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)]
+                        : PieceAt(s, p.label, px, py);
+                }
             }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;
@@ -550,7 +579,7 @@ inline void BasinsKernel(const Tile& t) {
     const size_t M = (size_t)t.w * t.h;
     canvas.h.assign(M, 0); canvas.area = canvas.lake = canvas.sed = canvas.h; canvas.rcv.assign(M, -1);
     std::vector<int32_t> labels(M, -1);
-    Cure cure; cure.refine = 1; cure.jitter = t.set[0]; cure.band = 200; cure.steps = 16;
+    Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = t.set[0]; cure.band = 200; cure.steps = 16;
     SolveBasins(p, [](int32_t) { return true; }, box, t.seed, BasinsLevels(), cure, t.threads, canvas, &labels);
     for (size_t k = 0; k < M; ++k) {
         if (labels[k] >= 0) {
