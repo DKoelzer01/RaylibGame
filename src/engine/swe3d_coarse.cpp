@@ -950,7 +950,9 @@ double CoarseSolver::blockDiagError(const CoarseSystem& s) {
         for (int h = C.childPtr[I]; h < C.childPtr[I + 1] && !outside; ++h) {
             const int c = C.child[h];
             if (ex[c] != 0) outside = true;   // ex is part of e, so dg != sum(C.val) by design
-            for (int q = faBeg[c]; q < faBeg[c] + faCnt[c] && !outside; ++q) if (to0[q] == -1) outside = true;   // neighbour without a block
+            // geometry, not to[]: a face is outside only to an unsolved node or a node with no block;
+            // a face to the same block (internal) or to another block (in C.val) is not outside.
+            for (int q = faBeg[c]; q < faBeg[c] + faCnt[c] && !outside; ++q) if (faNb[q] == m || map0[faNb[q]] < 0) outside = true;
         }
         if (outside || sumVal <= 0) continue;
         const double dg = C.ex[I] + sumVal;
