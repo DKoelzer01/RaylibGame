@@ -72,7 +72,8 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     r.table.assign(n, kUnreached);
     using Node = std::pair<int64_t, size_t>; // (table value, cell), lowest first
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
-    for (size_t c = 0; c < n; ++c) if (holder[c]) { r.table[c] = g.h[c] + g.lake[c]; pq.push({r.table[c], c}); }
+    // Sea holders: lake is 0, so h + lake would seed at the sea floor; the table starts at 0 there.
+    for (size_t c = 0; c < n; ++c) if (holder[c]) { r.table[c] = g.h[c] <= 0 ? std::max(0, g.h[c] + g.lake[c]) : g.h[c] + g.lake[c]; pq.push({r.table[c], c}); }
     std::vector<char> done(n, 0);
     while (!pq.empty()) {
         const auto [val, c] = pq.top(); pq.pop();
