@@ -6331,7 +6331,7 @@ TEST(S0World, Diag6551) {
             afterRock = true;
             int f = 0;
             for (; f < 2 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
-            if (!timedOut && v.pour) EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+            if (!timedOut && v.pour) { const int64_t pour = (const char* pp = std::getenv("D6551_POUR")) ? (int64_t)(std::atof(pp) * (double)m3) : 9 * m3; EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), pour, 1), pour); }
             for (; f < 400 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
         }
         printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
