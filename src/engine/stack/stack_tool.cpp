@@ -375,6 +375,38 @@ TEST(Stack, BasinsLayer24KmMatchesDirect) {
     }
 }
 
+// (#2516, 15484) The coast must not be cut into grid squares: share of the coast's edge length (height > 0
+// against <= 0) lying in straight runs of 4 edges or more along the grid, basins25 ON against rivers25 OFF.
+TEST(Stack, BasinsLayerCoastStraightRuns) {
+    const auto share = [](const Field& h) -> double {
+        const int W = (int)h.w, D = (int)h.h;
+        const auto land = [&](int i, int j) { return h.at((int64_t)h.i0 + i, (int64_t)h.j0 + j) > 0; };
+        // vertical edges between i-1 and i, per row; horizontal edges between j-1 and j, per column
+        std::vector<std::vector<uint8_t>> vert(D, std::vector<uint8_t>(W, 0)), horz(W, std::vector<uint8_t>(D, 0));
+        int64_t total = 0;
+        for (int j = 0; j < D; ++j) for (int i = 1; i < W; ++i) if (land(i, j) != land(i - 1, j)) { vert[j][i] = 1; ++total; }
+        for (int i = 0; i < W; ++i) for (int j = 1; j < D; ++j) if (land(i, j) != land(i, j - 1)) { horz[i][j] = 1; ++total; }
+        int64_t straight = 0;
+        for (int j = 0; j < D; ++j) for (int i = 1; i < W;) {
+            if (!vert[j][i]) { ++i; continue; }
+            int run = 0; while (i < W && vert[j][i]) { ++run; ++i; }
+            if (run >= 4) straight += run;
+        }
+        for (int i = 0; i < W; ++i) for (int j = 1; j < D;) {
+            if (!horz[i][j]) { ++j; continue; }
+            int run = 0; while (j < D && horz[i][j]) { ++run; ++j; }
+            if (run >= 4) straight += run;
+        }
+        return total ? (double)straight / (double)total : 0.0;
+    };
+    Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = 42; c.order = Order::Forward;
+    const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const double onShare = share(on.fields.at("basins25.height")), offShare = share(off.fields.at("rivers25.height"));
+    printf("coast straight runs seed 42: basins25 %.4f, rivers25 %.4f (ratio %.3f)\n", onShare, offShare, offShare ? onShare / offShare : 0.0);
+    EXPECT_LE(onShare, 1.2 * offShare);
+}
+
 // (#2516, 15455) Short form of the 24 km table on five seeds: height diff, river length over 2 km2, lakes over 5 ha, seconds.
 TEST(Stack, BasinsLayerSeedsShortForm) {
     for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
