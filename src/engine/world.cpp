@@ -563,7 +563,7 @@ namespace {
             b.scale = s;
             b.offset[0] = offset.x; b.offset[1] = offset.y; b.offset[2] = offset.z;
             b.rs = rs;
-            b.texPeriod = 1.0 / std::max(texScale, 1e-6f);
+            b.texPeriod = TexOriginPeriod(texScale); // (#5241) long wrap for fragMacro; lighting.vs re-folds fragTexPos
             return b;
         }
     };
