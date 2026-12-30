@@ -380,6 +380,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1), y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1));
             }
             for (const int32_t mouth : p.mouths) { int64_t gx, gy; atGrid(mouth, gx, gy); stamp(gx, gy); } // every mouth, whatever its parent
+            for (int32_t k = 0; k < (int32_t)s.W * s.D; ++k) if (s.sea[(size_t)k] && p.seaParent[(size_t)k] == -2) { int64_t gx, gy; atGrid(k, gx, gy); stamp(gx, gy); } // inland sea: no link, keep each node sea
         }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;
