@@ -88,7 +88,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             const int rise = RockSoluble(g.col[t], g.h[t] - 10000) >= 500 ? s.riseSol : s.rise; // mm/m, as under25
             int64_t cand = val + (int64_t)rise * distM(dx, dy);
             cand = std::max<int64_t>(cand, (int64_t)g.h[t] - s.deepMm);
-            cand = std::min<int64_t>(cand, (int64_t)g.h[t] + g.lake[t]);
+            cand = std::min<int64_t>(cand, g.h[t] <= 0 ? std::max<int64_t>(0, (int64_t)g.h[t] + g.lake[t]) : (int64_t)g.h[t] + g.lake[t]); // sea cap: 0, not the sea floor
             if (cand < r.table[t]) { r.table[t] = (int32_t)cand; pq.push({cand, t}); }
         }
     }
