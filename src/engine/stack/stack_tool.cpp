@@ -396,14 +396,15 @@ TEST(Stack, BasinsLayerCoastStraightRuns) {
         for (int j = 0; j < D; ++j) for (int i = 1; i < W; ++i) if (land(i, j) != land(i - 1, j)) { vert[j][i] = 1; ++total; }
         for (int i = 0; i < W; ++i) for (int j = 1; j < D; ++j) if (land(i, j) != land(i, j - 1)) { horz[i][j] = 1; ++total; }
         int64_t straight = 0;
-        for (int j = 0; j < D; ++j) for (int i = 1; i < W;) {
-            if (!vert[j][i]) { ++i; continue; }
-            int run = 0; while (i < W && vert[j][i]) { ++run; ++i; }
+        // a straight run: consecutive edges of one direction along one line (fixed column for vertical edges, fixed row for horizontal)
+        for (int i = 1; i < W; ++i) for (int j = 0; j < D;) {
+            if (!vert[j][i]) { ++j; continue; }
+            int run = 0; while (j < D && vert[j][i]) { ++run; ++j; }
             if (run >= 4) straight += run;
         }
-        for (int i = 0; i < W; ++i) for (int j = 1; j < D;) {
-            if (!horz[i][j]) { ++j; continue; }
-            int run = 0; while (j < D && horz[i][j]) { ++run; ++j; }
+        for (int j = 1; j < D; ++j) for (int i = 0; i < W;) {
+            if (!horz[i][j]) { ++i; continue; }
+            int run = 0; while (i < W && horz[i][j]) { ++run; ++i; }
             if (run >= 4) straight += run;
         }
         return total ? (double)straight / (double)total : 0.0;
