@@ -182,8 +182,9 @@ inline std::vector<uint8_t> SeaNodes(const OutGrid& g) {
     }
     return sea;
 }
-// steps: wet to wet; falls: those between two nodes of the moved river, its own falls, left out of steps.
-inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved, UprightSides& stayed, UprightSides& streams, WaterSteps& steps, WaterSteps& falls) {
+// steps: wet to wet; falls: those between two nodes of the moved river, its own falls, left out of steps; corner: wet to wet
+// touching a node the corner rule wore down, counted on their own line, not folded into steps.
+inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved, UprightSides& stayed, UprightSides& streams, WaterSteps& steps, WaterSteps& falls, WaterSteps& ownStep, WaterSteps& oldStep, WaterSteps& otherWater) {
     const Field* course = r.fields.count("course10.water") ? &r.fields.at("course10.water") : nullptr;
     const int s = 10 / g.g.cell; if (g.g.cell > 5 || !course) return;
     enum { kDry, kMoved, kStayed, kStream, kWet };
@@ -213,7 +214,54 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
             int32_t a = 0, b = 0; const int p = what(i, j, a), q = what(i + u, j + v, b);
             if (!wet(p, i, j, a) || !wet(q, i + u, j + v, b) || (p == kWet && q == kWet)) continue;
             const bool first = a >= b;
-            (p == kMoved && q == kMoved ? falls : steps).add(std::abs(a - b), g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell);
+            auto wornAt = [&](int ii, int jj) { const int64_t qq = Moved().find((g.g.x0 + (int64_t)ii * g.g.cell) / 10, (g.g.y0 + (int64_t)jj * g.g.cell) / 10); return qq >= 0 && qq < (int64_t)Moved().worn.size() && Moved().worn[qq]; };
+            const bool atCorner = wornAt(i, j) || wornAt(i + u, j + v);
+            WaterSteps* cornerClass = nullptr; // board 15028: 1 the stream's own step (the other end is c or r), 2 an old step one node wider, 3 other water
+            if (atCorner && !(p == kMoved && q == kMoved)) {
+                auto unpack = [](int64_t v) { return std::pair<int64_t, int64_t>{ v >> 32, (int32_t)(uint32_t)v }; }; // y is stored as int32_t in the low bits: node coords can be negative
+                auto highestSide = [&](int64_t nx, int64_t ny) { // highest wet-to-wet side of a 10 m node, to a node that is not worn
+                    int32_t best = 0; const int ci = (int)((nx * 10 - g.g.x0) / g.g.cell), cj = (int)((ny * 10 - g.g.y0) / g.g.cell);
+                    if (ci < 0 || cj < 0 || ci >= g.g.w || cj >= g.g.h) return 0;
+                    int32_t la = 0; const int pa = what(ci, cj, la);
+                    for (const auto& [du, dv] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } }) {
+                        if (ci + du < 0 || cj + dv < 0 || ci + du >= g.g.w || cj + dv >= g.g.h || wornAt(ci + du, cj + dv)) continue;
+                        int32_t lb = 0; const int pb = what(ci + du, cj + dv, lb);
+                        if (wet(pa, ci, cj, la) && wet(pb, ci + du, cj + dv, lb) && !(pa == kWet && pb == kWet)) best = std::max(best, std::abs(la - lb));
+                    }
+                    return best;
+                };
+                int32_t best = 0; bool noStep = false;
+                for (const auto& [wi, wj, oi, oj] : { std::array{ i, j, i + u, j + v }, std::array{ i + u, j + v, i, j } }) { // both ends: own step if it is so for either
+                    if (!wornAt(wi, wj)) continue;
+                    const int64_t qq = Moved().find((g.g.x0 + (int64_t)wi * g.g.cell) / 10, (g.g.y0 + (int64_t)wj * g.g.cell) / 10);
+                    const int64_t ox = (g.g.x0 + (int64_t)oi * g.g.cell) / 10, oy = (g.g.y0 + (int64_t)oj * g.g.cell) / 10;
+                    const int64_t cv = qq >= 0 && qq < (int64_t)Moved().cornerC.size() ? Moved().cornerC[qq] : -1;
+                    const int64_t rv = qq >= 0 && qq < (int64_t)Moved().cornerR.size() ? Moved().cornerR[qq] : -1;
+                    if (cv == -1 || rv == -1) { noStep = true; continue; } // no step recorded for this end: not proof of the stream's own step
+                    const auto cp = unpack(cv), rp = unpack(rv);
+                    if ((ox == cp.first && oy == cp.second) || (ox == rp.first && oy == rp.second)) { cornerClass = &ownStep; break; }
+                    best = std::max({ best, highestSide(cp.first, cp.second), highestSide(rp.first, rp.second) });
+                }
+                if (!cornerClass) cornerClass = noStep ? &otherWater : best >= std::abs(a - b) - 100 ? &oldStep : &otherWater;
+            }
+            if (const char* show = getenv("RAYLIBGAME_WET_STEPS"); show && show[0] && std::abs(a - b) > 1000) {
+                printf("wet-step: upper %lld %lld, step %.2f m, kinds %d %d, heights %.2f %.2f, corner %d\n",
+                       (long long)g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell,
+                       std::abs(a - b) / 1000.0, p, q, g.h[(size_t)j * g.g.w + i] / 1000.0, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)atCorner);
+                if (atCorner) {
+                    printf("corner-side: (%lld %lld) level %lld kind %d height %.2f worn %d, (%lld %lld) level %lld kind %d height %.2f worn %d\n",
+                           (long long)g.g.x0 + (int64_t)i * g.g.cell, (long long)g.g.y0 + (int64_t)j * g.g.cell, (long long)a, (int)p, g.h[(size_t)j * g.g.w + i] / 1000.0, (int)wornAt(i, j),
+                           (long long)g.g.x0 + (int64_t)(i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(j + v) * g.g.cell, (long long)b, (int)q, g.h[(size_t)(j + v) * g.g.w + i + u] / 1000.0, (int)wornAt(i + u, j + v));
+                    const int wi = wornAt(i, j) ? i : i + u, wj = wornAt(i, j) ? j : j + v;
+                    for (const auto& [du, dv] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } }) {
+                        if (wi + du < 0 || wj + dv < 0 || wi + du >= g.g.w || wj + dv >= g.g.h) continue;
+                        int32_t lv = 0; const int kk = what(wi + du, wj + dv, lv);
+                        printf("  worn neighbour (%lld %lld): level %lld kind %d\n",
+                               (long long)g.g.x0 + (int64_t)(wi + du) * g.g.cell, (long long)g.g.y0 + (int64_t)(wj + dv) * g.g.cell, (long long)lv, (int)kk);
+                    }
+                }
+            }
+            (p == kMoved && q == kMoved ? falls : cornerClass ? *cornerClass : steps).add(std::abs(a - b), g.g.x0 + (int64_t)(first ? i : i + u) * g.g.cell, g.g.y0 + (int64_t)(first ? j : j + v) * g.g.cell);
         }
 }
 
@@ -221,8 +269,8 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
 // ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
 inline int64_t StreamCeiling(const ExportOptions& o) {
     struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
-    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 400 }, { 42, 16300, 4750, 16300, 7000, 361 }, { 2024, 6025, 15575, 6420, 16550, 122 },
-                          { 1234, 12720, 17620, 12720, 17000, 25 }, { 7, 10350, 6670, 9000, 9000, 79 }, { 3, 13050, 18300, 13050, 17000, 49 } })
+    for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 163 }, { 42, 16300, 4750, 16300, 7000, 166 }, { 2024, 6025, 15575, 6420, 16550, 33 },
+                          { 1234, 12720, 17620, 12720, 17000, 18 }, { 7, 10350, 6670, 9000, 9000, 37 }, { 3, 13050, 18300, 13050, 17000, 18 } })
         if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
     return -1;
 }
@@ -802,13 +850,18 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
     const std::vector<int32_t> stream = StreamLevels(m, *in.Wa);
     MovedReach v; v.i0 = x0; v.j0 = y0; v.w = m.bw; v.h = m.bh;
+    std::vector<uint8_t> isWorn(m.h.size(), 0); for (const int32_t e : m.worn.at) isWorn[e] = 1;
+    auto nodeCoord = [&](int32_t g) { return std::pair<int64_t, int64_t>{ x0 + (g % m.W - m.bx), y0 + (g / m.W - m.by) }; }; // fine grid index to 10 m node coords
+    auto pack = [](int64_t x, int64_t y) { return (x << 32) | (uint32_t)y; };
+    std::vector<int64_t> cornerC(m.h.size(), -1), cornerR(m.h.size(), -1);
+    for (const auto& [e, c, r] : m.worn.stepAt) { const auto pc = nodeCoord(c), pr = nodeCoord(r); cornerC[e] = pack(pc.first, pc.second); cornerR[e] = pack(pr.first, pr.second); }
     const Field& still = r.fields.at("fine10.height");
     size_t differ = 0, rim = 0, wet = 0; int32_t low = 0, high = 0;
     // The river's bed is kept over 0 where its water stands over it: ground at or under 0 is the sea to all who read it, and the game drew the sea's level
     // in the middle of the river, up to 2.6 m under its own (seeds 2024 and 3).
     for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) {
         const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; const int32_t bed = level[g] > 200 && m.h[g] < 100 ? 100 : m.h[g], d = bed - still.at(x0 + x, y0 + y);
-        v.height.push_back(bed); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]);
+        v.height.push_back(bed); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.water.push_back(water[g]); v.level.push_back(level[g]); v.stream.push_back(stream[g]); v.worn.push_back(isWorn[g]); v.cornerC.push_back(cornerC[g]); v.cornerR.push_back(cornerR[g]);
         differ += d != 0; wet += level[g] != INT32_MIN; low = std::min(low, d); high = std::max(high, d);
         rim += d != 0 && (x < 3 || y < 3 || x >= m.bw - 3 || y >= m.bh - 3);
     }
@@ -822,6 +875,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     }
     printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
            mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
+    printf("export: corners of the side rivers' diagonal steps: %zu nodes worn down, by at most %.2f m, %zu steps left as they were (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank of a higher node, %zu other water); the steepest side beside one %.2f (before %.2f), at %lld %lld\n", m.worn.nodes, m.worn.most / 1000.0, m.worn.stay, m.worn.stayOwn, m.worn.stayLake, m.worn.stayDry, m.worn.stayBank, m.worn.otherWater, m.worn.steep / 1000.0, m.worn.was / 1000.0, (long long)m.worn.x, (long long)m.worn.y);
     for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
     Moved() = std::move(v);
     return true;
@@ -870,8 +924,8 @@ inline bool Export(const ExportOptions& o) {
     grids.push_back(SampleGrid(rf, fx0, fy0, 2, o.fineSide));
     const OutGrid& fine = grids.back();
     { // always on: a file with such a moved river, or with more such sides of its streams than measured, is not written
-        UprightSides moved, stayed, streams; WaterSteps steps, falls; CountUpright(ri, grids[1], moved, stayed, streams, steps, falls); CountUpright(rf, grids[2], moved, stayed, streams, steps, falls);
-        for (const auto& [name, w] : { std::pair{ "water steps beside rivers", &steps }, std::pair{ "the moved river's own falls (left out of the steps)", &falls } })
+        UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater; CountUpright(ri, grids[1], moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); CountUpright(rf, grids[2], moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater);
+        for (const auto& [name, w] : { std::pair{ "water steps beside rivers", &steps }, std::pair{ "water steps at worn corners: the stream's own step", &ownStep }, std::pair{ "water steps at worn corners: an old step, one node wider", &oldStep }, std::pair{ "water steps at worn corners: other water", &otherWater }, std::pair{ "the moved river's own falls (left out of the steps)", &falls } })
             printf("export: %s: %zu sides of 10 m between wet nodes, over 0.1/0.5/1/2/5/10 m: %zu/%zu/%zu/%zu/%zu/%zu (most %.2f m, at %lld %lld)\n", name, w->sides, w->over[0], w->over[1], w->over[2], w->over[3], w->over[4], w->over[5], w->most / 1000.0, (long long)w->x, (long long)w->y);
         if (steps.over[0]) printf("export: WARNING: the water's surface steps over 0.1 m between two wet nodes at %zu places (no limit set yet)\n", steps.over[0]);
         for (const auto& [name, u] : { std::pair{ "the moved river", moved }, std::pair{ "rivers that stayed", stayed }, std::pair{ "side streams of the moved river", streams } })

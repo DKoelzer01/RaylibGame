@@ -89,6 +89,8 @@ struct FineSettings {
                         // (RiverShape) under it, all through the run; at the end everywhere, under a level that is no higher than its lower bank
                         // and does not rise down the stream from where its water comes in. 0: the bed silted
                         // up to the water's level, level with its banks, or over the water that comes in, and the river left its channel
+    int corners = 1;    // the joined stage: 1: the corner rule (`corner`) once more after the closing sweeps, at the side rivers of 1 km2 and more in the reach's own
+                        // unit: slides and creep had put the ground between two diagonal nodes 1 to 4 m over the bed, and the water stopped there. 0: as before
     int river = 0;      // 1: the joined stage, with the reach that MovingSettings names
                         // 2: with every reach that touches the box: each is worked once, whole, in a window of its own, and pasted in (ReachBook)
     int line[4] = {};   // m: a section from (0, 1) to (2, 3), written with the beds behind it
@@ -124,6 +126,7 @@ struct WorkedReach {
     int32_t label = -1; int64_t i0 = 0, j0 = 0; int W = 0, D = 0; size_t nodes = 0, comes = 0; uint64_t hash = 0; bool cutOff = false; double wall = 0;
     MovingRiver start, river; // as laid; at the end. Both without their grids
     std::vector<uint8_t> in, type; std::vector<int32_t> h, sed, top, rim, area, level, was, shut, nearD, half;
+    std::vector<std::pair<int32_t, int32_t>> steps; // as FineErosion::steps, in this rectangle
 };
 
 // All reaches of a world (FineSettings::river 2). Whose ground a 25 m node is comes from the record alone. A reach is worked once,
@@ -166,6 +169,8 @@ struct FineErosion {
     Lakes standing; // of the record
     MovingRiver river; int32_t mine_ = -1; std::vector<uint8_t> wet0, moved, side, feeds; std::vector<std::pair<int32_t, int64_t>> inflow; // moved: 1 where course10 drew the reach that moves now, outside its unit; side: 1 on a side river's drawn channel in it; feeds: 1 on a drawn channel held outside the work whose water comes into the unit
     struct Left { int32_t g; uint8_t type; int32_t level; }; std::vector<Left> left; // its channel at the end
+    std::vector<std::pair<int32_t, int32_t>> steps; // the side rivers' diagonal steps, from node to node down the stream
+    struct Corners { size_t nodes = 0, stay = 0, otherWater = 0, stayOwn = 0, stayLake = 0, stayDry = 0, stayBank = 0; int32_t most = 0; int64_t steep = 0, was = 0, x = 0, y = 0; std::vector<int32_t> at; std::vector<std::array<int32_t, 3>> stepAt; } worn; // wearCorners: nodes; steps left as they were, by reason (own/wet node, lake, dry ground beside, low bank of a higher node, otherWater); mm; the steepest side up from one, permille, after and before, and where; stepAt: (e, c, r) of each worn node
     double tRiver = 0;
     std::vector<std::pair<int64_t, int64_t>> joins; // m: where each side river of the reach leaves its last drawn piece
     double wall = 0, tLabels = 0, tClose = 0; // wall s
@@ -524,6 +529,8 @@ struct FineErosion {
             h[g] = b.h[k]; sed[g] = b.sed[k]; top[g] = b.top[k]; rim[g] = b.rim[k]; area[g] = b.area[k]; left.push_back({ (int32_t)g, b.type[k], b.level[k] });
             nearD_[g] = b.nearD[k]; half_[g] = b.half[k]; was_[g] = b.was[k]; shut_[g] = b.shut[k];
         }
+        auto here = [&](int32_t k) { const int64_t x = b.i0 + k % b.W - i0, y = b.j0 + k / b.W - j0; return x < 0 || y < 0 || x >= W || y >= D ? -1 : (int32_t)(y * W + x); };
+        for (const auto& [from, to] : b.steps) if (const int32_t c = here(from), o = here(to); c >= 0 && o >= 0) steps.push_back({ c, o });
     }
     // Finished nodes, with the ring the closing sweeps read, that this window and a reach's own do not give to the same unit. Must be 0.
     size_t strays() const {
@@ -813,10 +820,7 @@ struct FineErosion {
                 if (s.wall) to = std::min(to, std::max<int64_t>(low1, low1 + (int64_t)stand[c] * l1[c] / 1000));
                 lo[c] = (int32_t)std::max<int64_t>(0, lo[c] + to - was); z[c] = (int32_t)to;
                 if (s.corner && ar[c] >= s.corner) {
-                    const int step = r1[c] - c, dx = r1[c] % w - c % w; if (!dx || step == dx) continue;
-                    const int a = c + dx, b = c + step - dx, low = z[a] != z[b] ? (z[a] < z[b] ? a : b) : std::min(a, b);
-                    if (ty[a] == kNone || ty[b] == kNone || ty[low] != kLand || z[low] <= z[c]) continue;
-                    lo[low] = std::max(0, lo[low] - (z[low] - z[c])); z[low] = z[c];
+                    WearCorner(z.data(), z.data(), lo.data(), w, c, r1[c], z[c], [&](int32_t low, int32_t other) { return ty[other] != kNone && ty[low] == kLand; });
                 }
             }
             t1 = mine(); t[3] += t1 - t0; t0 = t1;
@@ -881,6 +885,15 @@ struct FineErosion {
             }
             for (int32_t c : cells) if (bed[c] < z[c]) { lo[c] = std::max(0, lo[c] - (z[c] - bed[c])); z[c] = bed[c]; tp[c] = std::min(tp[c], z[c]); mover->h[c] = z[c]; mover->sed[c] = lo[c]; }
         }
+        if (mover && s.sides) { // for wearCorners(); where a drawn channel hands its water over at a corner only, that step too
+            auto node = [&](int32_t c) { return (int32_t)((Y + c / w) * W + X + c % w); };
+            auto step = [&](int32_t c, int32_t o) { if (c % w != o % w && c / w != o / w) steps.push_back({ node(c), node(o) }); };
+            for (int32_t c : cells) if (runs(c) && r1[c] >= 0) step(c, r1[c]);
+            for (const auto& [c, a] : comes) if (runs(c)) {
+                bool straight = false; for (int k = 0; k < 4; ++k) straight |= feed[c + nb[k]];
+                for (int k = 4; k < 8 && !straight; ++k) if (feed[c + nb[k]]) step(c + nb[k], c);
+            }
+        }
         uint64_t v = 1469598103934665603ull;
         for (int32_t c : cells) {
             const size_t g = (size_t)(Y + c / w) * W + X + c % w;
@@ -900,6 +913,74 @@ struct FineErosion {
             const int64_t up = std::min(z[c + dx], z[c + dy * w]) - (int64_t)std::max(z[c], z[o]); // the lower side node
             if (up > 100) ++u.draws[3];
             u.draws[4] += std::max<int64_t>(0, up);
+        }
+    }
+    // The corner rule. A step from c to r over a corner passes between two nodes; the lower of them is worn down to `to`, if it may be. was: the
+    // ground read; z: the ground worn (the same in the cut). The node, or -1.
+    template <class May> static int32_t WearCorner(const int32_t* was, int32_t* z, int32_t* lo, int w, int32_t c, int32_t r, int32_t to, May&& may) {
+        const int step = r - c, dx = r % w - c % w; if (!dx || step == dx) return -1;
+        const int32_t a = c + dx, b = c + step - dx, low = was[a] != was[b] ? (was[a] < was[b] ? a : b) : std::min(a, b);
+        if (z[low] <= to || !may(low, low == a ? b : a)) return -1;
+        lo[low] = std::max(0, lo[low] - (z[low] - to)); z[low] = to;
+        return low;
+    }
+    bool underLake(int32_t g, int32_t z) const { // as the export draws a lake: on the 25 m nodes over 0.5 m deep and those beside them
+        const Field &H = in.all->fields.at("rivers25.height"), &L = *in.L; const int64_t a = FloorDiv((i0 + g % W) * kCell + 12, 25), b = FloorDiv((j0 + g / W) * kCell + 12, 25);
+        for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) if (const int32_t deep = L.at(a + u, b + v); deep > 500 && H.at(a + u, b + v) + deep > z) return true;
+        return false;
+    }
+    // The same after the last sweep, at the side rivers of the reaches' units and nowhere else: down to the upper of the step's two beds, all read
+    // from the closed ground, so that order and tile change nothing. A corner that is a side river's own node, or under a 25 m lake, has its water
+    // already. One with dry ground beside it that would lie over 0.1 m under the 0.3 m of water on the corner stays: the water would end upright there. So does
+    // one beside a low bank of a higher node of a stream: the export carries the lower of two levels out, and the bank lost its water.
+    void wearCorners() {
+        const std::vector<int32_t> was(h); std::vector<int32_t> nodes; std::vector<uint8_t> ours(h.size(), 0); worn = {};
+        std::vector<std::array<int32_t, 4>> wornSteps; // (e, c, r, to), for the RAYLIBGAME_CORNER_STEPS print
+        auto dry = [&](size_t o) { return type[o] != kOut && area[o] < 1000000; };
+        for (const Left& a : left) ours[a.g] = dry(a.g);
+        for (const auto& [c, r] : steps) {
+            const int32_t to = type[r] == kOut ? was[c] : std::max(was[c], was[r]);
+            const int32_t e = WearCorner(was.data(), h.data(), sed.data(), W, c, r, to, [&](int32_t low, int32_t) {
+                int why = 0; // 1 own/wet node, 2 lake, 3 dry ground beside, 4 low bank of a higher node, 5 other water
+                if (!ours[low]) { ++worn.stayOwn; ++worn.stay; return false; }
+                bool may = !underLake(low, was[low]); if (!may) why = 2; const int x = low % W, y = low / W;
+                for (int k = 0; k < 4 && may; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; if (!dry(o) || was[o] <= 0) continue;
+                    may = was[o] >= to + 200; if (!may) { why = 3; break; }
+                    for (int q = 0; q < 4 && may; ++q) { const int a = u + kDx[q], b = v + kDy[q]; if (a < 0 || b < 0 || a >= W || b >= D) continue; const size_t n = (size_t)b * W + a; may = type[n] == kOut || dry(n) || was[n] <= to || was[o] >= was[n] + 200; }
+                    if (!may) why = 4;
+                }
+                // (board 15028) other water: a wet side neighbour other than c and r, over 1 m from `to` either way, stays shut.
+                if (may) for (int k = 0; k < 4; ++k) {
+                    const int u = x + kDx[k], v = y + kDy[k]; if (u < 0 || v < 0 || u >= W || v >= D) continue;
+                    const size_t o = (size_t)v * W + u; if (o == (size_t)c || o == (size_t)r || dry(o)) continue;
+                    if (std::abs(was[o] - to) > 1000) { may = false; why = 5; break; }
+                }
+                if (!may) { ++worn.stay; if (why == 1) ++worn.stayOwn; else if (why == 2) ++worn.stayLake; else if (why == 3) ++worn.stayDry; else if (why == 4) ++worn.stayBank; else if (why == 5) ++worn.otherWater; }
+                return may;
+            });
+            if (e >= 0) { nodes.push_back(e); wornSteps.push_back({ e, c, r, to }); worn.stepAt.push_back({ e, c, r }); }
+        }
+        if (const char* show = getenv("RAYLIBGAME_CORNER_STEPS"); show && show[0])
+            for (const auto& [e, c, r, to] : wornSteps) {
+                printf("corner-worn: e %lld %lld, step %lld %lld -> %lld %lld, was c %lld r %lld e %lld, to %lld\n",
+                       (long long)(i0 + e % W) * kCell, (long long)(j0 + e / W) * kCell,
+                       (long long)(i0 + c % W) * kCell, (long long)(j0 + c / W) * kCell,
+                       (long long)(i0 + r % W) * kCell, (long long)(j0 + r / W) * kCell,
+                       (long long)was[c], (long long)was[r], (long long)was[e], (long long)to);
+                for (int k = 0; k < 4; ++k) { const int x = e % W + kDx[k], y = e / W + kDy[k]; if (x < 0 || y < 0 || x >= W || y >= D) continue; const size_t o = (size_t)y * W + x;
+                    printf("  neighbour %lld %lld: was %lld, type %d, area %lld, dry %d, c %d r %d\n",
+                           (long long)(i0 + x) * kCell, (long long)(j0 + y) * kCell, (long long)was[o], (int)type[o], (long long)area[o], (int)dry(o), (int)(o == (size_t)c), (int)(o == (size_t)r)); }
+            }
+        std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end()); worn.nodes = nodes.size(); worn.at = nodes;
+        for (int32_t e : nodes) {
+            worn.most = std::max(worn.most, was[e] - h[e]);
+            for (int k = 0; k < 8; ++k) {
+                const int x = e % W + kDx[k], y = e / W + kDy[k]; if (x < 0 || y < 0 || x >= W || y >= D) continue;
+                const size_t o = (size_t)y * W + x; const int64_t far = k < 4 ? 10000 : 14142, up = ((int64_t)h[o] - h[e]) * 1000 / far;
+                worn.was = std::max(worn.was, ((int64_t)was[o] - was[e]) * 1000 / far); if (up > worn.steep) { worn.steep = up; worn.x = (i0 + e % W) * kCell; worn.y = (j0 + e / W) * kCell; }
+            }
         }
     }
     static int64_t shed(int64_t f, int64_t most, int64_t creep, int k, int bend, int32_t rim) { // into the water, whose edge is `rim` away
@@ -965,7 +1046,7 @@ struct FineErosion {
         }
     };
     static constexpr int kBack[8] = { 1, 0, 3, 2, 7, 6, 5, 4 }; // the way back along each of kDx, kDy
-    int closeRing() const { return 2 * s.closing + 1; } // nodes round the finished ground that the closing sweeps read
+    int closeRing() const { return 2 * s.closing + 1 + (s.river != 0); } // nodes round the finished ground that the closing sweeps read; wearCorners() reads two nodes round a corner
 
     // Sweeps over all the ground to be finished, reading worked units only.
     void close() {
@@ -1004,6 +1085,7 @@ struct FineErosion {
         raw = { h, sed, level, type };
         for (const Left& a : left) { type[a.g] = a.type; if (a.type == kOut) level[a.g] = a.level; }
         close();
+        if (s.corners && !steps.empty()) wearCorners();
     }
     // `lakes`, once after run() (the layer has no use for it): the water that stands on the finished ground, flooded from the
     // outlets at their levels. A pond of the box may run out far outside it, so the flood is repeated with more finished ground
@@ -1283,6 +1365,8 @@ inline bool ReachBook::need(int64_t x0, int64_t y0, int64_t x1, int64_t y1) {
             w.in[o] = 1; w.type[o] = l.type; w.level[o] = l.level; w.h[o] = m.h[l.g]; w.sed[o] = m.sed[l.g]; w.top[o] = m.top[l.g]; w.rim[o] = m.rim[l.g]; w.area[o] = m.area[l.g];
             w.was[o] = r.was[c]; w.shut[o] = r.shut[c]; w.nearD[o] = r.nearD[c]; w.half[o] = r.nearHalf[c];
         }
+        auto there = [&](int32_t g) { return (int32_t)((g / m.W - u.y0 + 1) * w.W + g % m.W - u.x0 + 1); };
+        for (const auto& [c, o] : m.steps) w.steps.push_back({ there(c), there(o) });
         for (const MovingRiver::Point& a : r.line) w.river.rock.push_back(r.column((size_t)std::max<int64_t>(0, r.cellAt(a.x, a.y))));
         w.river.s = r.s; w.river.line = r.line; w.river.loops = r.loops; w.river.width = r.width; w.river.deep = r.deep; w.wall = FineErosion::now() - t0;
     } };
@@ -1495,8 +1579,9 @@ inline std::vector<int32_t> StreamLevels(const FineErosion& m, const Field& draw
     // depth, never over the upper node's level. Else the water ended upright beside it. Not beside the river itself: its banks are its own.
     std::vector<uint8_t> river(stream.size(), 0); for (const auto& a : m.left) river[a.g] = a.type == FineErosion::kOut;
     const std::vector<int32_t> was(stream);
+    for (const auto& g : m.worn.at) stream[g] = m.h[g] + 300; // a worn corner lies level with the upper node: so does its water, at the river too
     for (int y = 1; y + 1 < m.D; ++y) for (int x = 1; x + 1 < m.W; ++x) {
-        const size_t g = (size_t)y * m.W + x; if (was[g] != INT32_MIN || river[g] || m.h[g] <= 0 || m.type[g] == FineErosion::kOut) continue;
+        const size_t g = (size_t)y * m.W + x; if (stream[g] != INT32_MIN || river[g] || m.h[g] <= 0 || m.type[g] == FineErosion::kOut) continue;
         const size_t side[4] = { g + 1, g + m.W, g - 1, g - m.W }; int32_t upper = INT32_MIN; bool beside = false;
         for (const size_t o : side) beside |= river[o] != 0;
         for (int k = 0; k < 4 && !beside; ++k) if (const int32_t a = was[side[k]], b = was[side[(k + 1) % 4]]; a != INT32_MIN && b != INT32_MIN && a != b) upper = std::max({ upper, a, b });

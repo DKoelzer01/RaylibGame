@@ -688,8 +688,8 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
         Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
         g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
     };
-    UprightSides moved, stayed, streams; WaterSteps steps, falls;
-    auto count = [&] { moved = stayed = streams = {}; steps = falls = {}; CountUpright(r, g, moved, stayed, streams, steps, falls); };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = ownStep = oldStep = otherWater = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); };
     auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
     clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
     EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
@@ -704,6 +704,59 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     count();
     EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
     EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
+    auto pack = [](int64_t x, int64_t y) { return (x << 32) | (uint32_t)y; }; // as MoveReach packs a 10 m node coord
+    Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+    Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+    Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); // the step (20,20) -> (22,20) over the worn (21,20)
+    count(); // the 12000 node worn down: both its sides are the stream's own step
+    EXPECT_EQ(ownStep.sides, 2u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(ownStep.most, 2000); EXPECT_EQ(steps.sides, 0u);
+    auto node = [&](int i, int j, int32_t level) { Moved().stream[(size_t)j * 41 + i] = level; g.h[at(i, j)] = level - 1000; g.water[at(i, j)] = level; }; // ground under the water
+    auto wornBase = [&] { clear(); node(20, 20, 10000); node(21, 20, 12000); node(22, 20, 11000); // c, worn e, r
+        Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+        Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+        Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); };
+    wornBase(); node(20, 19, 4000); node(21, 19, 6000); count(); // c already had a 6 m side: the new one is an old step one node wider
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 1u); EXPECT_EQ(oldStep.most, 6000); EXPECT_EQ(otherWater.sides, 0u);
+    wornBase(); node(21, 19, 6000); count(); // nothing old beside c or r: the new one is other water
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 1u); EXPECT_EQ(otherWater.most, 6000);
+    wornBase(); node(21, 19, 6000); Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1); count(); // no step recorded for the worn node: other water, not the stream's own step
+    EXPECT_EQ(ownStep.sides, 0u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 3u); EXPECT_EQ(otherWater.most, 6000);
+}
+
+// The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
+// step's two beds, or is a side river's own node, or stays (under a lake, or lower dry ground beside it: `stay`, few); no other node of the window has another height or loose depth than without the rule.
+TEST(Stack, SideRiversRunOverTheirCorners) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; FineErosion with, without; without.s.corners = 0;
+    for (FineErosion* m : { &without, &with }) { m->s.river = 1; m->s.box = 5000; m->s.steps = 8; m->s.sweeps = 24; m->s.atX = mv.atX; m->s.atY = mv.atY; ASSERT_TRUE(m->load(in, c)); m->run(); }
+    std::vector<uint8_t> dry(with.h.size(), 0); for (const auto& a : with.left) dry[a.g] = a.type != FineErosion::kOut && with.area[a.g] < 1000000;
+    std::vector<uint8_t> beside(with.h.size(), 0); size_t steps = 0, shut = 0, was = 0, differ = 0, elsewhere = 0, higher = 0;
+    for (const auto& [a, b] : with.steps) {
+        const int x = a % with.W, y = a / with.W, u = b % with.W, v = b / with.W; const size_t e = (size_t)y * with.W + u, f = (size_t)v * with.W + x; beside[e] = beside[f] = 1;
+        for (const FineErosion* m : { &without, &with }) {
+            const size_t low = m->h[f] < m->h[e] || (m->h[f] == m->h[e] && f < e) ? f : e; if (!dry[low]) continue;
+            (m == &with ? shut : was) += m->h[low] > (m->type[b] == FineErosion::kOut ? m->h[a] : std::max(m->h[a], m->h[b]));
+        }
+        ++steps;
+    }
+    for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
+    printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay: %zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, with.worn.stayOwn, with.worn.stayLake, with.worn.stayDry, with.worn.stayBank, with.worn.otherWater, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
+    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_EQ(with.worn.stay, with.worn.stayOwn + with.worn.stayLake + with.worn.stayDry + with.worn.stayBank + with.worn.otherWater); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
+    EXPECT_EQ(with.worn.stay, 20u); EXPECT_EQ(with.worn.stayOwn, 1u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 17u); EXPECT_EQ(with.worn.stayBank, 2u); EXPECT_EQ(with.worn.otherWater, 0u);
+    { // seed 42, where the other-water condition (board 15028) shuts corners: without it otherWater stays 0 and these counts move
+        Config c42; c42.world = { 0, 0, 24000, 24000 }; c42.area = c42.world; c42.threads = 4; c42.seed = 42;
+        const Result r42 = stack::Run(list, c42); ASSERT_TRUE(r42.ok) << r42.error;
+        MovingSettings mv42; mv42.steps = 100; mv42.atX = 16300; mv42.atY = 4750;
+        FineInputs in42 = FineInputs::Of(r42, c42); in42.move = &mv42; FineErosion w42; w42.s.river = 1; w42.s.box = 5000; w42.s.steps = 8; w42.s.sweeps = 24; w42.s.atX = mv42.atX; w42.s.atY = mv42.atY;
+        ASSERT_TRUE(w42.load(in42, c42)); w42.run();
+        printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w42.worn.nodes, w42.worn.stay, w42.worn.stayOwn, w42.worn.stayLake, w42.worn.stayDry, w42.worn.stayBank, w42.worn.otherWater);
+        EXPECT_EQ(w42.worn.stay, w42.worn.stayOwn + w42.worn.stayLake + w42.worn.stayDry + w42.worn.stayBank + w42.worn.otherWater);
+        EXPECT_EQ(w42.worn.nodes, 204u); EXPECT_EQ(w42.worn.stay, 29u); EXPECT_EQ(w42.worn.stayOwn, 2u); EXPECT_EQ(w42.worn.stayLake, 8u);
+        EXPECT_EQ(w42.worn.stayDry, 16u); EXPECT_EQ(w42.worn.stayBank, 2u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
+    }
 }
 
 // The joined pass's .lake does not depend on the box either. On this box of seed 3 the way out of a pond on its south edge runs
