@@ -116,7 +116,8 @@ struct Parent {
     std::vector<Rect4> rect;             // by label; unused entries are empty (i1 < 0)
     std::vector<int32_t> seaParent;      // BFS parent over sea nodes from the open sea (-1: open sea, -2: land or unreachable)
     std::vector<int32_t> mouths;         // distinct labels that are sea nodes (basin mouths)
-    std::vector<std::pair<int32_t, int32_t>> links; // marked links once: each reached sea node to its parent
+    std::vector<std::pair<int32_t, int32_t>> links; // marked links once: mouth-chain nodes to their parent, index order
+    std::vector<int32_t> inland;                    // sea nodes with no way to the open sea, index order
 };
 
 inline Parent MakeParent(const Skeleton& s) {
@@ -172,8 +173,16 @@ inline Parent MakeParent(const Skeleton& s) {
         const int32_t l = p.label[k];
         if (l >= 0 && s.sea[(size_t)l] && !seen[(size_t)l]) { seen[(size_t)l] = 1; p.mouths.push_back(l); }
     }
-    // Marked links once, in index order: each reached sea node to its parent (15624 cost).
-    for (int32_t k = 0; k < (int32_t)N; ++k) if (p.seaParent[(size_t)k] >= 0) p.links.emplace_back(k, p.seaParent[(size_t)k]);
+    // Marked links once, in index order (15624 cost, 15693 pt 1): only nodes on a mouth's chain to the open sea,
+    // from every mouth up seaParent until a marked node or -1. Inland sea (seaParent -2) collected once too.
+    std::vector<uint8_t> marked(N, 0);
+    for (const int32_t mouth : p.mouths) {
+        for (int32_t cur = mouth; cur >= 0 && p.seaParent[(size_t)cur] >= 0 && !marked[(size_t)cur]; cur = p.seaParent[(size_t)cur]) marked[(size_t)cur] = 1;
+    }
+    for (int32_t k = 0; k < (int32_t)N; ++k) {
+        if (marked[(size_t)k]) p.links.emplace_back(k, p.seaParent[(size_t)k]);
+        if (s.sea[(size_t)k] && p.seaParent[(size_t)k] == -2) p.inland.push_back(k);
+    }
     return p;
 }
 
@@ -363,10 +372,12 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             // The sea/land rules may never close a mouth (15610 pt 5c, 15624 pt 1): stamp each marked link and every
             // mouth's own node as sea, 8-connected straight between the two skeleton nodes, in GLOBAL grid
             // coordinates, writing only nodes inside this window, before the courses write where lab >= 0.
+            std::vector<uint8_t> stampedSeen(N, 0);
             auto stamp = [&](int64_t gx, int64_t gy) {
                 if (gx < a || gx >= a + W || gy < b || gy >= b + D) return;
-                lab[(size_t)(gy - b) * W + (gx - a)] = -1;
-                if (last) ++st.stampedLast;
+                const size_t idx = (size_t)(gy - b) * W + (gx - a);
+                lab[idx] = -1;
+                if (last && !stampedSeen[idx]) { stampedSeen[idx] = 1; ++st.stampedLast; } // distinct nodes only (15693)
             };
             auto atGrid = [&](int32_t skel, int64_t& gx, int64_t& gy) {
                 gx = FloorDiv((skel % s.W) * s.cell + c / 2, c);
@@ -381,7 +392,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                         stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1) + dx, y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1) + dy);
             }
             for (const int32_t mouth : p.mouths) { int64_t gx, gy; atGrid(mouth, gx, gy); stamp(gx, gy); } // every mouth, whatever its parent
-            for (int32_t k = 0; k < (int32_t)s.W * s.D; ++k) if (s.sea[(size_t)k] && p.seaParent[(size_t)k] == -2) { int64_t gx, gy; atGrid(k, gx, gy); stamp(gx, gy); } // inland sea: no link, keep each node sea
+            for (const int32_t k : p.inland) { int64_t gx, gy; atGrid(k, gx, gy); stamp(gx, gy); } // inland sea: no link, keep each node sea
         }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;

@@ -386,7 +386,7 @@ TEST(Stack, BasinsLayerBigBasinsSolvedAtEveryLevel) {
         std::vector<int32_t> labels(canvas.h.size(), -1);
         Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
         const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, canvas, &labels);
-        printf("basins big-basin guard seed %llu: unsolved big basins %zu, start-label changes %zu, stamped at last level %zu\n", (unsigned long long)seed, st.unsolvedBigBasins, st.startLabelChanges, st.stampedLast);
+        printf("basins big-basin guard seed %llu: unsolved big basins %zu, start-label changes %zu, stamped distinct at last level %zu (%.4f permille of last level)\n", (unsigned long long)seed, st.unsolvedBigBasins, st.startLabelChanges, st.stampedLast, (double)st.stampedLast * 1000.0 / (double)canvas.h.size());
         EXPECT_EQ(st.unsolvedBigBasins, 0);
         EXPECT_EQ(st.startLabelChanges, 0);
     }
@@ -395,7 +395,7 @@ TEST(Stack, BasinsLayerBigBasinsSolvedAtEveryLevel) {
 // (#2516, 15610 b2) No pocket over 1 km2 is joined with coast on that isn't joined with coast off, five seeds.
 TEST(Stack, BasinsLayerCoastJoinsNoNewBigPockets) {
     for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
-        std::set<int32_t> offSet, onSet;
+        std::set<int32_t> offSet, onSet; size_t linkBefore = 0, linkAfter = 0;
         for (const int coast : { 0, 1 }) {
             Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
             const Result skel = stack::Run(SkeletonStack(), c);
@@ -407,9 +407,11 @@ TEST(Stack, BasinsLayerCoastJoinsNoNewBigPockets) {
             Cure cure; cure.refine = 1; cure.coast = coast; cure.jitter = 400; cure.band = 200; cure.steps = 16;
             const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, canvas, &labels);
             (coast ? onSet : offSet).insert(st.joinedBig.begin(), st.joinedBig.end());
+            linkBefore = 0; for (const int32_t v : p.seaParent) linkBefore += v >= 0; linkAfter = p.links.size();
         }
         std::set<int32_t> extra; std::set_difference(onSet.begin(), onSet.end(), offSet.begin(), offSet.end(), std::inserter(extra, extra.begin()));
-        printf("basins coast joins seed %llu: coast-off big joins %zu, coast-on %zu, new with coast %zu", (unsigned long long)seed, offSet.size(), onSet.size(), extra.size());
+        // links before (every reached sea node) / after (mouth chains only, 15693 pt 1)
+        printf("basins coast joins seed %llu: links %zu -> %zu, coast-off big joins %zu, coast-on %zu, new with coast %zu", (unsigned long long)seed, linkBefore, linkAfter, offSet.size(), onSet.size(), extra.size());
         for (const int32_t l : extra) printf(" %d", (int)l);
         printf("\n");
         EXPECT_TRUE(extra.empty()) << "pockets joined only with coast on";
