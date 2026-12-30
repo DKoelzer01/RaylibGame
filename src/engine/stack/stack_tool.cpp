@@ -158,22 +158,34 @@ TEST(Stack, BasinsLayerOffIsTheThreeRivers) {
     EXPECT_EQ(std::find(names.begin(), names.end(), "basins25"), names.end());
 }
 
-TEST(Stack, BasinsLayerOnDiffersFromOff) { // measurement only: ON against OFF, seed 42, area 2000,2000-6000,6000
+TEST(Stack, BasinsLayerOnDiffersFromOff) { // measurement only: ON against OFF, seed 42, area 2000,2000-6000,6000.
+    // Both sides at 25 m: basins25 against rivers25, the same node number the same place. Loops only over the area.
     Config c = Small(128, 1, Order::Forward);
     const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
     ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
-    const Field& h1 = on.at("height"), h0 = off.at("height");
-    std::vector<double> d;
-    double sum = 0, mx = 0; int64_t mi = 0, mj = 0;
-    for (int64_t j = h1.j0; j < h1.j0 + h1.h; ++j) for (int64_t i = h1.i0; i < h1.i0 + h1.w; ++i) {
-        const double v = std::abs((double)h1.at(i, j) - (double)h0.at(i, j)) / 1000.0; d.push_back(v); sum += v;
-        if (v > mx) { mx = v; mi = i; mj = j; }
-    }
-    std::sort(d.begin(), d.end());
-    const auto count = [&](const Result& r, const char* n, int32_t t) { int c = 0; const Field& f = r.at(n); for (int64_t j = f.j0; j < f.j0 + f.h; ++j) for (int64_t i = f.i0; i < f.i0 + f.w; ++i) c += f.at(i, j) > t; return c; };
-    printf("basins ON vs OFF (seed 42, 4 km box): height diff mean %.4f m, p99 %.4f m, max %.4f m at (%lld, %lld); nodes area>1000: ON %d OFF %d; lake>0: ON %d OFF %d\n",
-           sum / d.size(), d[(size_t)(d.size() * 0.99)], mx, (long long)mi, (long long)mj,
-           count(on, "area", 1000), count(off, "area", 1000), count(on, "lake", 0), count(off, "lake", 0));
+    const Field& h1 = on.fields.at("basins25.height"), h0 = off.fields.at("rivers25.height");
+    const Field& a1 = on.fields.at("basins25.area"), a0 = off.fields.at("rivers25.area");
+    const Field& l1 = on.fields.at("basins25.lake"), l0 = off.fields.at("rivers25.lake");
+    EXPECT_EQ(h1.cell, h0.cell); EXPECT_EQ(a1.cell, a0.cell); EXPECT_EQ(l1.cell, l0.cell);
+    const int64_t i0 = c.area.x0 / h1.cell, i1 = c.area.x1 / h1.cell, j0 = c.area.y0 / h1.cell, j1 = c.area.y1 / h1.cell;
+    struct Stats { double mean, signedMean, p99, max; int64_t mi, mj; };
+    const auto stats = [&](bool interior) { // interior: nodes within 200 m of the area's edge left out
+        std::vector<double> d; double sum = 0, signedSum = 0, mx = 0; int64_t mi = 0, mj = 0;
+        for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
+            if (interior && (i * h1.cell - c.area.x0 < 200 || c.area.x1 - i * h1.cell < 200 || j * h1.cell - c.area.y0 < 200 || c.area.y1 - j * h1.cell < 200)) continue;
+            const double v = (double)h1.at(i, j) - (double)h0.at(i, j); d.push_back(std::abs(v) / 1000.0); sum += std::abs(v) / 1000.0; signedSum += v / 1000.0;
+            if (std::abs(v) / 1000.0 > mx) { mx = std::abs(v) / 1000.0; mi = i * h1.cell; mj = j * h1.cell; }
+        }
+        std::sort(d.begin(), d.end());
+        return Stats{ sum / d.size(), signedSum / d.size(), d[(size_t)(d.size() * 0.99)], mx, mi, mj };
+    };
+    const Stats all = stats(false), inner = stats(true);
+    printf("basins ON vs OFF (seed 42, 4 km box, basins25 vs rivers25): height diff mean %.4f m, signed mean %.4f m, p99 %.4f m, max %.4f m at (%lld, %lld)\n",
+           all.mean, all.signedMean, all.p99, all.max, (long long)all.mi, (long long)all.mj);
+    printf("basins ON vs OFF, 200 m edge band out: mean %.4f m, signed mean %.4f m, p99 %.4f m, max %.4f m at (%lld, %lld)\n",
+           inner.mean, inner.signedMean, inner.p99, inner.max, (long long)inner.mi, (long long)inner.mj);
+    const auto count = [&](const Field& f, int32_t t) { int c = 0; for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) c += f.at(i, j) > t; return c; };
+    printf("basins ON vs OFF, area box only: nodes area>1000: ON %d OFF %d; lake>0: ON %d OFF %d\n", count(a1, 1000), count(a0, 1000), count(l1, 0), count(l0, 0));
     EXPECT_NE(h1.hash, h0.hash); // ON is not today's world
 }
 
