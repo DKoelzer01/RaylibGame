@@ -433,9 +433,12 @@ TEST(Stack, BasinsLayerMouthLinksWindowEdge) {
         std::vector<int32_t> subLab(sub.h.size(), -1);
         SolveBasins(p, [](int32_t) { return true; }, box, c.seed, BasinsLevels(), cure, 6, sub, &subLab);
         int64_t diffs = 0;
+        // the window: the box plus the 24-cell margin SolveWindow adds (the clamp bit in the halo, not the box)
+        const int64_t x0 = std::max<int64_t>(0, (int64_t)box.i0 - 24) * s.cell, x1 = std::min<int64_t>(s.W - 1, (int64_t)box.i1 + 24) * s.cell + s.cell;
+        const int64_t y0 = std::max<int64_t>(0, (int64_t)box.j0 - 24) * s.cell, y1 = std::min<int64_t>(s.D - 1, (int64_t)box.j1 + 24) * s.cell + s.cell;
         for (int64_t j = 0; j < sub.D; ++j) for (int64_t i = 0; i < sub.W; ++i) {
             const int64_t px = i * 25, py = j * 25;
-            if (px < (int64_t)box.i0 * s.cell || px >= (int64_t)(box.i1 + 1) * s.cell || py < (int64_t)box.j0 * s.cell || py >= (int64_t)(box.j1 + 1) * s.cell) continue;
+            if (px < x0 || px >= x1 || py < y0 || py >= y1) continue;
             diffs += subLab[(size_t)j * sub.W + i] != wholeLab[(size_t)j * whole.W + i];
         }
         printf("mouth-link window edge box i1=%d: label diffs vs whole %lld\n", (int)box.i1, (long long)diffs);
