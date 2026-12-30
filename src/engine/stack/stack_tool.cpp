@@ -428,7 +428,12 @@ TEST(Stack, BasinsLayerMouthLinksWindowEdge) {
     Canvas whole; whole.Size(24000, 25);
     std::vector<int32_t> wholeLab(whole.h.size(), -1);
     SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, whole, &wholeLab);
-    for (const Rect4 box : { Rect4{ 0, 0, s.W / 2 - 1, s.D - 1 }, Rect4{ 0, 0, s.W / 2, s.D - 1 } }) {
+    std::vector<Rect4> boxes = { Rect4{ 0, 0, s.W / 2 - 1, s.D - 1 }, Rect4{ 0, 0, s.W / 2, s.D - 1 } };
+    for (const auto& [from, to] : p.links) { // a window whose margin edge cuts this link: far end outside the window
+        const int lo = std::min(from % s.W, to % s.W), hi = std::max(from % s.W, to % s.W);
+        if (hi > lo && lo >= 24 && lo + 24 < s.W) { boxes.push_back(Rect4{ 0, 0, lo - 24, s.D - 1 }); break; }
+    }
+    for (const Rect4 box : boxes) {
         Canvas sub; sub.Size(24000, 25);
         std::vector<int32_t> subLab(sub.h.size(), -1);
         SolveBasins(p, [](int32_t) { return true; }, box, c.seed, BasinsLevels(), cure, 6, sub, &subLab);
