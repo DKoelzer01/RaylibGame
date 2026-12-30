@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <unordered_map>
 #include "layers_region.h"
 
 namespace stack {
@@ -138,7 +139,7 @@ inline Parent MakeParent(const Skeleton& s) {
     return p;
 }
 
-struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label
+struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; size_t startLabelChanges = 0, unsolvedBigBasins = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label // startLabelChanges: land on the level before and now, starting on another label; unsolvedBigBasins: basins over 1 km2 with land nodes at a level but no solved node there
 
 // Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
 // another basin that touches it (key: skeleton ground, then global index), which no window changes. rim: ways out;
@@ -245,6 +246,12 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             tree.level.push_back(s.level[k]); tree.area.push_back(s.area[k]);
         }
     const Tree skeleton = tree;          // the labels are stamped from it at every level
+    // largest skeleton drainage area of each basin in the window, for the unsolvedBigBasins count
+    std::unordered_map<int32_t, int64_t> basinArea;
+    for (int j = bj0; j <= bj1; ++j) for (int i = bi0; i <= bi1; ++i) {
+        const int32_t l = s.label[(size_t)j * s.W + i];
+        if (l >= 0) basinArea[l] = std::max(basinArea[l], s.area[(size_t)j * s.W + i]);
+    }
     std::vector<int32_t> prevH, prevLab; // the level before
     std::vector<uint8_t> prevSolved;
     for (size_t ln = 0; ln < levels.size(); ++ln) {
@@ -278,12 +285,15 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const int64_t px = (a + x) * c, py = (b + y) * c;
+                // Start exactly as the coast-off branch does: prevLab when refining, else the skeleton.
+                // Only then, with coast on, the sea/land rules below move the coast off the 100 m grid.
+                const int32_t prevL = ln ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)] : -1;
+                int32_t l = cure.refine && ln ? prevL : PieceAt(s, p.label, px, py);
+                if (ln && prevL >= 0 && l >= 0 && l != prevL) ++st.startLabelChanges; // land before and now, starting on another label
                 if (cure.coast) {
-                    // From the skeleton at every level, not prevLab: sea/land follows the smooth skeleton
-                    // height z, so the coast is not copied from the 100 m grid. A sea label on ground
-                    // above 0 takes the nearest skeleton corner that has a label; a land label on
-                    // ground at or below 0 goes to sea only beside a skeleton sea corner.
-                    int32_t l = PieceAt(s, p.label, px, py);
+                    // Sea/land follows the smooth skeleton height z, so the coast is not copied from the
+                    // 100 m grid. A sea label on ground above 0 takes the nearest skeleton corner that has
+                    // a label; a land label on ground at or below 0 goes to sea only beside a skeleton sea corner.
                     const int64_t z = s.height->spline(px, py);
                     const int64_t ci = FloorDiv(px, s.cell), cj = FloorDiv(py, s.cell);
                     if (l < 0 && z > 0) {
@@ -306,9 +316,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     }
                     lab[(size_t)y * W + x] = l;
                 } else {
-                    lab[(size_t)y * W + x] = cure.refine && ln
-                        ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)]
-                        : PieceAt(s, p.label, px, py);
+                    lab[(size_t)y * W + x] = l;
                 }
             }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
@@ -527,6 +535,11 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         }
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
+        { // a basin over 1 km2 with land nodes here but no solved node (type != kOutside) is left unsolved at this level
+            std::unordered_map<int32_t, std::pair<int64_t, int64_t>> byLab; // label -> land nodes, solved nodes
+            for (size_t n = 0; n < N; ++n) if (lab[n] >= 0) { auto& e = byLab[lab[n]]; ++e.first; if (type[n] != kOutside) ++e.second; }
+            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) ++st.unsolvedBigBasins;
+        }
         if (ln + 1 < levels.size()) {
             tree = Tree{ c, W, D, a, b, g.rcv, h, g.area };
             for (size_t n = 0; n < N; ++n) tree.level[n] = type[n] == kOutside ? 0 : std::max(h[n], g.fill[n]);

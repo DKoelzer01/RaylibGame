@@ -349,7 +349,9 @@ TEST(Stack, BasinsLayer24KmMatchesDirect) {
         Canvas canvas; canvas.Size(24000, 25);
         std::vector<int32_t> labels(canvas.h.size(), -1);
         Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
-        SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, threads, canvas, &labels);
+        const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, threads, canvas, &labels);
+        printf("basins 24 km gate t=%d: start-label changes %zu\n", threads, st.startLabelChanges);
+        EXPECT_EQ(st.startLabelChanges, 0); // (15590 a) level 2 starts from prevLab, so land before and now never starts on another label
         const Field& h1 = on.fields.at("basins25.height"), &a1 = on.fields.at("basins25.area"), &l1 = on.fields.at("basins25.lake"), &d1 = on.fields.at("basins25.down");
         int64_t diffH = 0, diffA = 0, diffL = 0, diffD = 0, worst = 0; int64_t wi = -1, wj = -1;
         for (int64_t j = 0; j < canvas.D; ++j) for (int64_t i = 0; i < canvas.W; ++i) {
@@ -369,6 +371,24 @@ TEST(Stack, BasinsLayer24KmMatchesDirect) {
                threads, (long long)diffH, (long long)diffA, (long long)diffL, (long long)diffD, (long long)worst, (long long)wi * 25, (long long)wj * 25,
                (long long)std::min<int64_t>({ wi * 25 % 3200, 3200 - wi * 25 % 3200, wj * 25 % 3200, 3200 - wj * 25 % 3200 }));
         EXPECT_EQ(diffH, 0); EXPECT_EQ(diffA, 0); EXPECT_EQ(diffL, 0); EXPECT_EQ(diffD, 0);
+    }
+}
+
+// (#2516, 15590 b) Every basin over 1 km2 with land nodes at a level is solved at that level, five seeds.
+TEST(Stack, BasinsLayerBigBasinsSolvedAtEveryLevel) {
+    for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
+        const Result skel = stack::Run(SkeletonStack(), c);
+        ASSERT_TRUE(skel.ok) << skel.error;
+        const Skeleton s = ReadSkeleton(skel, c.seed);
+        const Parent p = MakeParent(s);
+        Canvas canvas; canvas.Size(24000, 25);
+        std::vector<int32_t> labels(canvas.h.size(), -1);
+        Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+        const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, canvas, &labels);
+        printf("basins big-basin guard seed %llu: unsolved big basins %zu, start-label changes %zu\n", (unsigned long long)seed, st.unsolvedBigBasins, st.startLabelChanges);
+        EXPECT_EQ(st.unsolvedBigBasins, 0);
+        EXPECT_EQ(st.startLabelChanges, 0);
     }
 }
 
