@@ -1941,6 +1941,21 @@ void Trees_CountScatter(const PlanetField& f, uint32_t seed, Vector3 dir, float 
     }
 }
 
+// (#2516) The scatter around `dir` as generated (no edits, removals or clearings): every Plant of the 9 tiles.
+void Trees_CollectScatter(const PlanetField& f, uint32_t seed, Vector3 dir, std::vector<Plant>& out) {
+    const Vector3 d = Vector3Normalize(dir);
+    TreeTileKey keys[9]; int n = 0;
+    TilesAround(d, f.radius, keys, n);
+    const TerrainDeltas none;
+    const PlantRemovals noRemovals;
+    const std::vector<Vector4> noClearings;
+    for (int k = 0; k < n; ++k) {
+        TreeTile t;
+        BuildTile(f, none, noRemovals, noClearings, 0.0, seed, keys[k], t, nullptr);
+        out.insert(out.end(), t.plants.begin(), t.plants.end());
+    }
+}
+
 void TreeSystem::trunksNear(Vector3 local, float range, std::vector<Trunk>& out) const {
     const float r = Vector3Length(local);
     if (r < 1.0f) return;
