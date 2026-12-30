@@ -127,6 +127,25 @@ TEST(Stack, BasinsLayerOffIsTheThreeRivers) {
     EXPECT_EQ(std::find(names.begin(), names.end(), "basins25"), names.end());
 }
 
+TEST(Stack, BasinsLayerOnDiffersFromOff) { // measurement only: ON against OFF, seed 42, area 2000,2000-6000,6000
+    Config c = Small(128, 1, Order::Forward);
+    const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& h1 = on.at("height"), h0 = off.at("height");
+    std::vector<double> d;
+    double sum = 0, mx = 0; int64_t mi = 0, mj = 0;
+    for (int64_t j = h1.j0; j < h1.j0 + h1.h; ++j) for (int64_t i = h1.i0; i < h1.i0 + h1.w; ++i) {
+        const double v = std::abs((double)h1.at(i, j) - (double)h0.at(i, j)) / 1000.0; d.push_back(v); sum += v;
+        if (v > mx) { mx = v; mi = i; mj = j; }
+    }
+    std::sort(d.begin(), d.end());
+    const auto count = [&](const Result& r, const char* n, int32_t t) { int c = 0; const Field& f = r.at(n); for (int64_t j = f.j0; j < f.j0 + f.h; ++j) for (int64_t i = f.i0; i < f.i0 + f.w; ++i) c += f.at(i, j) > t; return c; };
+    printf("basins ON vs OFF (seed 42, 4 km box): height diff mean %.4f m, p99 %.4f m, max %.4f m at (%lld, %lld); nodes area>1000: ON %d OFF %d; lake>0: ON %d OFF %d\n",
+           sum / d.size(), d[(size_t)(d.size() * 0.99)], mx, (long long)mi, (long long)mj,
+           count(on, "area", 1000), count(off, "area", 1000), count(on, "lake", 0), count(off, "lake", 0));
+    EXPECT_NE(h1.hash, h0.hash); // ON is not today's world
+}
+
 TEST(Stack, ThinStackSameBitsAndHasRivers) {
     Config c = Small(128, 1, Order::Forward);
     c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
