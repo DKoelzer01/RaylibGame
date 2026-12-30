@@ -418,38 +418,42 @@ TEST(Stack, BasinsLayerCoastJoinsNoNewBigPockets) {
     }
 }
 
-// (#2516, 15624 pt 1) Mouth-link stamps in global coordinates: a window ending beside a link and one cutting it
-// give the whole-area run's labels on the shared nodes.
+// (#2516, 15624 pt 1, 15693 pt 3) Mouth-link stamps in global coordinates: a window ending beside a link and one
+// cutting it give the whole-area run's labels on the shared nodes. Red on b1629361e: seed 2024, i1 = 40, 10 diffs
+// (seeds 7 and 2024 at i1 = 40/80/120/160/200 scanned, all other nine 0).
 TEST(Stack, BasinsLayerMouthLinksWindowEdge) {
-    Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = 42; c.order = Order::Forward;
-    const Result skel = stack::Run(SkeletonStack(), c);
-    ASSERT_TRUE(skel.ok) << skel.error;
-    const Skeleton s = ReadSkeleton(skel, c.seed);
-    const Parent p = MakeParent(s);
-    Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
-    Canvas whole; whole.Size(24000, 25);
-    std::vector<int32_t> wholeLab(whole.h.size(), -1);
-    SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, c.seed, BasinsLevels(), cure, 6, whole, &wholeLab);
-    std::vector<Rect4> boxes = { Rect4{ 0, 0, s.W / 2 - 1, s.D - 1 }, Rect4{ 0, 0, s.W / 2, s.D - 1 } };
-    for (const auto& [from, to] : p.links) { // a window whose margin edge cuts this link: far end outside the window
-        const int lo = std::min(from % s.W, to % s.W), hi = std::max(from % s.W, to % s.W);
-        if (hi > lo && lo >= 24 && lo + 24 < s.W) { boxes.push_back(Rect4{ 0, 0, lo - 24, s.D - 1 }); break; }
-    }
-    for (const Rect4 box : boxes) {
-        Canvas sub; sub.Size(24000, 25);
-        std::vector<int32_t> subLab(sub.h.size(), -1);
-        SolveBasins(p, [](int32_t) { return true; }, box, c.seed, BasinsLevels(), cure, 6, sub, &subLab);
-        int64_t diffs = 0;
-        // the window: the box plus the 24-cell margin SolveWindow adds (the clamp bit in the halo, not the box)
-        const int64_t x0 = std::max<int64_t>(0, (int64_t)box.i0 - 24) * s.cell, x1 = std::min<int64_t>(s.W - 1, (int64_t)box.i1 + 24) * s.cell + s.cell;
-        const int64_t y0 = std::max<int64_t>(0, (int64_t)box.j0 - 24) * s.cell, y1 = std::min<int64_t>(s.D - 1, (int64_t)box.j1 + 24) * s.cell + s.cell;
-        for (int64_t j = 0; j < sub.D; ++j) for (int64_t i = 0; i < sub.W; ++i) {
-            const int64_t px = i * 25, py = j * 25;
-            if (px < x0 || px >= x1 || py < y0 || py >= y1) continue;
-            diffs += subLab[(size_t)j * sub.W + i] != wholeLab[(size_t)j * whole.W + i];
+    for (const uint64_t seed : { 42ULL, 2024ULL }) {
+        Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
+        const Result skel = stack::Run(SkeletonStack(), c);
+        ASSERT_TRUE(skel.ok) << skel.error;
+        const Skeleton s = ReadSkeleton(skel, c.seed);
+        const Parent p = MakeParent(s);
+        Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = 400; cure.band = 200; cure.steps = 16;
+        Canvas whole; whole.Size(24000, 25);
+        std::vector<int32_t> wholeLab(whole.h.size(), -1);
+        SolveBasins(p, [](int32_t) { return true; }, Rect4{ 0, 0, s.W - 1, s.D - 1 }, seed, BasinsLevels(), cure, 6, whole, &wholeLab);
+        std::vector<Rect4> boxes = { Rect4{ 0, 0, s.W / 2 - 1, s.D - 1 }, Rect4{ 0, 0, s.W / 2, s.D - 1 } };
+        if (seed == 2024) boxes.push_back(Rect4{ 0, 0, 40, s.D - 1 }); // red on b1629361e: 10 diffs
+        for (const auto& [from, to] : p.links) { // a window whose margin edge cuts this link: far end outside the window
+            const int lo = std::min(from % s.W, to % s.W), hi = std::max(from % s.W, to % s.W);
+            if (hi > lo && lo >= 24 && lo + 24 < s.W) { boxes.push_back(Rect4{ 0, 0, lo - 24, s.D - 1 }); break; }
         }
-        printf("mouth-link window edge box i1=%d: label diffs vs whole %lld\n", (int)box.i1, (long long)diffs);
-        EXPECT_EQ(diffs, 0);
+        for (const Rect4 box : boxes) {
+            Canvas sub; sub.Size(24000, 25);
+            std::vector<int32_t> subLab(sub.h.size(), -1);
+            SolveBasins(p, [](int32_t) { return true; }, box, seed, BasinsLevels(), cure, 6, sub, &subLab);
+            int64_t diffs = 0;
+            // the window: the box plus the 24-cell margin SolveWindow adds (the clamp bit in the halo, not the box)
+            const int64_t x0 = std::max<int64_t>(0, (int64_t)box.i0 - 24) * s.cell, x1 = std::min<int64_t>(s.W - 1, (int64_t)box.i1 + 24) * s.cell + s.cell;
+            const int64_t y0 = std::max<int64_t>(0, (int64_t)box.j0 - 24) * s.cell, y1 = std::min<int64_t>(s.D - 1, (int64_t)box.j1 + 24) * s.cell + s.cell;
+            for (int64_t j = 0; j < sub.D; ++j) for (int64_t i = 0; i < sub.W; ++i) {
+                const int64_t px = i * 25, py = j * 25;
+                if (px < x0 || px >= x1 || py < y0 || py >= y1) continue;
+                diffs += subLab[(size_t)j * sub.W + i] != wholeLab[(size_t)j * whole.W + i];
+            }
+            printf("mouth-link window edge seed %llu box i1=%d: label diffs vs whole %lld\n", (unsigned long long)seed, (int)box.i1, (long long)diffs);
+            EXPECT_EQ(diffs, 0);
+        }
     }
 }
 
