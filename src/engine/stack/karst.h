@@ -336,6 +336,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 if (headFlow[(size_t)e] <= 0 || r.body[(size_t)e] != b) continue;
                 int root = e;
                 while (r.parent[(size_t)root] >= 0) root = r.parent[(size_t)root];
+                printf("DIAG A e=%d root=%d out=%d banned=%d edge=%d level=%d h=%d headFlow=%lld body=%d\n", e, root, (int)outletIs[(size_t)root], (int)banned[(size_t)root], (int)isEdge((size_t)root), levelOf((size_t)root), g.h[(size_t)e], (long long)headFlow[(size_t)e], r.body[(size_t)e]);
                 if (!outletIs[(size_t)root] || banned[(size_t)root] || isEdge((size_t)root)) continue;
                 if (levelOf((size_t)root) > g.h[(size_t)e] && (bestOutlet < 0 || levelOf((size_t)root) > bestLevel || (levelOf((size_t)root) == bestLevel && root < bestOutlet))) { bestOutlet = root; bestLevel = levelOf((size_t)root); }
             }
