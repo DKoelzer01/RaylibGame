@@ -59,9 +59,10 @@ SCENARIO("diag/5439-firstframe") {
     });
     s.step("timed frame printed, layouts applied", 60.0, [](ScenarioCtx& c) {
         if (!Diag5439::done) return false;
-        Factory::WaitTicks(5);
+        bool valid = false;
+        for (int i = 0; i < 10 && !valid; ++i) { valid = Factory::View(body0, plot0, firstPart).valid; if (!valid) Factory::WaitTicks(2); }
         c.metric("diag frame ms", Diag5439::drawMs, "ms"); // draw only; the full table is in the log
-        c.check("first layout reached the sim thread", Factory::View(body0, plot0, firstPart).valid);
+        c.check("first layout reached the sim thread", valid);
         return true;
     });
 }

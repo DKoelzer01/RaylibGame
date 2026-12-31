@@ -33,9 +33,8 @@ inline void StepBegin(int simSteps) {
     if (!active) { active = true; frameStart = std::chrono::steady_clock::now(); stepsInFrame = simSteps; weatherMs = syncMs = factoryRestMs = fluidsMs = restStepMs = drawMs = 0; syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; }
     stepStart = std::chrono::steady_clock::now();
 }
-inline void WeatherBegin() { if (active) mark = std::chrono::steady_clock::now(); }
-inline void WeatherEnd() { if (active) { weatherMs += msSince(mark); restStepMs += msSince(stepStart) - 0; } }
-// restStepMs accounting: WeatherEnd adds the pre-weather segment via StepBegin segment below.
+inline void WeatherBegin() { if (active) { restStepMs += msSince(stepStart); mark = std::chrono::steady_clock::now(); } }
+inline void WeatherEnd() { if (active) weatherMs += msSince(mark); }
 inline void SyncBegin() { if (active) { mark = std::chrono::steady_clock::now(); inSync = true; } }
 inline void SyncEnd() { if (active) { inSync = false; const double m = msSince(mark); syncMs += m; syncPerStep.push_back(m); mark = std::chrono::steady_clock::now(); } }
 inline void FactoryRestEnd() { if (active) { factoryRestMs += msSince(mark); mark = std::chrono::steady_clock::now(); } }
