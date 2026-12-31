@@ -60,8 +60,9 @@ std::string Cut(const Look& l, int64_t X, int64_t y0, int64_t y1, int64_t z0, in
     return t;
 }
 
+// 54 degrees: on a flat bank the roof's thin end does not hold
 TEST(Rock3d, ShaleGoesBackUnderAHardBed) {
-    const Made m(3500, 70000, 1400); // 54 degrees: on a flat bank the roof's thin end does not hold const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
+    const Made m(3500, 70000, 1400); const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
     SCOPED_TRACE(Cut(l, 280, 285, 325, 198, 216) + TextFormat("worn %d fell %d carried %d lying %d", (int)b.n.worn, (int)b.n.fell, (int)b.n.carried, (int)b.n.lying));
     double deepest = 0; for (const Roof& r : l.overhangs(1)) deepest = std::max(deepest, r.depth);
     EXPECT_GT(deepest, 2); EXPECT_LT(deepest, 6);
