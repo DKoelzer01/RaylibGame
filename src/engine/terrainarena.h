@@ -49,6 +49,17 @@ inline double WrapTexOrigin(double v, double period) {
     const double r = std::fmod(v, period);
     return r < 0.0 ? r + period : r;
 }
+// (#5718) The coarse texture layer (lighting.fs tpFar) samples at texFarFactor * the unfolded position, so over
+// the long wrap it must cover a whole number of repeats, or the layer steps at the wrap seam (and, folded to
+// the 20 m repeat, at every chunk border). On the short period today's 0.21 stands.
+inline double FarTexFactor(double texScale) {
+    const double period = TexOriginPeriod(texScale);
+    if (period >= kTexOriginLongPeriod) {
+        const double repeats = period * std::max(texScale, 1e-6);
+        return std::round(0.21 * repeats) / repeats;
+    }
+    return 0.21;
+}
 
 // How a body places its chunks (ChunkPlacer): model = [rot * scale | offset + rot * origin * scale].
 struct ArenaBody {

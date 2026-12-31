@@ -899,6 +899,18 @@ TEST(TexOriginWrap, ShortWrapJumpsLongWrapDoesNot) {
     EXPECT_LT(longJump, 0.02) << "long wrap stays smooth (noise slope only)";
 }
 
+// (#5718) tpFar's factor covers a whole number of repeats over the wrap period, so the coarse layer
+// does not step at chunk borders or the 7000 m seam; the short period keeps today's 0.21.
+TEST(TexOriginWrap, FarTexFactorWholeRepeatsOverPeriod) {
+    for (double ts : { 0.05, 0.5, 0.005 }) {
+        const double period = TexOriginPeriod(ts);
+        const double repeats = FarTexFactor(ts) * ts * period;
+        EXPECT_NEAR(repeats, std::round(repeats), 1e-9) << "texScale " << ts;
+    }
+    EXPECT_DOUBLE_EQ(FarTexFactor(0.05), 74.0 / 350.0);
+    EXPECT_DOUBLE_EQ(FarTexFactor(0.1234), 0.21); // short period: today's look
+}
+
 // (#2433) The arena reserve phase's detail text.
 TEST(ArenaReserveDetail, NamesTheReservedSizes) {
     EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");
