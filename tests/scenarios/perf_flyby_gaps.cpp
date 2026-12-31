@@ -62,6 +62,8 @@ SCENARIO("perf/flyby-gaps") {
         return c.t > 1.0 && WorldIdle();
     });
     s.step("fly 1200 frames at 2 m a frame", 120.0, [](ScenarioCtx& c) {
+        if (S.frames == 0) // flight-only part worsts (#5302): reset the body's maxima before the first flight frame
+            c.body->lodMaxPhase1Ms = c.body->lodMaxKeepDrawMs = c.body->lodMaxSweepWalkMs = c.body->lodMaxSweepFreesMs = 0.0;
         Fly(c, S.frames);
         if (S.frames >= kSteadyFrom) {
             const int u = GetWorldStats().lodUncovered;
@@ -73,6 +75,14 @@ SCENARIO("perf/flyby-gaps") {
         c.metric("uncovered desired nodes in steady flight (worst)", S.worst, "nodes");
         c.note(TextFormat("%d samples over %ld frames of flight, %.0f m flown; GPU density queue peak %d", S.samples, S.frames, S.frames * kMetresPerFrame, S.gpuPeak));
         c.metric("GPU density queue peak in steady flight", S.gpuPeak, "blocks");
+        c.metric("worst phase 1 (collect+request) in flight", c.body->lodMaxPhase1Ms, "ms");
+        c.metric("worst keep/draw (phase 2) in flight", c.body->lodMaxKeepDrawMs, "ms");
+        c.metric("worst sweep walk in flight", c.body->lodMaxSweepWalkMs, "ms");
+        c.metric("worst sweep frees in flight", c.body->lodMaxSweepFreesMs, "ms");
+        const WorldStats w = GetWorldStats();
+        c.metric("nodes alive at end of flight", (double)w.nodes, "nodes");
+        c.metric("cache evictions since start", (double)w.evicted, "evictions");
+        c.metric("cached nodes at end of flight", (double)w.cachedNodes, "nodes");
         // The throttled streaming itself: with the cap's wait taken for work (before #1417) the queue grew past 30 000 blocks
         // in this flight (the view's terrain falling behind: gaps); with the fix it peaks under 1000.
         c.lt("GPU density queue peak in steady flight (blocks; > 30 000 before #1417)", S.gpuPeak, 5000.0);

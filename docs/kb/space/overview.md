@@ -1,6 +1,6 @@
 ---
 id: space.overview
-title: Space on one page: rockets, stations, bodies, the ring, the star
+title: "Space on one page: rockets, stations, bodies, the ring, the star"
 kind: overview
 area: space
 topics: [rocket, station, bodies, ring, star, plan13]
@@ -8,7 +8,7 @@ sources: [src/space/rocket.h, src/space/station.h, src/engine/bodies.h, src/engi
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/bodies.cpp, src/engine/world.cpp, src/engine/ring.cpp, src/engine/starmath.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 fact-check
 status: reviewed
 ---
 Space is Plan 13 (#1262, tiers 8-15). On staging it has six parts.
@@ -38,21 +38,21 @@ Airlock parts are doors. See `space.stations`, `space.station-air`.
 
 **Entry points per sim step** (`src/space/main.cpp`, in this order): `advanceBodies(world, dt x Rocket_Warp())`, then
 `Station_Update(world)` (only while a world is running, `simState == 1`), then `Rocket_Update(world, input, dt x
-Rocket_Warp())` aboard or `Rocket_Update(world, input, dt)` on foot; per frame `Rocket_View` (chase
+Rocket_Warp())` aboard or `Rocket_Update(world, input, dt)` on foot (not called at all while piloting a ship, `ship.piloted`); per frame `Rocket_View` (chase
 camera, interpolation) and `Rocket_DrawHUD`. Saves: `Rocket_Save` then `Station_Save` from `GameSave_Register`
-(`space.contract-saves`). Everything runs on the main thread; nothing in this area starts a job.
+(`space.contract-saves`).
 
-**Two flight paths.** Without `RAYLIBGAME_FRAMES=1` the rocket flies in global floats against `GravityAt`. With it, the
-rocket's state lives in a Plan 11 body frame (`Frames_Acceleration`, `Frames_Choose`). Frames belong to Water: read
-`water.body-frames` and `water.switch-frames`; this area's side is `space.contract-frames`.
+**Two flight paths.** By default (body frames on) the rocket's state lives in a Plan 11 body frame
+(`Frames_Acceleration`, `Frames_Choose`). With `RAYLIBGAME_FRAMES=0` it flies in world coordinates against `GravityAt`.
+Frames belong to Water: read `water.body-frames` and `water.switch-frames`; this area's side is `space.contract-frames`.
 
 **Tests:** scenarios `rocket/*` and `space/*` (owner Space in `tools/ci/scenario_owners.txt`), unit tests in the same
 .cpp files, and the benches `--test-rocket`, `--test-station`, `--test-ring`, `--test-orbit`, `--test-moon`. See
 `space.test-map-scenarios`, `space.test-map-unit`, `space.test-map-benches`, `space.test-map-ring-bench`.
 
-**What is not there yet:** rockets and stations are single-player (`space.contract-multiplayer`); tier 8 has no
-milestones; lander parts, the Belt, more planets and Terra's real orbit round the star are open
-(`space.state`).
+**What is not there yet:** rocket flight and stations are not networked (`space.contract-multiplayer`); `bodies.txt`
+has no planet or moon besides Terra and Luna; Terra does not orbit the star (stage 1 moves the star). Open issues:
+`space.state`.
 
 Do not: add a second rocket by copying state (the file-level state assumes one); reorder `bodies.txt` lines
 (`space.invariant-bodies-file-order`); insert a `PartType` in the middle

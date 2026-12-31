@@ -131,10 +131,15 @@ Stations (tier 8)
 - Modules are sets of parts: habitat, airlock, storage, power (solar, batteries, later a reactor), docking port, factory
   module (same machines as the ground), greenhouse.
 - Pressure: sealed modules hold air; a breach vents the module it is in; doors isolate it; a suit's seal module lets you
-  work outside. As built: rooms are found by flood fill over sealed cells of the station plot (doors are edges);
-  pressure is derived and starts at 1 atm on load, so no new save format for air; a breach vents its room at once.
-- Damage: a destroyed part stays attached and stops working until repaired (repair tool and parts). Sources:
-  micrometeorites (rare), collisions.
+  work outside. As built: rooms are found by flood fill over the plot's cells; full parts and shut doors (Hatch, Airlock)
+  wall them off, open doors join them. Pressure is not saved and starts at 1 atm on load. A removed or destroyed wall
+  vents its room at once; once sealed again the room is empty and refills, free, while the plot has a working StationCore.
+  The airlock is two doors with an interlock, no pump.
+- Air (decided, not built): a canister-fed reserve comes first; holes and airlock use drain it, repairs stop the loss;
+  the input is a neutral "add air" one, so other sources can feed it later.
+- Damage: a destroyed part stays attached and stops working until repaired. As built: walls, doors, ports, module parts
+  and the core stop working when destroyed, and the repair kit mends them; machines and power ignore damage, clients are
+  not sent it, and nothing damages a station yet. Sources (decided, not built): micrometeorites (rare), collisions.
 - Docking: manual with aids (closest approach, relative speed, alignment); an autopilot docking module at HV.
 - Zero-g recipes only on a station; supply by rocket, later logistics and a scheduled cargo shuttle; a station thruster
   module raises or moves the orbit; no orbital decay (guess).
@@ -209,7 +214,7 @@ Steps run after Plan 11 F3-F5, each a PR with a test and an A/B switch. States f
 |---|---|---|
 | 1 The star as a body | #1273 | Building: star helpers (#1341), star body kind and sun direction behind RAYLIBGAME_STAR=1 with eclipses (#2642) merged; left: the sun disc's angular size from radius and distance, Terra's real orbit (waits on Plan 11 frames #667); features.md: "In review" |
 | 2 Data-driven bodies | #1274 | closed (done); Luna's world file exists |
-| 3 Stations v2 | #1275 | Building: air model and docking aid (#2657), rooms (#2668), breathable sealed rooms (#2677), Hatch part (#2790) merged; open: airlock, leak over time, repair patch, docking tolerance, seal module, module parts |
+| 3 Stations v2 | #1275 | Building: air model and docking aid (#2657), rooms (#2668), breathable sealed rooms (#2677), Hatch part (#2790), airlock, repair kit, seal module, module parts (#5115) merged; open: damage source, air reserve and leak, broken machines, docking aids |
 | 4 Luna as a destination | #1276 | Building: autopilot lands on Luna (#2661); tier 8 has "visit ring" and "visit moon" tasks; open: lander parts, low-g mining feel, tier 8 milestone (needs a Luna sample find and a station build hook in code) |
 | 5 Per-body bake and region saves | #1278 | open (waits on Plan 11 F7) |
 | 6 The Belt and manoeuvre planner | #1279 | open |

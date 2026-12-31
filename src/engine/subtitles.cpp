@@ -84,6 +84,10 @@ void SubtitleLog::expire(double now) {
     lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line& l) { return now - l.last > kShowSeconds; }), lines.end());
 }
 
+void SubtitleLog::remove(const std::string& text) {
+    lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line& l) { return l.text == text; }), lines.end());
+}
+
 void SubtitleLog::visible(SubtitleLevel level, std::vector<const Line*>& out) const {
     out.clear();
     if (level == SubtitleLevel::Off) return;
@@ -125,6 +129,10 @@ void Subtitles_Event(const std::string& text, bool important, const DVec3* pos, 
     if (level == SubtitleLevel::Off || text.empty() || (level == SubtitleLevel::Important && !important)) return;
     SubtitleCaption c; c.text = text; c.important = important;
     logLines.add(c, pos != nullptr, pos ? Subtitle_Angle(listener, *pos) : 0.0f, GetTime());
+}
+
+void Subtitles_Remove(const std::string& text) {
+    logLines.remove(text);
 }
 
 void Subtitles_OnSound(const std::string& sound, const DVec3* pos, const AudioListener& listener) {
@@ -194,6 +202,8 @@ TEST(Subtitles, ShippedTableParses) {
     ASSERT_NE(t.find("machine_stall"), nullptr);
     EXPECT_TRUE(t.find("machine_stall")->important);
     EXPECT_NE(t.find("step_grass"), nullptr);
+    ASSERT_NE(t.find("alarm_oxygen_critical"), nullptr);
+    EXPECT_EQ(t.find("alarm_oxygen_critical")->text, "Low oxygen");
 }
 
 TEST(Subtitles, DirectionArrows) {
@@ -234,6 +244,16 @@ TEST(Subtitles, LogMergesFiltersAndExpires) {
     for (int i = 0; i < 10; ++i) log.add({ "S" + std::to_string(i), false }, false, 0.0f, 3.0 + i * 0.01);
     log.visible(SubtitleLevel::All, v);
     EXPECT_EQ((int)v.size(), SubtitleLog::kMaxLines);
+}
+TEST(Subtitles, RemoveDropsOnlyThatLine) {
+    SubtitleLog log;
+    log.add({ "Footsteps", false }, false, 0.0f, 1.0);
+    log.add({ "Machine stalled", true }, false, 0.0f, 1.0);
+    log.remove("Footsteps");
+    EXPECT_EQ(log.find("Footsteps"), nullptr);
+    EXPECT_NE(log.find("Machine stalled"), nullptr);
+    log.remove("Absent");
+    EXPECT_NE(log.find("Machine stalled"), nullptr);
 }
 #endif
 

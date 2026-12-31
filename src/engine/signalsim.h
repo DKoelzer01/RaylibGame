@@ -22,6 +22,7 @@ SignalGraph Signal_BuildGraph(const std::vector<WireRun>& runs, const std::vecto
 int Signal_NetworkOf(const SignalGraph& g, int node);
 std::vector<SignalNetwork> Signal_Networks(const SignalGraph& g, const std::vector<Signal>& perNode);
 bool Signal_Matches(const SignalNetwork& net, int signalId, int cmp, int64_t threshold);
+// op 0 add, 1 sub, 2 mul, 3 div (by 0 gives 0). Every op computes b op c; a is only the result's signal id.
 Signal Signal_Arith(const SignalNetwork& net, int a, int op, int b, int c);
 std::vector<Signal> Signal_Filter(const SignalNetwork& net, int signalId);
 #endif

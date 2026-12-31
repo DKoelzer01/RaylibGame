@@ -16,6 +16,7 @@
 #include "netclient.h"
 #include "commandline.h"
 #include "player.h"
+#include "plots.h"
 #include "world.h"
 #include <raymath.h>
 #include <cmath>
@@ -40,6 +41,7 @@ struct State {
     long long stepped = 0;
     int correctionsAtStart = 0;
     bool skip = false;
+    Plot* craft = nullptr;                // (#5538) on its pad in the host's world
     Vector3 up{}, east{};                 // body-local
     DVec3 start{};                        // body-local: the spawn's feet (where the ride starts)
     int ride = 0, exitN = 0;              // steps sent so far: the ride's, the exit's (one a frame, as a game does)
@@ -82,6 +84,17 @@ static void BuildRide(ScenarioDef& s, bool rotFrame) {
         const Vector3 pole = fabsf(S.up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
         S.east = Vector3Normalize(Vector3CrossProduct(pole, S.up));
         S.start = b->toLocalD(S.p->position); // (the spawn's feet, body-local: the ride starts here)
+        // (#5538) The host takes a rider's pose only from a craft it knows: a flyable one with its seat where the ride starts.
+        const DVec3 seat = S.start + S.up * 5.0;
+        if (!b->plots) b->plots = std::make_unique<PlotSet>();
+        Plot* plot = b->plots->plotFor(seat.toFloat(), 0.0f, true);
+        if (!plot) { c.fail("no plot for the craft"); return true; }
+        const Vector3 at = plot->toPlot(seat);
+        const Int3 o{ (int)floorf(at.x / kCellSize) - 1, (int)floorf(at.y / kCellSize) - 1, (int)floorf(at.z / kCellSize) - 1 };
+        S.craft = plot;
+        c.check("the craft is built", plot->place(Part{ PartType::Cockpit, o, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::Guidance, { o.x + 4, o.y, o.z }, 0, 0 }) >= 0 &&
+                plot->place(Part{ PartType::RocketEngine, { o.x - 4, o.y, o.z }, 0, 0 }) >= 0);
         S.correctionsAtStart = S.cl.corrections;
         S.stepped = SimTick();
         return true;
@@ -118,6 +131,8 @@ static void BuildRide(ScenarioDef& s, bool rotFrame) {
         c.lt("the host's rider is at the client's at the end of the ride (m)", off, 0.05);
         c.gt("the host's rider rode the craft (m from the ride's start; 20 m ridden)", moved, 18.0);
         c.lt("corrections during the ride", S.cl.corrections - S.correctionsAtStart, 0.5);
+        // (#5538) The craft flew off: the exit below starts at rest in world space, and drifts back through the pad.
+        for (int i = 0; i < (int)S.craft->parts.size(); ++i) S.craft->remove(i);
         return true;
     });
     s.step("the rest gap: 30 ticks, no steps", 30.0, [](ScenarioCtx& c) {

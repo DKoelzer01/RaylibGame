@@ -1,6 +1,6 @@
 ---
 id: space.test-map-ring-bench
-title: The ring gate: what --test-ring checks
+title: "The ring gate: what --test-ring checks"
 kind: test-map
 area: space
 topics: [benches, ring, promotion, saves, regression]
@@ -8,12 +8,12 @@ sources: [src/space/ring_test.cpp:RingTest_Update, src/engine/ring.cpp, tools/re
 paths: [src/space/ring_test.cpp, src/engine/ring.cpp, src/engine/ring.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 coordinator-15 fact-check
 status: reviewed
 ---
-`--seed 42 --bench 3 --test-ring` (an `L` line of the opt-in `space` set in `tools/regression.sh`; needs this PC and
-the machine slot). `RingTest_Update` in `src/space/ring_test.cpp` is the only automated guard of `RingSystem`: no
-unit test and no scenario covers it. It prints `bench: ring gate: PASS/FAIL`.
+`--seed 42 --bench 3 --test-ring` (an `L` line of the opt-in `space` set in `tools/regression.sh`). `RingTest_Update`
+in `src/space/ring_test.cpp` is the main automated guard of `RingSystem`; `--test-smallbody` (`L`, src/space/main.cpp) also
+lands on a promoted ring rock. No unit test or scenario refers to `RingSystem`. The ring gate prints `bench: ring gate: PASS/FAIL`.
 
 What it checks, in order:
 - the system has a ring with at least 50,000 rocks;

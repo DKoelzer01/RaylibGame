@@ -1,5 +1,5 @@
 // net/inv-interest (#3700): another player's grave and the visiting caravan's stock go only to players near them. The game
-// hosts (--host; needs a GameNetworkingSockets build, else one SKIP check passes). A grave of "alice" and a caravan stand
+// hosts (--host; needs a GameNetworkingSockets build, else the run ends SKIP). A grave of "alice" and a caravan stand
 // sit on the far side of the body before bob joins: bob is sent no grave and no stock. Moved there, he gets both, and a
 // deal's new stock; moved away again, a further deal sends him nothing.
 #include "scenario.h"
@@ -63,8 +63,8 @@ SCENARIO("net/inv-interest") {
     s.step("a far grave and caravan, then bob joins", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) {
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {

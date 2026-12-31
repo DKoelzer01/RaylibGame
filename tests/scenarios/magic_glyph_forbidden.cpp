@@ -41,7 +41,6 @@ SCENARIO("magic/glyph-forbidden") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_MAGIC", "1" } };
-    s.needsRender = true;
     s.timeout = 90.0;
 
     s.step("circle at spawn, no animals", 30.0, [](ScenarioCtx& c) {

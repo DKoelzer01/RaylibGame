@@ -1,6 +1,7 @@
 #include "glyphs.h"
 
 #include <algorithm>
+#include <cmath>
 
 GlyphReading ReadGlyph(const std::vector<Stroke>& strokes, int tier) {
     GlyphReading r;
@@ -14,6 +15,71 @@ GlyphReading ReadGlyph(const std::vector<Stroke>& strokes, int tier) {
     r.dots = a.dots;
     r.precision = a.quality;
     return r;
+}
+
+std::vector<NetGlyphStroke> Glyph_Quantise(const std::vector<Stroke>& strokes) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const Stroke& s : strokes)
+        for (const Vector2& p : s) { x0 = std::min(x0, p.x); y0 = std::min(y0, p.y); x1 = std::max(x1, p.x); y1 = std::max(y1, p.y); }
+    // The whole 0..255 range, so a small drawing keeps its detail. One under 40 px stays as drawn: its ring is below the
+    // recogniser's 20 px minimum radius and must stay so.
+    const float extent = std::max(x1 - x0, y1 - y0);
+    const float scale = extent < 40.0f ? 1.0f : 255.0f / extent;
+    std::vector<NetGlyphStroke> out;
+    size_t total = 0;
+    for (const Stroke& s : strokes) {
+        NetGlyphStroke q;
+        for (const Vector2& p : s) {
+            const std::array<uint8_t, 2> g = { (uint8_t)std::clamp(std::lround((p.x - x0) * scale), 0L, 255L),
+                                               (uint8_t)std::clamp(std::lround((p.y - y0) * scale), 0L, 255L) };
+            if (q.empty() || q.back() != g) q.push_back(g);
+        }
+        if (q.empty()) continue;
+        total += q.size();
+        out.push_back(std::move(q));
+        if (out.size() == kNetGlyphMaxStrokes) break;
+    }
+    // Keep n points of a stroke, evenly spaced, both ends among them.
+    const auto thin = [](NetGlyphStroke& s, size_t n) {
+        if (s.size() <= n) return;
+        NetGlyphStroke t(n);
+        for (size_t i = 0; i < n; ++i) t[i] = s[i * (s.size() - 1) / (n - 1)];
+        s = std::move(t);
+    };
+    const size_t spare = kNetGlyphMaxPoints - 2 * kNetGlyphMaxStrokes; // (room for the two-point floor)
+    for (NetGlyphStroke& s : out) {
+        if (total > kNetGlyphMaxPoints) thin(s, std::max<size_t>(2, s.size() * spare / total));
+        thin(s, kNetGlyphMaxStrokePoints);
+    }
+    return out;
+}
+
+GlyphReading ReadGlyphWire(const std::vector<NetGlyphStroke>& strokes, int tier) {
+    std::vector<Stroke> drawn;
+    drawn.reserve(strokes.size());
+    for (const NetGlyphStroke& s : strokes) {
+        Stroke d;
+        d.reserve(s.size());
+        for (const auto& p : s) d.push_back({ (float)p[0], (float)p[1] });
+        drawn.push_back(std::move(d));
+    }
+    return ReadGlyph(drawn, tier);
+}
+
+uint8_t Glyph_SignCode(const std::string& sign) {
+    uint8_t code = 0;
+    for (const auto* band : { &SigilSigns(), &VerbSigns(), &ModifierSigns() })
+        for (const std::string& s : *band) { if (s == sign) return code; ++code; }
+    return 255;
+}
+
+std::string Glyph_SignName(uint8_t code) {
+    size_t i = code;
+    for (const auto* band : { &SigilSigns(), &VerbSigns(), &ModifierSigns() }) {
+        if (i < band->size()) return (*band)[i];
+        i -= band->size();
+    }
+    return "";
 }
 
 std::vector<std::string> Glyphs_Unlocked(const MagicPlayerState& me, int tier) {

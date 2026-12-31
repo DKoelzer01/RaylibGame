@@ -4,7 +4,7 @@ title: LOD selection and chunk streaming
 kind: subsystem
 area: terrain
 topics: [streaming, lod, jobs, performance]
-sources: [src/engine/world.cpp:UpdateLod, src/engine/world.cpp:CollectDesired, src/engine/world.cpp:RequestNode, src/engine/world.h:LodSettings, src/engine/terraingpu.cpp, "#258", "#294", "#295", "#296", "#1603", "#2723", "#2802", "decisions.md Terrain detail"]
+sources: [src/engine/world.cpp:UpdateLod, src/engine/world.cpp:CollectDesired, src/engine/world.cpp:RequestNode, src/engine/world.h:LodSettings, src/engine/terraingpu.cpp, "#258", "#294", "#295", "#296", "#1603", "#2723", "#2802", "decisions.md Terrain detail", src/engine/world.cpp:UpdateWater, "#4867"]
 paths: [src/engine/world.cpp, src/engine/world.h, src/engine/terraingpu.cpp]
 confidence: code-verified
 supersedes: []
@@ -41,3 +41,7 @@ preload). Switches: `terrain.switch-streaming`. Tests: `terrain.test-map-streami
 
 Do not add a blocking wait for chunks on the main thread, and do not remove the "keep until covered" rule to save
 memory: it is what prevents holes.
+
+**Water-cache sweep** (#4867, `UpdateWater`): dropping `waterCache` from chunks not drawn for 5 s walks only the chunks
+that hold one (`Chunk::setWaterCache` keeps the list), spread over `kSweepSlices` frames. Set the cache only through
+`setWaterCache`: a chunk missing from the list is never evicted.

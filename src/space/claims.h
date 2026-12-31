@@ -50,6 +50,9 @@ void Claims_MoveTeam(int from, int to);          // a team emptied into another 
 void Claims_SetAlly(int team, int other, bool on);
 bool Claims_Allows(int claimTeam, int team);     // the claim's own team, or one it allies with
 std::vector<int> Claims_AlliesOf(int team);
+// (#3839) May a moving load whose drive stands at `drive`, engaged by `team` (0: none recorded), move onto `at`? Unclaimed
+// ground and claims that team may build on: yes. Else only the claim of the team whose land the drive stands on.
+bool Claims_LoadMayEnter(const std::string& body, Vector3 drive, Vector3 at, int team);
 // Decay: the teams with a member online now keep their claims fresh; claims of teams away kClaimDecaySeconds go. Returns
 // the claims removed.
 int Claims_Update(const std::vector<int>& teamsOnline, int64_t now);
@@ -58,7 +61,7 @@ uint32_t Claims_Version();                       // bumps on every change (claim
 
 void Claims_Save(FILE* f);
 bool Claims_LoadLine(const char* tok, FILE* f);
-void Claims_LoadDone(); // (#3553) shift saved lastSeen by the offline gap, once
+void Claims_LoadDone(int64_t savedAt = 0); // (#3553) shift saved lastSeen by the time since savedAt (0: the newest lastSeen)
 
 // A client's mirror (NetMsg 41): what the map draws and the border near another team's claim.
 struct ClaimView { uint32_t id = 0; int team = 0; std::string teamName; uint32_t colour = 0; std::string body; Vector3 centre{}; float radius = 0.0f; bool ours = false, allowed = false; };

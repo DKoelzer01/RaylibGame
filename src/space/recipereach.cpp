@@ -94,6 +94,7 @@ RecipeReach RecipeReach_Compute(const ItemDB& db) {
         }
         fclose(f);
     }
+    out.seeds = have; // before loot: what a player can count on (toolreach.cpp)
     // (#939) World structures' loot (#164): what a ruin, wreck or dungeon holds is had from the world.
     std::set<std::string>& loot = out.loot;
     if (FILE* f = fopen("resources/data/loot.txt", "r")) {

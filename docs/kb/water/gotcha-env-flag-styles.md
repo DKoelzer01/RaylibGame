@@ -25,9 +25,8 @@ Several styles are in use; read the line before you set a value:
 Also: some names have no `RAYLIBGAME_` prefix (`FLUID_COLUMNS`, `FLUID_NOADVECT`; `FLUID_CPU` is gone with the GPU sim, #4907); a typo runs the default
 with no warning; most are read once at first use, so a later change does
 nothing. A scenario's `s.env` is applied after static init: a switch read at file scope (`FLUID_ADVECT_Q`,
-`RAYLIBGAME_STEADY_NET`, `RAYLIBGAME_CPU_LOD`, `RAYLIBGAME_CPU_FAR`, `RAYLIBGAME_CPU_SLOTS`)
-ignores it; set those in the process environment. `FLUID_COL_QUARTER` is read at file scope (`Pass::colPair`) and again
-on first use in `Substep`/`TickFused`, so setting it from a scenario half-applies it (pass 3 is skipped while `colPair`
-still records moves: column flows move nothing); set it only in the process environment.
+`RAYLIBGAME_CPU_LOD`, `RAYLIBGAME_CPU_FAR`, `RAYLIBGAME_CPU_SLOTS`)
+ignores it; set those in the process environment. `FLUID_COL_QUARTER` is read once at file scope, so a scenario's env
+is ignored.
 
 Do not move a read to file scope if a scenario must be able to set it: a function-local `static` reads it on first use.

@@ -942,7 +942,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         if (!field || !body->trees) { printf("bench: --test-progression needs the planet\n"); return -1; }
         inventory.clear();
         sentTo.clear(); refused = false;
-        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&) { Returned(to, item, amount, heat); };
+        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&, int64_t) { Returned(to, item, amount, heat); };
         QuestBook_SetTier(0);
         Factory::SetSpeed(60);
         home = body->toLocalOf(player.position, world.renderOrigin);

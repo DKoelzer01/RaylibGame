@@ -1,6 +1,6 @@
 ---
 id: ui-ux.recipe-onmessage-injection
-title: Recipe: unit-test netclient OnMessage headless — gNetRole defaults to Offline, no role setup
+title: "Recipe: unit-test netclient OnMessage headless — gNetRole defaults to Offline, no role setup"
 kind: recipe
 area: ui-ux
 topics: ["multiplayer", "testing", "netclient"]
@@ -22,9 +22,13 @@ status: draft
 **Why no role setup:** `gNetRole` is an inline global initialized to `NetRole::Offline` (src/engine/net.h).
 Everything in `OnMessage` behind `if (gNetRole != NetRole::Client) return;` is therefore skipped in a unit
 test, while mirror-field recording placed BEFORE that early return runs for any injected message — the
-same split as ui-ux.gotcha-inprocess-clients (in-process clients fill mirrors, do not apply world state).
+same split as ui-ux.gotcha-inprocess-clients, except the cases with no role check (e.g. FlareThrow; TerrainEdit and
+PlotEdit check `Host_Listening()` instead).
 
 **Corollary:** a new MsgX mirror field is only testable headless if its recording sits before the
-`gNetRole` check; recording after it would silently never run in tests. The existing netclient unit tests
+`gNetRole` check; recording after it only runs in a test that sets `gNetRole = NetRole::Client`. The existing netclient unit tests
 (the damage-mirror EXPECTs and the rest) live in the `#ifdef RAYLIBGAME_UNIT_TESTS` blocks at the end of
 netclient.cpp — new netclient unit tests go there, not in tests/unit.
+
+**To test the apply side:** set `gNetRole = NetRole::Client` for the injection and restore it afterwards. Example: the
+`TreePlants` case counts `c.treePlantMsgs` before the role check and changes `gTreePlants` only after it.

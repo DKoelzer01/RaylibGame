@@ -36,6 +36,7 @@ bool Ship::playerInRange(const Scene& world, Vector3 playerRender, float range) 
 
 void Ship::update(Scene& world, const PlayerInput& in, float dt) {
     thrusting = in.down(Act::Forward); // (draw: the engine glow)
+    engineLevel = 0.0f; // (#5257) set below when it thrusts; parked and returning early: off
     if (!spawned) return;
     PROFILE_FUNCTION();
     dt = std::min(dt, 0.1f);
@@ -110,6 +111,9 @@ void Ship::update(Scene& world, const PlayerInput& in, float dt) {
             }
         } else braking = true;
     }
+
+    const float push = Vector3Length(accel);
+    if (push > 0.0f) engineLevel = push > thrust * 1.5f ? 1.0f : 0.6f; // GUESS: cruise below boost
 
     Vector3 p = renderPos(world);
 

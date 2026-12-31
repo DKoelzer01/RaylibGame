@@ -83,6 +83,7 @@ struct RocketTelemetry {
 
 void Rocket_Init(Scene* world);                // ship_parts.txt; the world (for loading a rocket in flight)
 bool Rocket_Boarded();
+float Rocket_EngineLevel();                    // (#5257) the throttle of engines that are burning now, else 0
 // Time warp while coasting above the air (period / comma), dropping to 1x for burns and in the air.
 float Rocket_Warp();
 void Rocket_SetWarp(int level);    // 0 = 1x .. 6 = 100x (tests)

@@ -16,8 +16,8 @@ the home planet's (the planet that orbits nothing, else the first planet). It re
 (in the sandbox too, where the planet is a flat test plane) and on a world with no planet, so their water is
 bit-identical to before #1942. A computed scale is at least 0.01.
 
-The kernel gets `k = sqrt(scale)` per slot (`Grid::gRoot`): `G k k` drives momentum, `k` scales the
-levelling share.
+The kernel gets `k = sqrt(scale)` per slot (`Grid::gRoot`): `G k k` drives momentum. `k` alone scales the
+levelling share in the face rules (`faceFlow`), which run only with column flow off; column flow is the default.
 
 `RAYLIBGAME_FLUID_GSCALE=<s>` forces the scale on every body (tests: `fluid/mass-ledger-luna` uses 0.16650).
 
