@@ -467,7 +467,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     }
     r.nodes.resize((size_t)totalNodes);
     for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) {
-        Node& nd_ = r.nodes[nd];
+        auto& nd_ = r.nodes[nd];
         nd_.cell = (int32_t)nodeCell[nd]; nd_.run = nodeRun[nd];
         nd_.top = runs[nodeCell[nd]][nodeRun[nd]].top; nd_.bot = runs[nodeCell[nd]][nodeRun[nd]].bot;
         nd_.parent = nodeParent[nd]; nd_.flow = nodeFlow[nd];
