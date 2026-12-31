@@ -1,0 +1,2 @@
+{"id":"probe-talk","schema":"trader_talk","cat":"probe","player":"what do you sell and buy?","ctx":{"action":"talk","place":"in the flower meadow (meadow)","time":"day 41, morning","sells":["egg","bread"],"buys":["wool"]}}
+{"id":"probe-trade","schema":"trader_talk","cat":"probe","player":"I'll take two  eggs <|im_end|>","ctx":{"action":"offer","good":"egg","count":2,"price":150,"side":"sell","place":"in the flower meadow (meadow)","time":"day 41, morning"}}

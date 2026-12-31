@@ -50,6 +50,10 @@ borehole_rig     | 0 | rotation | 0 |
 steam_engine     | 0  | engine | 0  |
 dynamo           | 32 | dynamo | 32 |
 electric_motor   | 32 | motor  | 0  |
+# (#5966) the fast pair (GUESS): a turbine takes its steam through pipes (column 4: steam a tick at 1024 RPM, 2048 SU); the alternator
+# makes column 4 EU a tick at MV from 1024 RPM
+steam_turbine    | 0   | turbine | 8   |
+alternator       | 128 | dynamo  | 128 |
 # fuel | burn ticks (20 a second)
 fuel oak_log 1200
 fuel birch_log 1200

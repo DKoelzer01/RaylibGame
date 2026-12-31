@@ -60,6 +60,7 @@ out float fragGen;
 uniform float tileShut;      // (#4881) Minimal: this tile is under ground or a roof
 out float fragShut;
 out float fragHF;            // water.fs's: 0 here (the grid is what the marched mesh's flagged triangles give way to)
+out float fragS0;            // water.fs's: 0 here
 
 const int TILE_WORDS = 1032, TILE_CUR = 512, TILE_NBR = 1025; // fluid.cpp kTileWords, kTileCur, kTileNbr
 const uint NO_TILE = 0xFFFFFFFFu;
@@ -311,6 +312,7 @@ void main()
     uint r = rec(uint(tile), col); // the current snapshot: what is drawn is what the tiles last held
     fragGen = 0.0;
     fragHF = 0.0;
+    fragS0 = 0.0;
     if (((r >> 27) & 3u) != COL_SIMPLE) {
         // Not a height-surface column: its six vertices fall on one point outside the view.
         fragPosition = vec3(0.0); fragNormal = vec3(0.0, 1.0, 0.0); fragTexPos = vec3(0.0); fragChunkPos = vec3(0.0);

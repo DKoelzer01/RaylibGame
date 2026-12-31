@@ -1,0 +1,2 @@
+InventoryDelta's fresh field (#3906), until now always -1, carries the freshness of that plain item as the server holds it (by amount), and
+the client sets its copy's stacks to it; a joined player's food now ages on the server and arrives as rot through the same message.

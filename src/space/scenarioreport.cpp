@@ -234,8 +234,12 @@ int ScenarioReport_Main(int argc, char** argv) {
         return SpawnMoved(SpawnOf(r), base);
     };
 
-    std::vector<const J*> failed, passed;
-    for (const J& r : runs) (r.str("verdict") == "PASS" ? passed : failed).push_back(&r);
+    std::vector<const J*> failed, passed, skipped;
+    for (const J& r : runs) {
+        if (r.str("verdict") == "PASS") passed.push_back(&r);
+        else if (r.str("verdict") == "SKIP") skipped.push_back(&r);
+        else failed.push_back(&r);
+    }
 
     std::string h;
     h += "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Test report</title><style>"
@@ -250,7 +254,7 @@ int ScenarioReport_Main(int argc, char** argv) {
     int notCompared = 0; // (#4997) shots that became their baseline
     for (const J& r : runs) notCompared += (int)r.num("shots_not_compared");
     h += "<h1>Test report</h1><p class=muted>"+ std::string(when) + " &middot; " + std::to_string(runs.size()) + " runs: <span class=ok>" + std::to_string(passed.size()) +
-         " passed</span>, <span class=" + (failed.empty() ? "ok" : "bad") + ">" + std::to_string(failed.size()) + " failed</span>, <span class=" + (notCompared ? "warn" : "muted") + ">" + std::to_string(notCompared) + " shots recorded, not compared</span> &middot; build <code>" +
+         " passed</span>, <span class=" + (failed.empty() ? "ok" : "bad") + ">" + std::to_string(failed.size()) + " failed</span>, <span class=" + (skipped.empty() ? "muted" : "warn") + ">" + std::to_string(skipped.size()) + " skipped</span>, <span class=" + (notCompared ? "warn" : "muted") + ">" + std::to_string(notCompared) + " shots recorded, not compared</span> &middot; build <code>" +
          Html(runs[0].str("build")) + "</code></p>";
 
     auto checksTable = [&](const J& r, bool onlyFailed) {
@@ -334,6 +338,10 @@ int ScenarioReport_Main(int argc, char** argv) {
     }
     h += flaky.empty() ? "<p class=ok>None (a scenario needs two runs in the history to count).</p>" : "<div class=tbl><table><tr><th>Scenario</th><th>Pass rate</th><th></th></tr>" + flaky + "</table></div>";
 
+    h += "<h2>Skipped</h2>";
+    if (skipped.empty()) h += "<p class=muted>None.</p>";
+    for (const J* r : skipped)
+        h += "<div class=card><b class=warn>SKIP</b> <b>" + Html(r->str("scenario")) + "</b>" + (r->str("reason").empty() ? "" : "<p>" + Html(r->str("reason")) + "</p>") + "</div>";
     h += "<h2>Passed</h2>";
     for (const J* r : passed) {
         h += "<details class=card><summary><b class=ok>PASS</b> " + Html(r->str("scenario")) + (r->num("shots_not_compared") > 0 ? " <span class=warn>(" + Fmt(r->num("shots_not_compared")) + " recorded, not compared)</span>" : "") + " <span class=muted>" + Fmt(r->num("sim_seconds")) + " s sim, " +

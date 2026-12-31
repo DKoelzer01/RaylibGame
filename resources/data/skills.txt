@@ -401,6 +401,10 @@ xp firearms hit_firearms 4
 xp firearms kill_firearms 6
 xp thrown hit_thrown 4
 xp thrown kill_thrown 6
+# (#3675) Arcane: spell damage on creatures (SkillPlay_SpellHitEvents); one skill for every element, its tree comes with #2407.
+skill arcane "Arcane" combat
+xp arcane hit_arcane 4
+xp arcane kill_arcane 6
 perk steady_aim bows 1 1 10 "Steady Aim" "Bow damage +2% a rank"
 effect steady_aim bows_damage 0.02
 perk quick_draw bows 1 1 5 "Quick Draw" "Bows draw 3% faster a rank"
@@ -468,6 +472,10 @@ effect juggernaut armour_load -0.10
 synergy skirmisher knives_unarmed thrown 30 "Skirmisher" "Knife, unarmed and thrown damage +8%"
 effect skirmisher knives_unarmed_damage 0.08
 effect skirmisher thrown_damage 0.08
+# riposte_window is the seconds after a parry, riposte_bonus the extra damage of that one blade hit.
+synergy riposte blades shields 30 "Riposte" "After a parry, the next blade hit within 2 s does 25% more damage"
+effect riposte riposte_window 2.0
+effect riposte riposte_bonus 0.25
 
 # ---- Cooking (#3361): XP per food a campfire finishes for the player who started the cook (not charcoal, not belt-fed food). All numbers GUESS. ----
 skill cooking "Cooking"

@@ -1,0 +1,1 @@
+MachineAction carries centi (hundredths more, inserted into a chest, actions 1 and 8); MachineView carries the input slots' fractions (#1324).

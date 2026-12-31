@@ -1,0 +1,2 @@
+AssembleRequest (NetMsg 97): a joined player's assembly-window Assemble (class, head, handle and binding item ids), run by the host on the
+inventory it keeps (#5589). NetGuard kinds 104 to 112.
