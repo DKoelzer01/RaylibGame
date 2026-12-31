@@ -160,6 +160,23 @@ inline bool PondGroupTouchesBorder(const std::vector<uint8_t>& pondWater, const 
     return false;
 }
 
+// Carry each level a few nodes out: the ground then makes the shore, not a node's edge.
+// carryWet: a node takes a level only from a neighbour that is itself wet (was[m] > h[m]).
+inline void CarryLevels(std::vector<int32_t>& water, const std::vector<int32_t>& h, int n, bool carryWet) {
+    for (int pass = 0; pass < 3; ++pass) {
+        const std::vector<int32_t> was = water;
+        for (int j = 1; j + 1 < n; ++j)
+            for (int i = 1; i + 1 < n; ++i) {
+                const size_t k = (size_t)j * (size_t)n + (size_t)i;
+                if (was[k] != bakedfile::kNoLevel) continue;
+                int32_t level = bakedfile::kNoLevel;
+                for (size_t m : { k - 1, k + 1, k - (size_t)n, k + (size_t)n })
+                    if (was[m] != bakedfile::kNoLevel && (!carryWet || was[m] > h[m]) && (level == bakedfile::kNoLevel || was[m] < level)) level = was[m];
+                if (level != bakedfile::kNoLevel && h[k] > level - 1500) water[k] = level;
+            }
+    }
+}
+
 inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int64_t side) {
     OutGrid o;
     const int n = (int)(side / cell) + 1;
@@ -274,18 +291,9 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 }
             }
     }
-    for (int pass = 0; pass < 3; ++pass) { // carry each level a few nodes out: the ground then makes the shore, not a node's edge
-        const std::vector<int32_t> was = o.water;
-        for (int j = 1; j + 1 < n; ++j)
-            for (int i = 1; i + 1 < n; ++i) {
-                const size_t k = (size_t)j * n + i;
-                if (was[k] != bakedfile::kNoLevel) continue;
-                int32_t level = bakedfile::kNoLevel;
-                for (size_t m : { k - 1, k + 1, k - n, k + n })
-                    if (was[m] != bakedfile::kNoLevel && (level == bakedfile::kNoLevel || was[m] < level)) level = was[m];
-                if (level != bakedfile::kNoLevel && o.h[k] > level - 1500) { o.water[k] = level; }
-            }
-    }
+    const char* cv = getenv("RAYLIBGAME_CARRY_WET");
+    const bool carryWet = !cv || cv[0] != '0'; // default ON: a level is carried on only from a wet neighbour
+    CarryLevels(o.water, o.h, n, carryWet);
     // A side stream steps from node to node of 10 m, often over a corner, and the ground between can stand over the lower node's level but
     // under the upper one's: the water runs down over it. So on the line between two such nodes: the level between theirs, else the upper.
     // Ground over both levels stays dry: that is the ground's sill, not the drawing's.
