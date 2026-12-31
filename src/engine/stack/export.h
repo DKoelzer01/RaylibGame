@@ -102,11 +102,13 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
         const int pad = std::max(0, marginSteps) + 1;
         const int i0 = std::max(0, b[0] - pad), j0 = std::max(0, b[1] - pad);
         const int i1 = std::min(n - 1, b[2] + pad), j1 = std::min(n - 1, b[3] + pad);
-        std::vector<int32_t> fill(N, INT32_MAX);
+        const int w = i1 - i0 + 1; // fill is sized to this box, not the whole grid
+        auto atL = [&](int i, int j) -> size_t { return (size_t)(j - j0) * (size_t)w + (size_t)(i - i0); };
+        std::vector<int32_t> fill((size_t)w * (size_t)(j1 - j0 + 1), INT32_MAX);
         using Item = std::pair<int32_t, size_t>;
         std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
-        auto seed = [&](size_t k, int32_t v) {
-            if (v < fill[k]) { fill[k] = v; heap.push({ v, k }); }
+        auto seed = [&](size_t k, size_t lk, int32_t v) {
+            if (v < fill[lk]) { fill[lk] = v; heap.push({ v, k }); }
         };
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
@@ -114,16 +116,16 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
                 if (k >= pondWater.size() || pondWater[k]) continue;
                 // An outlet river's water level governs its seed, not the ring/sea ground height.
                 if (k < riverWater.size() && riverWater[k] && riverOutlet[k])
-                    seed(k, (k < water.size() && water[k] != bakedfile::kNoLevel) ? water[k] : h[k]);
+                    seed(k, atL(i, j), (k < water.size() && water[k] != bakedfile::kNoLevel) ? water[k] : h[k]);
                 else {
-                    if (i == i0 || i == i1 || j == j0 || j == j1) seed(k, h[k]);
-                    if (h[k] <= 0) seed(k, h[k]);
+                    if (i == i0 || i == i1 || j == j0 || j == j1) seed(k, atL(i, j), h[k]);
+                    if (h[k] <= 0) seed(k, atL(i, j), h[k]);
                 }
             }
         while (!heap.empty()) {
             const auto [v, k] = heap.top(); heap.pop();
-            if (v != fill[k]) continue;
             const int i = (int)(k % (size_t)n), j = (int)(k / (size_t)n);
+            if (v != fill[atL(i, j)]) continue;
             for (int dj2 = -1; dj2 <= 1; ++dj2)
                 for (int di2 = -1; di2 <= 1; ++di2) {
                     if (!di2 && !dj2) continue;
@@ -134,14 +136,14 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
                     if (m < pondWater.size() && pondWater[m] && m < pondGroup.size() && pondGroup[m] == gid
                         && m < water.size() && water[m] != bakedfile::kNoLevel)
                         cand = std::min(cand, water[m]);
-                    if (cand < fill[m]) { fill[m] = cand; heap.push({ cand, m }); }
+                    if (cand < fill[atL(ni, nj)]) { fill[atL(ni, nj)] = cand; heap.push({ cand, m }); }
                 }
         }
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
                 const size_t k = at(i, j);
-                if (k < pondWater.size() && pondWater[k] && k < pondGroup.size() && pondGroup[k] == gid && fill[k] != INT32_MAX)
-                    out[k] = fill[k];
+                if (k < pondWater.size() && pondWater[k] && k < pondGroup.size() && pondGroup[k] == gid && fill[atL(i, j)] != INT32_MAX)
+                    out[k] = fill[atL(i, j)];
             }
     }
     return out;
@@ -242,6 +244,12 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (cut > 300) o.water[k] = std::max(o.water[k], z + cut / 2);
             }
         }
+    // Groups whose pond-water nodes touch the grid border, worked out once over the border nodes only.
+    std::set<int32_t> borderGids;
+    for (int t = 0; t < n; ++t) {
+        for (const size_t k : { (size_t)t, (size_t)t * (size_t)n, (size_t)(n - 1) + (size_t)t * (size_t)n, (size_t)(n - 1) * (size_t)n + (size_t)t })
+            if (k < pondWater.size() && pondWater[k] && k < pondGroup.size()) borderGids.insert(pondGroup[k]);
+    }
     if (pondFill) {
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -258,7 +266,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 const size_t k = (size_t)j * n + i;
                 if (!pondWater[k]) continue;
                 const int32_t gid = pondGroup[k];
-                if (groupCount[gid] >= Lakes::kNodes || groupCut[gid] || PondGroupTouchesBorder(pondWater, pondGroup, gid, n)) {
+                if (groupCount[gid] >= Lakes::kNodes || groupCut[gid] || borderGids.count(gid)) {
                     if (pondLevelAt[k] > o.h[k]) o.water[k] = pondLevelAt[k]; // pond wins (old rule)
                 } else {
                     const int32_t level = std::min(pondLevelAt[k], fill[k]);
@@ -357,7 +365,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
         int64_t eligible = 0, big = 0, edgeCut = 0, vanished = 0;
         for (const auto& [gid, count] : groupCount) {
             const bool cut = groupCut.count(gid) && groupCut[gid];
-            const bool border = PondGroupTouchesBorder(pondWater, pondGroup, gid, n);
+            const bool border = borderGids.count(gid) != 0;
             if (cut || border) ++edgeCut;
             else if (count >= Lakes::kNodes) ++big;
             else {
@@ -370,7 +378,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
         printf("pond grid: pond-vs-river sides >500mm=%lld >1000mm=%lld >2000mm=%lld\n", (long long)rv500, (long long)rv1000, (long long)rv2000);
         printf("pond grid: eligible=%lld big-lake=%lld edge-cut=%lld pond-water nodes=%lld dried nodes=%lld vanished groups=%lld\n", (long long)eligible, (long long)big, (long long)edgeCut, (long long)pondNodes, (long long)driedNodes, (long long)vanished);
         for (const auto& [gid, count] : groupCount) {
-            if (count >= Lakes::kNodes || (groupCut.count(gid) && groupCut[gid]) || PondGroupTouchesBorder(pondWater, pondGroup, gid, n)) continue;
+            if (count >= Lakes::kNodes || (groupCut.count(gid) && groupCut[gid]) || borderGids.count(gid)) continue;
             // median pond level: the pond map's level for this group (25 m nodes share it per group construction, recompute median of pondLevelAt over its pond-water nodes)
             std::vector<int32_t> levels;
             for (size_t k = 0; k < N; ++k)
