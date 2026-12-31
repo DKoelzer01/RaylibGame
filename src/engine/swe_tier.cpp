@@ -1339,6 +1339,8 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
         for (int t : group) fall = fall || (mask.why(t) & WhyG2);
         if (!fall) {
             // (#6588 need-first) the need sets first, each whole or not at all, in tile order; then the rest of the group whole
+            for (int t : group) refusedT[t] = 1;
+            return; // diag: staging's no-fall path
             std::vector<uint8_t> seen(is3.size(), 0);
             for (int t : group) {
                 if (!mask.needs3D(t) || seen[t]) continue;
