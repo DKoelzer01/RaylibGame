@@ -32,10 +32,79 @@ const HistoryRegion* HistoryDb::Region(uint32_t id) const {
   return &regions_[id];
 }
 
+uint32_t HistoryDb::AddCulture(const HistoryCulture& culture) {
+  cultures_.push_back(culture);
+  return static_cast<uint32_t>(cultures_.size() - 1);
+}
+
+uint32_t HistoryDb::AddFaction(const HistoryFaction& faction) {
+  factions_.push_back(faction);
+  return static_cast<uint32_t>(factions_.size() - 1);
+}
+
+uint32_t HistoryDb::AddSite(const HistorySite& site) {
+  sites_.push_back(site);
+  return static_cast<uint32_t>(sites_.size() - 1);
+}
+
+uint32_t HistoryDb::AddFigure(const HistoryFigure& figure) {
+  figures_.push_back(figure);
+  return static_cast<uint32_t>(figures_.size() - 1);
+}
+
+uint32_t HistoryDb::AddFact(const HistoryFact& f) {
+  // Caller-supplied id is ignored: the id is the stable append index.
+  HistoryFact copy = f;
+  copy.id = static_cast<uint32_t>(facts_.size());
+  facts_.push_back(copy);
+  factTombstones_.push_back(0);
+  return copy.id;
+}
+
+const HistoryCulture* HistoryDb::Culture(uint32_t id) const {
+  if (id >= cultures_.size()) return nullptr;
+  return &cultures_[id];
+}
+
+const HistoryFaction* HistoryDb::Faction(uint32_t id) const {
+  if (id >= factions_.size()) return nullptr;
+  return &factions_[id];
+}
+
+const HistorySite* HistoryDb::Site(uint32_t id) const {
+  if (id >= sites_.size()) return nullptr;
+  return &sites_[id];
+}
+
+const HistoryFigure* HistoryDb::Figure(uint32_t id) const {
+  if (id >= figures_.size()) return nullptr;
+  return &figures_[id];
+}
+
+const HistoryFact* HistoryDb::Fact(uint32_t id) const {
+  if (id >= facts_.size()) return nullptr;
+  if (factTombstones_[id] != 0) return nullptr;
+  return &facts_[id];
+}
+
+bool HistoryDb::PruneFact(uint32_t id) {
+  // Tombstone only: never erase or renumber, so ids stay stable.
+  if (id >= facts_.size()) return false;
+  if (factTombstones_[id] != 0) return false;
+  factTombstones_[id] = 1;
+  return true;
+}
+
 size_t HistoryDb::RegionCount() const { return regions_.size(); }
+size_t HistoryDb::CultureCount() const { return cultures_.size(); }
+size_t HistoryDb::FactionCount() const { return factions_.size(); }
+size_t HistoryDb::SiteCount() const { return sites_.size(); }
+size_t HistoryDb::FigureCount() const { return figures_.size(); }
+size_t HistoryDb::FactCount() const { return facts_.size(); }  // Includes tombstones.
 
 uint64_t HistoryDb::ContentHash() const {
-  // FNV-1a 64 over regions only in this chunk; later chunks extend it.
+  // FNV-1a 64 over all entities in fixed order: regions, cultures, factions,
+  // sites, figures, facts. Fields in struct declaration order.
   uint64_t h = 14695981039346656037ull;
   for (const HistoryRegion& region : regions_) {
     HashU32(h, region.face);
@@ -52,6 +121,64 @@ uint64_t HistoryDb::ContentHash() const {
       HashU32(h, neighbour.region);
       HashI32(h, neighbour.travelCost);
     }
+  }
+  for (const HistoryCulture& culture : cultures_) {
+    HashU32(h, culture.nameGenerator);
+    for (int32_t v : culture.values) HashI32(h, v);
+    HashU32(h, culture.religion);
+    HashU32(h, culture.lawTable);
+    HashU32(h, culture.buildingStyle);
+    HashI32(h, culture.era);
+  }
+  for (const HistoryFaction& faction : factions_) {
+    HashU32(h, faction.culture);
+    HashI32(h, faction.kind);
+    HashU32(h, faction.capitalSite);
+    HashU32(h, faction.leaderFigure);
+    for (int32_t v : faction.goals) HashI32(h, v);
+    for (const HistoryRelation& relation : faction.relations) {
+      HashU32(h, relation.other);
+      HashI32(h, relation.value);
+    }
+    for (uint32_t fact : faction.grievanceFacts) HashU32(h, fact);
+    HashI32(h, faction.wealth);
+    HashI32(h, faction.strength);
+  }
+  for (const HistorySite& site : sites_) {
+    HashU32(h, site.region);
+    HashI32(h, site.kind);
+    HashU32(h, site.ownerFaction);
+    HashI32(h, site.population);
+    HashI32(h, site.prosperity);
+    HashI32(h, site.defence);
+    for (int32_t v : site.stock) HashI32(h, v);
+    HashI32(h, site.founded);
+    HashBool(h, site.ruined);
+    HashI32(h, site.era);
+  }
+  for (const HistoryFigure& figure : figures_) {
+    HashU32(h, figure.culture);
+    HashU32(h, figure.faction);
+    HashI32(h, figure.born);
+    HashI32(h, figure.died);
+    HashI32(h, figure.role);
+    for (int32_t v : figure.traits) HashI32(h, v);
+    HashBool(h, figure.notable);
+  }
+  for (size_t i = 0; i < facts_.size(); ++i) {
+    const HistoryFact& fact = facts_[i];
+    HashBool(h, factTombstones_[i] != 0);
+    HashU32(h, fact.id);
+    HashI32(h, fact.date);
+    HashI32(h, fact.kind);
+    for (uint32_t actor : fact.actors) HashU32(h, actor);
+    HashU32(h, fact.site);
+    HashU32(h, fact.region);
+    HashU32(h, fact.object);
+    HashI32(h, fact.magnitude);
+    HashU32(h, fact.causeFact);
+    HashI32(h, fact.era);
+    HashU32(h, fact.flags);
   }
   return h;
 }
@@ -102,6 +229,83 @@ TEST(HistoryDb, RegionHashIsDeterministic) {
   EXPECT_EQ(a.ContentHash(), b.ContentHash());
   HistoryDb changed = MakeDb(4);
   EXPECT_NE(a.ContentHash(), changed.ContentHash());
+}
+
+TEST(HistoryDb, AddAndLookupEveryEntity) {
+  HistoryDb db;
+  HistoryCulture culture;
+  culture.nameGenerator = 11;
+  culture.values[0] = -2; culture.values[5] = 9;
+  culture.religion = 3; culture.lawTable = 4; culture.buildingStyle = 5; culture.era = 6;
+  HistoryFaction faction;
+  faction.culture = 0; faction.kind = 2; faction.capitalSite = 1; faction.leaderFigure = 2;
+  faction.goals[1] = -3; faction.relations.push_back(HistoryRelation{1, 7});
+  faction.grievanceFacts.push_back(2); faction.wealth = 10; faction.strength = 20;
+  HistorySite site;
+  site.region = 1; site.kind = 3; site.ownerFaction = 0; site.population = 100;
+  site.prosperity = 40; site.defence = 9; site.stock[4] = 77; site.founded = 50;
+  site.ruined = true; site.era = 2;
+  HistoryFigure figure;
+  figure.culture = 0; figure.faction = 0; figure.born = 10; figure.died = 80;
+  figure.role = 4; figure.traits[3] = -1; figure.notable = true;
+  HistoryFact fact;
+  fact.id = 99; fact.date = 33; fact.kind = 5; fact.actors[2] = 6; fact.site = 1;
+  fact.region = 1; fact.object = 8; fact.magnitude = -4; fact.causeFact = 0;
+  fact.era = 1; fact.flags = kHistFactSecret;
+  EXPECT_EQ(db.AddCulture(culture), 0u);
+  EXPECT_EQ(db.AddFaction(faction), 0u);
+  EXPECT_EQ(db.AddSite(site), 0u);
+  EXPECT_EQ(db.AddFigure(figure), 0u);
+  EXPECT_EQ(db.AddFact(fact), 0u);
+  EXPECT_EQ(db.CultureCount(), 1u); EXPECT_EQ(db.FactionCount(), 1u);
+  EXPECT_EQ(db.SiteCount(), 1u); EXPECT_EQ(db.FigureCount(), 1u);
+  EXPECT_EQ(db.FactCount(), 1u);
+  const HistoryCulture* c = db.Culture(0); ASSERT_NE(c, nullptr);
+  EXPECT_EQ(c->nameGenerator, 11u); EXPECT_EQ(c->values[0], -2); EXPECT_EQ(c->values[5], 9);
+  EXPECT_EQ(c->religion, 3u); EXPECT_EQ(c->era, 6);
+  const HistoryFaction* f = db.Faction(0); ASSERT_NE(f, nullptr);
+  EXPECT_EQ(f->kind, 2); EXPECT_EQ(f->goals[1], -3); EXPECT_EQ(f->wealth, 10); EXPECT_EQ(f->strength, 20);
+  ASSERT_EQ(f->relations.size(), 1u); EXPECT_EQ(f->relations[0].value, 7);
+  const HistorySite* s = db.Site(0); ASSERT_NE(s, nullptr);
+  EXPECT_EQ(s->population, 100); EXPECT_EQ(s->stock[4], 77); EXPECT_TRUE(s->ruined);
+  const HistoryFigure* fig = db.Figure(0); ASSERT_NE(fig, nullptr);
+  EXPECT_EQ(fig->born, 10); EXPECT_EQ(fig->traits[3], -1); EXPECT_TRUE(fig->notable);
+  const HistoryFact* stored = db.Fact(0); ASSERT_NE(stored, nullptr);
+  EXPECT_EQ(stored->id, 0u); EXPECT_EQ(stored->date, 33); EXPECT_EQ(stored->actors[2], 6u);
+  EXPECT_EQ(stored->flags, kHistFactSecret);
+  EXPECT_EQ(db.Culture(7), nullptr);
+}
+
+TEST(HistoryDb, PrunedFactLeavesATombstoneAndIdsDoNotMove) {
+  HistoryDb db;
+  HistoryFact fact;
+  for (int i = 0; i < 3; ++i) { fact.date = 10 + i; EXPECT_EQ(db.AddFact(fact), static_cast<uint32_t>(i)); }
+  EXPECT_TRUE(db.PruneFact(1));
+  EXPECT_FALSE(db.PruneFact(1));
+  EXPECT_EQ(db.Fact(1), nullptr);
+  EXPECT_EQ(db.FactCount(), 3u);
+  EXPECT_EQ(db.AddFact(fact), 3u);
+  ASSERT_NE(db.Fact(0), nullptr); EXPECT_EQ(db.Fact(0)->date, 10);
+  ASSERT_NE(db.Fact(2), nullptr); EXPECT_EQ(db.Fact(2)->date, 12);
+  EXPECT_EQ(db.FactCount(), 4u);
+}
+
+TEST(HistoryDb, HashCoversAllEntitiesAndPruning) {
+  auto MakeDb = []() {
+    HistoryDb db;
+    HistoryRegion region; region.face = 2; region.fertility = 5; db.AddRegion(region);
+    HistoryCulture culture; culture.nameGenerator = 1; culture.values[0] = 3; db.AddCulture(culture);
+    HistoryFaction faction; faction.kind = 1; faction.wealth = 9; db.AddFaction(faction);
+    HistorySite site; site.population = 42; db.AddSite(site);
+    HistoryFigure figure; figure.born = 7; db.AddFigure(figure);
+    HistoryFact fact; fact.date = 20; fact.kind = 1; db.AddFact(fact);
+    return db;
+  };
+  HistoryDb a = MakeDb();
+  HistoryDb b = MakeDb();
+  EXPECT_EQ(a.ContentHash(), b.ContentHash());
+  EXPECT_TRUE(b.PruneFact(0));
+  EXPECT_NE(a.ContentHash(), b.ContentHash());
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
