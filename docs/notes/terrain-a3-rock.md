@@ -313,7 +313,7 @@ These three sites hold little of it. An all-shale valley would hold much more, s
 
 ### How the rule is read in 3D (`rock3d_bricks.h`, `Set::wall`; off = set 1's bytes)
 - **Across the river** (section 8, point 1) = straight away from the nearest place on the middle line. The 10 m rule is read on that way, in half metres; the first stretch of steep ground counts, as in 2D.
-- **40 m:** it counts only if it begins within the river's 40 m of point 5; no new number. What that leaves out, m2 in plan: to be read off the ground before the run (no wear in it).
+- **40 m:** it counts only if it begins within the river's 40 m of point 5; no new number. What it leaves out, m2 in plan, read off the ground without any wear [M]: **gorge 113 m2** (2,559 worked), **bend 0** (260), **chute 873** (4,040); with the 30 m of river worked above and below each site 346 (4,047), 0 (260) and 1,266 (8,050). At the bend the wall step has little ground to work on.
 - **Scree** goes cell by cell the steepest of eight ways, as set 1's blocks do; 2D has two. Its way has no limit, so tiles can agree only while it stays well under their halo of 76 m; the run gives the longest.
 - **No joint blocks:** by point 5 all rock that breaks is scree, in the river's rounds too, and what rests under flood level within 40 m is carried off. So with the wall step on, the rule of section 1 for blocks that stay in a chute is not used.
 
@@ -323,7 +323,15 @@ These three sites hold little of it. An all-shale valley would hold much more, s
 
 ### 2D against 3D on one section
 Chosen before it was worked out: gorge, metre 0, right (the first of section 8). Worked out: the bricks of that one bank for 6 m of river either way, more than the 5.3 m a sandstone bed may stand out, so the unworn sides hold nothing up at the section. **Not the site.**
-Result: not worked out yet.
+
+| Gorge, metre 0, right | 2D (`rock3d_wall.py ... section`) | 3D (`section` mode) |
+|---|---|---|
+| Wall only: roof (clear), upright in hard rock, strict | 1.5 m (2.2), 1.5 m | 2.0 m (2.5), 1.5 m |
+| **Both: roof (clear), upright in hard rock** | **3.5 m (3.2), 3.0 m** | **3.5 m (3.0), 3.0 m** |
+| First rock on the way out, 28 heights, 3D less 2D | - | wall only -0.26 to +0.20 m, both -0.31 to +0.20 m; mean size 0.11 m |
+| Scree lying, floating | 0, 0 | 0, 0 |
+
+So on this section the port does what the 2D sum does, within a cell. It is one section only: nothing is shown yet for the bend, the chute or how roofs join along the river.
 
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
