@@ -281,9 +281,8 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     // this with more banned outlets until no entry drains to an outlet above its ground.
     std::vector<int64_t> cost(n);
     std::vector<size_t> order;
-    // Bodies never touch each other: the body BFS and this search use the same span-overlap join,
-    // so a search seeded in one body stays in it. Rule A therefore re-runs only the bodies that
-    // had an outlet refused; other bodies keep their cost and parent, byte for byte.
+    // Rule A re-runs only the search-connected components of refused outlets; everything
+    // outside the scope keeps its cost and parent, byte for byte.
     auto dijkstra = [&](const std::vector<char>& banned, const std::vector<size_t>& seeds, const std::vector<char>& inScope) {
         std::priority_queue<std::pair<int64_t, size_t>, std::vector<std::pair<int64_t, size_t>>, std::greater<>> pq2;
         for (const size_t o : seeds) if (!banned[o]) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, o}); }
@@ -323,13 +322,31 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         for (const int o : r.outlets) seeds.push_back((size_t)o);
         dijkstra(banned, seeds, inScope);
     };
-    auto runSearchBodies = [&](const std::vector<char>& banned, const std::vector<int>& bodies) {
+    // Re-search only the search-connected component(s) of the given outlets: the search walks
+    // diagonally (bodies are only 4-connected), so a refusal can reach a neighbouring body.
+    // Connectivity uses the search's own edge test, so the scope is exactly what a full
+    // re-search could reach from those outlets.
+    auto runSearchScope = [&](const std::vector<char>& banned, const std::vector<int>& roots) {
         std::vector<char> inScope(n, 0);
-        std::vector<size_t> seeds;
-        for (const int b : bodies) {
-            for (const size_t c : bodyNodes[(size_t)b]) { inScope[c] = 1; r.parent[c] = -2; cost[c] = std::numeric_limits<int64_t>::max(); }
-            for (const int o : r.outlets) if (r.body[(size_t)o] == b) seeds.push_back((size_t)o);
+        std::queue<size_t> q;
+        for (const int root : roots) if (r.body[(size_t)root] >= 0 && !inScope[(size_t)root]) { inScope[(size_t)root] = 1; q.push((size_t)root); }
+        while (!q.empty()) {
+            const size_t c = q.front(); q.pop();
+            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dy) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+                const size_t t = idx(nx, ny);
+                if (inScope[t] || r.body[t] < 0) continue;
+                if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue;
+                if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
+                inScope[t] = 1; q.push(t);
+            }
         }
+        for (size_t c = 0; c < n; ++c) if (inScope[c]) { r.parent[c] = -2; cost[c] = std::numeric_limits<int64_t>::max(); }
+        std::vector<size_t> seeds;
+        for (const int o : r.outlets) if (inScope[(size_t)o]) seeds.push_back((size_t)o);
         dijkstra(banned, seeds, inScope);
     };
     // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
@@ -362,11 +379,8 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         }
         if (refuse.empty()) break;
         ++r.refusalRounds;
-        std::vector<int> affected;
-        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; if (r.body[(size_t)o] >= 0) affected.push_back(r.body[(size_t)o]); }
-        std::sort(affected.begin(), affected.end());
-        affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
-        runSearchBodies(banned, affected); // only the bodies with a refusal; the rest keep their result
+        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; }
+        runSearchScope(banned, refuse); // only the components with a refusal; the rest keep their result
     }
     rebuildOrder();
     for (const int e : r.entries) {
