@@ -1027,6 +1027,27 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+TEST_F(SaveTest, TeamNameFromSaveIsChecked) {
+    const std::string p = dir + "/teamname.txt";
+    Spit(p, "team 7 0xD04A2F bad\xE2\x80\x8Bname\n");
+    Teams_Reset();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "team");
+    Teams_Reset();
+    Spit(p, "team 8 0xD04A2F Pioneers\n");
+    f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "Pioneers");
+}
+
 // (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
 TEST_F(SaveTest, SlotCountAtTheIntLimitIsClamped) {
     const std::string p = dir + "/bigslot.txt";
