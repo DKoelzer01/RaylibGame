@@ -333,6 +333,41 @@ int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, co
     return credited;
 }
 
+int64_t PipeTankNet_UnitsForRoom(const PipeTank& tank, int64_t residue, int64_t roomLitres) {
+    const int64_t want = roomLitres * 1000 * kPipeTankFillUnitsPerCell - (tank.amount * kPipeTankFillUnitsPerCell + residue);
+    return want <= 0 ? 0 : (want + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl;
+}
+
+PipeTankPass PipeTankNet_RunPass(PipeTank& tank, int64_t& residue, int64_t intakeUnits, const std::vector<int>& roomLitres,
+                                 int outlets, PipeTankLedger* ledger) {
+    PipeTankPass pass;
+    tank.capacity = INT64_MAX / 1024; // a pass-through: throughput is not limited by the pipes' volume
+    const int64_t units = std::max<int64_t>(0, intakeUnits);
+    const int64_t total = tank.amount * kPipeTankFillUnitsPerCell + residue + units * kPipeTankCellUnitMl; // 1/255 ml
+    const int64_t avail = total / kPipeTankFillUnitsPerCell;                                                 // ml
+    int64_t roomSum = 0;
+    for (int r : roomLitres) roomSum += std::max(0, r);
+    const int64_t tanks = (int64_t)roomLitres.size();
+    const int64_t share = outlets > 0 ? avail * tanks / std::max<int64_t>(1, tanks + outlets) : avail;
+    PipeTankNetTick tick;
+    tick.pumpUnits = { units };
+    int64_t drawnMl = 0;
+    for (int r : roomLitres) {
+        const int64_t room = std::max(0, r);
+        const int64_t litres = roomSum > 0 ? std::min(room, share * room / roomSum / 1000) : 0;
+        pass.drawLitres.push_back((int)litres);
+        tick.drawMl.push_back(litres * 1000);
+        drawnMl += litres * 1000;
+    }
+    if (outlets > 0) {
+        const int64_t pour = (total - drawnMl * kPipeTankFillUnitsPerCell) / kPipeTankCellUnitMl;
+        for (int i = 0; i < outlets; ++i) pass.outletUnits.push_back(pour / outlets + (i < pour % outlets ? 1 : 0));
+    }
+    tick.outletUnits = pass.outletUnits;
+    PipeTankNet_ExchangeTick(tank, 0, residue, tick, ledger);
+    return pass;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
@@ -920,4 +955,43 @@ TEST(PipeTankNet, SingleDestinationCarriesAHugeAmountUnchanged) {
     EXPECT_EQ(rebuilt[0].tank.amount, INT64_MAX / 2 + 1);
 }
 
+TEST(PipeTankNet, PassesLoseNoFillUnit) { // (#3682) closed loop: taken == poured + drawn + held, every pass
+    for (int outlets : { 0, 1, 3, 7 }) {
+        for (int tanks : { 0, 1, 2 }) {
+            if (outlets == 0 && tanks == 0) continue;
+            PipeTank tank;
+            int64_t residue = 0, taken = 0, given = 0; // 1/255 ml
+            PipeTankLedger ledger;
+            for (int n = 0; n < 500; ++n) {
+                const int64_t units = 1 + (n * 977) % 8160;
+                std::vector<int> rooms;
+                for (int t = 0; t < tanks; ++t) rooms.push_back(100 + (n * 131 + t * 977) % 3900);
+                const PipeTankPass p = PipeTankNet_RunPass(tank, residue, units, rooms, outlets, &ledger);
+                taken += units * kPipeTankCellUnitMl;
+                for (int64_t u : p.outletUnits) given += u * kPipeTankCellUnitMl;
+                for (size_t t = 0; t < p.drawLitres.size(); ++t) {
+                    ASSERT_LE(p.drawLitres[t], rooms[t]);
+                    given += (int64_t)p.drawLitres[t] * 1000 * kPipeTankFillUnitsPerCell;
+                }
+                ASSERT_EQ(taken, given + tank.amount * kPipeTankFillUnitsPerCell + residue) << outlets << "/" << tanks << " pass " << n;
+                if (outlets > 0) {
+                    ASSERT_LT(tank.amount, 1000 * (tanks + 1) + 62);
+                }
+            }
+            ASSERT_LE(std::abs(ledger.pumped - taken / kPipeTankFillUnitsPerCell), 500); // ApplyIntake floors once a pass
+        }
+    }
+}
+
+TEST(PipeTankNet, TanksAloneFillToTheirRoom) { // (#3682)
+    PipeTank tank;
+    int64_t residue = 0;
+    const int64_t units = PipeTankNet_UnitsForRoom(tank, residue, 500);
+    EXPECT_EQ(units, 8160); // one water unit
+    const PipeTankPass p = PipeTankNet_RunPass(tank, residue, units, { 500 }, 0);
+    ASSERT_EQ(p.drawLitres.size(), 1u);
+    EXPECT_EQ(p.drawLitres[0], 500);
+    EXPECT_EQ(tank.amount, 0);
+    EXPECT_EQ(residue, 0);
+}
 #endif // RAYLIBGAME_UNIT_TESTS

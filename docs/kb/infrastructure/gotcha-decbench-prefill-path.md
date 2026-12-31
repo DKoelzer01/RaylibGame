@@ -15,4 +15,4 @@ llmrun decbench takes an optional --prefill flag with tokens, batched or both, d
 
 Llm_ForwardPrefill (src/engine/llm/llm_forward.cpp) also serves Llm_GenerateMasked, Llm_KvPrefixBuild and the llm_sched.cpp scheduler step (one call per prompt chunk), so decbench's default "tokens" mode does not time the path the engine serves. A decbench prefill number therefore describes only the mode that ran: the decbench line carries the timed path's number, and only "both" also prints decbench-batched.
 
-decbench also always runs kLlmPathTwin (integer SIMD dots; a pool only with --threads above 1). The game by default serves kLlmPathRef with no pool (RAYLIBGAME_LLM_ENGINE_POOL unset), so decbench tok/s is not the in-game speed.
+decbench also always runs kLlmPathTwin (integer SIMD dots; a pool only with --threads above 1). The game by default serves kLlmPathTwin with the shared pool (RAYLIBGAME_LLM_ENGINE_POOL unset or not "0"; "0" keeps kLlmPathRef with no pool), so decbench tok/s is still not the in-game speed.

@@ -1,0 +1,2 @@
+SkillSpend's perk may be "retrain:<skill id>" (#5648): a joined player's retraining manual, checked and applied by the host on its
+copy of the skills and inventory. No layout change.

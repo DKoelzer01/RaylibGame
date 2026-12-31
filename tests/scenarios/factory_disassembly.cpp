@@ -1,7 +1,8 @@
 // factory/disassembly (#1427 L7c): an LV assembler set to Disassemble, with the game's own data. In the sandbox, an LV
 // generator cabled to an LV assembler; its screen open, switched to Disassemble. Fed two basic circuits (LV: 50% back) and an
 // iron pickaxe (a composed tool, iron parts two tiers under LV: 100%), it gives back the circuits' direct inputs (the raw
-// steel plate as a fraction: two halves make one) and the pickaxe's raw materials (3 iron ingots, 2 planks, 2 fibre).
+// steel plate as a fraction: two halves make one) and the pickaxe's raw materials (3 iron ingots, 2 planks; its default
+// binding gives nothing).
 // A raw item (a steel plate) is refused. The recording shows the screen with each input's yield.
 #include "scenario.h"
 #include "buildtool.h"
@@ -106,7 +107,7 @@ SCENARIO("factory/disassembly") {
         if (left > 0 || ingots == 0 || c.t < 1.5) return false;
         c.eq("its iron head: 3 ingots (iron is two tiers under LV: 100%)", ingots, 3);
         c.eq("its wood handle: 2 planks", Count(v.outSlots, "oak_planks"), 2);
-        c.eq("its fibre binding: 2 fibre", Count(v.outSlots, "fibre"), 2);
+        c.eq("its default binding: no fibre", Count(v.outSlots, "fibre"), 0);
         Factory::Extract(bodyId, plot->id, asmPart);
         return true;
     });
@@ -119,7 +120,7 @@ SCENARIO("factory/disassembly") {
         Factory::Sync(c.world);
         MachineView v = View();
         if (phase == 0) {
-            if (!v.outSlots.empty() && (Count(v.outSlots, "iron_ingot") > 0 || Count(v.outSlots, "fibre") > 0)) return false; // (the extract first)
+            if (!v.outSlots.empty() && (Count(v.outSlots, "iron_ingot") > 0 || Count(v.outSlots, "oak_planks") > 0)) return false; // (the extract first)
             const std::string fresh = Composed_MakeData("iron");
             const int dur = Composed_Stats("tool_pickaxe", fresh).durability;
             Factory::Insert(bodyId, plot->id, asmPart, "basic_circuit", 2);
@@ -137,10 +138,9 @@ SCENARIO("factory/disassembly") {
             phase = 2;
             return false;
         }
-        if (left > 0 || Count(v.outSlots, "fibre") == 0) return false;
+        if (left > 0 || Count(v.outSlots, "oak_planks") == 0) return false;
         c.eq("half its 3 ingots: 1 whole (the half carried)", Count(v.outSlots, "iron_ingot"), 1);
         c.eq("half its 2 planks", Count(v.outSlots, "oak_planks"), 1);
-        c.eq("half its 2 fibre", Count(v.outSlots, "fibre"), 1);
         const double wallS = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count(); // wall-clock: a lost wakeup stalls real time, not sim time
         return c.check(TextFormat("no sim-clock stall (%.1f s wall, a lost wakeup costs 30 s)", wallS), wallS < 15.0);
     });
