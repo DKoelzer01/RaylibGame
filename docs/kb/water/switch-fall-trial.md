@@ -22,8 +22,9 @@ not below; the sheet's clear water comes over it there, rippled, and darkens fur
 the river's run showed as a thin line. Looked down on, the first metres have little white. Light and fog are worked out
 per vertex, so that the falls pass stays cheap. Up to 18 m from the eye (gone from 35 m) a fine grain breaks the streams
 up and a second, dimmer layer of streams shows 0.45 m behind them. Over the last 1.6 m above the pool the sheet churns
-into dense white. The sheet writes depth where it is drawn: contact shadows are worked out from depth after the water, and
-without it those of the lip's ground behind were painted over the sheet as a dotted dark line. The lip's path is rounded
+into dense white. The sheet writes its opacity into the frame's alpha (translucent coverage, as glass): contact shadows are worked
+out from depth after the water, and without it those of the lip's ground behind were painted over the sheet as a
+dotted dark line. The lip's path is rounded
 as water leaving at 2.2 m/s (`kTrialLipMps`). **Off:** today's sheet.
 
 **Tests that set it:** `world/s0-window-falls` sets `fallstrands::gTrialForce` for one off/on pair at the real fall and

@@ -131,7 +131,7 @@ void trialMain()
     float churn = smoothstep(0.15, 0.85, 1.0 - fragColor.g + 0.6 * (d - 0.5) + 0.35 * grain) * smoothstep(0.0, 0.5, side);
     white = mix(white, clamp(0.72 + 0.8 * (d - 0.5) + 0.7 * grain, 0.0, 1.0), churn);
     alpha = mix(alpha, max(alpha, 0.96), churn) * smoothstep(0.0, 0.06, fragColor.g);
-    if (alpha < 0.03) discard; // a gap: no blend, and no depth (waterfalls.cpp)
+    if (alpha < 0.004) discard; // a gap: no blend
     // looked down on, the lip is water, not a white band: from above the sheets' first metres, seen through and cut by
     // the lip columns' water, showed as hard-edged white panels. By the eye's height, not the sheet's normal: the
     // sheet's arc faces a camera in front of the lip too

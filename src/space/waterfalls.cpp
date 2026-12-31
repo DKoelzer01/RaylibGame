@@ -6,6 +6,7 @@
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
+#include "scenetarget.h"
 #include "s0sound.h"
 #include "s0surface.h"
 #include "s0terrain.h"
@@ -509,6 +510,7 @@ namespace {
                                        { v.flow, v.lipSpeed } });
             }
             vao = UploadTrial();
+            if (vao) SceneTarget_ClearCoverage(); // before the sheets write theirs (below)
         }
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
@@ -520,11 +522,13 @@ namespace {
                 rlEnableShader(shader.shader.id);
                 rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
                 rlEnableVertexArray(trialVao);
-                // the trial's sheet writes depth where it is drawn (its gaps are discarded): the frame's contact shadows are
-                // worked out from the depth afterwards, and else those of the lip's ground behind were painted over it
-                rlEnableDepthMask();
+                // the sheet writes its opacity into the frame's alpha, the translucent coverage (as glass does): contact
+                // shadows and AO are worked out from the depth afterwards, and without it those of the lip's ground behind
+                // were painted over the sheet as a dotted dark line
+                rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+                rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
                 rlDrawVertexArray((int)at, (int)(fall.end - at));
-                rlDisableDepthMask();
+                rlSetBlendMode(RL_BLEND_ALPHA);
                 rlDisableVertexArray();
                 rlBegin(RL_TRIANGLES);
                 at = fall.end;
