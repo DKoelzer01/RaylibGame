@@ -1627,7 +1627,6 @@ TEST(AudioPcmSource, UnderrunsMatchOnBothMixerPaths) {
 }
 #endif // RAYLIBGAME_UNIT_TESTS
 
-#ifdef RAYLIBGAME_UNIT_TESTS
 // ---- LOCAL ONLY (audio-integration, never PR'd): the v2 mixer rendered offline for listening clips. No device: the
 // voices' AudioStreams stay zeroed (raylib ignores calls on them). Everything up to the voice's gain, pan and pitch is the
 // game's own code; only raylib's final step (resample, pan law, sum) is redone here.
@@ -1650,6 +1649,7 @@ void Audio_OfflineBegin() {
     }
     steam = false;
     ready = true;
+    occlusionBudget.SetTimed(false); // no frame time to protect offline: the ray count cap only
 }
 bool Audio_OfflineFromFile(const char* name) { const int s = Audio_Sound(name); return s >= 0 && table[s].fromFile; }
 // Appends `frames` of the left channel (every voice here is centred). Returns the voices still active; *offCentre is set
@@ -1667,6 +1667,8 @@ int Audio_OfflineBlock(std::vector<float>& out, int frames, bool* offCentre) {
         }
     }
     mixer.update(now, dt);
+    occlusionBudget.BeginFrame(); // (#1020) each block has its own ray budget, as each game frame does
+    CastDueOcclusionRays(now);
     const size_t base = out.size();
     out.resize(base + frames, 0.0f);
     int active = 0;
@@ -1689,4 +1691,11 @@ int Audio_OfflineBlock(std::vector<float>& out, int frames, bool* offCentre) {
     }
     return active;
 }
-#endif
+void Audio_OfflineEnd() {
+    for (int v = 0; v < AudioMixer::kVoices; ++v) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); if (mixer.voice(v).active) mixer.release(v); }
+    worldScene.reset();
+    table.clear();
+    ready = false;
+    occlusionBudget.SetTimed(true);
+    occlusionBudget.BeginFrame();
+}

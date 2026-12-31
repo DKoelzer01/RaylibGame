@@ -199,6 +199,9 @@ TEST(AudioClips, Render) {
     }
     for (const char* n : { "hum_fire", "hum_steam", "hum_lv", "mech_press" })
         machines.push_back(Loop(n, n, AudioBus::Machines, MachineSound_WorkVolume(1.0f), 2.5, true, "older sound, now also on more machines"));
+    // Added since 12-21: the alternator hums as hum_mv (#5966), the gantry shaft clatters as mech_gears (#3839).
+    machines.push_back(Loop("hum_mv", "hum_mv", AudioBus::Machines, MachineSound_WorkVolume(1.0f), 2.5, true, "older sound, now also the alternator"));
+    machines.push_back(Loop("mech_gears", "mech_gears", AudioBus::Machines, MachineSound_WorkVolume(1.0f), 2.5, true, "older sound, now also the gantry shaft"));
     const std::pair<const char*, float> kCues[] = { { "machine_stall", 0.6f }, { "machine_click", 0.5f }, { "machine_done", 0.45f } };
     for (const auto& [n, vol] : kCues)
         machines.push_back(One(n, [n = n, vol = vol] { Audio_PlaySoundAt(Audio_Sound(n), kNear, AudioBus::Machines, AudioPriority::Normal, vol); }, "older state cue"));
