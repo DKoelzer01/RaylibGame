@@ -848,7 +848,7 @@ TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
                 for (const auto& p : spots) if (std::abs(p.first - i) <= 8 && std::abs(p.second - j) <= 8) near = true;
                 if (!near) spots.push_back({ i, j });
             }
-        int capped = 0, over1 = 0, over05 = 0;
+        int capped = 0, over1 = 0, over05 = 0, openBand = 0;
         float worst = 0.0f;
         for (const auto& [i, j] : spots) {
             const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
@@ -874,12 +874,19 @@ TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
                     const float readTop = t.floorM + (float)((double)t.naturalUm[(size_t)dj * 4 + di] * 1e-6);
                     const float diff = trueTop - readTop;
                     worst = std::max(worst, diff);
-                    if (diff > 1.0f) ++over1;
+                    if (diff > 1.0f) {
+                        ++over1;
+                        // The false band: layers over the read bed up to the true top. Open ones would let dug
+                        // water run into rock that is really there.
+                        const float readBed = t.floorM + (float)((double)t.bedUm[(size_t)dj * 4 + di] * 1e-6);
+                        for (int k = 0; k < t.nz; ++k)
+                            if (t.floorM + (float)k > readBed && t.floorM + (float)k <= trueTop && !t.rock.solid(di, dj, k)) { ++openBand; break; }
+                    }
                     if (diff > 0.5f) ++over05;
                 }
         }
-        printf("6351 seed %u: spots %zu, capped ring columns %d, over 1 m %d, over 0.5 m %d, worst %.2f m\n",
-               seed, spots.size(), capped, over1, over05, (double)worst);
+        printf("6351 seed %u: spots %zu, capped ring columns %d, over 1 m %d, over 0.5 m %d, worst %.2f m, open false band %d\n",
+               seed, spots.size(), capped, over1, over05, (double)worst, openBand);
         EXPECT_GE(over1, 1) << "seed " << seed << ": no ring column over 1 m off";
     }
 }
