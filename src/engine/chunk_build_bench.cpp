@@ -1,6 +1,7 @@
 // (#2516) Measurement only: what today's whole near-chunk build costs in the baked preview (export) world, where every
 // sample goes through BakedPreview::solid. Skipped unless RAYLIBGAME_CHUNK_BENCH names an export file (stacksim
-// --export). Build -O3 before believing a number.
+// --export). Build -O3 before believing a number. One "cb," line per near chunk (median ms of the runs) for the table;
+// the hash line per place covers every block sample and every mesh byte, to compare builds and the switch off.
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "bakedpreview.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -69,6 +71,10 @@ double Load() {
     if (FILE* f = fopen("/proc/loadavg", "r")) { if (fscanf(f, "%lf", &l) != 1) l = -1; fclose(f); }
     return l;
 }
+void Fnv(uint64_t& h, const void* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) { h ^= ((const uint8_t*)p)[i]; h *= 1099511628211ull; }
+}
+template <class T> void Fnv(uint64_t& h, const std::vector<T>& v) { if (!v.empty()) Fnv(h, v.data(), v.size() * sizeof(T)); }
 double Ms(std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
 }
@@ -77,7 +83,7 @@ double Ms(std::chrono::steady_clock::time_point from) {
 TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     const char* path = getenv("RAYLIBGAME_CHUNK_BENCH");
     if (!path) GTEST_SKIP() << "set RAYLIBGAME_CHUNK_BENCH=<export file>";
-    const int runs = getenv("RAYLIBGAME_CHUNK_BENCH_RUNS") ? atoi(getenv("RAYLIBGAME_CHUNK_BENCH_RUNS")) : 11;
+    const int runs = getenv("RAYLIBGAME_CHUNK_BENCH_RUNS") ? atoi(getenv("RAYLIBGAME_CHUNK_BENCH_RUNS")) : 15;
     std::string error;
     auto baked = BakedPreview::Load(path, error);
     ASSERT_TRUE(baked) << error;
@@ -89,7 +95,8 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     field.foliage = true;
     field.foliageSeed = seed ^ 0x7aee5u;
 
-    // The export holds no `broken` value, so the three massive places are three different faces, not measured grades.
+    // The export holds no `broken` value, so the three massive places are three different faces; with the rock detail on
+    // their `broken` is set by hand (quiet 0, mixed 500, broken 1000, the three cases of the evaluator).
     // The 2 m box of the seed 42 export has no massive rock, so they lie on the 5 m grid; "bedded5" shows what that changes.
     std::vector<Place> places;
     auto pick = [&](const char* name, bool massive, const Fine& grid, const Fine* skip) {
@@ -104,53 +111,86 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     pick("quiet", true, mid, &fine); pick("mixed", true, mid, &fine); pick("broken", true, mid, &fine);
     pick("bedded", false, fine, nullptr); pick("bedded5", false, mid, &fine);
 
-    // 16217's added time per 36^3 (block evaluator, band fill), by place name.
-    const double added[] = { 3.64, 6.82, 3.95, 1.72, 1.72 };
+    bool detail = false;
+#ifdef RAYLIBGAME_ROCK_DETAIL_HOOK
+    detail = gBakedPreviewRockDetail;
+#endif
     const TerrainDeltas deltas;
-    printf("chunkbench: file %s, seed 42, %d runs, load at start %.1f\n", path, runs, Load());
+    printf("chunkbench: file %s, seed 42, %d runs, rock detail %s, load at start %.1f\n", path, runs, detail ? "ON" : "off", Load());
     for (size_t n = 0; n < places.size(); ++n) {
         const Place& p = places[n];
+#ifdef RAYLIBGAME_ROCK_DETAIL_HOOK
+        gBakedPreviewRockBroken = n == 1 ? 500 : n == 2 ? 1000 : 0;
+#endif
         const Vector3 dir = baked->toDir(p.x, p.y, field.radius);
-        const Vector3 at = Vector3Scale(dir, field.radius + baked->ground(dir, field.radius));
-        const float size = NodeKey{ 0, 0, 0, 0 }.size();
-        // The level-0 chunks round the face's point that have a mesh: the near chunks that hold its surface.
+        const float ground = field.radius + baked->ground(dir, field.radius);
+        const Vector3 at = Vector3Scale(dir, ground), eye = Vector3Scale(dir, ground + 1.7f);
+        // Every level-0 chunk round the player: the game splits a node while the camera is closer than 2.5 x its size.
+        const float half = NodeKey{ 1, 0, 0, 0 }.size(), reach = 2.5f * half;
+        const int r = (int)(reach / half) + 1;
         std::vector<NodeKey> keys;
-        for (int z = -1; z <= 1; ++z)
-            for (int y = -1; y <= 1; ++y)
-                for (int x = -1; x <= 1; ++x) {
-                    ChunkMeshData out;
-                    out.key = { 0, (int)std::floor(at.x / size) + x, (int)std::floor(at.y / size) + y, (int)std::floor(at.z / size) + z };
-                    BuildChunkMesh(field, deltas, out);
-                    if (!out.positions.empty()) keys.push_back(out.key);
+        for (int z = -r; z <= r; ++z)
+            for (int y = -r; y <= r; ++y)
+                for (int x = -r; x <= r; ++x) {
+                    const NodeKey up = { 1, (int)std::floor(eye.x / half) + x, (int)std::floor(eye.y / half) + y, (int)std::floor(eye.z / half) + z };
+                    const Vector3 lo = up.origin(), hi = Vector3AddValue(lo, half);
+                    const Vector3 near = { std::clamp(eye.x, lo.x, hi.x), std::clamp(eye.y, lo.y, hi.y), std::clamp(eye.z, lo.z, hi.z) };
+                    if (Vector3Distance(eye, near) >= reach) continue;
+                    for (int c = 0; c < 8; ++c) keys.push_back({ 0, up.x * 2 + (c & 1), up.y * 2 + ((c >> 1) & 1), up.z * 2 + (c >> 2) });
                 }
-        ASSERT_FALSE(keys.empty()) << p.name;
-        std::vector<double> build, sample;
-        size_t vertices = 0;
-        for (int r = -1; r < runs; ++r) { // run -1 warms up
-            std::vector<double> ms, only;
-            vertices = 0;
-            for (const NodeKey& key : keys) {
+        const float size = NodeKey{ 0, 0, 0, 0 }.size();
+        const int cx = (int)std::floor(at.x / size), cy = (int)std::floor(at.y / size), cz = (int)std::floor(at.z / size);
+        std::vector<std::vector<double>> ms(keys.size());
+        std::vector<char> mesh(keys.size()), rock(keys.size());
+        uint64_t hash = 14695981039346656037ull;
+        size_t probes = 0, differ = 0, vertices = 0, probeVertices = 0;
+        for (int run = -1; run < runs; ++run) // run -1 warms up, hashes and counts
+            for (size_t k = 0; k < keys.size(); ++k) {
                 ChunkMeshData out;
-                out.key = key;
-                auto t0 = std::chrono::steady_clock::now();
+                out.key = keys[k];
+                const auto t0 = std::chrono::steady_clock::now();
                 BuildChunkMesh(field, deltas, out);
-                ms.push_back(Ms(t0));
-                vertices += out.positions.size();
-                const ChunkBlock b = ChunkBlockOf(key);
+                if (run >= 0) { ms[k].push_back(Ms(t0)); continue; }
+                const ChunkBlock b = ChunkBlockOf(keys[k]);
                 std::vector<float> base((size_t)b.E * b.E * b.E);
-                t0 = std::chrono::steady_clock::now();
                 field.baseDensityBlock(b.origin, b.stride, b.E, b.footprint, base.data());
-                only.push_back(Ms(t0));
+                Fnv(hash, base); Fnv(hash, out.positions); Fnv(hash, out.normals); Fnv(hash, out.colors); Fnv(hash, out.texcoords);
+                Fnv(hash, out.texcoords2); Fnv(hash, out.tangents); Fnv(hash, out.occlusion); Fnv(hash, out.matIds);
+                mesh[k] = !out.positions.empty();
+#ifdef RAYLIBGAME_ROCK_DETAIL_HOOK
+                if (detail) rock[k] = baked->solidBlock(b.origin, b.stride, b.E, b.footprint, field.radius, field.maxRadius() - field.radius, base.data()) > 0;
+#endif
+                if (!rock[k]) continue;
+                // The sky probe's up ray past the block reads single points (plain ground); the mesh has the detail.
+                const Vector3 lo = Vector3AddValue(b.origin, 0.0f), hi = Vector3AddValue(b.origin, (b.E - 1) * b.stride);
+                for (size_t v = 0; v + 2 < out.positions.size(); v += 3) {
+                    Vector3 q = Vector3Add(keys[k].origin(), { out.positions[v], out.positions[v + 1], out.positions[v + 2] });
+                    q = Vector3Add(q, Vector3Scale({ out.normals[v], out.normals[v + 1], out.normals[v + 2] }, 0.5f * b.stride));
+                    const Vector3 u = Vector3Normalize(q);
+                    bool any = false;
+                    for (float dist : { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f, 12.0f }) {
+                        const Vector3 s = Vector3Add(q, Vector3Scale(u, dist));
+                        if (s.x >= lo.x && s.y >= lo.y && s.z >= lo.z && s.x <= hi.x && s.y <= hi.y && s.z <= hi.z) continue;
+                        float d = 0.0f;
+                        field.baseDensityBlock(s, b.stride, 1, b.footprint, &d);
+                        ++probes;
+                        if ((d >= ISO_LEVEL) != (field.density(s, &deltas, b.footprint) >= ISO_LEVEL)) { ++differ; any = true; }
+                    }
+                    ++vertices; probeVertices += any;
+                }
             }
-            if (r < 0) continue;
-            build.push_back(Median(ms));
-            sample.push_back(Median(only));
+        size_t meshed = 0, marked = 0;
+        for (size_t k = 0; k < keys.size(); ++k) {
+            const NodeKey& key = keys[k];
+            const bool surface = std::abs(key.x - cx) <= 1 && std::abs(key.y - cy) <= 1 && std::abs(key.z - cz) <= 1 && mesh[k];
+            meshed += mesh[k]; marked += rock[k];
+            printf("cb,%s,%d,%d,%d,%d,%d,%d,%.4f\n", p.name, key.x, key.y, key.z, (int)mesh[k], (int)rock[k], (int)surface, Median(ms[k]));
         }
-        const double med = Median(build);
-        printf("chunkbench: %-6s at %.0f %.0f slope %.2f massive %d | chunks %zu, vertices %zu | build median %.2f ms (runs %.2f..%.2f), "
-               "of it samples %.2f ms | forecast added %.2f ms = %.1f%% | load %.1f\n",
-               p.name, p.x, p.y, p.slope, (int)p.massive, keys.size(), vertices, med, *std::min_element(build.begin(), build.end()),
-               *std::max_element(build.begin(), build.end()), Median(sample), added[n], 100.0 * added[n] / med, Load());
+        printf("chunkbench: %-7s at %.0f %.0f slope %.2f massive %d | near chunks %zu, with mesh %zu, with rock detail %zu | hash %016llx | load %.1f\n",
+               p.name, p.x, p.y, p.slope, (int)p.massive, keys.size(), meshed, marked, (unsigned long long)hash, Load());
+        if (detail)
+            printf("chunkbench: %-7s sky probe past the block: %zu of %zu points read differently on plain ground, at %zu of %zu vertices\n",
+                   p.name, differ, probes, probeVertices, vertices);
     }
     EXPECT_EQ(baked->generatorCallCount(), 0u);
 }
