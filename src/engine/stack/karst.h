@@ -49,6 +49,7 @@ struct KarstResult {
     int refusedOutlets = 0;              // outlets refused by rule A (level above an entry's ground)
     int refusalRounds = 0;               // search rounds rule A needed
     int edgeAboveGround = 0;             // entries still draining to a box-edge outlet above their ground
+    std::vector<char> bodyRefused;       // per body: rule A refused at least one outlet for it
     int solubleNodes = 0;
     std::vector<int32_t> roofZ, spanBot; // mm; -1 = no soluble metre in the scan; span: contiguous soluble run below roofZ
     int passableNodes = 0, underPressureNodes = 0;
@@ -390,6 +391,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     auto levelOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
     auto isEdge = [&](size_t c) { const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w); return x == 0 || y == 0 || x == w - 1 || y == hgt - 1; };
     auto entryNode = [&](int e) { return runs[(size_t)e].empty() ? (size_t)-1 : nodeId((size_t)e, entryRun[(size_t)e]); };
+    r.bodyRefused.assign((size_t)std::max(0, r.bodies), 0);
     std::vector<char> banned(totalNodes, 0);
     runSearchAll(banned);
     for (;;) {
@@ -406,7 +408,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 if (nodeParent[(size_t)root] != -1 || !outletIsNode[(size_t)root] || banned[(size_t)root] || isEdge(nodeCell[(size_t)root])) continue;
                 if (levelOf(nodeCell[(size_t)root]) > g.h[(size_t)e] && (bestOutlet < 0 || levelOf(nodeCell[(size_t)root]) > bestLevel || (levelOf(nodeCell[(size_t)root]) == bestLevel && root < bestOutlet))) { bestOutlet = root; bestLevel = levelOf(nodeCell[(size_t)root]); }
             }
-            if (bestOutlet >= 0) refuse.push_back((size_t)bestOutlet);
+            if (bestOutlet >= 0) { refuse.push_back((size_t)bestOutlet); if ((size_t)b < r.bodyRefused.size()) r.bodyRefused[(size_t)b] = 1; }
         }
         if (refuse.empty()) break;
         ++r.refusalRounds;
@@ -626,6 +628,29 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
         if (straight > 0) { const double ratio = (double)pathM / straight; largestRatio = std::max(largestRatio, ratio); if (ratio > 4.0) ++windingOver4; }
     }
     printf("karst: passages over 4x straight line %d, largest ratio %.2f\n", windingOver4, largestRatio);
+    { // Three longest relative detours: entry, outlet, straight line, passage, and whether rule A refused an outlet for the entry's body.
+        struct Top { double ratio; int e, outlet; double straight, pathM; };
+        std::vector<Top> tops;
+        for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size()) {
+            int64_t pathM = 0; int outlet = e;
+            for (int c = e; k.parent[(size_t)c] >= 0; c = k.parent[(size_t)c]) {
+                const int p = k.parent[(size_t)c];
+                pathM += (c % g.w != p % g.w && c / g.w != p / g.w) ? g.cell * 1414 / 1000 : g.cell;
+                outlet = p;
+            }
+            const double straight = std::hypot((double)(e % g.w - outlet % g.w), (double)(e / g.w - outlet / g.w)) * g.cell;
+            if (straight > 0) tops.push_back({(double)pathM / straight, e, outlet, straight, (double)pathM});
+        }
+        std::sort(tops.begin(), tops.end(), [](const Top& a, const Top& b) { return a.ratio > b.ratio; });
+        for (size_t i = 0; i < tops.size() && i < 3; ++i) {
+            const Top& t = tops[i];
+            const int b = (size_t)t.e < k.body.size() ? k.body[(size_t)t.e] : -1;
+            const bool refused = b >= 0 && (size_t)b < k.bodyRefused.size() && k.bodyRefused[(size_t)b];
+            printf("karst: top winding %zu: entry (%d,%d) outlet (%d,%d) straight %.0f m passage %.0f m ratio %.2f %s\n",
+                   i + 1, t.e % g.w, t.e / g.w, t.outlet % g.w, t.outlet / g.w, t.straight, t.pathM, t.ratio,
+                   refused ? "near outlet refused for this body" : "no refusal for this body (beds cut)");
+        }
+    }
     printf("karst: own %lld milli-m3/s, left at stream ends %lld\n", (long long)k.ownMilli, (long long)k.leftMilli);
     printf("karst: in %lld milli-m3/s\n", (long long)k.inMilli);
     printf("karst: out %lld milli-m3/s\n", (long long)k.outMilli);
