@@ -17,6 +17,7 @@ NONE = -2147483648
 HARD = {1: 1000, 2: 900, 3: 650, 4: 550, 5: 850, 6: 150}  # the game's rock numbers (the stack's + 1), rock.h
 NAME = {1: 'granite', 2: 'basalt', 3: 'sandstone', 4: 'limestone', 5: 'marble', 6: 'shale'}
 FLOOD = 10  # x bankfull: chosen, not measured
+CLEAR = 1.0  # m: the least clear height the river sites ask for
 RISE = FLOOD ** 0.6 - 1  # the flood's height over the water, in depths
 MASK = (1 << 64) - 1
 
@@ -284,12 +285,12 @@ def main():
         for side, s in (('L', 1), ('R', -1)):
             factor = min(2.0, max(.25, 1 + (rate[i] if side == 'R' else -rate[i])))
             edge, at, c, prof = bank(gr, x, y, -uy * s, ux * s, level)
-            ok = at is not None and 0 < c[0] <= flood
+            ok = at is not None and CLEAR <= c[0] <= flood
             hits[side].append(ok)
             text += ' | %s B %.2f edge %s top %s at %s %s %s' % (side, factor, edge, c and '+%.1f %s on %s' % c, at, 'HIT' if ok else '-', prof)
         print(text)
     n = len(hits['L'])
-    print('%s: %d places 10 m apart; shale top between water and flood: left %d, right %d, both %d' % (name, n, sum(hits['L']), sum(hits['R']), sum(p and q for p, q in zip(hits['L'], hits['R']))))
+    print('%s: %d places 10 m apart; shale top from %.0f m over the water to the flood: left %d, right %d, both %d' % (name, n, CLEAR, sum(hits['L']), sum(hits['R']), sum(p and q for p, q in zip(hits['L'], hits['R']))))
 
 
 if __name__ == '__main__':
