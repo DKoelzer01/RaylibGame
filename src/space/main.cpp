@@ -182,6 +182,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "s0spot.h"
 #include "s0world.h"
 #include "contraption.h"
+#include "rotationplot.h"
 #include "watersurface.h"
 #include "waterfield.h"
 #include "waterworks.h"
@@ -868,6 +869,7 @@ int main(int argc, char** argv)
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
     bool hostedHere = false;       // (#341) the menu's Host started a server process this game joined: stopped when we leave
+    bool benchContraption = false; // --test-contraption (#5967): piston and bearing drives over a host and a client (tools/test_contraption_2proc.sh)
     bool benchJoin = false;        // --test-join (with --join): the client side of the two-process test (tools/test_join.sh)
     int benchJoinPhase = 0;
     int swarmBots = 0; double swarmSoak = 60.0; // --bots N [--soak S] with --join (#348): N walking bots from this process, S seconds
@@ -1215,6 +1217,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "+connect_lobby" && i + 1 < argc) steamLobbyId = Steam_ParseConnectLobbyArg(argv[i + 1]); // (#323)
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
+        if (std::string(argv[i]) == "--test-contraption") benchContraption = true;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
         if (std::string(argv[i]) == "--bots" && i + 1 < argc) swarmBots = std::max(1, atoi(argv[i + 1]));
         if (std::string(argv[i]) == "--soak" && i + 1 < argc) swarmSoak = std::max(1.0, atof(argv[i + 1]));
@@ -14038,6 +14041,122 @@ int main(int argc, char** argv)
         // players, at least one of them moving (another client walking).
         // Starts in an idle world (after the world's edits are in, #776), then runs every frame (#2261): the walk streams the
         // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
+        // --test-contraption (#5967, with --host): place a piston row and a bearing row on the first Planetoid, feed
+        // both chests, then watch the drives move and land.
+        if (benchContraption && gameState == 1 && !loading && Host_Listening() && WorldIdle()) {
+            static bool placed = false;
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, std::array<int, 3>> lastSeen; // (netId, plot, anchor) -> (state, progress, moved)
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, bool> landedSeen;
+            static uint32_t finalPlot = 0; static int finalPiston = -1, finalBearing = -1;
+            Planetoid* body = nullptr;
+            for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { body = p; break; }
+            if (!placed && body && body->plots && body->field) {
+                const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+                if (pf) {
+                    const Vector3 dir = Vector3Normalize({ 1, 0.3f, 0 });
+                    Plot* plot = body->plots->plotFor(Vector3Scale(dir, pf->radius + pf->elevation(dir) + 0.05f), 0.0f, true);
+                    if (plot) {
+                        plot->place({ PartType::Piston, { 0, 2, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+                        plot->place({ PartType::Kiln, { 1, 2, 0 }, 0, 0 });
+                        const int chest1 = plot->place({ PartType::Chest, { 3, 2, 0 }, 0, 0 });
+                        plot->place({ PartType::Bearing, { 0, 5, 0 }, (uint8_t)RotationPlot_OrientFor({ 0, 1, 0 }), 0 });
+                        plot->place({ PartType::Kiln, { 0, 6, 0 }, 0, 0 });
+                        const int chest2 = plot->place({ PartType::Chest, { 2, 6, 0 }, 0, 0 });
+                        if (chest1 >= 0) Factory::Insert(body->id, plot->id, chest1, "iron_ingot", 40);
+                        if (chest2 >= 0) Factory::Insert(body->id, plot->id, chest2, "iron_ingot", 40);
+                        gContraptionSpeed = [plot](uint64_t, uint32_t, int drive, int& milli) {
+                            RotationPartMsg m; // a drive's own shaft axis may point either way along the plot's
+                            const bool ok = drive >= 0 && drive < (int)plot->parts.size() && RotationPlot_Describe(plot->parts[drive], drive, m);
+                            milli = 750 * (ok ? m.axisSign : 1); // milli-RPM
+                            return true;
+                        };
+                        placed = true; finalPlot = plot->id;
+                    }
+                }
+            }
+            if (placed) {
+                for (const Contraption& c : Contraption_All()) {
+                    const auto key = std::make_pair(c.netId, std::make_pair(c.plotId, c.anchor));
+                    const int moved = (c.state != kContraptionIdle || c.progress != 0 || !c.parts.empty()) ? 1 : 0;
+                    auto it = lastSeen.find(key);
+                    if (it == lastSeen.end() || it->second != std::array<int, 3>{ c.state, c.progress, moved }) {
+                        const bool landed = c.state == kContraptionIdle && it != lastSeen.end() && it->second[2];
+                        if (landed) landedSeen[key] = true;
+                        printf("contraption: host body %llu plot %u anchor %d state %d progress %d landed %d\n",
+                               (unsigned long long)c.netId, c.plotId, c.anchor, c.state, c.progress, (int)landed);
+                        lastSeen[key] = { c.state, c.progress, moved };
+                    }
+                }
+                bool bothIdle = !landedSeen.empty();
+                for (const auto& kv : lastSeen) {
+                    if (kv.second[0] != kContraptionIdle || kv.second[1] <= 0) bothIdle = false;
+                }
+                if (bothIdle && landedSeen.size() >= 2) {
+                    Planetoid* b = nullptr;
+                    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { b = p; break; }
+                    if (b && b->plots) for (auto& pl : b->plots->plots) if (pl->id == finalPlot) {
+                        for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                            if (pl->parts[i].type == PartType::Piston && finalPiston < 0) finalPiston = (int)pl->parts[i].type;
+                            if (pl->parts[i].type == PartType::Bearing && finalBearing < 0) finalBearing = (int)pl->parts[i].type;
+                        }
+                    }
+                    printf("contraption: host final plot %u piston %d bearing %d\n", finalPlot, finalPiston, finalBearing);
+                    gContraptionSpeed = nullptr;
+                    benchContraption = false;
+                }
+            }
+        }
+        // --test-contraption (#5967, with --join): drive the piston and bearing, then try to take the piston.
+        if (benchContraption && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing) {
+            static size_t logIdx = 0;
+            static bool drovePiston = false, droveBearing = false, removalTried = false, autoWalked = false;
+            static std::set<int> landedAnchors;
+            static int lastPartsRefused = -1; static uint32_t lastPartRefusedWhy = 0;
+            if (!gJoin.keepContraptionLog) gJoin.keepContraptionLog = true;
+            Planetoid* body = player.nearest;
+            Plot* plot = nullptr; int pistonIndex = -1, bearingIndex = -1;
+            if (body && body->plots) for (auto& pl : body->plots->plots) {
+                for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                    if (pl->parts[i].type == PartType::Piston && pistonIndex < 0) { pistonIndex = i; plot = pl.get(); }
+                    if (pl->parts[i].type == PartType::Bearing && bearingIndex < 0) { bearingIndex = i; if (!plot) plot = pl.get(); }
+                }
+                if (pistonIndex >= 0 && bearingIndex >= 0) break;
+            }
+            for (; logIdx < gJoin.contraptionLog.size(); ++logIdx) {
+                const MsgContraption& m = gJoin.contraptionLog[logIdx];
+                const bool landed = m.landed != 0;
+                if (landed) landedAnchors.insert((int)m.anchor);
+                printf("contraption: client body %llu plot %u anchor %d progress %d landed %d parts %d\n",
+                       (unsigned long long)m.body, m.plot, (int)m.anchor, (int)m.progress, (int)landed, (int)m.parts.size());
+            }
+            if (body && plot) {
+                if (pistonIndex >= 0 && !drovePiston) {
+                    NetClient_MachineAction(gJoin, body->netId, plot->id, pistonIndex, kMachineActDrive, std::string(), 0, 0, 0);
+                    drovePiston = true;
+                    if (!autoWalked && getenv("RAYLIBGAME_CONTRACTION_WALK") && getenv("RAYLIBGAME_CONTRACTION_WALK")[0] == '1') { player.autoWalk = true; autoWalked = true; }
+                }
+                if (bearingIndex >= 0 && !droveBearing) {
+                    NetClient_MachineAction(gJoin, body->netId, plot->id, bearingIndex, kMachineActDrive, std::string(), 0, 0, 0);
+                    droveBearing = true;
+                }
+                bool pistonMoving = false;
+                for (const MsgContraption& m : gJoin.contraptionLog) if ((int)m.anchor == pistonIndex && m.landed == 0 && m.progress > 0) pistonMoving = true;
+                if (pistonIndex >= 0 && pistonMoving && !removalTried) {
+                    NetClient_RequestPart(gJoin, *body, plot, {}, plot->parts[pistonIndex], true, pistonIndex);
+                    removalTried = true;
+                }
+            }
+            if (gJoin.partsRefused != lastPartsRefused || gJoin.partRefusedWhy != lastPartRefusedWhy) {
+                printf("contraption: client removal refused %d why %u\n", gJoin.partsRefused, gJoin.partRefusedWhy);
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy;
+            }
+            if (landedAnchors.size() >= 2 && plot) {
+                printf("contraption: client final plot %u\n", plot->id);
+                for (int i = 0; i < (int)plot->parts.size(); ++i)
+                    printf("contraption: client part %d type %d\n", i, (int)plot->parts[i].type);
+                benchContraption = false;
+            }
+        }
         if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved

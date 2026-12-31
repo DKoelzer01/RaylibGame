@@ -48,7 +48,7 @@ namespace {
         "--test-flow-meter", "--test-flow-sea", "--test-flow-shade", "--test-fluid-load", "--test-fluid-settle",
         "--test-fly", "--test-flycam", "--test-flyfollow", "--test-foundation", "--test-gamemode", "--test-gravity",
         "--test-headless", "--test-heat", "--test-hole", "--test-host", "--test-hotbar", "--test-hover", "--test-hunger",
-        "--test-idle-drift", "--test-interest", "--test-inv-cursor", "--test-inventory", "--test-join",
+        "--test-contraption", "--test-idle-drift", "--test-interest", "--test-inv-cursor", "--test-inventory", "--test-join",
         "--test-joined-items", "--test-lamps", "--test-leak", "--test-leak-parts", "--test-ledge", "--test-load-hold",
         "--test-machines", "--test-machine-stack", "--test-mantle", "--test-map", "--test-materials", "--test-menus",
         "--test-meteor", "--test-mine", "--test-moon", "--test-mp-bots", "--test-mp-menu", "--test-net",
