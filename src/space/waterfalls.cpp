@@ -519,17 +519,17 @@ namespace {
             if (vao) { // (#6033) this fall's sheet from the vertex array, then its foot band from the batch, in order
                 rlEnd();
                 rlDrawRenderBatchActive();
+                // the sheet writes its opacity into the frame's alpha, the translucent coverage (as glass does): contact
+                // shadows and AO are worked out from the depth afterwards, and without it those of the lip's ground behind
+                // were painted over the sheet as a dotted dark line. Before the binds: a change of blend mode drops them.
+                rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+                rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
                 rlEnableShader(shader.shader.id);
                 rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
                 rlEnableVertexArray(trialVao);
-                // the sheet writes its opacity into the frame's alpha, the translucent coverage (as glass does): contact
-                // shadows and AO are worked out from the depth afterwards, and without it those of the lip's ground behind
-                // were painted over the sheet as a dotted dark line
-                rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
-                rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
                 rlDrawVertexArray((int)at, (int)(fall.end - at));
-                rlSetBlendMode(RL_BLEND_ALPHA);
                 rlDisableVertexArray();
+                rlSetBlendMode(RL_BLEND_ALPHA);
                 rlBegin(RL_TRIANGLES);
                 at = fall.end;
             }
