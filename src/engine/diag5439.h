@@ -99,6 +99,14 @@ inline void PrintSummary() {
     printf("diag5439 [%s]: worst frame draw split: head(SyncGrassBlockers) %.2f, children %.2f, farSphere %.2f, setup %.2f, farUpdate %.2f, meshDirty %.2f (collect %.2f, buildSection %.2f, erase %.2f), Plot::draw %.2f, farTiles %.2f, terrain %.2f, unaccounted %.2f\n",
            runLabel, worst->drawHead, worst->drawChildren, worst->drawFarSphere, worst->drawSetup, worst->farUpdate, worst->meshTotal, worst->meshCollect, worst->meshBuild, worst->meshErase, worst->plotDraw, worst->drawFarTiles, worst->drawTerrain,
            worst->draw - (worst->drawHead + worst->drawChildren + worst->drawFarSphere + worst->drawSetup + worst->farUpdate + worst->meshTotal + worst->plotDraw + worst->drawFarTiles + worst->drawTerrain));
+    if (frameLimit > 0) {
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const Frame& f = frames[i];
+            printf("diag5439 [%s] frame #%zu: %.2f ms, Sync %.2f, factory-rest %.2f, draw %.2f (head %.2f, farUpdate %.2f, meshDirty %.2f [collect %.2f, build %.2f, erase %.2f], Plot::draw %.2f, unaccounted %.2f)\n",
+                   runLabel, i + 1, f.frame, f.sync, f.factoryRest, f.draw, f.drawHead, f.farUpdate, f.meshTotal, f.meshCollect, f.meshBuild, f.meshErase, f.plotDraw,
+                   f.draw - (f.drawHead + f.drawChildren + f.drawFarSphere + f.drawSetup + f.farUpdate + f.meshTotal + f.plotDraw + f.drawFarTiles + f.drawTerrain));
+        }
+    }
     printf("diag5439: first frame draw split: head %.2f, children %.2f, farSphere %.2f, setup %.2f, farUpdate %.2f, meshDirty %.2f (collect %.2f, buildSection %.2f, erase %.2f), Plot::draw %.2f, farTiles %.2f, terrain %.2f, unaccounted %.2f\n",
            first.drawHead, first.drawChildren, first.drawFarSphere, first.drawSetup, first.farUpdate, first.meshTotal, first.meshCollect, first.meshBuild, first.meshErase, first.plotDraw, first.drawFarTiles, first.drawTerrain,
            first.draw - (first.drawHead + first.drawChildren + first.drawFarSphere + first.drawSetup + first.farUpdate + first.meshTotal + first.plotDraw + first.drawFarTiles + first.drawTerrain));
