@@ -1,0 +1,1 @@
+Resync (NetMsg 91, empty, both directions): a joined player's terrain region checksum compare and per-region resync. A client sends it on /resync and on its own timer (10 minutes); the host's reply marks where the client starts holding live edits.

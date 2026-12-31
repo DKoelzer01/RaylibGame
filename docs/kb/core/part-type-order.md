@@ -19,7 +19,7 @@ What depends on the numbers:
 - **Network:** `NetPart::type` is the raw `uint8_t` (netproto.h); the host only refuses `type >= Count`
   (hostserver.cpp). A client does not check at all: its `NetMsg::PlotEdit` handler (netclient.cpp) casts
   `(PartType)e.part.type` and applies it, so only the equal `kNetProtocol` keeps both sides on one enum. Each new
-  type reserves and bumps `kNetProtocol`.
+  type adds a protocol file (`src/engine/protocol/`, `core.versioned-numbers`).
 - **Range predicates** in plots.h (`core.gotcha-part-range-predicates`).
 - **Saves: no longer.** Since save version 14 (#1881) the world file has a `part_palette` line of names
   (`PartSaveName`, the enum spelling); part lines still hold numbers, read through that palette

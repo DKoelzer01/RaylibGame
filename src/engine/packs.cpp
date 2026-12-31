@@ -68,7 +68,7 @@ bool Packs_LoadLine(PackTable& t, const char* tok, FILE* f) {
             return true;
         }
         const std::string retired = RetiredItem(id);
-        it->second.cells[i] = { retired.empty() ? std::string(id) : retired, centi, fresh };
+        it->second.cells[i] = { retired.empty() ? std::string(id) : retired, std::min<int64_t>(centi, Inventory::kMaxSavedCenti), fresh }; // (#3552)
         return true;
     }
     if (strcmp(tok, "pack_next") == 0) {
@@ -235,6 +235,14 @@ TEST_F(PacksTest, TwoPlayersWithCopiesShareOneContent) {
     EXPECT_TRUE(a.packTake(n, 0, 60));
     EXPECT_FALSE(b.packTake(n, 0, 60));
     EXPECT_EQ(Total("stone", { &a, &b }), 60.0);
+}
+
+// (#3552) A pack_cell count near 2^63 is clamped like a slot's.
+TEST_F(PacksTest, CellCountAtTheIntLimitIsClamped) {
+    PackTable back = Load("pack 1 0 -\npack_cell 1 0 stone 9223372036854775807 -1\npack_cell 1 1 stone 1234 -1\n");
+    ASSERT_EQ(back.packs.count(1u), 1u);
+    EXPECT_EQ(back.packs[1].cells[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(back.packs[1].cells[1].centi, 1234);
 }
 
 TEST_F(PacksTest, SaveAndReloadKeepsEveryCell) {

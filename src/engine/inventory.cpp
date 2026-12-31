@@ -341,6 +341,20 @@ void Inventory::spoil(int64_t dtTicks) { // (#3802)
     for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
         if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
 
+void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
+    for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
+}
+
+int64_t Inventory::freshOf(const std::string& id) const { // (#3906)
+    int64_t centi = 0, fresh = -1;
+    for (const InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id && s.freshLeft >= 0) { fresh = MixFresh(centi, fresh, s.centi, s.freshLeft); centi += s.centi; }
+    return fresh;
+}
+
+void Inventory::setFresh(const std::string& id, int64_t ticks) { // (#3906)
+    for (InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id) s.freshLeft = ticks;
+}
+
 double Inventory::addAmount(const std::string& id, double amount, float heat, bool credit, int64_t freshIn) {
     if (amount <= 0.0 || id.empty()) return 0.0;
     // (#3551) a corrupted record's count can arrive as ~2^63 / 100 (the slot-line read): count * 100

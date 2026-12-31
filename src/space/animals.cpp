@@ -1,4 +1,5 @@
 #include "fluid.h"
+#include "s0world.h" // (#6269) s0world::Query / s0spot::Sample for Ground()
 #include "factory.h"
 #include "animals.h"
 #include "creaturephys.h" // (#2787) mass, counter-magic data and pushes
@@ -15,6 +16,7 @@
 #include "damagenumbers.h"
 #include "melee.h"
 #include "creatures.h" // (#1223)
+#include "menace.h"    // (#3690) the cave menace director
 #include "settlers.h"   // (#3776 slice 1) Settler_GoalsFor: the settlement's beds, tables and workstations
 #include "elites.h"    // (#3355) Elites_Count: the saved elite id is kept within the table
 #include "elitefx.h"   // (#3355) Elite_StrikeStatus, Elite_Leech
@@ -214,6 +216,7 @@ struct Animal {
     double windUpAt = -1.0;      // an attack winding up since (simClock; #165), -1 none
     float windUpHeading = 0.0f;  // (#1227) its heading when the wind-up began: held until the strike
     float windLen = 0.5f; // (#3092) length of its running melee wind-up (a heavy one is longer): the avatar's arm rise follows it
+    bool charging = false; double lastCharge = -1e9; // (#3250) a horn charge under way (from windUpAt: the wind-up, then the rush); when the last one ended (simClock)
     Vector3 home{};              // (#1227) a cave creature's spawn floor (body-local): where it goes back to
     bool hasHome = false;
     StatusState status;          // (#1215) burn, chill, bleed, poison
@@ -315,6 +318,7 @@ namespace AiGrid {
     }
 }
 constexpr uint64_t kPlayerPercept = kPlayerSource; // (#1223) a player's id among a creature's percepts (| its session)
+std::map<uint32_t, Menace> gMenace; // (#3690) per player session; the host's alone, not saved
 int IndexOfNet(uint64_t id) { for (size_t i = 0; i < animals.size(); ++i) if (animals[i].netId == id) return (int)i; return -1; }
 // (#1223) Its faction: its creatures.txt row's; a plain animal is livestock (calm) or wild.
 int AnimalFaction(const Animal& a) {
@@ -329,8 +333,17 @@ int shieldBlocks = 0; // (#1227) hits a front shield took (tests)
 std::vector<MsgCreatureFx::Shot> fxShots;
 std::vector<uint32_t> fxEnded;
 std::vector<MsgCreatureFx::Event> fxEvents;
+// (#3690) A cave creature's alert call is its warning: captioned (important) where it is heard, on the host and a client.
+void CaveAlertCaption(const CreatureSpec& c, const std::string& name, CreatureEvent e, uint64_t bodyId, Vector3 pos) {
+    if (e != CreatureEvent::Alert || c.habitat != Habitat::Cave || !Menace_On()) return;
+    const Planetoid* b = Planetoid::find(bodyId);
+    if (!b) return;
+    const DVec3 at = b->toWorldD(DVec3(pos));
+    if ((at - Audio_GetListener().pos).length() < 45.0) Subtitles_Event("The " + name + " is agitated", true, &at, Audio_GetListener());
+}
 void FxEvent(const Animal& a, const CreatureSpec& c, CreatureEvent e, uint64_t bodyId, Vector3 pos) {
     Creature_Event(c, e, bodyId, pos); // here (sounds through gCreatureEvent)
+    CaveAlertCaption(c, species[a.species].name, e, bodyId, pos);
     if (gNetRole != NetRole::Host || fxEvents.size() >= 256) return;
     if (Planetoid* b = Planetoid::find(bodyId)) fxEvents.push_back({ a.netId, (uint8_t)e, (uint8_t)a.species, b->netId, DVec3(pos) });
 }
@@ -424,6 +437,13 @@ void FightLog(double t, const std::string& sp, uint64_t id, MoveKind k, float di
     fclose(f);
 }
 
+// The S0/generated water decision for Ground() (#6269): when s0world::Query answers, S0's own depth
+// (more than 0.3 m from bed to surface; a dry column's NaN surfM compares false) decides, by depth
+// alone -- underwater is false when the probe sits above S0's surface; otherwise the generated branch.
+bool GroundWaterBlocked(bool s0Answered, const s0spot::Sample& s0, bool generatedBlocked) {
+    if (s0Answered) return s0.surfM - s0.bedM > 0.3f;
+    return generatedBlocked;
+}
 // The surface point under a body-local direction, and whether an animal may stand there. The ground is the
 // density field (#223: the height map ignored the 3D band, crags, tors, digs and builds, so animals walked
 // through them): searched down from `above` metres over radius `ref` to `below` under it, in 0.25 m steps
@@ -456,8 +476,12 @@ bool Ground(const Planetoid& body, const PlanetField& pf, Vector3 dir, Vector3& 
     if (elevation < 0.3f) return false; // the sea
     if (pf.inlandWaterNear(dir, 0.0f)) {
         const float w = pf.waterElevation(dir);
-        if (w != PlanetField::kNoWater && w > elevation + 0.3f && Fluid::GeneratedWaterValid(body.id, Vector3Scale(dir, pf.radius + w - 0.2f)))
-            return false; // a river or pond deeper than 0.3 m (not one the simulation drained, #360)
+        if (w != PlanetField::kNoWater && w > elevation + 0.3f) {
+            const bool generatedBlocked = Fluid::GeneratedWaterValid(body.id, Vector3Scale(dir, pf.radius + w - 0.2f));
+            s0spot::Sample s0; // (#6269) probe at the generated level; S0 answers where it owns the column
+            if (GroundWaterBlocked(s0world::Query(body, Vector3Scale(dir, pf.radius + w - 0.2f), s0), s0, generatedBlocked))
+                return false; // a river or pond deeper than 0.3 m (not one the simulation drained, #360)
+        }
     }
     return true;
 }
@@ -1071,7 +1095,7 @@ void Animals_PathCancel(int owner) { if (gSearch.owner == owner) { gSearch.activ
 
 // ---------------------------------------------------------------------------------------------
 
-void Animals_Reset() { Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; pendingBlasts.clear(); } // (#902: the search held the old world's body)
+void Animals_Reset() { gMenace.clear(); Crit_Seed(0x5eed1234u); Animals_ResetCaveSpawns(); Projectiles_Reset(); animals.clear(); spawnedTiles.clear(); aimed = -1; gSearch.active = false; gSearch.body = nullptr; pendingBlasts.clear(); } // (#902: the search held the old world's body)
 int Animals_Count() { return (int)animals.size(); }
 Vector3 Animals_Position(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].pos.toFloat() : Vector3{ 0, 0, 0 }; }
 bool Animals_FrontHit(int i, Vector3 from) { // (#3433) host's e.fromFront for a joined hit: the same test MeleeFrame makes
@@ -1518,7 +1542,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
         if (e.species >= species.size()) continue;
         const CreatureSpec* cs = Creature_Spec(species[e.species].id);
         const Planetoid* b = Planetoid::findNet(e.body);
-        if (cs && b) Creature_Event(*cs, (CreatureEvent)e.kind, b->id, e.pos.toFloat());
+        if (cs && b) { Creature_Event(*cs, (CreatureEvent)e.kind, b->id, e.pos.toFloat()); CaveAlertCaption(*cs, species[e.species].name, (CreatureEvent)e.kind, b->id, e.pos.toFloat()); }
         else if (b && CreatureSound_PassiveVoice(species[e.species].id) && gCreatureEvent) // (#5255) wildlife has no row
             gCreatureEvent(species[e.species].id, (CreatureEvent)e.kind, b->id, e.pos.toFloat(), std::string());
     }
@@ -2008,6 +2032,19 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Noise_Emit(here->id, playerLocal, NoiseTune::kDig, simClock, kPlayerPercept);
         }
     }
+    // (#3690) Player noise with a cave creature near raises that player's menace.
+    for (const NoiseEvent& n : Noise_Recent(simClock)) {
+        if (n.counted || !(n.source & kPlayerPercept) || !Menace_On()) continue;
+        n.counted = true;
+        for (const Animal& a : animals) {
+            const CreatureSpec* c = Creature_Spec(species[a.species].id);
+            if (!c || c->habitat != Habitat::Cave || Vector3Distance(a.pos.toFloat(), n.pos) > MenaceTune::kReach) continue;
+            const Planetoid* b = BodyNamed(world, a.body);
+            if (!b || b->id != n.body) continue;
+            Menace_Noise(gMenace[(uint32_t)(n.source & ~kPlayerPercept)], n.loudness, simClock);
+            break;
+        }
+    }
     // Interest centres (#318): the local player and every other centre (other players on a server). Herds spawn and animals
     // are simulated around all of them; player-specific behaviour (fleeing the player, following food in hand, night
     // hunters, campfires) still looks at the local player only.
@@ -2373,6 +2410,15 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(Squad_Tokens(*cs, (int)mates.size()), busy);
             }
             a.squadDenied = bi.attackDenied;
+            if (Menace_On() && cs->habitat == Habitat::Cave) { // (#3690)
+                bi.cave = true;
+                bi.home = a.home;
+                for (const Tgt& t : targets) {
+                    if (t.body != body || !a.hasHome || Vector3Distance(selfPos, t.local) > MenaceTune::kReach) continue;
+                    auto m = gMenace.find(t.session);
+                    if (m != gMenace.end() && Menace_Withdrawing(m->second, simClock)) bi.withdraw = true;
+                }
+            }
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
             for (const NoiseEvent& n : Noise_Recent(simClock))
                 if (n.body == body->id && n.source != a.netId && Sense_Hears(*cs, Vector3Distance(n.pos, selfPos), n.loudness)) {
@@ -2384,17 +2430,20 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Brain_SeedPersonality(a.brain, *cs, a.netId); // (#3249) the individual's knobs, from its id (never saved)
             a.brain.forceMove = (int8_t)Creatures_ForceMove(s.id); // (#3267) debug: RAYLIBGAME_FORCE_MOVE
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
+            if (bo.warnStarted) FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos); // (#3690) the warning call
+            if (bo.mood == Mood::Withdraw && before != Mood::Withdraw) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos);
             a.lastBo = bo; a.lastDecideAt = simClock;
             if (bo.picked && bo.moveKind != MoveKind::Approach) {
                 ++gMovesPicked[(int)bo.moveKind]; // (#3092 tests)
                 FightLog(simClock, s.id, a.netId, bo.moveKind, pdist, a.brain.mem, a.health / s.health); // (#3092 tests)
             }
             if (bo.picked && Creatures_Reasons()) printf("creature %s %llu: pick %s\n", s.id.c_str(), (unsigned long long)a.netId, a.brain.reason); // (#3267) why (RAYLIBGAME_CREATURE_LOG)
-            } else { bo = a.lastBo; bo.windUpStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
+            } else { bo = a.lastBo; bo.windUpStarted = bo.warnStarted = bo.strike = false; bo.feint = bo.picked = false; ++gAiReused; } // (#1650) between decisions
             if (bo.mood == Mood::Idle && Rand01(a.rng) < step / 12.0f) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos); // (#1363) an idle call now and then (~12 s)
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
                 printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f pers %s\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health, Creature_Personality(*cs, a.netId).name.c_str()); }
-            if ((bo.mood == Mood::Alert || bo.mood == Mood::Chase) && (before == Mood::Idle || before == Mood::Sleep || before == Mood::Wander))
+            if ((bo.mood == Mood::Alert || bo.mood == Mood::Chase) && (before == Mood::Idle || before == Mood::Sleep || before == Mood::Wander)
+                && !(Menace_On() && cs->habitat == Habitat::Cave)) // (#3690) a cave creature's Alert call is its warning only
                 FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos);
             if (bo.mood == Mood::Flee || bo.mood == Mood::Retreat) { a.fleeTimer = std::max(a.fleeTimer, a.brain.timer); a.fleeFrom = bo.goal; a.fleeFromPlayer = false; }
             if ((bo.mood == Mood::Chase || bo.mood == Mood::Attack) && a.fleeTimer <= 0.0f) {
@@ -2419,7 +2468,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     // the drop (and its rattle) never started. Prey right under it (within its drop range sideways, 3 m of the
                     // floor) now sets it off as well: it feels the steps.
                     bool preyUnder = false;
-                    if (sameBody && preyIdx < 0) {
+                    if (sameBody && preyIdx < 0 && bo.mood != Mood::Withdraw) {
                         const Vector3 d = Vector3Subtract(tgLocal, a.clingFloor);
                         const float vert = Vector3DotProduct(d, aup);
                         preyUnder = Vector3Length(Vector3Subtract(d, Vector3Scale(aup, vert))) < cs->dropRange && fabsf(vert) < 3.0f;
@@ -2604,11 +2653,47 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     }
                 } else a.throwWindAt = -1.0;
             }
+            // (#3250) The horn charge (creatures.txt charge=): from mid range it stands, head down (the wind-up), then rushes straight
+            // along the heading it wound up on; a side step is the counter. It drives windUpAt, so whatever breaks off a wind-up
+            // (flight, a stagger, a knock) breaks off the charge, and a joined player gets it in the wind-up flag.
+            if (a.charging && a.windUpAt < 0.0) { a.charging = false; a.lastCharge = simClock; }
+            bool chargeStart = false, chargeHit = false;
+            if (cs && cs->charge > 0.0f && !goingTo && !ranged) {
+                if (!a.charging && a.windUpAt < 0.0 && huntDist >= cs->chargeMin && huntDist <= cs->charge && simClock - a.lastCharge >= cs->chargeCooldown &&
+                    (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied &&
+                    [&] { // the straight line to the target is free of build parts and rock (checked last: only when it would charge)
+                        const float tall = s.size.y * (0.6f + 0.4f * a.age), chest = tall * 0.8f;
+                        return !BlockedAlong(*body, curPos, huntAt, tall) &&
+                               Throw_LineClear(Vector3Add(curPos, Vector3Scale(Vector3Normalize(curPos), chest)), Vector3Add(huntAt, Vector3Scale(Vector3Normalize(huntAt), chest)),
+                                               [&](Vector3 p) { return body->densityAt(p); }, ISO_LEVEL);
+                    }()) {
+                    a.charging = chargeStart = true;
+                    a.heading = atan2f(Vector3DotProduct(toward, north), Vector3DotProduct(toward, east)); // aimed now, then held
+                    windUp = true; strike = false;
+                }
+                if (a.charging) {
+                    Motor_StartCooldown(a.brain.motor, simClock); // no bite or ram of the brain's under it
+                    if (!chargeStart) {
+                        windUp = strike = false;
+                        a.heading = a.windUpHeading;
+                        const double t = simClock - a.windUpAt - cs->chargeWindUp; // s into the rush (< 0: still winding up)
+                        speed = t < 0.0 ? 0.0f : cs->chargeSpeed;
+                        if (t >= 0.0) {
+                            const Vector3 ahead = Vector3Add(Vector3Scale(east, cosf(a.heading)), Vector3Scale(north, sinf(a.heading)));
+                            const bool passed = Vector3DotProduct(toward, ahead) < 0.0f;
+                            // over when it reaches the target, has run past it, or has run its length (GUESS: 1.5 x the trigger range)
+                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) { strike = chargeHit = true; speed = 0.0f; }
+                        }
+                    } else speed = 0.0f;
+                    steer = false;
+                }
+            }
             if (windUp) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
+                if (chargeStart) a.windLen = cs->chargeWindUp;
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
-                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
+                if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy || chargeStart ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
                 Subtitles_Event(s.name + " " + (cs && bo.heavy ? "raises its weapon high" : cs && !cs->sayWindup.empty() ? cs->sayWindup : std::string(s.night ? "lunges" : "lowers its head")), true, &at, Audio_GetListener()); } // (a remote player sees the wind-up in the animal's flags)
             }
@@ -2624,6 +2709,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (strike) {
                 a.windUpAt = -1.0;
                 a.lastBite = simClock;
+                if (chargeHit) { a.charging = false; a.lastCharge = simClock; } // (#3250)
                 // (#1227) A creature's strike lands only in front of it (within 75 degrees of where it faces, GUESS): with its
                 // facing held through the wind-up, stepping round it is the counter.
                 bool inFront = true;
@@ -2646,6 +2732,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     e.source = body->toWorldD(a.pos);
                     e.knockback = cs ? cs->knockback : s.night ? 3.0f : 6.0f; // a ram shoves harder than a bite
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
+                    if (chargeHit) e.knockback *= 1.5f; // (#3250) GUESS: a charge throws further than a standing ram
                     e.sourceId = a.netId;
                     e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
@@ -2735,6 +2822,14 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 speed = s.walk;
                 if (herdAway > 12.0f) { toward = Vector3Subtract(a.herdCentre, curPos); steer = true; } // back to the herd
             }
+        }
+        if (cs && (bo.mood == Mood::Warn || bo.mood == Mood::Withdraw)) { // (#3690) stands facing the player, or walks home
+            toward = Vector3Subtract(bo.goal, curPos);
+            steer = true;
+            speed = bo.move ? s.run : 0.0f;
+            a.state = bo.mood == Mood::Warn ? State::Hunt : State::Walk;
+            a.windUpAt = -1.0; a.fleeTimer = 0.0f;
+            if (bo.mood == Mood::Warn && (bo.target == 0 || (bo.target & kPlayerPercept))) a.heardPlayerAt = simClock; // a blind one keeps hold of who it warns
         }
         if (steer) {
             const float x = Vector3DotProduct(toward, east), y = Vector3DotProduct(toward, north);
@@ -2933,6 +3028,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // Blocked (water, a cliff, a wall): turn away; stuck a while, turn harder and pick a new activity.
             a.moveSpeed = 0.0f;
             a.stuckTime += step;
+            // (#3250) A blocked rush is over: no turn away (the charge would turn it back every step, facing off and twitching)
+            if (a.charging && a.windUpAt >= 0.0) { a.charging = false; a.windUpAt = -1.0; a.lastCharge = simClock; continue; }
             if (mr.closeHunt && a.stuckTime <= 4.0f) continue; // (#1717) close in on its prey: it stands facing it, no flip
             a.heading += PI * (0.6f + 0.6f * Rand01(a.rng)) * (a.stuckTime > 2.0f ? 1.5f : 1.0f);
             a.timer = 1.0f + Rand01(a.rng);
@@ -3562,7 +3659,8 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
         for (int k = 0; k < 5; ++k) box({ 0, bodyY + bodyH + 0.12f * sz.y, len * (0.3f - 0.15f * k) }, { sz.z * 0.08f, sz.y * 0.22f, len * 0.06f }, 180.0f - 20.0f, 0.0f, shade(s.head, 0.8f));
     // Neck and head: forward and up; down to the grass when grazing; a little bob while walking.
     // The neck hangs along -y from its base: a pitch of -125 deg points it forward and up, -55 forward and down.
-    const float neckPitch = grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
+    const bool lowered = s.horns && a.windUpAt >= 0.0; // (#3250) winding up or charging: head down, horns forward
+    const float neckPitch = lowered ? -65.0f : grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
     const Vector3 neckBase = { 0, bodyY + bodyH * 0.75f, len * 0.36f };
     const float neckLen = sz.y * (s.biped ? 0.35f : 0.5f);
     rlPushMatrix();
@@ -3570,7 +3668,7 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
     rlRotatef(neckPitch, 1, 0, 0);                 // the neck hangs "down" from its base, rotated up and forward
     DrawCubeB({ 0, -neckLen * 0.5f, 0 }, sz.z * 0.38f, neckLen, sz.z * 0.38f, shade(s.body, 0.97f));
     rlTranslatef(0, -neckLen, 0);
-    rlRotatef(-neckPitch + (grazing ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
+    rlRotatef(-neckPitch + (grazing || lowered ? 40.0f : 0.0f), 1, 0, 0); // the head held level (nose down when grazing)
     const float hs = std::min(sz.y, sz.z) * (s.biped ? 0.5f : 0.55f);
     const Color headC = shade(s.head, 1.0f);
     DrawCubeB({ 0, 0, hs * 0.25f }, hs * 0.8f, hs * 0.85f, hs * 1.05f, headC);
@@ -3790,6 +3888,16 @@ void Animals_SubmitArt(Scene& world) {
             legs::Solve(a.netId, lay, LegInput(a, s, bodies[a.body], v, world.camera.position), ik);
             legs::ApplyToRig(m, local, ik, loco);
             local = MatrixMultiply(local, ik.figure);
+        }
+        // (#3250) A horned animal winding up or charging: its neck pitched down (horns forward); standing, it paws the ground.
+        // On a client too (the wind-up is in the animal's net flags). GUESS: 70 degrees, the pawing 12 rad/s up to 35 degrees.
+        if (s.horns && a.windUpAt >= 0.0 && loco.local.size() == m.nodes.size()) {
+            auto pitch = [&](const char* node, float rad) {
+                const int n = m.nodeIndex(node);
+                if (n >= 0) loco.local[n].r = QuaternionMultiply(loco.local[n].r, QuaternionFromAxisAngle({ 1, 0, 0 }, rad));
+            };
+            pitch("neck", 70.0f * DEG2RAD);
+            if (a.moveSpeed < 0.5f) pitch("legFR", 35.0f * DEG2RAD * std::max(0.0f, sinf(t * 12.0f)));
         }
         ArtTint tint;
         if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours
@@ -4073,11 +4181,17 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     { char x[80]; snprintf(x, sizeof x, "type=%d source=%llu raw=%.2f session=%u", (int)e.type, (unsigned long long)e.sourceId, e.amount, (unsigned)player); TraceHit(a, "Animals_HitNetEvent", damage, a.health - damage, x); }
     a.health -= damage;
     Contribute(a, player, false, damage); // (#3421)
+    if (const CreatureSpec* cs = Creature_Spec(species[a.species].id)) {
+        // (#5656) A creature: its brain hears who hit it (the joined player) and decides, like Animals_Hit.
+        a.hurtPending = true; a.hurtBy = kPlayerPercept | player; a.hurtFrom = a.pos.toFloat();
+        FxEvent(a, *cs, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat());
+    } else {
     WildEvent(a, CreatureEvent::Hurt, BodyIdOf(a.body), a.pos.toFloat()); // (#5255)
     a.fleeTimer = !species[a.species].hostile || a.health < 0.35f * species[a.species].health ? 5.0f : 0.0f;
     if (species[a.species].hostile && a.fleeTimer <= 0.0f) a.angryUntil = WorldTime() + 20.0;
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
     a.state = State::Flee;
+    }
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
     return false;
 }
@@ -4484,6 +4598,55 @@ TEST(AnimalLoot, HitNetEventRemembersTheHitter) {
     ASSERT_EQ((int)animals.size(), 1);
     EXPECT_EQ(animals[0].hitSession, 9u);
     EXPECT_FALSE(animals[0].hitLocal);
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#5656) A joined player's hit on a surviving creature with a spec reaches its brain: hurtPending, the hitter's
+// session, and one Hurt event. Before the fix Animals_HitNetEvent always took the plain-animal path.
+TEST(AnimalLoot, HitNetEventAlertsBrainDrivenCreature) {
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    ASSERT_NE(Creature_Spec(species[thorn].id), nullptr);
+    animals.clear();
+    { Animal a; a.species = thorn; a.health = 1000.0f; a.netId = 8003; animals.push_back(a); }
+    auto previous = gCreatureEvent;
+    int hurts = 0;
+    gCreatureEvent = [&](const std::string&, CreatureEvent e, uint64_t, Vector3, const std::string&) {
+        if (e == CreatureEvent::Hurt) ++hurts;
+    };
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8003, e, drops, true, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_TRUE(animals[0].hurtPending);
+    EXPECT_EQ(animals[0].hurtBy, kPlayerPercept | 9u);
+    EXPECT_EQ(hurts, 1);
+    gCreatureEvent = previous;
+    gAnimalTargets.clear();
+    pendingBlasts.clear();
+    animals.clear();
+}
+
+// (#5656) A species without a spec keeps the old behaviour on a joined player's hit: no hurtPending, it flees.
+TEST(AnimalLoot, HitNetEventPlainAnimalStillFlees) {
+    LoadSpecies();
+    const int wool = SpeciesIndex("woolback");
+    ASSERT_GE(wool, 0);
+    ASSERT_EQ(Creature_Spec(species[wool].id), nullptr);
+    animals.clear();
+    { Animal a; a.species = wool; a.health = 100.0f; a.netId = 8004; animals.push_back(a); }
+    DamageEvent e;
+    e.amount = 1.0f;
+    std::vector<std::pair<std::string, int>> drops;
+    EXPECT_FALSE(Animals_HitNetEvent(8004, e, drops, true, nullptr, 9));
+    ASSERT_EQ((int)animals.size(), 1);
+    EXPECT_FALSE(animals[0].hurtPending);
+    EXPECT_EQ(animals[0].state, State::Flee);
+    EXPECT_TRUE(animals[0].fleeFromPlayer);
     gAnimalTargets.clear();
     pendingBlasts.clear();
     animals.clear();
@@ -5508,6 +5671,20 @@ TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
     animals.clear();
     inventory.clear();
 }
+TEST(AnimalGround, S0AnswerDecidesWaterBlocking) { // (#6269) S0's depth decides where it answers; else the generated branch
+    s0spot::Sample deep; deep.underwater = true; deep.surfM = 5.0f; deep.bedM = 1.0f;
+    EXPECT_TRUE(GroundWaterBlocked(true, deep, false)) << "S0 deep blocks even when generated says open";
+    s0spot::Sample shallow; shallow.underwater = true; shallow.surfM = 1.2f; shallow.bedM = 1.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, shallow, true)) << "S0 shallow (0.2 m) allows even when generated says blocked";
+    s0spot::Sample dry; dry.underwater = false; dry.surfM = NAN; dry.bedM = 0.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, dry, true)) << "S0 dry (NaN surface) allows even when generated says blocked";
+    s0spot::Sample aboveSurf; aboveSurf.underwater = false; aboveSurf.surfM = 3.5f; aboveSurf.bedM = 1.0f;
+    EXPECT_TRUE(GroundWaterBlocked(true, aboveSurf, false)) << "S0 depth 2.5 m blocks even when probe is above its surface (underwater=false)";
+    s0spot::Sample edge; edge.underwater = true; edge.surfM = 1.3f; edge.bedM = 1.0f;
+    EXPECT_FALSE(GroundWaterBlocked(true, edge, true)) << "depth exactly 0.3 m is not deeper than 0.3 m";
+    EXPECT_TRUE(GroundWaterBlocked(false, deep, true)) << "no S0 answer: generated blocked decides";
+    EXPECT_FALSE(GroundWaterBlocked(false, deep, false)) << "no S0 answer: generated open decides";
+}
 #endif
 bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
     if (i < 0 || i >= (int)animals.size()) return false;
@@ -5517,6 +5694,7 @@ bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {
     return true;
 }
 // (#1216 tests) A training dummy: the animal held at `pos` (body-local, on the ground) facing `face` (body-local), at rest.
+void Animals_TestSetHome(int i, Vector3 home) { if (i >= 0 && i < (int)animals.size()) { animals[i].home = home; animals[i].hasHome = true; } }
 void Animals_TestPin(int i, Vector3 pos, Vector3 face) {
     if (i < 0 || i >= (int)animals.size()) return;
     Animal& a = animals[i];

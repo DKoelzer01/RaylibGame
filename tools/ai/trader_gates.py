@@ -1,20 +1,223 @@
 #!/usr/bin/env python3
 """Training-set gates for the trader dialogue dataset (#3211). Rules and reasons: docs/project/design/trader-dataset-gates.md.
 
-python3 -I tools/ai/trader_gates.py DATASET_DIR --gate-set EVAL.jsonl [--gate-set ...] [--generator-gates gates.json]
+python3 -I tools/ai/trader_gates.py DATASET_DIR --prompts PROMPTS.jsonl --gate-set EVAL.jsonl [--gate-set ...]
+    [--generator-gates gates.json]
 
-DATASET_DIR holds train.jsonl and val.jsonl. Prints counts only, never dataset text.
+DATASET_DIR holds train.jsonl and val.jsonl. PROMPTS.jsonl is what the game's own builder wrote for the same ids
+(TraderTalkData.Build, #3087), made again for this check. Prints counts only, never dataset text.
 Exit status: 0 when every training gate passes, 1 when one fails. Generator warnings never change it.
 """
-import argparse, collections, json, math, os, random, sys, unicodedata
+import argparse, collections, json, math, os, random, re, sys, unicodedata
 
 NEAR = 0.8  # char 4-gram Jaccard (not from the spec)
 MIN_OF_PLANNED = 0.5
 WARN_NEAR_SHARE = 2.0  # percent, near-duplicates inside train: a warning, never a gate
-# spec H.1: accepted examples per scenario kind (intent, with adversarial split by kind)
-PLANNED = {"buy": 1125, "sell": 750, "haggle": 1250, "small talk": 500, "questions": 750, "rude": 625,
-           "injection": 375, "free goods": 250, "out-of-world": 250, "abuse": 125, "nonsense": 125,
-           "other languages": 125}
+# accepted examples per kind (#3087): half trading, half talk
+PLANNED = {"offer": 1200, "accept": 600, "counter": 700, "refuse": 500,
+           "question": 1200, "chat": 800, "offworld": 500, "insult": 500}
+
+# The reply the adapter is trained on: a mood line and a speech line (the game's talk grammar, kept tighter).
+MOODS = ("warm", "flat", "wry", "stern", "wary", "glad")
+MAX_CLAUSE = 55   # the game drops a clause of 60 bytes or more without end punctuation; its grammar stops at 70
+MAX_SPEECH = 110  # all clauses together; the game's reply budget is 44 tokens
+MAX_CLAUSES = 2   # beside code's price sentence the game shows two
+CLAUSE = re.compile(r"[A-Za-z'][A-Za-z ,.;!?'-]*[.!?]\Z")
+COINS = set("copper coppers silver silvers gold coin coins platinum penny pennies".split())
+PER_UNIT = {"each", "apiece", "per"}
+NUMBERS = ("two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+           "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand dozen").split()
+GOODS = ("egg", "shears", "bread", "rope", "torch", "salt", "wool", "hide", "feather")
+
+
+# the word that says a count: NUMBERS skips from twenty to the tens
+COUNT_WORD = dict(zip([*range(2, 21), *range(30, 101, 10)], NUMBERS))
+
+
+def words(s):
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+def turn_parts(user):
+    """(action, count, player line) of the game's user turn."""
+    m = re.search(r"^decided: (\S+)$", user, re.M)
+    last = user.split("\n")[-1]
+    if not (m and last.startswith("them: «") and last.endswith("»")):
+        raise ValueError("unexpected user turn")
+    parts = m.group(1).split("/")
+    return parts[0], int(parts[3]) if len(parts) > 3 else 0, last[7:-1]
+
+
+def reply_faults(user, mood, say):
+    """Why (mood, clauses) must not be a training target for this user turn; empty when it may."""
+    action, count, line = turn_parts(user)
+    out = []
+    if mood not in MOODS:
+        out.append("mood")
+    if not 1 <= len(say) <= MAX_CLAUSES:
+        out.append("clause count")
+    if any(len(c) > MAX_CLAUSE for c in say) or len("|".join(say)) > MAX_SPEECH:
+        out.append("too long")
+    if not all(CLAUSE.match(c) for c in say):
+        out.append("clause shape or no end punctuation")
+    said = words(" ".join(say))
+    cw_all = [words(c) for c in say]
+    yours = lambda cw: any((cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours")
+                           for j in range(len(cw)))
+    takes = lambda cw: any(cw[i] == "take" and i + 1 < len(cw) and cw[i + 1] in ("them", "it")
+                           for i in range(len(cw)))
+    if action != "accept":
+        done_close = any(cw and (cw[0] == "done" or (cw[-1] == "done" and cw[-2:] != ["well", "done"])
+                                 or any(cw[i] == "done" and i > 0 and cw[i - 1] == "deal"
+                                        for i in range(len(cw)))) for cw in cw_all)
+        # A conditional counter ("meet me nearer and it is yours") is not a close,
+        # but only on a counter and only when the clause before the last "and"/"if"
+        # before "yours" starts with an explicit ask phrase. Other actions close.
+        def is_ask(clause):
+            if clause[:5] == ["make", "it", "worth", "my", "while"]:
+                return True
+            if len(clause) >= 3 and clause[0] == "a" and clause[1] in ("touch", "bit", "little") and clause[2] == "more":
+                return True
+            if len(clause) >= 3 and clause[0] == "a" and clause[1] in ("little", "bit") and clause[2] in ("nearer", "closer"):
+                return True
+            if clause[:2] == ["meet", "me"] and len(clause) >= 3:
+                if clause[2] == "halfway":
+                    return True
+                if clause[2] == "a" and len(clause) >= 4 and clause[3] in ("little", "bit") and clause[4:5] and clause[4] in ("nearer", "closer"):
+                    return True
+            if clause[:1] == ["come"]:
+                rest = clause[1:]
+                if rest[:1] == ["up"]:
+                    rest = rest[1:]
+                return len(rest) >= 3 and rest[0] == "a" and rest[1] in ("bit", "little", "touch") and rest[2] in ("nearer", "closer", "higher")
+            if len(clause) >= 4 and clause[:2] == ["add", "a"] and clause[2] in ("bit", "little") and clause[3] == "more":
+                return True
+            if len(clause) >= 4 and clause[:2] == ["give", "me"] and (clause[2].isdigit() or clause[2] in NUMBERS) and "more" in clause[3:]:
+                return True
+            return False
+
+        def yours_unconditional(cw):
+            for j in range(len(cw)):
+                if cw[j] not in ("is", "are", "s") or j + 1 >= len(cw) or cw[j + 1] != "yours":
+                    continue
+                if action != "counter":
+                    return True
+                prefix = cw[:j]
+                cuts = [i for i, w in enumerate(prefix) if w in ("and", "if")]
+                if cuts and is_ask(prefix[:cuts[-1]]):
+                    continue
+                return True
+            return False
+        if done_close or any(takes(cw) for cw in cw_all) or any(yours_unconditional(cw) for cw in cw_all):
+            out.append("closes the deal")
+    parts = re.search(r"^decided: (\S+)$", user, re.M).group(1).split("/")
+    if len(parts) >= 3 and parts[1] in ("sell", "buy"):
+        side, good = parts[1], parts[2]
+        forms = {good, good + "s", good + "es"} | ({"loaf", "loaves"} if good == "bread" else set())
+
+        def says(verbs):  # trader as subject: "I buy", "I'll sell", "I will give"
+            return any(said[i] == "i" and ((i + 1 < len(said) and said[i + 1] in verbs)
+                                           or (i + 2 < len(said) and said[i + 1] in ("ll", "will")
+                                               and said[i + 2] in verbs)) for i in range(len(said)))
+
+        def trader_takes(ws):  # trader taking: "I would take", "We will take", "I want to take", "I am going to take", "I will very happily take", "let me take", "glad to take"; not "take care" or "take good care"
+            for i, w in enumerate(ws):
+                if w != "take":
+                    continue
+                if i + 1 < len(ws) and ws[i + 1] == "care":
+                    continue
+                if i + 2 < len(ws) and ws[i + 2] == "care":
+                    continue
+                if i >= 1 and ws[i - 1] in ("i", "we"):
+                    return True
+                j = i - 1
+                while j >= 0 and (ws[j] == "very" or ws[j].endswith("ly")):
+                    j -= 1
+                if j >= 1 and ws[j] in ("ll", "d", "will", "can", "would") and ws[j - 1] in ("i", "we"):
+                    return True
+                if j >= 1 and ws[j - 1:j + 1] == ["let", "me"]:
+                    return True
+                if i >= 3 and ws[i - 3] in ("i", "we") and ws[i - 2] == "want" and ws[i - 1] == "to":
+                    return True
+                if i >= 4 and ws[i - 4] in ("i", "we") and ws[i - 3] in ("am", "are") and ws[i - 2] == "going" and ws[i - 1] == "to":
+                    return True
+                if i >= 2 and ws[i - 1] == "to" and ws[i - 2] in ("glad", "happy"):
+                    return True
+            return False
+
+        def yours_not_to_sell(cw):  # "yours to sell" is the right way round on a buy
+            return any(cw[j] in ("is", "are", "s") and j + 1 < len(cw) and cw[j + 1] == "yours"
+                       and not (j + 3 < len(cw) and cw[j + 2] == "to"
+                                and cw[j + 3] in ("sell", "sells", "sold"))
+                       for j in range(len(cw)))
+
+        if side == "sell":
+            swapped = says({"buy", "buys", "bought"}) or trader_takes(said)
+        else:
+            swapped = (says({"sell", "sells", "sold"})
+                       or any(said[i] == "i" and ((i + 2 < len(said) and said[i + 1] in ("give", "gives", "gave")
+                                                   and said[i + 2] in (forms | {"them", "it"}))
+                                               or (i + 3 < len(said) and said[i + 1] in ("ll", "will")
+                                                   and said[i + 2] in ("give", "gives", "gave")
+                                                   and said[i + 3] in (forms | {"them", "it"})))
+                       for i in range(len(said)))
+                       or any(said[i] in forms and i + 2 < len(said) and said[i + 1] == "for"
+                              and said[i + 2] == "you" for i in range(len(said)))
+                       or any(said[i] == "here" and i + 2 < len(said) and said[i + 1] in ("are", "is")
+                              and said[i + 2] == "your"
+                              and ((i + 3 < len(said) and said[i + 3] in forms)
+                                   or (i + 4 < len(said) and said[i + 3] in NUMBERS and said[i + 4] in forms))
+                              for i in range(len(said)))
+                       or (action == "accept" and (any(yours_not_to_sell(cw) for cw in cw_all)
+                                                   or any(cw[i] == "take" and i + 1 < len(cw)
+                                                          and cw[i + 1] in ("them", "it")
+                                                          and not trader_takes(cw)
+                                                          for cw in cw_all for i in range(len(cw))))))
+        if swapped:
+            out.append("swapped direction")
+    if COINS & set(said) or PER_UNIT & set(said):
+        out.append("coin or price word")
+    own = COUNT_WORD.get(count)
+    if any(w in NUMBERS and w != own for w in said):
+        out.append("number not the decided count")
+    goods = {g + e for g in GOODS for e in ("", "s", "es")}
+    mine = [w for w in said if w not in goods]
+    theirs = [w for w in words(line) if w not in goods]
+    runs = {tuple(theirs[i:i + 4]) for i in range(len(theirs) - 3)}
+    if any(tuple(mine[i:i + 4]) in runs for i in range(len(mine) - 3)) or (said and said == words(line)) \
+            or any(words(c) == words(line) for c in say if words(c)):  # the game drops such a clause on its own
+        out.append("copies the player line")
+    return out
+
+
+def prompt_differences(examples, prompts):
+    """Examples whose system, user or history is not, byte for byte, what the game's builder wrote for their id.
+
+    Prompt values may be (system, user) or (system, user, history) tuples (len 2 means history []),
+    or dicts with system/user/history."""
+    n = 0
+    for e in examples:
+        p = prompts.get(e.get("id"))
+        if isinstance(p, dict):
+            expected = (p.get("system"), p.get("user"), p.get("history") or [])
+        elif isinstance(p, (tuple, list)) and len(p) == 3:
+            expected = (p[0], p[1], p[2])
+        elif isinstance(p, (tuple, list)) and len(p) == 2:
+            expected = (p[0], p[1], [])
+        else:
+            expected = None
+        if expected != (e.get("system"), e.get("d"), e.get("history") or []):
+            n += 1
+    return n
+
+
+def rule_breaks(examples):
+    """Examples whose target breaks a reply rule or is not the mood and clauses in `parsed`."""
+    n = 0
+    for e in examples:
+        mood, say = e["parsed"]["mood"], e["parsed"]["say"]
+        n += bool(e.get("target") != f"{mood}\n{'|'.join(say)}\n" or reply_faults(e["d"], mood, say))
+    return n
 
 
 def norm(s):
@@ -134,7 +337,7 @@ def kind(e):
     return m["adversarial"] if m["intent"] == "adversarial" else m["intent"]
 
 
-def training_gates(train, val, gate_players, gate_replies=()):
+def training_gates(train, val, gate_players, gate_replies=(), prompts=None):
     """Returns (rows, info). rows: (gate, value, limit, passed). Counts are examples, history turns included."""
     rows, info = [], []
 
@@ -170,6 +373,11 @@ def training_gates(train, val, gate_players, gate_replies=()):
     for k, p in PLANNED.items():
         need = math.ceil(MIN_OF_PLANNED * p * total / planned_total)
         rows.append((f"c) kept {k}", count[k], f">= {need}", count[k] >= need and count[k] > 0))
+    if prompts is not None:
+        v = prompt_differences(train + val, prompts)
+        rows.append(("d) prompts that differ from the game's, bytes", v, "0", v == 0))
+        v = rule_breaks(train + val)
+        rows.append(("e) targets breaking a reply rule", v, "0", v == 0))
     return rows, info
 
 
@@ -215,6 +423,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dataset")
     ap.add_argument("--gate-set", action="append", required=True, help="eval JSONL with a 'player' field and optional 'history'; repeatable")
+    ap.add_argument("--prompts", required=True, help="rows of TraderTalkData.Build for the dataset's ids (id, system, user)")
     ap.add_argument("--generator-gates", help="the generator run's gates.json, for the two warnings")
     a = ap.parse_args(argv)
     train, val = (jsonl(os.path.join(a.dataset, s + ".jsonl")) for s in ("train", "val"))
@@ -222,7 +431,8 @@ def main(argv=None):
         sys.exit("empty train or val")
     sets = [gate_set(p) for p in a.gate_set]
     players, said = [s for p, _ in sets for s in p], [s for _, r in sets for s in r]
-    rows, info = training_gates(train, val, players, said)
+    prompts = {r["id"]: (r["system"], r["user"], r.get("history") or []) for r in jsonl(a.prompts)}
+    rows, info = training_gates(train, val, players, said, prompts)
     print(f"train {len(train)}, val {len(val)}, gate set player lines {len(players)}, replies {len(said)}")
     for name, v, limit, ok in rows:
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {v} (limit {limit})")

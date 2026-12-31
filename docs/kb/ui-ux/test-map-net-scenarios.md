@@ -23,7 +23,7 @@ status: reviewed
 - `net/cache-power` (#2181), `net/ruin-cache` (#2072): cache charge and lock views match the host; a crowbar vault opens only with a crowbar, once, and only the opener hears the result.
 - `net/alt-recipe` (#2072): a team that has not found a recipe is refused (MachineAction 14). `net/alchemy-phial` (#2807): phials fill from and pour into an essence tank; mixing aspects is refused.
 - `net/skill-slot` (#3377): a keystone slot with no station near is refused; beside a campfire the host slots it, the stat effect counts and bob hears it; a passive and an unlearnt keystone are refused; unslotting removes the effect.
-- `net/skill-events` (#3907): a joined player's death takes XP toward the next level and they hear it; a soft landing pays Athletics XP, a hard one or a second within 10 s does not.
+- `net/skill-events` (#3907): walking pays a joined player Athletics XP (#5648); their death takes XP toward the next level and they hear it; a soft landing pays Athletics XP, a hard one or a second within 10 s does not.
 
 **Saves** (none needs GNS):
 - `saves/roundtrip` (#1881; tags `saves, world`): save, load, save: every file equal except player motion lines and `last_seen`.

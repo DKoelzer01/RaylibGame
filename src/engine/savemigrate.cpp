@@ -160,15 +160,18 @@ bool Save_ReadLines(const std::string& path, std::vector<std::string>& lines) {
             else cur += buf[i];
         }
     if (!cur.empty()) { if (cur.back() == '\r') cur.pop_back(); if (!cur.empty()) lines.push_back(cur); }
+    const bool read = !ferror(f);
     fclose(f);
-    return true;
+    return read;
 }
 
 bool Save_WriteLines(const std::string& path, const std::vector<std::string>& lines) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) return false;
-    for (const std::string& l : lines) { fwrite(l.data(), 1, l.size(), f); fputc('\n', f); }
-    return fclose(f) == 0;
+    bool written = true;
+    for (const std::string& l : lines) written = fwrite(l.data(), 1, l.size(), f) == l.size() && fputc('\n', f) != EOF && written;
+    written = fflush(f) == 0 && !ferror(f) && written; // a full disk: false, so no caller puts a cut file over a save
+    return fclose(f) == 0 && written;
 }
 
 int Save_LoadingVersion() { return gLoadingVersion; }
@@ -178,6 +181,7 @@ void Save_SetLoadingVersion(int version) { gLoadingVersion = version; }
 // ---- Unit tests: Save_ReadLines strips \r from every line, including the last ----
 #include "unit_helpers.h"
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 
 static void ReadBack(const char* bytes, bool& ok, std::vector<std::string>& lines) {
@@ -188,6 +192,15 @@ static void ReadBack(const char* bytes, bool& ok, std::vector<std::string>& line
     fclose(f);
     ok = Save_ReadLines(path, lines);
     remove(path.c_str());
+}
+
+TEST(SaveReadLines, AFailedReadOrWriteIsReported) {
+    std::vector<std::string> lines;
+    EXPECT_FALSE(Save_ReadLines(".", lines)) << "a folder: it may open, but reading it fails";
+    if (std::filesystem::exists("/dev/full")) { // Linux: every write fails as on a full disk
+        EXPECT_FALSE(Save_WriteLines("/dev/full", { "a" }));
+        EXPECT_FALSE(Save_WriteLines("/dev/full", std::vector<std::string>(10000, "a line longer than the buffer holds")));
+    }
 }
 
 TEST(SaveReadLines, StripsCarriageReturnsOnEveryLineIncludingTheLast) {

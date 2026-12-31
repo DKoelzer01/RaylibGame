@@ -127,6 +127,12 @@ namespace Fluid {
     float Take(Planetoid& body, Vector3 local, float m3, float radius = 1.5f, int kind = 0); // returns what will be taken
     float Pour(Planetoid& body, Vector3 local, float m3, int kind = 0);                     // returns the m^3 queued (placed on the next step)
     float PourDropped();                                                                       // m^3 pours found no room for, in all (#766)
+    // (#4176) S0 takes water over (s0world): at the next step, the plain water (kind 0) in cells that are no source or sink
+    // and whose centre `column` gives a key >= 0 is removed, and handed back per key in TakeHandedOver (main thread). The
+    // ledger counts it as taken. `column` runs on the step job: it owns all it reads.
+    struct Handed { uint64_t body = 0, tag = 0; int column = 0; Vector3 at{}; long long units = 0; }; // at: one of the cells
+    void HandOver(uint64_t body, uint64_t tag, std::function<int(Vector3 local)> column);
+    std::vector<Handed> TakeHandedOver();
     // The mass ledger (#1885): m^3 the CPU side added or removed since the start, by cause. Not in it: the kernels' own
     // changes (source cells held at their level, sinks, kernel evaporation; RAYLIBGAME_FLUID_NOEVAP=1 turns evaporation off).
     // displaced (#3394): ground added into wet cells pushed water into the cells beside and above; this is what found no room

@@ -11,16 +11,40 @@
 
 #include <functional>
 #include <unordered_map>
+#include <map>
 #include <vector>
 #include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <raylib.h>
 #include "erosion.h"
 
 class PlanetErosion;
+class DevRiver;
+
+// (#5817) Coarse terrain meshes: a channel narrower than the mesh's cells lets the ground through its water. With
+// RAYLIBGAME_RIVER_COARSE=1 (default off), at sample footprints over 1 m the ground is lowered under the water level:
+// flat at RiverCoarseDrop under it (more on a steep link: a lattice point upstream stands on a higher level) out to
+// RiverCoarseReach past the channel's edge (at most 4.2 m), then up the 0.6 bank, so it stays under the level for up to
+// drop / 0.6 (at most 8 m) more. Nothing at fp <= 1, so near ground is unchanged; full to fp 8, gone from fp 16 (no water is
+// added past fp 8: a trench there would stay dry). The drop at fp 2 is at most 2 m, the depth of the stride 1 chunks' LOD
+// skirt. Drawn ground only (which samples take water doesn't change): nothing is baked, stored or sent at join.
+inline float RiverCoarseFp(float fp) { // the footprint the rule sees: 0 with the switch off
+    static const bool on = getenv("RAYLIBGAME_RIVER_COARSE") && getenv("RAYLIBGAME_RIVER_COARSE")[0] == '1';
+    return on ? fp : 0.0f;
+}
+inline bool RiverCoarseApplies(float fp) { return fp > 1.0f && fp < 16.0f; }
+inline float RiverCoarseFade(float fp) { return std::clamp((16.0f - fp) / 8.0f, 0.0f, 1.0f); }
+inline float RiverCoarseReach(float fp) { return 0.6f * std::clamp(fp - 1.0f, 0.0f, 7.0f) * RiverCoarseFade(fp); }
+inline float RiverCoarseDrop(float fp, float slope) {
+    const float over = std::clamp(fp - 1.0f, 0.0f, 7.0f);
+    const float steep = std::min({ 4.2f, 1.8f * over, 2.5f * std::max(slope, 0.0f) * over });
+    return (0.6f * std::min(1.0f, over / 3.0f) + steep) * RiverCoarseFade(fp);
+}
 
 // (#3678, one-terrain model step 1 groundwork) RAYLIBGAME_RIVER_REACHES=1: the new river rock and fall rule. Off by
 // default. On: the long profile cuts soft rock up to kRiverReachRockCut m and the network has its own cache key. Nothing
@@ -49,6 +73,19 @@ struct ReachFall { int node = 0; float drop = 0.0f, extra = 0.0f; }; // the fall
 // column changes, is no fall. Faults and granite fracture zones are not causes here yet.
 std::vector<ReachFall> RiverReachFalls(const std::vector<ReachNode>& nodes, const std::function<float(int, float)>& hardness, float limit = kRiverReachRockCut);
 
+extern bool gOpenWaterReverseForTest; // tests only (#6398): settleOpenWater takes the bodies in reverse order
+extern int gRiverThreadsForTest; // tests only: the network build's thread count, past the core cap (0: off)
+
+// (#6398) A still pond the terrain would keep, as the open-water pass sees it (PlanetField::Pond plus its bake index).
+struct OpenPond {
+    int bake = -1;
+    Vector3 dir{};
+    float r = 0.0f, level = 0.0f, depth = 0.0f, reach = 0.0f;
+    float shore[16]{};
+};
+// (#6398) One lake or pond the open-water pass changed: from its generated level to `to` (dropped: no water left).
+struct OpenChange { Vector3 dir{}; float from = 0.0f, to = 0.0f; bool pond = false, dropped = false; };
+
 class RiverNetwork {
 public:
     // The network's grid and rivers. With the erosion bake (Plan 7 step 5, #359): the bake's 200 m cells, rivers from
@@ -69,11 +106,23 @@ public:
         // optional (bake-native, #903): how far the runtime moves the bake's ground at a place of bake height h (m: biomes'
         // regional reshaping after the bake, e.g. swamps pulled down to a floor 2-5 m over the sea). Levels move with it.
         std::function<float(Vector3 dir, float h)> regionalShift;
+        // optional (bake-native, #6436): the ground's curve over a bake height. Every level the bake gives (lakes, spills,
+        // rivers) goes through it, as the ground does.
+        std::function<float(float h)> groundHeight;
         // optional (bake-native, #2525): the rock a river's bed lies on at dir and height h (m). With it the levels get a
         // long profile by rock (soft reaches grade down toward the level below them, resistant beds hold theirs) and a
         // step from a resistant bed onto a softer one is a waterfall. RAYLIBGAME_RIVER_PROFILE=0: not used (A/B).
         std::function<BedRock(Vector3 dir, float h)> bedRock;
         float rockCut = kRiverRockCut;  // m: the most that profile lowers a node
+        // optional (bake-native, #6398): the game's ground (m) at dir for this network as it stands, with `pond`'s shore
+        // shaping (null: no pond). With it, a lake or pond with no river outlet whose water gets out over a rim under its
+        // level is lowered to that rim, or dropped when nothing is left.
+        std::function<float(const RiverNetwork& net, Vector3 dir, const OpenPond* pond)> openGround;
+        // optional (with openGround): the bake ponds the terrain may keep (index and centre, by index), one of them as the
+        // terrain keeps it beside this network (its level under pondCap; false: none), and the shore radius (m) toward dir.
+        std::function<std::vector<std::pair<int, Vector3>>()> openPondSites;
+        std::function<bool(const RiverNetwork& net, int index, OpenPond& out)> openPond;
+        std::function<float(const OpenPond& pond, Vector3 dir)> openPondShore;
     };
     // height(dir): smooth land height (m above sea level) for a unit direction.
     RiverNetwork(float radius, unsigned int seed, const std::function<float(Vector3)>& height, const Params& params);
@@ -91,14 +140,17 @@ public:
     bool save(const std::string& path, uint64_t key) const;
     static std::unique_ptr<RiverNetwork> Load(const std::string& path, uint64_t key, const PlanetErosion& bake);
     uint64_t contentHash() const; // FNV-1a over what save() writes (a loaded network equals the one built)
+    // Dev prototype (devriver.h, off by default): the patch's links take the dropped pieces' place in every query; the
+    // dropped ones leave the index and lose their falls. Once, before the network is shared; never stored.
+    void devReplace(const DevRiver& patch);
     // Bake-native: the ground under the channels - h lowered to each piece's bed within its half width and to a 0.6 bank
     // slope just beyond (the lowest of all pieces near, so overlapping ends never leave a ridge, #608). Lakes carve nothing.
-    float carve(Vector3 dir, float h) const;
+    float carve(Vector3 dir, float h, float fp) const; // fp: the sample footprint (#5817)
     // #2524 (the freeboard rule): the ground h (after carve) raised to a low bank where it lies under a river's level just
     // past the water's edge: the water ended in the air there (277 of 4,940 river sides near seed 42's start). Only gaps of
     // up to 5 m in the ground before the carve (uncarved) are closed. Nothing is raised inside any link's water or plunge
     // pool, in lakes, or past a link's lower end.
-    float freeboard(Vector3 dir, float h, float uncarved) const;
+    float freeboard(Vector3 dir, float h, float uncarved, float fp) const;
     // #1988: fn for each river piece indexed near dir within reach m (lake pieces skipped): the distance from its line, its
     // water level and half width there, wet (how far from the line its water reaches along the point's line out: the half
     // width, or a plunge pool's rim) and its valley's shape there (#2524: the stored one, between its two nodes).
@@ -114,6 +166,9 @@ public:
     int downstreamPiece(int piece) const;
     // Bake-native: the river head (a source) nearest to dir with water over minLevel, and its downstream direction (#625 looks).
     bool nearestHead(Vector3 dir, float minLevel, Vector3& head, Vector3& down) const;
+    // (#6008) Where the streams start (body-local unit directions): the upstream end of every link nothing drains into,
+    // those in a lake left out.
+    std::vector<Vector3> headDirs() const;
 
     // The river closest to a point (body-local unit direction), within `reach` metres of its centreline.
     struct Hit {
@@ -137,6 +192,16 @@ public:
     // its level, depth (level - lowest cell) and size in cells.
     struct LakeInfo { Vector3 dir{ 0, 1, 0 }; float r = 0.0f, level = 0.0f, depth = 0.0f; int cells = 0; };
     const LakeInfo& lakeInfo(int id) const { return lakes[id]; }
+    int lakeCount() const { return (int)lakes.size(); }
+    // (#6398) The open-water pass's cap on bake pond `index`'s level (false: none). kPondGone: no pond there.
+    static constexpr float kPondGone = -1e30f;
+    bool pondCap(int index, float& cap) const {
+        const auto it = pondCaps.find(index);
+        if (it == pondCaps.end()) return false;
+        cap = it->second;
+        return true;
+    }
+    const std::vector<OpenChange>& openChanges() const { return changes; } // this build's (not stored: empty when loaded)
     float cellSize() const { return cell; }
     bool lakeAt(Vector3 dir, float& level) const { float o; return lakeAt(dir, level, o) && o < kLakeMargin; } // lake water here
     bool lakeNear(Vector3 dir, float extent) const;  // cheap: a lake's water region within `extent` m may be here
@@ -244,6 +309,9 @@ private:
     mutable std::atomic<bool> flowAny{ false };         // some piece is off its natural flow (readers skip the lookup otherwise)
     mutable std::mutex flowMx;                     // writers (stepFlow, setReachFlow, setFlowState)
     bool fineLakeAt(Vector3 dir, float& level, float& outside, int& id) const;
+    void settleOpenWater(const Params& params, float lakeDepth, const std::vector<int>& endLakes); // #6398
+    std::map<int, float> pondCaps; // #6398: bake pond index -> its level's cap (ordered: serialised)
+    std::vector<OpenChange> changes;
     // #2524: each piece's backSlope, the rise per metre of its valley floor behind its start (over the links feeding it).
     // Derived from the stored levels after a build and after a load (not stored: the host and a client compute the same).
     void initBackSlopes();

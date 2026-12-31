@@ -48,7 +48,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 
 ### The skills (23)
 - Combat, by weapon family: Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour (light, medium, heavy
-  branches), Bows, Firearms, Thrown. Magic schools later (#1001). **Combat level** = the sum of the combat skill
+  branches), Bows, Firearms, Thrown, and Arcane (spell damage, #3675; one skill for now, its tree with #2407). **Combat level** = the sum of the combat skill
   levels; it raises loot rarity odds (#3329).
 - Gathering: Excavation (Mining and Digging merged; existing XP and perks map into it), Woodcutting, Foraging, Farming,
   Fishing (new), Husbandry (new: taming, breeding, a companion).
@@ -95,6 +95,8 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
   client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 96) and the
   host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
   SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
+- Retraining joined (#5648): the client sends `SkillSpend` with `retrain:<skill id>`; the host runs `Skills_Retrain` (one manual
+  from the inventory it keeps, nothing with no points spent) and answers with SkillState and InventoryDelta. Same test.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
   within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
   every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,

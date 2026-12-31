@@ -10,6 +10,7 @@
 #include "worldtypes.h"
 #include "playerrecord.h" // (#1886) the local player's team
 #include "researchtab.h"
+#include "alchemy.h" // (#3682)
 
 #include <raylib.h>
 #include <raymath.h>
@@ -266,6 +267,12 @@ int Blueprint_UpdateGhosts(Planetoid* body, Vector3 feetLocal, double now) {
         if (Vector3Distance(at, feetLocal) > kGhostReach * body->scale) continue;
         if (!terrainTool.creative && inventory.count(PartItem(g.part)) < PartCostCount(g.part.type)) continue; // not yet
         const Part part = g.part;
+        if (const std::string mix = Alchemy_PlaceRefusal(body->id, *plot, part); !mix.empty()) { // (#3682) dropped, said once: never retried
+            GameUI_Toast(mix.c_str());
+            Audio_Play(Sfx::Error, 0.5f);
+            ghosts.erase(ghosts.begin() + (long)i);
+            return 0;
+        }
         if (!BuildTool_Place(*body, *plot, part, true)) continue;
         ghosts.erase(ghosts.begin() + (long)i);
         nextGhostBuild = now + kGhostEvery;

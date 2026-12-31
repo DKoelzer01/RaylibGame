@@ -18,6 +18,7 @@ def flag(name):
 # behaves as the bot deployed before the train until the deploy sets them.
 TRAIN = flag("TRAIN")
 TRAIN_REVERT = flag("TRAIN_REVERT")
+PLANNER = "planner"
 TRAIN_BASES = set(os.environ.get("TRAIN_BASES", "staging").split(","))
 INTERVAL = int(os.environ.get("INTERVAL", "120"))
 CYCLES = int(os.environ.get("CYCLES", "0"))  # 0 = forever
@@ -279,6 +280,22 @@ def disable_auto_merge(pr):
     pr["auto_merge"] = None
 
 
+def release_auto_merge(pr, labels, state):
+    """(#5983) Turn auto-merge off again when `ready` was removed from a PR the bot turned it on for (state "automerged").
+    The API's auto_merge.enabled_by is only an account, which the bot's token may share with a person, so the bot's own
+    record decides: auto-merge a person turned on is not in it. No API call unless there is something to turn off."""
+    n, mine = pr["number"], state.setdefault("automerged", [])
+    if n not in mine:
+        return
+    if pr.get("auto_merge"):
+        if pr["draft"] or "ready" in labels:
+            return
+        log("#%s: auto-merge is on but 'ready' was removed: turning it off" % n)
+        disable_auto_merge(pr)
+    if not DRY:
+        mine.remove(n)  # off now: if someone turns it on again, that one is not the bot's
+
+
 def failing_checks(sha):
     cr = req("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (REPO, sha))["check_runs"]
     names = [c["name"] for c in cr if c["conclusion"] in ("failure", "timed_out")]
@@ -412,6 +429,7 @@ def cycle(method, state):
             if base not in MANAGED:
                 handle_stack(pr, state)
                 continue
+            release_auto_merge(pr, labels, state)  # (#5983)
             if pr["draft"] or "ready" not in labels:
                 continue
             held = manual_ci_red(sha)  # (#5559)
@@ -440,6 +458,9 @@ def cycle(method, state):
                         try:
                             gql("mutation($id:ID!,$m:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m}){clientMutationId}}",
                                 {"id": pr["node_id"], "m": method})
+                            mine = state.setdefault("automerged", [])  # (#5983)
+                            mine.append(n)
+                            del mine[:-500]
                             log("#%s: enabled auto-merge (%s) into %s" % (n, method, base))
                         except Exception as e:
                             # GitHub refuses auto-merge on a PR whose required checks already passed: "clean status",
@@ -663,6 +684,50 @@ def judge_batch(base, run, ts, state):
 
 
 
+def push_red(state):
+    """Newest completed pr-checks push run on staging: green clears prior red posts, red posts once per failure set."""
+    runs = req("GET", "/repos/%s/actions/workflows/pr-checks.yml/runs?branch=staging&event=push&per_page=20" % REPO)["workflow_runs"]
+    runs.sort(key=lambda r: r["created_at"], reverse=True)
+    run = next((r for r in runs if r["status"] == "completed" and r.get("conclusion") != "cancelled"), None)
+    if run is None:
+        return
+    if run.get("conclusion") == "success":
+        state["pushred"] = {"green": run["head_sha"]}
+        state["posted"] = [k for k in state.get("posted", []) if not str(k).startswith("pushred:staging:")]
+        return
+    if run.get("conclusion") not in ("failure", "timed_out"):
+        return
+    try:
+        jobs = req("GET", "/repos/%s/actions/runs/%s/jobs?per_page=100" % (REPO, run["id"]))["jobs"]
+    except Exception as e:
+        log("push_red jobs error", e)
+        return
+    failing = sorted(j["name"] for j in jobs if j.get("conclusion") in ("failure", "timed_out"))
+    if not failing:
+        failing = ["CI ok"]
+    signature = ",".join(failing)
+    green = state.get("pushred", {}).get("green") or next((r["head_sha"] for r in runs[1:] if r.get("conclusion") == "success"), None)
+    try:
+        prs = batch_prs(green, run["head_sha"]) if green else []
+    except Exception as e:
+        log("push_red batch_prs error", e)
+        return
+    recipient = "dewey"
+    if len(prs) == 1:
+        try:
+            pr = req("GET", "/repos/%s/pulls/%s" % (REPO, prs[0]))
+            recipient = lane_owner(pr, task_lanes_for(prs[0]))
+        except Exception as e:
+            log("push_red pull error", e)
+            return
+    subject = "mergebot: staging push run %s red (%s)" % (run["id"], ", ".join(failing))
+    body = "Staging push run %s (%s) is red at %s. Failing jobs: %s. Merged PRs: %s." % (
+        run["id"], run.get("html_url", ""), run["head_sha"], ", ".join(failing),
+        ", ".join("#%s" % n for n in prs) or "none")
+    post_once(state, "pushred:staging:" + signature, subject, body, to=recipient)
+    post_once(state, "pushred:staging:planner:" + signature, subject, body, to=PLANNER)
+
+
 def train(state):
     """(#2297) Per train base: judge each completed unjudged batch run, then dispatch one batch on the new tip when no batch
     is queued or running. A batch = every merge since the previous batch started, so a busy runner never queues more than one."""
@@ -707,6 +772,10 @@ def main():
                 log("label_merged error", e)
             if TRAIN:
                 train(state)
+            try:
+                push_red(state)
+            except Exception as e:
+                log("push_red error", e)
         except Exception as e:
             log("cycle error", e)
         if not DRY:

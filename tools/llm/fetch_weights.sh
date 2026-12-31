@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Developer tool only: fetches model weights for local development.
+# Players do not run this; there is no fetch step for players.
 set -u
 
 usage() {
@@ -52,10 +54,18 @@ while IFS= read -r line || [ -n "$line" ]; do
   line="${line%$'\r'}"
 
   case "$line" in
-    \#*|schema*|"") continue ;;
+    \#*|"") continue ;;
   esac
 
   read -r kind path hash rest <<< "$line"
+
+  if [ "$kind" = "schema" ]; then
+    if [ -n "$path" ] && [ -n "$hash" ] && [ -z "$rest" ] && printf '%s' "$hash" | grep -qE '^[0-9a-fA-F]{64}$'; then
+      continue
+    fi
+    echo "fetch_weights: bad manifest line: $line" >&2
+    exit 1
+  fi
 
   if { [ "$kind" != "file" ] && [ "$kind" != "adapter" ] && [ "$kind" != "base" ]; } || [ -z "$path" ] || [ -z "$hash" ] || [ -n "$rest" ]; then
     echo "fetch_weights: bad manifest line: $line" >&2

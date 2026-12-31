@@ -31,6 +31,8 @@ Scenarios; the `world/*` ones carry tags `world, water, terrain` (the runner sel
   metrics. `worldgen/metrics-8`: 8 seeds, weekly.
 - `perf/elevation-cost` (tags `terrain, perf`): asserts a river network and points in all three bands; times are
   metrics.
+- `perf/collision-query` (tags `terrain, perf`, #5707): asserts points on flat ground, gorge walls and cave floors;
+  microseconds per collision query and per density sample are metrics.
 - `terrain/place-dig-back`, `terrain/rmb-ground-only`, `terrain/mine-fragment-yield` (tag `world`): digging and
   placing on a sandbox world.
 - Water's `water/river-on-ground`: see `water.test-map-water-scenarios`.

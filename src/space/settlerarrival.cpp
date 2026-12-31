@@ -4,7 +4,9 @@
 #include "gamerng.h"
 #include "gameui.h"
 #include "net.h"
+#include "playerinput.h" // the Use key's name for the prompt
 #include "scene.h"
+#include "settlementfood.h" // (#3780) the fields and mills feed the stock
 #include "settlements.h"
 #include "settlerbody.h"
 #include "settlers.h"
@@ -17,8 +19,9 @@
 #include <cstdio>
 
 static double sPending = 0.0; // dt not yet given to Settlements_Tick
+static std::string sPrompt;
 
-void Arrival_Reset() { sPending = 0.0; }
+void Arrival_Reset() { sPending = 0.0; sPrompt.clear(); }
 
 // A body settlers can arrive at: a player founded a plot on it (Settler_BasePlot) and it stays put.
 static bool IsBase(const Planetoid& b) { return b.netId != 0 && !b.vehicle && !b.freeFall && Settler_BasePlot(b); }
@@ -32,20 +35,50 @@ static Planetoid* BestBase(Scene& world) {
     return best;
 }
 
-// Where an arrival stands: a bed of the base plot, else on top of its first part's column.
+// The cells of `plot` that a part, a microblock or a belt or tube run takes.
+static bool CellTaken(const Plot& plot, Int3 c) {
+    if (plot.partAt(c) >= 0 || plot.micro.count(c)) return true;
+    for (const ConduitRun& run : plot.belts)
+        for (const CInt3& s : Conduit_Slots(run)) // 8 slots a cell edge
+            if ((s.x >> 3) == c.x && (s.y >> 3) == c.y && (s.z >> 3) == c.z) return true;
+    return false;
+}
+
+// A cell a settler can stand in: clear up to their head (1.8 m), on the plot's ground level or on something.
+static bool CanStand(const Plot& plot, Int3 c) {
+    for (int h = 0; h < 4; ++h)
+        if (CellTaken(plot, { c.x, c.y + h, c.z })) return false;
+    return c.y == 0 || CellTaken(plot, { c.x, c.y - 1, c.z });
+}
+
+// The settler position (the feet) for a cell: the middle of its bottom face, 1 cm up so it counts as that cell.
+static DVec3 FeetIn(const Plot& plot, Int3 c) {
+    return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, c.y * kCellSize + 0.01f, (c.z + 0.5f) * kCellSize }));
+}
+
+// Where an arrival stands: on the floor beside a bed of the base plot, else beside its first part. Not in the bed's own
+// cell: route finding sees a settler there as walled in. With no free floor within 4 m, on top of that cell's column.
 static DVec3 BasePoint(const Planetoid& body) {
-    const SettlerGoals& goals = Settler_GoalsFor(body);
-    if (!goals.bed.empty()) return DVec3(goals.bed.front());
     const Plot& plot = *Settler_BasePlot(body); // IsBase: there is one
+    const SettlerGoals& goals = Settler_GoalsFor(body);
     Int3 c{ 0, 0, 0 };
-    for (const Part& part : plot.parts)
-        if (part.type != PartType::Count) { c = part.origin; break; }
-    while (plot.partAt(c) >= 0) ++c.y;
-    return DVec3(plot.toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }));
+    if (!goals.bed.empty()) c = plot.cellAt(plot.toPlot(goals.bed.front()));
+    else
+        for (const Part& part : plot.parts)
+            if (part.type != PartType::Count) { c = part.origin; break; }
+    for (int r = 0; r <= 8; ++r) // nearest ring of cells first
+        for (int dx = -r; dx <= r; ++dx)
+            for (int dz = -r; dz <= r; ++dz) {
+                const Int3 at{ c.x + dx, c.y, c.z + dz };
+                if ((abs(dx) == r || abs(dz) == r) && CanStand(plot, at)) return FeetIn(plot, at);
+            }
+    while (CellTaken(plot, c)) ++c.y;
+    return FeetIn(plot, c);
 }
 
 static void Join(Scene& world, const Planetoid& body, uint64_t netId) {
     Settlements_Register(world, body.netId, netId);
+    SettlementFood_Serve(body.netId); // (#3780) from now on the body's millstones work for it
     Settlements_AddFood(world, body.netId, kArrivalRations);
 }
 
@@ -80,6 +113,46 @@ bool Arrival_Recruit(Scene& world, uint64_t netId) {
     // (#4024) the player asked for this: a subtitle, no pop-up. Arrive and leave keep a toast (the player may not see them).
     Subtitles_Event("The survivor joins your settlement", true, &heardAt, Audio_GetListener());
     return true;
+}
+
+uint64_t Arrival_AimedSurvivor(Scene& world, DVec3 eye, Vector3 dir) {
+    if (!Net_IsAuthority()) return 0;
+    for (const Settler& s : Settlers()) {
+        if (!s.waiting) continue;
+        for (auto& o : world.objects) {
+            auto* p = dynamic_cast<Planetoid*>(o.get());
+            if (!p || p->name != s.body) continue;
+            const Vector3 up = p->dirToWorld(Vector3Normalize(s.pos.toFloat()));
+            const Vector3 to = Vector3Add((p->toWorldD(s.pos) - eye).toFloat(), Vector3Scale(up, 1.1f)); // the chest
+            const float along = Vector3DotProduct(to, dir);
+            if (along > 0.0f && Vector3Length(to) <= kAskReach && Vector3Length(Vector3Subtract(to, Vector3Scale(dir, along))) <= kAskAim)
+                return s.netId;
+            break;
+        }
+    }
+    return 0;
+}
+
+bool Arrival_UseKey(Scene& world, DVec3 eye, Vector3 dir) {
+    const uint64_t id = Arrival_AimedSurvivor(world, eye, dir);
+    if (!id) return false;
+    Arrival_Recruit(world, id);
+    return true;
+}
+
+void Arrival_UpdatePrompt(Scene& world, DVec3 eye, Vector3 dir, bool canUse) {
+    if (canUse && Arrival_AimedSurvivor(world, eye, dir))
+        sPrompt = std::string(PlayerInput_KeyName(PlayerInput_Binding(Act::Use))) + ": ask to join";
+    else sPrompt.clear();
+}
+
+const std::string& Arrival_Prompt() { return sPrompt; }
+
+void Arrival_DrawPrompt() {
+    if (sPrompt.empty()) return;
+    const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40; // where the machine panels sit
+    DrawRectangle(x - 8, y - 6, MeasureText(sPrompt.c_str(), 16) + 16, 28, Fade(BLACK, 0.55f));
+    DrawText(sPrompt.c_str(), x, y, 16, RAYWHITE);
 }
 
 // The survivor: about kSurvivorDistance from the spawn on dry land, the bearing from the world seed.
@@ -127,8 +200,9 @@ static void TickSettlements(Scene& world, double dt) {
         auto* p = dynamic_cast<Planetoid*>(o.get());
         if (!p || !p->netId) continue;
         for (const uint64_t id : Settlements_TakeLeavers(p->netId)) {
+            const bool unfed = Settlements_Unfed(p->netId, id); // (#3780) asked while the record is there
             Settlements_Remove(p->netId, id);
-            if (Settler_Remove(id)) GameUI_Toast("A settler has left");
+            if (Settler_Remove(id)) GameUI_Toast(unfed ? "A settler has left: there was no food" : "A settler has left");
         }
     }
 }
@@ -139,7 +213,9 @@ void Arrival_HostTick(Scene& world, float dt) {
     RunStoryteller(world);
     sPending += dt;
     if (sPending < 1.0) return;
+    SettlementFood_Tick(world, sPending); // (#3780) first: flour ground now can be eaten on this tick
     TickSettlements(world, sPending);
+    SettlementFood_Notify(); // after the leavers, so their message is not written over
     sPending = 0.0;
 }
 
@@ -154,7 +230,7 @@ struct ArrivalRig {
     Scene& world;
     Planetoid* body;
     explicit ArrivalRig(bool plot = true) : world(UnitTest::FieldOnlyScene()) {
-        SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset();
+        SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset();
         world.objects.clear();
         body = new Planetoid("arrival", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
         body->netId = 550100;
@@ -163,7 +239,7 @@ struct ArrivalRig {
         world.objects.push_back(std::unique_ptr<Object>(body));
         Settlers_Arrival().survivorPlaced = true;
     }
-    ~ArrivalRig() { SettlerSched_Reset(); Settlements_Reset(); Arrival_Reset(); world.objects.clear(); }
+    ~ArrivalRig() { SettlerSched_Reset(); Settlements_Reset(); SettlementFood_Reset(); Arrival_Reset(); world.objects.clear(); }
 };
 }
 
@@ -215,6 +291,40 @@ TEST(SettlerArrivalRules, RecruitNeedsAWaitingSettlerAndABase) {
     EXPECT_FALSE(Settlers()[0].waiting);
     EXPECT_FALSE(Arrival_Recruit(rig.world, id)); // already joined
     EXPECT_EQ(Settlements_Food(550100), kArrivalRations);
+}
+
+static std::string FoodSaveLines() {
+    FILE* f = UnitTest::ScratchFile();
+    if (!f) return "no scratch file";
+    SettlementFood_Save(f);
+    rewind(f);
+    char buf[256] = {};
+    const size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    return std::string(buf, n);
+}
+
+TEST(SettlerArrivalRules, AJoinMakesTheBodysMillsServeTheSettlement) { // (#3780)
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    EXPECT_EQ(FoodSaveLines(), "");
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0 0 0 0 0.0\n");
+    SettlementFood_Reset();
+    ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+    EXPECT_EQ(FoodSaveLines(), "settlefood 550100 0 -1.0 0 0 0 0 0.0\n");
+}
+
+TEST(SettlerArrivalRules, LeavingForLackOfFoodSaysSo) { // (#3780)
+    for (const bool fed : { false, true }) {
+        ArrivalRig rig; // a bed in the open: nobody is housed
+        ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+        Settlers_Arrival().nextTime = 1e18;
+        Settlements_AddFood(rig.world, 550100, fed ? 100 : -kArrivalRations);
+        for (int i = 0; i < 2000 && !Settlers().empty(); ++i) Arrival_HostTick(rig.world, 60.0f);
+        ASSERT_TRUE(Settlers().empty());
+        EXPECT_EQ(GameUI_TestLastToast(), fed ? "A settler has left" : "A settler has left: there was no food");
+    }
 }
 
 TEST(SettlerArrivalRules, ClientDoesNothing) {
@@ -364,6 +474,66 @@ TEST(SettlerArrivalRules, TheBasePlotFollowsBedsAndFoundingAfterAQuery) {
     EXPECT_EQ(Settler_BasePlot(*rig.body), second);
     PlotSet::MarkFounded(*ruin); // changes no version
     EXPECT_EQ(Settler_BasePlot(*rig.body), ruin);
+}
+
+TEST(SettlerArrivalRules, OnlyANearWaitingSurvivorInViewCanBeAsked) {
+    ArrivalRig rig;
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{ 0.0, 100.0, 0.0 }, true);
+    const DVec3 eye{ 0.0, 101.6, 2.0 };
+    const Vector3 at = Vector3Normalize({ 0.0f, -0.5f, -2.0f }); // at the chest
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), id);
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, Vector3Negate(at)), 0u);       // behind
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, { 1.0f, 0.0f, 0.0f }), 0u);    // beside
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, DVec3{ 0.0, 101.6, 5.0 }, Vector3Normalize({ 0.0f, -0.5f, -5.0f })), 0u); // far
+    Arrival_UpdatePrompt(rig.world, eye, at, false);
+    EXPECT_TRUE(Arrival_Prompt().empty());
+    Arrival_UpdatePrompt(rig.world, eye, at, true);
+    EXPECT_NE(Arrival_Prompt().find("ask to join"), std::string::npos);
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_EQ(Arrival_AimedSurvivor(rig.world, eye, at), 0u);
+    EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at));
+    gNetRole = role;
+    EXPECT_TRUE(Settlers()[0].waiting);
+    EXPECT_TRUE(Arrival_UseKey(rig.world, eye, at));
+    EXPECT_FALSE(Settlers()[0].waiting);
+    EXPECT_FALSE(Arrival_UseKey(rig.world, eye, at)); // joined: nothing to ask
+}
+
+TEST(SettlerArrivalRules, ARefusedAskStillTakesTheKeyPress) {
+    ArrivalRig rig(false);
+    Settler_SpawnAt("arrival", DVec3{ 0.0, 100.0, 0.0 }, true);
+    EXPECT_TRUE(Arrival_UseKey(rig.world, DVec3{ 0.0, 101.6, 2.0 }, Vector3Normalize({ 0.0f, -0.5f, -2.0f })));
+    EXPECT_TRUE(Settlers()[0].waiting);
+}
+
+TEST(SettlerArrivalRules, AnArrivalStandsClearOfMicroblocksAndBelts) {
+    for (const bool belt : { false, true }) {
+        ArrivalRig rig(false);
+        Plot* plot = rig.body->plots->found({ 0.0f, 100.0f, 0.0f });
+        if (belt) ASSERT_NE(plot->addBelt({ 0, ConduitKind::Belt, "belt", kBeltWidth, { { 2, 0, 2 }, { 6, 0, 2 } } }), 0);
+        else ASSERT_TRUE(plot->microApply(MicroEdit{ { 0, 0, 0 }, { 16, 16, 16 }, 1, true }).changed);
+        ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+        const Vector3 at = Settlers().back().pos.toFloat();
+        const Int3 c = plot->cellAt(plot->toPlot(at));
+        EXPECT_EQ(c.y, 0) << (belt ? "belt" : "micro");
+        EXPECT_TRUE(c.x != 0 || c.z != 0) << (belt ? "belt" : "micro"); // cell (0, 0, 0) holds it
+    }
+}
+
+TEST(SettlerArrivalRules, ArrivalsAndRecruitsStandOnTheFloorBesideTheBed) {
+    ArrivalRig rig;
+    const Plot& plot = *rig.body->plots->plots.front();
+    ASSERT_TRUE(Arrival_Storyteller(rig.world, *rig.body));
+    const uint64_t id = Settler_SpawnAt("arrival", DVec3{}, true);
+    ASSERT_TRUE(Arrival_Recruit(rig.world, id));
+    ASSERT_EQ(Settlers().size(), 2u);
+    for (const Settler& s : Settlers()) {
+        const Vector3 at = plot.toPlot(s.pos.toFloat());
+        EXPECT_GT(at.y, 0.0f);
+        EXPECT_LT(at.y, 0.05f);                     // the feet, on the floor the bed stands on
+        EXPECT_LT(plot.partAt(plot.cellAt(at)), 0); // not inside the bed: no route leaves a part's cell
+    }
 }
 
 TEST(SettlerArrivalRules, NobodyArrivesAtTheCap) {
