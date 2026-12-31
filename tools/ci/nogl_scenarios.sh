@@ -62,5 +62,17 @@ fi
 # Red unless every picked scenario printed a verdict (a crash cuts the list short) and the exit code is 0, or 1 (the
 # game's "some scenario failed") with only known failures.
 picked=$(echo "$pick" | tr ',' '\n' | grep -c .)
-if [ $((passes + new + old)) -ne "$picked" ]; then echo "nogl: $((passes + new + old)) verdicts for $picked scenarios (exit $rc): a crash?"; exit 1; fi
+if [ $((passes + new + old)) -ne "$picked" ]; then
+    echo "nogl: $((passes + new + old)) verdicts for $picked scenarios (exit $rc): a crash?"
+    # (#5870) Name each one and its crash lines: its output is between its "scenario: === NAME" lines (none for a single pick).
+    for name in $(echo "$pick" | tr ',' ' '); do
+        block="$(tr -d '\r' < "$out/run.log" | awk -v h="scenario: === $name" -v one="$picked" \
+            'BEGIN { on = one == 1 } $0 == h { on = 1; print; next } on { print } index($0, h " ") == 1 { on = 0 }')"
+        grep -qF -- "scenario: $name -> " <<< "$block" && continue
+        if [ -z "$block" ]; then echo "nogl: no verdict: $name (never started)"; continue; fi
+        echo "nogl: no verdict: $name"
+        grep -E -- '^FATAL |^crash: signal|Assertion .*failed|^terminate called' <<< "$block" | head -5 | cut -c1-200
+    done
+    exit 1
+fi
 [ "$selftest" = 0 ] && [ $new = 0 ] && { [ "$rc" = 0 ] || { [ "$rc" = 1 ] && [ $old -gt 0 ]; }; }

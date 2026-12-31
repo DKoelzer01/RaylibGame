@@ -4,8 +4,8 @@ title: "Adding a GPU Hi-Z occlusion-cull consumer: the hizOccluded pattern and i
 kind: recipe
 area: terrain
 topics: [hiz, occlusion, culling, gpu]
-sources: [resources/compute/chunk_cull.comp:hizOccluded, resources/compute/tree_cull.comp, src/engine/world.cpp, src/engine/trees.cpp, src/engine/scenetarget.cpp:SceneTarget_HiZ, src/engine/scene.cpp, "#134", "#910", "#3410"]
-paths: [resources/compute/chunk_cull.comp, resources/compute/tree_cull.comp, src/engine/world.cpp, src/engine/trees.cpp, src/engine/scenetarget.cpp, src/engine/scene.cpp]
+sources: [resources/compute/chunk_cull.comp:hizOccluded, resources/compute/tree_cull.comp, src/engine/world.cpp, src/engine/trees.cpp, src/engine/scenetarget.cpp:SceneTarget_HiZ, src/engine/scene.cpp, "#134", "#910", "#3410", src/engine/taa.cpp:HiZGuard, src/engine/scenetarget.cpp:SceneTarget_ResetHistory]
+paths: [resources/compute/chunk_cull.comp, resources/compute/tree_cull.comp, src/engine/world.cpp, src/engine/trees.cpp, src/engine/scenetarget.cpp, src/engine/scene.cpp, src/engine/taa.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-13 6a4c54df p2-3893-cards-batch9
@@ -22,3 +22,8 @@ status: draft
 **Off switches.** RAYLIBGAME_REVZ=0 (no scene target at all) or RAYLIBGAME_HIZ=0 leaves no pyramid, so SceneTarget_HiZ returns false; trees add RAYLIBGAME_TREE_HIZ=0 for A/B. A consumer must fall back to drawing everything.
 
 See also: lighting.hdr-scene-target.
+
+**Moving camera and cuts** (#4842). The near guard is not fixed: both call sites pass it through
+`Taa::HiZGuard(base, eyeStep)` = max(base, 24 * eyeStep) metres, eyeStep being the eye's movement since the pyramid's
+frame. `SceneTarget_ResetHistory` (teleport, respawn, load, warp, recorder start) marks the pyramid invalid, so
+`SceneTarget_HiZFrame` is -1 and that one frame culls by frustum only.

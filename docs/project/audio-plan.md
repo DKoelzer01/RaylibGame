@@ -6,7 +6,7 @@ Draft for review, 2026-12-14; design text in design/audio.md; tracking issue #10
 
 One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO_V2=0` runs the old one (procedural `Sfx` effects, master volume only). v2 has:
 
-- Mixer (#1238 audio engine): 7 buses (Master, Effects, Creatures, Machines, Ambience, Music, UI) with per-bus volume in Settings; 32 voices, priorities Low/Normal/High/Critical (Critical never drops, ducks Music and Ambience only); asset slot: `resources/audio/<name>.wav|ogg|flac|mp3` replaces the procedural sound of that name.
+- Mixer (#1238 audio engine): 8 buses (Master, Effects, Creatures, Machines, Ambience, Music, UI, Voice) with per-bus volume in Settings; 32 voices, priorities Low/Normal/High/Critical (Critical never drops, ducks Music and Ambience only); asset slot: `resources/audio/<name>.wav|ogg|flac|mp3` replaces the procedural sound of that name.
 - Positional sound (#1239 positional sound): global double positions (DVec3), distance gain, pan, low-pass with distance; emitters can tie to a body's frame and turn with the planet.
 - Steam Audio (#1020 Steam Audio and adaptive music): HRTF, occlusion, reflections reverb from `phonon.dll` / `libphonon.so` (`tools/fetch_steamaudio.sh`), fallback panner when the library is absent; occlusion rays cast against the density field and part cells (`audioscene`). Switches `RAYLIBGAME_STEAM_AUDIO`, `RAYLIBGAME_AUDIO_OCCLUSION`, `RAYLIBGAME_AUDIO_REVERB` (leading `0` off).
 - Ambience and caves (game-side systems return early without v2): biome beds, weather, height, vacuum from `resources/data/ambience.txt` (#1241 ambience beds); cave drips, wind at mouths, volcanic rumble (#1242 water and caves).
@@ -22,7 +22,7 @@ One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO
 - Voice chat reversed into scope 2026-12-08 (#3134 voice chat): proximity voice between players, talking to NPCs by voice (#3135 talk to NPCs), TTS and speech-to-text on the in-engine model runtime (#3104 model runtime). No GPL engines: Piper ruled out (#3085 NPC voices).
 - No text pop-ups narrating events (#4024 remove event toasts; ruling 2026-12-12): creature and combat events read by seeing them, hearing them and Subtitles captions.
 - Every important sound gets a matching visual cue (#1017 accessibility baseline).
-- `RAYLIBGAME_AUDIO_V2` becomes the default once E1-E3 (audit, machine cues, captions) have merged and a capture sounds right (user, 2026-12-11, #1003 comment); otherwise the v2 default is the user's call.
+- v2 is the default. The condition was: E1-E3 (audit, machine cues, captions) merged and a capture sounds right (user, 2026-12-11, #1003 comment). On 2026-12-31 the user accepted the synth sounds for now, on eight listening clips of the v2 mixer (decisions.md, "Sounds: synth for now, recorded effects wanted"); recorded effects follow (#6722). That was a verdict on clips, not a playtest of the game on a device.
 
 ## What is open (issues labelled audio)
 

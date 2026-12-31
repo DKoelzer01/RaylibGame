@@ -88,9 +88,9 @@ Multiplayer (section 10, as written)
 - Vision pillar 10 (confirmed 2026-12-08): Steam Audio and sparse music are part of the look and feel.
 
 ## Build status and steps
-v2 is on by default; `RAYLIBGAME_AUDIO_V2=0` keeps the old engine. The ruling behind the default is conditional (user,
-2026-12-11, #1003): E1-E3 (audit, machine cues, captions) merged and a capture sounds right; otherwise the default is the
-user's call. Issue states from gh api, 2026-12-08:
+v2 is on by default; `RAYLIBGAME_AUDIO_V2=0` keeps the old engine. The listening verdict behind the default (user,
+2026-12-31, decisions.md "Sounds: synth for now, recorded effects wanted"): the synth sounds are accepted for now, on
+eight listening clips of the v2 mixer; recorded effects follow (#6722). Issue states from gh api, 2026-12-08:
 | Step | Issue | State |
 |---|---|---|
 | 1 Engine: buses, voices, asset slot | #1238 | closed (done) |

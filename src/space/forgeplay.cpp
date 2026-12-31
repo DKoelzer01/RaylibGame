@@ -2,6 +2,7 @@
 #include "buildtool.h"
 #include "composed.h"
 #include "factory.h"
+#include "forgehud.h"
 #include "gameui.h"
 #include "machineact.h"
 #include "machinemodels.h"
@@ -11,10 +12,12 @@
 #include "world.h"
 #include "skills.h"
 #include "terraintool.h"
+#include "navigation.h"
 #include <raylib.h>
 #include <algorithm>
 #include <cstdlib>
 #include <tuple>
+#include <string>
 
 void ForgePlay_Step(ForgePlayState& s, int dx, int dy) {
     s.cx = std::clamp(s.cx + dx, 0, kForgeW - 1);
@@ -53,17 +56,28 @@ const char* ForgePlay_StrokeName(ForgeStroke t) {
                  case ForgeStroke::Punch: return "Punch"; case ForgeStroke::Reheat: return "Reheat"; }
     return "?";
 }
-int ForgePlay_SkillCap(int smithingLevel) { return Skills_SmithingCap(smithingLevel); }
+int ForgePlay_SkillCap(const SkillState& s) { return Skills_SmithingCapOf(s); }
 
 namespace {
 ForgePlayState state;
 std::tuple<uint64_t, uint32_t, int> stateFor{ 0, 0, -1 };
+Rectangle leftPanel{}; // the panel as drawn this frame, when it is at the left edge
+struct ForgeSeen { std::tuple<uint64_t, uint32_t, int> key{}; int strokes = 0; double at = -1e9; };
+// (#5123) Is there a new stroke to show: the same anvil, watched without a break, its count up. After a gap (looked away, a
+// loading screen) it is a first look. frameS: the last frame's time, so a slow frame is no gap.
+bool SawStroke(ForgeSeen& s, const std::tuple<uint64_t, uint32_t, int>& key, int strokes, double now, double frameS) {
+    const bool struck = key == s.key && strokes > s.strokes && now - s.at < std::max(0.5, 3.0 * frameS); // GUESS
+    s = { key, strokes, now };
+    return struck;
+}
 }
 
 const ForgePlayState& ForgePlay_State() { return state; }
 
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim) {
-    Factory::SetSmithingSkillCap(ForgePlay_SkillCap(Skills_Level(LocalSession().skills, "smithing")));
+    const SkillState& mine = LocalSession().skills;
+    Factory::SetSmithingSkillCap(ForgePlay_SkillCap(mine));
+    Factory::SetSmithingPerks(Skills_ForgePercent(mine, "forge_repair"), Skills_ForgePercent(mine, "forge_save")); // (#3361)
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v)) return false;
     const auto key = std::make_tuple(body, plot, part);
@@ -73,6 +87,13 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
         else Factory::SetQuickForge(body, plot, part, !v.quick);
         GameUI_Toast(v.quick ? "Quick forge off: strike it yourself" : TextFormat("Quick forge on: one strike makes it at %d%%", Forge_QuickQuality()));
         return false;
+    }
+    {   // (#5123) a stroke that moved metal since the last look (ours, a tick or a round trip after the click): sparks at the cursor
+        static ForgeSeen seen;
+        const bool struck = SawStroke(seen, key, v.state.strokes, GetTime(), GetFrameTime());
+        Planetoid* b = Planetoid::find(body);
+        const Plot* p = b && b->plots ? b->plots->byId(plot) : nullptr;
+        if (p && struck) Machines_ForgeStrike(*b, *p, part, v.state.h, state.cx, state.cy);
     }
     if (v.quick) return false; // the old hold-RMB strike does it
     if (!hammerHeld) return false;
@@ -104,20 +125,31 @@ bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, b
     return rmbDown || rmbPressed; // the click is the stroke's, not the old hold-RMB strike's (#1716)
 }
 
-void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
+Rectangle ForgePlay_LeftPanel() { return leftPanel; }
+bool ForgePlay_TookTopLeft() { const bool took = leftPanel.width > 0; leftPanel = {}; return took; }
+
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part, Rectangle aimPanel) {
     Factory::ForgeSessionView v;
     if (!Factory::ForgeSession(body, plot, part, v) || !v.pattern) return;
     constexpr int cell = kHudCell;
     const int w = kForgeW * cell, h = kForgeH * cell;
-    const int x0 = GetScreenWidth() - w - kHudRightMargin, y0 = GetScreenHeight() / 2 - h / 2;
-    DrawRectangle(x0 - 12, y0 - kHudTop, w + 24, h + kHudBelow, Fade(BLACK, 0.6f));
     const int cap = std::min(v.anvilCap, Factory::SmithingSkillCap());
     const int q = Forge_Quality(v.state, *v.pattern, v.anvilCap, Factory::SmithingSkillCap());
-    DrawText(TextFormat("Forging: %s   now %d%% %s (cap %d%%)", v.pattern->id.c_str(), q, Forge_Grade(q), cap), x0, y0 - 50, 16, SKYBLUE);
+    const std::string title = std::string("Forging: ") + v.pattern->id;
+    const std::string quality = TextFormat("now %d%% %s (cap %d%%)", q, Forge_Grade(q), cap);
+    const int panelW = ForgeHud_PanelWidth(std::max(MeasureText(title.c_str(), 16), MeasureText(quality.c_str(), 16)));
+    Rectangle column{}; // the minimap and its caption
+    if (Nav_MinimapShown()) column = ForgeHud_Union(Nav_MinimapRect(), GameUI_MapCaptionRect());
+    const Rectangle panel = ForgeHud_PanelRect((float)GetScreenWidth(), (float)GetScreenHeight(), (float)panelW, (float)kForgeHudH, column, aimPanel);
+    leftPanel = panel.x <= kForgeHudEdge ? panel : Rectangle{};
+    const int x0 = (int)panel.x + kForgeHudPad, y0 = (int)panel.y + kForgeHudTop;
+    DrawRectangleRec(panel, Fade(BLACK, 0.6f));
+    DrawText(title.c_str(), x0, y0 - 58, 16, SKYBLUE);
+    DrawText(quality.c_str(), x0, y0 - 40, 16, SKYBLUE);
     const float heat = v.state.heat / (float)kForgeHeatFull;
-    DrawRectangle(x0, y0 - 26, w, 8, Fade(RAYWHITE, 0.2f));
-    DrawRectangle(x0, y0 - 26, (int)(w * heat), 8, v.state.heat < kForgeWorkingHeat ? Color{ 120, 130, 160, 255 } : Color{ 255, (unsigned char)(120 + 100 * heat), 40, 255 });
-    DrawRectangle(x0 + w * kForgeWorkingHeat / kForgeHeatFull - 1, y0 - 28, 2, 12, RAYWHITE); // under it nothing moves: Reheat
+    DrawRectangle(x0, y0 - 18, w, 8, Fade(RAYWHITE, 0.2f));
+    DrawRectangle(x0, y0 - 18, (int)(w * heat), 8, v.state.heat < kForgeWorkingHeat ? Color{ 120, 130, 160, 255 } : Color{ 255, (unsigned char)(120 + 100 * heat), 40, 255 });
+    DrawRectangle(x0 + w * kForgeWorkingHeat / kForgeHeatFull - 1, y0 - 20, 2, 12, RAYWHITE); // under it nothing moves: Reheat
     for (int y = 0; y < kForgeH; ++y) for (int x = 0; x < kForgeW; ++x) {
         const int i = y * kForgeW + x, cur = v.state.h[i], want = v.pattern->h[i];
         const int px = x0 + x * cell, py = y0 + y * cell;
@@ -127,6 +159,15 @@ void ForgePlay_Draw(uint64_t body, uint32_t plot, int part) {
         if (x == state.cx && y == state.cy) DrawRectangleLinesEx(Rectangle{ (float)px, (float)py, (float)cell - 1, (float)cell - 1 }, 2.0f, YELLOW);
     }
     const char* dir = state.dx > 0 ? "east" : state.dx < 0 ? "west" : state.dy > 0 ? "south" : "north";
+    // The two text lines under the grid, each wrapped to the panel, one under the other. (The lambda shadows raylib's
+    // DrawText on purpose, so the calls below read as before: #5358 edits one of them. Their y is not used.)
+    int textY = y0 + h + 8;
+    const auto DrawText = [&](const char* text, int x, int, int size, Color colour) {
+        for (const std::string& r : ForgeHud_Wrap(text, panelW - 2 * kForgeHudPad, [size](const std::string& t) { return MeasureText(t.c_str(), size); })) {
+            ::DrawText(r.c_str(), x, textY, size, colour);
+            textY += size + 4;
+        }
+    };
     DrawText(v.quick ? TextFormat("QUICK FORGE: one strike makes it at %d%% (Insert: off)", Forge_QuickQuality())
                      : TextFormat("stroke: %s%s%s   strokes %d   waste %d", ForgePlay_StrokeName(state.stroke), state.stroke == ForgeStroke::Draw ? " to the " : "", state.stroke == ForgeStroke::Draw ? dir : "", v.state.strokes, v.state.waste),
              x0, y0 + h + 8, 16, RAYWHITE);
@@ -183,6 +224,15 @@ TEST(ForgePlay, ARestingRayKeepsTheNumpadCursorWhenItsCellChanges) { // (#5123)
     EXPECT_EQ(s.cx, 2) << "the crosshair moved: it picks again";
     EXPECT_EQ(s.cy, 3);
 }
+TEST(ForgePlay, AStrokeShowsOnlyWhileTheAnvilIsWatched) { // (#5123)
+    ForgeSeen s;
+    const auto anvil = std::make_tuple(uint64_t{ 1 }, uint32_t{ 2 }, 3);
+    EXPECT_FALSE(SawStroke(s, anvil, 4, 10.0, 0.016)) << "a first look";
+    EXPECT_TRUE(SawStroke(s, anvil, 5, 10.1, 0.016));
+    EXPECT_FALSE(SawStroke(s, anvil, 5, 10.2, 0.016)) << "no new stroke";
+    EXPECT_FALSE(SawStroke(s, anvil, 9, 30.0, 0.016)) << "looked away and back";
+    EXPECT_TRUE(SawStroke(s, anvil, 10, 31.0, 0.6)) << "a slow frame is no gap";
+}
 TEST(ForgePlay, StrokesCycleBothWays) {
     ForgePlayState s;
     ForgePlay_CycleStroke(s, 1);
@@ -193,8 +243,10 @@ TEST(ForgePlay, StrokesCycleBothWays) {
     EXPECT_EQ(s.stroke, ForgeStroke::Reheat);
 }
 TEST(ForgePlay, TheSmithingLevelSetsTheCap) {
-    EXPECT_EQ(ForgePlay_SkillCap(1), 105);
-    EXPECT_EQ(ForgePlay_SkillCap(25), 130);
+    SkillState s;
+    EXPECT_EQ(ForgePlay_SkillCap(s), 105);
+    for (int n = 1; n <= 25; ++n) s.xp["smithing"] += Skills_XpForLevel(n);
+    EXPECT_EQ(ForgePlay_SkillCap(s), 130);
     EXPECT_EQ(Forge_AnvilCap(1), 118) << "the bronze anvil";
 }
 #endif

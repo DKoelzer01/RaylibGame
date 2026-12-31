@@ -30,7 +30,7 @@ The harness (`src/space/scenario.cpp`, owned by ui-ux) and the CI scripts (tools
 - Exit code: non-zero when any selected scenario ends neither PASS nor SKIP (#2137); 2 when no scenario
   matches; the watchdog ends a hung run with exit 3.
 - Flags: `--scenario <name|tag:X|all|comma list>`, `--scenario-out`, `--scenario-no-record`, `--scenario-keep`,
-  `--scenario-parity NAME [TICKS]`, and `--scenario-list [sel]`, which prints
+  and `--scenario-list [sel]`, which prints
   `name  sandbox|planet  seed N  timeout N s  tags a,b  file` per line.
 - Environment: `RAYLIBGAME_SCENARIO_SKIP_FILE`, `RAYLIBGAME_SCENARIO_NO_RENDER`, `RAYLIBGAME_TIMING_GATES`,
   `RAYLIBGAME_BAKE_MUST_HIT`, `RAYLIBGAME_SCENARIO_SEED`, `RAYLIBGAME_SCENARIO_SELFTEST_FAIL` (the

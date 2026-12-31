@@ -5,6 +5,10 @@ use: eval material only, never a training target (AI integration plan 2.5)
 
 # Zero-shot baseline: Qwen3-0.6B on plan-building-v1 (#4124)
 
+**Old raw-prompt baseline, kept for the record.** It does not describe the current eval or the game's request. The eval
+now sends the game's ChatML request (#5216): see `plan-building-v1.qwen3-0.6b.chatml.md`. The two sets of scores are not
+comparable. The command and "Not covered" below describe staging 7da2e9d1.
+
 Measured 2026-12-21 at staging 7da2e9d1. Accuracy only (-O1 sandbox build, no timing). Replies:
 `plan-building-v1.qwen3-0.6b.replies.jsonl`.
 

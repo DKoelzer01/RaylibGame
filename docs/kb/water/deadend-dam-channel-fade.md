@@ -1,24 +1,23 @@
 ---
 id: water.deadend-dam-channel-fade
-title: Ruled out: the river channel fade does not hold the dam pool up (#2205)
+title: "Ruled out: the river channel fade does not hold the dam pool up (#2205)"
 kind: deadend
 area: water
 topics: [rivers, dams, bench]
-sources: ["#2205", "C:/Users/dewey/RaylibGame-p10/build/session-handoff.md 2026-11-30"]
+sources: ["#2205 comments 2026-11-30 and 2026-12-07"]
 paths: [src/engine/fluid.cpp, src/engine/fluidkernel.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-3893
 status: reviewed
 ---
-Problem: #2205 (dam bench fails on staging): the pool behind the dam holds above the bench's limit.
+Problem (2026-11-30, #2205): in the dam bench the pool behind the dam held above the bench's limit.
 
 Tried (Water session, 2026-11-30, quiet slot, `RAYLIBGAME_EROSION=1 --seed 42 --bench 3 --test-dam`): the channel
 detail fade from #1438 on, and off with a scratch switch. Result: 220.18 m both ways (crest 219.44 m, limit crest +
 1.5 H = 220.10 m). The fade is **not** the cause.
 
-Also said ruled out on #968: the exact-rounding parity work does not move the dam pool (unverified).
+Reading then: the simulated weir passed about half the discharge the weir law gives (the pool stood at 1.68 H instead
+of 1.5 H).
 
-What is left: the simulated weir passes about half the discharge the weir law gives (the pool stands at 1.68 H instead
-of 1.5 H). Proposed next step, not done: a 1D weir unit test on the kernel's DamBreak fixture against q = 1.705 H^1.5,
-to separate the kernel from the bench (from the issue comment, cut off in the lookup: unverified).
+These numbers are for that day's site: a 2026-12-07 comment on #2205 says terrain changes have since moved it.

@@ -36,7 +36,8 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
    `tag:fluid,tag:frames,tag:factory,tag:craft,tag:skills,tag:world,tag:caves,tag:combat,tag:creatures,tag:audio,tag:net` list;
    then "Failures, known or NEW" (`tools-and-ci.failure-marking`), the GPU sample summary (`gpu_state=true` only),
    `tools/ci/save_summary.sh gpu`, the artifact `selfhosted-gpu-results`.
-4. `linux-cpu` (270 min in the full tier, 180 otherwise; needs `plan` + `package`, the PC runner's CPU): LFS models,
+4. `linux-cpu` (270 min in the full tier, 180 otherwise, plus 30 outside schedule runs and the affected tier for the S0
+   report step, #5854; needs `plan` + `package`, the PC runner's CPU): LFS models,
    paths and slot, an incremental build, the run folder (sampler with `gpu_state=true`), the erosion bake warm-up (`world/stones-per-biome`)
    and the GL context check; the scenarios, either "Affected scenarios only" or "parts 1 and 2 at the same time"
    (part 1 `tag:fluid,tag:frames,tag:factory`; part 2 `tag:craft,tag:skills,tag:world,tag:caves,tag:combat,
@@ -45,7 +46,9 @@ a schedule (`vars.INTEGRATION_BRANCH`, default `staging`), else the branch the r
    `tag:worldgen` only on a scheduled Thursday run, #2694); extra scenarios when asked; `tools/test_server.sh` and
    `tools/test_join.sh` when the plan says `server=true`; the server soak (`tools/test_server_soak.sh`: its step says
    "nightly only" but its `if` is any full-tier run, not just the cron, #2735); then "Failures, known or NEW", the
-   GPU sample summary (`gpu_state=true` only), `tools/ci/save_summary.sh cpu`, the artifact `selfhosted-test-results`.
+   GPU sample summary (`gpu_state=true` only), `tools/ci/save_summary.sh cpu`, the artifact `selfhosted-test-results`; the release test build (full tier, #3213);
+   last, "S0 water with the switch on" (`tools/ci/s0_report.sh` with the list `tools/ci/s0_report.txt`; report-only,
+   30 min; not on schedule runs or in the affected tier, #5854).
 5. `perf` (240 min, needs `plan`, `package`, `linux-cpu` and `linux-gpu`: it shares the GPU lock, #3408; only a dispatch
    with `perf=true`, any tier, #3568; it always sets `GPU_STATE=1`): LFS models, paths and slot, an incremental build,
    the run folder (sampler), the bake warm-up; the report-only perf budgets (`tag:budget` 3 times under an exclusive

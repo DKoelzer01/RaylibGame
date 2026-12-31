@@ -21,12 +21,15 @@ cd "$here"
 SECONDS=0
 out="$tmp/server.txt"
 waitfor() { until grep -q "$1" "$2" 2>/dev/null || [ $SECONDS -gt 300 ]; do sleep 1; done; }
+id_of() { printf '%s' "$1" | md5sum | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/'; }
 join() { # name [chat] [log] -> background client, log in $tmp/<log or name>.txt
-    RAYLIBGAME_JOIN_CHAT="${2:-}" timeout 200 "$exe" --join "127.0.0.1:$port" --name "$1" --sandbox > "$tmp/${3:-$1}.txt" 2>&1 &
+    # one id per name: the clients share a settings file, so without it each would be the same player
+    local id; id="$(id_of "$1")"
+    RAYLIBGAME_PLAYER_UUID="$id" RAYLIBGAME_JOIN_CHAT="${2:-}" timeout 200 "$exe" --join "127.0.0.1:$port" --name "$1" --sandbox > "$tmp/${3:-$1}.txt" 2>&1 &
 }
 {
     waitfor "server: ready" "$out"
-    echo "op alice"
+    echo "op alice $(id_of alice)" # by id: she has not joined yet
     join mallory
     waitfor "mallory joined" "$out"
     join alice "hello everyone|/ban mallory griefing|/list"
@@ -46,6 +49,8 @@ need "join: motd: welcome to the admin test" "$tmp/alice.txt" "the motd reaches 
 need "chat: alice: hello everyone" "$out" "a player's chat on the server"
 need "server: mallory is banned (griefing) (by alice)" "$out" "an op's /ban from chat"
 need "server: kicked mallory (banned: griefing)" "$out" "the ban kicks mallory"
+need "chat: alice joined the game" "$tmp/mallory.txt" "mallory hears alice join"
+need "chat: mallory left the game" "$tmp/alice.txt" "alice hears mallory leave"
 need "chat: You were kicked: banned: griefing" "$tmp/mallory.txt" "mallory hears why"
 need "join: disconnected (kicked)" "$tmp/mallory.txt" "mallory's client was kicked"
 need "chat: \[server\] hi from the console" "$tmp/alice.txt" "the console's say reaches alice"

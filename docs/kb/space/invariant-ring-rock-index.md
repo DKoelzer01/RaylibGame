@@ -8,7 +8,7 @@ sources: [src/engine/ring.cpp, src/engine/ring.h:RingSystem, resources/data/bodi
 paths: [src/engine/ring.cpp, src/engine/ring.h, resources/data/bodies.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 coordinator-15 fact-check
 status: reviewed
 ---
 Three things name a rock by its index in its `RingSystem`:

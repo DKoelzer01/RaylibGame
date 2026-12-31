@@ -58,6 +58,8 @@ SCENARIO("perf/factory-scale") {
             const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius), Vector3Add(Vector3Scale(east, ex), Vector3Scale(north, nz))));
             Plot* plot = c.body->plots->plotFor(Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f), 0.0f, true);
             const int here = std::min(perPlot, groups - pi * perPlot), perRow = 10;
+            struct Seeds { int gi, gen, m1, m2; };
+            std::vector<Seeds> seeds;
             for (int g = 0; g < here; ++g) {
                 const int bx = (g % perRow) * 12, bz = (g / perRow) * 5;
                 const int gen = plot->place({ PartType::Generator, { bx, 0, bz }, 0 });
@@ -69,12 +71,17 @@ SCENARIO("perf/factory-scale") {
                 if (gen < 0 || m1 < 0 || m2 < 0 || ch < 0) continue;
                 placed += 4;
                 if (chest0 < 0) { body0 = c.body->id; plot0 = plot->id; mac0 = m1; chest0 = ch; }
-                Factory::Sync(c.world); // (the layout first, so the seeds find the machines)
-                Factory::Seed(c.body->id, plot->id, gen, "coal", 64);
-                const int gi = pi * perPlot + g; // (#1207) a share of the groups starved: their macerators idle, their generator unloaded
-                if (std::floor((gi + 1) * idleShare) > std::floor(gi * idleShare)) continue;
-                Factory::Seed(c.body->id, plot->id, m1, "stone", 64);
-                Factory::Seed(c.body->id, plot->id, m2, "stone", 64);
+                seeds.push_back({ pi * perPlot + g, gen, m1, m2 });
+            }
+            // (#5439) One layout per plot, then its seeds: a Sync per group queued 1250 whole-plot layouts at 5000 machines,
+            // all applied in the first tick (12 s at -O1). The game sends a plot's layout at most once a frame.
+            Factory::Sync(c.world);
+            for (const Seeds& sd : seeds) {
+                Factory::Seed(c.body->id, plot->id, sd.gen, "coal", 64);
+                // (#1207) a share of the groups starved: their macerators idle, their generator unloaded
+                if (std::floor((sd.gi + 1) * idleShare) > std::floor(sd.gi * idleShare)) continue;
+                Factory::Seed(c.body->id, plot->id, sd.m1, "stone", 64);
+                Factory::Seed(c.body->id, plot->id, sd.m2, "stone", 64);
             }
         }
         c.metric("machines", placed, "");

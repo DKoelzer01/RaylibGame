@@ -8,21 +8,22 @@ sources: [src/engine/waterfield.cpp:kShallow, src/engine/waterfield.cpp:kFilmLif
 paths: [src/engine/waterfield.cpp, src/engine/voxel.cpp, src/engine/fluid.cpp, src/engine/world.cpp]
 confidence: doc-derived
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 1d40db8b kb-factcheck-water1-3893
 status: reviewed
 ---
-Symptom: something that looked right at 1 m cells is four times smaller, or sixteen or sixty-four times rarer, at the
-0.25 m default (#714): shallow water drawn as a grid of caps, films that pop, keys that collide.
+Symptom: at the 0.25 m default (#714) a length counted in cells or fill units is four times smaller than at 1 m cells
+(an area 16 times, a volume 64 times): shallow water drawn as a grid of caps, films that pop, keys that collide.
 
 Cause: a fill unit is 1/255 of a **cell**, so a constant in units changes its size in metres with the cell. Known
 cases:
 - `kShallow` = 64 units: 25 cm at 1 m cells, 6.3 cm at 0.25 m; the sheet tolerance (8 units), the publish threshold
-  (6 units) and `kShowMag` likewise (`water.water-mesh`). Not rescaled; suspects for #2759 and #2760.
+  (6 units) and `kShowMag` likewise (`water.water-mesh`). Not rescaled.
 - `Key` with 11 bits a coordinate was sized for bricks and 1 m cells (`water.gotcha-cell-key-overflow`, fixed).
 - Already scaled (the model to follow): `kFilmLift`, `kSettleDiff`, `MaxBricks`, `Params::setCell`.
 
 What to do:
 - A new threshold is written in metres or m^3 and converted with `WaterField::CellSize()` / `CellVolume()`.
 - Do not rescale the existing drawing constants blind: each needs a before and after capture (the owner's answer,
-  2026-12-04: rescaling is wanted, as part of #2759 / #2760 / #643, one constant at a time).
+  2026-12-04: rescaling is wanted, as part of #2759 / #2760 / #643, one constant at a time; unverified, not in
+  decisions.md).
 - A test that passes at 0.25 m says nothing about `RAYLIBGAME_FLUID_CELL=1`; say which size a number was measured at.

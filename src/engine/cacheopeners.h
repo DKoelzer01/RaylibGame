@@ -5,7 +5,8 @@
 // 2026-12-11, #3669: grid power, a charged Storm jar, a guardian key, a settler crew with tools). The catalogue is data, resources/data/cache_openers.txt:
 //   opener <n> <id> power <EU> <cap EU/t> <min V>   charged from a real grid or a battery bank (not the suit battery)
 //   opener <n> <id> tool <item>                     the item is needed and kept (a crowbar)
-//   opener <n> <id> part <item> [leaves <item>]     the item is spent (a key); a jar leaves its empty one
+//   opener <n> <id> part <item> [leaves <item>] [count <small> <vault> <deep_vault>]
+//       the item is spent (a key); a jar leaves its empty one; count: how many, by the cache's kind (else 1)
 //   also <id> [magic]                               every cache opens with this too (magic: only in a world with magic on)
 //   default <small|vault|deep_vault> <id>           the opener of a cache whose part names none
 // n (1-7) is what a RuinCache part's material keeps in bits 5-7 (0: its kind's default), so a saved or sent part keeps its
@@ -35,6 +36,7 @@ struct CacheOpener {
     int minVolts = 0;              // Power: a network below this can't charge it
     std::string item;              // Tool / Part: the item id
     std::string leaves;            // Part: what spending it gives back ("" nothing)
+    int count[3] = { 1, 1, 1 };    // Part: how many it spends, by CacheKind
     bool magic = false;            // an `also` opener of the magic route
 };
 
@@ -56,7 +58,9 @@ const CacheOpener* CacheOpenerOf(const Part& p);
 // The openers every cache also takes (the `also` lines), in the file's order.
 std::vector<const CacheOpener*> CacheOpeners_Also();
 // The prompt's need ("needs 2,000 EU at 8 V or more (a battery bank or a cable)", "needs a Crowbar (kept)").
-std::string CacheOpener_NeedText(const CacheOpener& o);
+std::string CacheOpener_NeedText(const CacheOpener& o, int n = 1); // n: a part's count here
+// How many of a part opener's item the cache part `p` takes.
+int CacheOpener_Count(const CacheOpener& o, const Part& p);
 
 // The power side (Progression, the factory): charged = how full the cache's lock is (0..1); spend empties it when the cache
 // opens. Until it is set, a power opener reads 0 and its cache stays sealed.

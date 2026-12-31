@@ -9,10 +9,10 @@ sources: [src/engine/factory.cpp:Factory::Save, src/engine/factory.cpp:Factory::
 paths: [src/engine/factory.cpp, src/engine/saveversion.h, src/engine/plots.h, src/space/research.cpp, src/space/researchgate.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-14 a21b7d48 kb-progression-contract-cards-3893j
+verified: 2026-12-22 37dbf6d2b coordinator-15-kbp1
 status: reviewed
 ---
-`kSaveVersion` is 16 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
+`kSaveVersion` is 17 (`src/engine/saveversion.h`). A new version is reserved first as a `save <n>` line in
 `tools/ci/protocol_reservations.txt` (static check, #1881 (save-version reservations, name palette)). Save-breaking
 changes are noted in the PR (#1693 (versioned saves with migration steps)).
 
@@ -20,8 +20,8 @@ changes are noted in the PR (#1693 (versioned saves with migration steps)).
 - `d 0 0 <deposit id> <units left>` per touched deposit;
 - `b <plot> <run id> <item> <gap> ...` belt contents, 64 items a line;
 - `m <plot> <part> <recipe index> <progress> <energy> <fuelEU> <n inputs> ... <n outputs> ...` plus optional tokens:
-  `f` fuel, `w` water, `h` heat, `fire`, `alt`, `mode`, `pick`, `dis`, `drng`, `dc`, `cc`, `mbjob`, `mbluck`, `sum`,
-  `cap`, `ecap`.
+  `f` fuel, `w` water, `h` heat, `fire`, `alt`, `mode`, `pick`, `rn`, `dis`, `drng`, `dc`, `cc`, `fr`, `mbjob`, `mbluck`,
+  `sum`, `cap`, `ecap`.
 
 **Promises.**
 - Items go by **name** (`name|record 1` with data, `2.50` for fractions). `LoadSaved` maps every word through
@@ -31,10 +31,11 @@ changes are noted in the PR (#1693 (versioned saves with migration steps)).
 - A far plot in summary is advanced to now before it is written; mode and caps are saved (`sum`, `cap`, `ecap`; #1302).
 - Part types are saved by name through the part palette (`PartSaveName`, `PartPalette_*`), not by enum number.
 - A new optional token on the `m` line is backward compatible; a new positional field is not.
-- Save writes a `machines N` header and the load reads exactly N machine lines after it: a new per-machine line type must count into N before the header is written (the `b` belt lines did the same). Additive tokens keep kSaveVersion 14; a `b` line packs 64 items per line.
+- Save writes a `machines N` header and the load reads exactly N machine lines after it: a new per-machine line type must count into N before the header is written (the `b` belt lines did the same). Additive tokens need no `kSaveVersion` bump.
 
-**Weak point:** the main recipe is a bare index (`progression.gotcha-saved-recipe-index`); `mbjob` and `cap` write the
-index with its first output's name.
+**Recipe index:** the main recipe is saved as an index (`progression.gotcha-saved-recipe-index`), and `rn` carries its
+first output's name (#3001). `ApplyLayout` drops an index that is out of range or another machine's, and with `rn` one
+that now names another output. `mbjob` and `cap` write the index with its first output's name.
 
 **Research** is per team: `team_research <id> ... team_research_end` (`ResearchState::Text` / `FromText`), with a
 `ladder_migrated` line so the migration runs once. Each latched milestone writes one `milestone <tier> <line>` line;

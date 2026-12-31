@@ -4,7 +4,7 @@ title: From a density block to a chunk mesh
 kind: subsystem
 area: terrain
 topics: [meshing, marching-cubes, lod, seams]
-sources: [src/engine/cubemarch.h:marchCube, src/engine/voxel.h:ChunkMeshData, src/engine/voxel.h:NodeKey, src/engine/voxel.cpp:AddLodSkirts, src/engine/voxel.cpp:ChunkBlockOf, "#2370", "#679"]
+sources: [src/engine/cubemarch.h:marchCube, src/engine/voxel.h:ChunkMeshData, src/engine/voxel.h:NodeKey, src/engine/voxel.cpp:AddLodSkirts, src/engine/voxel.cpp:ChunkBlockOf, "#2370", "#679", src/engine/world.cpp:RequestNode, src/engine/worldtypes.h:Planetoid, src/engine/conjurefield.cpp]
 paths: [src/engine/voxel.cpp, src/engine/voxel.h, src/engine/cubemarch.h]
 confidence: code-verified
 supersedes: []
@@ -35,3 +35,7 @@ are). A/B: `RAYLIBGAME_LOD_SKIRTS=0`.
 What not to do: do not fix a crack by moving vertices of one chunk; find why the two chunks' samples differ
 (`terrain.block-sampling`). Do not let collision use anything other than the density field: collision reads the CPU
 field, never the mesh.
+
+**Which body** (#2868): `ChunkMeshData::planetoidId` is `Planetoid::id`, the never-reused per-run handle set in
+`RequestNode` (`src/engine/world.cpp`), not `Planetoid::netId`. A registry that stores both (`conjurefield.cpp`) is looked up from
+chunk data by the `id` (`ConjuredField_InBox`), not the netId.

@@ -5,10 +5,10 @@ kind: subsystem
 area: space
 topics: [rocket, parts, data, checklist]
 sources: [src/space/rocket.cpp:Rocket_Stats, src/space/rocket.cpp:Load, src/engine/plots.h:IsRocketPart, resources/data/ship_parts.txt, src/space/rocket.h:RocketStats]
-paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h]
+paths: [src/space/rocket.cpp, resources/data/ship_parts.txt, src/engine/plots.h, src/space/deltav.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 24aa82a6 fact-check
 status: reviewed
 ---
 **Data file** `resources/data/ship_parts.txt`, read by `Load()` in rocket.cpp. Four line forms:
@@ -32,13 +32,21 @@ damage. A cockpit gives 1 seat and 10 minutes of air capacity, a cabin 4 seats a
 - delta-v needed = sqrt(GM / (1.15 R + 30,000 m)) x 1.25 + 150 m/s (700 m/s with no body).
 
 **The checklist** (`RocketStats::missing`, shown to the player): a cockpit, a guidance computer, a rocket engine, a
-fuel tank, fuel, TWR under 1.2, delta-v short. `ready` = the list is empty. `Launch` only happens when `ready`
-(`space.rocket-flight`).
+fuel tank, fuel, TWR under 1.2, delta-v short. `ready` = the list is empty. A take-off from the ground needs
+`ready` (`LaunchWanted`); `Rocket_Undock` calls `Launch` without that check (`space.rocket-flight`).
 
 **Loading:** `Rocket_LoadFuel(Plot&, items)` and `Rocket_LoadAir(Plot&, canisters)` (10 minutes of air per
-`oxygen_canister`). On foot the player aims at a rocket part within 7 m; Insert loads, Use on a Cockpit or Cabin boards.
+`oxygen_canister`). On foot the player aims at a rocket part within 7 m; Insert loads, Use on a Cockpit or Cabin boards (the
+plot needs a cockpit).
 
 Why data: balance changes (mass, thrust, heat limits) are edits to `ship_parts.txt`, not code.
 
 Do not: add a part type to the file without the `PartType` and `IsRocketPart` entry; a line with fewer than 5 columns
 is not read as a part.
+
+**Stages are display only.** No decoupler part or separation physics exists. Fuel is one pool per plot (`Plot::fuel`, kg),
+not per tank. `Rocket_Stats` splits the stack into stages (`SplitStages`) and shares the loaded fuel by tank capacity
+(`ScaleStageFuel`) only to fill `RocketStats::stageDeltaV`. Per-stage fuel in flight would need new per-tank state.
+
+**Stack axis.** A rocket stacks along the plot's +Y (`Part::origin.y`), engines at the bottom; `plot.parts` order is build
+order, so sort by `origin.y`. `FlightStep` thrusts along the rocket's `Up()`.

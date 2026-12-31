@@ -203,11 +203,16 @@ SCENARIO("magic/spell-join-gated") {
         if (S.skip) return true;
         Update();
         c.waitingFor(TextFormat("host refusals %d (was %d), chat lines %d", Host_FocusEditsRefused(), S.refused0, (int)S.bob.chat.size()));
-        if (Host_FocusEditsRefused() <= S.refused0 || S.bob.chat.empty()) {
-            if (c.clock - S.t0 > 10.0) c.fail("the refusal and its chat line did not arrive within 10 s");
+        // Bob's chat was cleared when he sent the edit; a quest line can arrive after the refusal line (#5915).
+        std::string line;
+        for (const auto& m : S.bob.chat)
+            if (m.text.find("Inscribing failed") != std::string::npos) { line = m.text; break; }
+        if (Host_FocusEditsRefused() <= S.refused0 || line.empty()) {
+            if (c.clock - S.t0 > 10.0)
+                c.fail(TextFormat("the refusal and its \"Inscribing failed\" chat line did not arrive within 10 s (last chat line: %s)",
+                                  S.bob.chat.empty() ? "none" : S.bob.chat.back().text.c_str()));
             return false;
         }
-        const std::string line = S.bob.chat.back().text;
         c.check("D: the chat line says inscribing failed", line.find("Inscribing failed") != std::string::npos, line);
         c.check("D: with the Locked text", line.find("not in your tome yet") != std::string::npos, line);
         c.eq("D: no edit applied", Host_FocusEdits(), S.edits0);
@@ -235,9 +240,10 @@ SCENARIO("magic/spell-join-gated") {
             S.phase = 1; S.t0 = c.clock;
             return false;
         }
-        c.waitingFor(TextFormat("bob again: %s, %d FocusSlots", NetClient_StateName(S.bob2.state), S.bob2.focusSlotMsgs));
-        if (!(Joined(S.bob2) && S.bob2.focusSlotMsgs >= 2)) {
-            if (c.clock - S.t0 > 40.0) c.fail("bob did not join again and hear both slots within 40 s");
+        c.waitingFor(TextFormat("bob again: %s, %d FocusSlots, this run's book heard %d", NetClient_StateName(S.bob2.state), S.bob2.focusSlotMsgs, (int)S.bob2.focusBooksHeard.count(S.book)));
+        // (#3050) the join sends every book bob holds, older runs' too (#3060): wait for this run's, not for any two messages.
+        if (!(Joined(S.bob2) && S.bob2.focusSlotMsgs >= 2 && S.bob2.focusBooksHeard.count(S.book) != 0)) {
+            if (c.clock - S.t0 > 40.0) c.fail("bob did not join again and hear this run's book within 40 s");
             return false;
         }
         const uint32_t again = S.bob2.welcome.session;

@@ -15,6 +15,12 @@ for p in "$@"; do
       completed/success) ;;
       *) echo "#$p STOP: CI ok is $ci on ${sha:0:7} (wait for it, or NOCI=1 if the PR predates CI)"; exit 1;;
     esac
+    # (#5559) a by-hand run reports "CI ok (manual)": stop when its newest verdict on this head is red
+    man=$(gh api "$R/commits/$sha/check-runs?check_name=CI%20ok%20%28manual%29&filter=all&per_page=100" --jq '[.check_runs[] | select(.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out")] | sort_by(.started_at) | last | .conclusion // "none"')
+    case "$man" in
+      success|none) ;;
+      *) echo "#$p STOP: CI ok (manual) is ${man:-unreadable} on ${sha:0:7}"; exit 1;;
+    esac
   fi
   st=""
   for i in $(seq 1 12); do

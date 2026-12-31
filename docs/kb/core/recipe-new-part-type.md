@@ -1,6 +1,6 @@
 ---
 id: core.recipe-new-part-type
-title: Recipe: add a new part type
+title: "Recipe: add a new part type"
 kind: recipe
 area: core
 areas: [core, progression, ui-ux]
@@ -25,10 +25,9 @@ touched: plots.h (1), plots.cpp (6), shrine.cpp.
    and add one each; do not guess the function names, read them.
 4. **Predicates:** add it to `IsMachine`, `IsRotationPart` and so on where it belongs
    (`core.gotcha-part-range-predicates`).
-5. **Protocol:** a new part type changes what `NetPart::type` can carry. Reserve the next number in
-   `tools/ci/protocol_reservations.txt` (`<number> | staging | #issue | what`), set `kNetProtocol` to it in
-   src/engine/netproto.h and note it in the history comment on that line. Check open PRs for the same
-   number first (`core.versioned-numbers`). This is a protocol change: by CLAUDE.md it may be hand-edited instead of
+5. **Protocol:** a new part type changes what `NetPart::type` can carry. Add
+   `src/engine/protocol/<issue>-<slug>.txt` saying what changed; `kNetProtocol` is generated from the file names
+   (`core.versioned-numbers`). This is a protocol change: by CLAUDE.md it may be hand-edited instead of
    going through code_worker; say so in the PR body.
 6. **Item and recipe:** a placeable part has an item (kind `block`) in `resources/data/items.txt` and a recipe; the
    Shrine has a unit test for exactly that (`Shrine.TheShrineIsAShippedPartWithAnItemAndARecipe`).

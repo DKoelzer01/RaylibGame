@@ -8,13 +8,14 @@
 // Keys (no letter is free, the arrows turn the camera): the crosshair also picks the cell, numpad 8/4/6/2 move the cursor (a
 // Draw goes the way the cursor last moved), PageUp/PageDown change the stroke, End finishes, Insert is the Quick forge.
 
+#include "skills.h"
 #include <cstdint>
 #include <raylib.h>
 #include "dvec3.h"
 #include "forge.h"
 
 constexpr int kForgeStrokeKinds = 5; // Flatten, Draw, Upset, Punch, Reheat
-constexpr int kHudCell = 26, kHudTop = 58, kHudBelow = 146, kHudRightMargin = 40; // the grid's HUD layout (px)
+constexpr int kHudCell = 26; // the grid's cell on the HUD (px; the panel around it: forgehud.h)
 constexpr int kQuickForgeWear = 6; // GUESS: the strokes' hammer wear a Quick forge charges (the design comment does not pin it)
 
 struct ForgeAimRay { DVec3 origin; Vector3 dir; }; // body-local (Player::aimRay)
@@ -36,12 +37,16 @@ void ForgePlay_Step(ForgePlayState& s, int dx, int dy);   // moves the cursor (c
 void ForgePlay_CycleStroke(ForgePlayState& s, int by);    // Flatten, Draw, Upset, Punch, Reheat, round
 ForgeMove ForgePlay_MakeMove(const ForgePlayState& s);    // the stroke at the cursor (tick is the factory's)
 const char* ForgePlay_StrokeName(ForgeStroke t);
-int ForgePlay_SkillCap(int smithingLevel);                // what the player's Smithing level lets a piece reach
+int ForgePlay_SkillCap(const SkillState& s);             // what the player's Smithing level and perks let a piece reach
 const ForgePlayState& ForgePlay_State();                  // the local player's, for tests
 
 // The aimed anvil, each frame (the aim: BuildTool's machine aim; aim: the crosshair's ray, which picks the cursor's cell). rmbPressed: RMB went down this frame; rmbDown: it is held. Keeps the factory's
 // skill cap at the local player's, handles the keys and the stroke. True when RMB is a stroke of the player's own session (the
 // caller then skips the old hold-RMB strike); false with no session, the Quick forge on, or no hammer held.
 bool ForgePlay_Update(uint64_t body, uint32_t plot, int part, bool hammerHeld, bool rmbPressed, bool rmbDown, const ForgeAimRay* aim = nullptr);
-// The grid and its readouts at the right of the screen, while the aimed anvil has a session.
-void ForgePlay_Draw(uint64_t body, uint32_t plot, int part);
+// The grid and its readouts at the right of the screen (the left edge when there is no room), while the aimed anvil has a
+// session. aimPanel: the anvil's readout, which it keeps off.
+void ForgePlay_Draw(uint64_t body, uint32_t plot, int part, Rectangle aimPanel);
+Rectangle ForgePlay_LeftPanel(); // this frame's panel when it went to the left edge, else zero size
+// True once after a ForgePlay_Draw whose panel went to the left edge (a small window): the quest tracker stays hidden that frame.
+bool ForgePlay_TookTopLeft();

@@ -115,6 +115,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t doorTrimM = (uint8_t)std::max(0, BuildMaterialForItem(st->doorTrim.c_str()));
     const uint8_t roofM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.roof.c_str()));
     const uint8_t floorM = (uint8_t)std::max(0, BuildMaterialForItem(st->palette.floor.c_str()));
+    out.floorMat = floorM; // (#3979)
     const int u = SpUnit(p); // (#3563) cells per bu
     const int levels = st->storeyCells / u; // courses per storey: a Block (grid 2) is 2 cells tall, a Cube (grid 1) 1
     // Wall bus: every edge bu of every placed room, deduped. One wall per shared line: a corner always
@@ -708,6 +709,7 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
         StructPlan_LogTrimToPlanks(out);
         StructPlan_Wear(out, brief, seed);
+        StructPlan_Shade(out, seed); // (#3726) after wear: shade what is left
         SpPad(out, kBuildPad); // (#3244 D0) after wear: the wear rubble and vines keep the pad too
     }
     return ok;

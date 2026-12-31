@@ -1,6 +1,6 @@
 ---
 id: water.switch-frames
-title: RAYLIBGAME_FRAMES: body frames, on by default, =0 escapes
+title: "RAYLIBGAME_FRAMES: body frames, on by default, =0 escapes"
 kind: switch
 area: water
 topics: [frames, plan-11, env]
@@ -22,7 +22,7 @@ Scenario twins: `frames/ride` and `frames/ride-pose` (the twin's `s.env` sets `R
 same for `build-hold`, `long-fall`, `fly-cross`, `still`. Since F8a the base scenarios run with frames on too (no env),
 so a base run and its `-pose` twin take the same path.
 
-Default-on history: approved 2026-11-27 (#667 comment), landed by #2114 (F8a); the escape is a value starting with `0`
+Default-on history: approved 2026-11-27 (#667 comment), landed by #4310 (F8a, first drafted as #2114); the escape is a value starting with `0`
 only - `false`/`off` do NOT turn it off. It must not reach develop until the user has played with it. Do not flip the
-default back in a spec; a change must work both ways (run the scenario and its `-pose` twin, or with
-`RAYLIBGAME_FRAMES=0`); read `Frames_On` again before relying on the parse.
+default back in a spec; a change must work both ways (run the scenario as it is and again with
+`RAYLIBGAME_FRAMES=0`; the `-pose` twin is on as well); read `Frames_On` again before relying on the parse.

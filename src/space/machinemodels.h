@@ -34,6 +34,7 @@ int Machines_VoxelsDrawn(); // (#5123) workpiece voxels drawn last frame, for te
 bool Machines_ForgeRayCell(const std::array<uint8_t, kForgeW * kForgeH>& h, Vector3 front, float top, Vector3 origin, Vector3 dir, int& x, int& y);
 // The same for a placed anvil, the ray body-local (Player::aimRay).
 class Plot;
+class Planetoid;
 bool Machines_ForgeAim(const Plot& plot, int part, const std::array<uint8_t, kForgeW * kForgeH>& h, const DVec3& origin, Vector3 dir, int& x, int& y);
 // The marks over the workpiece: the outline of the target shape, and the frame round the cursor's cell (cursor true).
 struct ForgeBar { Vector3 at, size; bool cursor; };
@@ -43,6 +44,15 @@ std::vector<ForgeBar> Machines_ForgeMarks(const std::array<uint8_t, kForgeW * kF
 void Machines_SetForgeCursor(uint64_t bodyId, uint32_t plotId, int part, int cx, int cy, const std::array<uint8_t, kForgeW * kForgeH>& target);
 void Machines_ClearForgeCursor();
 int Machines_ForgeMarksDrawn(); // marks drawn last frame, for tests
+// (#5123) The voxels' colour at a heat (permille): at working heat and over it they glow (unlit, the incandescence ramp of
+// Item_GlowOf); under it they are lit like any metal, with a dull red that fades as it cools.
+Color Machines_ForgeTint(Color metal, int heat, bool& glows);
+Color Machines_VoxelColourDrawn(); // the top layer's tint last frame, before the layer shading, for tests
+// A stroke that moved metal at cell (x, y): sparks off its column and a small hammer that rebounds from it.
+void Machines_ForgeStrike(Planetoid& body, const Plot& plot, int part, const std::array<uint8_t, kForgeW * kForgeH>& h, int x, int y);
+constexpr int kForgeSparks = 18; // GUESS: sparks a stroke
+int Machines_ForgeSparksEmitted(); // in all, for tests
+int Machines_ForgeHammersDrawn();  // last frame (0 or 1), for tests
 int Machines_PortsDrawn();    // (#2559) conduit mini-ports (models.txt "port:belt") submitted last frame, for tests
 int Machines_ShaftPortsDrawn(); // (#2749) shaft bearings (models.txt "port:shaft") submitted last frame, for tests
 void Machines_ArtChanged();            // (#2465) a .glb loaded or went: rebuild the spot lists (other parts get one only while a model draws them)

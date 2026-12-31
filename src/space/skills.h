@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+class Inventory;
+
 enum class PerkKind { Passive, Keystone, Ability, Capstone, Infinite }; // what a node in the tree is
 enum class Loadout { Combat = 0, Work = 1 }; // the two keystone loadouts; index = (int)Loadout
 struct SkillDef { std::string id, name; std::map<std::string, double> xp; std::string group = "work"; }; // xp: per event; group: "combat" or "work"
@@ -30,6 +32,14 @@ struct PerkDef {
     std::string family;                                   // "" = the keystone family is its skill id
 };
 struct AbilityDef { std::string id, family, kind; float stamina = 0.0f; double cooldown = 0.0; std::vector<double> params; }; // (#3433) params: the kind's numbers
+
+// (#3362) A synergy perk: on while both skills are at `level` or higher. Derived from the levels, so it costs no point and
+// is in no save or message; its effects add into Skills_Stat like a tree perk's.
+struct SynergyDef {
+    std::string id, skill[2], name, text;
+    int level = 30;
+    std::vector<std::pair<std::string, double>> effects;  // stat, value (no ranks)
+};
 
 // One player's skills: XP per skill and perk ranks. Levels and points follow from them.
 struct SkillState {
@@ -47,6 +57,9 @@ bool Skills_Load(const char* path = "resources/data/skills.txt");
 bool Skills_LoadText(const std::string& text);
 const std::vector<SkillDef>& Skills_All();
 const std::vector<PerkDef>& Skills_Perks();
+const std::vector<SynergyDef>& Skills_Synergies();
+const char* Skills_StatName(const std::string& stat); // the Stats panel's name for a perk stat; the id itself if unnamed
+bool Skills_SynergyActive(const SkillState& s, const SynergyDef& y); // (#3362) both skills at y.level or higher
 const SkillDef* Skills_Find(const std::string& id);
 const PerkDef* Skills_FindPerk(const std::string& id);
 const std::vector<AbilityDef>& Skills_Abilities();
@@ -87,6 +100,9 @@ void Skills_OnDeath(SkillState& s, double share = 0.25);
 int Skills_Level(const SkillState& s, const std::string& skill);
 // (#1613) The quality ceiling (%) a Smithing level allows at the anvil: 105 at the start, 130 at level 25 (a step).
 int Skills_SmithingCap(int level);
+// (#3361 slice 2) A smith's own cap (the level's plus forge_cap, never past 130) and a forge perk stat as whole percent.
+int Skills_SmithingCapOf(const SkillState& s);
+int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
@@ -115,8 +131,11 @@ std::string Skills_SwapBlockedAt(double stationDist); // "" when a swap is allow
 bool Skills_ApplySlot(SkillState& s, const std::string& perk, bool slot, double stationDist, std::string* why = nullptr); // the server's slot change: swap range, then the slot rules
 inline std::function<void(const std::string& perk, bool slot)> gSkillSlotRequest; // (#3377) set while joined (main.cpp): slotting is a request to the server
 void Skills_Respec(SkillState& s, const std::string& skill); // every point of that tree back (the cost is the caller's: an item)
+// Retraining: one manual from `inv`, every point of the tree back. False (nothing taken) with no points spent there or no manual.
+bool Skills_Retrain(SkillState& s, Inventory& inv, const std::string& skill);
+constexpr const char* kSkillRetrainPrefix = "retrain:"; // (#5648) joined: MsgSkillSpend's perk is this + the skill id
 
-// A stat's multiplier: 1 + the sum over perks of ranks x per rank (negative for wear: 1 - 0.1 x ranks, never below 0.1).
+// A stat's multiplier: 1 + the sum over perks of ranks x per rank, plus the active synergy perks' values (negative for wear: 1 - 0.1 x ranks, never below 0.1).
 // Stats in slice 1: rock_speed, ore_speed, ore_yield, stone_yield, gem_sense (#1474: the suit scan shows gem formations, 32 m a rank), pick_wear, rock_radius. (#919) Slice 2a:
 // soil_speed, soil_radius, shovel_wear (Digging); chop_speed, log_yield, axe_wear (Woodcutting); fibre_yield, stone_find
 // (Foraging); crop_yield, seed_yield (Farming); break_speed (Building); walk_speed, fall_safe (Athletics); hunger, cold
@@ -127,6 +146,21 @@ double Skills_Stat(const SkillState& s, const std::string& stat);
 bool Skills_Flag(const SkillState& s, const std::string& flag);
 // An infinite perk's bonus at `rank`: maxBonus * (1 - 0.97^rank), 0 for rank <= 0 (the table's value is the max bonus).
 double Skills_InfiniteBonus(double maxBonus, int rank);
+
+// (#3379) The Skills tab's texts and layout, pure so tests can read them.
+// "rank 2/3"; an infinite perk has no cap, so "rank N" and its current bonus ("rank 10  +3.9%").
+std::string Skills_RankText(const PerkDef& p, int rank);
+// "1 point a rank, 3 ranks"; an infinite perk: "1 point a rank, no rank cap".
+std::string Skills_CostText(const PerkDef& p);
+// The learnt, unslotted keystones of `skill` when its loadout is `l` (else none), in table order.
+std::vector<std::string> Skills_SlotCandidates(const SkillState& s, const std::string& skill, Loadout l);
+// A perk tile's height (px): name, the whole wrapped description (descPx tall), the footer (1 or 2 rows); at least 5 font heights.
+float Skills_NodeHeight(float fontPx, float descPx, int footerRows = 1);
+// The footer of a perk tile: the state word left, the rank text. They share a row when both fit innerW with a gap,
+// else they stack: the state word above, the rank text right-aligned on the bottom row. x from the inner left edge;
+// y is the row's top, px above the bottom row's top.
+struct SkillsFooter { int rows; float statusUp, rankX; };
+SkillsFooter Skills_Footer(float fontPx, float innerW, float statusW, float rankW);
 
 // The world's XP rate (Q6: 0.5, 1, 2 or 5; saved with the world as "xp_rate", new worlds take the New World screen's).
 inline float worldXpRate = 1.0f;

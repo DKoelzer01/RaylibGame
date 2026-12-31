@@ -1,6 +1,6 @@
 ---
 id: lighting.test-map-unit-tests
-title: Test map: unit tests of the area
+title: "Test map: unit tests of the area"
 kind: test-map
 area: lighting
 topics: [unit-tests, gtest]
@@ -11,7 +11,7 @@ supersedes: []
 verified: 2026-12-04 eff4e2e0 Lighting and Graphics
 status: reviewed
 ---
-GoogleTest blocks sit at the bottom of each .cpp under `RAYLIBGAME_UNIT_TESTS`; they run in hosted CI on every PR (`game_tests`). Combat, creature and projectile suites: `lighting.test-map-unit-tests-combat`. Names below were read on staging by the first pass; this pass re-checked Composed, ItemData and ToolWear only.
+GoogleTest blocks sit at the bottom of each .cpp under `RAYLIBGAME_UNIT_TESTS`; they run in hosted CI on PRs that change code (`game_tests`). Combat, creature and projectile suites: `lighting.test-map-unit-tests-combat`. Names below were read on staging by the first pass; this pass re-checked Composed, ItemData and ToolWear only.
 
 - **LightGrid** (lightgrid.cpp, 6): `OpenSpaceFalloffIsChamferedKeepsItsColourAndEndsAtTheReach`, `TheBrighterLightWinsAndTiesDoNotDependOnOrder`, `AWallStopsLightAndItGoesAroundTheEdge`, `RemovingASourceDarksItsLightAndKeepsTheOther`, `DigAndFillMatchARebuild`, `ASourceInsideASolidCellStillShinesOut`.
 - **Composed** (composed.cpp, 7): `DefaultPartsReproduceTodaysTools`, `StatsFollowTheParts`, `HammerTierAndWear`, `ConvertInventoryMovesOldToolsAndTheirWear`, `AssemblyFromPartItems`, `NamesAndPartsForTheUi`, `UnknownsAreNotValid`.

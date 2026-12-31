@@ -8,19 +8,20 @@ sources: [tests/scenarios/fluid_flow.cpp, tests/scenarios/fluid_flow_meter.cpp, 
 paths: [tests/scenarios/fluid_flow.cpp, tests/scenarios/fluid_flow_meter.cpp, tests/scenarios/fluid_spring.cpp, tests/scenarios/fluid_slope_drain.cpp, tests/scenarios/fluid_pond.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kb-factcheck-w2
 status: reviewed
 ---
 All run on the planet, so never on the null-GL shards.
 
 - `fluid/flow` (tags `fluid`, `water`, `planet`): a channel cut from the nearest inland water to a
   6 m shaft and a 2 m chamber. Asserts water reached the channel's end, reached the chamber, and went to sleep.
-  Timing (`timingLt`, this PC only): worst 1 s rolling mean of the fluid step < 30 ms.
-  Nightly list; `scenario_map.txt` names it for `src/engine` fluid changes. Known failure: the sleep check
+  Timing (`timingLt`, this PC only): worst 1 s rolling mean of the fluid step less
+  classification < 30 ms.
+  Quarantined: full tier; `scenario_map.txt` names it for `src/engine` fluid changes. Known failure: the sleep check
   (#2631).
 - `fluid/flow-meter` (tags `water`, `planet`, `local`; `RAYLIBGAME_FLUID_LOCKSTEP=0`): a 1 m^3/s `Fluid::AddSource`
-  at the head of a 20 m trench. After 60 s of fluid time `Fluid::FlowAt` along the trench is 0.6-1.4 m^3/s; in GPU
-  mode a steady brick is found between 30 and 55 s and wakes after a 3 m^3 pour.
+  at the head of a 20 m trench. After 60 s of fluid time `Fluid::FlowAt` along the trench is 0.6-1.4 m^3/s. It checks no
+  steady bricks and pours nothing (the header comment and the steady metrics are leftovers of the removed GPU mode).
 - `fluid/spring` (tags `fluid`, `water`, `planet`): the nearest spring within 10 km, 30 s at `Fluid::SetSpeed(6)`.
   Asserts a source, total volume > max(0.5, 2 x cell size) m^3, share within 3 m of the spring < 0.6.
   Quarantined: full tier.
@@ -31,5 +32,3 @@ All run on the planet, so never on the null-GL shards.
   drains the nearest pond into a pit. Asserts the pond simulated (`basinBricks > 0`), its top drained, the
   pit wet, the drained shore read as dry, 0 trees in the bed; after save, a 300 m move
   and load: still simulated, drained, pit full; a 3 s swim: in water in 90% of frames, sink rate < 1 m/s.
-
-`flow-meter` and `pond` cannot be parity scenarios: `--scenario-parity` needs lockstep.

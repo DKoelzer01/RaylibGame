@@ -299,6 +299,34 @@ TEST(Soundscape, VariantLineParsesAndRejectsUnknownKey) {
     EXPECT_FALSE(Ambience_Parse("forest.birch_grove a\n", bad, &err)); // missing day night volume
 }
 
+TEST(Soundscape, ShippedVariantLinesResolve) {
+    std::ifstream f("resources/data/ambience.txt");
+    ASSERT_TRUE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    AmbienceTable t;
+    std::string err;
+    ASSERT_TRUE(Ambience_Parse(ss.str(), t, &err)) << err; // fails on an unknown variant key
+    EXPECT_GE(t.variant.size(), 5u);
+    for (const auto& v : t.variant) {
+        EXPECT_GE(v.variant, 0);
+        EXPECT_FALSE(v.day.empty()) << v.variant;
+        EXPECT_FALSE(v.night.empty()) << v.variant;
+    }
+    // The parser clamps the volume, so the range is checked on the file's own numbers.
+    std::string line;
+    ss.clear();
+    ss.seekg(0);
+    while (std::getline(ss, line)) {
+        std::istringstream ls(line.substr(0, line.find('#')));
+        std::string key, a, b;
+        float vol = 0.0f;
+        if (!(ls >> key >> a >> b >> vol) || key.find('.') == std::string::npos) continue;
+        EXPECT_GE(vol, 0.0f) << key;
+        EXPECT_LE(vol, 2.0f) << key;
+    }
+}
+
 TEST(Soundscape, DayNightUndergroundAndVacuum) {
     AmbienceTable t;
     ASSERT_TRUE(Ambience_Parse("forest fday fnight 1\nmeadow mday fnight 0.5\n@rain r\n@leaves l\n@wind w\n", t));

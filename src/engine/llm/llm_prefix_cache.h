@@ -1,5 +1,5 @@
 #pragma once
-// LRU prefix cache for LLM KV prefixes (#3123 7b-3). Single-threaded (owned by the scheduler thread).
+// LRU prefix cache for LLM KV prefixes (#3123 7b-3). Not thread-safe itself: the owner must serialize access (LlmSched uses it from its thread; the game engine uses its own instance under g_engineMu).
 #include <cstdint>
 #include <list>
 #include <memory>
