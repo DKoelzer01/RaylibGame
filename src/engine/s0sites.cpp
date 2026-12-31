@@ -2374,6 +2374,9 @@ void Site::settle(int i, int j) {
     int64_t sim = h->columnWaterUm(i, j);
     if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
         const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
+        if (gProbe6588)
+            std::printf("P capline %d,%d tick %lld box %d sim %lld cap %lld moved %lld counted before %lld\n", ox + i, oy + j, (long long)ticked,
+                        h->boxAt(i, j), (long long)sim, (long long)cfg.capUm, (long long)got, (long long)counted[q]);
         sim -= got;
         counted[q] += got;
         countedSum += got;
@@ -9161,6 +9164,27 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
                             w.boxAt(i - s.originX(), j - s.originY()));
         };
         dump(s, "start");
+        {
+            const auto& w = *s.window();
+            const int TX = w.mask.tilesX(), S = w.mask.config().tileSize;
+            for (int b = 0; b < w.boxCount(); ++b) {
+                const auto r = w.boxRect(b);
+                for (int y = r[1] / S; y < (r[3] + S - 1) / S; ++y)
+                    for (int x = r[0] / S; x < (r[2] + S - 1) / S; ++x) {
+                        const int t = y * TX + x;
+                        int lidNear = 0, hidden = 0;
+                        for (int j = y * S; j < (y + 1) * S; ++j)
+                            for (int i = x * S; i < (x + 1) * S; ++i) {
+                                const auto c = w.probe(i, j);
+                                hidden += c.hidden;
+                                lidNear += c.lidUm != INT64_MAX && c.depthUm >= w.mask.config().wetUm && c.lidUm - c.surfUm() <= w.mask.config().demoteFreeboardUm;
+                            }
+                        std::printf("P tile %d x %d y %d S %d why %d need %d lidNear %d hidden %d\n", t, x * S, y * S, S, (int)w.mask.why(t), (int)w.mask.needs3D(t), lidNear, hidden);
+                    }
+            }
+            std::printf("P cap %lld maxCells3 %lld\n", (long long)s.config().capUm, (long long)w.mask.config().maxCells3);
+        }
+        s0sites::gProbe6588 = all ? 0 : 1;
         for (int t = 0; t < 20; ++t) {
             s.update(32, 32); s.tick();
             std::printf("P tick %d counted %lld boxes %d\n", t, (long long)counted(s), s.window()->boxCount());
@@ -9169,6 +9193,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
             for (int i = kLake0; i < kLake1; ++i)
                 if (s.countedUm(i, j) != 0) marked.push_back({ i, j });
         dump(s, "before save");
+        s0sites::gProbe6588 = 0;
         EXPECT_EQ(s.totalUm(), total);
         SaveFile file;
         s0sites::SaveSite from(s, 1, 1);

@@ -4511,6 +4511,32 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     run(w, Over(caveI, caveJ, 32.0f), 200);
     ASSERT_TRUE(inWindow(w));
     const float bed = Bed(w, caveI, caveJ);
+    {
+        const auto& h = *w.site()->window();
+        const s0world::View v = w.view();
+        const int TX = h.mask.tilesX(), S = h.mask.config().tileSize;
+        std::printf("P cave col (window) %d,%d\n", caveI - v.originX, caveJ - v.originY);
+        for (int b = 0; b < h.boxCount(); ++b) {
+            const auto r = h.boxRect(b);
+            std::printf("P box %d x [%d, %d) y [%d, %d) grownAt %lld\n", b, r[0], r[2], r[1], r[3], (long long)h.grownAt(b));
+            for (int y = r[1] / S; y < (r[3] + S - 1) / S; ++y)
+                for (int x = r[0] / S; x < (r[2] + S - 1) / S; ++x) {
+                    const int t = y * TX + x;
+                    int lidNear = 0, hidden = 0;
+                    int64_t minFb = INT64_MAX;
+                    for (int j = y * S; j < (y + 1) * S; ++j)
+                        for (int i = x * S; i < (x + 1) * S; ++i) {
+                            const auto c = h.probe(i, j);
+                            hidden += c.hidden;
+                            if (c.lidUm == INT64_MAX || c.depthUm < h.mask.config().wetUm) continue;
+                            lidNear += c.lidUm - c.surfUm() <= h.mask.config().demoteFreeboardUm;
+                            minFb = std::min<int64_t>(minFb, c.lidUm - c.surfUm());
+                        }
+                    std::printf("P tile %d x %d y %d S %d why %d need %d lidNear %d hidden %d minFreeboard %lld\n", t, x * S, y * S, S, (int)h.mask.why(t),
+                                (int)h.mask.needs3D(t), lidNear, hidden, (long long)minFb);
+                }
+        }
+    }
     watch("first", 2000);
     EXPECT_GT(bed, airM + 0.5f) << "the bed is over the cave";
     EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
