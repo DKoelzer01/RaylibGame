@@ -18,6 +18,8 @@
 // fails to compile (e.g. no fp64): then chunks keep their own raylib meshes and per-chunk draws.
 
 #include <raylib.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -29,10 +31,24 @@ struct ArenaAlloc {
     int vFirst = -1, vCount = 0;   // vertices
     int iFirst = -1, iCount = 0;   // indices (16-bit, relative to vFirst: the command's baseVertex)
     int slot = -1;                 // chunk table entry
-    Vector3 clip = { -1.0f, -1.0f, -1.0f }; // the clip last written to the table (chunk-local)
-    float fade = 0.0f;                      // the LOD cross-fade last written with it (#243; clip.w)
     bool valid() const { return slot >= 0 && iCount > 0; }
 };
+
+// (#5241) The chunk origin fed to lighting.vs is wrapped to a LONG period, not the texture repeat, so
+// fragMacro (70/250 m features) does not jump at chunk borders; lighting.vs folds it back to the short
+// repeat for fragTexPos. 7000 m is a multiple of 20 m (texture repeat at texScale 0.05), 70 m and 250 m,
+// so the periodic macro noise repeats exactly at the wrap. A texScale whose repeat does not divide 7000
+// keeps the old short wrap (today's behaviour for that body).
+inline constexpr double kTexOriginLongPeriod = 7000.0;
+inline double TexOriginPeriod(double texScale) {
+    const double period = 1.0 / std::max(texScale, 1e-6);
+    const double repeats = kTexOriginLongPeriod * std::max(texScale, 1e-6);
+    return std::fabs(repeats - std::round(repeats)) < 1e-3 ? kTexOriginLongPeriod : period;
+}
+inline double WrapTexOrigin(double v, double period) {
+    const double r = std::fmod(v, period);
+    return r < 0.0 ? r + period : r;
+}
 
 // How a body places its chunks (ChunkPlacer): model = [rot * scale | offset + rot * origin * scale].
 struct ArenaBody {
@@ -40,7 +56,7 @@ struct ArenaBody {
     double scale = 1.0;
     double offset[3] = { 0, 0, 0 };                 // body position - render origin
     Matrix rs{};                                    // rot * scale as a raylib matrix (the fragment shader's matModel)
-    double texPeriod = 20.0;                        // texture repeat (m)
+    double texPeriod = 20.0;                        // chunk-origin wrap (m): long period (#5241), else the texture repeat
 };
 // What a pass culls against: the view frustum (render space; null = none) and, for shadow passes, the light
 // box's column in body-local space (radius <= 0: none).
@@ -70,7 +86,9 @@ void TerrainArena_Free(ArenaAlloc& a);
 // the pass's shader already bound (ChunkBatch did that: textures, palette, occluder).
 // fade (#243): the LOD cross-fade, 0 none; (0, 1) fading in (the share of pixels shown); (-1, 0) fading out (the share
 // of pixels already given to its replacement). The terrain shader dithers with it (lighting.fs).
-void TerrainArena_Queue(ArenaAlloc& a, Vector3 clip, float fade = 0.0f);
+// By slot (the caller checked valid()), so a pass over a body's flat records never touches the chunk (#4869). clip (chunk-local)
+// and fade (#243, clip.w) are written to the table only when they differ from what it holds.
+void TerrainArena_Queue(int slot, Vector3 clip, float fade = 0.0f);
 // Culls and draws what was queued (one compute dispatch + one MDI), then clears the queue. Returns the
 // number queued (drawn or culled).
 int TerrainArena_Flush(unsigned int shaderId, bool positionsOnly, const ArenaBody& body, const ArenaCull& cull);

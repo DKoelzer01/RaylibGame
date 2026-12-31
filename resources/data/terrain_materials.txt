@@ -24,6 +24,8 @@ basalt     | basalt         | 1    | 62,62,68    | rock   | stone  | rock     |
 sandstone  | sandstone      | 1    | 212,182,132 | rock   | stone  | rock     |
 limestone  | limestone      | 1    | 206,202,186 | rock   | stone  | rock     |
 marble     | marble         | 1    | 236,234,230 | rock   | stone  | rock     |
+# Rock sequences (#3678): shale, the dark slope under a pale cap; digs to stone (no item of its own).
+shale      | stone          | 1    | 92,88,88    | rock   | stone  | rock     |
 # River beds, floodplains, wet shores (#595); tilled dirt (#1085).
 pebbles    | gravel         | 0    | 136,126,112 | gravel | gravel | gravel   |
 silt       | dirt regolith  | 0    | 150,132,104 | soil   | dirt   | regolith | till
@@ -83,3 +85,4 @@ look sulfur_crust | 10 | 0.6 | 0.9 | 0.2 | 1,1,1          | 0.62,0.50,0.12,0.5 |
 # salt crust: the marble layer under a pale pink-white, glassy; nitre crust: the limestone layer greyed, powdery (#1471; GUESS)
 look salt_crust | 12 | 0.3  | 0.7 | 0.5  | 1,1,1          | 0.66,0.60,0.58,0.6 | 0,0,0          |
 look nitre_crust | 11 | 0.9 | 0.9 | 0.0  | 1,1,1          | 0.60,0.61,0.55,0.5 | 0,0,0          |
+look shale      | 10 | 0.8  | 0.8 | 0.0  | 0.36,0.40,0.52 | 0,0,0,0            | 0,0,0          | rock

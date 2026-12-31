@@ -1,3 +1,4 @@
+#include "textsafe.h"
 #include "fluid.h"
 #include "uipalette.h"
 #include "playerinput.h"
@@ -18,6 +19,7 @@
 #include "world.h"
 #include "worldtypes.h"
 #include "menus.h" // (#575) settings.showMinimap
+#include "shadercheck.h"
 
 #include <raymath.h>
 #include <algorithm>
@@ -32,6 +34,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+static const char* kMiniMaskFs =
+    "#version 330\n"
+    "in vec2 fragTexCoord; in vec4 fragColor; uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 circle; out vec4 finalColor;\n"
+    "void main() { if (distance(gl_FragCoord.xy, circle.xy) > circle.z) discard; finalColor = texture(texture0, fragTexCoord) * colDiffuse * fragColor; }\n";
+
+std::vector<ShaderCheck_Unit> Navigation_EmbeddedShaders() {
+    return { ShaderCheck_Unit{ "navigation:minimask", "", kMiniMaskFs, false } };
+}
 
 namespace {
 
@@ -607,11 +618,7 @@ void Nav_DrawHUD(Scene& world) {
     const float sr = sinf(rot * DEG2RAD), cr = cosf(rot * DEG2RAD);
     const Vector2 shift = { -(off.x * cr - off.y * sr) * k, -(off.x * sr + off.y * cr) * k };
     if (!miniMask.id) {
-        static const char* fs =
-            "#version 330\n"
-            "in vec2 fragTexCoord; in vec4 fragColor; uniform sampler2D texture0; uniform vec4 colDiffuse; uniform vec3 circle; out vec4 finalColor;\n"
-            "void main() { if (distance(gl_FragCoord.xy, circle.xy) > circle.z) discard; finalColor = texture(texture0, fragTexCoord) * colDiffuse * fragColor; }\n";
-        miniMask = LoadShaderFromMemory(nullptr, fs);
+        miniMask = LoadShaderFromMemory(nullptr, kMiniMaskFs);
     }
     // gl_FragCoord is in framebuffer pixels from the bottom left.
     const float sx = (float)GetRenderWidth() / std::max(1, GetScreenWidth()), sy = (float)GetRenderHeight() / std::max(1, GetScreenHeight());
@@ -764,7 +771,7 @@ void Nav_Save(FILE* f) {
 }
 
 bool Nav_LoadLine(const char* tok, FILE* f) {
-    char body[128] = {}, name[64] = {};
+    char body[128] = {};
     if (strcmp(tok, "nav_explored") == 0) {
         size_t n = 0;
         if (fscanf(f, " %127s %zu", body, &n) != 2) return true;
@@ -779,7 +786,11 @@ bool Nav_LoadLine(const char* tok, FILE* f) {
     }
     if (strcmp(tok, "nav_waypoint") == 0) {
         Vector3 d{};
-        if (fscanf(f, " %127s %f %f %f %63s", body, &d.x, &d.y, &d.z, name) == 5) waypoints.push_back({ body, name, d });
+        char rest[256] = {}; // (#1853) the name is the rest of the line: "Grave 1" has a space in it
+        if (fscanf(f, " %127s %f %f %f", body, &d.x, &d.y, &d.z) != 4 || !fgets(rest, sizeof rest, f)) return true;
+        std::string name = rest;
+        name.erase(name.find_last_not_of("\r\n") + 1);
+        if (name.size() > 1) waypoints.push_back({ body, name.substr(1), d }); // (past the separating space)
         return true;
     }
     if (strcmp(tok, "nav_start") == 0) {
@@ -827,11 +838,18 @@ void Nav_MergeTilesText(const std::string& text) {
 std::function<bool(bool, const NavPin&)> gNavSharePin;
 
 std::string Nav_PinName(const std::string& raw) {
-    std::string s;
-    for (char ch : raw) {
-        if (s.size() >= 48) break;
-        if (ch == ' ' || ch == '\t') s += '_';
-        else if (ch > ' ' && ch < 127) s += ch; // (one word in the text and the save)
+    // (#3105) player text shared with the team and saved: invisible and bidi characters out,
+    // profanity masked, then one word in the text and the save. Map each space/tab first:
+    // sanitize collapses runs and trims trailing spaces, so the old per-space '_' is lost
+    // unless it is made before the call.
+    std::string pre = raw;
+    for (char& ch : pre) if (ch == ' ' || ch == '\t') ch = '_';
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(pre, TextKind::Chat));
+    for (char& ch : s) if (ch == ' ') ch = '_'; // newline, U+2028/U+2029 become one space here
+    if (s.size() > 48) { // cut whole UTF-8 sequences only, never a split character
+        size_t cut = 48;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut; // s[cut] is the first byte of the first character that does not fit
+        s.resize(cut);
     }
     return s;
 }
@@ -851,6 +869,8 @@ std::vector<NavPin> Nav_PinsFromText(const std::string& text) {
         NavPin p;
         if (!(words >> tag) || tag != "pin" || !(words >> p.body >> p.dir.x >> p.dir.y >> p.dir.z >> p.name)) continue;
         if (!std::isfinite(p.dir.x) || !std::isfinite(p.dir.y) || !std::isfinite(p.dir.z) || Vector3Length(p.dir) < 0.5f) continue;
+        p.name = Nav_PinName(p.name); // (#3105) pins saved before the check are cleaned on load
+        if (p.name.empty()) continue;
         p.dir = Vector3Normalize(p.dir);
         out.push_back(p);
     }
@@ -911,6 +931,31 @@ TEST(Navigation, TilesUnderAnImageHoldEveryExploredTileItsPixelsShow) {
             }
         EXPECT_EQ(missing, 0) << "pixels whose explored tile was left out, centre " << c.x << " " << c.y << " " << c.z;
     }
+}
+
+TEST(Navigation, PinNameIsTextSafe) { // (#3105)
+    EXPECT_EQ(Nav_PinName("Copper hill"), "Copper_hill");
+    EXPECT_EQ(Nav_PinName("b\xE2\x80\x8B" "ad"), "bad"); // zero-width mark dropped
+    EXPECT_EQ(Nav_PinName("a\xE2\x80\xAE" "b"), "ab"); // bidi override dropped
+    EXPECT_EQ(Nav_PinName("fuck"), "****"); // profanity masked
+    EXPECT_EQ(Nav_PinName("\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"), "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"); // Cyrillic kept
+    const std::vector<NavPin> pins = Nav_PinsFromText("pin terra 0 1 0 f\xE2\x80\x8B" "u\xE2\x80\xAE" "ck\npin terra 0 1 0 \xE2\x80\x8B\n");
+    ASSERT_EQ(pins.size(), 1u) << "a pin whose name cleans to empty is dropped";
+    EXPECT_EQ(pins[0].name, "****");
+}
+
+TEST(Navigation, PinNameUtf8CutAndSpaces) { // (#3105) a character straddling byte 48 is dropped whole; each space is one '_'
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xC3\xA9"), std::string(47, 'a')); // 2-byte
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xE2\x82\xAC"), std::string(47, 'a')); // 3-byte, lead only
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xE2\x82\xAC"), std::string(46, 'a')); // 3-byte, two bytes in
+    EXPECT_EQ(Nav_PinName(std::string(47, 'a') + "\xF0\x9F\x98\x80"), std::string(47, 'a')); // 4-byte
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9"), std::string(46, 'a') + "\xC3\xA9"); // exactly 48 bytes: kept
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xE2\x82\xAC" "\xE2\x82\xAC"), std::string(44, 'a') + "\xE2\x82\xAC"); // second 3-byte char straddles byte 48: first kept whole
+    EXPECT_EQ(Nav_PinName(std::string(46, 'a') + "\xC3\xA9" "b"), std::string(46, 'a') + "\xC3\xA9"); // 2-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(45, 'a') + "\xE2\x82\xAC" "b"), std::string(45, 'a') + "\xE2\x82\xAC"); // 3-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName(std::string(44, 'a') + "\xF0\x9F\x98\x80" "b"), std::string(44, 'a') + "\xF0\x9F\x98\x80"); // 4-byte char ends at byte 48, trailing 'b' cut
+    EXPECT_EQ(Nav_PinName("Copper  hill"), "Copper__hill");
+    EXPECT_EQ(Nav_PinName("hill "), "hill_");
 }
 
 TEST(Navigation, MinimapRectFollowsHudPos) { // (#575)

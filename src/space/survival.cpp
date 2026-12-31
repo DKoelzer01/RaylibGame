@@ -185,20 +185,25 @@ namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDay
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
 // falls are ignored), so on Terra about 5 m is safe.
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills) {
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills, double* lastSoft) {
     const SkillState* sk = local ? &LocalSession().skills : skills;
     const float safe = (stats.servo ? 8.5f : 6.0f) * (sk ? (float)Skills_Stat(*sk, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
     constexpr float kGrace = 15.0f; // health points
     const float damage = (impactSpeed - safe) * 8.5f;
     // (#919) Athletics XP: a real drop (over 6 m/s: ~3 m on Terra) landed without harm, at most one every 10 s (no hopping).
-    static double lastSoft = -1e9;
-    if (local && damage <= kGrace && impactSpeed > 6.0f && SimTime() - lastSoft > 10.0 && gSkillEvent) { lastSoft = SimTime(); gSkillEvent("soft_landing", 1.0, Vector3{}); }
-    if (damage <= kGrace || survival.dead || survival.invulnerable) return; // (#1561: creative)
+    // Due: the local player's is paid here; a server's remote player's (lastSoft given, #3907) by the caller.
+    static double localLastSoft = -1e9;
+    double* last = local ? &localLastSoft : lastSoft;
+    const bool soft = last && damage <= kGrace && impactSpeed > 6.0f && SimTime() - *last > 10.0;
+    if (soft) *last = SimTime();
+    if (soft && local && gSkillEvent) gSkillEvent("soft_landing", 1.0, Vector3{});
+    if (damage <= kGrace || survival.dead || survival.invulnerable) return soft; // (#1561: creative)
     survival.health -= damage;
     survival.lastHarm = "fall";
     survival.lastFallSpeed = impactSpeed;
     survival.fallDamageTaken += damage;
     if (local) Audio_Play(Sfx::Error, 0.6f, 0.6f);
+    return soft;
 }
 void Survival_OnLanding(float impactSpeed) { Survival_OnLandingFor(survival, Suit_Stats(), impactSpeed, true); }
 
@@ -341,8 +346,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
-        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
-            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+        if (!survival.inGas && Station_BreathableAt(player.position + DVec3(player.up) * (double)player.eyeHeight)) {
             survival.breathable = true;
             survival.inVacuum = false;
             survival.vacuumTime = 0.0f;
@@ -747,6 +751,7 @@ void QuestBook_Save(FILE* f) {
     // (#1881) by name: the map is unordered, and a save loaded and saved again wrote its lines in another order
     const auto& got = Q().ownObtained ? Q().obtained : inventory.obtained;
     for (const auto& kv : std::map<std::string, double>(got.begin(), got.end())) if (kv.second > 0.0) fprintf(f, "obtained %s %.2f\n", kv.first.c_str(), kv.second);
+    for (int b : Q().visitedBodies) fprintf(f, "quest_body %d\n", b); // (#1844)
     fprintf(f, "quest_flags %d %d %d\n", Q().reachedOrbit ? 1 : 0, Q().visitedMoon ? 1 : 0, Q().visitedRing ? 1 : 0);
     for (const auto& kv : Q().counts) fprintf(f, "quest_count %s %.2f\n", kv.first.c_str(), kv.second);
     QuestTree_Save(f);
@@ -762,6 +767,7 @@ bool QuestBook_LoadLine(const char* tok, FILE* f) {
         if (fscanf(f, " %d %d", &i, &k) == 2 && i >= 0 && i < (int)tiers.size() && k >= 0 && k < (int)tiers[i].tasks.size()) Q().tasksDone.insert({ i, k });
         return true;
     }
+    if (strcmp(tok, "quest_body") == 0) { int b = 0; if (fscanf(f, " %d", &b) == 1) Q().visitedBodies.insert(b); return true; } // (#1844)
     if (strcmp(tok, "placed") == 0) { if (fscanf(f, " %63s", id) == 1) Q().placed.insert(id); return true; }
     if (QuestTree_LoadLine(tok, f)) return true;
     if (strcmp(tok, "quest_count") == 0) { double n = 0; if (fscanf(f, " %63s %lf", id, &n) == 2) Q().counts[id] = n; return true; }

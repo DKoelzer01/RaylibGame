@@ -15,8 +15,24 @@ uniform vec3 ambient;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform vec4 fogShell;      // atmosphere: centre + outer radius (w = 0: fog the whole distance)
+const float gradCapK = 2.0; // (#5491) cap on the u part of the footprint, in units of the v part
 
 out vec4 finalColor;
+
+// (#5491) Near a pole u changes very fast across a pixel, so the automatic mip averages normals over many longitudes
+// (they cancel: the dark dot; further out the blur runs along the radius: streaks). Sample with explicit gradients
+// and cap the u part of the footprint at gradCapK times the v part, never under one texel. Only from 60 to 70
+// degrees latitude on: at the east and west limb u is also wider than v, and there the automatic mip is right.
+vec4 sampleCapped(sampler2D tex, float u, float v, float lat)
+{
+    vec2 pxt = vec2(dFdx(u), dFdx(v)) * vec2(textureSize(tex, 0));
+    vec2 pyt = vec2(dFdy(u), dFdy(v)) * vec2(textureSize(tex, 0));
+    float uPart = length(vec2(pxt.x, pyt.x)), vPart = length(vec2(pxt.y, pyt.y));
+    float cap = max(gradCapK * vPart, 1.0);
+    float w = smoothstep(radians(60.0), radians(70.0), abs(lat));
+    if (uPart > cap) { float s = mix(1.0, cap / uPart, w); pxt.x *= s; pyt.x *= s; }
+    return textureGrad(tex, vec2(u, v), pxt / vec2(textureSize(tex, 0)), pyt / vec2(textureSize(tex, 0)));
+}
 
 void main()
 {
@@ -28,10 +44,10 @@ void main()
     float v = lat / 3.14159265 + 0.5;
     vec2 uv = vec2(fwidth(u1) <= fwidth(u2) + 1e-5 ? u1 : u2, v);
 
-    vec4 c = texture(texture0, uv);
+    vec4 c = sampleCapped(texture0, uv.x, uv.y, lat);
     vec3 albedo = pow(c.rgb, vec3(2.2));
     bool sea = c.a < 0.5;
-    vec3 nl = texture(texture2, uv).xyz * 2.0 - 1.0;
+    vec3 nl = sampleCapped(texture2, uv.x, uv.y, lat).xyz * 2.0 - 1.0;
     mat3 rot = mat3(matModel);
     vec3 up = normalize(rot * d);
     vec3 n = normalize(rot * nl);

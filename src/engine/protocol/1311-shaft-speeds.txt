@@ -1,0 +1,2 @@
+MsgMachineStates gains, after the rates: a flag byte, and when it is 1 a list of (part, signed tenths of RPM) of the plot's
+turning parts, replacing the client's list. Sent when that list changes, so a joined client's shafts and gears turn (#1311).
