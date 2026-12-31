@@ -57,7 +57,7 @@ inline void FarEnd() { if (active) cur.farUpdate += msSince(farMark); }
 inline void PlotDrawBegin() { if (active) partsMark = std::chrono::steady_clock::now(); }
 inline void PlotDrawEnd() { if (active) cur.plotDraw += msSince(partsMark); }
 // meshDirty split (plots.cpp): collect+sort, buildSection summed, erase.
-inline void MeshBegin() { if (active) { farMark = std::chrono::steady_clock::now(); cur.meshCollect = cur.meshBuild = cur.meshErase = cur.meshTotal = 0; } }
+inline void MeshBegin() { if (active) farMark = std::chrono::steady_clock::now(); } // no reset: meshDirty runs twice a frame, parts accumulate
 inline void MeshCollectEnd() { if (active) { cur.meshCollect += msSince(farMark); farMark = std::chrono::steady_clock::now(); } }
 inline void MeshBuildAdd(double ms) { if (active) cur.meshBuild += ms; }
 inline void MeshEraseBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
