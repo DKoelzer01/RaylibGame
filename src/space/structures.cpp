@@ -3268,14 +3268,40 @@ float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLoca
     forcedBuilt = &house;
     const int placed = BuildSite(&world, body, *pf, kRingTile + 910 + (uint64_t)slot, s, true);
     forcedBuilt = nullptr;
-    const Vector3 up = Vector3Normalize(lowAt);
-    const Vector3 floorPoint = Vector3Scale(up, pf->radius + bestFloor);
-    const Vector3 cam = Vector3Add(floorPoint, Vector3Scale(lowOut, 6.5f));
-    const float camH = std::max(pf->radius + bestFloor + 0.6f, pf->radius + elev(cam) + 1.3f);
+    Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
+    if (!plot) return -1.0f;
+    // aim at the outer foot column with the deepest drop to the ground (from the terrain only: the same with footings off)
+    std::set<std::pair<int, int>> foot; float cx = 0.0f, cz = 0.0f;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& p : plot->parts) { Plot::Footprint(p, fp); for (const auto& c : fp) if (c.first.y == lastSiteFloorY && !IsSiteFloorPart(p)) foot.insert({ c.first.x, c.first.z }); }
+    for (const auto& c : foot) { cx += (c.first + 0.5f) / (float)foot.size(); cz += (c.second + 0.5f) / (float)foot.size(); }
+    float score = -1.0f, depth = 0.0f; Vector3 at{}, out{ 1, 0, 0 };
+    static const int k4[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+    for (const auto& c : foot) for (const auto& k : k4) {
+        if (k[0] * (c.first + 0.5f - cx) + k[1] * (c.second + 0.5f - cz) <= 0.0f) continue;
+        bool clear = true;
+        for (int n = 1; n <= 12; ++n) clear = clear && !foot.count({ c.first + n * k[0], c.second + n * k[1] });
+        if (!clear) continue;
+        auto drop = [&](int ox, int oz) {
+            int d = 0;
+            while (d < 16 && body.densityAt(plot->toBody({ (c.first + ox + 0.5f) * kCellSize, (lastSiteFloorY - d - 0.5f) * kCellSize, (c.second + oz + 0.5f) * kCellSize })) < ISO_LEVEL) ++d;
+            return d * kCellSize;
+        };
+        const float here = drop(0, 0), beyond = drop(3 * k[0], 3 * k[1]); // falling away outward, or a bank hides it
+        const float sc = here + std::min(here, beyond);
+        if (sc > score) {
+            score = sc; depth = here;
+            at = plot->toBody({ (c.first + 0.5f + 0.5f * k[0]) * kCellSize, lastSiteFloorY * kCellSize, (c.second + 0.5f + 0.5f * k[1]) * kCellSize });
+            out = Vector3Normalize(Vector3Subtract(plot->toBody({ (float)k[0], 0, (float)k[1] }), plot->toBody({ 0, 0, 0 })));
+        }
+    }
+    const Vector3 up = Vector3Normalize(at);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, out));
+    const Vector3 cam = Vector3Add(at, Vector3Add(Vector3Scale(out, 5.0f), Vector3Scale(side, 3.0f)));
+    const float camH = std::max(Vector3Length(at) + 0.8f, pf->radius + elev(cam) + 1.3f);
     eye = Vector3Scale(Vector3Normalize(cam), camH);
-    target = Vector3Add(floorPoint, Vector3Scale(up, -0.3f));
-    printf("footcapture %s %s %s: dip %.2f m, placed %d, plot parts %d\n", culture, size, building, best, placed,
-           body.plots && body.plots->byId(lastSitePlot) ? (int)body.plots->byId(lastSitePlot)->parts.size() : 0);
+    target = Vector3Add(at, Vector3Scale(up, -0.4f));
+    printf("footcapture %s %s %s: dip %.2f m, aimed drop %.2f m, placed %d, plot parts %d, floor %d\n", culture, size, building, best, depth, placed, (int)plot->parts.size(), lastSiteFloorY);
     return best;
 }
 
