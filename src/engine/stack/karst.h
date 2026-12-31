@@ -128,9 +128,11 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     // when at least 500 sinks there; below that the water goes on downstream. Every unit of own water is
     // then sunk once or left at a stream end: ownMilli == inMilli + leftMilli.
     std::vector<char> candidate(n, 0);
-    for (size_t c = 0; c < n; ++c)
+    for (size_t c = 0; c < n; ++c) {
+        if (c == 89) printf("DIAG cand area=%d sol=%d holder=%d table=%d h=%d\n", g.area[c], (int)KarstSoluble(g, c), (int)holder[c], r.table[c], g.h[c]);
         if (g.area[c] >= 500 && KarstSoluble(g, c) && !holder[c] && r.table[c] < kUnreached && g.h[c] > r.table[c] + 1000)
             candidate[c] = 1;
+    }
     auto receiver = [&](size_t c) -> int64_t { // -1: no down, or the receiver lies outside the grid
         if (c >= g.down.size() || g.down[c] < 0) return -1;
         const int nx = (int)(c % (size_t)w) + g.down[c] % 3 - 1, ny = (int)(c / (size_t)w) + g.down[c] / 3 - 1;
