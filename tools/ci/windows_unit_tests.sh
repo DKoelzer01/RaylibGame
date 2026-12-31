@@ -5,8 +5,9 @@
 # new or renamed suite lands there. The tests in tools/ci/known_gtest_failures.txt are left out of every part; part 4's
 # job runs them in a separate report-only step (pr-checks.yml "Known failing unit tests"). Before running, the parts'
 # listed test counts must add up to the whole blocking list's (a suite named in two parts would make them differ).
-# Balanced (#6660) on the mean per-suite times of runs 52225993247 and 52247099160, terrain's Stack suite included, in
-# seconds: five parts on Windows 709 726 681 711 748; four on Linux 742 710 722 702.
+# Balanced (#6660, #2516). Windows: the suite times of run 53006761668; Stack.* (hosted Linux times x 1.15, the Windows
+# run was cut off) is in two parts: part 4 runs the tests in stack4, part 2 every other Stack test, new ones too.
+# Predicted seconds: 911 940 993 951 934. Four on Linux, means of runs 52225993247 and 52247099160: 742 710 722 702.
 set -uo pipefail
 usage="usage: $0 PART/TOTAL EXE XML   (TOTAL 5 or 4; a bare PART means PART/4)"
 arg=${1:?$usage}
@@ -14,11 +15,17 @@ exe=${2:?$usage}
 xml=${3:?$usage}
 case "$arg" in */*) part=${arg%%/*}; total=${arg#*/} ;; *) part=$arg; total=4 ;; esac
 swe='SweHybrid.*:SweFilm.*:Swe3Share.*:SweColumns.*:SweScenesAuto.*:IpbfBench.*'
+stack4=Stack.JoinedLakeOfAMovedBoxIsTheSame:Stack.JoinedReachMeetsTheRiverAbove:Stack.BasinsApartSameBits
+stack4+=:Stack.JoinedReachesOfATileSameBits:Stack.BasinsLayer24KmNoDeadNodes:Stack.BasinsLayer24KmMatchesDirect
+stack4+=:Stack.BasinsLayerCoastJoinsNoNewBigPockets:Stack.ReachesShareNoGround:Stack.SurfKeepsWetNodes
+stack4+=:Stack.FineLayerSameBitsAtEveryVectorLevel
+skips=() # per part: tests of its suites that another part runs
 case "$total" in
-  5) suites=("$swe:SweSites.*:FluidStateHash.*"
-             'S0Sites.*:Structures.*'
-             'S0World.*:StructShell.*'
-             'Stack.*:SweReach.*:S0Openings.*') ;;
+  5) suites=("$swe:SweSites.*:FluidStateHash.*:S0Openings.*"
+             'Stack.*:Structures.*'
+             'S0World.*:S0Sites.*'
+             "$stack4:SweReach.*:StructShell.*")
+     skips[1]=$stack4 ;;
   4) suites=("$swe:S0Cases.*:SweReach.*"
              'S0Sites.*:S0World.*:S0Openings.*:SweSites.*'
              'Stack.*:StructShell.*') ;;
@@ -29,7 +36,11 @@ if [ "$part" -gt "$total" ]; then echo "$usage" >&2; exit 2; fi
 here=$(dirname "$0")
 known=$(bash "$here/gtest_filter.sh" --only) || exit 1
 filters=()
-for s in "${suites[@]}"; do filters+=("$s${known:+-$known}"); done
+for i in "${!suites[@]}"; do
+  out="${skips[$i]:-}"
+  out+="${known:+${out:+:}$known}"
+  filters+=("${suites[$i]}${out:+-$out}")
+done
 named=$(IFS=:; echo "${suites[*]}")
 filters+=("*-$named${known:+:$known}")
 filter="${filters[$((part - 1))]}"
