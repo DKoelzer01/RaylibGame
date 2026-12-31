@@ -4476,6 +4476,7 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             water->levelUm = level;
             r.source = water;
             r.cfg.swapTicks = 0;
+            r.cfg.tier.maxCells3 = 0; // probe: no 3D box
             return true;
         };
     };
@@ -4487,12 +4488,34 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
         const s0world::View v = w.view();
         return caveI >= v.originX && caveI < v.originX + v.window && caveJ >= v.originY && caveJ < v.originY + v.window;
     };
+    auto probe = [&](const s0world::World& w, const char* at) {
+        const auto* s = w.site();
+        const s0world::View v = w.view();
+        const swe::Ledger* none = nullptr; (void)none;
+        const auto l = s->ledger();
+        std::printf("PROBE %s: col %lld counted %lld massErr %lld total %lld generated %lld sourced %lld sunk %lld seaSunk %lld left %lld evap %lld edits %lld total-generated %lld\n",
+                    at, (long long)s->waterUm(caveI, caveJ), (long long)s->countedUm(caveI, caveJ), (long long)s->massErrorUm(), (long long)s->totalUm(),
+                    (long long)l.generated, (long long)l.sourced, (long long)l.sunk, (long long)l.seaSunk, (long long)l.leftEdges, (long long)l.evaporated, (long long)l.edits,
+                    (long long)(s->totalUm() - l.generated));
+        const double surf = (double)Bed(w, caveI, caveJ) * 1e6 + (double)s->waterUm(caveI, caveJ);
+        for (int r : { 1, 4, 16 }) {
+            int64_t sum = 0, cnt = 0; double lo = 0, hi = 0; int n = 0;
+            for (int j = caveJ - r; j <= caveJ + r; ++j)
+                for (int i = caveI - r; i <= caveI + r; ++i) {
+                    if (i < v.originX || i >= v.originX + v.window || j < v.originY || j >= v.originY + v.window) continue;
+                    const double d = (double)Bed(w, i, j) * 1e6 + (double)s->waterUm(i, j) - surf;
+                    lo = std::min(lo, d); hi = std::max(hi, d); sum += s->waterUm(i, j); cnt += s->countedUm(i, j); ++n;
+                }
+            std::printf("PROBE %s: r %d columns %d water %lld counted %lld surface minus cave column %.0f..%.0f um (bed is float)\n", at, r, n, (long long)sum, (long long)cnt, lo, hi);
+        }
+    };
     s0world::World w(maker);
     run(w, Player(kMid, 32.0f), 2); // the region is anchored here, so its columns are Over's
     run(w, Over(caveI, caveJ, 32.0f), 200);
     ASSERT_TRUE(inWindow(w));
     const float bed = Bed(w, caveI, caveJ);
     EXPECT_GT(bed, airM + 0.5f) << "the bed is over the cave";
+    probe(w, "first");
     EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
     run(w, Over(caveI - 80, caveJ, 32.0f), 2);
@@ -4502,6 +4525,11 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     EXPECT_EQ(Bed(w, caveI, caveJ), bed);
     EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
+    probe(w, "back");
+    for (int k = 1; k <= 5; ++k) {
+        run(w, Over(caveI, caveJ, 32.0f), 400);
+        probe(w, ("back+" + std::to_string(400 * k)).c_str());
+    }
 }
 
 // (#5739) What a column refused from a pourer that stopped, and a bucketful still queued: both are in the save.
