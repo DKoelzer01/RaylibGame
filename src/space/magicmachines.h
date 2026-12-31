@@ -17,6 +17,8 @@ class ManaField;
 constexpr double kSiphonSlotSeconds = 36.0; // (#1347) GUESS: a jar takes 30 s
 std::string MagicMachines_SiphonJar(const ManaField& f, Vector3 local);
 uint32_t MagicMachines_SiphonNode(const ManaField& f, Vector3 local);
+// (#6727) True iff a ley node is within 8 m of the body-local point (the anchor stone's placement gate).
+bool MagicMachines_NearLeyNode(const ManaField& f, Vector3 local);
 bool MagicMachines_SiphonsTurn(int ordinal, int count, double now);
 void MagicMachines_Update(Scene& world, double now); // siphons steered, the research table's reach (twice a second)
 bool MagicMachines_NearResearchTable();              // the local player stood within 6 m of one at the last update
