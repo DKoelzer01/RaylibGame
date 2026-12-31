@@ -75,5 +75,5 @@ SCENARIO("diag/5439-realistic") {
             return true;
         });
     }
-    s.step("case frames printed", 60.0, [](ScenarioCtx& c) { return Diag5439::done; });
+    s.step("case frames printed", 60.0, [](ScenarioCtx& c) { c.check("diag frames printed", Diag5439::done); return Diag5439::done; });
 }
