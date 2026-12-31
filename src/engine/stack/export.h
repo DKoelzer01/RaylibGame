@@ -149,17 +149,6 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
     return out;
 }
 
-inline bool PondGroupTouchesBorder(const std::vector<uint8_t>& pondWater, const std::vector<int32_t>& pondGroup, int32_t gid, int n) {
-    if (n <= 0) return false;
-    for (int j = 0; j < n; ++j)
-        for (int i = 0; i < n; ++i) {
-            const size_t k = (size_t)j * (size_t)n + (size_t)i;
-            if (k < pondWater.size() && pondWater[k] && k < pondGroup.size() && pondGroup[k] == gid
-                && (i == 0 || j == 0 || i == n - 1 || j == n - 1)) return true;
-        }
-    return false;
-}
-
 // Carry each level a few nodes out: the ground then makes the shore, not a node's edge.
 // carryWet: a node takes a level only from a neighbour that is itself wet (was[m] > h[m]).
 inline void CarryLevels(std::vector<int32_t>& water, const std::vector<int32_t>& h, int n, bool carryWet) {
