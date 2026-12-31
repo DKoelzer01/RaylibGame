@@ -1,6 +1,7 @@
 #include "recipereach.h"
 
 #include "alchemy.h"
+#include "assemblywin.h"
 #include "composed.h"
 #include "inventory.h"
 #include "laddermigrate.h"
@@ -39,6 +40,15 @@ RecipeReach RecipeReach_Compute(const ItemDB& db) {
     have.insert("sapling"); // (#4325) every felled wild tree gives one (terraintool.cpp:958); tree_farm needs it as input
     std::vector<Rule>& rules = out.rules;
     for (const Recipe& r : db.recipes()) { Rule u; u.out = { r.output }; for (const auto& in : r.inputs) u.in.push_back(in.first); rules.push_back(u); }
+    // (#5530) The assembly window's shapes have no recipe line: each is had from a head, wood handles and fibre binding.
+    for (const std::string& cls : AssemblyWin_Classes()) {
+        if (!db.find(cls)) continue;
+        for (const std::string& m : Composed_MaterialIds()) {
+            const Recipe shape = AssemblyWin_ShapeRecipe(cls, m);
+            if (shape.inputs.empty() || !db.find(shape.inputs[0].first)) continue;
+            Rule u; u.out = { cls }; for (const auto& in : shape.inputs) u.in.push_back(in.first); rules.push_back(u);
+        }
+    }
     for (const ItemDef& d : db.items()) // wildcards: any planks (any log) is had once one kind is
         for (const char* w : { "any_planks", "any_log", "any_stone" }) if (d.id != w && ItemMatches(w, d.id)) { Rule u; u.in = { d.id }; u.out = { w }; rules.push_back(u); }
     { Rule u; u.in = { "bucket" }; u.out = { "water_bucket" }; rules.push_back(u); } // scooping water
