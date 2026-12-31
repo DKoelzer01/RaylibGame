@@ -74,6 +74,7 @@ inline void DrawFarTilesBegin() { if (active) farMark = std::chrono::steady_cloc
 inline void DrawFarTilesEnd() { if (active) cur.drawFarTiles += msSince(farMark); }
 inline void DrawTerrainBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
 inline void DrawTerrainEnd() { if (active) cur.drawTerrain += msSince(farMark); }
+inline void PrintSummary(); // defined below
 inline void DrawBegin() { if (active) mark = std::chrono::steady_clock::now(); }
 inline void DrawEnd() {
     if (!active) return;
