@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "fine_erosion.h"
+#include "karst.h"
 #include "moving_river.h"
 #include "plates_report.h"
 #include "rulers.h"
@@ -25,6 +26,7 @@ int main(int argc, char** argv) {
     using namespace stack;
     ToolOptions o;
     bool rocks = false; // the rock measures and maps (board 11499)
+    bool karst = false; // the karst report (off by default)
     bool report = false; // land, heights, rock shares, and with --plates the sheet (board 11579)
     bool moving = false, levels = false; MovingSettings mv; std::vector<FineSettings> fine;
     bool floors = false; // which way valley floors run, after every run (board 12367)
@@ -58,6 +60,7 @@ int main(int argc, char** argv) {
         else if (a == "--floors") floors = true;
         else if (a == "--floors-real") { if (!RealDirections(next())) return 1; if (k + 1 == argc) return 0; }
         else if (a == "--rocks") rocks = true;
+        else if (a == "--karst") karst = true;
         else if (a == "--mesh") UseMesh() = atoi(next());
         else if (a == "--mesh-out") MeshOut() = atoi(next());
         else if (a == "--plates") UsePlates() = true;
@@ -123,6 +126,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (karst) KarstReport(r, ToolConfig(o).area, o.seed, o.dir);
     if (o.order) {
         std::string report;
         const std::string diff = OrderDiff(list, ToolConfig(o), &report);

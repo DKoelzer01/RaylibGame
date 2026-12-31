@@ -21,6 +21,7 @@
 #include <raylib.h>
 #include "fine_erosion.h"
 #include "frame.h"
+#include "karst.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
 #include "plates_report.h"
@@ -1808,6 +1809,227 @@ TEST(Stack, Tool) {
         EXPECT_TRUE(same);
         printf("stack: order test %s (tiles forward 256 / reverse 256 / shuffled 384 and 64; 1, 5, 12, 3 threads)\n%s", same ? "PASSED" : "FAILED", report.c_str());
     }
+}
+
+TEST(Stack, KarstSeaFloorTableNotBelowZero) {
+    // Sea floor at -50 m beside land: a holder's level is h + lake, and the sea's lake is 0, so without
+    // the clamp the table would seed at the sea floor and stay below zero on land. Land must be >= 0.
+    KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
+    const size_t n = 3;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[0] = -50000; // sea floor
+    g.down.assign(n, -1);
+    const KarstResult r = BuildKarst(g);
+    EXPECT_EQ(r.table[0], 0);
+    EXPECT_GE(r.table[1], 0);
+    EXPECT_GE(r.table[2], 0);
+}
+
+TEST(Stack, KarstBalanceAndTableRule) {
+    KarstGrid g; g.w = 7; g.d = 7; g.cell = 25;
+    const size_t n = 49;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[0] = 0; // sea at (0,0)
+    g.down.assign(n, -1);
+    const int entry = 3 * 7 + 3;
+    g.area[entry] = 1000;
+    const KarstResult r = BuildKarst(g);
+    EXPECT_LT(r.table[entry], g.h[entry]);
+    // Table rises from the sea: inland it lies ABOVE the sea's 0 and under the ground (under25's rule).
+    EXPECT_GT(r.table[entry], 0);
+    EXPECT_LT(r.table[entry], 1000);
+    EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), entry) != r.entries.end());
+    for (const int e : r.entries) {
+        int c = e;
+        while (r.parent[c] != -1) { ASSERT_NE(r.parent[c], -2) << "entry " << e << " reaches no outlet"; c = r.parent[c]; }
+    }
+    EXPECT_EQ(r.inMilli, 1000);
+    EXPECT_EQ(r.outMilli, 1000);
+    EXPECT_GE(r.bodies, 1);
+    EXPECT_GT(r.passageMm, 0);
+    const KarstResult r2 = BuildKarst(g);
+    EXPECT_EQ(r.table, r2.table);
+    EXPECT_EQ(r.parent, r2.parent);
+    EXPECT_EQ(r.flow, r2.flow);
+    EXPECT_EQ(r.entries, r2.entries);
+    EXPECT_EQ(r.outlets, r2.outlets);
+    const KarstResult rr = BuildKarst(g, KarstSettings{}, true); // bodies scanned in reverse: same result
+    EXPECT_EQ(r.table, rr.table);
+    EXPECT_EQ(r.entries, rr.entries);
+    EXPECT_EQ(r.outlets, rr.outlets);
+    EXPECT_EQ(r.flow, rr.flow);
+    EXPECT_EQ(r.inMilli, rr.inMilli);
+    EXPECT_EQ(r.outMilli, rr.outMilli);
+}
+
+TEST(Stack, KarstStreamSinksOnce) {
+    // One stream of 10 nodes over the table sinks once, at its first node, for the last node's area
+    // (first node's water plus what joins downstream).
+    KarstGrid g; g.w = 10; g.d = 1; g.cell = 25;
+    const size_t n = 10;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[9] = 0; // sea holder at the downstream end
+    for (int i = 1; i < 9; ++i) { g.area[i] = 500 + i * 100; g.down[i] = 5; } // down = +x
+    g.down[9] = -1;
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries.size(), 1u);
+    EXPECT_EQ(r.entries[0], 1);
+    EXPECT_EQ(r.inMilli, 1300);
+    EXPECT_EQ(r.outMilli, 1300);
+    EXPECT_GT(r.passageMm, 0);
+}
+
+TEST(Stack, KarstPassageCountsWholePathFromEntry) {
+    // One entry seven steps from its outlet: passage and longest are the whole 7 x 25 m, not one step.
+    KarstGrid g; g.w = 10; g.d = 1; g.cell = 25;
+    const size_t n = 10;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[9] = 0; // sea holder at the downstream end; outlet is node 8
+    for (int i = 1; i < 9; ++i) { g.area[i] = 500 + i * 100; g.down[i] = 5; }
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries.size(), 1u);
+    EXPECT_EQ(r.entries[0], 1);
+    EXPECT_EQ(r.passageMm, 7LL * 25000);
+    EXPECT_EQ(r.longestMm, 7LL * 25000);
+}
+
+TEST(Stack, KarstPassageJoinsCountSharedPartOnce) {
+    // Two entries join on a corridor to one outlet: passage is both arms plus the shared corridor once.
+    KarstGrid g; g.w = 6; g.d = 3; g.cell = 25;
+    const size_t n = 18;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.seq = 0; c.bed = 0; } // insoluble except the body below
+    const int A = 1 * 6 + 0, J = 1 * 6 + 2, B = 0 * 6 + 2; // entry A, join, entry B above the join
+    for (int c : { A, 1 * 6 + 1, J, 1 * 6 + 3, 1 * 6 + 4, B }) g.col[c].karst = 20000;
+    g.h[1 * 6 + 5] = 0; // sea; outlet is (4,1)
+    g.area[A] = 600; g.down[A] = 5; // +x to (1,1)
+    g.area[B] = 600; g.down[B] = 7; // +y to the join
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries.size(), 2u);
+    EXPECT_EQ(r.inMilli, 1200);
+    EXPECT_EQ(r.outMilli, 1200);
+    // Walk the parents independently: passage is the unique edges of both entry paths (shared part once).
+    auto edgeMm = [&](int a, int b) { const int dx = std::abs(a % 6 - b % 6), dy = std::abs(a / 6 - b / 6); return (int64_t)((dx && dy) ? 35 : 25) * 1000; };
+    std::set<std::pair<int, int>> seen;
+    int64_t uniqueMm = 0, sumPaths = 0, longestPath = 0;
+    for (int e : r.entries) {
+        int64_t path = 0;
+        for (int c = e; r.parent[c] >= 0; c = r.parent[c]) {
+            const int p = r.parent[c];
+            path += edgeMm(c, p);
+            if (seen.insert({std::min(c, p), std::max(c, p)}).second) uniqueMm += edgeMm(c, p);
+        }
+        sumPaths += path; longestPath = std::max(longestPath, path);
+    }
+    EXPECT_EQ(r.passageMm, uniqueMm);
+    EXPECT_EQ(r.longestMm, longestPath);
+    EXPECT_LT(r.passageMm, sumPaths); // a shared part exists and was counted once
+    EXPECT_GT(r.passageMm, r.longestMm);
+}
+
+TEST(Stack, KarstAllEightDirectionsSinkOnce) {
+    for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+        if (!dx && !dy) continue;
+        KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
+        const size_t n = 9;
+        g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+        g.col.assign(n, Column{});
+        for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+        const int src = 1 * 3 + 1, sea = (1 + dy) * 3 + (1 + dx);
+        g.h[sea] = 0; g.area[src] = 600; g.down[src] = (dy + 1) * 3 + (dx + 1);
+        const KarstResult r = BuildKarst(g);
+        ASSERT_EQ(r.entries.size(), 1u) << "direction " << dx << "," << dy;
+        EXPECT_EQ(r.entries[0], src);
+        EXPECT_EQ(r.inMilli, 600);
+        EXPECT_EQ(r.ownMilli, r.inMilli + r.leftMilli);
+    }
+}
+
+TEST(Stack, KarstConfluenceSinksEachTributaryOnce) {
+    KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
+    const size_t n = 9;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[2 * 3 + 1] = 0; // sea below the join
+    g.area[1 * 3 + 0] = 600; g.down[1 * 3 + 0] = 5; // +x to the join
+    g.area[1 * 3 + 2] = 700; g.down[1 * 3 + 2] = 3; // -x to the join
+    g.area[1 * 3 + 1] = 1300; g.down[1 * 3 + 1] = 7; // +y to the sea
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries.size(), 2u);
+    EXPECT_EQ(r.inMilli, 1300);
+    EXPECT_EQ(r.outMilli, 1300);
+    EXPECT_EQ(r.ownMilli, r.inMilli + r.leftMilli);
+}
+
+TEST(Stack, KarstSolubleInsolubleSolubleDoesNotRestart) {
+    KarstGrid g; g.w = 5; g.d = 1; g.cell = 25;
+    const size_t n = 5;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.col[2].karst = 0; // insoluble bed in the middle
+    g.h[4] = 0;
+    for (int i = 0; i < 4; ++i) { g.area[i] = 600 + i * 100; g.down[i] = 5; } // +x
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries.size(), 1u);
+    EXPECT_EQ(r.entries[0], 0);
+    EXPECT_EQ(r.inMilli, 700);
+    EXPECT_EQ(r.leftMilli, 200);
+    EXPECT_EQ(r.ownMilli, 900);
+    EXPECT_EQ(r.ownMilli, r.inMilli + r.leftMilli);
+}
+
+TEST(Stack, KarstFillGridReadsRockBySpline) {
+    auto makeField = [](int cell, int w, int h, int32_t v) {
+        Field f; f.cell = cell; f.w = w; f.h = h; f.v.assign((size_t)w * h, v); return f;
+    };
+    Result r;
+    r.fields["height"] = makeField(25, 33, 1, 10000);
+    r.fields["area"] = makeField(25, 33, 1, 0);
+    r.fields["lake"] = makeField(25, 33, 1, 0);
+    for (const char* name : kColumnName) r.fields[name] = makeField(400, 3, 1, 0);
+    r.fields["karst"].v = { 0, 0, 20000 }; // changes in the middle of the 800 m box
+    KarstGrid g;
+    ASSERT_TRUE(KarstFillGrid(r, Box{ 0, 0, 800, 0 }, g));
+    EXPECT_EQ(g.w, 33);
+    EXPECT_LT(g.col[0].karst, 10000);
+    EXPECT_LT(g.col[2].karst, 10000); // x = 50 m: still the left rock, not the clamped last node
+    EXPECT_GT(g.col[32].karst, 10000);
+    r.fields["area"].cell = 50; // h, area, lake must share the grid's cell
+    KarstGrid g2;
+    EXPECT_FALSE(KarstFillGrid(r, Box{ 0, 0, 800, 0 }, g2));
+}
+
+TEST(Stack, KarstReportBalancedOnThinStack) {
+    Config c = Small(128, 1, Order::Forward);
+    c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
+    std::vector<Layer> list = ThinStack();
+    while (!list.empty() && list.back().name != "rivers25") list.pop_back();
+    const Result r = stack::Run(list, c);
+    ASSERT_TRUE(r.ok) << r.error;
+    double seconds = 0.0;
+    const KarstResult k = KarstFromResult(r, c.area, &seconds);
+    EXPECT_EQ(k.inMilli, k.outMilli);
+    for (int e : k.entries) {
+        int cur = e;
+        for (int steps = 0; steps < 10000; ++steps) {
+            if (cur < 0 || (size_t)cur >= k.parent.size() || k.parent[cur] == -1) break;
+            cur = k.parent[cur];
+        }
+        ASSERT_TRUE(cur >= 0 && (size_t)cur < k.parent.size() && k.parent[cur] == -1) << "entry " << e << " reaches no outlet";
+    }
+    EXPECT_GE(k.solubleNodes, 0);
+    EXPECT_TRUE(k.passageMm >= 0);
 }
 
 } // namespace
