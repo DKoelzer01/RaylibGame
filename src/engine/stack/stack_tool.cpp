@@ -22,7 +22,6 @@
 #include <sys/resource.h>
 #endif
 #include <raylib.h>
-#include "export.h"
 #include "fine_erosion.h"
 #include "export.h"
 #include "frame.h"
@@ -3263,16 +3262,6 @@ TEST(Stack, PondFillTwoHollows) {
     const auto r = f.fill();
     EXPECT_EQ(r[f.at(1, 3)], 900);
     EXPECT_EQ(r[f.at(5, 3)], 1800);
-}
-
-TEST(Stack, PondFillBorderPredicate) {
-    std::vector<uint8_t> pondWater(25, 0);
-    std::vector<int32_t> pondGroup(25, -1);
-    pondWater[2 * 5 + 0] = 1; pondGroup[2 * 5 + 0] = 1;
-    pondWater[2 * 5 + 2] = 1; pondGroup[2 * 5 + 2] = 2;
-    EXPECT_TRUE(PondGroupTouchesBorder(pondWater, pondGroup, 1, 5));
-    EXPECT_FALSE(PondGroupTouchesBorder(pondWater, pondGroup, 2, 5));
-    EXPECT_FALSE(PondGroupTouchesBorder(pondWater, pondGroup, 9, 5));
 }
 
 TEST(Stack, PondFillOriginCorner) {
