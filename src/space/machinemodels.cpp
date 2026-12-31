@@ -737,6 +737,18 @@ static int spotsRecomputed = 0; // BuildSpot calls since reset: the tests read h
 int Machines_SpotsRecomputed() { return spotsRecomputed; }
 void Machines_ResetSpotCount() { spotsRecomputed = 0; }
 
+// Sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284). Terrain edits do not
+// bump plot.version, so reused spots re-run just this probe on a partial update.
+static void RefreshBuried(const Planetoid& body, const Plot& plot, MachineSpot& s) {
+    if (!body.field) return;
+    const Vector3 at = plot.toBody({ s.floorPlot.x, s.floorPlot.y + 1.0f, s.floorPlot.z });
+    const float len = Vector3Length(at);
+    if (len <= 1.0f) return; // inside the body: no sky probe, leave buried unchanged
+    float sky = 1.0f;
+    body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
+    s.buried = 1.0f - sky;
+}
+
 static bool BuildSpot(const Planetoid& body, const Plot& plot, size_t i, MachineSpot& out) {
     ++spotsRecomputed;
     const Part& part = plot.parts[i];
@@ -746,13 +758,7 @@ static bool BuildSpot(const Planetoid& body, const Plot& plot, size_t i, Machine
     if (part.type == PartType::Count || (!detailed && !artOnly)) return false;
     if (!SpotOf(plot, i, out)) return false;
     out.artOnly = artOnly;
-    if (body.field) { // sky exposure 1 m over the floor: the terrain's rule, as plot cells (#216, #284)
-        const Vector3 at = plot.toBody({ out.floorPlot.x, out.floorPlot.y + 1.0f, out.floorPlot.z });
-        const float len = Vector3Length(at);
-        float sky = 1.0f;
-        if (len > 1.0f) body.field->materialSky(at, 1.0f, 1.0f, Vector3Scale(at, 1.0f / len), sky);
-        out.buried = 1.0f - sky;
-    }
+    RefreshBuried(body, plot, out);
     return true;
 }
 
@@ -801,7 +807,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
         for (size_t i = 0; i < changed.size(); ++i) {
             if (i >= plot.parts.size()) continue; // removed index: no part to build
             auto it = byPart.find((int)i);
-            if (!changed[i] && it != byPart.end() && !probeHitsDirty(*it->second)) { spots.push_back(*it->second); continue; }
+            if (!changed[i] && it != byPart.end() && !probeHitsDirty(*it->second)) { MachineSpot copy = *it->second; RefreshBuried(body, plot, copy); spots.push_back(copy); continue; }
             MachineSpot s; if (BuildSpot(body, plot, i, s)) spots.push_back(s);
         }
     }
@@ -1776,5 +1782,30 @@ TEST(Machines, ReplacedPlotWithSameIdsGetsFreshSpots) {
     ASSERT_EQ(second.spots.size(), 1u);
     EXPECT_EQ(second.spots[0].part, 0);
     EXPECT_FLOAT_EQ(second.spots[0].f.roomAbove, 1e9f);
+}
+TEST(Machines, BuriedRefreshesAfterTerrainRoofRemoved) {
+    struct Stub : DensityField {
+        mutable bool roofed = true;
+        float baseDensity(Vector3) const override { return 0.0f; }
+        VoxelMaterial material(Vector3, float) const override { return VoxelMaterial{}; }
+        Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+        float maxRadius() const override { return 1000.0f; }
+        VoxelMaterial materialSky(Vector3, float, float, Vector3, float& sky) const override { sky = roofed ? 0.0f : 1.0f; return VoxelMaterial{}; }
+    };
+    Planetoid body("buriedroof", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    auto stub = std::make_shared<Stub>();
+    body.field = stub;
+    Plot plot;
+    plot.east = { 1, 0, 0 }; plot.up = { 0, 1, 0 }; plot.north = { 0, 0, 1 };
+    ASSERT_GE(plot.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& first = SpotsOf(body, plot);
+    ASSERT_EQ(first.spots.size(), 1u);
+    EXPECT_FLOAT_EQ(first.spots[0].buried, 1.0f);
+    stub->roofed = false; // terrain roof dug away, no plot change
+    ASSERT_GE(plot.place({ PartType::Block, { 20, 0, 0 }, 0 }), 0); // unrelated placement bumps plot.version
+    const PlotCache& second = SpotsOf(body, plot);
+    ASSERT_EQ(second.spots.size(), 1u);
+    EXPECT_EQ(second.spots[0].part, 0);
+    EXPECT_FLOAT_EQ(second.spots[0].buried, 0.0f);
 }
 #endif
