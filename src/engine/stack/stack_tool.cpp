@@ -2527,7 +2527,7 @@ TEST(Stack, KarstProbeRuns) {
         g.col[2].karst = 20000;
         g.area[0] = 600; g.area[1] = 600;
         const KarstResult r = BuildKarst(g);
-        printf("bed %d entries %zu in %lld out %lld nodes %zu\n", (int)bed, r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size());
+        printf("bed %d entries %zu in %lld out %lld nodes %zu table %d %d %d solbed %d %d\n", (int)bed, r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size(), r.table[0], r.table[1], r.table[2], (int)RockSoluble(g.col[0], 10000), (int)RockSoluble(g.col[1], 10000));
         for (size_t i = 0; i < r.nodes.size(); ++i) printf("  node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
         for (size_t i = 0; i < r.entries.size(); ++i) printf("  entry %d node %d\n", r.entries[i], i < r.entryNode.size() ? r.entryNode[i] : -99);
     }
