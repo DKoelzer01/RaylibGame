@@ -1835,6 +1835,7 @@ TEST(Stack, KarstOutletAboveEntryGroundRefusedFarLowKept) {
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    for (int x = 0; x < 50; ++x) for (int y : {0, 2}) { g.col[y * 50 + x].karst = 0; g.col[y * 50 + x].basalt = 20000; } // body is the middle row only
     const int E = 1 * 50 + 39;
     g.h[1 * 50 + 0] = 0; // sea
     g.h[E] = 5900; g.area[E] = 1000;
@@ -1860,6 +1861,7 @@ TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    for (int x = 0; x < 50; ++x) for (int y : {0, 2}) { g.col[y * 50 + x].karst = 0; g.col[y * 50 + x].basalt = 20000; } // body is the middle row only
     const int E = 1 * 50 + 39;
     g.col[1 * 50 + 1].karst = 0; g.col[1 * 50 + 1].basalt = 20000; // insoluble: sea gets no outlet
     g.h[1 * 50 + 0] = 0;
@@ -1882,6 +1884,7 @@ TEST(Stack, KarstOutletAboveTableBelowGroundKept) {
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    for (int x = 0; x < 10; ++x) for (int y : {0, 2}) { g.col[y * 10 + x].karst = 0; g.col[y * 10 + x].basalt = 20000; } // body is the middle row only
     g.col[1 * 10 + 1].karst = 0; g.col[1 * 10 + 1].basalt = 20000; // insoluble: sea gets no outlet
     g.h[1 * 10 + 0] = 0;
     g.area[1 * 10 + 2] = 1000;
