@@ -143,13 +143,19 @@ inline Parent MakeParent(const Skeleton& s) {
     return p;
 }
 
-struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0, skipped = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label; skipped: stored entries outside the small window
+struct BasinStats {
+    size_t nodes = 0, cut = 0, pockets = 0, moved = 0, skipped = 0; int span = 0; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label; skipped: stored entries outside the small window
+    size_t keptPockets = 0;
+};
 
 // Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
 // another basin that touches it (key: skeleton ground, then global index), which no window changes. rim: ways out;
-// near(n, fn): fn on every neighbour of n; joined(nodes): for counting.
+// near(n, fn): fn on every neighbour of n; joined(nodes): for counting. keep(nodes), when set and true, keeps the
+// pocket as its own basin instead: no join, no relabel; kept(nodes) is called for it.
 template <class Near, class Key, class Joined>
-inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& rim, Near&& near, Key&& keyOf, Joined&& joined) {
+inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& rim, Near&& near, Key&& keyOf, Joined&& joined,
+                        const std::function<bool(const std::vector<int32_t>&)>& keep = {},
+                        const std::function<void(const std::vector<int32_t>&)>& kept = {}) {
     const size_t N = lab.size();
     std::vector<uint8_t> ok(N, 0), seen(N);
     std::deque<int32_t> q;
@@ -178,7 +184,11 @@ inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& r
                     const std::pair<int64_t, int64_t> key = keyOf(o);
                     if (key < best) { best = key; to = lab[o]; }
                 });
-            if (to >= 0) join.emplace_back(pocket, to);
+            if (keep && keep(pocket)) { // kept: mark ok and spread as usual, no join or relabel (also with no neighbour to join)
+                for (const int32_t n : pocket) { ok[n] = 1; q.push_back(n); }
+                if (kept) kept(pocket);
+                again = true;
+            } else if (to >= 0) join.emplace_back(pocket, to);
         }
         for (const auto& [nodes, to] : join) joined(nodes);
         for (const auto& [nodes, to] : join)
@@ -480,10 +490,13 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 const int px0 = (int)(k % ms.m.W), py0 = (int)(k / ms.m.W);
                 rim[k] = px0 == 0 || py0 == 0 || px0 == ms.m.W - 1 || py0 == ms.m.D - 1 || px == 0 || py == 0 || px == worldX || py == worldY;
             }
+            std::vector<std::vector<int32_t>> keptPockets; // pockets >= 50000 m2 kept as their own basin, for an outlet below
             JoinPockets(ms.lab, rim,
                 [&](int32_t k, auto&& fn) { for (int n = ms.m.first[k]; n < ms.m.first[k + 1]; ++n) fn(ms.m.link[n]); },
                 [&](int32_t k) { int64_t px, py; at(k, px, py); return std::pair<int64_t, int64_t>{ s.height->sample(px, py), ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x }; },
-                [&](const std::vector<int32_t>& nodes) { st.pockets += nodes.size(); });
+                [&](const std::vector<int32_t>& nodes) { st.pockets += nodes.size(); },
+                [&](const std::vector<int32_t>& nodes) { return nodes.size() * (int64_t)L.space * L.space >= 50000; },
+                [&](const std::vector<int32_t>& nodes) { keptPockets.push_back(nodes); ++st.keptPockets; });
             auto mineAt = [&](int32_t l) { return l >= 0 && (take(l) || (!last && !near.empty() && near[l])); };
             ParallelCells(P, threads, [&](size_t k) {
                 bool shore = false;
@@ -514,6 +527,16 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                         }
                     if (to >= 0 && ms.type[to] == kFree && ms.lab[to] == own) ms.h[to] = std::min(ms.h[to], z);
                 });
+            for (const auto& pocket : keptPockets) { // a kept pocket's lowest free point becomes its outlet
+                int32_t best = -1;
+                for (const int32_t k : pocket) {
+                    if (ms.type[k] != kFree) continue;
+                    if (best < 0 || ms.h[k] < ms.h[best] ||
+                        (ms.h[k] == ms.h[best] && ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x < ms.m.p[best].y * (4 * worldX) + ms.m.p[best].x))
+                        best = k;
+                }
+                if (best >= 0) { ms.type[best] = kOutlet; ms.coast[best] = 0; }
+            }
             if (!divides) for (size_t k = 0; k < P; ++k) ms.lab[k] = ms.lab[k] < 0 ? -1 : 0;
             SolveMesh(ms);
             std::vector<int32_t> one;
