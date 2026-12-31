@@ -1,5 +1,7 @@
+#define private public // tests below read groundContact; access specifiers only, in this translation unit
 #include "camera.h" // gFlyGravityUp (#232)
 #include "player.h"
+#undef private
 #include <chrono>
 #include "world.h"
 #include "playerinput.h"
@@ -870,19 +872,28 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
         if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
         if (collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin)) { onGround = true; groundContact = other; }
     }
-    if (p.plots) {
-        // Standing on a part: a probe just below the feet sphere.
-        if (!onGround && Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) <= 0.5f)
-            for (auto& pl : p.plots->plots) {
-                Vector3 c = p.toLocal(Vector3Add(feet, Vector3Scale(up, radius - 0.12f))), nl;
-                Plot::Contacts hits;
-                if (!pl->collideSphere(c, radius / p.scale, nl, &hits)) continue;
-                for (int k = 0; k < hits.count; ++k) { // the floor's own normal, not its sum with a wall beside the feet (#1732)
-                    const Vector3 n = p.dirToWorld(hits.n[k]);
-                    if (Vector3DotProduct(n, up) > walkableCos && (!onGround || Vector3DotProduct(n, up) > Vector3DotProduct(groundNormal, up))) { onGround = true; groundNormal = n; }
-                }
-                if (onGround) break;
+    // Standing on a part: a probe just below the feet sphere. Run it for every body the capsule reaches, not only the
+    // nearest: a contraption load has an EmptyField, so a rider on its plot parts is grounded only if a load body is probed too.
+    auto probePlots = [&](Planetoid& body) {
+        if (!body.plots || onGround || Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) > 0.5f) return false;
+        for (auto& pl : body.plots->plots) {
+            Vector3 c = body.toLocal(Vector3Add(feet, Vector3Scale(up, radius - 0.12f))), nl;
+            Plot::Contacts hits;
+            if (!pl->collideSphere(c, radius / body.scale, nl, &hits)) continue;
+            for (int k = 0; k < hits.count; ++k) { // the floor's own normal, not its sum with a wall beside the feet (#1732)
+                const Vector3 n = body.dirToWorld(hits.n[k]);
+                if (Vector3DotProduct(n, up) > walkableCos && (!onGround || Vector3DotProduct(n, up) > Vector3DotProduct(groundNormal, up))) { onGround = true; groundNormal = n; }
             }
+            if (onGround) return true;
+        }
+        return false;
+    };
+    probePlots(p);
+    for (auto& obj : world.objects) {
+        auto* other = dynamic_cast<Planetoid*>(obj.get());
+        if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // same reach filter as the collideBody loop above
+        if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
+        if (probePlots(*other)) groundContact = other;
     }
     // Ground probe: the push-out is approximate and can leave a small gap; treat anything within a
     // few centimetres below the feet sphere as standing (unless moving away, e.g. jumping).
@@ -1246,6 +1257,8 @@ void Player::refreshCollideCache() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the multiplayer state (netState / applyNetState) in the body's frame ----
 #include "unit_helpers.h"
+#include "plots.h"
+#include "voxel.h"
 
 namespace {
 struct PlayerNetTest : ::testing::Test {
@@ -1361,6 +1374,28 @@ TEST(PlayerContact, ContraptionLiftOffKeepsOnlyTheVerticalPart) {
     EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
     b.contraption = false;
     EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
+}
+
+TEST(PlayerContact, ContraptionLoadPlotGroundsRider) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    // The scene is shared and never destroyed, so remember the base and pop the two bodies pushed below.
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parentRef = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parentRef.field = std::make_shared<PlanetField>(42u, 100.0f, false);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    load.plots = std::make_unique<PlotSet>();
+    Plot* pl = load.plots->createAt(1u, Vector3{0,0,0});
+    pl->up = {0,1,0}; pl->east = {1,0,0}; pl->north = {0,0,1};
+    pl->place({PartType::Cube, {0,0,0}, 0, 0, 0});
+    Player p; p.nearest = &parentRef; p.up = {0,1,0}; p.velocity = {0,0,0};
+    Vector3 feet{0.25f, 0.5f, 0.25f};
+    EXPECT_TRUE(p.resolveCollisionsForTest(world, feet));
+    EXPECT_EQ(p.groundContact, &load);
+    world.objects.resize(base); // remove the pushed bodies; the shared scene must stay empty
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
