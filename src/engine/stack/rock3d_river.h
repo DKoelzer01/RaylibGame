@@ -148,7 +148,7 @@ struct Place { // every metre of the river's middle line
     }
 };
 
-struct SiteSpec { const char* name; Spot from, to; bool fall; Spot foot; }; // m: chain nodes of rivers25
+struct SiteSpec { const char* name; Spot from, to; bool fall; Spot lip, foot; }; // m: chain nodes of rivers25
 
 struct River {
     std::vector<Place> line; // 1 m apart
@@ -200,7 +200,9 @@ struct River {
             lip = first; foot = near(line, { site.foot.x * 1000, site.foot.y * 1000 });
             footLevel = gr.level(site.foot.x * 1000, site.foot.y * 1000);
             if (footLevel == bakedfile::kNoLevel) { error = "no water at the fall's foot"; return false; }
-            drop = line[(size_t)lip].level - footLevel;
+            const int32_t top = gr.level(site.lip.x * 1000, site.lip.y * 1000); // both ends read at the middle of the channel
+            if (top == bakedfile::kNoLevel) { error = "no water at the fall's lip"; return false; }
+            drop = top - footLevel;
         }
         return true;
     }

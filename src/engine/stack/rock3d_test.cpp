@@ -96,9 +96,9 @@ TEST(Rock3d, NoSeamBesideABrick) { // where a neighbour has no brick, a brick's 
 
 const char* Env(const char* n) { const char* v = getenv(n); return v ? v : ""; }
 const SiteSpec kSites[] = { // chain nodes of rivers25 whose nearest places are the page's ends
-    { "gorge", { 8500, 13350 }, { 8450, 13425 }, false, {} },
-    { "bend", { 4000, 11050 }, { 3950, 10925 }, false, {} },
-    { "fall", { 16525, 18250 }, { 16525, 18175 }, true, { 16540, 18180 } },
+    { "gorge", { 8500, 13350 }, { 8450, 13425 }, false, {}, {} },
+    { "bend", { 4000, 11050 }, { 3950, 10925 }, false, {}, {} },
+    { "fall", { 16525, 18250 }, { 16525, 18175 }, true, { 16520, 18250 }, { 16540, 18180 } },
 };
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 uint64_t Hash(const std::vector<uint8_t>& b) { uint64_t h = 1469598103934665603ull; for (uint8_t v : b) h = (h ^ v) * 1099511628211ull; return h; }
@@ -118,7 +118,7 @@ TEST(Rock3d, Site) {
         printf("R3 %s place %3d at %lld %lld area %.1f km2 fall %.1f permille width %.1f m water %.2f flood +%.2f rate %+.2f B left %.2f right %.2f attack left %lld right %lld mm%s\n", site->name, k - rv.first, (long long)p.p.x / 1000, (long long)p.p.y / 1000,
                p.area / 1000.0, p.fall / 1000.0, p.half / 5.0, p.level / 1000.0, (p.flood(s) - p.level) / 1000.0, p.rate / 1024.0, p.factor(s, false) / 1024.0, p.factor(s, true) / 1024.0, (long long)p.attack(s, false), (long long)p.attack(s, true), p.wet ? "" : " (no water)");
     }
-    if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, rv.line[rv.lip].level / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
+    if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, (rv.footLevel + rv.drop) / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
     if (mode == "b") return;
 
     const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend"; const double clear = isFall ? 2 : 1;
