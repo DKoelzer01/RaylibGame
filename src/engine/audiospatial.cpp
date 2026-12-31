@@ -1,4 +1,5 @@
 #include "audiospatial.h"
+#include "audiohrtf.h"
 
 #include <algorithm>
 #include <cmath>
@@ -363,6 +364,68 @@ TEST(AudioSteam, BlockFifoHandsOutAnyCounts) {
     EXPECT_FLOAT_EQ(out[0], 100.0f);
     EXPECT_EQ(f.available(), 0);
     EXPECT_EQ(f.pop(out, 10), 0);
+}
+
+TEST(HrtfPick, Nearest12) {
+    HrtfPick p;
+    float dist[14]; bool want[14];
+    for (int v = 0; v < 14; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 14, 1.0f);
+    for (int v = 0; v < 12; ++v) { EXPECT_TRUE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 1.0f); }
+    for (int v = 12; v < 14; ++v) { EXPECT_FALSE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 0.0f); }
+}
+
+TEST(HrtfPick, FewerThan12) {
+    HrtfPick p;
+    float dist[5]; bool want[5];
+    for (int v = 0; v < 5; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 5, 1.0f);
+    for (int v = 0; v < 5; ++v) { EXPECT_TRUE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 1.0f); }
+}
+
+TEST(HrtfPick, HysteresisKeepsIncumbent) {
+    HrtfPick p;
+    float dist[13]; bool want[13];
+    for (int v = 0; v < 13; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 13, 1.0f);
+    for (int v = 0; v < 12; ++v) EXPECT_TRUE(p.selected(v));
+    EXPECT_FALSE(p.selected(12));
+    dist[11] = 12.5f; dist[12] = 12.2f; // challenger nearer, but by less than kHysteresisM
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_TRUE(p.selected(11));
+    EXPECT_FALSE(p.selected(12));
+    dist[12] = 11.0f; // now clearly nearer than the farthest incumbent
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_TRUE(p.selected(12));
+    EXPECT_FALSE(p.selected(11));
+}
+
+TEST(HrtfPick, FadeSteps) {
+    HrtfPick p;
+    float dist[1] = { 1.0f }; bool want[1] = { true };
+    p.Update(dist, want, 1, 0.1f);
+    EXPECT_NEAR(p.weight(0), 0.4f, 1e-4f);
+    p.Update(dist, want, 1, 0.1f);
+    EXPECT_NEAR(p.weight(0), 0.8f, 1e-4f);
+    p.Update(dist, want, 1, 0.1f);
+    EXPECT_FLOAT_EQ(p.weight(0), 1.0f);
+    want[0] = false; // unwanted: weight resets at once, no fade-out
+    p.Update(dist, want, 1, 0.1f);
+    EXPECT_FALSE(p.selected(0));
+    EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
+}
+
+TEST(HrtfPick, PanGains) {
+    float l, r;
+    HrtfPanGains(0.5f, l, r);
+    EXPECT_NEAR(l, r, 1e-4f);
+    EXPECT_NEAR(l, 0.7071f, 1e-4f);
+    HrtfPanGains(1.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.0f);
+    EXPECT_FLOAT_EQ(r, 0.0f);
+    HrtfPanGains(0.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 0.0f);
+    EXPECT_FLOAT_EQ(r, 1.0f);
 }
 
 TEST(AudioSendRing, WritersSumAtTheirCursorsAndResync) {
