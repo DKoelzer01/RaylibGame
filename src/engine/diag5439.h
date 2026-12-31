@@ -13,6 +13,8 @@ inline bool armed = false;   // placement done, recording frames
 inline bool active = false;  // inside a recorded frame (from first sim step to EndDrawing)
 inline bool done = false;    // summary printed, all dirty keys clear
 inline bool inSync = false;  // main thread is inside Factory::Sync
+inline int frameLimit = -1;  // (#5439 realistic) record exactly this many frames, then print; -1 = until dirty keys clear
+inline const char* runLabel = "";
 inline double longestBuildSectionMs = 0; // meshDirty, only while armed
 
 struct Frame {
@@ -33,7 +35,8 @@ inline double msSince(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-inline void Arm() { armed = true; active = false; done = false; frames.clear(); syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; longestBuildSectionMs = 0; }
+inline void Arm() { frameLimit = -1; runLabel = ""; armed = true; active = false; done = false; frames.clear(); syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; longestBuildSectionMs = 0; }
+inline void ArmFrames(int n, const char* label) { frameLimit = n; runLabel = label ? label : ""; armed = true; active = false; done = false; frames.clear(); syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; longestBuildSectionMs = 0; }
 
 // Called at the top of every sim step. A frame with >= 1 step starts a record.
 inline void StepBegin(int simSteps) {
@@ -79,6 +82,7 @@ inline void DrawEnd() {
     cur.rest = cur.frame - (cur.weather + cur.sync + cur.factoryRest + cur.fluids + cur.restStep) - cur.draw;
     frames.push_back(cur);
     active = false;
+    if (frameLimit > 0 && (int)frames.size() >= frameLimit) PrintSummary();
 }
 inline void PrintSummary() {
     if (done || frames.empty()) return;
@@ -89,8 +93,11 @@ inline void PrintSummary() {
     for (const Frame& f : frames) { total += f.frame; w += f.weather; s += f.sync; fr += f.factoryRest; fl += f.fluids; rs += f.restStep; d += f.draw; fu += f.farUpdate; pd += f.plotDraw; }
     printf("diag5439: frames %zu, total %.2f ms; first frame %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
            frames.size(), total, first.frame, first.steps, first.weather, first.sync, first.factoryRest, first.fluids, first.restStep, first.draw, first.farUpdate, first.plotDraw, first.rest);
-    printf("diag5439: worst frame #%zu %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
-           &*worst - &frames[0] + 1, worst->frame, worst->steps, worst->weather, worst->sync, worst->factoryRest, worst->fluids, worst->restStep, worst->draw, worst->farUpdate, worst->plotDraw, worst->rest);
+    printf("diag5439 [%s]: worst frame #%zu %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
+           runLabel, &*worst - &frames[0] + 1, worst->frame, worst->steps, worst->weather, worst->sync, worst->factoryRest, worst->fluids, worst->restStep, worst->draw, worst->farUpdate, worst->plotDraw, worst->rest);
+    printf("diag5439 [%s]: worst frame draw split: head(SyncGrassBlockers) %.2f, children %.2f, farSphere %.2f, setup %.2f, farUpdate %.2f, meshDirty %.2f (collect %.2f, buildSection %.2f, erase %.2f), Plot::draw %.2f, farTiles %.2f, terrain %.2f, unaccounted %.2f\n",
+           runLabel, worst->drawHead, worst->drawChildren, worst->drawFarSphere, worst->drawSetup, worst->farUpdate, worst->meshTotal, worst->meshCollect, worst->meshBuild, worst->meshErase, worst->plotDraw, worst->drawFarTiles, worst->drawTerrain,
+           worst->draw - (worst->drawHead + worst->drawChildren + worst->drawFarSphere + worst->drawSetup + worst->farUpdate + worst->meshTotal + worst->plotDraw + worst->drawFarTiles + worst->drawTerrain));
     printf("diag5439: first frame draw split: head %.2f, children %.2f, farSphere %.2f, setup %.2f, farUpdate %.2f, meshDirty %.2f (collect %.2f, buildSection %.2f, erase %.2f), Plot::draw %.2f, farTiles %.2f, terrain %.2f, unaccounted %.2f\n",
            first.drawHead, first.drawChildren, first.drawFarSphere, first.drawSetup, first.farUpdate, first.meshTotal, first.meshCollect, first.meshBuild, first.meshErase, first.plotDraw, first.drawFarTiles, first.drawTerrain,
            first.draw - (first.drawHead + first.drawChildren + first.drawFarSphere + first.drawSetup + first.farUpdate + first.meshTotal + first.plotDraw + first.drawFarTiles + first.drawTerrain));
