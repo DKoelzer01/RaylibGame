@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <functional>
+#include <unordered_map>
 #include "layers_region.h"
 
 namespace stack {
@@ -22,7 +24,8 @@ namespace stack {
 // margin: 0 = as SolveWindow; whole: the last level in the first level's window (the reference)
 // noNear: never build the 900 m neighbours (phase one)
 // storeWindow: first level per basin once, stored (SolveBasinsEntry)
-struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0, noNear = 0, storeWindow = 0; };
+// coast (15484): the label's sea/land line follows the skeleton's smooth height at every level, not the nearest skeleton node
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0, noNear = 0, storeWindow = 0, coast = 0; };
 inline constexpr int kStoreTileDefault = 64; // tile, in skeleton nodes, for grouped first levels when storeWindow is on
 
 // mask grown by r cells in every direction (a square), by rows and then by columns.
@@ -118,6 +121,10 @@ struct Parent {
     const Skeleton* s = nullptr;
     std::vector<int32_t> label;          // per skeleton node: its basin's mouth node, -1: sea
     std::vector<Rect4> rect;             // by label; unused entries are empty (i1 < 0)
+    std::vector<int32_t> seaParent;      // BFS parent over sea nodes from the open sea (-1: open sea, -2: land or unreachable)
+    std::vector<int32_t> mouths;         // distinct labels that are sea nodes (basin mouths)
+    std::vector<std::pair<int32_t, int32_t>> links; // marked links once: mouth-chain nodes to their parent, index order
+    std::vector<int32_t> inland;                    // sea nodes with no way to the open sea, index order
 };
 
 inline Parent MakeParent(const Skeleton& s) {
@@ -140,12 +147,56 @@ inline Parent MakeParent(const Skeleton& s) {
         const int i = (int)(k % s.W), j = (int)(k / s.W);
         Rect4& q = p.rect[l]; q = { std::min(q.i0, i), std::min(q.j0, j), std::max(q.i1, i), std::max(q.j1, j) };
     }
+    // Mouth links (15610 pt 5, 15624 pt 3): open sea = a sea node whose eight neighbours are all sea, or a node on
+    // the world's edge. Breadth-first over sea nodes (8 neighbours, lowest index first) from every open sea node.
+    p.seaParent.assign(N, -2);
+    std::deque<int32_t> q;
+    for (int32_t k = 0; k < (int32_t)N; ++k) {
+        if (!s.sea[(size_t)k]) continue;
+        const int i = k % s.W, j = k / s.W;
+        bool open = i == 0 || j == 0 || i == s.W - 1 || j == s.D - 1;
+        if (!open) for (int dj = -1; dj <= 1 && open; ++dj) for (int di = -1; di <= 1; ++di) {
+            if (!di && !dj) continue;
+            const int ni = i + di, nj = j + dj;
+            if (ni < 0 || nj < 0 || ni >= s.W || nj >= s.D || !s.sea[(size_t)nj * s.W + ni]) { open = false; break; }
+        }
+        if (open) { p.seaParent[(size_t)k] = -1; q.push_back(k); }
+    }
+    while (!q.empty()) {
+        const int32_t k = q.front(); q.pop_front();
+        std::vector<int32_t> nb;
+        for (int dj = -1; dj <= 1; ++dj) for (int di = -1; di <= 1; ++di) {
+            if (!di && !dj) continue;
+            const int ni = k % s.W + di, nj = k / s.W + dj;
+            if (ni < 0 || nj < 0 || ni >= s.W || nj >= s.D) continue;
+            const int32_t o = nj * s.W + ni;
+            if (s.sea[(size_t)o] && p.seaParent[(size_t)o] == -2) nb.push_back(o);
+        }
+        std::sort(nb.begin(), nb.end());
+        for (const int32_t o : nb) { p.seaParent[(size_t)o] = k; q.push_back(o); }
+    }
+    std::vector<uint8_t> seen(N, 0);
+    for (size_t k = 0; k < N; ++k) {
+        const int32_t l = p.label[k];
+        if (l >= 0 && s.sea[(size_t)l] && !seen[(size_t)l]) { seen[(size_t)l] = 1; p.mouths.push_back(l); }
+    }
+    // Marked links once, in index order (15624 cost, 15693 pt 1): only nodes on a mouth's chain to the open sea,
+    // from every mouth up seaParent until a marked node or -1. Inland sea (seaParent -2) collected once too.
+    std::vector<uint8_t> marked(N, 0);
+    for (const int32_t mouth : p.mouths) {
+        for (int32_t cur = mouth; cur >= 0 && p.seaParent[(size_t)cur] >= 0 && !marked[(size_t)cur]; cur = p.seaParent[(size_t)cur]) marked[(size_t)cur] = 1;
+    }
+    for (int32_t k = 0; k < (int32_t)N; ++k) {
+        if (marked[(size_t)k]) p.links.emplace_back(k, p.seaParent[(size_t)k]);
+        if (s.sea[(size_t)k] && p.seaParent[(size_t)k] == -2) p.inland.push_back(k);
+    }
     return p;
 }
 
 struct BasinStats {
     size_t nodes = 0, cut = 0, pockets = 0, moved = 0, skipped = 0; int span = 0; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label; skipped: stored entries outside the small window
     size_t keptPockets = 0;
+    size_t startLabelChanges = 0, unsolvedBigBasins = 0, stampedLast = 0; std::vector<int32_t> joinedBig; // startLabelChanges: land on the level before and now, starting on another label; unsolvedBigBasins: basins over 1 km2 with land nodes at a level but no solved node there; stampedLast: grid nodes stamped sea by the mouth links at the last level; joinedBig: old labels of pockets over 300000 m2 joined to a neighbour
 };
 
 // Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
@@ -280,6 +331,12 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             tree.level.push_back(s.level[k]); tree.area.push_back(s.area[k]);
         }
     const Tree skeleton = tree;          // the labels are stamped from it at every level
+    // largest skeleton drainage area of each basin in the window, for the unsolvedBigBasins count
+    std::unordered_map<int32_t, int64_t> basinArea;
+    for (int j = bj0; j <= bj1; ++j) for (int i = bi0; i <= bi1; ++i) {
+        const int32_t l = p.label[(size_t)j * s.W + i];
+        if (l >= 0) basinArea[l] = std::max(basinArea[l], s.area[(size_t)j * s.W + i]);
+    }
     std::vector<int32_t> prevH, prevLab; // the level before
     std::vector<uint8_t> prevSolved;
     for (size_t ln = 0; ln < levels.size(); ++ln) {
@@ -313,10 +370,68 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         for (int y = 0; y < D; ++y)
             for (int x = 0; x < W; ++x) {
                 const int64_t px = (a + x) * c, py = (b + y) * c;
-                lab[(size_t)y * W + x] = cure.refine && ln
-                    ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)]
-                    : PieceAt(s, p.label, px, py);
+                // Start exactly as the coast-off branch does: prevLab when refining, else the skeleton.
+                // Only then, with coast on, the sea/land rules below move the coast off the 100 m grid.
+                const int32_t prevL = ln ? prevLab[(size_t)std::clamp<int64_t>(FloorDiv(py + pc / 2, pc) - pb, 0, pD - 1) * pW + std::clamp<int64_t>(FloorDiv(px + pc / 2, pc) - pa, 0, pW - 1)] : -1;
+                int32_t l = cure.refine && ln ? prevL : PieceAt(s, p.label, px, py);
+                if (cure.coast) {
+                    // Sea/land follows the smooth skeleton height z, so the coast is not copied from the
+                    // 100 m grid. A sea label on ground above 0 takes the nearest skeleton corner that has
+                    // a label; a land label on ground at or below 0 goes to sea only beside a skeleton sea corner.
+                    const int64_t z = s.height->spline(px, py);
+                    const int64_t ci = FloorDiv(px, s.cell), cj = FloorDiv(py, s.cell);
+                    if (l < 0 && z > 0) {
+                        int64_t bestD = -1; int32_t best = -1;
+                        for (int dj = 0; dj < 2; ++dj) for (int di = 0; di < 2; ++di) {
+                            const int64_t i = std::clamp<int64_t>(ci + di, 0, s.W - 1), j = std::clamp<int64_t>(cj + dj, 0, s.D - 1);
+                            const int32_t cl = p.label[(size_t)j * s.W + i];
+                            if (cl < 0) continue;
+                            const int64_t d = std::llabs(i * s.cell - px) + std::llabs(j * s.cell - py);
+                            if (bestD < 0 || d < bestD) { bestD = d; best = cl; } // ties keep the lowest index, scanned in index order
+                        }
+                        if (best >= 0) l = best;
+                    } else if (l >= 0 && z <= 0) {
+                        bool seaCorner = false;
+                        for (int dj = 0; dj < 2 && !seaCorner; ++dj) for (int di = 0; di < 2; ++di) {
+                            const int64_t i = std::clamp<int64_t>(ci + di, 0, s.W - 1), j = std::clamp<int64_t>(cj + dj, 0, s.D - 1);
+                            seaCorner = s.sea[(size_t)j * s.W + i] != 0;
+                        }
+                        if (seaCorner) l = -1;
+                    }
+                    lab[(size_t)y * W + x] = l;
+                } else {
+                    lab[(size_t)y * W + x] = l;
+                }
+                // Test a (15597): count AFTER the coast rules — land on the level before and land in the
+                // final lab, but a different label. The rules only move sea <-> land, so this stays 0.
+                if (ln && prevL >= 0 && l >= 0 && l != prevL) ++st.startLabelChanges;
             }
+        if (cure.coast) {
+            // The sea/land rules may never close a mouth (15610 pt 5c, 15624 pt 1): stamp each marked link and every
+            // mouth's own node as sea, 8-connected straight between the two skeleton nodes, in GLOBAL grid
+            // coordinates, writing only nodes inside this window, before the courses write where lab >= 0.
+            std::vector<uint8_t> stampedSeen(N, 0);
+            auto stamp = [&](int64_t gx, int64_t gy) {
+                if (gx < a || gx >= a + W || gy < b || gy >= b + D) return;
+                const size_t idx = (size_t)(gy - b) * W + (gx - a);
+                lab[idx] = -1;
+                if (last && !stampedSeen[idx]) { stampedSeen[idx] = 1; ++st.stampedLast; } // distinct nodes only (15693)
+            };
+            auto atGrid = [&](int32_t skel, int64_t& gx, int64_t& gy) {
+                gx = FloorDiv((skel % s.W) * s.cell + c / 2, c);
+                gy = FloorDiv((skel / s.W) * s.cell + c / 2, c);
+            };
+            for (const auto& [from, to] : p.links) {
+                int64_t x0, y0, x1, y1; atGrid(from, x0, y0); atGrid(to, x1, y1);
+                if (std::max(x0, x1) < a || std::min(x0, x1) >= a + W || std::max(y0, y1) < b || std::min(y0, y1) >= b + D) continue; // box misses the window
+                const int64_t steps = std::max(std::llabs(x1 - x0), std::llabs(y1 - y0));
+                for (int64_t t = 0; t <= steps; ++t) // one node wide around the line: prevLab sea spread wider than the line
+                    for (int64_t dy = -1; dy <= 1; ++dy) for (int64_t dx = -1; dx <= 1; ++dx)
+                        stamp(x0 + (x1 - x0) * t / std::max<int64_t>(steps, 1) + dx, y0 + (y1 - y0) * t / std::max<int64_t>(steps, 1) + dy);
+            }
+            for (const int32_t mouth : p.mouths) { int64_t gx, gy; atGrid(mouth, gx, gy); stamp(gx, gy); } // every mouth, whatever its parent
+            for (const int32_t k : p.inland) { int64_t gx, gy; atGrid(k, gx, gy); stamp(gx, gy); } // inland sea: no link, keep each node sea
+        }
         auto nodeAt = [&](int64_t px, int64_t py) -> ptrdiff_t {
             const int64_t x = FloorDiv(px + c / 2, c) - a, y = FloorDiv(py + c / 2, c) - b;
             return x < 0 || y < 0 || x >= W || y >= D ? -1 : (ptrdiff_t)(y * W + x);
@@ -437,6 +552,8 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                     for (const int32_t n : nodes) { x0 = std::min(x0, n % W); x1 = std::max(x1, n % W); y0 = std::min(y0, n / W); y1 = std::max(y1, n / W); }
                     st.span = std::max(st.span, std::max(x1 - x0, y1 - y0) * c);
                     st.pockets += nodes.size();
+                    const int32_t oldL = lab[nodes[0]];
+                    if (oldL >= 0 && (int64_t)nodes.size() * c * c > 300000) st.joinedBig.push_back(oldL); // b2 (15624 pt 5): the pocket's own size
                 });
         }
         std::vector<uint8_t> type(N, kOutside), coast(N, 0); // coast: beside this basin's sea nodes, whose labels come from the skeleton's sea
@@ -490,11 +607,39 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                 const int px0 = (int)(k % ms.m.W), py0 = (int)(k / ms.m.W);
                 rim[k] = px0 == 0 || py0 == 0 || px0 == ms.m.W - 1 || py0 == ms.m.D - 1 || px == 0 || py == 0 || px == worldX || py == worldY;
             }
+            if (cure.coast) {
+                // Mesh stamp (15624 pt 2): mesh points within L.space / 2 of a marked link are sea, before JoinPockets.
+                const int64_t half = L.space / 2;
+                for (const auto& [from, to] : p.links) {
+                    const int64_t x0 = (from % s.W) * s.cell, y0 = (from / s.W) * s.cell;
+                    const int64_t x1 = (to % s.W) * s.cell, y1 = (to / s.W) * s.cell;
+                    const int64_t i0 = std::max<int64_t>(ms.m.i0, FloorDiv(std::min(x0, x1) - half, L.space));
+                    const int64_t i1 = std::min<int64_t>(ms.m.i0 + ms.m.W - 1, FloorDiv(std::max(x0, x1) + half, L.space));
+                    const int64_t j0 = std::max<int64_t>(ms.m.j0, FloorDiv(std::min(y0, y1) - half, L.space));
+                    const int64_t j1 = std::min<int64_t>(ms.m.j0 + ms.m.D - 1, FloorDiv(std::max(y0, y1) + half, L.space));
+                    if (i1 < i0 || j1 < j0) continue;
+                    const int64_t dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
+                    for (int64_t j = j0; j <= j1; ++j) for (int64_t i = i0; i <= i1; ++i) {
+                        const size_t k = (size_t)(j - ms.m.j0) * ms.m.W + (i - ms.m.i0);
+                        const int64_t vx = ms.m.p[k].x - x0, vy = ms.m.p[k].y - y0;
+                        bool near = false;
+                        if (len2 == 0) near = vx * vx + vy * vy <= half * half;
+                        else if (vx * dx + vy * dy <= 0) near = vx * vx + vy * vy <= half * half;
+                        else if (vx * dx + vy * dy >= len2) { const int64_t wx = ms.m.p[k].x - x1, wy = ms.m.p[k].y - y1; near = wx * wx + wy * wy <= half * half; }
+                        else { const int64_t cr = vx * dy - vy * dx; near = cr * cr <= half * half * len2; }
+                        if (near) ms.lab[k] = -1;
+                    }
+                }
+            }
             std::vector<std::vector<int32_t>> keptPockets; // pockets >= 50000 m2 kept as their own basin, for an outlet below
             JoinPockets(ms.lab, rim,
                 [&](int32_t k, auto&& fn) { for (int n = ms.m.first[k]; n < ms.m.first[k + 1]; ++n) fn(ms.m.link[n]); },
                 [&](int32_t k) { int64_t px, py; at(k, px, py); return std::pair<int64_t, int64_t>{ s.height->sample(px, py), ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x }; },
-                [&](const std::vector<int32_t>& nodes) { st.pockets += nodes.size(); },
+                [&](const std::vector<int32_t>& nodes) {
+                    st.pockets += nodes.size();
+                    const int32_t oldL = ms.lab[nodes[0]]; // still the old label: relabelling comes after this call
+                    if (oldL >= 0 && (int64_t)nodes.size() * L.space * L.space > 300000) st.joinedBig.push_back(oldL); // b2: mesh points at their own spacing
+                },
                 [&](const std::vector<int32_t>& nodes) { return nodes.size() * (int64_t)L.space * L.space >= 50000; },
                 [&](const std::vector<int32_t>& nodes) { keptPockets.push_back(nodes); ++st.keptPockets; });
             auto mineAt = [&](int32_t l) { return l >= 0 && (take(l) || (!last && !near.empty() && near[l])); };
@@ -546,6 +691,11 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         }
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
+        { // a basin over 1 km2 with land nodes here but no node the flood reached (g.rcv >= 0) is left unsolved at this level
+            std::unordered_map<int32_t, std::pair<int64_t, int64_t>> byLab; // label -> land nodes, reached nodes
+            for (size_t n = 0; n < N; ++n) if (lab[n] >= 0) { auto& e = byLab[lab[n]]; ++e.first; if (g.rcv[n] >= 0) ++e.second; }
+            for (const auto& [l, e] : byLab) if (e.first > 0 && e.second == 0 && basinArea[l] > 1000000) ++st.unsolvedBigBasins;
+        }
         if (ln + 1 < levels.size()) {
             if (ln == 0 && snapOut) {
                 *snapOut = LevelSnap{ true, a, b, W, D, c, h, lab, g.rcv, g.fill, {}, {} };
@@ -587,6 +737,59 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         }
     }
     return st;
+}
+
+// Known differences from the Rivers100/50/25 chain: MeshOntoGrid lay is fixed 10 in SolveBasins (layers_basins.h:495)
+// while Rivers100/50/25 use lay 10/1/1 with keep=1, drop=20, and Level has no keep/drop field; burn is 1 on every
+// level (Layer4Levels first has 0); hand-down is SolveBasins ground() instead of frame smooth=5.
+inline std::vector<Level> BasinsLevels() {
+    if (UseMesh() > 3) return { { 50, 4, 250, 30, 1, 0, 1, 100, 100 }, { 25, 6, 150, 20, 1, 0, 1, 100, 50 }, { 25, 2, 100, 10, 2, 0, 1, 100, 25 } };
+    std::vector<Level> levels = Layer4Levels();
+    for (Level& l : levels) l.burn = 1;
+    return levels;
+}
+
+// Inputs: height, lake, load, uplift, rain, then kColumnName[0..6]. Outputs: height, area, lake, sediment, load, down
+// (same units as RiversLayer). The skeleton is built from the inputs' own fields, whole world from (0, 0), exactly as
+// ReadSkeleton does, so a tile's result does not depend on the tile.
+inline void BasinsKernel(const Tile& t) {
+    if (t.fields.size() < 5 + (size_t)kColumnFields || t.fields[0]->i0 != 0 || t.fields[0]->j0 != 0) std::abort(); // the skeleton counts places as array index * cell: the world must start at (0, 0)
+    const Field* rock[kColumnFields];
+    for (int k = 0; k < kColumnFields; ++k) rock[k] = t.fields[5 + k];
+    Skeleton s = SkeletonFromFields(*t.fields[0], *t.fields[1], *t.fields[2], *t.fields[3], *t.fields[4], rock, t.seed, t.fields[0]->jitter, 0);
+    const Parent p = MakeParent(s);
+    // the tile's skeleton nodes, rounded outward on the far side, clamped to the world
+    const auto ceilDiv = [](int64_t a, int64_t b) { return -FloorDiv(-a, b); };
+    const Rect4 box{ (int)std::clamp<int64_t>(FloorDiv(t.i0 * 25, s.cell), 0, s.W - 1), (int)std::clamp<int64_t>(FloorDiv(t.j0 * 25, s.cell), 0, s.D - 1),
+                     (int)std::clamp<int64_t>(ceilDiv((t.i0 + t.w - 1) * 25, s.cell), 0, s.W - 1), (int)std::clamp<int64_t>(ceilDiv((t.j0 + t.h - 1) * 25, s.cell), 0, s.D - 1) };
+    Canvas canvas; canvas.W = t.w; canvas.D = t.h; canvas.cell = 25; canvas.i0 = t.i0; canvas.j0 = t.j0;
+    const size_t M = (size_t)t.w * t.h;
+    canvas.h.assign(M, 0); canvas.area = canvas.lake = canvas.sed = canvas.h; canvas.rcv.assign(M, -1);
+    std::vector<int32_t> labels(M, -1);
+    Cure cure; cure.refine = 1; cure.coast = 1; cure.jitter = t.set[0]; cure.band = 200; cure.steps = 16;
+    SolveBasins(p, [](int32_t) { return true; }, box, t.seed, BasinsLevels(), cure, t.threads, canvas, &labels);
+    for (size_t k = 0; k < M; ++k) {
+        if (labels[k] >= 0) {
+            t.out(0)[k] = canvas.h[k]; t.out(1)[k] = canvas.area[k]; t.out(2)[k] = canvas.lake[k];
+            t.out(3)[k] = 0; t.out(4)[k] = 0;
+            int32_t down = -1;
+            if (canvas.rcv[k] >= 0) { const int dx = canvas.rcv[k] % t.w - (int)(k % (size_t)t.w), dy = canvas.rcv[k] / t.w - (int)(k / (size_t)t.w); down = (dy + 1) * 3 + dx + 1; }
+            t.out(5)[k] = down;
+        } else {
+            const int64_t px = (t.i0 + (int64_t)(k % (size_t)t.w)) * 25, py = (t.j0 + (int64_t)(k / (size_t)t.w)) * 25;
+            t.out(0)[k] = std::min(0, s.height->sample(px, py)); // label < 0 is the solver's sea: one authority for the coast (15455)
+            t.out(1)[k] = 0; t.out(2)[k] = 0; t.out(3)[k] = 0; t.out(4)[k] = 0; t.out(5)[k] = -1;
+        }
+    }
+}
+
+inline Layer BasinsLayer() {
+    Layer l; l.name = "basins25"; l.cell = 25; l.kind = Kind::Solve; l.scope = Scope::Region; l.halo = 1; l.smooth = 0; l.version = 1; l.cpu = BasinsKernel; // halo 1: the frame asks a Region SOLVE for one; the kernel builds the whole skeleton from t.fields and carries nothing in it
+    l.in = { "height", "lake", "load", "uplift", "rain" };
+    for (const char* n : kColumnName) l.in.push_back(n);
+    l.out = { { "height", "mm" }, { "area", "1000 m2" }, { "lake", "mm water" }, { "sediment", "mm sediment" }, { "load", "m3" }, { "down", "neighbour" } };
+    l.settings = { { "jitter", 400 } };
+    return l;
 }
 
 } // namespace stack

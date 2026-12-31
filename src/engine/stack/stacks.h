@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 #include "fine_erosion.h"
+#include "layers_basins.h"
 #include "layers_demo.h"
 #include "layers_extra.h"
 #include "layers_mesh.h"
@@ -13,6 +14,8 @@
 #include "layers_slopes.h"
 
 namespace stack {
+
+inline bool UseBasins() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_BASINS_LAYER"); return v && v[0] != '0'; }(); return on; }
 
 // Layer 1 is plates400. rock400 stays as the reference: stacksim --rock400, or RAYLIBGAME_STACK_PLATES=0.
 inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
@@ -47,9 +50,12 @@ inline std::vector<Layer> WideStack(int cell) {
 // S2: layers 1, 2, 4, 6 end to end.
 inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
-    l.push_back(Rivers100()); if (UseMesh() > 1) l.back().smooth = 5;
-    l.push_back(Rivers50()); if (UseMesh() > 2) l.back().smooth = 5;
-    l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
+    if (UseBasins()) l.push_back(BasinsLayer());
+    else {
+        l.push_back(Rivers100()); if (UseMesh() > 1) l.back().smooth = 5;
+        l.push_back(Rivers50()); if (UseMesh() > 2) l.back().smooth = 5;
+        l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
+    }
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().course) l.push_back(CourseLayer());
