@@ -1,6 +1,6 @@
 # Plan A3: stored 3D rock on one gorge, one bend, one fall (#2516)
 
-Accepted with conditions by the Planner (board 16138); constant set 1, no wear run yet. Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
+Accepted with conditions by the Planner (board 16138). Set 1 was run and MISSED its overhang line at all three sites. Set 2 (section 7) is worked through in 2D only, comes out under 2 m, and is **not run**. Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
 
 ## 1. Retreat
 Cells of 0.5 m, whole numbers, 8 rounds of wear, support, fall, carry away. Only side faces in open air wear.
@@ -66,7 +66,7 @@ Even without ice, gorge and bends fail: weathering cuts the bed 2.4-3 m and the 
 |---|---|---|---|---|
 | Gorge | 8494 13352 to 8446 13429 (8440 13425) | 38 km2, 4-8 permille, 22-25 m wide | both banks: left 1.1-3.3 on 7 places, right 1.2-3.7 on 11 (3 of them ponded) / 3.5-4.0 | 0.25-2 |
 | Bend | 4010 11045 to 3961 10916 (3975 10990) | 80 km2, 4-7 permille, 30-33 m wide | outer (right) bank 1.0-5.1 on 13 of 15 places / 4.8-5.2; inner: 8.4 and more | outer to 1.55, inner from 0.45 |
-| Fall | 16520 18250 to 16540 18180 (16540 18200) | 2.3 km2, 11 m down over 70 m | 2.6-2.9 over the foot along about 40 m of one side and 12 m of the other / attack whole to 2.8, none from 5.7 | - |
+| Fall | 16520 18250 to 16540 18180 (16540 18200) | 2.3 km2, 11.9 m down over about 70 m (corrected after set 1) | 2.6-2.9 over the foot along about 40 m of one side and 12 m of the other / attack whole to 2.8, none from 5.7 | - |
 
 **Weak points**
 - The bend is one long bend, not three. Its bed trench follows the 25 m river tree, up to 20 m beside the drawn channel; the attack starts at the file's water, B comes from the channel line.
@@ -95,7 +95,37 @@ Depth = roof reach; clear height at the lip. The river lines ask only 1 m, for t
 
 **Stop** if the gorge gains no steep bank (post the cross-section, also when the overhang count is met), a site meets its line only in round 8 or not at all, a control fails, packed size passes 1.5 MB per km, or the pictures show an even groove along the bank (a stamp again). A changed constant is a new set: everything runs again, every set is reported, three sets at most.
 
+## 7. Constant set 2: written down, NOT RUN (board 16379)
+**One change: the power is weighted by height.** Small floods come far more often than the big one, so low rock is worked on for longer.
+
+- a = min(1000, K x P x B x **g(z)**), g on the product before the cap, whole numbers of 1024: g = 1792 - 1536 x (z - water) / (flood - water), so 7/4 at the water, 1/4 at flood level, straight between; mean 1. "Water" is the river's level at that place, the one the flood is counted from.
+- The mean of g is 1, but the cap takes part of it back: where K x P x B x g is over 1000 mm the surplus is lost, so set 2 does less work in all than set 1.
+- **Why the straight line and no curve from the literature:** the better founded form would be the share of the year the water stands over z (a flow duration curve). It needs the spread of these rivers' floods, which the bake does not have; choosing one would be a free number more. No source was looked up.
+- Unchanged: K, flood, f, B, rounds, support, joints, cap, blocks. The chute gets no g; its own height fade stays.
+
+**Measures from set 2 on**
+1. Depth = roof reach: from the innermost column under the roof straight to the nearest column beside the open sky; it counts if that lip column has the asked clear height (2 m chute, 1 m river). Columns further in may be lower. Set 1 is measured again this way ("measured again after the result"); it stays missed.
+2. Bend: the retreat is read up to where the first rock ended at the start (set 1's second measure). Line 1.4, control with `rate` = 0 under 1.1, as before. In set 1 this line counts as failed.
+3. New, no limit yet: the share of steep-bank length whose top edge lies within 0.5 m of flood level with no hard bed above (shale alone from the water to 1 m over the edge), set 1 against set 2.
+4. All other lines of section 6 stand, 2 m included. Pictures: the same set, and the bend at 50 m.
+
+### The rule on three cross-sections, 2D [E]
+`rock3d_slice.py`: attack, wear, support and fall of the prototype on one section of the export's ground, read with measure 1 at 1 m clear. The river's direction is left out. Steps are 0.5 m.
+
+| Section | K x P x B, mm | Set 1 in 2D | **Set 2 expected** | Shale went back at the water / under the roof, set 1 | Set 2 |
+|---|---|---|---|---|---|
+| Gorge, metre 0, right | 576 | 1.5 m | **1.0 m** | 3.0 / 2.5 m | 4.0 / 1.5 m |
+| Gorge, metre 57, left | 727 | 1.5 m | **0.5 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
+| Bend, metre 15, right | 813 | 2.0 m | **1.0 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
+
+**All three are under 2 m, and all are shallower than set 1. Stop: set 2 is not run.** Why:
+- The hard bed lies at 3.5 to 4.3 m over the water, close to flood level (3.8 to 5.2 m). There g is 0.4 to 0.55, so the shale right under the roof wears less than before. That shale decides the roof's depth.
+- The foot can't make up for it. The cap and f hold it at 4.0 m in 8 rounds, 0.5 to 1 m more than in set 1. The bank slopes at about 40 degrees, so its foot starts 3.5 to 6.5 m in front of the shale's top.
+- So the foot never gets far enough behind the shale above it (1.2 m at most holds) for that shale to drop: next to nothing falls (0 to 3 cells). The bank gets steeper, not undercut.
+- For comparison, not a set: with the cap reached at every height the same sum gives 2.5, 2.0 and 1.5 m.
+
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
-- Next: offline prototype on the three boxes, no game code; per site CPU ray pictures (before / after / one hardness) and a cross-section, which you judge before any export or preview work.
+- `rock3d_slice.py`: the rule on one cross-section, before a set is run.
+- Done for set 1, waits for the Planner on set 2: offline prototype on the three boxes, no game code; per site CPU ray pictures (before / after / one hardness) and a cross-section, which you judge before any export or preview work.
