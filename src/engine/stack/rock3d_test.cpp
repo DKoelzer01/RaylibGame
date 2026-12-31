@@ -1,6 +1,6 @@
 #ifdef RAYLIBGAME_UNIT_TESTS
 // (#2516, plan A3, docs/notes/terrain-a3-rock.md) The offline prototype of stored 3D rock: its tests, and the run on one site:
-//   RAYLIBGAME_ROCK3D=b|run RAYLIBGAME_ROCK3D_SITE=gorge|bend|fall RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
+//   RAYLIBGAME_ROCK3D=b|run RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
 //   --out> RAYLIBGAME_ROCK3D_OUT=<folder> game_tests --gtest_filter=Rock3d.Site
 // b: the river and B only, no wear. run: every pass line, pictures and the packed bricks.
 #include <gtest/gtest.h>
@@ -98,7 +98,7 @@ const char* Env(const char* n) { const char* v = getenv(n); return v ? v : ""; }
 const SiteSpec kSites[] = { // chain nodes of rivers25 whose nearest places are the page's ends
     { "gorge", { 8500, 13350 }, { 8450, 13425 }, false, {}, {} },
     { "bend", { 4000, 11050 }, { 3950, 10925 }, false, {}, {} },
-    { "fall", { 16525, 18250 }, { 16525, 18175 }, true, { 16520, 18250 }, { 16540, 18180 } },
+    { "chute", { 16525, 18250 }, { 16525, 18175 }, true, { 16520, 18250 }, { 16540, 18180 } },
 };
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 uint64_t Hash(const std::vector<uint8_t>& b) { uint64_t h = 1469598103934665603ull; for (uint8_t v : b) h = (h ^ v) * 1099511628211ull; return h; }
@@ -161,9 +161,16 @@ TEST(Rock3d, Site) {
         if (n) printf("R3 %s shale between water and flood, %s bank: went back %.2f m, spread %.2f, on %d places; every 5 m:%s\n", site->name, Side(side), a / n, std::sqrt(std::max(0.0, a2 / n - a * a / n / n)), n, row.c_str());
     }
     if (isBend) {
+        auto ratio = [&](const Look& l) {
         double o = 0, i = 0; int no = 0, ni = 0;
-        for (int k = rv.first; k <= rv.last; ++k) { const int r = rv.line[k].rate; if (std::abs(r) * 3 < 1024) continue; const double a = after.back(k, r > 0), c = after.back(k, r < 0); if (a >= 0) { o += a; ++no; } if (c >= 0) { i += c; ++ni; } }
-        printf("R3 bend |rate| >= 1/3: outer %.2f m (%d places), inner %.2f m (%d places), ratio %.2f (line 1.4)\n", no ? o / no : 0, no, ni ? i / ni : 0, ni, no && ni && i > 0 ? o / no / (i / ni) : 0);
+        for (int k = rv.first; k <= rv.last; ++k) { const int r = rv.line[k].rate; if (std::abs(r) * 3 < 1024) continue; const double a = l.back(k, r > 0), c = l.back(k, r < 0); if (a >= 0) { o += a; ++no; } if (c >= 0) { i += c; ++ni; } }
+        return std::array<double, 5>{ no ? o / no : 0, (double)no, ni ? i / ni : 0, (double)ni, no && ni && i > 0 ? o / no / (i / ni) : 0 };
+        };
+        River flat = rv; for (Place& p : flat.line) p.rate = 0; // the control: the same bend, B = 1 on both banks; places and sides stay the bend's
+        const Built even = Build(gr, flat, s, all, s.rounds); const Look level(gr, rv, s, all, even);
+        const auto x = ratio(after), y = ratio(level);
+        printf("R3 bend |rate| >= 1/3: outer %.2f m (%.0f places), inner %.2f m (%.0f places), ratio %.2f (line 1.4)\n", x[0], x[1], x[2], x[3], x[4]);
+        printf("R3 bend control, rate = 0, same places: outer %.2f m (%.0f), inner %.2f m (%.0f), ratio %.2f (line: under 1.1)\n", y[0], y[1], y[2], y[3], y[4]);
     }
 
     Ground single = gr; single.oneRock = true; const Built c = Build(single, rv, s, all, s.rounds); const Look one(single, rv, s, all, c); double deepOne = 0;
@@ -201,13 +208,19 @@ TEST(Rock3d, Site) {
     for (int q = 0; q < 3; ++q) { const Rays r(*looks[q], light, foot); printf(", %s: rock at %.1f m, in rock %s", names[q], r.hit(eye.at, Unit(eye.to - eye.at), 100), r.rock(eye.at) > 0 ? "YES" : "no"); }
     printf("\n");
     const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", "AFTER: SET 1, 8 ROUNDS", "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
+    std::vector<Pic> views, cuts;
     for (int q = 0; q < 3; ++q) {
         const Rays r(*looks[q], light, foot); Pic a = r.shoot(eye, 1280, 760, 8);
         a.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("RIVER METRE %d, %s BANK, FROM %.0f M; POLE 2 M. SOIL AND BED STRIPES ARE PAINT", k - rv.first, Side(side), std::sqrt(Dot(to - eye.at, to - eye.at))), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
-        stack::WritePng(out + "/" + name + "-" + names[q] + ".png", a.w, a.h, a.rgb);
+        stack::WritePng(out + "/" + name + "-" + names[q] + ".png", a.w, a.h, a.rgb); views.push_back(a);
         Pic c2 = Section(*looks[q], k, 32, 4, 14);
         c2.caption({ TextFormat("%s, CUT AT RIVER METRE %d, LOOKING DOWNSTREAM, RIGHT BANK AT THE RIGHT: %s", site->name, k - rv.first, q == 0 ? "BEFORE" : q == 1 ? "AFTER" : "ONE HARDNESS"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD. PINK HATCH: ROCK THAT WENT", "GREY-BLUE SHALE, TAN SANDSTONE, PALE LIMESTONE. FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
-        stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb);
+        stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb); cuts.push_back(c2);
+    }
+    for (const auto& [v, kind] : { std::pair{ &views, "" }, std::pair{ &cuts, "-cut" } }) { // before and after side by side, same scale
+        const Pic &a = (*v)[0], &c2 = (*v)[1]; Pic j(a.w * 2 + 8, a.h);
+        for (int y = 0; y < a.h; ++y) { std::copy_n(&a.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[(size_t)y * j.w * 3]); std::copy_n(&c2.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[((size_t)y * j.w + a.w + 8) * 3]); }
+        stack::WritePng(out + "/" + name + kind + "-pair.png", j.w, j.h, j.rgb);
     }
 }
 
