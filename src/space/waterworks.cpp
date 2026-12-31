@@ -49,6 +49,7 @@ namespace {
         uint32_t version = 0xFFFFFFFFu; // the plot version the scan was built from
         uint64_t mix = 0;               // body id and plot id mixed; used only for pruning
         std::vector<PumpRoute> routes; // one per pump, in part order
+        std::vector<PipeTankNetwork> nets; // (#3682) the pipe networks this scan was built from, for carrying tanks across layout changes
     };
     std::map<std::pair<uint64_t, uint32_t>, PlotScan> plotScans; // key (body id, plot id): neither is reused in a process
     // (#3682) What each network's tank keeps between passes (under a litre per sink tank plus a fill unit; not saved).
@@ -171,6 +172,20 @@ void Waterworks_Update(Scene& world, float dt) {
             live.insert(mix);
             PlotScan& sc = plotScans[{ body->id, pl->id }];
             if (sc.version != pl->version) {
+                // (#3682) Carry each old network's tank and residue into the rebuild, so a layout change neither
+                // loses water nor strands it under a key the new networks no longer use.
+                bool hadNets = false;
+                std::vector<PipeTankNetwork> oldNets;
+                std::vector<NetTank> oldStates;
+                if (!sc.nets.empty()) {
+                    hadNets = true;
+                    oldNets = sc.nets;
+                    for (auto& net : oldNets) {
+                        auto it = net.runIds.empty() ? netTanks.end() : netTanks.find({ body->id, pl->id, net.runIds.front() });
+                        if (it != netTanks.end()) { net.tank = it->second.tank; net.residue = it->second.residue; oldStates.push_back(it->second); }
+                        else oldStates.push_back(NetTank{});
+                    }
+                }
                 sc.routes.clear();
                 std::vector<CInt3> pipeCells;
                 std::unordered_map<int64_t, int> outlets, tanks; // cell -> part index
@@ -190,6 +205,21 @@ void Waterworks_Update(Scene& world, float dt) {
                     }
                 }
                 RouteNetworks(*pl, sc.routes, pipeCells, outlets, tanks);
+                if (hadNets) {
+                    std::vector<PipeTankNetwork> carried = PipeTankNet_RebuildCells(oldNets, pipeCells);
+                    for (auto it = netTanks.begin(); it != netTanks.end();) {
+                        if (std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id) it = netTanks.erase(it);
+                        else ++it;
+                    }
+                    for (auto& net : carried) {
+                        NetTank old{};
+                        for (int i = 0; i < (int)oldNets.size(); ++i)
+                            if (!oldNets[i].runIds.empty() && !net.runIds.empty() && oldNets[i].runIds.front() == net.runIds.front()) { old = oldStates[i]; break; }
+                        if (net.tank.amount > 0 || net.residue > 0 || old.wantCarry > 0 || old.pourCarry > 0 || old.refusedUm > 0)
+                            netTanks[{ body->id, pl->id, net.runIds.front() }] = NetTank{ net.tank, net.residue, old.wantCarry, old.pourCarry, old.refusedUm };
+                    }
+                    sc.nets = carried;
+                } else sc.nets = PipeTankNet_BuildCells(pipeCells);
                 sc.version = pl->version;
                 sc.mix = mix;
             }
@@ -562,6 +592,70 @@ TEST(Waterworks, S0OneHandStrokeIsDeliveredOnce) { // (#4176)
     }
     EXPECT_GT(fake.s0OutUm, 29'000);
     EXPECT_LT(fake.s0OutUm, 31'000);
+}
+
+TEST(Waterworks, MergeCarriesBothNetworksExactlyOnce) { // (#3682)
+    PumpRig rig(2); // pipes at {2,0,0} and {10,0,0}
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    std::vector<std::pair<std::tuple<uint64_t, uint32_t, int64_t>, NetTank>> entries;
+    for (const auto& [key, n] : netTanks)
+        if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) entries.push_back({ key, n });
+    ASSERT_EQ(entries.size(), 2u);
+    int64_t sumAmount = 0, sumContent = 0;
+    for (const auto& [key, n] : entries) { ASSERT_GT(n.tank.amount, 0); sumAmount += n.tank.amount; sumContent += n.tank.amount * kPipeTankFillUnitsPerCell + n.residue; }
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    // The chain takes the first rig's outlet cell and the second rig's pump cell.
+    for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
+        if (pl->parts[i].origin.y == 0 && pl->parts[i].origin.z == 0 && pl->parts[i].origin.x >= 3 && pl->parts[i].origin.x <= 9
+            && pl->parts[i].type != PartType::Pipe) ASSERT_TRUE(pl->remove(i));
+    for (int x = 3; x <= 9; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0, 0 }), 0); // chain merging both
+    Waterworks_Update(rig.world, 0.5f);
+    entries.clear();
+    for (const auto& [key, n] : netTanks)
+        if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) entries.push_back({ key, n });
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].first, std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    EXPECT_EQ(entries[0].second.tank.amount, sumAmount);
+    EXPECT_EQ(entries[0].second.tank.amount * kPipeTankFillUnitsPerCell + entries[0].second.residue, sumContent);
+}
+
+TEST(Waterworks, SplitCarriesBothDestinations) { // (#3682)
+    PumpRig rig(1);
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, -1 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, -2 }, 0, 0 }), 0); // chain on {2,0,0}
+    rig.Step();
+    rig.Step();
+    auto mine = [&] {
+        std::vector<std::pair<std::tuple<uint64_t, uint32_t, int64_t>, NetTank>> v;
+        for (const auto& [key, n] : netTanks)
+            if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) v.push_back({ key, n });
+        return v;
+    };
+    auto entries = mine();
+    ASSERT_EQ(entries.size(), 1u);
+    ASSERT_GT(entries[0].second.tank.amount, 0);
+    const int64_t saved = entries[0].second.tank.amount * kPipeTankFillUnitsPerCell + entries[0].second.residue;
+    int target = -1;
+    for (int i = 0; i < (int)pl->parts.size(); ++i)
+        if (pl->parts[i].type == PartType::Pipe && pl->parts[i].origin == Int3{ 2, 0, -1 }) target = i;
+    ASSERT_GE(target, 0);
+    ASSERT_TRUE(pl->remove(target));
+    Waterworks_Update(rig.world, 0.5f);
+    entries = mine();
+    ASSERT_EQ(entries.size(), 2u);
+    int64_t sum = 0;
+    for (const auto& [key, n] : entries) { ASSERT_GT(n.tank.amount, 0); sum += n.tank.amount * kPipeTankFillUnitsPerCell + n.residue; }
+    EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })); }) != entries.end());
+    EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, -2 })); }) != entries.end());
+    EXPECT_EQ(sum, saved);
 }
 
 namespace {
