@@ -1480,8 +1480,10 @@ void Scene::drawScene(int gamestate) {
             rlSetUniform(GetShaderLocation(gs, "alphaToCoverage"), &a2c, RL_SHADER_UNIFORM_FLOAT, 1);
             if (a2c > 0.0f) { rlDisableColorBlend(); glad_glEnable(0x809E); }                        // GL_SAMPLE_ALPHA_TO_COVERAGE
             rlDisableBackfaceCulling();
+            Diag5439::SceneFoliageBegin();
             for (const auto& obj : objects)
                 if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p && !isFar(p)) p->drawFoliage(gctx);
+            Diag5439::SceneFoliageEnd();
             rlEnableBackfaceCulling();
             if (a2c > 0.0f) { glad_glDisable(0x809E); rlEnableColorBlend(); }
             rlDisableShader();
