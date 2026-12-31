@@ -665,7 +665,7 @@ void DrawMachine(PartType type, const Frame& f, const Painter& p, bool working) 
 // Per plot, rebuilt when its version changes: each machine's floor centre (plot metres), size and facing.
 namespace {
     struct MachineSpot { int part; PartType type; Vector3 floorPlot; Frame f; float buried = 0.0f; bool artOnly = false; }; // buried: 1 - sky exposure (#284); artOnly: no machine, only its .glb (#2465)
-    struct PlotCache { uint32_t version = 0xFFFFFFFFu; std::vector<MachineSpot> spots; std::vector<Part> snap; std::vector<std::pair<int, FreeXform>> snapFree; };
+    struct PlotCache { uint32_t version = 0xFFFFFFFFu; uint64_t serial = 0; std::vector<MachineSpot> spots; std::vector<Part> snap; std::vector<std::pair<int, FreeXform>> snapFree; };
     std::unordered_map<uint64_t, PlotCache> plotCache; // key: body id ^ plot id
 
     // A machine's frame from its footprint: the floor centre in plot metres, size and facing.
@@ -759,7 +759,8 @@ static bool BuildSpot(const Planetoid& body, const Plot& plot, size_t i, Machine
 // The plot's machine spots, rebuilt when the plot changed: only the spots a version change can affect.
 static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     PlotCache& pc = plotCache[(body.id * 1315423911ull) ^ plot.id];
-    if (pc.version == plot.version) return pc;
+    if (pc.version == plot.version && pc.serial == plot.serial.v) return pc;
+    if (pc.serial != plot.serial.v) { pc.snap.clear(); pc.snapFree.clear(); pc.spots.clear(); } // a new Plot instance under the same key: no snapshot to diff against
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeSpots0 = probeOn ? GetTime() : 0.0; // (#3564)
     std::vector<MachineSpot> spots;
@@ -767,14 +768,14 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
         for (size_t i = 0; i < plot.parts.size(); ++i) { MachineSpot s; if (BuildSpot(body, plot, i, s)) spots.push_back(s); }
     } else {
         // Part indices never move (remove tombstones, place appends), so a snapshot diff names exactly what changed.
-        std::vector<char> changed(plot.parts.size(), 0);
+        std::vector<char> changed(std::max(pc.snap.size(), plot.parts.size()), 0);
         auto snapFreeAt = [&](size_t i, FreeXform& x) { // snapFree is sorted by index
             auto it = std::lower_bound(pc.snapFree.begin(), pc.snapFree.end(), (int)i, [](const std::pair<int, FreeXform>& p, int v) { return p.first < v; });
             if (it != pc.snapFree.end() && it->first == (int)i) { x = it->second; return true; }
             return false;
         };
-        for (size_t i = 0; i < plot.parts.size(); ++i) {
-            if (i >= pc.snap.size()) { changed[i] = 1; continue; } // a new index
+        for (size_t i = 0; i < changed.size(); ++i) {
+            if (i >= plot.parts.size() || i >= pc.snap.size()) { changed[i] = 1; continue; } // a removed or new index
             const Part& a = pc.snap[i]; const Part& b = plot.parts[i];
             if (a.type != b.type || a.origin.x != b.origin.x || a.origin.y != b.origin.y || a.origin.z != b.origin.z || a.orient != b.orient || a.material != b.material || a.tint != b.tint) { changed[i] = 1; continue; }
             FreeXform xa{}, xb{}; const bool ha = snapFreeAt(i, xa), hb = plot.freeXform((int)i, xb);
@@ -783,9 +784,9 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
         std::unordered_set<Int3> dirtyCells; // cells a changed part used to cover or covers now: only probes reaching them can move
         std::vector<std::pair<Int3, CellShape>> fp;
         auto addFootprint = [&](const Part& p) { Plot::Footprint(p, fp); for (auto& c : fp) dirtyCells.insert(c.first); };
-        for (size_t i = 0; i < plot.parts.size() && !changed.empty(); ++i) if (changed[i]) {
+        for (size_t i = 0; i < changed.size() && !changed.empty(); ++i) if (changed[i]) {
             if (i < pc.snap.size() && pc.snap[i].type != PartType::Count) addFootprint(pc.snap[i]);
-            if (plot.parts[i].type != PartType::Count) addFootprint(plot.parts[i]);
+            if (i < plot.parts.size() && plot.parts[i].type != PartType::Count) addFootprint(plot.parts[i]);
         }
         std::unordered_map<int, const MachineSpot*> byPart; // the cached spot for a part index, by part
         for (const MachineSpot& s : pc.spots) byPart[s.part] = &s;
@@ -797,7 +798,8 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             for (int k = 1; k <= 2; ++k) if (dirtyCells.count({ lo.x, lo.y - k, lo.z })) return true;
             return false;
         };
-        for (size_t i = 0; i < plot.parts.size(); ++i) {
+        for (size_t i = 0; i < changed.size(); ++i) {
+            if (i >= plot.parts.size()) continue; // removed index: no part to build
             auto it = byPart.find((int)i);
             if (!changed[i] && it != byPart.end() && !probeHitsDirty(*it->second)) { spots.push_back(*it->second); continue; }
             MachineSpot s; if (BuildSpot(body, plot, i, s)) spots.push_back(s);
@@ -808,7 +810,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     pc.snapFree.clear();
     for (const auto& kv : plot.freeX) pc.snapFree.emplace_back(kv.first, kv.second);
     std::sort(pc.snapFree.begin(), pc.snapFree.end(), [](const std::pair<int, FreeXform>& a, const std::pair<int, FreeXform>& b) { return a.first < b.first; });
-    pc.version = plot.version;
+    pc.version = plot.version; pc.serial = plot.serial.v;
     if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     return pc;
 }
@@ -1756,5 +1758,23 @@ TEST(Machines, OnePlacementRecomputesOnlyAffectedSpots) {
     ASSERT_GE(plot.place({ PartType::Block, { 0, 2, 0 }, 0 }), 0); // directly above furnace 0 (a 2-high part)
     SpotsOf(body, plot);
     EXPECT_LE(Machines_SpotsRecomputed(), 3) << "one placement above furnace 0 rebuilds only the affected spots (a base rebuild does all 40)";
+}
+TEST(Machines, ReplacedPlotWithSameIdsGetsFreshSpots) {
+    Planetoid body("onespot", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Plot plot1;
+    plot1.east = { 1, 0, 0 }; plot1.up = { 0, 1, 0 }; plot1.north = { 0, 0, 1 };
+    ASSERT_GE(plot1.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    ASSERT_GE(plot1.place({ PartType::Block, { 0, 2, 0 }, 0 }), 0); // directly above the 2-high furnace
+    const PlotCache& first = SpotsOf(body, plot1);
+    ASSERT_EQ(first.spots.size(), 1u);
+    EXPECT_FLOAT_EQ(first.spots[0].f.roomAbove, 0.0f);
+    Plot plot2;
+    plot2.east = { 1, 0, 0 }; plot2.up = { 0, 1, 0 }; plot2.north = { 0, 0, 1 };
+    plot2.id = plot1.id; // same cache key, a new instance (different serial)
+    ASSERT_GE(plot2.place({ PartType::Furnace, { 0, 0, 0 }, 0 }), 0);
+    const PlotCache& second = SpotsOf(body, plot2);
+    ASSERT_EQ(second.spots.size(), 1u);
+    EXPECT_EQ(second.spots[0].part, 0);
+    EXPECT_FLOAT_EQ(second.spots[0].f.roomAbove, 1e9f);
 }
 #endif
