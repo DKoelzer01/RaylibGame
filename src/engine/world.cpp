@@ -1548,6 +1548,73 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keep.push_back(k); it->second->lastWanted = now; }
     }
 
+    // (#5668) Cover requests: a desired node that is not ready leaves a hole, so ask for its parent (one level
+    // coarser, never further up) to fill it meanwhile. Nothing draws the covers yet (step 2).
+    {
+        auto parentOf = [](const NodeKey& k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
+        auto inBox = [](const NodeKey& k, const Vector3& pt) {
+            const Vector3 lo = k.origin(); const float s = k.size();
+            return pt.x >= lo.x && pt.y >= lo.y && pt.z >= lo.z && pt.x < lo.x + s && pt.y < lo.y + s && pt.z < lo.z + s;
+        };
+        const Vector3 up = p.flat ? Vector3{ 0, 1, 0 } : Vector3Normalize(camLocal);
+        // Retention wins: what the previous draw list holds (itself or an ancestor, or anything inside the parent)
+        // is left alone. Built on the first unready node only, so a settled view pays nothing for it.
+        FlatKeySet prevDrawn, prevDrawnWithin;
+        bool prevBuilt = false;
+        auto buildPrev = [&] {
+            prevBuilt = true;
+            prevDrawn.reset(p.drawList.size());
+            prevDrawnWithin.reset(p.drawList.size() * 4);
+            for (const Chunk* c : p.drawList) {
+                prevDrawn.insert(c->key);
+                for (NodeKey k = c->key; k.level <= p.rootLevel; k = parentOf(k))
+                    if (!prevDrawnWithin.insert(k)) break;
+            }
+        };
+        struct CoverCand { float rank; NodeKey par; bool urgent; };
+        std::unordered_map<NodeKey, CoverCand> cover; // by parent: urgent if any of its children is
+        p.lodPendCover.clear();
+        for (const NodeKey& k : desired) {
+            if (k.level >= p.rootLevel) continue;
+            auto it = p.nodes.find(k);
+            if (it != p.nodes.end() && it->second->ready) continue;
+            if (!prevBuilt) buildPrev();
+            const NodeKey par = parentOf(k);
+            bool covered = prevDrawnWithin.count(par) != 0;
+            for (NodeKey a = k; !covered && a.level <= p.rootLevel; a = parentOf(a)) covered = prevDrawn.count(a) != 0;
+            if (covered) continue;
+            const bool urgent = inBox(k, camLocal) || inBox(k, Vector3Subtract(camLocal, Vector3Scale(up, k.size())));
+            if (auto seen = cover.find(par); seen != cover.end()) { seen->second.urgent |= urgent; continue; }
+            const Vector3 lo = par.origin();
+            const float rank = LodDistance(view, lo, Vector3AddValue(lo, par.size())) / (1.0f + (float)par.level);
+            cover.emplace(par, CoverCand{ rank, par, urgent });
+            // Kept by both sweeps while a child needs it, ready or not: a ready cover that left the set was
+            // evicted and asked for again every selection, ahead of the child it covers.
+            p.lodPendCover.push_back(par);
+        }
+        p.lodCoverSet.reset(p.lodPendCover.size());
+        for (const NodeKey& k : p.lodPendCover) p.lodCoverSet.insert(k);
+        std::vector<CoverCand> toCover;
+        for (const NodeKey& par : p.lodPendCover) {
+            if (p.requestedVersion.find(par) != p.requestedVersion.end()) {
+                // Built or building already; a preload-ring (background) build is asked for again at view priority.
+                auto n = p.nodes.find(par);
+                if (n == p.nodes.end() || n->second->ready || !n->second->background) continue;
+            }
+            toCover.push_back(cover.at(par));
+        }
+        std::sort(toCover.begin(), toCover.end(), [](const CoverCand& a, const CoverCand& b) {
+            if (a.urgent != b.urgent) return a.urgent;
+            return a.rank < b.rank;
+        });
+        const size_t kMaxCover = 32; // per selection, separate from the 96 desired cap
+        if (toCover.size() > kMaxCover) { toCover.resize(kMaxCover); p.lodDirty = true; } // the rest next frame
+        for (const CoverCand& c : toCover) RequestNode(p, c.par, c.rank);
+        p.lodCoverLastFrame = (int)toCover.size();
+        p.lodCoverRequestsTotal += (long long)toCover.size();
+        for (const NodeKey& k : p.lodPendCover) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
+    }
+
     p.lodPendDesired = std::move(desired);
     p.lodPendKeep = std::move(keep);
     p.lodPendCam = camLocal; p.lodPendNow = now;
@@ -1802,7 +1869,7 @@ static void LodSweep(Planetoid& p, double now) {
     for (auto it = p.nodes.begin(); it != p.nodes.end();) {
         const Chunk* c = it->second.get();
         if (c->inRing) { ++it; continue; } // most nodes: no lookups
-        const bool keep = desiredSet.count(it->first) || drawn.count(it->first) || keepSet.count(it->first);
+        const bool keep = desiredSet.count(it->first) || drawn.count(it->first) || keepSet.count(it->first) || p.lodCoverSet.count(it->first);
         if (keep) { ++it; continue; }
         if (c->ready && !gStreamOld) { cached.push_back({ c->lastWanted, it->first }); cachedVerts += vertsOf(*c); ++it; continue; }
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
@@ -1891,7 +1958,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         if (it == p.nodes.end()) return true;
         const Chunk* c = it->second.get();
         if (c->inRing) return true;
-        if (p.lodDesiredSet.count(k) || p.lodDrawnSet.count(k) || p.lodKeepSet.count(k)) return true;
+        if (p.lodDesiredSet.count(k) || p.lodDrawnSet.count(k) || p.lodKeepSet.count(k) || p.lodCoverSet.count(k)) return true;
         if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
         if (frees >= kMaxFrees) return false;
         p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
@@ -1948,7 +2015,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         ++looked;
         if (it == p.nodes.end()) { p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; } // gone already
         const Chunk* c = it->second.get();
-        if (c->inRing || c->lastWanted != cand.lastWanted || p.lodDesiredSet.count(cand.key) || p.lodDrawnSet.count(cand.key) || p.lodKeepSet.count(cand.key)) {
+        if (c->inRing || c->lastWanted != cand.lastWanted || p.lodDesiredSet.count(cand.key) || p.lodDrawnSet.count(cand.key) || p.lodKeepSet.count(cand.key) || p.lodCoverSet.count(cand.key)) {
             p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; // no longer a candidate
         }
         p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
@@ -5060,6 +5127,21 @@ TEST(LodSweep, KeepSetSparesBuildingNode) {
         LodSweepSliced(*p2, 1000.0); for (int i = 0; i < 24 && p2->lodSweepActive; ++i) LodSweepSliced(*p2, 1000.0);
         EXPECT_NE(p2->nodes.find(k), p2->nodes.end()) << "sliced, keep entry: the node survives";
         EXPECT_TRUE(p2->lodSweepPasses >= 1) << "the sliced pass completes";
+    }
+}
+
+// (#5668) The same for a cover: both free sweeps spare a building node that is in lodCoverSet.
+TEST(LodSweep, CoverSetSparesBuildingNode) {
+    const NodeKey k{ 3, 1, 2, 3 };
+    for (const bool sliced : { false, true }) {
+        auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+        p->lastFreeSweep = -1e9;
+        p->lodCoverSet.reset(4); p->lodCoverSet.insert(k);
+        p->nodes[k] = std::make_unique<Chunk>();
+        p->nodes[k]->key = k; p->nodes[k]->ready = false; p->nodes[k]->lastWanted = 999.0;
+        if (!sliced) LodSweep(*p, 1000.0);
+        else { LodSweepSliced(*p, 1000.0); for (int i = 0; i < 24 && p->lodSweepActive; ++i) LodSweepSliced(*p, 1000.0); }
+        EXPECT_NE(p->nodes.find(k), p->nodes.end()) << (sliced ? "sliced" : "unsliced") << " sweep freed a pending cover";
     }
 }
 

@@ -232,6 +232,10 @@ public:
     int lodSplitPhases = 0;          // phase dispatches, for tests
     std::vector<NodeKey> lodPendDesired;
     std::vector<NodeKey> lodPendKeep;
+    std::vector<NodeKey> lodPendCover;
+    FlatKeySet lodCoverSet;
+    long long lodCoverRequestsTotal = 0;
+    int lodCoverLastFrame = 0;
     std::vector<NodeKey> lodPendDrawn;
     Vector3 lodPendCam = { 1e30f, 1e30f, 1e30f };
     double lodPendNow = -1e9;
