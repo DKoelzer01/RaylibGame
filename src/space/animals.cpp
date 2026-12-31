@@ -692,6 +692,10 @@ bool NightHunterSpotOk(const DVec3& at, const DVec3& prey, const std::vector<DVe
 void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up, const std::vector<DVec3>& players) {
     if (!pf.foliage || species.empty()) return;
     auto& done = spawnedTiles[body.name];
+    PROFILE_SCOPE("an: SpawnHerds");
+    struct Tmp { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); int fresh = 0, herds = 0; double biome = 0, ground = 0, spawn = 0;
+        static double ms(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); }
+        ~Tmp() { const double t = ms(t0); if (t > 20.0) { printf("TMP2824 herds %.1f ms: %d new tiles, %d herds; biome %.1f ground %.1f spawn %.1f\n", t, fresh, herds, biome, ground, spawn); fflush(stdout); } } } tmp;
     Vector3 east, north;
     TangentFrame(up, east, north);
     for (float a = -300.0f; a <= 300.0f; a += 128.0f)
@@ -700,10 +704,13 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             Vector3 centre;
             const uint64_t key = TileKey(d, pf.radius, centre);
             if (!done.insert(key).second) continue;
+            ++tmp.fresh;
             uint32_t h = Hash(key, body.seed ^ 0xa11a7u);
             if (Rand01(h) > 0.35f) continue; // about a third of the tiles hold a herd
             const float lat = fabsf(centre.y);
+            auto tb = std::chrono::steady_clock::now();
             const Biome tileBiome = pf.biomeAt(centre, pf.elevation(centre, 16.0f)); // Plan 5 B: herds by biome
+            tmp.biome += Tmp::ms(tb);
             auto livesHere = [&](const Species& sp) {
                 if (sp.biomes.empty()) return lat >= sp.latMin && lat <= sp.latMax;
                 return std::find(sp.biomes.begin(), sp.biomes.end(), tileBiome) != sp.biomes.end();
@@ -717,11 +724,16 @@ void SpawnHerds(Scene& world, Planetoid& body, const PlanetField& pf, Vector3 up
             const Species& s = species[fit[(size_t)(Rand01(h) * fit.size()) % fit.size()]];
             if (s.hostile && Vector3Distance(Vector3Scale(centre, pf.radius), Vector3Scale(StartDir(body, pf), pf.radius)) < 500.0f) continue; // a safe start
             Vector3 at; float e;
-            if (!Ground(body, pf, centre, at, e) || e > 900.0f) continue; // no herds at sea or above the tree line
+            auto tg = std::chrono::steady_clock::now();
+            const bool g = Ground(body, pf, centre, at, e);
+            tmp.ground += Tmp::ms(tg);
+            if (!g || e > 900.0f) continue; // no herds at sea or above the tree line
             const int n = s.herdMin + (int)(Rand01(h) * (s.herdMax - s.herdMin + 1));
             if (!HerdSpawnClearOfPlayers(DVec3(at), players)) continue; // (#3692) no herd centred near a player
             const size_t first = animals.size();
+            auto ts = std::chrono::steady_clock::now();
             Animals_Spawn(world, body, s.id, at, n);
+            tmp.spawn += Tmp::ms(ts); ++tmp.herds;
             animals.erase(std::remove_if(animals.begin() + first, animals.end(), [&](const Animal& a) { // (#3692) nor any member
                 return !HerdSpawnClearOfPlayers(a.pos, players, kHerdSpawnMinPlayerDistM); }), animals.end());
         }

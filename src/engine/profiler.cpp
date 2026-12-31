@@ -139,7 +139,7 @@ void AddFrameZone(const char* name, double ms) {
 }
 // (#1778) The stall log line for a frame, or "" for none.
 std::string StallLine(double ms, double atS, uint64_t frame, bool envOn) {
-    if (!envOn || ms <= 100.0 || atS - gLastStallLogS < 1.0) return "";
+    if (!envOn || ms <= 100.0 || atS - gLastStallLogS < 0.0) return ""; // TMP2824
     gLastStallLogS = atS;
     std::vector<std::pair<std::string, double>> kids;
     double guMs = -1.0;

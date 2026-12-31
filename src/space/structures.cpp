@@ -2257,14 +2257,19 @@ void BuildUnderground(Planetoid& body, Vector3 me) {
                 if (it == seen.end()) {
                     if (fresh++ >= kFreshCells) continue; // the rest next second (a cell's site reads the cave graph)
                     PROFILE_SCOPE("st: UndergroundSite");
+                    const auto t0 = std::chrono::steady_clock::now();
                     it = seen.emplace(key, UndergroundSites_Of(*pf, x, y, z)).first;
+                    const double t = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    if (t > 20.0) { printf("TMP2824 underground cell %d %d %d %.1f ms exists %d\n", x, y, z, t, (int)it->second.exists); fflush(stdout); }
                 }
                 const UndergroundSite& s = it->second;
                 if (!s.exists) { done.insert(key); continue; }
                 if (s.era != UndergroundEra::Colony || Vector3Distance(s.centre, me) > kBuildRange) continue; // native: a later step; far: not yet
                 done.insert(key);
                 PROFILE_SCOPE("st: BuildMineshaft");
+                const auto t1 = std::chrono::steady_clock::now();
                 BuildMineshaft(body, *pf, s);
+                printf("TMP2824 mineshaft %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count()); fflush(stdout);
             }
 }
 
