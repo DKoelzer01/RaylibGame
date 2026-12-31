@@ -419,12 +419,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
         }
         for (const auto& [gid, count] : groupCount) {
             if (count >= Lakes::kNodes || (groupCut.count(gid) && groupCut[gid]) || borderGids.count(gid)) continue;
-            // median pond level: the pond map's level for this group (25 m nodes share it per group construction, recompute median of pondLevelAt over its pond-water nodes)
-            std::vector<int32_t> levels;
-            for (size_t k = 0; k < N; ++k)
-                if (pondWater[k] && pondGroup[k] == gid && pondLevelAt[k] != bakedfile::kNoLevel) levels.push_back(pondLevelAt[k]);
-            std::sort(levels.begin(), levels.end());
-            const int32_t median = levels.empty() ? bakedfile::kNoLevel : levels[levels.size() / 2];
+            // The pond map's level for this group (all its 25 m nodes share it); do not recompute from pondLevelAt, which is empty for a group with no pond-water nodes at this cell size.
+            const int32_t median = groupNodes[gid].empty() ? bakedfile::kNoLevel : pond[{ groupNodes[gid][0].first / 25, groupNodes[gid][0].second / 25 }];
             std::string places;
             for (const auto& p : groupNodes[gid]) { if (!places.empty()) places += ";"; places += std::to_string(p.first) + "," + std::to_string(p.second); }
             printf("pond grid: gid=%d count25m=%lld median=%d pond-water nodes=%lld dried=%lld places=%s\n", gid, (long long)count, median, (long long)groupPondNodes[gid], (long long)groupDried[gid], places.c_str());
