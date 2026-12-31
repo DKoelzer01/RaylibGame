@@ -6,6 +6,7 @@
 #include "net.h"    // Net_IsAuthority: a joined client runs no schedule
 #include "scene.h"  // Scene::objects: the bodies to tick
 #include "world.h"  // WorldTime: the saved clock the hours are read from
+#include "simclock.h" // SimTime: when a client heard of a settler (#5576)
 #include <algorithm> // std::clamp: the needs stay in 0..1
 #include <cmath>     // fmod: the hour wraps at 24
 #include <raymath.h> // Vector3Distance: the nearest goal point
@@ -157,12 +158,18 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
         // Move along path
         if (sc.walking && !sc.path.empty()) {
+            // Route points lie on the terrain and the settler is held at walkRadius (kept: following the route's height would
+            // sink one into a built floor, which is not terrain). So only the distance along the ground counts.
+            const auto along = [&](Vector3 p) {
+                const Vector3 d = Vector3Subtract(p, from);
+                return Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)));
+            };
             // Pop route points within 0.25f of from
-            while (!sc.path.empty() && Vector3Distance(sc.path.front(), from) < 0.25f)
+            while (!sc.path.empty() && Vector3Length(along(sc.path.front())) < 0.25f)
                 sc.path.erase(sc.path.begin());
             if (!sc.path.empty()) {
                 Vector3 next = sc.path.front();
-                Vector3 dir = Vector3Subtract(next, from);
+                Vector3 dir = along(next);
                 float dist = Vector3Length(dir);
                 if (dist > 1e-4f) {
                     float speed = kSettlerWalkSpeed;
@@ -217,6 +224,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 }
 
 void Settlers_HostTick(Scene& world, float dt) {
+    if (gNetRole == NetRole::Client) { Settlers_ClientStep(dt, SimTime()); return; } // (#5576) the host runs them; ours ease toward its states
     if (!Net_IsAuthority()) return;
     // The planner's owner is only updated while its body is in the scene: give the slot back once it is gone.
     if (gSchedPlanningOwner >= 0) {
@@ -396,6 +404,32 @@ TEST(SettlerSched, HostTickChangesDutyWithTheClockAndWalksToThePlotsBed) {
     Settlers().clear(); SettlerSched_All().clear(); world.objects.clear();
 }
 
+TEST(SettlerSched, AJoinedClientsHostTickEasesAndExpiresItsSettlers) { // (#5576)
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    const NetRole role = gNetRole;
+    const long long tick = gSimTick;
+    Settlers().clear(); SettlerSched_All().clear();
+    Settler s; s.netId = 7; s.body = "mirrortick"; s.pos = DVec3{ 0.0, 100.0, 0.0 };
+    s.netPos = { 1.0f, 100.0f, 0.0f }; s.netSeen = SimTime();
+    Settlers().push_back(s);
+    gNetRole = NetRole::Client;
+
+    Settlers_HostTick(world, 0.05f);
+    EXPECT_EQ(Settlers().size(), 1u);
+    if (!Settlers().empty()) {
+        EXPECT_GT(Settlers()[0].pos.x, 0.0);
+        EXPECT_LT(Settlers()[0].pos.x, 1.0);
+    }
+    gSimTick += (long long)((kSettlerNetTimeout + 1.0) * kSimHz); // unheard of for longer than the timeout
+    Settlers_HostTick(world, 0.05f);
+    EXPECT_TRUE(Settlers().empty());
+
+    gNetRole = role;
+    gSimTick = tick;
+    Settlers().clear();
+}
+
 TEST(SettlerSched, ASettlerThatTurnsIdleGivesUpItsSearch) {
     auto field = std::make_shared<PlanetField>(10u, 60.0f, false);
     field->setSandbox();
@@ -425,6 +459,22 @@ static std::unique_ptr<Planetoid> PlannerBody(const char* name, uint32_t seed, S
     Settler s; s.netId = 5; s.body = name; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
     goals.work = { Vector3Scale(Vector3Normalize(Vector3{0.3f, 1.0f, 0.0f}), 110.0f) };
     return body;
+}
+
+TEST(SettlerSched, ASettlerHeldOverTheGroundStillFollowsItsRoute) { // (#3778) route points lie on the ground
+    SettlerGoals goals;
+    auto body = PlannerBody("schedoffset", 18u, goals);
+    Settlers()[0].pos = DVec3{0.0, 110.4, 0.0}; // 0.4 m over the flat ground: inside a ledge's reach, over the pop range
+    const Vector3 start = Settlers()[0].pos.toFloat();
+    double t = 600.0;
+    for (long long frameNo = 1; frameNo <= 1800 && Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]) >= 1.0f; ++frameNo) {
+        t += 1.0/60.0;
+        SettlerSched_Update(*body, goals, t, 1.0/60.0, frameNo);
+    }
+    EXPECT_GT(Vector3Distance(Settlers()[0].pos.toFloat(), start), 5.0f);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]), 1.0f);
+    EXPECT_NEAR(Vector3Length(Settlers()[0].pos.toFloat()), 110.4f, 0.01f); // its own height is kept
+    SettlerSched_Reset();
 }
 
 TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {

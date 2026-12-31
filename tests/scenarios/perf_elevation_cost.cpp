@@ -3,12 +3,18 @@
 // grid 3 km across at seed 42's start, split by the nearest river: in its channel and bank (under 20 m past the water),
 // in its valley's reach (under 175 m) and away from rivers. One thread, the footprint chunk builds use at the finest
 // level (1 m); the second of two passes is timed (the first fills the per-thread caches).
+// The last step (#5708) times the rock lookup, ns per Strata_* call: 100000 points spread evenly over a 60 km sphere with
+// heights, depths and continent values from the point's index, seed 42, so the set does not move when the terrain does.
+// Each function's best of 5 passes, one thread.
 // Reported only (timing is meaningful on a quiet -O3 build: tools/slot.sh quiet, -DRAYLIBGAME_FAST_BUILD=OFF).
 #include "scenario.h"
 #include "rivers.h"
+#include "strata.h"
 #include "voxel.h"
 #include "world.h"
 #include "raymath.h"
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -47,6 +53,49 @@ SCENARIO("perf/elevation-cost") {
             c.note(TextFormat("%s: %d points, %.2f us per call", kName[k], (int)pts[k].size(), per));
         }
         c.check("points by a river and away from one", !pts[0].empty() && !pts[1].empty() && !pts[2].empty(), TextFormat("%d %d %d (sum %.0f)", (int)pts[0].size(), (int)pts[1].size(), (int)pts[2].size(), sum));
+        return true;
+    });
+    s.step("rock lookup cost", 60.0, [](ScenarioCtx& c) {
+        constexpr int kN = 100000, kPasses = 5;
+        constexpr float kR = 60000.0f; // m
+        constexpr unsigned int kSeed = 42u;
+        struct Point { Vector3 dir, s, p; float continent, h, depth; };
+        std::vector<Point> pts(kN);
+        std::vector<StrataColumn> cols(kN);
+        for (int i = 0; i < kN; ++i) {
+            Point& q = pts[i];
+            const float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)kN, rad = std::sqrt(1.0f - y * y);
+            const float lon = 2.39996323f * (float)i; // the golden angle
+            q.dir = { rad * std::cos(lon), y, rad * std::sin(lon) };
+            q.s = Vector3Scale(q.dir, kR);
+            q.continent = -0.5f + 0.001f * (float)(i % 1301);   // sea floor to well inland
+            q.h = -200.0f + (float)(i % 1709);                  // m
+            q.depth = (float)(i % 797);                         // m: skin, blend, sediment and basement
+            q.p = Vector3Scale(q.dir, kR + q.h - q.depth);
+            cols[i] = Strata_Column(q.s, q.continent, kSeed);
+        }
+        double sum = 0.0; // (keeps the calls from being dropped)
+        const auto time = [&](const char* name, auto&& call) {
+            double best = 1e30;
+            for (int pass = 0; pass < kPasses; ++pass) {
+                const double t0 = GetTime(); // wall-clock: a metric (the cost per call)
+                for (int i = 0; i < kN; ++i) sum += call(i);
+                best = std::min(best, GetTime() - t0); // wall-clock: a metric
+            }
+            const double ns = best * 1e9 / (double)kN;
+            c.metric(std::string(name) + " ns per call", ns, "ns");
+            c.note(TextFormat("%s: %.1f ns per call", name, ns));
+        };
+        time("Strata_Column", [&](int i) { return (double)Strata_Column(pts[i].s, pts[i].continent, kSeed).offset; });
+        time("Strata_RockAt", [&](int i) { return (double)Strata_RockAt(cols[i], pts[i].h, kSeed); });
+        time("Strata_RockAtDepth", [&](int i) { return (double)Strata_RockAtDepth(cols[i], pts[i].p, pts[i].h, pts[i].depth, 1.0f, kSeed); });
+        time("Strata_RockProvince", [&](int i) { return (double)Strata_RockProvince(pts[i].dir, kSeed, pts[i].depth); });
+        // Each province Strata_Column picks takes its own path through the lookups: a set that lost one times less work.
+        int in[3] = {};
+        for (const StrataColumn& col : cols)
+            if (col.province < 3) ++in[col.province];
+        c.check("rock lookup points in every province", in[0] > 0 && in[1] > 0 && in[2] > 0,
+                TextFormat("%d layered, %d granite, %d basalt (sum %.0f)", in[0], in[1], in[2], sum));
         return true;
     });
 }

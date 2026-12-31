@@ -1,0 +1,103 @@
+# (#2131) Saves the Linux ccache that every PR into staging / develop starts from. It was saved by the push run of
+# pr-checks.yml, whose concurrency group starts the next push run only after the whole previous one (Windows, 8 null-GL
+# shards, their queue waits): the newest cache was up to 2.5 h old, and builds missed 57% after common headers changed.
+# This one job is all its group waits for. It replaces that save: pr-checks.yml's Linux job restores and never saves.
+# The build steps must stay the same as that job's (compiler, flags, paths), or PR builds miss.
+name: ccache warm
+
+on:
+  push:
+    branches: [staging, develop]
+    paths: # what the compiler reads: a push that changes none of these takes no job slot
+      - src/**
+      - tests/**/*.cpp
+      - tests/**/*.h
+      - third_party/**
+      - cmake/**
+      - CMakeLists.txt
+      - tools/build_gns.sh
+      - tools/ci/fetch_deps.sh
+      - .github/workflows/ccache-warm.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run and at most one waiting per branch; a running one finishes.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CCACHE_MAXSIZE: 600M
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_COMPRESS: "true"
+
+jobs:
+  linux:
+    name: Linux ccache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+    steps:
+      # The branch tip when the job starts, not the pushed commit: the wait for a slot can be long.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ccache libssl-dev libegl1
+          root="$(cd "$GITHUB_WORKSPACE/.." && pwd)/ci"; mkdir -p "$root"
+          { echo "CI_ROOT=$root"; echo "CCACHE_DIR=$root/ccache"; echo "TIP=$(git rev-parse HEAD)"; } >> "$GITHUB_ENV"
+          echo "DEPS_KEY=$(bash tools/ci/fetch_deps.sh --key | tr ' @' '-_')" >> "$GITHUB_ENV"
+          gcc --version | head -1; cmake --version | head -1; ccache --version | head -1
+      # Restore only for sources and GNS: pr-checks.yml saves them.
+      - name: Restore FetchContent sources (raylib, googletest)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CI_ROOT }}/deps
+          key: fetchcontent-linux-${{ env.DEPS_KEY }}
+      - name: Fetch sources
+        run: bash tools/ci/fetch_deps.sh "$CI_ROOT/deps"
+      - name: Restore GameNetworkingSockets
+        id: gns
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CI_ROOT }}/gns/install
+          key: gns-linux-ubuntu24-${{ hashFiles('tools/build_gns.sh') }}
+      - name: Build GameNetworkingSockets (cache miss only)
+        if: steps.gns.outputs.cache-hit != 'true'
+        run: JOBS=4 bash tools/build_gns.sh "$CI_ROOT/gns"
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CI_ROOT }}/ccache
+          key: ccache-linux-${{ github.ref_name }}-${{ env.TIP }}
+          restore-keys: |
+            ccache-linux-${{ github.ref_name }}-
+            ccache-linux-
+      - name: Configure
+        if: steps.ccache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S . -B build/ci -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DGAME_OUTPUT_DIR="$PWD/build/ci/bin" \
+            -DRAYLIBGAME_HEADLESS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DENABLE_GNS=ON -DGNS_ROOT="$CI_ROOT/gns/install" \
+            $(bash tools/ci/fetch_deps.sh --cmake "$CI_ROOT/deps")
+      - name: Build game + game_tests
+        if: steps.ccache.outputs.cache-hit != 'true'
+        run: |
+          ccache -z > /dev/null
+          start=$SECONDS
+          cmake --build build/ci -j 4 --target game game_tests
+          echo "build: $((SECONDS - start)) s"
+          ccache -s | tee ccache-stats.txt
+          { echo "### Linux build ($TIP)"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save ccache
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CI_ROOT }}/ccache
+          key: ccache-linux-${{ github.ref_name }}-${{ env.TIP }}

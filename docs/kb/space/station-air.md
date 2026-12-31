@@ -4,7 +4,7 @@ title: "Station air: rooms by flood fill, hatches and airlocks"
 kind: subsystem
 area: space
 topics: [station, air, rooms, hatch, airlock, survival]
-sources: [src/space/stationvolumes.h:Station_FindRooms, src/space/stationvolumes.h:PartPassesAir, src/space/stationvolumes.h:Station_CarryPressure, src/space/station.cpp:Station_Pressurised, src/space/station.cpp:Station_Update, src/space/buildtool.cpp:Station_ToggleHatch, src/engine/plots.h:HatchOpen, src/space/survival.cpp:Survival_StepFor, "#1275"]
+sources: [src/space/stationvolumes.h:Station_FindRooms, src/space/stationvolumes.h:PartPassesAir, src/space/stationvolumes.h:Station_CarryPressure, src/space/station.cpp:Station_Pressurised, src/space/station.cpp:Station_BreathableAt, src/space/station.cpp:Station_Update, src/space/buildtool.cpp:Station_ToggleHatch, src/engine/plots.h:HatchOpen, src/space/survival.cpp:Survival_StepFor, "#1275"]
 paths: [src/space/stationvolumes.h, src/space/station.cpp, src/space/buildtool.cpp, src/engine/plots.h, src/space/survival.cpp]
 confidence: code-verified
 supersedes: []
@@ -31,8 +31,10 @@ without a core or with an empty reserve a patched room stays empty. The reserve 
 oxygen canisters: `Rocket_LoadStationAir`, sizes in `ship_parts.txt`), is host-only and is saved as `station_reserve`
 (a save without the line loads full; a new station starts empty).
 
-**The player.** In `Survival_StepFor`, when `player.nearest` is a station and `Station_Pressurised` is true at eye
-height (and the player is not in gas), the air is breathable and the vacuum clock is 0.
+**The player.** `Survival_StepFor` calls `Station_BreathableAt` with the eye position; it asks `Station_Pressurised`
+for every station within 1 km. When true (and the player is not in gas or rocket life support), the air is breathable
+and the vacuum clock is 0. `player.nearest` is not used: it is never a station (`NearestPlanetoid` skips vehicle
+bodies).
 
 **Doors.** `PartType::Hatch` and `PartType::Airlock` (`IsHatchType`); bit 0 of `Part::material` = open. `int
 Station_ToggleHatch(Plot&, int partIndex, std::vector<PartEdit>* edits = nullptr)` returns 1 opened, 0 shut, -1 not a

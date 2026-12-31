@@ -55,7 +55,7 @@ void main()
         if (fade <= 0.0) discard;
     } else {
         vec2 cell = floor(gl_FragCoord.xy);
-        float dither = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float dither = fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715)))); // (#4860) no sin of large arguments
         if (dither > fade) discard;
     }
 

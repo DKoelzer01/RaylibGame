@@ -91,7 +91,7 @@ static bool RmbUsedByHand(const PlayerSession& s) {
 void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills) {
     const std::string cls = LoadClass_Name(sv.loadClass); sv.staminaScale *= (float)(Skills_Stat(skills, "armour_load") * Skills_Stat(skills, "armour_" + cls + "_load")); sv.resist.armour *= (float)Skills_Stat(skills, "armour_" + cls + "_flat");
     const float ar = (float)(Skills_Stat(skills, "all_resist") - 1.0); // (#3433) Sentinel: all resistances up by (stat - 1)
-    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(0.8f, x + ar)); // never lowers one already above the cap
+    if (ar != 0.0f) for (float& x : sv.resist.r) x = std::max(x, std::min(ArmourTune::kResistCap, x + ar)); // (#3687) a perk raises past the soft cap; never lowers one already above the hard cap
 }
 
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry) {
@@ -225,50 +225,65 @@ DamageResult Combat_Damage(PlayerSession& s, const DamageEvent& e) {
     return r;
 }
 // (#337) any player's state: the local session's, or a remote player's on a server (its block from its held input).
-float Combat_ParryWidenSec(int pingMs) {
+float Combat_ParryHoldSec(int pingMs) {
     if (pingMs <= 0) return 0.0f;
-    return std::min(kParryLatencyWidenCapSec, (float)pingMs * 0.0005f); // one-way latency in seconds
+    return std::min(kParryLatencyCapSec, (float)pingMs * 0.001f);
 }
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double parryWiden) {
+bool Combat_ParryOverlaps(double pressAt, double window, double strikeAt, double hitWindow) {
+    return pressAt <= strikeAt + 1e-6 && pressAt + window >= strikeAt - hitWindow - 1e-6;
+}
+// Away from the source, level with the ground where the player stands.
+static Vector3 AwayFromSource(const Player& p, const DamageEvent& e) {
+    if (!e.hasSource) return Vector3{ 0, 0, 0 };
+    const Vector3 d = (p.position - e.source).toFloat(); // a short difference: fine in float
+    const Vector3 away = Vector3Subtract(d, Vector3Scale(p.up, Vector3DotProduct(d, p.up)));
+    const float l = Vector3Length(away);
+    return l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
+}
+// Facing the source: within the shield's arc around the level view.
+static bool FacingSource(const SurvivalState& sv, const Player& p, const DamageEvent& e) {
+    const Vector3 away = AwayFromSource(p, e);
+    if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
+    const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
+    return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
+}
+StrikeDefence Combat_DefenceNow(const SurvivalState& sv, const Player& p, const DamageEvent& e) {
+    return StrikeDefence{ sv.dodgeInvuln > 0.0f, sv.blocking && FacingSource(sv, p, e), sv.shieldStops };
+}
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double seenAt, const StrikeDefence* atStrike) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
     if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
     // (#1218) A dodge's invulnerability: the hit passes through.
-    if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
+    // (#3685) A held hit: invulnerable at the strike or now; a parry comes first.
+    const bool dodging = Combat4_On() && (sv.dodgeInvuln > 0.0f || (atStrike && atStrike->dodging)) && e.kind != DamageKind::Other;
+    if (dodging && !atStrike) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
     float extra = e.extraAmount;
     if (PlantedFault("combat-damage-half")) amount *= 0.5f; // (#3715) planted fault: every hit lands at half its amount
-    // Away from the source, level with the ground where the player stands.
-    Vector3 away = { 0, 0, 0 };
-    if (e.hasSource) {
-        const Vector3 d = (p.position - e.source).toFloat(); // a short difference: fine in float
-        away = Vector3Subtract(d, Vector3Scale(p.up, Vector3DotProduct(d, p.up)));
-        const float l = Vector3Length(away);
-        away = l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
-    }
-    // Facing the source: within the shield's arc around the level view.
-    auto facing = [&] {
-        if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
-        const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
-        return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
-    };
+    const Vector3 away = AwayFromSource(p, e);
+    auto facing = [&] { return FacingSource(sv, p, e); };
     // (#1218, #1776) A parry: the tap's window overlaps the attack's live span [t - hitWindow, t] (the window may have just
     // closed as the blow lands), facing it. A melee hit, a bite or a projectile is stopped whole, for no stamina (a melee
     // attacker staggers: animals.cpp). One parry per tap.
     if (Combat4_On() && e.parryable && e.kind != DamageKind::Other && !sv.parryLanded && facing()) {
-        const double t = SimTime(), ps = sv.parryStartedAt;
-        if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
+        if (Combat_ParryOverlaps(sv.parryStartedAt, sv.shieldParryWindow, seenAt >= 0.0 ? seenAt : SimTime(), e.hitWindow)) {
             r.parried = true; ++sv.parries;
+            sv.riposteParryAt = SimTime(); // (#3362) Riposte: its window starts when the parry is judged
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
             if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
             return r;
         }
     }
-    // A block stops part of a hit it faces while stamina lasts.
-    if (sv.blocking && facing()) {
+    if (dodging) { r.dodged = true; return r; }
+    // A block stops part of a hit it faces while stamina lasts. (#3685) A held hit: the block up now, else the one at the
+    // strike; blocking and facing are never taken from different moments. Stamina is one pool, checked and charged now.
+    const bool guardNow = sv.blocking && facing(), guarding = guardNow || (atStrike && atStrike->guarding);
+    const float guardStops = !Combat4_On() ? kShieldBlockFraction : guardNow || !atStrike ? sv.shieldStops : atStrike->shieldStops;
+    if (guarding) {
         {
-            const float share = Combat4_On() ? sv.shieldStops : kShieldBlockFraction; // (#3475) the block covers the whole hit, added part included
+            const float share = guardStops; // (#3475) the block covers the whole hit, added part included
             const float stopped = (amount + extra) * share;
             const float cost = stopped * kBlockCostPerDamage * sv.staminaScale * (float)(skills ? Skills_Stat(*skills, "block_cost") : 1.0); // (#3433) Counterweight
             if (sv.stamina >= cost) {
@@ -297,7 +312,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const float pmax = Poise_PlayerMax(sv.resist.armour) + sv.armourPoise;
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
         float pd = e.poise > 0.0f ? e.poise : (e.amount + e.extraAmount) * PoiseTune::kAttackPoisePerDamage;
-        if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
+        if (r.blocked) pd *= 1.0f - guardStops;
         if (skills && !e.heavy && Skills_Flag(*skills, "light_stagger_immune")) pd = std::min(pd, std::max(0.0f, sv.poise.value - 1e-3f)); // (#3433) Living Fortress: light hits wear poise, never stagger (Poise_Hit staggers at poise <= 0; the clamp leaves a sliver)
         if (Poise_Hit(sv.poise, pd, e.heavy, false, sv.hyperArmour, PoiseTune::kPlayerStaggerTime).staggered) { ++sv.staggers; r.staggered = true; }
     }
@@ -307,7 +322,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
-    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) sv.armourBroke |= Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -495,10 +510,24 @@ int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now
         Grave& g = graves[gi];
         if (g.dropped || g.owner.empty()) { ++gi; continue; }
         for (const std::string& n : online) if (Combat_SameTeam(g.owner, n)) { g.ownerSeen = now; break; }
-        if (now - g.ownerSeen > kGraveDecaySeconds) { graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue; }
+        if (now - g.ownerSeen > kGraveDecaySeconds) {
+            for (const InvSlot& it : g.items) if (const uint32_t pk = Pack_Number(it.data)) Packs_Host().lose(pk, "grave decayed"); // (#5638)
+            graves.erase(graves.begin() + gi); ++removed; ++graveVersion; continue;
+        }
         ++gi;
     }
     return removed;
+}
+
+void Combat_SpoilPiles(int64_t dtTicks) { // (#3802)
+    for (Grave& g : graves) {
+        if (!g.dropped) continue; // a grave holds its food as it was
+        for (InvSlot& s : g.items) {
+            // Untracked food (an older save's pile, a drop without an age) starts at its full shelf life, as in a chest.
+            if (s.freshLeft < 0 && gFoodShelfDays) if (const int days = gFoodShelfDays(s.id); days > 0) s.freshLeft = days * Inventory::kTicksPerDay;
+            if (SpoilStack(s, dtTicks)) ++graveVersion; // (clients colour the bundle by what it holds)
+        }
+    }
 }
 
 int Combat_TestGraveOffHand(size_t index) { return index < graves.size() ? graves[index].offHand : -1; }
@@ -575,11 +604,16 @@ bool Combat_GraveMark(const std::string& body, const std::string& name, std::str
 
 
 // (#1225) Thieves: the nearest dropped pile (not a grave) within `radius` of `at` on `body`; and taking one (its items into `out`).
+// (#5638) Never a pile with a pack: what a thief carries is not saved, so a reload would lose the pack.
+static bool ThiefMayTake(const Grave& g) {
+    return g.dropped && std::none_of(g.items.begin(), g.items.end(), [](const InvSlot& it) { return Pack_Number(it.data) != 0; });
+}
+
 bool Combat_PileNear(const std::string& body, Vector3 at, float radius, Vector3& pileAt) {
     double best = radius;
     bool found = false;
     for (const Grave& g : graves) {
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; pileAt = g.local.toFloat(); found = true; }
     }
@@ -590,7 +624,7 @@ bool Combat_TakePileNear(const std::string& body, Vector3 at, float radius, std:
     int bestI = -1; double best = radius;
     for (size_t i = 0; i < graves.size(); ++i) {
         const Grave& g = graves[i];
-        if (!g.dropped || g.body != body) continue;
+        if (!ThiefMayTake(g) || g.body != body) continue;
         const double d = (g.local - DVec3(at)).length();
         if (d < best) { best = d; bestI = (int)i; }
     }
@@ -806,6 +840,13 @@ void Combat_Save(FILE* f) {
     }
 }
 
+void Combat_LoadDone(int64_t savedAt) {
+    const int64_t now = WallNow();
+    if (savedAt <= 0 || savedAt >= now) return;
+    for (Grave& g : graves)
+        if (!g.dropped && !g.owner.empty()) g.ownerSeen = std::min(g.ownerSeen, savedAt) + (now - savedAt);
+}
+
 bool Combat_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "grave_counter") == 0) { if (fscanf(f, " %d", &graveCounter) != 1) graveCounter = 0; return true; }
     if (strcmp(tok, "grave_mp") == 0) { // (#804) for the grave just read
@@ -864,7 +905,8 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        { InvSlot s{ id, (int64_t)c }; s.data = data; for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
+        { InvSlot s{ id, std::min<int64_t>(c, Inventory::kMaxSavedCenti) }; s.data = data; // (#3552)
+          for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -1178,6 +1220,56 @@ TEST(Combat, DroppedFoodKeepsItsFreshness) {
     Combat_Reset();
 }
 
+// (#3802) A grave stays frozen: food taken out ages again from the stored amount, neither reset to
+// fresh nor charged for the time spent in the grave (a save in between included).
+TEST(Combat, GraveFoodKeepsAgeingFromWhereItStopped3802) {
+    UnitTest::EnsureItemDB();
+    int (*saved)(const std::string&) = gFoodShelfDays;
+    gFoodShelfDays = [](const std::string& id) { return id == "berries" ? 2 : 0; };
+    Combat_Reset();
+    SaveAndLoad("grave_fresh 1 0 5000\ngrave terra 0 60000 0 -1 1 berries 300 Grave 1\ngrave_mp 1 100 100 0 alice-uuid\n");
+    SaveAndLoad(); // a save in between: the grave stays frozen, no ticks are charged
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_EQ(inv.freshOf("berries"), 5000) << "not reset to 2 days fresh, not charged for the grave";
+    inv.spoil(1000);
+    EXPECT_EQ(inv.freshOf("berries"), 4000) << "ages again from where it stopped";
+    inv.spoil(4000);
+    EXPECT_DOUBLE_EQ(inv.amount("rot"), 3.0);
+    EXPECT_EQ(inv.freshOf("berries"), -1);
+    gFoodShelfDays = saved;
+    Combat_Reset();
+}
+
+// (#3802) Food in a dropped pile ages and rots; food in a grave does not.
+TEST(Combat, DroppedPilesAgeAndGravesDoNot) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    SaveAndLoad("grave_fresh 1 0 100\n"
+                "grave terra 0 60000 0 -1 1 berries 100 Grave 1\n");
+    InvSlot berries{ "berries", 100 };
+    berries.freshLeft = 100;
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 20 }, berries, "alice-uuid"));
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 40 }, InvSlot{ "berries", 100 }, "alice-uuid")); // untracked
+    const uint32_t before = Combat_GraveVersion();
+    Combat_SpoilPiles(40);
+    EXPECT_EQ(Combat_GraveVersion(), before) << "nothing rotted yet";
+    Combat_SpoilPiles(60);
+    EXPECT_NE(Combat_GraveVersion(), before) << "a rotted pile is resent";
+    auto take = [](double z) {
+        Inventory inv;
+        Combat_PickUpGravesFor("terra", { 0, 60000, z + 100 }, inv, "alice-uuid", false, false); // walked away: a pile arms
+        Combat_PickUpGravesFor("terra", { 0, 60000, z }, inv, "alice-uuid", false, false);
+        for (const InvSlot& s : inv.grid()) if (!s.empty()) return std::make_pair(s.id, s.freshLeft);
+        return std::make_pair(std::string(), int64_t(-1));
+    };
+    EXPECT_EQ(take(20).first, "rot");
+    const int64_t shelf = gFoodShelfDays("berries") * Inventory::kTicksPerDay;
+    EXPECT_EQ(take(40), std::make_pair(std::string("berries"), shelf - 100));
+    EXPECT_EQ(take(0), std::make_pair(std::string("berries"), int64_t(100))) << "a grave stays frozen";
+    Combat_Reset();
+}
+
 // (#5637) A dropped pile keeps what the pickup filter leaves; the rest of it comes along.
 TEST(Combat, APileKeepsWhatThePickupFilterLeaves) {
     UnitTest::EnsureItemDB();
@@ -1226,6 +1318,17 @@ TEST(Combat, DroppedPilesKeepIdsAndOwnersOverASave) {
     ASSERT_EQ(old.size(), 2u);
     EXPECT_NE(old[0].id, 0u);
     EXPECT_NE(old[0].id, old[1].id);
+    Combat_Reset();
+}
+
+// (#3552) A grave's count near 2^63 is clamped like a slot's: the off hand takes it as it is.
+TEST(Combat, GraveCountAtTheIntLimitIsClamped) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 0 1 wooden_shield 9223372036854775807 Grave 1\n");
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_EQ(inv.offHand().centi, Inventory::kMaxSavedCenti);
     Combat_Reset();
 }
 
@@ -1297,25 +1400,41 @@ TEST(Combat, SecondComponentIsSummedIntoDealt) {
     EXPECT_NEAR(Combat_DamageFor(sv, p, plain).dealt, Damage_Apply(10.0f, DamageType::Slash, sv.resist), 0.01f);
 }
 
-// (#3685) The parry window widens by half the round-trip ping, in seconds, capped; no ping widens nothing.
-TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(-1), 0.0f) << "unknown ping";
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(0), 0.0f);
-    EXPECT_NEAR(Combat_ParryWidenSec(100), 0.05f, 1e-6f) << "linear: half the round trip";
-    EXPECT_NEAR(Combat_ParryWidenSec(200), 0.10f, 1e-6f);
-    EXPECT_FLOAT_EQ(Combat_ParryWidenSec(1000), kParryLatencyWidenCapSec) << "the cap binds";
-    EXPECT_FLOAT_EQ(kParryLatencyWidenCapSec, 0.15f);
-    // The widened window parries a blow the plain one misses.
+// (#3685) A remote's parryable hit is held for its round trip, capped, and judged then.
+TEST(Combat, ParryHoldIsTheRoundTripCapped) {
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(-1), 0.0f) << "unknown ping";
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(0), 0.0f);
+    EXPECT_NEAR(Combat_ParryHoldSec(100), 0.1f, 1e-6f);
+    EXPECT_FLOAT_EQ(Combat_ParryHoldSec(1000), kParryLatencyCapSec) << "the cap binds";
+    EXPECT_FLOAT_EQ(kParryLatencyCapSec, 0.15f);
+}
+
+// (#3685) Strike at 10 s, window 0.2 s, live span 0.15 s, round trip 0.1 s: the press is judged against 10.1 s.
+TEST(Combat, ParryJudgedWhenTheDefenderSawTheStrike) {
+    const double strike = 10.0, seen = strike + Combat_ParryHoldSec(100);
+    EXPECT_TRUE(Combat_ParryOverlaps(10.08, 0.2, seen, 0.15)) << "late on the host, on time for the defender";
+    EXPECT_FALSE(Combat_ParryOverlaps(10.08, 0.2, strike, 0.15));
+    EXPECT_FALSE(Combat_ParryOverlaps(9.7, 0.2, seen, 0.15)) << "very early: the window closed before the defender saw the blow";
+    EXPECT_TRUE(Combat_ParryOverlaps(9.76, 0.2, seen, 0.15)) << "the earliest press that still reaches it";
+    EXPECT_FALSE(Combat_ParryOverlaps(10.2, 0.2, strike + Combat_ParryHoldSec(1000), 0.15)) << "past the cap";
+    EXPECT_TRUE(Combat_ParryOverlaps(10.14, 0.2, strike + Combat_ParryHoldSec(1000), 0.15));
+}
+
+// (#3685) The same through the hit itself, for a melee blow and a projectile.
+TEST(Combat, HeldMeleeAndProjectileParry) {
     if (!Combat4_On()) return; // the parry branch needs the combat-4 rules
-    SurvivalState sv; Player p;
-    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
-    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Slash; e.kind = DamageKind::Melee; e.parryable = true;
-    e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
-    const double t = SimTime();
-    sv.shieldParryWindow = 0.2f; sv.parryStartedAt = t - sv.shieldParryWindow - e.hitWindow - 0.05; // 50 ms too late
-    EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
-    sv.parryLanded = false;
-    EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
+    for (DamageKind kind : { DamageKind::Melee, DamageKind::Projectile }) {
+        SurvivalState sv; Player p;
+        p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+        DamageEvent e; e.amount = 10.0f; e.kind = kind; e.hasSource = true; e.source = DVec3{ 0, 0, 5 };
+        const double seen = SimTime(), strike = seen - 0.1; // held 100 ms
+        sv.shieldParryWindow = 0.2f;
+        sv.parryStartedAt = strike + 0.05; // pressed after the strike on the host
+        EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, seen).parried);
+        EXPECT_DOUBLE_EQ(sv.riposteParryAt, seen) << "(#3362) the Riposte window starts when the parry is judged";
+        sv.parryLanded = false; sv.parryStartedAt = strike - 0.3; // open at the strike, closed before the defender saw it
+        EXPECT_FALSE(Combat_DamageFor(sv, p, e, nullptr, seen).parried);
+    }
 }
 
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.
@@ -1726,12 +1845,12 @@ effect sentinel all_resist 0.2
     const int bl = (int)DamageType::Blunt;
     SurvivalState sv; for (float& x : sv.resist.r) x = 0.5f; Combat_ApplyArmourPerks(sv, sk);
     for (float x : sv.resist.r) EXPECT_NEAR(x, 0.7f, 1e-5f); // all +0.2
-    SurvivalState sv2; sv2.resist.r[bl] = 0.75f; Combat_ApplyArmourPerks(sv2, sk);
-    EXPECT_FLOAT_EQ(sv2.resist.r[bl], 0.8f); // capped at 0.8
+    SurvivalState sv2; sv2.resist.r[bl] = ArmourTune::kResistSoftCap; Combat_ApplyArmourPerks(sv2, sk);
+    EXPECT_FLOAT_EQ(sv2.resist.r[bl], ArmourTune::kResistCap); // (#3687) 0.75 + 0.2: the perk passes the soft cap
     SurvivalState sv3; for (float& x : sv3.resist.r) x = 1.0f; Combat_ApplyArmourPerks(sv3, sk);
     for (float x : sv3.resist.r) EXPECT_FLOAT_EQ(x, 1.0f); // immune (1.0) stays 1.0
     SurvivalState sv4; sv4.resist.r[bl] = 0.9f; Combat_ApplyArmourPerks(sv4, sk);
-    EXPECT_FLOAT_EQ(sv4.resist.r[bl], 0.9f); // 0.9 stays 0.9
+    EXPECT_FLOAT_EQ(sv4.resist.r[bl], ArmourTune::kResistCap); // 0.9 + 0.2: held at the hard cap
 }
 
 TEST(Combat, MobilityStats) { // (#3433) jump_speed, sprint_speed, dodge_distance, dodge_stamina
@@ -1801,11 +1920,14 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
     EXPECT_LT(r.dealt, 10.0f);
+    EXPECT_TRUE(sv.armourBroke); // (#3668)
+    sv.armourBroke = false;
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
     sv.health = 100.0f;
     Combat_RefreshArmour(sv, 0.0f);
     const DamageResult r2 = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
+    EXPECT_FALSE(sv.armourBroke) << "already broken: nothing new to send";
 }
 
 // (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.
@@ -1881,5 +2003,39 @@ TEST(TraumaShake, ResetClearsTraumaState) { // (#3684) a new world starts with n
     EXPECT_FLOAT_EQ(gTrauma.scale, 1.0f);
     EXPECT_DOUBLE_EQ(gTraumaAt, -1e9);
     EXPECT_DOUBLE_EQ(gTraumaHitAt, -1e9);
+}
+
+// (#5638) A thief leaves a pile with a pack alone; a decayed grave takes its pack's contents with it.
+TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
+    Combat_Reset();
+    Packs_Host() = PackTable{};
+    const uint32_t pk = Packs_Host().create(0);
+    InvSlot pouch{ "stone", 100 }; // any known item: the record makes it a pack (the pouch item is slice 2)
+    pouch.data = ItemData::SetInt("", "pk", (int)pk);
+    ASSERT_TRUE(Combat_DropFor("terra", { 0, 60000, 0 }, pouch, "alice-uuid"));
+    Vector3 at{};
+    std::vector<InvSlot> taken;
+    EXPECT_FALSE(Combat_PileNear("terra", { 0, 60000, 0 }, 5.0f, at));
+    EXPECT_FALSE(Combat_TakePileNear("terra", { 0, 60000, 0 }, 5.0f, taken));
+    Combat_Reset();
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone|pk=" + std::to_string(pk) + " 100 Grave 1\ngrave_mp 1 100 100 0 alice-uuid\n");
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 101), 0);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 1u);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, 100 + kGraveDecaySeconds + 1), 1);
+    EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
+    Packs_Host() = PackTable{};
+    Combat_Reset();
+}
+
+// (#3553) The time since the save does not count against a grave's owner.
+TEST(Combat, GraveDecaySkipsTheTimeSinceTheSave3553) {
+    Combat_Reset();
+    const int64_t now = WallNow(), day = 24 * 3600;
+    const std::string seen = std::to_string(now - 20 * day);
+    SaveAndLoad("grave terra 0 60000 0 -1 1 stone 100 Grave 1\ngrave_mp 1 " + seen + " " + seen + " 0 alice-uuid\n");
+    Combat_LoadDone(now - 15 * day); // 5 days away when saved
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 8 * day), 0);
+    EXPECT_EQ(Combat_UpdateGraveOwners({}, now + 10 * day), 1);
+    Combat_Reset();
 }
 #endif

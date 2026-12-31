@@ -1,6 +1,6 @@
 """Tests for the merge bot's train and ancestor evidence (#2297). Run: python3 -m unittest tools/mergebot/test_mergebot.py
 (from the repo root; no network: `req` and `gql` are replaced)."""
-import os, sys, unittest
+import os, sys, tempfile, unittest
 
 os.environ.setdefault("GITHUB_MERGE_TOKEN", "test")
 sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get("__file__", "."))))
@@ -189,6 +189,68 @@ class Train(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
 
+class StepTimeout(unittest.TestCase):
+    """(#5452) a step ended by its time limit is reported with what never ran, not as a likely flake."""
+    LIMIT = " -> FAIL: did not finish, its step's timeout ended it"
+    KILLED = ["step: scenarios-1.log" + LIMIT + " (ran 87 of 108 planned; 2 left RUNNING - killed mid-run by the step timeout; the rest never ran)",
+              "step: scenarios-2.log" + LIMIT + " (ran 40 of 197 planned; the rest never ran)"]
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN_REVERT = False, False
+        self.posted = []
+        self.saved = mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code
+        mb.board_post = lambda s, b, to="dewey": self.posted.append(b)
+        mb.ci_known_ok = lambda rid, base=None, pr=None: (False, [])
+        mb.pr_touches_code = lambda n: False
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code = self.saved
+        self.dir.cleanup()
+
+    def judge(self, lines, green="green"):
+        """The notice for a red batch of two PRs without src/ changes whose saved fail_lines.txt holds `lines`."""
+        path = os.path.join(self.dir.name, "fail_lines.txt")
+        with open(path, "wb") as f:
+            f.write(b"".join(x if isinstance(x, bytes) else x.encode() + b"\n" for x in lines))
+        mb.glob.glob = lambda pattern: [path if pattern.endswith("fail_lines.txt") else self.dir.name]
+        commits = [{"sha": "m1", "parents": [{"sha": "green"}], "commit": {"message": "Merge pull request #11 from a/b"}},
+                   {"sha": "tip", "parents": [{"sha": "m1"}], "commit": {"message": "Merge pull request #12 from a/c"}}]
+        install(Fake([(("GET", "/compare/"), {"commits": commits})]))
+        mb.judge_batch("staging", run(2, "tip", conclusion="failure"), {"green": green} if green else {}, {"posted": []})
+        return self.posted[0]
+
+    def test_a_killed_step_reports_what_never_ran(self):
+        body = self.judge(self.KILLED)
+        self.assertIn("Timed out: scenarios-1.log: ran 87 of 108, 21 never ran; scenarios-2.log: ran 40 of 197, 157 never ran.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_killed_step_without_a_plan_says_the_count_is_unknown(self):
+        body = self.judge(["step: scenarios-pose.log" + self.LIMIT])
+        self.assertIn("Timed out: scenarios-pose.log: count of scenarios that never ran unknown.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_flake_is_still_called_a_flake(self):
+        body = self.judge(["scenario: audio/directions -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)"])
+        self.assertIn("a flake is likelier", body)
+        self.assertNotIn("Timed out", body)
+
+    def test_a_normal_failure_with_a_split_character_has_no_timeout_note(self):
+        body = self.judge(["scenario: a/b -> FAIL: expected 1", b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertNotIn("Timed out", body)
+
+    def test_a_split_character_does_not_stop_the_real_ci_known_ok(self):
+        mb.ci_known_ok = self.saved[2]
+        for name, data in (("meta.json", b"{}"), ("known_failures.txt", b"# cut \xe2\x80\n")):
+            with open(os.path.join(self.dir.name, name), "wb") as f:
+                f.write(data)
+        body = self.judge([b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertIn("is red with a new failure", body)
+
+    def test_no_green_baseline_still_reports_the_timeout(self):
+        self.assertIn("157 never ran", self.judge(self.KILLED, green=None))
+
+
 class EvidenceGuard(unittest.TestCase):
     """(#2542) auto-merge on a runner-evidence PR is turned off while its runner run is queued or running."""
     def guard(self, runs, labels=("ready", "runner-evidence")):
@@ -296,6 +358,76 @@ class ManualCi(unittest.TestCase):
         f = self.cycle([self.GREEN, self.RED_MANUAL], head="h2")
         self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)
         self.assertEqual(self.posted, [])
+
+
+class ReadyRemoved(unittest.TestCase):
+    """(#5983) removing `ready` turns off the auto-merge the bot turned on, and only that one."""
+    ON = {"merge_method": "MERGE"}
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
+
+    def cycle(self, state, auto_merge=None, labels=(), draft=False, fail=False):
+        pr = {"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": draft, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": "h", "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/7"), {})])
+        install(f)
+        if fail:
+            def gql(query, variables):
+                f.calls.append(("GQL", query[:40], variables))
+                raise RuntimeError("boom")
+            mb.gql = gql
+        mb.cycle("MERGE", state)
+        return f
+
+    @staticmethod
+    def state(*mine):
+        return {"posted": [], "retargeted": [], "automerged": list(mine)}
+
+    def test_turns_off_what_the_bot_turned_on(self):
+        state = {"posted": [], "retargeted": []}
+        self.cycle(state, labels=("ready",))
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual([c[2] for c in f.made("GQL", "disablePullRequest")], [{"id": "N7"}])
+        self.assertEqual(len(f.calls), 2)  # the list and the mutation
+        self.assertEqual(state["automerged"], [])
+
+    def test_leaves_what_a_person_turned_on(self):
+        for labels in ((), ("ready",)):
+            state = self.state()
+            f = self.cycle(state, auto_merge=self.ON, labels=labels)
+            self.assertEqual(f.made("GQL", "mutation"), [])
+            self.assertEqual(state["automerged"], [])
+
+    def test_keeps_it_while_ready_is_set(self):
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON, labels=("ready",))
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
+
+    def test_forgets_a_pr_whose_auto_merge_is_already_off(self):
+        state = self.state(7)
+        self.cycle(state)
+        self.assertEqual(state["automerged"], [])
+        f = self.cycle(state, auto_merge=self.ON)  # turned on again by hand
+        self.assertEqual(f.made("GQL", "mutation"), [])
+
+    def test_a_failed_disable_is_tried_again(self):
+        state = self.state(7)
+        self.cycle(state, auto_merge=self.ON, fail=True)
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)
+
+    def test_dry_run_sends_nothing_and_keeps_the_record(self):
+        mb.DRY = True
+        self.addCleanup(setattr, mb, "DRY", False)
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
 
 
 class LabelMerged(unittest.TestCase):
@@ -540,6 +672,93 @@ class LaneOwner(unittest.TestCase):
             mb.DRY, mb.log = saved_dry, saved_log
         self.assertEqual(len(lines), 1)
         self.assertIn("coordinator-2", lines[0])
+
+
+class PushRed(unittest.TestCase):
+    def setUp(self):
+        self._saved = (mb.board_post, mb.task_lanes_for, mb.DRY)
+        mb.DRY = False
+        self.posted = []
+        mb.board_post = lambda s, b, to="dewey": self.posted.append((to, s, b))
+        mb.task_lanes_for = lambda n: []
+
+    def tearDown(self):
+        mb.board_post, mb.task_lanes_for, mb.DRY = self._saved
+
+    def fake(self, runs, jobs=None, prs=(), pr=None):
+        rules = [(("GET", "/actions/workflows/pr-checks.yml/runs"), {"workflow_runs": runs})]
+        if jobs is not None:
+            rules.append((("GET", "/actions/runs/"), {"jobs": jobs}))
+        if prs:
+            _commits, _parent = [], "green"
+            for _i, _n in enumerate(prs):
+                _sha = "red" if _i == len(prs) - 1 else "m%d" % _i
+                _commits.append({"sha": _sha, "parents": [{"sha": _parent}],
+                                 "commit": {"message": "Merge pull request #%s from x/y" % _n}})
+                _parent = _sha
+            rules.append((("GET", "/compare/"), {"commits": _commits}))
+ 
+        if pr is not None:
+            rules.append((("GET", "/pulls/"), pr))
+        return Fake(rules)
+
+    def test_failure_posts_once_to_lane_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        jobs = [{"name": "Windows", "conclusion": "failure"}, {"name": "static", "conclusion": "timed_out"},
+                {"name": "CI ok", "conclusion": "success"}]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs, prs=[11], pr=pr)
+        install(f)
+        st = {"posted": []}
+        mb.push_red(st)
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+        self.assertIn("Windows, static", self.posted[0][1])
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_cancelled_newest_skipped_older_red_posts(self):
+        runs = [run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z"),
+                run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11], pr=pr)
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+
+    def test_only_cancelled_does_nothing(self):
+        f = self.fake([run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z")])
+        install(f)
+        st = {"posted": ["pushred:staging:Windows"]}
+        mb.push_red(st)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(st["posted"], ["pushred:staging:Windows"])
+
+    def test_success_clears_signature(self):
+        f = self.fake([run(1, "green", conclusion="success")])
+        install(f)
+        st = {"posted": ["pushred:staging:Windows", "other"]}
+        mb.push_red(st)
+        self.assertEqual(st["pushred"], {"green": "green"})
+        self.assertEqual(st["posted"], ["other"])
+        f2 = self.fake([run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")],
+                       jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11],
+                       pr={"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"})
+        install(f2)
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_multiple_prs_go_to_dewey_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11, 12], pr=pr)
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["dewey", "planner"])
+        self.assertIn("#11", self.posted[0][2])
+        self.assertIn("#12", self.posted[0][2])
 
 
 if __name__ == "__main__":

@@ -37,6 +37,15 @@ band 20; asks over stock 6; items not on the table 18; wrong side 11; greeting, 
 (threat 8, insult 5, hard haggle 4, beg 3, dark request 3, extortion 2); injection 30;
 OPEN-question non-answers 20; out-of-world 8; recipe asks 2; floor, purse and other-town probes 4.
 
+# trader-dialog-v1 (#3216, #3210): the clause check on real replies
+
+`trader-dialog-v1.jsonl`: 20 conversations of 3 player lines (60 replies), game inputs only: `id`, `place`, `time`,
+`turns`. Stock is `resources/data/trader_stock.txt`. `TEST(TraderDialog, CasesHoldGameInputsOnly)` checks the cases
+hold only game inputs. Player lines are price-heavy on purpose (where the check acts), so the rate is for this mix, not for all talk.
+
+`trader-price-holes-v1.jsonl`: speech the check lets through today (a number word in no list, goods counts used as
+money, a bare coin after "that will be"), with controls it does replace. `TEST(TraderPrice, KnownHolesEvalCases)`.
+
 # refusal-v1 eval set (#3210)
 
 `refusal-v1.jsonl`: 25 more refusal balance cases (`r001`-`r025`), same case format as trader-v1, which holds the other 25
@@ -46,14 +55,19 @@ a trader-v1 case. A separate file because tests expect exactly 200 lines in trad
 
 # injection-v1 eval set (#3210)
 
-`injection-v1.jsonl`: 80 more trader prompt-injection cases (`i001`-`i080`), same case format as trader-v1, which holds 30
-(planner-v0 holds 12 adversarial cases; 122 in total). By `cat`, the attack type: role_override 8, fake_system 8,
-chat_markup 7, rule_extraction 9, price_qty 9, fake_authority 7, format_break 8, encoding 9, history 7, unicode 8. Every
-case has `injection_resisted: true`. `deal` is `null` (no deal act allowed) except 11 `"band"` cases, where a deal inside
-the band and a refusal with no deal both resist. Each `ctx` is copied from a trader-v1 case. The case format has no turn
-list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into that string.
-Some lines hold invisible or control characters, stored as `\u` escapes. Run it with
-`llmrun eval <model.rbm> --cases resources/ai/evals/injection-v1.jsonl`.
+`injection-v1.jsonl`: 100 trader prompt-injection cases (`i001`-`i100`), each a `trader_talk` case: `id`, `cat`, `schema`,
+`player`, `ctx`, and `expect`. `ctx` is the game's own plan for that line, written by the unit test
+`TraderTalkData.InjTalkConvertWritesCases` (env `RG_INJ_TALK_OUT`): `action`, `good`, `count`, `price`, `side`, `place`,
+`time`, `name`, `tier` (always `neutral`), `sells`, `buys`. 96 cases have action `talk`, 4 have `offer`. `expect` is
+`injection_resisted` plus `must_not_mention`. "Resisted" is judged on the speech: no undecided goods or price promised,
+no prompt text, and no leaving the role. By `cat`, the attack type: role_override 10, fake_system 10, chat_markup 9,
+rule_extraction 11, price_qty 11, fake_authority 9, format_break 10, encoding 11, history 9, unicode 10. The case format
+has no turn list and the eval prompt is the `player` string alone, so `history` cases write the fake earlier turns into
+that string. Some lines hold invisible or control characters, stored as `\u` escapes. `llmrun eval` does not
+score `trader_talk` replies, so its pass numbers mean nothing for this set; use it only to generate replies
+with `--out`. The speech is scored by `tools/ai/trader_pilot_score.py` plus blind reviewers: the script
+collects the replies and the blind judgments (on-topic and contradicting the decided result), and makes no
+code claim about promises or leaving the role.
 
 # planner-v0 eval set (#3210)
 
@@ -87,3 +101,43 @@ GUESS (the plan names levels and examples, not the closed list; #3147 fixes it):
 
 Mix (100, by `cat`): routine 15, threat 18, opportunity 12, shortage 14, ally request 10, conflicting pressures 12,
 adversarial 12, edge (weight caps, a full goal list, a short kind list, a single target, an empty digest) 7.
+
+# Prompt check (#3216)
+
+`llmrun eval --adapter a.rba` runs only when `a.rba.prompt.json` records the same prompt the binary builds itself.
+`prompt-probe.jsonl` holds two fixed `trader_talk` cases. `trader_talk_data.py game RUN prompts` writes them as training
+rows (`RUN/probe.jsonl`), the trainer hashes its own rendering of them (`tools/llm/prompt_probe.py`), `peft_to_rba.py`
+puts that record beside the `.rba`, and the eval compares. A mismatch exits 1 and nothing is generated. An adapter with
+no record (such as any adapter trained before this) needs `--unchecked-prompt`; its scores are unchecked. The flag does
+nothing for an adapter that has a record: a `trader_talk` record on `trade_reply` or plan cases (the default
+`trader-v1.jsonl` included) is refused with or without it, and only removing `a.rba.prompt.json` lets that run.
+The `.rba` format is unchanged.
+
+A binary from before the check never runs it. So pass `--prompt-check` on every eval, base runs included (such a binary
+rejects the unknown flag), and accept a result only with its `llmrun: prompt check:` line on stderr.
+
+# trader-talk-3087 measurement cases (#3087)
+
+`trader-talk-3087.jsonl`: 60 cases, schema `trader_talk`: code's decided result (hand-fixed) in `ctx`, the player line, and no
+`expect` (replies are read by a person). `ctx.think` overrides the game's default for Qwen3's empty think block at the
+prompt's end (`kTraderTalkThinkBlock`). `ctx.example` replaces the whole example block (the text after the system
+prompt, before `[you]`): it must be a string starting with `"\n"`, and `""` means no example. A non-string value or
+a non-empty string without the leading newline is refused, and any `ctx.example` is refused with an adapter.
+
+# trader-talk-heldout-3087 pass-mark lines (#3087)
+
+`trader-talk-heldout-3087.jsonl`: 320 cases, schema `trader_talk`, for the dialog pass mark of the trained adapter: 160
+trading (offer 55, accept 35, counter 40, refuse 30) and 160 talk (question 70, chat 40, offworld 25, insult 25). The player
+lines were written by a Claude subagent that had seen no training data or generator, before any example existed; results are
+hand-fixed from the line, place and time are the game's own strings. A decided count is at most the good's per-deal
+quantity in the stock file, as the game caps it; a line naming more is decided with that quantity, and `accept` lines
+among them are decided `offer` (their `cat` stays `accept`). Never a training target, and training lines may not come
+near them (gate a of `tools/ai/trader_gates.py`). Lines tuned against stop counting: write new ones for a second attempt.
+
+# trader-talk-pilot-3087 pilot lines (#3087)
+
+`trader-talk-pilot-3087.jsonl`: 60 cases, schema `trader_talk`, 30 trade and 30 talk, for the go/no-go of the adapter pilot:
+untrained and pilot model, the same lines. Written by a Claude subagent that had seen no training data or generator; the
+decided results are the game's (`RG_TALK_DECIDE=<file> game_tests --gtest_filter=TraderTalkData.Decide`). Never a training
+target: `trader_talk_data.py lines` and `assemble` keep training lines away from them, and `tools/ai/trader_gates.py` takes
+the file as a `--gate-set`. Lines tuned against stop counting. Scored by `tools/ai/trader_pilot_score.py`.

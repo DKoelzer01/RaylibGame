@@ -21,6 +21,8 @@ struct SpellCasterView {
     bool holdsFocus = false;     // the held item is a focus and the inventory holds the copy named by item + book
     std::string item;
     uint32_t book = 0;
+    float delayScale = 1.0f;      // (#3675) the copy's focus affixes: factors on the focus's delay and recharge
+    float rechargeScale = 1.0f;
     int staggers = 0;            // SurvivalState::staggers
     MagicPlayerState* magic = nullptr;
 };

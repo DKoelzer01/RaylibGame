@@ -63,10 +63,11 @@ UndergroundRegion Underground_RegionAt(const PlanetField& pf, Vector3 p) {
     if (pf.moon) return UndergroundRegion::None;
     // Per thread, per cell (the classification reads the elevation, strata and climate once per 256 m cell).
     thread_local std::unordered_map<uint64_t, uint8_t>* cache = nullptr; // (never destroyed: MinGW thread_local, #1133)
-    thread_local const void* owner = nullptr;
+    thread_local uint64_t owner = 0;
     thread_local unsigned ownerSeed = 0;
     if (!cache) cache = new std::unordered_map<uint64_t, uint8_t>();
-    if (owner != &pf || ownerSeed != pf.oreSeed || cache->size() > 65536) { cache->clear(); owner = &pf; ownerSeed = pf.oreSeed; }
+    const uint64_t ver = pf.cacheVer(); // (#5842)
+    if (owner != ver || ownerSeed != pf.oreSeed || cache->size() > 65536) { cache->clear(); owner = ver; ownerSeed = pf.oreSeed; }
     const int cx = (int)floorf(p.x / kCell), cy = (int)floorf(p.y / kCell), cz = (int)floorf(p.z / kCell);
     const uint64_t key = ((uint64_t)(uint32_t)(cx & 0x1FFFFF) << 42) | ((uint64_t)(uint32_t)(cy & 0x1FFFFF) << 21) | (uint64_t)(uint32_t)(cz & 0x1FFFFF);
     if (auto it = cache->find(key); it != cache->end()) return (UndergroundRegion)it->second;

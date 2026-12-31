@@ -16,9 +16,10 @@ struct UiPalette {
     Color info;   // neutral highlights (a selection, the start marker)
 };
 
-// (#1017) The HUD vitals and telegraph colours, per vision mode; Normal is exactly today's. Okabe-Ito.
+// (#1017) The HUD vitals, telegraph and wild-creature minimap dot colours, per vision mode; Normal is exactly today's.
+// Red-green is from the Okabe-Ito set; Blue-yellow's vitals and dot are spread further in lightness for tritan vision.
 struct RolePalette {
-    Color hp; Color food; Color o2; Color pwr; Color telegraph;
+    Color hp; Color food; Color o2; Color pwr; Color telegraph; Color wild;
 };
 
 void UiPalette_Set(ColorVision v);

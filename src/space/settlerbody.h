@@ -7,6 +7,7 @@
 #include "settlers.h"   // (#3776 slice 1) SettlerGoals: where the beds, tables and workstations are
 #include "avatar.h"     // (#328) AvatarState: the rig the settler is drawn through
 #include "netid.h"      // (#317) NetKind::Settler
+#include "netproto.h"   // (#5576) MsgSettlerState
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -23,9 +24,15 @@ struct Settler {
     float gait = 0.0f;      // leg cycle phase (radians); part 2 advances it
     float moveSpeed = 0.0f; // m/s, the last step's speed: drives the avatar's velocity
     bool waiting = false;   // (#5270) a found survivor, not yet recruited: stands still, runs no schedule
-    Vector3 netPos{}; float netHeading = 0.0f; double netSeen = -1.0; // part 3's client-replica fields (animals.cpp:244-245), unused until then
+    Vector3 netPos{}; float netHeading = 0.0f; double netSeen = -1.0; // (#5576) a joined client's replica: the latest state heard, and when
 };
-std::vector<Settler>& Settlers();  // the host-run list; a client's copy arrives by replication (part 3)
+std::vector<Settler>& Settlers();  // the host-run list; a joined client's copy of those near it (#5576)
+// (#5576) A joined client's side. ApplyMirror: the host's list replaces ours (false for a late, older one). Step: eases
+// each toward its latest state and drops those not heard of for kSettlerNetTimeout. Reset: a new connection or its end.
+constexpr double kSettlerNetTimeout = 6.0; // s (the host repeats a list every 2 s)
+bool Settlers_ApplyMirror(const MsgSettlerState& m, double now);
+void Settlers_ClientStep(float dt, double now);
+void Settlers_ResetMirror();
 int Settler_Spawn(const std::string& bodyName, const SettlerGoals& goals); // near the goals, up to kSettlerCap total; host/offline only
 // (#5270) One settler at a body-local point. Returns its netId; 0 on a client or at kSettlerCap.
 uint64_t Settler_SpawnAt(const std::string& bodyName, DVec3 pos, bool waiting);

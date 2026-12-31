@@ -23,7 +23,7 @@ Hard rules (each has its card; read the card before relying on the rule):
 4. Line order in bodies.txt sets seeds, body netIds and ring numbers: append, don't reorder, don't rename a body.
    A ring rock's index is its identity. (`space.invariant-bodies-file-order`, `space.invariant-ring-rock-index`,
    `space.bodies-data`)
-5. A new PartType goes directly before `Count` and takes a reserved `kNetProtocol` number: the network sends the
+5. A new PartType goes directly before `Count` and adds a `src/engine/protocol/<issue>-<slug>.txt` file: the network sends the
    enum number. Follow the recipe; it is a manual change, not a code_worker chunk. New BodyKind values go at the
    end too. (`space.recipe-add-part-type`, `space.invariant-append-only-kinds`)
 6. Rocket and station netIds are allocated once and saved; never key anything saved or sent by `Planetoid::id`.

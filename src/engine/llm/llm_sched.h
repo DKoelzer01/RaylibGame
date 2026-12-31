@@ -54,13 +54,14 @@ struct LlmSchedOptions {
     uint32_t maxActive = 4;
     double heartbeatSec = 10.0;
     size_t kvBudgetBytes = 512u << 20;  // total own-KV bytes of all active requests; 512 MiB default
+    double frameTargetMs = 0.0;  // 0 = off; over this frame time, priority >= 2 waits
     // Optional thread pool for the forward passes (kLlmPathTwin only, same tokens as serial); null = serial. Not owned:
     // it must outlive even a detached worker, and no other thread may run jobs on it while the scheduler steps.
     LlmPool* pool = nullptr;
 };
 
 // Counters of the most recent scheduler step.
-struct LlmSchedStats { uint32_t lastPromptTokens = 0; uint32_t lastDecodeTokens = 0; uint64_t steps = 0; };
+struct LlmSchedStats { uint32_t lastPromptTokens = 0; uint32_t lastDecodeTokens = 0; uint64_t steps = 0; uint32_t held = 0; };
 
 // Scheduler front end: the main thread Submits/Cancels/Drains; one worker thread runs the model.
 class LlmSched {
@@ -81,6 +82,7 @@ public:
     bool Failed() const;
     LlmSchedStats Stats() const;       // of the most recent step
     void SetStallMsForTest(int ms);    // the worker sleeps ms once at its next loop iteration
+    void SetFrameMs(double ms);  // last frame time in ms; thread-safe, wakes worker
 private:
     struct Impl;
     std::shared_ptr<Impl> impl_;

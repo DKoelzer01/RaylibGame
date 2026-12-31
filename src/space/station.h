@@ -31,6 +31,9 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos);
 // sources later): it returns what fitted under Rocket_StationAirCapacity().
 float Station_AirReserve(const Planetoid& body);
 float Station_AddAir(Planetoid& body, float m3);
+// (#5568) The same for whichever station `worldPos` is in. Ask this for a player: player.nearest is never a station
+// (NearestPlanetoid skips vehicle bodies).
+bool Station_BreathableAt(DVec3 worldPos);
 Planetoid* Station_Nearest(Scene& world, DVec3 pos, float range); // a station body within range
 // (#1275) Docking against the station's ports (PartType::DockingPort on a plot with a StationCore; a docked rocket's own ports do
 // not count). NoPorts: the station has none, and the plain distance and speed rules apply. Open: the ship at world position

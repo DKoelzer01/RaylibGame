@@ -139,14 +139,15 @@ namespace {
         return true;
     }
 
-    void Sting(const std::string& name) {
+    bool Sting(const std::string& name) {
         const double now = GetTime();
-        if (now - lastSting < 60.0) return;
+        if (now - lastSting < 60.0) return false;
         const int snd = Audio_Sound(name.c_str());
-        if (snd < 0) return;
+        if (snd < 0) return false;
         lastSting = now;
         lastStingName = name;
         Audio_PlaySound(snd, AudioBus::Music, AudioPriority::Normal, 0.7f, 1.0f);
+        return true;
     }
 
     void FormatStatus(double now) {
@@ -167,10 +168,10 @@ void Music_Reset() {
     danger = dangerTarget = combatDanger = 0.0f;
 }
 
-void Music_Event(MusicEvent e) {
-    if (!Audio_V2()) return;
+bool Music_Event(MusicEvent e) {
+    if (!Audio_V2()) return false;
     if (!loaded) Load();
-    Sting(e == MusicEvent::Discovery ? table.discovery : table.achievement);
+    return Sting(e == MusicEvent::Discovery ? table.discovery : table.achievement);
 }
 
 void Music_SetDanger(float level) { dangerTarget = std::max(dangerTarget, std::clamp(level, 0.0f, 1.0f)); }

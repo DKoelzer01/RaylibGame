@@ -331,6 +331,7 @@ void Research_SetTeamText(int team, const std::string& text) { teams[team].FromT
 // ---- Unit tests (#1030): the node table, the state's save lines, sight and the join rule ----
 #include <gtest/gtest.h>
 #include "researchgate.h"
+#include "tome.h"
 
 TEST(Research, TheShippedTableLoadsAndValidates) {
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
@@ -341,6 +342,31 @@ TEST(Research, TheShippedTableLoadsAndValidates) {
         for (const ResearchNode& n : Research_Nodes()) core += n.tier == t && n.core;
         EXPECT_GT(core, 0) << "tier " << t << " has core nodes (its milestone needs them)";
     }
+}
+
+TEST(Research, MagitechMachinesNeedBothRoutes) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    auto hasNeed = [](const ResearchNode* n, const std::string& id) {
+        if (!n) return false;
+        for (const std::string& d : n->needs) if (d == id) return true;
+        return false;
+    };
+    const ResearchNode* dynamo = Research_Find("mana_dynamo");
+    EXPECT_TRUE(hasNeed(dynamo, "resonance_tuning")) << "mana_dynamo keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(dynamo, "lv_power")) << "mana_dynamo also needs the LV tech route";
+    const ResearchNode* alchemy = Research_Find("alchemy");
+    EXPECT_TRUE(hasNeed(alchemy, "mana_dynamo")) << "alchemy keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(alchemy, "mv_power")) << "alchemy (mana mixer, infusion coil) also needs the MV tech route";
+    const ResearchNode* chamber = Research_Find("transmutation_chamber");
+    EXPECT_TRUE(hasNeed(chamber, "alchemy")) << "transmutation_chamber keeps its magic prerequisite";
+    EXPECT_TRUE(hasNeed(chamber, "mv_power")) << "transmutation_chamber (LV and MV) also needs the MV tech route";
+    EXPECT_EQ(Research_Validate(), "") << "the new prerequisites create no cycle or later-tier need";
+    ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt and tome.txt";
+    const TomePage* distillery = Tome_Find("distillery");
+    ASSERT_NE(distillery, nullptr);
+    bool hasLv = false;
+    for (const std::string& r : distillery->research) if (r == "lv_power") hasLv = true;
+    EXPECT_TRUE(hasLv) << "the distillery page needs the LV tech route";
 }
 
 TEST(Research, ValidationCatchesBadTables) {

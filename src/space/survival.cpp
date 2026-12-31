@@ -1,6 +1,7 @@
 #include "survival.h"
 #include "../engine/factory.h"
 #include "uipalette.h"
+#include "colourcues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
@@ -185,20 +186,25 @@ namespace { struct ShelfHook { ShelfHook() { gFoodShelfDays = &Survival_ShelfDay
 // Fall damage from the speed into the floor at touchdown (#263). On Terra (g 5.9): a 3 m drop is safe, 20 m takes
 // ~79, 30 m ~108 (fatal); servo legs make ~6 m safe. A landing that would take 15 or less takes nothing (#536: minor
 // falls are ignored), so on Terra about 5 m is safe.
-void Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills) {
+bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills, double* lastSoft) {
     const SkillState* sk = local ? &LocalSession().skills : skills;
     const float safe = (stats.servo ? 8.5f : 6.0f) * (sk ? (float)Skills_Stat(*sk, "fall_safe") : 1.0f); // servo legs soften landings; (#919) Athletics too
     constexpr float kGrace = 15.0f; // health points
     const float damage = (impactSpeed - safe) * 8.5f;
     // (#919) Athletics XP: a real drop (over 6 m/s: ~3 m on Terra) landed without harm, at most one every 10 s (no hopping).
-    static double lastSoft = -1e9;
-    if (local && damage <= kGrace && impactSpeed > 6.0f && SimTime() - lastSoft > 10.0 && gSkillEvent) { lastSoft = SimTime(); gSkillEvent("soft_landing", 1.0, Vector3{}); }
-    if (damage <= kGrace || survival.dead || survival.invulnerable) return; // (#1561: creative)
+    // Due: the local player's is paid here; a server's remote player's (lastSoft given, #3907) by the caller.
+    static double localLastSoft = -1e9;
+    double* last = local ? &localLastSoft : lastSoft;
+    const bool soft = last && damage <= kGrace && impactSpeed > 6.0f && SimTime() - *last > 10.0;
+    if (soft) *last = SimTime();
+    if (soft && local && gSkillEvent) gSkillEvent("soft_landing", 1.0, Vector3{});
+    if (damage <= kGrace || survival.dead || survival.invulnerable) return soft; // (#1561: creative)
     survival.health -= damage;
     survival.lastHarm = "fall";
     survival.lastFallSpeed = impactSpeed;
     survival.fallDamageTaken += damage;
     if (local) Audio_Play(Sfx::Error, 0.6f, 0.6f);
+    return soft;
 }
 void Survival_OnLanding(float impactSpeed) { Survival_OnLandingFor(survival, Suit_Stats(), impactSpeed, true); }
 
@@ -277,13 +283,14 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
     return true;
 }
 
-// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
-// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
     const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
+int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
 
+// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
+// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
@@ -341,8 +348,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         else survival.vacuumTime = 0.0f;
         if ((local && Rocket_Boarded())) { survival.vacuumTime = 0.0f; survival.inVacuum = false; } // inside a pressurised hull, out of air
         // (#1275) In a sealed room of a station: air to breathe and no vacuum clock. A wall missing or destroyed makes it no room.
-        if (player.nearest && Station_Is(*player.nearest) && !survival.inGas &&
-            Station_Pressurised(*player.nearest, player.position + DVec3(player.up) * (double)player.eyeHeight)) {
+        if (!survival.inGas && Station_BreathableAt(player.position + DVec3(player.up) * (double)player.eyeHeight)) {
             survival.breathable = true;
             survival.inVacuum = false;
             survival.vacuumTime = 0.0f;
@@ -414,11 +420,12 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
             depth = pf->radius + pf->elevation(Vector3Normalize(p.toFloat())) - (float)p.length();
         }
         survival.heatLevel = Survival_HeatLevel(depth, survival.temperature);
-        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, stats.heat, dt);
+        const int heatRating = Survival_HeatRating(stats, survival.worn);
+        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, heatRating, dt);
         if (survival.heat >= 100.0f) { survival.health -= kHeatDamagePerSec * dt; survival.lastHarm = "heat"; }
         if (survival.heat >= 50.0f && !survival.heatWarned) {
             survival.heatWarned = true;
-            if (local) { GameUI_Toast(survival.heatLevel - stats.heat >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
+            if (local) { GameUI_Toast(survival.heatLevel - heatRating >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
         } else if (survival.heat < 25.0f) survival.heatWarned = false;
     }
 
@@ -460,11 +467,14 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     const bool flash = warn && fmodf((float)GetTime(), 0.8f) < 0.4f;
     DrawRectangle(x, y, (int)(w * value / 100.0f), bh, flash ? Ui().bad : c);
     DrawRectangleLines(x, y, w, bh, Fade(RAYWHITE, 0.4f));
-    DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
+    const char* text = TextFormat("%s %3.0f", label, value);
+    const int tx = x + (int)(6 * hudS), ty = y + (int)hudS, size = (int)(14 * hudS), edge = std::max(1, (int)hudS);
+    for (const Vector2& o : UiCue_LabelShadowOffsets()) DrawText(text, tx + (int)o.x * edge, ty + (int)o.y * edge, size, UiCue_LabelShadow()); // (#5306)
+    DrawText(text, tx, ty, size, RAYWHITE);
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
-int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
+int Survival_HudHeatRating() { return Survival_HeatRating(Potion_Suit(Potion_Local(), Suit_Stats()), LocalSession().survival.worn); } // (#3668) the rating the survival step uses
 SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {
@@ -747,6 +757,7 @@ void QuestBook_Save(FILE* f) {
     // (#1881) by name: the map is unordered, and a save loaded and saved again wrote its lines in another order
     const auto& got = Q().ownObtained ? Q().obtained : inventory.obtained;
     for (const auto& kv : std::map<std::string, double>(got.begin(), got.end())) if (kv.second > 0.0) fprintf(f, "obtained %s %.2f\n", kv.first.c_str(), kv.second);
+    for (int b : Q().visitedBodies) fprintf(f, "quest_body %d\n", b); // (#1844)
     fprintf(f, "quest_flags %d %d %d\n", Q().reachedOrbit ? 1 : 0, Q().visitedMoon ? 1 : 0, Q().visitedRing ? 1 : 0);
     for (const auto& kv : Q().counts) fprintf(f, "quest_count %s %.2f\n", kv.first.c_str(), kv.second);
     QuestTree_Save(f);
@@ -762,6 +773,7 @@ bool QuestBook_LoadLine(const char* tok, FILE* f) {
         if (fscanf(f, " %d %d", &i, &k) == 2 && i >= 0 && i < (int)tiers.size() && k >= 0 && k < (int)tiers[i].tasks.size()) Q().tasksDone.insert({ i, k });
         return true;
     }
+    if (strcmp(tok, "quest_body") == 0) { int b = 0; if (fscanf(f, " %d", &b) == 1) Q().visitedBodies.insert(b); return true; } // (#1844)
     if (strcmp(tok, "placed") == 0) { if (fscanf(f, " %63s", id) == 1) Q().placed.insert(id); return true; }
     if (QuestTree_LoadLine(tok, f)) return true;
     if (strcmp(tok, "quest_count") == 0) { double n = 0; if (fscanf(f, " %63s %lf", id, &n) == 2) Q().counts[id] = n; return true; }
@@ -799,6 +811,20 @@ static int DrawWrapped(const std::string& text, int x, int y, int chars, int siz
 namespace { std::vector<std::pair<int, int>> pins; }
 const std::vector<std::pair<int, int>>& QuestBook_Pins() { return pins; }
 bool QuestBook_Pinned(int tier, int task) { return std::find(pins.begin(), pins.end(), std::make_pair(tier, task)) != pins.end(); }
+std::string QuestBook_PinnedNeed(const std::string& item, double kept) {
+    for (const auto& [t, k] : pins) {
+        if (k >= QuestBook_TaskCount(t) || QuestBook_TaskDone(t, k)) continue;
+        const Task& task = tiers[t].tasks[k];
+        if (task.kind != "get" && task.kind != "place") continue;
+        const double n = task.kind == "get" ? task.n : 1.0;
+        bool needs = task.kind == "get" && ItemMatches(task.target, item) && n > kept;
+        for (const Recipe& r : itemDB.recipes())
+            if (!needs && r.output == task.target)
+                for (const auto& in : r.inputs) needs = needs || (ItemMatches(in.first, item) && in.second * std::ceil(n / std::max(1, r.outputCount)) > kept);
+        if (needs) return task.text;
+    }
+    return "";
+}
 bool QuestBook_Pin(int tier, int task, bool on) {
     const auto it = std::find(pins.begin(), pins.end(), std::make_pair(tier, task));
     if (!on) { if (it != pins.end()) pins.erase(it); return true; }

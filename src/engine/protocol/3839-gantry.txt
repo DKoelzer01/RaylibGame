@@ -1,0 +1,1 @@
+The GantryShaft and GantryCarriage part types in NetPart, appended before Count; MsgContraption gains state 4 (a gantry), whose progress is signed; the layout is unchanged (#3839).

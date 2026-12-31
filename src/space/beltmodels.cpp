@@ -4,6 +4,7 @@
 #include "factory.h"
 #include "instancebatch.h"
 #include "itemicons.h"
+#include "netclient.h"
 #include "plots.h"
 #include "scene.h"
 #include "world.h"
@@ -254,8 +255,11 @@ void Belts_Draw3D(Scene& world) {
             }
             // The items, from the factory's last published tick, carried on by the sim time since (up to two ticks, while the
             // factory thread is one behind), held back behind the item ahead and at the end as the sim moves them.
-            if (Factory::BeltItems(body->id, plot->id, view)) {
-                const float frac = (float)std::clamp(clock - (double)view.tick, 0.0, 2.0);
+            // (#3814) A joined client runs no factory: its replica of the host's belts and tubes, carried on to its next step.
+            const BeltReplica* rep = gNetRole == NetRole::Client && gNetClient ? gNetClient->belts.find({ body->netId, plot->id }) : nullptr;
+            if (rep) Factory::ReplicaItems(*rep, gNetClient->belts, view);
+            if (rep || (gNetRole != NetRole::Client && Factory::BeltItems(body->id, plot->id, view))) {
+                const float frac = rep ? rep->fraction() : (float)std::clamp(clock - (double)view.tick, 0.0, 2.0);
                 PlotDecals pd; pd.model = model;
                 for (const Factory::BeltLineView& line : view.lines) {
                     const ConduitRun* run = nullptr;
