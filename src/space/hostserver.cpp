@@ -370,12 +370,14 @@ namespace {
     // health reaches its client in Vitals.
     void Host_StepRemoteStatus(Remote& r, float dt) {
         SurvivalState& sv = r.survival;
-        if (!Combat1_On() || sv.dead) return;
+        if (!Combat1_On()) { r.player.statusSpeed = 1.0f; return; } // as Combat_Step's else branch
+        if (sv.dead) return;
         const float dot = Status_Step(sv.status, dt, r.player.inWater, sv.resist);
         if (dot > 0.0f && !sv.invulnerable) {
             sv.health -= dot;
             sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed";
         }
+        r.player.statusSpeed = Status_SpeedFactor(sv.status); // chilled 0.7, frozen 0, back to 1.0 when the effect ends
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
     void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
@@ -6075,6 +6077,34 @@ TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
     Host_StepRemoteStatus(r, 2.0f);
     EXPECT_FLOAT_EQ(r.survival.health, before);
     EXPECT_NEAR(r.survival.status.poison, 1.0f, 1e-4f) << "the timer still runs";
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusSpeedFollowsChillAndReturnsToOne) {
+    const uint32_t id = 0xF4023;
+    Remote& r = remotes[id];
+    r.survival.status.chill = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 0.7f);
+    Host_StepRemoteStatus(r, 1.5f); // chill expires
+    EXPECT_FLOAT_EQ(r.survival.status.chill, 0.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusBurnAndBleedDamageLand) {
+    const uint32_t id = 0xF4024;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - StatusTune::kBurnDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "burn");
+    r.survival.status.bleed = 2.0f;
+    r.survival.status.bleedStacks = 1;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kBurnDps - StatusTune::kBleedDps, 1e-4f); // burn still active on second step
+    EXPECT_STREQ(r.survival.lastHarm, "bleed");
     remotes.erase(id);
 }
 
