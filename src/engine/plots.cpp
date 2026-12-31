@@ -1,4 +1,5 @@
 #include "plots.h"
+#include "diag5439.h" // (#5439 diag only)
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
 #include "gpumem.h"
@@ -1547,7 +1548,9 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
     std::unordered_set<Plot*> built;
     for (const Job& j : jobs) {
         Plot::Section& s = j.plot->sections[j.key];
+        const auto diagSection0 = std::chrono::steady_clock::now();
         j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+        if (Diag5439::armed) Diag5439::longestBuildSectionMs = std::max(Diag5439::longestBuildSectionMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagSection0).count());
         built.insert(j.plot);
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
     }

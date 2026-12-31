@@ -54,14 +54,15 @@ SCENARIO("diag/5439-firstframe") {
         }
         c.check("13 plots placed", plotsMade == 13, TextFormat("%d plots", plotsMade));
         c.check("machines placed", placed == 13 * perPlot, TextFormat("%d of %d", placed, 13 * perPlot));
-        Diag5439::Arm(); // after placement returns: the next step loop (this frame) is timed
+        gPlotMeshBudgetMs = kPlotMeshBudgetMs; // (#5439 budgeted run: play's 12 ms, set here, not by renaming to perf/)
+        Diag5439::Arm(); // after placement returns: frames are recorded until no dirty key is left
         return true;
     });
     s.step("timed frame printed, layouts applied", 60.0, [](ScenarioCtx& c) {
         if (!Diag5439::done) return false;
         bool valid = false;
         for (int i = 0; i < 10 && !valid; ++i) { valid = Factory::View(body0, plot0, firstPart).valid; if (!valid) Factory::WaitTicks(2); }
-        c.metric("diag frame ms", Diag5439::drawMs, "ms"); // draw only; the full table is in the log
+        c.metric("diag frames", (double)Diag5439::frames.size(), "");
         c.check("first layout reached the sim thread", valid);
         return true;
     });

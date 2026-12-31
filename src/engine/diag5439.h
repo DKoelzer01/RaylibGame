@@ -1,59 +1,80 @@
-// (#5439 diag only, throwaway) First-frame timing for the 13-plot first layout.
-// Armed by tests/scenarios/diag_5439_firstframe.cpp right after placement returns, so the
-// timed frame is the main-loop iteration in which placement happened (Scenario_Frame runs
-// before the step loop). Brackets in main.cpp are side by side, never nested; Sync's inner
-// brackets in factory.cpp are nested inside the Sync bracket. Nothing here is pushed.
+// (#5439 diag only, throwaway) First-frame timing for the 13-plot first layout, budgeted run.
+// Armed by tests/scenarios/diag_5439_firstframe.cpp right after placement returns. With the
+// 12 ms mesh budget on, frames are recorded until no plot has a dirty key left. Brackets in
+// main.cpp are side by side, never nested; Sync's inner brackets in factory.cpp are nested
+// inside the Sync bracket. Nothing here is pushed.
 #pragma once
 #include <chrono>
 #include <cstdio>
 #include <vector>
 
 namespace Diag5439 {
-inline bool armed = false;   // placement done, waiting for a frame with >= 1 sim step
-inline bool active = false;  // inside the timed frame
-inline bool done = false;    // table printed at EndDrawing
+inline bool armed = false;   // placement done, recording frames
+inline bool active = false;  // inside a recorded frame (from first sim step to EndDrawing)
+inline bool done = false;    // summary printed, all dirty keys clear
 inline bool inSync = false;  // main thread is inside Factory::Sync
+inline double longestBuildSectionMs = 0; // meshDirty, only while armed
 
-inline std::chrono::steady_clock::time_point frameStart, stepStart, mark;
-inline int stepsInFrame = 0;
-inline double weatherMs = 0, syncMs = 0, factoryRestMs = 0, fluidsMs = 0, restStepMs = 0, drawMs = 0;
-inline std::vector<double> syncPerStep;
-// Sync inner parts (accumulated over the timed frame's Sync calls).
+struct Frame {
+    int steps = 0;
+    double frame = 0, weather = 0, sync = 0, factoryRest = 0, fluids = 0, restStep = 0, draw = 0, rest = 0;
+    double farUpdate = 0, plotDraw = 0;
+    std::vector<double> syncPerStep;
+};
+inline std::vector<Frame> frames;
+inline Frame cur;
+inline std::chrono::steady_clock::time_point frameStart, stepStart, mark, farMark, partsMark;
+// Sync inner parts (accumulated over the whole run).
 inline double syncLayoutMs = 0, syncBodyOtherMs = 0, syncTailMs = 0;
 
 inline double msSince(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
-inline void Arm() { armed = true; active = false; done = false; syncPerStep.clear(); }
+inline void Arm() { armed = true; active = false; done = false; frames.clear(); syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; longestBuildSectionMs = 0; }
 
-// Called at the top of every sim step. First step after arming starts the timed frame.
+// Called at the top of every sim step. A frame with >= 1 step starts a record.
 inline void StepBegin(int simSteps) {
     if (!armed || done) return;
-    if (!active) { active = true; frameStart = std::chrono::steady_clock::now(); stepsInFrame = simSteps; weatherMs = syncMs = factoryRestMs = fluidsMs = restStepMs = drawMs = 0; syncLayoutMs = syncBodyOtherMs = syncTailMs = 0; }
+    if (!active) { active = true; cur = Frame{}; cur.steps = simSteps; frameStart = std::chrono::steady_clock::now(); }
     stepStart = std::chrono::steady_clock::now();
 }
-inline void WeatherBegin() { if (active) { restStepMs += msSince(stepStart); mark = std::chrono::steady_clock::now(); } }
-inline void WeatherEnd() { if (active) weatherMs += msSince(mark); }
+inline void WeatherBegin() { if (active) { cur.restStep += msSince(stepStart); mark = std::chrono::steady_clock::now(); } }
+inline void WeatherEnd() { if (active) cur.weather += msSince(mark); }
 inline void SyncBegin() { if (active) { mark = std::chrono::steady_clock::now(); inSync = true; } }
-inline void SyncEnd() { if (active) { inSync = false; const double m = msSince(mark); syncMs += m; syncPerStep.push_back(m); mark = std::chrono::steady_clock::now(); } }
-inline void FactoryRestEnd() { if (active) { factoryRestMs += msSince(mark); mark = std::chrono::steady_clock::now(); } }
-inline void FluidsBegin() { if (active) { restStepMs += msSince(mark); mark = std::chrono::steady_clock::now(); } }
-inline void FluidsEnd() { if (active) { fluidsMs += msSince(mark); mark = std::chrono::steady_clock::now(); } }
-inline void StepEnd() { if (active) restStepMs += msSince(mark); }
+inline void SyncEnd() { if (active) { inSync = false; const double m = msSince(mark); cur.sync += m; cur.syncPerStep.push_back(m); mark = std::chrono::steady_clock::now(); } }
+inline void FactoryRestEnd() { if (active) { cur.factoryRest += msSince(mark); mark = std::chrono::steady_clock::now(); } }
+inline void FluidsBegin() { if (active) { cur.restStep += msSince(mark); mark = std::chrono::steady_clock::now(); } }
+inline void FluidsEnd() { if (active) { cur.fluids += msSince(mark); mark = std::chrono::steady_clock::now(); } }
+inline void StepEnd() { if (active) cur.restStep += msSince(mark); }
+inline void FarBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void FarEnd() { if (active) cur.farUpdate += msSince(farMark); }
+inline void PlotDrawBegin() { if (active) partsMark = std::chrono::steady_clock::now(); }
+inline void PlotDrawEnd() { if (active) cur.plotDraw += msSince(partsMark); }
 inline void DrawBegin() { if (active) mark = std::chrono::steady_clock::now(); }
 inline void DrawEnd() {
     if (!active) return;
-    drawMs = msSince(mark);
-    const double frame = msSince(frameStart);
-    const double stepSum = weatherMs + syncMs + factoryRestMs + fluidsMs + restStepMs;
-    printf("diag5439: frame %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f, rest %.2f\n",
-           frame, stepsInFrame, weatherMs, syncMs, factoryRestMs, fluidsMs, restStepMs, drawMs, frame - stepSum - drawMs);
-    printf("diag5439: Sync per step:");
-    for (double v : syncPerStep) printf(" %.2f", v);
-    printf("\n");
-    printf("diag5439: Sync inner: layout/scan %.2f, body-other %.2f, tail %.2f, sum %.2f (Sync %.2f)\n",
-           syncLayoutMs, syncBodyOtherMs, syncTailMs, syncLayoutMs + syncBodyOtherMs + syncTailMs, syncMs);
-    active = false; armed = false; done = true;
+    cur.draw = msSince(mark);
+    cur.frame = msSince(frameStart);
+    cur.rest = cur.frame - (cur.weather + cur.sync + cur.factoryRest + cur.fluids + cur.restStep) - cur.draw;
+    frames.push_back(cur);
+    active = false;
+}
+inline void PrintSummary() {
+    if (done || frames.empty()) return;
+    const Frame& first = frames.front();
+    const Frame* worst = &first;
+    for (const Frame& f : frames) if (f.frame > worst->frame) worst = &f;
+    double total = 0, w = 0, s = 0, fr = 0, fl = 0, rs = 0, d = 0, fu = 0, pd = 0;
+    for (const Frame& f : frames) { total += f.frame; w += f.weather; s += f.sync; fr += f.factoryRest; fl += f.fluids; rs += f.restStep; d += f.draw; fu += f.farUpdate; pd += f.plotDraw; }
+    printf("diag5439: frames %zu, total %.2f ms; first frame %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
+           frames.size(), total, first.frame, first.steps, first.weather, first.sync, first.factoryRest, first.fluids, first.restStep, first.draw, first.farUpdate, first.plotDraw, first.rest);
+    printf("diag5439: worst frame #%zu %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
+           &*worst - &frames[0] + 1, worst->frame, worst->steps, worst->weather, worst->sync, worst->factoryRest, worst->fluids, worst->restStep, worst->draw, worst->farUpdate, worst->plotDraw, worst->rest);
+    printf("diag5439: sums over all frames: weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f)\n",
+           w, s, fr, fl, rs, d, fu, pd);
+    printf("diag5439: longest single buildSection %.2f ms; Sync inner sums: layout/scan %.2f, body-other %.2f, tail %.2f\n",
+           longestBuildSectionMs, syncLayoutMs, syncBodyOtherMs, syncTailMs);
+    armed = false; done = true;
 }
 } // namespace Diag5439

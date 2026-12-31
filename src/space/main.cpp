@@ -21,6 +21,7 @@
 #include "underground.h"
 #include "envflag.h"
 #include "diag5439.h" // (#5439 diag only)
+#include "plots.h" // (#5439 diag only: dirtyKeys check)
 #include "cliflags.h"
 #include "textsafe.h" // (#3105) --test-teams
 #include "conjurefield.h"
@@ -15631,6 +15632,11 @@ int main(int argc, char** argv)
         }
         EndDrawing();
         Diag5439::DrawEnd();
+        if (Diag5439::armed && !Diag5439::done) { // (#5439 diag only) summary once no plot has a dirty key left
+            bool clean = true;
+            for (auto& obj : world.objects) { auto* b = dynamic_cast<Planetoid*>(obj.get()); if (b && b->plots) for (auto& p : b->plots->plots) if (!p->dirtyKeys.empty()) clean = false; }
+            if (clean) Diag5439::PrintSummary();
+        }
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
