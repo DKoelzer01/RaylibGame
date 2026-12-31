@@ -213,10 +213,27 @@ void Waterworks_Update(Scene& world, float dt) {
                         if (std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id && std::get<2>(it->first) >= 0) it = netTanks.erase(it);
                         else ++it;
                     }
-                    for (auto& net : carried) {
-                        NetTank old{};
-                        for (int i = 0; i < (int)oldNets.size(); ++i)
-                            if (!oldNets[i].runIds.empty() && !net.runIds.empty() && oldNets[i].runIds.front() == net.runIds.front()) { old = oldStates[i]; break; }
+                    // (#3682) The S0 rests follow the residue: each old net's wantCarry/pourCarry/refusedUm go to the
+                    // last carried net (in `carried` order) sharing a runId with it -- the highest-index destination,
+                    // as Carry gives the residue -- accumulating when several old nets map to one destination.
+                    std::vector<NetTank> rests(carried.size());
+                    for (int i = 0; i < (int)oldNets.size(); ++i) {
+                        int dest = -1;
+                        for (int j = 0; j < (int)carried.size(); ++j) {
+                            bool shares = false;
+                            for (int64_t id : oldNets[i].runIds)
+                                if (std::binary_search(carried[j].runIds.begin(), carried[j].runIds.end(), id)) { shares = true; break; }
+                            if (shares) dest = j; // keep scanning: the last match is the highest-index destination
+                        }
+                        if (dest >= 0) {
+                            rests[dest].wantCarry += oldStates[i].wantCarry;
+                            rests[dest].pourCarry += oldStates[i].pourCarry;
+                            rests[dest].refusedUm += oldStates[i].refusedUm;
+                        }
+                    }
+                    for (int j = 0; j < (int)carried.size(); ++j) {
+                        auto& net = carried[j];
+                        const NetTank& old = rests[j];
                         if (net.tank.amount > 0 || net.residue > 0 || old.wantCarry > 0 || old.pourCarry > 0 || old.refusedUm > 0)
                             netTanks[{ body->id, pl->id, net.runIds.front() }] = NetTank{ net.tank, net.residue, old.wantCarry, old.pourCarry, old.refusedUm };
                     }
@@ -658,6 +675,48 @@ TEST(Waterworks, SplitCarriesBothDestinations) { // (#3682)
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })); }) != entries.end());
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, -2 })); }) != entries.end());
     EXPECT_EQ(sum, saved);
+}
+
+TEST(Waterworks, SplitKeepsS0RestsExactlyOnce) { // (#3682)
+    PumpRig rig(1);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, -1 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, -2 }, 0, 0 }), 0); // chain on {2,0,0}
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    auto mine = [&] {
+        std::vector<std::pair<std::tuple<uint64_t, uint32_t, int64_t>, NetTank>> v;
+        for (const auto& [key, n] : netTanks)
+            if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) v.push_back({ key, n });
+        return v;
+    };
+    auto entries = mine();
+    ASSERT_EQ(entries.size(), 1u);
+    ASSERT_GT(entries[0].second.tank.amount, 0);
+    ASSERT_GT(entries[0].second.pourCarry + entries[0].second.refusedUm, 0);
+    const int64_t before = entries[0].second.wantCarry + entries[0].second.pourCarry + entries[0].second.refusedUm;
+    int target = -1;
+    for (int i = 0; i < (int)pl->parts.size(); ++i)
+        if (pl->parts[i].type == PartType::Pipe && pl->parts[i].origin == Int3{ 2, 0, -1 }) target = i;
+    ASSERT_GE(target, 0);
+    ASSERT_TRUE(pl->remove(target));
+    Waterworks_Update(rig.world, 0.5f);
+    entries = mine();
+    int64_t sum = 0;
+    int nonZero = 0;
+    for (const auto& [key, n] : entries) {
+        sum += n.wantCarry + n.pourCarry + n.refusedUm;
+        if (n.wantCarry > 0 || n.pourCarry > 0 || n.refusedUm > 0) {
+            ++nonZero;
+            EXPECT_EQ(key, std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })))
+                << "the S0 rests belong on the highest-index destination";
+        }
+    }
+    EXPECT_EQ(sum, before);
+    EXPECT_EQ(nonZero, 1);
 }
 
 TEST(Waterworks, DirectSinkTankSurvivesUnrelatedEdit) { // (#3682)
