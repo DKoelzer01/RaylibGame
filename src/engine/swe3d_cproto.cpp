@@ -3253,7 +3253,7 @@ TEST(Swe3C, ThreeStarts) {
 
 // The room gap of the prototype's own box (RunTallCellar, 14961) against cubes of half the size: which side is nearer.
 // Same geometry in metres, cubes only.
-static void RunFineCellar(int r, int lakeM, int seconds, JobSystem* js) {
+static void RunFineCellar(int r, int lakeM, int seconds, bool shaftWet, JobSystem* js) {
     const int X = 9 * r, Y = 5 * r, nz = (4 + lakeM + 10) * r;
     CBox c(X, Y, nz, 1000 / r);
     c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
@@ -3268,11 +3268,11 @@ static void RunFineCellar(int r, int lakeM, int seconds, JobSystem* js) {
     auto lakeCol = [&](int x, int y) { return !(x >= 1 && x <= 3 && y >= 1 && y <= 3) && !(y == 2 && (x == 4 || x == 5)); };
     for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) for (int k = 0; k < nz; ++k) {
         if (!open(i / r, j / r, k / r)) c.solid(i, j, k, true);
-        else if (lakeCol(i / r, j / r) && k / r >= (i / r == 6 && j / r == 2 ? 4 : bedK(i / r, j / r)) && k / r < 4 + lakeM) c.fill(i, j, k, 1000000 / r);
+        else if (lakeCol(i / r, j / r) && k / r >= (shaftWet && i / r == 6 && j / r == 2 ? 4 : bedK(i / r, j / r)) && k / r < 4 + lakeM) c.fill(i, j, k, 1000000 / r);
     }
     c.hydrostatic();
     const int64_t m0 = c.total();
-    std::printf("[ FINE ] cell %d mm, lake %d: room at 1..%d s:", 1000 / r, lakeM, seconds);
+    std::printf("[ FINE ] cell %d mm, lake %d, shaft under the bed %s, water %.3f m3: room at 1..%d s:", 1000 / r, lakeM, shaftWet ? "wet" : "dry", (double)c.total() * 1e-6 / (r * r), seconds);
     for (int s = 0; s < 40 * seconds; ++s) {
         c.step(25000);
         if ((s + 1) % 40) continue;
@@ -3287,7 +3287,9 @@ TEST(Swe3C, FineCellar) {
     JobSystem j4(4);
     const char* re = std::getenv("FINE_R");
     const int most = re ? std::atoi(re) : 2;
-    for (int r = 1; r <= most; r *= 2) { RunFineCellar(r, 30, 5, &j4); RunFineCellar(r, 90, r > 2 ? 1 : 5, &j4); }
+    // "dry" is RunTallCellar's cube reference; "wet" holds the 2 m3 in the shaft that its tall run starts with
+    for (const bool wet : { false, true }) { RunFineCellar(1, 30, 5, wet, &j4); RunFineCellar(1, 90, 5, wet, &j4); }
+    for (int r = 2; r <= most; r *= 2) for (const bool wet : { false, true }) { RunFineCellar(r, 30, 5, wet, &j4); RunFineCellar(r, 90, r > 2 ? 1 : 5, wet, &j4); }
 }
 
 #endif // CPROTO_CLASS_ONLY
