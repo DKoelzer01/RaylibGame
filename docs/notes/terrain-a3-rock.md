@@ -126,6 +126,48 @@ Depth = roof reach; clear height at the lip. The river lines ask only 1 m, for t
 - So the foot never gets far enough behind the shale above it (1.2 m at most holds) for that shale to drop: next to nothing falls (0 to 3 cells). The bank gets steeper, not undercut.
 - For comparison, not a set: with the cap reached at every height the same sum gives 2.5, 2.0 and 1.5 m.
 
+## 8. The wall step, 2D sums only (board 16509)
+**Written and pushed before the first sum.** Set 1 stays missed, set 2 stays not run, its weight g is dropped; this is no set 3. No C++ and no wear run in 3D. The ground of the five sections was read beforehand (heights, beds, slopes), no wear was worked out.
+
+**Why:** the river works only from today's level to flood level, on a finished bank. Real walls are older: soft beds weather back over the whole wall. Our rock rules do that at 10 m, where a bed of 2 to 4 m is lost.
+
+**Order:** 8 rounds of dry weathering, then 8 rounds of the river as in set 1 (no g). Support and fall after every round, by set 1's code.
+
+1. **Steep ground:** a place that lies between two points 10 m apart across the river, the outer one more than **6.9 m** higher. That is the 10 m rule of `layers_valley.h`, 450 + 1.6 x hardness permille, for shale (150): 690 permille, 35 degrees. Ground under that keeps even the softest bed, so nothing is out of balance there. One number for all rocks: what decides is whether soft rock can lie there.
+2. **Dry weathering:** every open side face over the water whose air side is steep ground gets the same attack D a round, at every height. Wear of a cell = D x w x f, both as they are. No discharge, no bend, no height in it.
+3. **The new constant: D = 886 mm a round** (under set 1's cap of 1000).
+   - Reason: since the valley was cut the hard bed's face has stepped back one to two joint blocks of 2.5 m, middle 3.75 m. A hard bed goes back by breaking, and it can't break further back than the shale under it has gone. So the shale gets 3.75 m in 8 rounds.
+   - Sum: with f, 3.75 m of shale cost 0.5 x (1 + 1.189 + 1.414 + 1.681 + 2 + 2.381 + 2.829) + 0.25 x 3.368 = 7.09 m of attack; / 8 = 886 mm.
+   - **What it can't do, known beforehand:** by wear alone sandstone goes back 0.5 m. One whole block by wear would take 4.3 m a round, four times the cap. And a sandstone bed of 2.5 m or more holds 4.2 m and more, over the 3.75 m: only thinner beds and thin lower ends of a sloping bed can break.
+4. **Break:** set 1's support code lets fall what stands out beyond its span, cell by cell; joints only split what has fallen, as in 3D. So no face is set back to a joint plane.
+5. **Scree:** all rock the wall step takes, worn or broken, becomes scree, volume for volume (no loosening counted). A cell of it drops, then slides while the way down over the next four cells is steeper than **700 permille**, with no limit on the way. 700 is `layers_valley.h`'s rest slope for scree and the blocks' slope here; `layers_slopes.h`, which the order names, has none. What comes to rest under flood level within the river's 40 m is carried off. Scree covers the faces behind it, bears rock, does not wear, and moves again when its foot goes. The same holds for rock that breaks during the river's rounds; what the river wears is carried.
+6. **Seam:** over the last **5 m** before its upper end the steep ground's attack falls straight to 0. 5 m is half a 10 m cell: no closer does the 10 m rule know the edge. At the foot there is no fade. Nothing under the water wears.
+7. **f in the river's rounds** counts from the face the wall step leaves, as set 1 counts from the ground it is given.
+
+### The five sections
+| Section | River | Steep ground, m over the water | Rock |
+|---|---|---|---|
+| Gorge, metre 0, right | flood 4.0 | from the bed to 14.0 | shale, sandstone from 4.5 at the surface |
+| Gorge, metre 57, left | flood 3.8 | from the bed to 12.6 | shale, sandstone from 3.8 |
+| Bend, metre 15, right | flood 5.2 | 0.8 to 8.7; its steepest 10 m are 705 permille, just over the threshold | shale, sandstone 4.9 to 10.2 |
+| **New: thick hard bed** (gorge, metre -80, right) | flood 3.4 | 1.2 to 19.9 | shale, sandstone from 9.3, about 13 m thick, 5.9 m over flood level |
+| **New: all shale, control** (seed 42, river 9275 1600 to 9075 1550, metre 120, left; 2.2 km2) | flood 0.9 | from the water to 26.4 | shale only |
+
+### What is read
+Each section three times: wall only, river only (set 1), both. Once more with all rock 650 (wall and river).
+- **Depth** as in section 7, at 1 m clear. Scree counts as ground. **Line: 2 m**, for "both", on the four sections with a hard bed.
+- **Upright face:** a stretch of the outline (first ground met at each height, coming from the river) that goes back less than its height / tan 60 degrees. **Line: at least 2 m high within hard rock**, on the same four sections; the face in rock of any kind is given beside it, and both before any wear.
+- **Control, all shale:** no roof and no upright face of 2 m. Expected to hold for "wall only"; the river alone may cut one, as at the bend in set 1.
+- **One hardness:** deepest roof at most min(1.5 m, 1/2 of the real one).
+- **Floating:** 0 cells, by a separate flood fill.
+- **Seam:** change of the surface beyond the steep ground's upper end at most 0.5 m; under the water 0.
+- **Scree** lying and carried against rock lost, m2 of section (m3 per metre of river).
+- **Flood-level line, report only:** an upright face in soft rock with its top edge between 0.5 m under and 2 m over flood level and no hard bed within 1 m of that edge: yes or no.
+
+**Expected by hand:** the river finds the shale already 3.75 m back and adds up to 3 m more at the gorge, so depth may come. An upright face within the hard bed probably not: a 40-degree bed face stays one, except where its thin end breaks.
+
+**After it:** met = the Planner orders the 3D run as a new trial. Missed = no further rule, no other constant.
+
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
