@@ -581,6 +581,24 @@ void Hybrid::setDepthUm(int i, int j, int32_t depthUm) {
     if (i >= 0 && j >= 0 && i < g.nx() && j < g.ny()) waterT[(size_t)mask.tileOf(i, j)] = 1;
 }
 
+int64_t Hybrid::openRoomUm(int i, int j) const {
+    const int64_t cell = (int64_t)c3.cellMm * 1000;
+    const size_t q = (size_t)j * g.nx() + i;
+    int64_t open = std::max<int64_t>(0, terr.nz * cell - bedOf(q));
+    const uint32_t r0 = terr.first(i, j), r1 = r0 + terr.count(i, j);
+    for (uint32_t r = r0; r < r1; ++r)
+        if (terr.runs[2 * r] >= kb2[q]) open -= (terr.runs[2 * r + 1] - terr.runs[2 * r]) * cell;
+    return open;
+}
+
+void Hybrid::setStackedUm(int i, int j, int32_t depthUm) {
+    setDepthUm(i, j, depthUm);
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || boxAt(i, j) >= 0) return;
+    const size_t q = (size_t)j * g.nx() + i;
+    if (kl2[q] < terr.nz && depthUm > g.volumeAtUm(i, j, kl2[q] * ((int64_t)c3.cellMm * 1000))) stacked.insert(q);
+    else stacked.erase(q);
+}
+
 void Hybrid::takeWaterTiles(std::vector<uint8_t>& out) {
     out.assign(waterT.begin(), waterT.end());
     std::fill(waterT.begin(), waterT.end(), 0);
@@ -1710,7 +1728,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 const int64_t h = g.depthUm(i, j);
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
                 // the open run from the bed: up to the lid (or nz); above a lid: overfill
-                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v));
+                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v,
+                                                               stacked.erase((size_t)j * nx + i) > 0));
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
