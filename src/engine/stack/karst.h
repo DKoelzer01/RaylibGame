@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <queue>
 #include <vector>
@@ -718,6 +719,40 @@ inline void KarstMap(const Result& r, const Box& box, const KarstGrid& g, const 
     WritePng(path, pw, ph, rgb);
 }
 
+// (#2516, board 16227) KARST_DUMP=<file>: the nodes that carry flow and the outlets, with the run's final ground. Read only.
+inline void KarstDump(const Result& r, const KarstGrid& g, const KarstResult& k, const char* path) {
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    const Field& h = r.at("height");
+    fprintf(f, "# final height field %s; x y top bot floorZ width flow parent px py h25 final waterFinal water25 (m, mm, milli)\n", r.newest.count("height") ? r.newest.at("height").c_str() : "height");
+    auto base = [&](size_t c) { return g.h[c] <= 0 || g.lake[c] > 1000 || g.area[c] >= 2000; };
+    for (const auto& n : k.nodes) {
+        if (n.flow <= 0 && n.parent != -1) continue;
+        const int x = n.cell % g.w, y = n.cell / g.w;
+        int px = -1, py = -1;
+        if (n.parent >= 0) { const int pc = k.nodes[(size_t)n.parent].cell; px = pc % g.w * g.cell; py = pc / g.w * g.cell; }
+        int32_t wf = INT32_MAX, w25 = INT32_MAX; // lowest ground of the water cells beside an outlet
+        if (n.parent == -1) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= g.w || ny >= g.d || !base((size_t)ny * g.w + nx)) continue;
+            wf = std::min(wf, h.sample((int64_t)nx * g.cell, (int64_t)ny * g.cell)); w25 = std::min(w25, g.h[(size_t)ny * g.w + nx]);
+        }
+        fprintf(f, "%d %d %d %d %d %d %lld %d %d %d %d %d %d %d\n", x * g.cell, y * g.cell, n.top, n.bot, n.floorZ, n.widthMm, (long long)n.flow, n.parent, px, py,
+                g.h[(size_t)n.cell], h.sample((int64_t)x * g.cell, (int64_t)y * g.cell), wf, w25);
+    }
+    // KARST_AT=<an earlier dump>: this run's ground at that dump's places.
+    if (const char* at = getenv("KARST_AT")) if (FILE* in = fopen(at, "r")) {
+        char line[512];
+        while (fgets(line, sizeof line, in)) {
+            int x, y;
+            if (line[0] == '#' || sscanf(line, "%d %d", &x, &y) != 2) continue;
+            fprintf(f, "@ %d %d %d %d\n", x, y, g.h[(size_t)(y / g.cell) * g.w + x / g.cell], h.sample(x, y));
+        }
+        fclose(in);
+    }
+    fclose(f);
+}
+
 inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const std::string& dir) {
     auto has = [&](const char* name) {
         return r.fields.count(std::string("rivers25.") + name) || r.newest.count(name) || r.fields.count(name);
@@ -729,6 +764,7 @@ inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const st
     const KarstResult k = BuildKarst(g);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     KarstPrint(k, g, seed, seconds);
+    if (const char* d = getenv("KARST_DUMP")) KarstDump(r, g, k, d);
     if (!dir.empty()) KarstMap(r, box, g, k, dir + "/karst.png");
 }
 
