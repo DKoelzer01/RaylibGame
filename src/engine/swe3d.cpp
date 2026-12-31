@@ -1258,7 +1258,7 @@ void Coupled::readHeads() {
     for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
-void Coupled::substepBox(int64_t dtUs) {
+void Coupled::prepareBox(int64_t dtUs) {
     if (dtUs <= 0) return;
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1275,7 +1275,10 @@ void Coupled::substepBox(int64_t dtUs) {
         if (j2 < oy || j2 >= oy + c.ny()) vx = (vel(g.qxE9(i2, j2)) + vel(g.qxE9(i2 + 1, j2))) / 2;
         c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
-    c.substep(dtUs);
+}
+
+void Coupled::writebackBox() {
+    const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
@@ -1286,6 +1289,13 @@ void Coupled::substepBox(int64_t dtUs) {
         const int64_t out = c.externalOutUm((int)e);
         if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
+}
+
+void Coupled::substepBox(int64_t dtUs) {
+    if (dtUs <= 0) return;
+    prepareBox(dtUs);
+    c.substep(dtUs);
+    writebackBox();
 }
 
 int Coupled::step(int64_t dtUs) {
