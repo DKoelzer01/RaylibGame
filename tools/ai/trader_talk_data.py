@@ -480,8 +480,8 @@ def reply_messages(row, rejected=None, reason="", case=None):
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
               "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
-              "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
-              "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+              "when the trader sells, whether they want the goods; when the trader buys, whether they will part with "
+              "them, without saying the deal is done or the goods are handed over; counter asks for another price, "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
               "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
               "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
@@ -1438,6 +1438,38 @@ def cmd_goods_report(a):
     print(f"flagged all: {sum(flagged.values())}/{sum(total.values())}")
 
 
+def would_keep_without_history(i, passing, cases, prompts, seen_say):
+    """Whether a passing row would have been kept by assemble had it had history; the assemble filters, minus goods."""
+    if i not in passing:
+        return False
+    c, p = cases.get(i), prompts.get(i)
+    if not c or not p:
+        return False
+    talk_kinds = ("question", "chat", "offworld", "insult")
+    time_weather = {"morning", "noon", "midday", "afternoon", "evening", "night", "tonight", "nightfall",
+                    "midnight", "dawn", "dusk", "sunrise", "sunset", "rain", "rains", "rainy", "raining",
+                    "fog", "foggy", "mist", "misty", "storm", "storms", "stormy", "snow", "snowy", "snowing",
+                    "wind", "winds", "windy", "sun", "sunny", "cloud", "clouds", "cloudy", "frost", "hail", "thunder"}
+    if c["cat"] in talk_kinds:
+        prompt_words = set(re.findall(r"[a-z]+", (p["system"] + " " + p["user"]).lower()))
+        reply_words = set(re.findall(r"[a-z]+", " ".join(passing[i]["say"]).lower()))
+        if reply_words & (time_weather - prompt_words):
+            return False
+    wrong_buy = re.compile(r"\b(?:here'?s|here is) (?:the|your) (?:coin|coins|copper|money|payment)\b"
+                           r"|\bhand (?:them|it|those) over\b", re.I)
+    if c["cat"] == "accept" and c["ctx"].get("side") == "buy" and wrong_buy.search(c.get("player", "")):
+        return False
+    idx = tg.Index([])
+    for j in passing:
+        if j != i and j in cases and cases[j].get("player"):
+            idx.add(tg.norm(cases[j]["player"]))
+    if c.get("player") and idx.near(tg.norm(c["player"])):
+        return False
+    if seen_say[tg.norm(" ".join(passing[i]["say"]))] >= 3:
+        return False
+    return True
+
+
 def trial_report(run):
     """The lines of trial-report: per kind, first turns (turn 0) apart from later turns."""
     def read(name):
@@ -1462,6 +1494,7 @@ def trial_report(run):
     turns = all("turn" in p for p in plan)
     columns = ("planned", "kept", "world", "flagged_goods", "near_dup_attempts", "near_dup_lost", "earlier_failed")
     table = collections.defaultdict(collections.Counter)
+    seen_say = collections.Counter()  # normalized says of passing no-history later rows, in plan order
     for p in plan:
         i = p["id"]
         later = turns and p["turn"] >= 1
@@ -1472,16 +1505,17 @@ def trial_report(run):
         n["flagged_goods"] += i in flagged
         n["near_dup_attempts"] += near[i]
         n["near_dup_lost"] += i not in cases and last_reject.get(i, {}).get("reason") == "near another line"
-        if later and i in passing and i not in flagged and not prompts[i].get("history"):
-            n["earlier_failed"] += not tg.unallowed_goods({"d": prompts[i]["user"],
-                                                           "parsed": {"say": passing[i]["say"]}})
+        if later and i in passing and not prompts[i].get("history"):
+            n["earlier_failed"] += would_keep_without_history(i, passing, cases, prompts, seen_say)
+            seen_say[tg.norm(" ".join(passing[i]["say"]))] += 1
     out = ["\t".join(("kind", "turns") + columns)]
     for (kind, part), n in sorted(table.items()):
         out.append("\t".join([kind, part] + [str(n[c]) if turns or c not in ("earlier_failed",) else "-"
                                              for c in columns]))
     out.append("near_dup: player lines rejected as near another line (attempts), and planned rows left without a line "
-               "by it. earlier_failed: passed "
-               "rules, game, judge and goods checks, but no history because an earlier turn failed.")
+               "by it. earlier_failed: only later turns passing the assemble filters (time/weather, wrong-direction "
+               "buy, near another passing player line, and at most three identical replies) with no history because "
+               "an earlier turn failed; flagged goods are not a failure.")
     if not turns:
         out.append("not recorded: plan.jsonl has no turn, so first and later turns and earlier_failed "
                    "cannot be told")

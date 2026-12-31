@@ -528,7 +528,7 @@ class Data(unittest.TestCase):
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
         self.assertIn("offer states willingness and asks whether the customer agrees at the decided price", system)
         self.assertIn("when the trader sells, whether they want the goods", system)
-        self.assertIn("when the trader buys, whether they will hand them over", system)
+        self.assertIn("when the trader buys, whether they will part with them", system)
         self.assertIn("without saying the deal is done or the goods are handed over", system)
         self.assertIn("talk answers the line", system)
         self.assertIn("never agrees to or closes a deal", system)
@@ -816,6 +816,24 @@ class Data(unittest.TestCase):
             # planned kept world held_goods near_dup_attempts near_dup_lost after_held earlier_failed
             self.assertIn("chat\tfirst\t3\t1\t0\t1\t1\t0\t0\t0", lines)
             self.assertIn("chat\tlater\t2\t0\t0\t0\t0\t0\t1\t1", lines)
+
+    def test_trial_report_earlier_failed_skips_time_weather(self):
+        with tempfile.TemporaryDirectory() as run:
+            self._goods_run(run)
+            rows = td.jsonl(os.path.join(run, "replies.jsonl"))
+            for r in rows:
+                if r["id"] == "v1-1":
+                    r["say"] = ["Rain again, friend."]
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), rows)
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["assemble", run])
+            read = lambda n: td.jsonl(os.path.join(run, n))
+            ids = [r["id"] for r in read("train.jsonl") + read("val.jsonl") + read("world.jsonl")]
+            self.assertNotIn("v1-1", ids)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["trial-report", run])
+            self.assertIn("chat\tlater\t2\t1\t0\t0\t0\t0\t0", buf.getvalue().splitlines())
 
     def test_goods_report_reads_only(self):
         with tempfile.TemporaryDirectory() as run:
