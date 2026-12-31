@@ -1,0 +1,18 @@
+# One-shot cue levels: name value (0..1). Missing file or a bad line keeps the code default.
+space_board 0.6
+space_exit 0.6
+space_fuel 0.5
+space_warp 0.35
+space_autopilot 0.4
+space_air_low 0.6
+space_air_out 0.8
+space_launch 0.8
+space_land 0.7
+space_impact 0.8
+space_deploy 0.7
+space_dock 0.7
+space_overheat 0.6
+space_hatch_open 0.5
+space_hatch_shut 0.5
+space_pressurise 0.6
+space_vent 0.8
