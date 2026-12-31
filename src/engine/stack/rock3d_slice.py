@@ -13,11 +13,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rock3d_contacts import RISE, Ground, River  # noqa: E402
 
 CELL, HALF = 500, 90  # mm; cells on either side of the middle line
-SHADE = (1024, 861, 724, 609)
 
 
-def shade(n):
-    return SHADE[n & 3] >> min(n >> 2, 12)
+def shade(n, cell=CELL):  # halved every 2 m; at 0.5 m the page's 1024, 861, 724, 609
+    per = 2000 // cell
+    return round(1024 * 2 ** (-(n % per) / per)) >> min(n // per, 12)
 
 
 def quant(mm):  # rock3d_bricks.h Quant, 1/16 m
@@ -25,7 +25,7 @@ def quant(mm):  # rock3d_bricks.h Quant, 1/16 m
 
 
 class Slice:
-    def __init__(self, gr, rv, metre, right, wide=HALF, over=12000):  # wide: cells outwards; over: mm above flood level
+    def __init__(self, gr, rv, metre, right, wide=HALF, over=12000, cell=CELL, shift=(0, 0)):  # wide: half metres outwards; over: mm above flood level; cell mm, the grid moved by `shift` mm out and up: for the check of the steps only
         first = min(range(len(rv.line)), key=lambda i: math.dist(rv.line[i], rv.marks[0]))
         i, t = first + metre // 10, metre % 10 / 10
         rates = rv.rates()
@@ -38,24 +38,32 @@ class Slice:
             return x, y, ux, uy, area, fall, half, depth, level, rates[k]
         x, y, ux, uy, area, fall, half, depth, level, rate = (a + (b - a) * t for a, b in zip(at(i), at(i + 1)))
         s = 1 if right else -1
+        self.cell, self.per, self.mid, self.shift = cell, 1000 / cell, 5000 // cell, shift  # mid: the middle line's column
         self.level, self.flood = int(level * 1000), int((level + depth * RISE) * 1000)
         self.power = int(6.5 * 10 * area * fall / (2 * half) * min(2, max(.25, 1 + s * rate)))  # K P B, mm a round, before the cap
         self.high, self.water, col = [], [], []
-        for q in range(-10, wide):
-            px, py = x + uy * s * q / 2, y - ux * s * q / 2
+        for q in range(-self.mid, wide * 500 // cell):
+            m = (q * cell + shift[0]) / 1000
+            px, py = x + uy * s * m, y - ux * s * m
             self.high.append(math.floor(gr.height(px, py) * 1000))
             own = gr.level(px, py)
             self.water.append(max(self.level, -10**9 if own is None else int(own * 1000)))
             col.append((px, py))
         self.n = len(self.high)
-        self.z0 = min(self.high) // CELL - 4
-        self.nz = (self.flood + over) // CELL - self.z0
-        self.code = [[gr.rock(px, py, (self.z0 + z) * .5) for px, py in col] for z in range(self.nz)]
+        self.z0 = min(self.high) // cell - 2000 // cell
+        self.nz = (self.flood + over) // cell - self.z0
+        self.code = [[gr.rock(px, py, self.mm(z) / 1000) for px, py in col] for z in range(self.nz)]
         self.hard = [[c[1] for c in row] for row in self.code]
 
+    def mm(self, z):  # height of a row's points
+        return (self.z0 + z) * self.cell + self.shift[1]
+
+    def row(self, v):  # the first row over a height
+        return (v - self.shift[1]) // self.cell + 1 - self.z0
+
     def attack(self, c, z, weighted):
-        v = (self.z0 + z) * CELL
-        if c - 10 > 80 or not self.water[c] < v <= self.flood:
+        v = self.mm(z)
+        if (c - self.mid) * self.cell > 40000 or not self.water[c] < v <= self.flood:
             return 0
         if weighted == 2:
             return 1000
@@ -63,7 +71,7 @@ class Slice:
         return min(1000, self.power * g // 1024)
 
     def run(self, weighted, rounds=8):
-        start = [[self.high[c] > (self.z0 + z) * CELL for c in range(self.n)] for z in range(self.nz)]
+        start = [[self.high[c] > self.mm(z) for c in range(self.n)] for z in range(self.nz)]
         rock = [row[:] for row in start]
         lost = [[0] * self.n for _ in range(self.nz)]
         deep = self.depths(start)
@@ -100,8 +108,8 @@ class Slice:
                     if c in done:
                         continue
                     done.add(c)
-                    wf = (1100 - self.hard[z][c]) ** 3 * 1024 // 857375000 * shade(max(0, deep[z][c] - 1))
-                    need = CELL - lost[z][c]
+                    wf = (1100 - self.hard[z][c]) ** 3 * 1024 // 857375000 * shade(max(0, deep[z][c] - 1), self.cell)
+                    need = self.cell - lost[z][c]
                     if a * wf >> 20 < need:
                         lost[z][c] += a * wf >> 20
                         continue
@@ -119,10 +127,10 @@ class Slice:
         h, t = self.hard[z][c], 1
         for d in (1, -1):
             q = z + d
-            while 0 <= q < self.nz and rock[q][c] and self.code[q][c] == self.code[z][c] and t < 8:
+            while 0 <= q < self.nz and rock[q][c] and self.code[q][c] == self.code[z][c] and t * self.cell < 4000:
                 t += 1
                 q += d
-        return math.isqrt(7 * h * h * t * CELL * 1000 // 422500)
+        return math.isqrt(7 * h * h * t * self.cell * 1000 // 422500)
 
     def drop(self, rock, lost):
         n, no = self.n, 10**9
@@ -140,7 +148,7 @@ class Slice:
                     rests = d < no
                     for e in (c - 1, c + 1):
                         if 0 <= e < n:
-                            d = min(d, (0 if rock[z][e] and ground[e] > z else dist[e]) + CELL)
+                            d = min(d, (0 if rock[z][e] and ground[e] > z else dist[e]) + self.cell)
                     if d < dist[c] and (rests or d <= most[c]):
                         dist[c], more = d, True
             for c in over:
@@ -149,15 +157,16 @@ class Slice:
                     self.fell += 1
             under = dist
 
-    def stored(self, start, rock, lost):  # the bricks' distances (rock3d_bricks.h store), the section going on for ever
+    def stored(self, start, rock, lost, scree=None):  # the bricks' distances (rock3d_bricks.h store), the section going on for ever
         n, nz = self.n, self.nz
-        d = [[(CELL - lost[z][c] if rock[z][c] else 0) - (CELL if start[z][c] else 0) for c in range(n)] for z in range(nz)]
+        CELL = self.cell
+        d = [[(CELL - lost[z][c] if rock[z][c] else scree[z][c] if scree else 0) - (CELL if start[z][c] else 0) for c in range(n)] for z in range(nz)]
         out = []
         for z in range(nz):
             row = []
             for c in range(n):
                 m = sum(4 * d[z + w][c + u] * (2 - abs(u)) * (2 - abs(w)) for w in (-1, 0, 1) for u in (-1, 0, 1) if 0 <= z + w < nz and 0 <= c + u < n)
-                row.append(quant(max(-CELL, min(CELL, self.high[c] - (self.z0 + z) * CELL)) + m // 32))
+                row.append(quant(max(-CELL, min(CELL, self.high[c] - self.mm(z))) + m // 32))
             out.append(row)
         return out
 
@@ -169,10 +178,10 @@ def measure(sl, f, clear, cut=False):  # rock3d_look.h overhangs: deepest (depth
         for z in range(1, sl.nz):
             a, b = f[z - 1][c], f[z][c]
             if b <= 0 < a:
-                air, floor = True, (sl.z0 + z - 1 + a / (a - b)) / 2
+                air, floor = True, (sl.mm(z - 1) + sl.cell * a / (a - b)) / 1000
             elif b > 0 >= a and air:
                 air = False
-                hi, lo = (sl.z0 + z - 1 + a / (a - b)) / 2, max(floor, sl.level / 1000)
+                hi, lo = (sl.mm(z - 1) + sl.cell * a / (a - b)) / 1000, max(floor, sl.level / 1000)
                 if hi - lo >= clear if cut else hi > lo:
                     gaps[c] = gaps.get(c, []) + [(lo, hi, z - 1)]
     best = (0, 0, 0)
@@ -193,17 +202,17 @@ def measure(sl, f, clear, cut=False):  # rock3d_look.h overhangs: deepest (depth
         for a in part if own else []:
             lip = min(own, key=lambda b: (abs(b[0] - a[0]), b[1] - b[2]))
             if lip[2] - lip[1] >= clear:
-                best = max(best, (abs(lip[0] - a[0]) / 2 + .5, lip[2] - lip[1], a[2] - sl.level / 1000))
+                best = max(best, ((abs(lip[0] - a[0]) + 1) / sl.per, lip[2] - lip[1], a[2] - sl.level / 1000))
     return best
 
 
 def faces(sl, f):  # the first rock on the way out, per height from water to flood
     out = []
-    for z in range(sl.level // CELL + 1 - sl.z0, sl.flood // CELL + 1 - sl.z0):
-        was = next((c for c in range(10, sl.n) if sl.high[c] > (sl.z0 + z) * CELL), None)
-        now = next((c for c in range(10, sl.n) if f[z][c] > 0), None)
+    for z in range(sl.row(sl.level), sl.row(sl.flood)):
+        was = next((c for c in range(sl.mid, sl.n) if sl.high[c] > sl.mm(z)), None)
+        now = next((c for c in range(sl.mid, sl.n) if f[z][c] > 0), None)
         if was is not None and now is not None:
-            out.append(((sl.z0 + z) / 2 - sl.level / 1000, (was - 10) / 2, (now - 10) / 2, sl.hard[z][was]))
+            out.append(((sl.mm(z) - sl.level) / 1000, (was - sl.mid) / sl.per, (now - sl.mid) / sl.per, sl.hard[z][was]))
     return out
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # (#2516, plan A3, docs/notes/terrain-a3-rock.md section 8) The wall step on cross-sections, 2D only: dry weathering of steep ground
 # with its scree, then the river of set 1, both on rock3d_slice.py's section and with its support code. Standard library only.
-#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures>
+#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures | steps>
 import os
 import struct
 import sys
@@ -13,9 +13,9 @@ from rock3d_slice import CELL, Slice, faces, measure  # noqa: E402
 
 DRY = 886           # mm a round, before w and f: 3.75 m of shale in 8 rounds (one to two joint blocks of 2.5 m), fixed before the first sum
 STEEP = 6900        # mm over 10 m: 450 + 1.6 x 150 permille, what layers_valley.h lets shale stand
-FADE = 10           # cells: half a 10 m cell, before the upper end of the steep ground
-REST = 3            # cells down over the next four: the least that is over 700 permille
-REACH = 80          # cells from the middle line the river clears
+FADE = 5000         # mm: half a 10 m cell, before the upper end of the steep ground
+REST, AHEAD = 700, 2000  # permille over the next 2 m (four cells): steeper than that scree goes on
+REACH = 40000       # mm from the middle line the river clears
 SITES = (('gorge-0-right', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), 0, True),
          ('gorge-57-left', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), 57, False),
          ('bend-15-right', 'alt.log', 'bends2', (4000, 11050), (3950, 10925), 15, True),
@@ -24,97 +24,146 @@ SITES = (('gorge-0-right', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), 0,
 
 
 class Wall(Slice):
-    def __init__(self, gr, rv, metre, right):
-        super().__init__(gr, rv, metre, right, 240)  # once for the heights alone
+    def __init__(self, gr, rv, metre, right, cell=CELL, shift=(0, 0), part=1, ahead=AHEAD, bare=False):
+        # Only for the check of the steps: `part` over 1: scree in that many bits a cell, its way down read off the true surface, and it covers
+        # its share of a face; `ahead`: mm the scree looks; `bare`: no scree at all
+        super().__init__(gr, rv, metre, right, 240, cell=cell, shift=shift)  # once for the heights alone
         self.steep = [False] * self.n
-        for c in range(self.n - 20):
-            if self.high[c + 20] - self.high[c] > STEEP:
-                self.steep[c:c + 21] = [True] * 21
+        ten = 10000 // cell
+        self.part, self.bit, self.run = part, cell // part, ahead // cell
+        self.bare = bare
+        for c in range(self.n - ten):
+            if self.high[c + ten] - self.high[c] > STEEP:
+                self.steep[c:c + ten + 1] = [True] * (ten + 1)
         first = self.steep.index(True)
         self.end = next(c for c in range(first, self.n) if not self.steep[c]) - 1  # its upper end; the first steep ground from the river
         self.foot = first
         over = max(12000, self.high[self.end] - self.flood + 6000)
         steep, end = self.steep, self.end
         self.later = any(steep[end + 1:])
-        super().__init__(gr, rv, metre, right, max(90, end - 10 + 40), over)
+        super().__init__(gr, rv, metre, right, max(90, (end - self.mid) * cell // 500 + 40), over, cell, shift)
         self.steep = [s and c <= end for c, s in enumerate(steep[:self.n])]
-        self.start = [[self.high[c] > (self.z0 + z) * CELL for c in range(self.n)] for z in range(self.nz)]
+        self.start = [[self.high[c] > self.mm(z) for c in range(self.n)] for z in range(self.nz)]
 
     def one(self):  # all rock 650
         self.hard = [[650] * self.n for _ in range(self.nz)]
         self.code = [[(3, 650)] * self.n for _ in range(self.nz)]
 
     def dry(self, c, z):
-        if not self.steep[c] or (self.z0 + z) * CELL <= self.water[c]:
+        if not self.steep[c] or self.mm(z) <= self.water[c]:
             return 0
-        return DRY * min(FADE, self.end - c) // FADE
+        return DRY * min(FADE, (self.end - c) * self.cell) // FADE * (self.cell - self.scree[z][c]) // self.cell  # scree covers its share of the face behind
 
     def span(self, rock, z, c):  # scree holds nothing over air and adds nothing to a bed
         if self.scree[z][c]:
             return 0
         return super().span(self.rock, z, c)
 
+    def surface(self, c, z, d):  # the true ground under a loose bit that lies in cell (c, z), mm; `d` the way it looks
+        if self.part == 1:
+            return self.mm(z)
+        return self.mm(z) + self.scree[z][c] + self.rest(c, z, d)
+
+    def rest(self, c, z, d):  # what whole cells leave out: the true surface over the top rock point of column c, mm, on a straight line between
+        rock, lost, cell = self.rock, self.lost, self.cell  # the side faces of the rows under and over it, each where its wear has come to
+        while z > 0 and self.scree[z - 1][c]:  # scree lies on it
+            z -= 1
+        if not z or z >= self.nz:
+            return 0
+
+        def edge(row, c):
+            return cell - lost[row][c] - self.first[row][c]
+        out = back = self.run * cell
+        for e in range(self.run):  # the row under: out to its face
+            if not 0 <= c + d * (e + 1) < self.n or not rock[z - 1][c + d * (e + 1)]:
+                out = e * cell + edge(z - 1, c + d * e)
+                break
+        for e in range(1, self.run + 1):  # the row over it: in to its face
+            if 0 <= c - d * e < self.n and rock[z][c - d * e]:
+                back = e * cell - edge(z, c - d * e)
+                break
+        return max(-cell, min(cell, cell * out // max(1, out + back)))
+
     def settle(self, c, z):  # where a loose cell comes to rest
         full = self.full
 
-        def down(c, z):
+        def fall(c, z):
             while z > 0 and not full[z - 1][c]:
                 z -= 1
             return z
-        z = down(c, z)
+        z = fall(c, z)
         while True:
             best = None
             for d in (-1, 1):
                 p, q = c, z
-                for _ in range(4):
+                for _ in range(self.run):
                     if not 0 <= p + d < self.n or full[q][p + d]:
                         break
                     p += d
-                    q = down(p, q)
+                    q = fall(p, q)
                 else:
-                    if z - q >= REST and (best is None or q < best[1]):
+                    if q < z and (self.surface(c, z, d) - self.surface(p, q, d)) * 1000 > REST * self.run * self.cell and (best is None or q < best[1]):
                         best = p, q
             if best is None:
                 return c, z
             c, z = best
 
-    def lay(self, cells):
-        for z, c in sorted(cells):
-            c, z = self.settle(c, z)
-            if (self.z0 + z) * CELL <= self.flood and c - 10 <= REACH:
-                self.carried += 1
-            else:
-                self.scree[z][c] = self.full[z][c] = True
+    def lay(self, bits):  # (row, column, how many bits)
+        for z, c, k in sorted(bits):
+            for _ in range(k):
+                p, q = (c, z) if self.bare else self.settle(c, z)
+                if self.bare or self.mm(q) <= self.flood and (p - self.mid) * self.cell <= REACH:
+                    self.carried += self.bit
+                else:
+                    self.put(q, p, self.bit)
+
+    def put(self, z, c, mm):
+        self.scree[z][c] += mm
+        self.full[z][c] = self.scree[z][c] == self.cell
 
     def calm(self):  # support and scree until nothing moves
         while True:
             fell = [(z, c) for z in range(self.nz) for c in range(self.n) if self.full[z][c]]
             self.drop(self.full, self.lost)
             fell = [(z, c) for z, c in fell if not self.full[z][c]]
-            for z, c in fell:
-                self.broke += not self.scree[z][c]
-                self.rock[z][c] = self.scree[z][c] = False
-            self.lay(fell)
+            fell += [(z, c) for z in range(1, self.nz) for c in range(self.n) if self.scree[z][c] and not self.full[z][c] and not self.full[z - 1][c]]
+            bits = []
+            for z, c in sorted(set(fell)):
+                self.broke += self.rock[z][c]
+                bits.append((z, c, self.scree[z][c] // self.bit or self.part))
+                self.rock[z][c], self.scree[z][c] = False, 0
+            self.lay(bits)
             moved = False
             for z in range(self.nz):
                 for c in range(self.n):
-                    if self.scree[z][c]:
-                        self.scree[z][c] = self.full[z][c] = False
-                        if self.settle(c, z) != (c, z):
-                            moved = True
-                            self.lay([(z, c)])
-                        else:
-                            self.scree[z][c] = self.full[z][c] = True
+                    while self.scree[z][c] and not (z + 1 < self.nz and self.scree[z + 1][c]):  # the top bit of a pile
+                        self.put(z, c, -self.bit)
+                        if self.settle(c, z) == (c, z):
+                            self.put(z, c, self.bit)
+                            break
+                        moved = True
+                        self.lay([(z, c, 1)])
             if not fell and not moved:
                 return
+
+    def phase(self):  # how much of a row's outermost cell the ground leaves empty at the start, mm; the cells behind take it over from the nearest face
+        out = []
+        for z, row in enumerate(self.start):
+            v = [0] * self.n
+            face = [c for c in range(self.n) if row[c] and not (row[max(0, c - 1)] and row[min(self.n - 1, c + 1)])]
+            for c in face:
+                v[c] = max(self.cell - self.cell * (self.high[c] - self.mm(z)) // (self.high[c] - self.high[e]) for e in (c - 1, c + 1) if 0 <= e < self.n and not row[e])
+            out.append([v[min(face, key=lambda f: abs(f - c))] if face else 0 for c in range(self.n)])
+        return out
 
     def go(self, wall, river, rounds=8):
         self.rock = [r[:] for r in self.start]
         self.full = [r[:] for r in self.start]
-        self.scree = [[False] * self.n for _ in range(self.nz)]
+        self.scree = [[0] * self.n for _ in range(self.nz)]
         self.lost = [[0] * self.n for _ in range(self.nz)]
         self.fell = self.carried = self.broke = self.dryworn = self.riverworn = 0
-        for step, attack in ((wall, self.dry), (river, lambda c, z: self.attack(c, z, 0))):
+        self.first = self.phase()
+        for step, attack in ((wall, self.dry), (river, lambda c, z: self.attack(c, z, 0) * (self.cell - self.scree[z][c]) // self.cell)):
             deep = self.depths(self.rock)
             for _ in range(rounds if step else 0):
                 worn = self.wear(self.rock, self.full, self.lost, deep, attack)
@@ -122,11 +171,11 @@ class Wall(Slice):
                     self.full[z][c] = False
                 if attack == self.dry:
                     self.dryworn += len(worn)
-                    self.lay(worn)
+                    self.lay([(z, c, self.part) for z, c in worn])
                 else:
                     self.riverworn += len(worn)
                 self.calm()
-        return self.stored(self.start, self.full, self.lost)
+        return self.stored(self.start, self.rock, self.lost, self.scree)
 
     def floating(self):  # cells with no way through cells to the bottom, by a flood fill of its own
         seen = {(0, c) for c in range(self.n) if self.full[0][c]}
@@ -141,12 +190,12 @@ class Wall(Slice):
 
     def outline(self, f):  # per height over the water: (level, column, cells from the middle line), None where scree comes first
         out = []
-        for z in range(self.level // CELL + 1 - self.z0, self.nz - 1):
-            c = next((c for c in range(10, self.n) if f[z][c] > 0), None)
-            if c is None or c >= self.end + 20:
+        for z in range(self.row(self.level), self.nz - 1):
+            c = next((c for c in range(self.mid, self.n) if f[z][c] > 0), None)
+            if c is None or c >= self.end + 10000 // self.cell:
                 break
             a, b = f[z][c - 1], f[z][c]
-            out.append(None if self.scree[z][c] else (z, c, c - (b / (b - a) if a < 0 or b > 0 > a else 1)))
+            out.append(None if self.scree[z][c] * 2 >= self.cell else (z, c, c - (b / (b - a) if a < 0 or b > 0 > a else 1)))
         return out
 
     def upright(self, f, what, strict=False):  # all faces over 60 degrees: (height m, top edge over the water m, level, column); what: 'hard', 'soft' or any
@@ -159,10 +208,10 @@ class Wall(Slice):
                 p = o[k]
                 if p is None or a is None or (what == 'hard') > (self.hard[p[0]][p[1]] >= 500) or (what == 'soft' and self.hard[p[0]][p[1]] >= 500):
                     break
-                if strict and any(abs(p[2] - o[q][2]) > 2 / 1.732 for q in range(max(i, k - 2), k)):
+                if strict and any(abs(p[2] - o[q][2]) > self.per / 1.732 for q in range(max(i, k - int(self.per)), k)):
                     break
                 if k > i and p[2] - a[2] <= (k - i) / 1.732:
-                    best = ((k - i + 1) / 2, (self.z0 + p[0]) / 2 + .25 - self.level / 1000, p[0], p[1])
+                    best = ((k - i + 1) / self.per, (self.mm(p[0]) + self.cell / 2 - self.level) / 1000, p[0], p[1])
             if best:
                 out.append(best)
         return sorted(out, reverse=True)
@@ -170,7 +219,7 @@ class Wall(Slice):
     def flooded(self, f, strict=False):  # a soft face drawn by the flood's level
         flood = (self.flood - self.level) / 1000
         for h, top, z, c in self.upright(f, 'soft', strict):
-            if h >= 2 and -.5 <= top - flood <= 2 and all(self.hard[q][c] < 500 for q in range(max(0, z - 2), min(self.nz, z + 3))):
+            if h >= 2 and -.5 <= top - flood <= 2 and all(self.hard[q][c] < 500 for q in range(max(0, z - int(self.per)), min(self.nz, z + int(self.per) + 1))):
                 return 'yes, %+.1f' % (top - flood)
         return 'no'
 
@@ -178,7 +227,7 @@ class Wall(Slice):
         out = []
         for c in range(self.n):
             z = next((z for z in range(self.nz - 1, 0, -1) if f[z][c] > 0), 0)
-            out.append((self.z0 + z) / 2 if z >= self.nz - 1 else (self.z0 + z + f[z][c] / (f[z][c] - f[z + 1][c])) / 2)
+            out.append((self.mm(z) + (0 if z >= self.nz - 1 else self.cell * f[z][c] / (f[z][c] - f[z + 1][c]))) / 1000)
         return out
 
 
@@ -203,7 +252,7 @@ def text(img, x, y, s, size=2):
 
 def panel(sl, f, scree, was, title, px=20):  # px: pixels a metre; 1 m up, 5 m across
     lo, hi = sl.level / 1000 - 1.5, sl.high[sl.end] / 1000 + 2.5
-    w, h = int((sl.end + 14) / 2 * px), int((hi - lo) * px)
+    w, h = int((sl.end + 4 + sl.mid) / sl.per * px), int((hi - lo) * px)
     img = [bytearray(b'\x18\x18\x18' * w) for _ in range(h + 24)]
     text(img, 6, 5, title)
 
@@ -211,18 +260,18 @@ def panel(sl, f, scree, was, title, px=20):  # px: pixels a metre; 1 m up, 5 m a
         return (g[z][c] * (1 - u) + g[z][c + 1] * u) * (1 - v) + (g[z + 1][c] * (1 - u) + g[z + 1][c + 1] * u) * v
     for y in range(h):
         m = hi - (y + .5) / px
-        t = m * 2 - sl.z0
+        t = (m * 1000 - sl.shift[1]) / sl.cell - sl.z0
         z = int(t)
         row = img[y + 24]
         line = y and int(m) != int(hi - (y - .5) / px)
         for x in range(w):
-            t2 = (x + .5) / px * 2
+            t2 = (x + .5) / px * sl.per
             c = int(t2)
             zn, cn = min(sl.nz - 1, int(t + .5)), min(sl.n - 1, int(t2 + .5))
             if at(f, z, c, t2 - c, t - z) > 0:
                 k = sl.hard[zn][cn]
-                col = (150, 112, 70) if scree and scree[zn][cn] else (104, 108, 120) if k <= 150 else (222, 214, 190) if k in (350, 550) else (206, 163, 108)
-                if scree and scree[zn][cn] and (x + 2 * y) % 7 == 0:
+                col = (150, 112, 70) if scree and scree[zn][cn] * 2 >= sl.cell else (104, 108, 120) if k <= 150 else (222, 214, 190) if k in (350, 550) else (206, 163, 108)
+                if scree and scree[zn][cn] * 2 >= sl.cell and (x + 2 * y) % 7 == 0:
                     col = (90, 62, 36)
             elif at(was, z, c, t2 - c, t - z) > 0:
                 col = (222, 120, 110) if (x + y) % 8 < 2 else (250, 218, 212)
@@ -263,25 +312,54 @@ def tell(sl, f, name, before):
     now = sl.tops(f)
     seam = max(abs(a - b) for a, b in zip(now[sl.end + 1:-1], before[sl.end + 1:-1]))
     bed = max([abs(a - b) for c, (a, b) in enumerate(zip(now, before)) if sl.high[c] <= sl.water[c]] or [0])
-    lying = sum(map(sum, sl.scree))
+    lying = sum(map(sum, sl.scree)) / sl.cell
+    sl.carried /= sl.cell
+    per2 = sl.per ** 2
     lost = sl.dryworn + sl.riverworn + sl.broke
     foot = max([a - b for c, (a, b) in enumerate(zip(now, before)) if c < sl.foot] or [0])
     print('  %-12s roof %.1f m deep (clear %.1f, %.1f over water) | upright in hard rock %.1f m (top %.1f), any rock %.1f m (top %.1f) | flood-level face: %s' % (
         name, *d, *hard[0][:2], *anyrock[0][:2], sl.flooded(f)))
     print('  %-12s strict, added after the result: upright in hard rock %.1f m (top %.1f), any rock %.1f m (top %.1f) | flood-level face: %s' % ('', *hard2[0][:2], *any2[0][:2], sl.flooded(f, True)))
     print('  %-12s rock lost %.2f m2 (dry %.2f, river %.2f, broken %.2f), partly worn cells %.2f; scree lying %.2f, scree carried %.2f; floating %d; seam %.2f m, bed %.2f m, foot raised %.2f m' % (
-        '', lost / 4, sl.dryworn / 4, sl.riverworn / 4, sl.broke / 4, sum(map(sum, sl.lost)) / 2000, lying / 4, sl.carried / 4, sl.floating(), seam, bed, foot))
-    if lost != lying + sl.carried + sl.riverworn:
+        '', lost / per2, sl.dryworn / per2, sl.riverworn / per2, sl.broke / per2, sum(map(sum, sl.lost)) / sl.cell / per2, lying / per2, sl.carried / per2, sl.floating(), seam, bed, foot))
+    if abs(lost - lying - sl.carried - sl.riverworn) > .001:
         print('  !! rock lost is not scree + carried')
+
+
+def steps(logs, fields):  # where the all-shale bank's steps come from, wall only: the drawn surface against its own mean over 4 m
+    _, log, box, a, b, metre, right = SITES[4]
+    gr, rv = Ground(os.path.join(logs, log), box), River(fields, a, b)
+    small, half, both = (0, 0), (250, 250), (125, 125)
+    for what, cell, shift, part, ahead, bare in (
+            ('as reported', 500, small, 1, 2000, False), ('grid moved out', 500, (250, 0), 1, 2000, False), ('grid moved up', 500, (0, 250), 1, 2000, False),
+            ('grid moved both', 500, half, 1, 2000, False), ('0.25 m, looks 2 m', 250, small, 1, 2000, False), ('0.25 m, moved', 250, both, 1, 2000, False),
+            ('0.25 m, looks four cells', 250, small, 1, 1000, False), ('looks 1 m', 500, small, 1, 1000, False), ('looks 3 m', 500, small, 1, 3000, False),
+            ('looks 4 m', 500, small, 1, 4000, False), ('0.25 m, looks 4 m', 250, small, 1, 4000, False), ('no scree', 500, small, 1, 2000, True),
+            ('true slope', 500, small, 10, 2000, False), ('true slope, moved out', 500, (250, 0), 10, 2000, False), ('true slope, moved up', 500, (0, 250), 10, 2000, False),
+            ('true slope, moved both', 500, half, 10, 2000, False), ('true slope, 0.25 m', 250, small, 10, 2000, False),
+            ('true slope, next cell', 500, small, 10, 500, False), ('same, moved out', 500, (250, 0), 10, 500, False), ('same, moved both', 500, half, 10, 500, False)):
+        sl = Wall(gr, rv, metre, right, cell, shift, part, ahead, bare)
+        was = sl.tops(sl.go(False, False))
+        now = sl.tops(sl.go(True, False))
+        d = [was[c] - now[c] for c in range(sl.foot, sl.end - 10000 // cell)]
+        w = 2000 // cell
+        off = [d[i] - sum(d[i - w:i + w + 1]) / (2 * w + 1) for i in range(w, len(d) - w)]
+        up = [i for i in range(1, len(off)) if off[i - 1] < 0 <= off[i]]
+        apart = sorted((q - p) * cell / 1000 for p, q in zip(up, up[1:])) or [0]
+        print('%-26s uneven by %.2f m (mean square), %.2f most; %2d steps, %.1f m apart (middle; %.1f to %.1f); scree lying %.2f m2' % (
+            what, (sum(v * v for v in off) / len(off)) ** .5, max(map(abs, off)), len(up), apart[len(apart) // 2], apart[0], apart[-1], sum(map(sum, sl.scree)) * cell / 1e6))
+        sys.stdout.flush()
 
 
 def main():
     logs, fields, folder = sys.argv[1:4]
+    if folder == 'steps':
+        return steps(logs, fields)
     os.makedirs(folder, exist_ok=True)
     for name, log, box, a, b, metre, right in SITES:
         sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right)
         print('%s: flood +%.2f m, K P B %d; steep ground %.1f to %.1f m from the middle line, %.1f to %.1f m over the water%s' % (
-            name, (sl.flood - sl.level) / 1000, sl.power, (sl.foot - 10) / 2, (sl.end - 10) / 2, (sl.high[sl.foot] - sl.level) / 1000,
+            name, (sl.flood - sl.level) / 1000, sl.power, (sl.foot - sl.mid) / sl.per, (sl.end - sl.mid) / sl.per, (sl.high[sl.foot] - sl.level) / 1000,
             (sl.high[sl.end] - sl.level) / 1000, '; more steep ground further out, left alone' if sl.later else ''))
         f = {}
         shots = []

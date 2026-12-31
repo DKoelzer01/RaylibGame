@@ -200,6 +200,36 @@ Rock lost = scree + what the river wore. "River only" gives set 1's 2D depths ag
 - **Why the depth comes:** the shale goes back twice, 3.5 m dry and about 3.5 m by the river. This leans on point 7: f starts again at the new face. Fixed before the sum, but it is a choice; counted from the old face the river would get less. Not worked out.
 - **Why the thick bed fails:** dry weathering alone reaches it. Shale goes back 3.5 m, the sandstone's edge 0.5 m, and under it is a wedge on a 45-degree bank, as in set 1. Nothing of the sandstone breaks; the wall over the river stays a slope with a small nose.
 
+### Where the all-shale bank's steps come from (2D [E], board 16541 item 1; `rock3d_wall.py ... steps`)
+**The user said yes to a 3D trial of this rule. It is stopped before its page: the steps come from the scree rule, not from the cell size, and the cure tried does not remove them.** The rule and constants above are untouched; the variants below are checks only.
+
+Wall only; unevenness = the drawn surface against its own mean over 4 m.
+
+| Variant | Uneven, mean square / most | Steps apart (middle) |
+|---|---|---|
+| As reported, 0.5 m cells | 0.27 / 0.48 m | 2.0 m |
+| Grid moved half a cell out / up / both | 0.24 / 0.26 / 0.17 m mean square | 2.0 / 2.0 / 2.0 m |
+| 0.25 m cells, scree looks 2 m ahead as before | 0.25 / 0.56 m | 2.0 m |
+| 0.25 m cells, scree looks four cells = 1 m ahead | 0.12 / 0.41 m | 1.0 m |
+| 0.5 m cells, scree looks 3 m / 4 m ahead | 0.54 / 0.58 m mean square | 3.5 / 4.0 m |
+| 0.25 m cells, scree looks 4 m ahead | 0.62 / 1.15 m | 4.0 m |
+| No scree at all | 0.09 / 0.16 m | none regular |
+| Cure tried: true slope, 0.5 m cells (unmoved / moved both) | 0.16 / 0.19 m mean square | 2.0 / 2.5 m |
+
+- **Cause:** scree goes on only if the way down over the next 2 m (four cells, point 5) is steeper than 700 permille. This bank slopes at 700 to 790 permille, so a small dent stops scree; scree covers the face behind it, that face stays, and the dent grows. The steps are as far apart as the scree looks ahead, at both cell sizes. No bed makes them, and nothing says that real rock would.
+- **Against the test as ordered** (size or place changes = cell artefact): moving the grid moves the steps. At 0.25 m their size stays if the look-ahead stays 2 m, and halves if it stays four cells, which the page's wording allows as well.
+- **Cure tried:** the way down read off the true surface instead of whole cells, scree in tenths of a cell, covering its share of a face. No new rule or constant in the wear. Milder, still steps 2 m apart. Letting scree look only at the next cell does not cure it either (0.08 to 0.22 m), leaves 11 to 13 m2 of scree on the bank, and would change point 5.
+
+| Section, both steps | Roof as reported | True slope | Upright in hard rock, strict: reported / true slope |
+|---|---|---|---|
+| Gorge 0 right | 3.5 m | 3.5 m | 3.0 / 3.0 m |
+| Gorge 57 left | 3.0 m | 3.0 m | 2.5 / 2.5 m |
+| Bend 15 right | 3.0 m | 3.0 m | 2.0 / 2.0 m |
+| Thick bed (missed) | 1.0 m | 1.0 m | 1.5 / 1.5 m |
+| All shale (missed) | none | none | upright in any rock, strict: 3.0 / 3.0 m |
+
+So the three river sections do not hang on how scree is counted; next to none lies there. **Not done:** the chute's 2D sum, the depth with f counted from the old face, the lines of the 3D trial, any C++ of the wall step.
+
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
