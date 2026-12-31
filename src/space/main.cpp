@@ -11703,8 +11703,11 @@ int main(int argc, char** argv)
             // Only the authority (offline or host) turns food to rot; a joined client's copy just ages in step (#3906),
             // and the host's deltas say what rotted. (#3802) food ages in sim ticks (60 Hz)
             if (!loading) {
-                if (Net_IsAuthority()) inventory.spoil((int64_t)(simDt * 60.0 + 0.5));
-                else inventory.ageMirror((int64_t)(simDt * 60.0 + 0.5));
+                const int64_t spoilTicks = (int64_t)(simDt * 60.0 + 0.5);
+                if (Net_IsAuthority()) {
+                    inventory.spoil(spoilTicks);
+                    Combat_SpoilPiles(spoilTicks); // (#3802) food on the ground ages too
+                } else inventory.ageMirror(spoilTicks);
             }
             GpuTimer_CpuMark("step: player, survival"); // (#348: the server tick's breakdown; benches and --perf-log)
             // (#2437) MAIN_BUDGET: each system's main-thread budget (mainbudget.h): twice its worst p99 over seven

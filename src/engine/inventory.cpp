@@ -334,12 +334,18 @@ void Inventory::cool(float dt) {
     for (InvSlot& s : slots) if (s.heat > 0.0f) s.heat = std::max(0.0f, s.heat - dt / kCoolSeconds);
 }
 
-void Inventory::spoil(int64_t dtTicks) { // (#3802)
+bool SpoilStack(InvSlot& s, int64_t dtTicks) { // (#3802)
     const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
-    if (rate <= 0.0) return;
+    if (rate <= 0.0 || s.empty() || s.freshLeft < 0) return false;
     if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
-    for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
-        if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
+    if ((s.freshLeft -= dtTicks) > 0) return false;
+    s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f;
+    return true;
+}
+
+void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    for (InvSlot& s : slots) SpoilStack(s, dtTicks);
+}
 
 void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
     for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
