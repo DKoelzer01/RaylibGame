@@ -16,7 +16,7 @@ status: reviewed
 
 **Every area that replicates something promises:**
 - gameplay state changes only where `Net_IsAuthority()`; a client sends a request and applies what comes back;
-- a new or changed message follows `ui-ux.recipe-add-a-netmsg` and reserves its `kNetProtocol` number first (`ui-ux.invariant-protocol-bump-reservation`);
+- a new or changed message follows `ui-ux.recipe-add-a-netmsg` and adds its protocol file (`ui-ux.invariant-protocol-bump-reservation`);
 - positions are body-local (`ui-ux.net-protocol`), things are named by NetId, PlotRef or PartRef (`ui-ux.net-protocol`);
 - new part types append at the end of the type list (saves and wire part ids depend on the order) and bump the protocol;
 - per-world state that a late joiner needs is sent in the join sync, not assumed from the client's files;

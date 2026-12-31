@@ -1,0 +1,1 @@
+Shaft speed limits (#5636): MsgMachineView gains the limiting part (u8, Rotation::Limited) after the demand.

@@ -33,14 +33,11 @@ client calls `Factory::SetRemote`: no ticks; it shows what the host sends (`SetR
   player's cache rewards are rolled by the host (`OnCacheAction` -> `Cache_Open`).
 
 **Protocol rules** (UI/UX and Adventure owns netcode):
-- The current `kNetProtocol` is the `constexpr` in `src/engine/netproto.h` and the highest reserved number is the last
-  `kNetProtocol` line of `tools/ci/protocol_reservations.txt`; read both, never trust a number quoted in a card. Reserve
-  the next number in `tools/ci/protocol_reservations.txt` (a static check
-  compares it, #1480 (static check: kNetProtocol matches a reservations file)) and add a line to the history comment in
-  `src/engine/netproto.h`. Check open PRs first: numbers have clashed twice (incidents.md, 2026-11-27 and 2026-11-28).
-- A new part type changes `NetPart` ids: a protocol number each time (81, 83 and 88 were part types).
+- `kNetProtocol` is generated from the file names in `src/engine/protocol/` (#5619; `core.versioned-numbers`): a wire
+  change adds `<issue>-<slug>.txt` there. `tools/ci/net_protocol.sh` prints the current value.
+- A new part type changes `NetPart` ids: a protocol file each time.
 - A new client-to-server message needs `NetRead`'s validator (netproto.cpp) and `LimitOf` in `src/space/netguard.cpp` or
   the host drops it, and a `NetMsgName` entry so the drop log names it (incidents.md, 2026-11-28).
 
-CLAUDE.md no longer quotes protocol numbers: it points at `docs/notes/sessions.md` (which restates the reservation rule);
-`tools/ci/protocol_reservations.txt` is the authority.
+CLAUDE.md no longer quotes protocol numbers: it points at `docs/notes/sessions.md` (which restates the rule);
+`src/engine/protocol/` is the authority.

@@ -24,6 +24,8 @@ struct HoldState {
     double t0 = 0.0;
     const Plot* plot = nullptr; Int3 origin{}; Vector3 newOrigin{};
     int frames = 0, changed = 0, none = 0, cellFlips = 0;
+    int grainLogs = 0; // (#3763) grain-sample log lines emitted so far (capped at 60)
+    double prevT = -1.0; // c.T on the previous frame of this step, for the logged frame dt
     double maxMove = 0.0; // the new plot origin's largest distance from the first (body-local m)
     // What the aim is made from, in the body's frame and double: how far each wandered from its first value while still.
     DVec3 feet0{}, cam0{}, aim0{}; Vector3 fwd0{};
@@ -88,6 +90,8 @@ void Build(ScenarioDef& s) {
         st.camWob = std::max(st.camWob, (camL - st.cam0).length());
         st.fwdWob = std::max(st.fwdWob, (double)Vector3Angle(fwdL, st.fwd0) * RAD2DEG);
         ++st.frames;
+        const double frameDt = st.prevT >= 0.0 ? c.T - st.prevT : 0.0;
+        st.prevT = c.T;
         if (!any) ++st.none;
         else if (!st.aimed) { st.aimed = true; st.plot = plot; st.origin = origin; st.newOrigin = newOrigin; }
         else {
@@ -99,7 +103,15 @@ void Build(ScenarioDef& s) {
             if (!plot) {
                 st.maxMove = std::max(st.maxMove, (double)Vector3Distance(newOrigin, st.newOrigin));
                 const Vector3 d = Vector3Subtract(newOrigin, st.newOrigin);
-                st.maxGrains = std::max(st.maxGrains, std::max({ fabsf(d.x), fabsf(d.y), fabsf(d.z) }) / Grain(st.newOrigin));
+                const double sampleGrains = std::max({ fabsf(d.x), fabsf(d.y), fabsf(d.z) }) / Grain(st.newOrigin);
+                st.maxGrains = std::max(st.maxGrains, sampleGrains);
+                // (#3763) Log what the grain check measures, so a flaky fail shows the phase: every 10th frame
+                // plus any sample at/above the 1.01 gate, at most 60 lines. Logging only; no value changes.
+                if (st.grainLogs < 60 && (st.frames % 10 == 0 || sampleGrains >= 1.01)) {
+                    ++st.grainLogs;
+                    c.note(TextFormat("grain sample %d: T=%.3f dt=%.4f SimAlpha=%.3f grains=%.4f",
+                                      st.frames, c.T, frameDt, (double)SimAlpha(), sampleGrains));
+                }
             }
         }
         c.waitingFor("10 s holding still");

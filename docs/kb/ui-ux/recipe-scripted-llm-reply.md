@@ -18,7 +18,7 @@ Two env seams drive the async Llm API (src/space/llm.cpp) and the trader seam
 **Scripted.** Set RAYLIBGAME_LLM_SCRIPTED_FILE to a file of reply lines:
 ScriptedReply returns one non-empty file line per Llm_Submit call (cycling; with
 no file it returns "scripted reply N"), delivered as LlmStatus::Ok on the first
-Llm_Pump. The trader path also needs RAYLIBGAME_TRADER_LLM=1 (Trader_LlmEnabled).
+Llm_Pump. The trader path also needs RAYLIBGAME_TRADER_LLM=1, or `llm 1` in settings.txt when the env var is unset/empty (Trader_LlmEnabled; the env var overrides both ways).
 A scripted reply is one file line, while Ai_ParseTradeText takes a reply of three
 lines plus a final newline, so the trader seam ends usedFallback and
 Trader_TalkBegin lands Failed.

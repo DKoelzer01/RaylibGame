@@ -8,6 +8,7 @@
 // through four stages in daylight only, twice as fast with water within 4 m; harvesting gives the crop and seeds back.
 // Seeds come from harvesting bushes.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <string>
@@ -16,6 +17,9 @@
 class Scene;
 class Planetoid;
 
+// A field's growth factor: `shore` is its once-computed bonus, `wet` whether water is within 4 m now. (#5990) Where S0
+// answers (s0), only the water there now counts.
+inline float Farm_WaterRate(float shore, bool s0, bool wet) { return std::max(s0 ? 1.0f : shore, wet ? 2.0f : 0.0f); }
 void Farm_Update(Scene& world, float worldDt);           // growth (world seconds, warped with time)
 void Farm_Draw3D(Scene& world);                           // the crops (inside BeginMode3D)
 // The aim (main thread), at a body-local ground point: plant the first seed carried there / harvest the crop there.

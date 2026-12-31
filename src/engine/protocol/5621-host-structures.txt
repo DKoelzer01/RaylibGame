@@ -1,0 +1,1 @@
+A world structure the host builds now reaches joined players (#5621). MsgPlotEdit: a Place with session 0 and seq kPlotEditGroundSent (1) means the part's ground and foundation come as TerrainEdits, so the client places it and lays no foundation. The server's own TerrainEdits may now be boxes. No layout change, but an older client would lay its own foundations and diverge.

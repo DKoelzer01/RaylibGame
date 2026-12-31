@@ -1,16 +1,19 @@
 ---
 id: terrain.state
-title: Terrain: where it stands (2026-12-04)
+title: "Terrain: where it stands (2026-12-04)"
 kind: state
 area: terrain
 topics: [state, open-issues]
-sources: ["#2516", "#2526", "#2876", "#2875", "#2873", "#2847", "#2431", "#2744", "#2321", "#2152", "#1468", C:/Users/dewey/RaylibGame-terrain/build/session-handoff.md]
+sources: ["#2516", "#2526", "#2876", "#2875", "#2873", "#2847", "#2431", "#2744", "#2321", "#2152", "#1468", C:/Users/dewey/RaylibGame-terrain/build/session-handoff.md, "decisions.md 2026-12-25"]
 paths: []
 confidence: doc-derived
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** one multi-pass bake replaces the surface model below. The text is dated 2026-12-04; today's ground stays until a new terrain stack replaces it. Build nothing new the old way: no landform added at run time.
+Ruling: docs/notes/decisions.md "Terrain: every landform comes out of one bake, in several passes"; plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
 Dated 2026-12-04, staging b5be3c6c. The Terrain session's handoff is from 2026-12-01 and the session was paused
 then. Issue states are from the issue index of 2026-12-04; "open" below includes items whose fix is merged but not
 yet in develop.

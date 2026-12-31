@@ -9,8 +9,25 @@
 #include "llm/llm_format.h"
 #include "llm/llm_gdfa.h"
 #include "llm/llm_gguf.h"
+#include "llm/llm_gmask.h"
 #include "llm/llm_kernels.h"
+#include "llm/llm_manifest.h"
 #include "llm/llm_model.h"
+#include "llm/llm_prefix_cache.h"
+#include "llm/llm_sha256.h"
+#include "llm/trader_prompt.h"
+#include "trader.h"
+#include "trader_talk.h"
+
+// Trader_PartialSpeech lives in src/space/trader.cpp, which also pulls in the game session; llmrun links only
+// the pure trader planning sources, so the pure speech-line helper is defined here for trader_talk.cpp.
+std::string Trader_PartialSpeech(const std::string& partial) {
+    const size_t first = partial.find('\n');
+    if (first == std::string::npos) return "";
+    const size_t start = first + 1;
+    const size_t end = partial.find('\n', start);
+    return end == std::string::npos ? partial.substr(start) : partial.substr(start, end - start);
+}
 #include "llm/llm_pool.h"
 #include "llm/llm_replystats.h"
 #include "llm/llm_sched.h"
@@ -19,13 +36,17 @@
 #include "llm/llm_trainfit.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -36,16 +57,21 @@ static const std::string kDefaultCtx =
 
 void Usage() {
     std::fprintf(stderr, "usage: llmrun info file.rbm\n");
-    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--grammar <schemaId>] [--ctx <json>] [--threads N=1]\n");
+    std::fprintf(stderr, "       llmrun gen <model.rbm> \"<prompt>\" [maxNew] [ref|twin] [--special] [--grammar <schemaId>] [--grammar-file <path>] [--ctx <json>] [--threads N=1]\n");
     // Defaults: --cases resources/ai/evals/trader-v1.jsonl, --out ., --threads 1, --limit 0 (all); writes DIR/eval_results.jsonl;
+    // --adapter is refused unless <a.rba>.prompt.json matches the prompt this binary builds (#3216); --unchecked-prompt
+    // runs one without a record. --prompt-check changes nothing: a binary too old to check rejects it.
     // cases may carry a "schema" key per line; the first non-empty value wins, default trade_reply.
     // prints the summary JSON (AiEval_SummaryJson) to stdout; --threads > 1: p50/p95 are not generation times.
-    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N]\n");
+    std::fprintf(stderr, "       llmrun eval <model.rbm> [--adapter <a.rba>] [--cases <file.jsonl>] [--limit N] [--out DIR] [--threads N] [--prompt-check] [--unchecked-prompt] [--record <entryPath>]\n");
     std::fprintf(stderr, "       llmrun train --model <model.rbm> --data <file.jsonl> --out <adapter.rba> [--rank N=8] [--epochs N=1] [--lr F=1e-4] [--seed N=1] [--max-examples N=0] [--max-seq N=0] [--scale F=0]\n");
     std::fprintf(stderr, "       llmrun tokenize <model.rbm|model.gguf> <lines.txt> [special]\n");
     std::fprintf(stderr, "       llmrun check <schema> <file.jsonl>   (schema id from resources/ai/schemas/)\n");
     std::fprintf(stderr, "       llmrun maskbench <model.rbm|model.gguf> <schemaId> [steps=64] [ctxjson] [--impl nfa|dfa] [--walk mid|hash] [--verify] [--evals <file.jsonl> [--cases N]]\n");
     std::fprintf(stderr, "       llmrun decbench <model.rbm> <schemaId> [--tokens N=128] [--prompt-tokens N=300] [--mask dfa|off] [--runs N=3] [--ctx <json>] [--threads N=1] [--adapter <a.rba>] [--prefill tokens|batched|both]\n");
+    std::fprintf(stderr, "       llmrun game-timing <model.rbm> [--runs N=1] [--short-inputs] | llmrun game-timing --dry (base model only; no adapter option)\n");
+    std::fprintf(stderr, "       llmrun twin-compare <model.rbm> <lines.txt> [--limit N]\n");
+    std::fprintf(stderr, "       llmrun trader-examples <model.rbm> <lines.txt> [--limit N=5]\n");
     std::fprintf(stderr, "       llmrun serve-bench <model.rbm> [--requests N=2] [--max-new N=8] [--prompt-tokens N=32]\n");
     std::fprintf(stderr, "       llmrun bench <q8|q6k|q4k> <threads> [tokens]\n");
     std::fprintf(stderr, "       llmrun selftest\n");
@@ -114,7 +140,23 @@ int Info(const std::string& path) {
 }
 
 int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, LlmPath lp,
-        const std::string* grammarId, const std::string* ctxJson, size_t threads) {
+        const std::string* grammarId, const std::string* ctxJson, size_t threads, bool parseSpecial,
+        const std::string* grammarFile) {
+    // Compile a grammar file first so a bad file fails before the model is read.
+    LlmGrammar fileGrammar;
+    if (grammarFile) {
+        std::ifstream in(*grammarFile, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "llmrun: cannot open grammar file %s\n", grammarFile->c_str());
+            return 1;
+        }
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string err;
+        if (!Gram_CompileText(text, "root", &fileGrammar, &err)) {
+            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+            return 1;
+        }
+    }
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(path.c_str(), &data, &err)) {
@@ -143,29 +185,34 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
         pp = &pool;
     }
     std::vector<int32_t> ids;
-    Tok_Encode(tok, prompt, false, &ids);
+    Tok_Encode(tok, prompt, parseSpecial, &ids);
     if (ids.empty()) {
         std::fprintf(stderr, "llmrun: prompt encodes to empty\n");
         return 1;
     }
+    std::printf("prompt_tokens: %zu\n", ids.size());
 
-    if (grammarId) {
+    if (grammarId || grammarFile) {
         // Masked generation path
-        AiSchema schema;
-        if (!AiSchema_Load(*grammarId, &schema, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
-        std::string ctxText = ctxJson ? *ctxJson : "{}";
-        AiJson ctx;
-        if (!AiJson_Parse(ctxText, &ctx, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
-        }
         LlmGrammar g;
-        if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
-            std::fprintf(stderr, "llmrun: %s\n", err.c_str());
-            return 1;
+        if (grammarFile) {
+            g = fileGrammar;
+        } else {
+            AiSchema schema;
+            if (!AiSchema_Load(*grammarId, &schema, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            std::string ctxText = ctxJson ? *ctxJson : "{}";
+            AiJson ctx;
+            if (!AiJson_Parse(ctxText, &ctx, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
+            if (!AiGrammar_Compile(schema, ctx, &g, &err)) {
+                std::fprintf(stderr, "llmrun: %s\n", err.c_str());
+                return 1;
+            }
         }
         GTrie trie;
         GMask_BuildTrie(tok, &trie);
@@ -202,7 +249,7 @@ int Gen(const std::string& path, const std::string& prompt, uint32_t maxNew, Llm
 }
 
 int Eval(const std::string& modelPath, const std::string* adapterPath, const std::string& casesPath,
-         size_t limit, const std::string& outDir, int threads) {
+         size_t limit, const std::string& outDir, int threads, bool uncheckedPrompt, const std::string* record) {
     std::vector<uint8_t> data;
     std::string err;
     if (!Rbm_ReadFile(modelPath.c_str(), &data, &err)) {
@@ -242,12 +289,78 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
         return 1;
     }
 
+    // --record: hash the cases file and validate the manifest line before any generation, so a bad
+    // entry/cases name fails without producing eval_results.jsonl.
+    std::string casesFile, casesSha256;
+    if (record != nullptr) {
+        casesFile = std::filesystem::path(casesPath).filename().string();
+        std::ifstream in(casesPath, std::ios::binary);
+        std::vector<char> bytes;
+        if (in) bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (!in) {
+            std::fprintf(stderr, "llmrun: cannot read cases file %s\n", casesPath.c_str());
+            return 1;
+        }
+        casesSha256 = Llm_Sha256Hex(bytes.data(), bytes.size());
+        if (record->empty() || record->find(' ') != std::string::npos) {
+            std::fprintf(stderr, "llmrun: --record entry path is empty or contains a space: %s\n", record->c_str());
+            return 1;
+        }
+        if (casesFile.empty() || casesFile.find(' ') != std::string::npos) {
+            std::fprintf(stderr, "llmrun: cases file name is empty or contains a space: %s\n", casesFile.c_str());
+            return 1;
+        }
+        AiEvalSummary probe;
+        probe.schemaRate = 1.0; probe.actRate = 1.0; probe.dealRate = 1.0; probe.mentionRate = 1.0; probe.injectionRate = 1.0;
+        probe.total = cases.size();
+        const std::string probeLine = AiManifest_EvalLine(probe, *record, casesFile, casesSha256);
+        if (probeLine.empty()) {
+            std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
+            return 1;
+        }
+        std::vector<AiManifestEval> parsed;
+        AiManifest_ParseEvalLines(probeLine, parsed);
+        if (parsed.size() != 1) {
+            std::fprintf(stderr, "llmrun: --record eval line would be dropped by the manifest parser: %s\n", record->c_str());
+            return 1;
+        }
+    }
+
+    {
+        const auto slurp = [](const std::string& path, std::string* out) {
+            std::ifstream in(path, std::ios::binary);
+            if (in) out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            return static_cast<bool>(in);
+        };
+        std::string probes, record, line;
+        slurp(kAiEvalProbePath, &probes);
+        const bool recorded = adapterPath != nullptr && slurp(*adapterPath + ".prompt.json", &record);
+        const bool ok = AiEval_CheckPrompt(eng.tok, cases, probes, adapterPath != nullptr ? &adiaData : nullptr,
+                                           recorded ? &record : nullptr, uncheckedPrompt, &line);
+        std::fprintf(stderr, "llmrun: prompt check: %s\n", line.c_str());
+        if (!ok) return 1;
+    }
+
     // Schema per case file: the first case that names one wins; trader-v1.jsonl names none (trade_reply).
     std::string schemaId = "trade_reply";
     for (const AiEvalCase& c : cases) if (!c.schema.empty()) { schemaId = c.schema; break; }
-    if (schemaId != "trade_reply" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    if (schemaId != "trade_reply" && schemaId != "trader_talk" && !AiSchema_Load(schemaId, &eng.schema, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
 
     const std::string outPath = outDir + "/eval_results.jsonl";
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(outDir, ec);
+        if (ec || !std::filesystem::is_directory(outDir, ec) || ec) {
+            std::fprintf(stderr, "llmrun: cannot create output directory %s\n", outDir.c_str());
+            return 1;
+        }
+        // Probe with "a": creates the file if missing, but does not truncate an existing one.
+        if (FILE* probe = std::fopen(outPath.c_str(), "a")) std::fclose(probe);
+        else {
+            std::fprintf(stderr, "llmrun: cannot open %s\n", outPath.c_str());
+            return 1;
+        }
+    }
     AiEvalRunOut run;
     if (threads <= 1) {
         if (!AiEval_RunToFile(eng, cases, outPath, &run, &err)) {
@@ -284,6 +397,14 @@ int Eval(const std::string& modelPath, const std::string* adapterPath, const std
         return 1;
     }
     std::printf("%s\n", AiEval_SummaryJson(run.summary).c_str());
+    if (record != nullptr) {
+        const std::string line = AiManifest_EvalLine(run.summary, *record, casesFile, casesSha256);
+        if (line.empty()) {
+            std::fprintf(stderr, "llmrun: --record eval line exceeds 511 characters\n");
+            return 1;
+        }
+        std::printf("%s\n", line.c_str());
+    }
     return 0;
 }
 
@@ -1299,6 +1420,427 @@ int Bench(const char* qname, int threads, int tokens) {
 
 }  // namespace
 
+namespace {
+// Mirrors EngineSplitPrefix (src/space/llm.cpp): a system-only encode of splitText is a prefix of `all`; a strict
+// prefix of the persona drops its two end tokens. The 16-token floor keeps short personas on the full path.
+bool GameTimingSplit(const LlmTokenizer& tok, const std::string& persona, const std::string& splitText,
+                     const std::vector<int32_t>& all, std::vector<int32_t>* prefixTokens, std::vector<int32_t>* rest) {
+    if (splitText.empty()) return false;
+    std::vector<LlmChatMessage> sys; sys.push_back({"system", splitText});
+    std::vector<int32_t> ids;
+    if (!Tok_ChatML(tok, sys, false, &ids, nullptr)) return false;
+    size_t len = ids.size();
+    if (splitText.size() < persona.size()) { if (ids.size() < 3) return false; len = ids.size() - 2; }
+    if (len < 16 || len > all.size()) return false;
+    if (!std::equal(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len), all.begin())) return false;
+    prefixTokens->assign(ids.begin(), ids.begin() + static_cast<ptrdiff_t>(len));
+    rest->assign(all.begin() + static_cast<ptrdiff_t>(len), all.end());
+    return true;
+}
+// Mirrors EnginePrefixKey with no adapter: same field order and FNV seed, so a prefix is never reused across models.
+uint64_t GameTimingKey(const LlmModel& m, uint64_t weightsHash, const std::vector<int32_t>& tokens) {
+    std::vector<uint8_t> buf;
+    auto append = [&buf](const void* p, size_t n) { const uint8_t* b = static_cast<const uint8_t*>(p); buf.insert(buf.end(), b, b + n); };
+    append(&m.id, sizeof(m.id)); append(&weightsHash, sizeof(weightsHash));
+    const uint64_t baseHash = 0ull; append(&baseHash, sizeof(baseHash));
+    const uint32_t rank = 0u; append(&rank, sizeof(rank));
+    const uint64_t adId = 0ull; append(&adId, sizeof(adId));
+    const uint32_t scaleBits = 0u; append(&scaleBits, sizeof(scaleBits));
+    const uint8_t quant = 0u; append(&quant, sizeof(quant));  // f32 prefixes only
+    for (int32_t t : tokens) { uint32_t u = static_cast<uint32_t>(t); append(&u, sizeof(u)); }
+    return Rbm_Fnv1a64(buf.data(), buf.size(), 1469598103934665603ull);
+}
+}  // namespace
+
+#ifdef _WIN32
+static uint64_t ResidentMib() { return 0; }  // no /proc/self/statm or sysconf on Windows
+#else
+static uint64_t ResidentMib() {
+    std::ifstream in("/proc/self/statm");
+    if (!in) return 0;
+    uint64_t total = 0, resident = 0;
+    if (!(in >> total >> resident)) return 0;
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) pageSize = 4096;  // fallback page size in bytes
+    return resident * static_cast<uint64_t>(pageSize) / (1024u * 1024u);
+}
+#endif
+
+// Times the game's trader talk path, base model only: llmrun links engine only, so src/space
+// Trader_PlanTalk/Trader_BuildTalkRequest cannot be called. This mirrors only the base-model request
+// (Trader_BuildTalkRequest minus the adapter fields) on engine APIs. One-shot turn 1, then, when
+// conv_kv is enabled, fresh ConvKv turns 1 and 2, each a fresh single-user-message request.
+int GameTiming(const std::string& path, size_t runs, bool dry, bool shortInputs = false) {
+    TraderTalkResult r;
+    // Short mode only: the byte-level fixture tokenizer makes every byte a token, so the real 200
+    // own-position ConvKv cap (kLlmConvKvLimit) only fits with a short persona and player lines.
+    r.action = "talk"; r.tier = "neutral"; r.tone = "plain";
+    if (shortInputs) {
+        r.name = "O"; r.trade = "t"; r.temper = "c"; r.speech = "p"; r.place = "m"; r.time = "a";
+    } else {
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+    }
+    r.sells = {"egg"}; r.buys = {"shears"};
+    const std::string sharedPrefix = Trader_TalkSharedPrefix();
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    const TraderTalkPrompt dryPrompt = Trader_BuildTalk(r, "What is your best price?");
+    if (dry) {
+        std::printf("game-timing dry base_only=1 prompt_chars=%zu shared_prefix_chars=%zu user_chars=%zu max_tokens=%u\n",
+                    dryPrompt.system.size(), sharedPrefix.size(), dryPrompt.user.size(), maxNew);
+        return 0;
+    }
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    const uint64_t weightsHash = Rbm_Fnv1a64(data.data(), data.size());
+    const char* poolEnv = getenv("RAYLIBGAME_LLM_ENGINE_POOL");
+    const bool usePool = poolEnv == nullptr || std::strcmp(poolEnv, "0") != 0;
+    LlmPool* pool = usePool ? Llm_SharedPool() : nullptr;
+    const LlmPath lp = pool != nullptr ? kLlmPathTwin : kLlmPathRef;
+    const char* convEnv = getenv("RAYLIBGAME_LLM_CONV_KV");
+    const bool convKv = convEnv != nullptr && std::strcmp(convEnv, "1") == 0;
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmSampler sampler; Samp_Seed(&sampler, 0);
+    LlmPrefixCache prefixes;
+    std::printf("game-timing base_only=1 inputs=%s conv_kv=%d pool=%d\n", shortInputs ? "short" : "game", convKv ? 1 : 0, pool != nullptr ? 1 : 0);
+    if (convKv) std::printf("resident_mib=%llu phase=before\n", static_cast<unsigned long long>(ResidentMib()));
+    auto prefixFor = [&](const std::string& persona, const std::vector<int32_t>& all,
+                         std::shared_ptr<const LlmKvPrefix>* prefix, std::vector<int32_t>* ids) -> bool {
+        *ids = all; prefix->reset();
+        const char* prefixEnv = getenv("RAYLIBGAME_LLM_PREFIX");
+        if (prefixEnv != nullptr && std::strcmp(prefixEnv, "0") == 0) return true;
+        std::vector<int32_t> prefixTokens;
+        bool split = false;
+        if (!sharedPrefix.empty() && persona.size() >= sharedPrefix.size() &&
+            persona.compare(0, sharedPrefix.size(), sharedPrefix) == 0)
+            split = GameTimingSplit(tok, persona, sharedPrefix, all, &prefixTokens, ids);
+        if (!split) split = GameTimingSplit(tok, persona, persona, all, &prefixTokens, ids);
+        if (!split) return true;
+        const uint64_t key = GameTimingKey(model, weightsHash, prefixTokens);
+        *prefix = prefixes.Find(key);
+        if (*prefix) return true;
+        auto pre = std::make_shared<LlmKvPrefix>();
+        if (!Llm_KvPrefixBuild(model, lp, nullptr, prefixTokens, pre.get())) {
+            std::fprintf(stderr, "llmrun: kv prefix build failed\n"); return false;
+        }
+        pre->key = key;
+        if (prefixTokens.size() <= 1024) *prefix = prefixes.Insert(pre);  // longer prefixes are used but never cached: memory cap
+        else *prefix = pre;
+        return true;
+    };
+    auto doRun = [&](const std::string& mode, int turn, size_t run, const std::string& line, ConvKv* conv, int convIdx) -> int {
+        Samp_Seed(&sampler, 0);  // fresh seed per request, as LlmEngineRun
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, line);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> ids;
+        std::shared_ptr<const LlmKvPrefix> prefix;
+        if (!prefixFor(prompt.system, all, &prefix, &ids)) return 1;
+        const uint32_t prefixLen = prefix ? prefix->len : 0u;
+        if (conv != nullptr) {
+            std::vector<int32_t> known;
+            if (!Tok_ChatML(tok, {{"system", prompt.system}}, false, &known, nullptr)) {
+                std::fprintf(stderr, "llmrun: system-only encode failed\n"); return 1;
+            }
+            if (!Llm_ConvKvPrefill(model, lp, conv, weightsHash, known, pool, nullptr, prefix)) {
+                std::fprintf(stderr, "llmrun: conv kv prefill failed\n"); return 1;
+            }
+        }
+        std::vector<int32_t> out; bool finished = false; size_t prefilled = 0; bool fallback = false;
+        bool first = false;
+        std::chrono::steady_clock::time_point tFirst;
+        const auto start = std::chrono::steady_clock::now();
+        std::function<void(uint32_t)> onToken = [&](uint32_t) { if (!first) { first = true; tFirst = std::chrono::steady_clock::now(); } };
+        const uint64_t poolWaitBefore = pool ? pool->WaitNs() : 0;
+        bool ok = false;
+        if (conv != nullptr && Llm_ConvKvFits(model, all.size(), prefixLen, maxNew)) {
+            try {
+                ok = Llm_GenerateMasked(model, lp, conv, weightsHash, all, maxNew, tok, *trie, g, &sampler,
+                                        &out, &finished, nullptr, pool, nullptr, prefix, &onToken, nullptr, &prefilled);
+            } catch (const std::bad_alloc&) { fallback = true; }
+            if (!ok && fallback) {
+                Samp_Seed(&sampler, 0); first = false;
+                ok = Llm_GenerateMasked(model, lp, ids, maxNew, tok, *trie, g, &sampler, &out, &finished,
+                                        nullptr, pool, nullptr, prefix, &onToken);
+                prefilled = ids.size();
+            }
+        } else {
+            if (conv != nullptr) fallback = true;
+            ok = Llm_GenerateMasked(model, lp, ids, maxNew, tok, *trie, g, &sampler, &out, &finished,
+                                    nullptr, pool, nullptr, prefix, &onToken);
+            prefilled = ids.size();
+        }
+        const auto end = std::chrono::steady_clock::now();
+        if (!first) tFirst = end;  // no token: whole run counts as prefill
+        const double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
+        const double prefillMs = std::chrono::duration<double, std::milli>(tFirst - start).count();
+        const double decodeMs = totalMs - prefillMs;
+        const double poolWaitMs = pool ? (pool->WaitNs() - poolWaitBefore) / 1e6 : 0.0;
+        const double tokS = prefillMs > 0.0 ? static_cast<double>(prefilled) / (prefillMs / 1000.0) : 0.0;
+        std::printf("game-timing mode=%s turn=%d run=%zu conv=%d prompt_tokens=%zu prefix_tokens=%u prefilled=%zu "
+                    "prefill_ms=%.3f prefill_tok_s=%.2f decode_ms=%.3f total_ms=%.3f generated=%zu finished=%d "
+                    "fallback=%d path=%s pool=%d queue_ms=%.3f pool_wait_ms=%.3f\n",
+                    fallback && mode == "conv" ? "one-shot" : mode.c_str(), turn, run, convIdx, all.size(), prefixLen,
+                    prefilled, prefillMs, tokS, decodeMs, totalMs, out.size(), finished ? 1 : 0, fallback ? 1 : 0,
+                    pool != nullptr ? "twin" : "ref", pool != nullptr ? 1 : 0, 0.0, poolWaitMs);
+        if (!ok) { std::fprintf(stderr, "llmrun: generation failed\n"); return 1; }
+        // Unfinished generation is a normal timed result: the line above prints finished=0.
+        return 0;
+    };
+    std::vector<ConvKv> keptConvs;  // kept alive for the whole run loop to measure resident growth
+    if (convKv) keptConvs.resize(2);
+    for (size_t run = 1; run <= runs; ++run) {
+        if (doRun("one-shot", 1, run, "What is your best price?", nullptr, -1) != 0) return 1;
+        if (convKv) {
+            for (ConvKv& conv : keptConvs) conv = ConvKv{};  // fresh turn 1 each run
+            const std::string convTurn1 = shortInputs ? "Hi?" : "What is your best price?";
+            const std::string convTurn2 = shortInputs ? "Ok?" : "What do you sell?";
+            for (size_t ci = 0; ci < keptConvs.size(); ++ci) {
+                ConvKv& conv = keptConvs[ci];
+                if (doRun("conv", 1, run, convTurn1, &conv, static_cast<int>(ci)) != 0) return 1;
+                if (doRun("conv", 2, run, convTurn2, &conv, static_cast<int>(ci)) != 0) return 1;
+            }
+        }
+    }
+    if (convKv) {
+        uint64_t keptBytes = 0;
+        for (const ConvKv& conv : keptConvs)
+            keptBytes += (conv.kv.k.size() + conv.kv.v.size()) * sizeof(float) +
+                         (conv.kv.kq.size() + conv.kv.vq.size()) * sizeof(LlmQ8Block);
+        std::printf("game-timing kept_kv_bytes=%llu convs=%zu\n", static_cast<unsigned long long>(keptBytes), keptConvs.size());
+    }
+    if (convKv) std::printf("resident_mib=%llu phase=after-two-convs\n", static_cast<unsigned long long>(ResidentMib()));
+    return 0;
+}
+
+// #3123: input lines are plain text, or JSON rows whose "line" string is the player's line.
+bool ReadPlayerLines(const std::string& linesPath, size_t limit, std::vector<std::string>* out) {
+    std::ifstream in(linesPath);
+    if (!in) { std::fprintf(stderr, "llmrun: cannot open %s\n", linesPath.c_str()); return false; }
+    std::string raw; size_t row = 0;
+    while (std::getline(in, raw)) {
+        if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+        if (raw.empty()) continue;
+        ++row;
+        if (raw.front() == '{') {
+            AiJson j; std::string err;
+            const AiJson* v = AiJson_Parse(raw, &j, &err) ? j.Get("line") : nullptr;
+            if (!v || v->kind != AiJson::Str) { std::fprintf(stderr, "llmrun: %s row %zu: JSON row without a \"line\" string\n", linesPath.c_str(), row); return false; }
+            out->push_back(v->s);
+        } else out->push_back(raw);
+        if (limit > 0 && out->size() >= limit) break;
+    }
+    return true;
+}
+
+// Measurement-only ref vs twin comparison: same prompt, same seed, no prefix, no conv.
+int TwinCompare(const std::string& path, const std::string& linesPath, size_t limit) {
+    std::vector<std::string> lines;
+    if (!ReadPlayerLines(linesPath, limit, &lines)) return 1;
+    TraderRecord trader;
+    trader.name = "Otto";
+    trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70; rel.tier = "neutral";
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    auto unquantized = [](const LlmMat& m) { return m.quant == kRbmF32 || m.quant == kRbmF16; };
+    bool hasUnquantized = unquantized(model.embd) || unquantized(model.head);
+    for (const LlmLayer& layer : model.layers)
+        hasUnquantized = hasUnquantized || unquantized(layer.q) || unquantized(layer.k) || unquantized(layer.v) || unquantized(layer.o) || unquantized(layer.gate) || unquantized(layer.up) || unquantized(layer.down);
+    if (hasUnquantized) { std::fprintf(stderr, "llmrun: twin-compare: unquantized F16/F32 weights present; refusing to compare unquantized weights\n"); return 1; }
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmPool* pool = Llm_SharedPool();
+    if (!pool) { std::fprintf(stderr, "llmrun: twin-compare: Llm_SharedPool() returned null (no pool threads); refusing to run the twin serially\n"); return 1; }
+    auto escape = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else out += c;
+        }
+        return out;
+    };
+    LlmSampler sampler;
+    bool anyFailed = false;
+    size_t nIdentical = 0, nSameMood = 0, nRefGrammar = 0, nTwinGrammar = 0, nRefOutcomeOk = 0, nTwinOutcomeOk = 0;
+    size_t nRefFinished = 0, nTwinFinished = 0;
+    double refMsTotal = 0.0, twinMsTotal = 0.0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "market"; r.time = "morning";
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> refOut, twinOut; bool refFinished = false, twinFinished = false;
+        double refMs = 0.0, twinMs = 0.0;
+        bool refOk = false, twinOk = false;
+        Samp_Seed(&sampler, 0);
+        auto t0 = std::chrono::steady_clock::now();
+        refOk = Llm_GenerateMasked(model, kLlmPathRef, all, maxNew, tok, *trie, g, &sampler, &refOut, &refFinished, nullptr, nullptr);
+        refMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        Samp_Seed(&sampler, 0);
+        t0 = std::chrono::steady_clock::now();
+        twinOk = Llm_GenerateMasked(model, kLlmPathTwin, all, maxNew, tok, *trie, g, &sampler, &twinOut, &twinFinished, nullptr, pool);
+        twinMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (!refOk || !twinOk || !refFinished || !twinFinished) {
+            if (!refOk) std::fprintf(stderr, "llmrun: twin-compare: i=%zu ref Llm_GenerateMasked failed\n", i);
+            if (!twinOk) std::fprintf(stderr, "llmrun: twin-compare: i=%zu twin Llm_GenerateMasked failed\n", i);
+            if (refOk && !refFinished) std::fprintf(stderr, "llmrun: twin-compare: i=%zu ref generation did not finish\n", i);
+            if (twinOk && !twinFinished) std::fprintf(stderr, "llmrun: twin-compare: i=%zu twin generation did not finish\n", i);
+            anyFailed = true;
+        }
+        if (!refOk) refFinished = false;
+        if (!twinOk) twinFinished = false;
+        const std::string refText = Tok_Decode(tok, refOut);
+        const std::string twinText = Tok_Decode(tok, twinOut);
+        const bool refGrammar = Gram_Matches(g, refText);
+        const bool twinGrammar = Gram_Matches(g, twinText);
+        std::string refWhy, twinWhy;
+        const std::string refOutcome = Trader_TalkReply(trader, r, lines[i], refText, &refWhy);
+        const std::string twinOutcome = Trader_TalkReply(trader, r, lines[i], twinText, &twinWhy);
+        const bool refOutcomeOk = refFinished && refWhy.empty();
+        const bool twinOutcomeOk = twinFinished && twinWhy.empty();
+        auto firstLine = [](const std::string& s) { size_t p = s.find('\n'); return p == std::string::npos ? s : s.substr(0, p); };
+        const bool sameMood = !refText.empty() && firstLine(refText) == firstLine(twinText);
+        const bool identical = refFinished && twinFinished && !refText.empty() && refText == twinText;
+        // First generation step where ref and twin chose different tokens, from the two
+        // runs above (no extra generation). Logit margins are not reported: Llm_GenerateMasked
+        // returns only token ids; the per-step logits stay local to DecodeMasked/Llm_MaskedPick
+        // in src/engine/llm/llm_forward.cpp, so margins would need a library change.
+        long firstDiffStep = -1;
+        int32_t firstDiffRef = -1, firstDiffTwin = -1;
+        const size_t common = std::min(refOut.size(), twinOut.size());
+        for (size_t k = 0; k < common; ++k) {
+            if (refOut[k] != twinOut[k]) { firstDiffStep = static_cast<long>(k); firstDiffRef = refOut[k]; firstDiffTwin = twinOut[k]; break; }
+        }
+        if (firstDiffStep < 0 && refOut.size() != twinOut.size()) {
+            firstDiffStep = static_cast<long>(common);
+            if (common < refOut.size()) firstDiffRef = refOut[common];
+            if (common < twinOut.size()) firstDiffTwin = twinOut[common];
+        }
+        if (identical) { firstDiffStep = -1; firstDiffRef = -1; firstDiffTwin = -1; }
+        const std::string firstDiffRefText = firstDiffRef >= 0 ? Tok_Decode(tok, {firstDiffRef}) : std::string();
+        const std::string firstDiffTwinText = firstDiffTwin >= 0 ? Tok_Decode(tok, {firstDiffTwin}) : std::string();
+        if (identical) ++nIdentical;
+        if (sameMood) ++nSameMood;
+        if (refGrammar) ++nRefGrammar;
+        if (twinGrammar) ++nTwinGrammar;
+        if (refOutcomeOk) ++nRefOutcomeOk;
+        if (twinOutcomeOk) ++nTwinOutcomeOk;
+        if (refFinished) ++nRefFinished;
+        if (twinFinished) ++nTwinFinished;
+        refMsTotal += refMs; twinMsTotal += twinMs;
+        std::printf("twin-compare i=%zu ref_ms=%.3f twin_ms=%.3f identical=%d same_mood=%d ref_finished=%d twin_finished=%d ref_grammar_ok=%d twin_grammar_ok=%d ref_outcome_ok=%d twin_outcome_ok=%d action=%s good=%s count=%d price=%d first_diff_step=%ld first_diff_ref=%d first_diff_twin=%d first_diff_ref_text=\"%s\" first_diff_twin_text=\"%s\" ref_outcome=\"%s\" twin_outcome=\"%s\" ref=\"%s\" twin=\"%s\"\n",
+                    i, refMs, twinMs, identical ? 1 : 0, sameMood ? 1 : 0, refFinished ? 1 : 0, twinFinished ? 1 : 0,
+                    refGrammar ? 1 : 0, twinGrammar ? 1 : 0, refOutcomeOk ? 1 : 0, twinOutcomeOk ? 1 : 0,
+                    r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    firstDiffStep, firstDiffRef, firstDiffTwin,
+                    escape(firstDiffRefText).c_str(), escape(firstDiffTwinText).c_str(),
+                    escape(refOutcome).c_str(), escape(twinOutcome).c_str(),
+                    escape(refText).c_str(), escape(twinText).c_str());
+    }
+    std::printf("twin-compare summary n=%zu identical=%zu same_mood=%zu ref_grammar_ok=%zu twin_grammar_ok=%zu ref_outcome_ok=%zu twin_outcome_ok=%zu ref_finished=%zu twin_finished=%zu ref_ms_total=%.3f twin_ms_total=%.3f\n",
+                lines.size(), nIdentical, nSameMood, nRefGrammar, nTwinGrammar, nRefOutcomeOk, nTwinOutcomeOk, nRefFinished, nTwinFinished, refMsTotal, twinMsTotal);
+    return anyFailed ? 1 : 0;
+}
+
+int TraderExamples(const std::string& path, const std::string& linesPath, size_t limit) {
+    std::vector<std::string> lines;
+    if (!ReadPlayerLines(linesPath, limit, &lines)) return 1;
+    TraderRecord trader;
+    trader.name = "Otto";
+    trader.stock = {{"egg", 120, 32, false}, {"shears", 200, 4, true}};
+    TradeRel rel = TradeRel_Outer();
+    rel.payOpenPct = 135; rel.payBestPct = 125; rel.receiveOpenPct = 65; rel.receiveBestPct = 70; rel.tier = "neutral";
+    const uint32_t maxNew = kTraderTalkMaxTokens;
+    const std::string grammar = AiGrammar_TalkText();
+    const bool emptyThink = kTraderTalkThinkBlock;
+    std::vector<uint8_t> data; std::string err;
+    if (!Rbm_ReadFile(path.c_str(), &data, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    RbmFile f; if (!Rbm_Parse(data.data(), data.size(), true, &f, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmTokenizer tok; if (!Tok_Load(f, &tok, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmModel model; if (!Llm_ModelLoad(f, &model, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    LlmGrammar g;
+    if (!Gram_CompileText(grammar, "root", &g, &err)) { std::fprintf(stderr, "llmrun: %s\n", err.c_str()); return 1; }
+    std::shared_ptr<const GTrie> trie = GMask_TrieCached(tok);
+    LlmSampler sampler;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        TraderTalkResult r = Trader_PlanTalk(trader, lines[i], rel);
+        r.name = "Otto"; r.trade = "trader"; r.temper = "calm"; r.speech = "plain"; r.place = "the market"; r.time = "day 1, morning";
+        const TraderTalkPrompt prompt = Trader_BuildTalk(r, lines[i]);
+        std::vector<int32_t> all; std::string e;
+        if (!Tok_ChatML(tok, {{"system", prompt.system}, {"user", prompt.user}}, true, &all, &e)) {
+            std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1;
+        }
+        if (emptyThink && !Trader_AppendEmptyThink(tok, &all, &e)) { std::fprintf(stderr, "llmrun: %s\n", e.c_str()); return 1; }
+        const uint32_t cap = static_cast<uint32_t>(std::min(model.ctx, 4096u));
+        if (all.size() > cap) { std::fprintf(stderr, "llmrun: prompt too long: %zu tokens > %u\n", all.size(), cap); return 1; }
+        if (all.size() + maxNew > cap) { std::fprintf(stderr, "llmrun: prompt plus maxNew exceeds context\n"); return 1; }
+        std::vector<int32_t> out; bool finished = false;
+        Samp_Seed(&sampler, 0);
+        const bool ok = Llm_GenerateMasked(model, kLlmPathRef, all, maxNew, tok, *trie, g, &sampler, &out, &finished, nullptr, nullptr);
+        std::string modelText, why;
+        if (!ok || !finished) { modelText = ""; why = "no reply"; }
+        else { modelText = Tok_Decode(tok, out); why = ""; }
+        const std::string reply = Trader_TalkReply(trader, r, lines[i], modelText, &why);
+        const std::string speech = Trader_PartialSpeech(reply);
+        // fallback means no model clause survived validation into the shown speech
+        auto clauses = [](const std::string& text) {
+            std::vector<std::string> out;
+            size_t start = 0;
+            while (true) {
+                const size_t sep = text.find('|', start);
+                const std::string part = text.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+                if (!part.empty()) out.push_back(part);
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+            return out;
+        };
+        const std::vector<std::string> modelClauses = clauses(Trader_PartialSpeech(modelText));
+        const std::vector<std::string> speechClauses = clauses(speech);
+        bool anyCommon = false;
+        for (const std::string& m : modelClauses)
+            for (const std::string& s : speechClauses)
+                if (m == s) anyCommon = true;
+        const bool fallback = !anyCommon;
+        std::printf("--- %zu ---\nplayer: %s\nplan: action=%s good=%s count=%d price=%d\nfallback: %s\n",
+                    i + 1, lines[i].c_str(), r.action.c_str(), r.good.empty() ? "-" : r.good.c_str(), r.count, r.price,
+                    fallback ? "yes" : "no");
+        if (!why.empty()) std::printf("why: %s\n", why.c_str());
+        std::printf("reply:\n%s\ninternal:\n%smodel:\n%s", speech.c_str(), reply.c_str(), modelText.c_str());
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         Usage();
@@ -1319,11 +1861,15 @@ int main(int argc, char** argv) {
         }
         uint32_t maxNew = 32;
         size_t threads = 1;
+        bool parseSpecial = false;
         LlmPath lp = kLlmPathTwin;
         const std::string* grammarId = nullptr;
         const std::string* ctxJson = nullptr;
+        const std::string* grammarFile = nullptr;
         std::string grammarIdStore;
+        std::string grammarFileStore;
         std::string ctxJsonStore;
+        int positional = 0;
 
         int i = 4;
         while (i < argc) {
@@ -1331,6 +1877,11 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 grammarIdStore = argv[i + 1];
                 grammarId = &grammarIdStore;
+                i += 2;
+            } else if (std::strcmp(argv[i], "--grammar-file") == 0) {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                grammarFileStore = argv[i + 1];
+                grammarFile = &grammarFileStore;
                 i += 2;
             } else if (std::strcmp(argv[i], "--ctx") == 0) {
                 if (i + 1 >= argc) { Usage(); return 2; }
@@ -1343,23 +1894,32 @@ int main(int argc, char** argv) {
                 if (!ParseSize(argv[i + 1], &t) || t == 0) { Usage(); return 2; }
                 threads = t;
                 i += 2;
+            } else if (std::strcmp(argv[i], "--special") == 0) {
+                parseSpecial = true;
+                ++i;
             } else {
-                // Positional args: maxNew then path (ref|twin)
-                if (i == 4) {
+                // Positional args: maxNew then path (ref|twin), counted so options can
+                // appear in any position without shifting them.
+                if (positional == 0) {
                     size_t sz = 0;
                     if (!ParseSize(argv[i], &sz)) { Usage(); return 2; }
                     maxNew = static_cast<uint32_t>(sz);
-                } else if (i == 5) {
+                } else if (positional == 1) {
                     if (std::strcmp(argv[i], "ref") == 0) lp = kLlmPathRef;
                     else if (std::strcmp(argv[i], "twin") == 0) lp = kLlmPathTwin;
                     else { Usage(); return 2; }
                 } else {
                     Usage(); return 2;
                 }
+                ++positional;
                 ++i;
             }
         }
-        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads);
+        if (grammarId && grammarFile) {
+            std::fprintf(stderr, "llmrun: --grammar and --grammar-file are mutually exclusive\n");
+            return 2;
+        }
+        return Gen(argv[2], argv[3], maxNew, lp, grammarId, ctxJson, threads, parseSpecial, grammarFile);
     }
     if (cmd == "tokenize") {
         if (argc != 4 && argc != 5) {
@@ -1585,6 +2145,50 @@ int main(int argc, char** argv) {
 
         return DecBench(argv[2], argv[3], tokens, promptTokens, mask, runs, ctxJson, threads, prefillMode, adapterPath);
     }
+    if (cmd == "game-timing") {
+        if (argc >= 3 && std::strcmp(argv[2], "--dry") == 0) {
+            if (argc != 3) { Usage(); return 2; }
+            return GameTiming("", 1, true);
+        }
+        if (argc < 3) { Usage(); return 2; }
+        size_t runs = 1;
+        bool shortInputs = false;
+        int i = 3;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--runs") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &runs)) { Usage(); return 2; }
+                i += 2;
+            } else if (std::strcmp(argv[i], "--short-inputs") == 0) {
+                shortInputs = true;
+                i += 1;
+            } else { Usage(); return 2; }
+        }
+        return GameTiming(argv[2], runs, false, shortInputs);
+    }
+    if (cmd == "twin-compare") {
+        if (argc < 4) { Usage(); return 2; }
+        size_t limit = 0;
+        int i = 4;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--limit") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else { Usage(); return 2; }
+        }
+        return TwinCompare(argv[2], argv[3], limit);
+    }
+    if (cmd == "trader-examples") {
+        if (argc < 4) { Usage(); return 2; }
+        size_t limit = 5;
+        int i = 4;
+        while (i < argc) {
+            if (std::strcmp(argv[i], "--limit") == 0) {
+                if (i + 1 >= argc || !ParseSize(argv[i + 1], &limit)) { Usage(); return 2; }
+                i += 2;
+            } else { Usage(); return 2; }
+        }
+        return TraderExamples(argv[2], argv[3], limit);
+    }
     if (cmd == "serve-bench") {
         if (argc < 3) { Usage(); return 2; }
         uint32_t requests = 2, maxNew = 8, promptTokens = 32;
@@ -1608,11 +2212,19 @@ int main(int argc, char** argv) {
         size_t limit = 0;
         std::string outDir = ".";
         int threads = 1;
+        bool uncheckedPrompt = false;
+        const std::string* record = nullptr;
+        std::string recordStore;
 
         int i = 3;
         while (i < argc) {
             const std::string arg = argv[i];
-            if (arg == "--adapter") {
+            if (arg == "--prompt-check") {
+                i += 1;
+            } else if (arg == "--unchecked-prompt") {
+                uncheckedPrompt = true;
+                i += 1;
+            } else if (arg == "--adapter") {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 adapterStore = argv[i + 1];
                 adapterPath = &adapterStore;
@@ -1629,6 +2241,11 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 outDir = argv[i + 1];
                 i += 2;
+            } else if (arg == "--record") {
+                if (i + 1 >= argc) { Usage(); return 2; }
+                recordStore = argv[i + 1];
+                record = &recordStore;
+                i += 2;
             } else if (arg == "--threads") {
                 if (i + 1 >= argc) { Usage(); return 2; }
                 const int v = std::atoi(argv[i + 1]);
@@ -1641,7 +2258,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads);
+        return Eval(modelPath, adapterPath, casesPath, limit, outDir, threads, uncheckedPrompt, record);
     }
     Usage();
     return 2;

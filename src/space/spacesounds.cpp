@@ -43,6 +43,7 @@ namespace {
         { 0.25f,  0.55f,  1.0f }, // rocket (GUESS)
         { 0.125f, 0.275f, 1.6f }, // ship (GUESS)
     };
+    SpaceEngineMix gAsked[2];    // what the last SpaceSound_Engines call asked of each loop
 }
 
 const char* SpaceSound_Name(SpaceCue c) { return (int)c < (int)SpaceCue::Count ? kCues[(int)c].name : "?"; }
@@ -67,12 +68,15 @@ SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level) {
     return { true, q.low + q.range * std::min(level, 1.0f), q.pitch };
 }
 
+SpaceEngineMix SpaceSound_EngineAsked(SpaceEngine engine) { return gAsked[(int)engine]; }
+
 void SpaceSound_Engines(float rocketLevel, float shipLevel) {
+    gAsked[0] = SpaceSound_EngineMix(SpaceEngine::Rocket, rocketLevel);
+    gAsked[1] = SpaceSound_EngineMix(SpaceEngine::Ship, shipLevel);
     if (!Audio_V2()) return;
     static int emitters[2] = { -1, -1 };
-    const float levels[2] = { rocketLevel, shipLevel };
     for (int i = 0; i < 2; ++i) {
-        const SpaceEngineMix mix = SpaceSound_EngineMix((SpaceEngine)i, levels[i]);
+        const SpaceEngineMix mix = gAsked[i];
         if (emitters[i] < 0) {
             if (!mix.playing) continue;
             // Centred: the listener is aboard. The listener's muffle (vacuum) applies to it as to every sound.

@@ -359,12 +359,35 @@ static int ParseTerrainAniso(const char* v) {
     return n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
 }
 
+static int gAnisoSetting = 8;      // (#5604) Settings > Ground filtering
+static TextureArray gLoadedLayers; // the arrays a changed setting is applied to
+
+int TerrainLayers_Aniso() {
+    static const char* const env = std::getenv("RAYLIBGAME_TERRAIN_ANISO"); // read once
+    return env ? ParseTerrainAniso(env) : gAnisoSetting;
+}
+
+static void ApplyTerrainAniso(unsigned int id) {
+    if (!id || !glad_glBindTexture || !glad_glTexParameterf || !GL_Caps().anisotropic) return; // only where supported (#286)
+    glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, id);
+    glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, std::min((float)TerrainLayers_Aniso(), GL_Caps().maxAnisotropy));
+    glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, 0);
+}
+
+void TerrainLayers_SetAniso(int setting) {
+    setting = setting >= 8 ? 8 : setting >= 4 ? 4 : setting >= 2 ? 2 : 1;
+    if (setting == gAnisoSetting) return;
+    gAnisoSetting = setting;
+    ApplyTerrainAniso(gLoadedLayers.id);
+    ApplyTerrainAniso(gLoadedLayers.detailId);
+}
+
 TextureArray LoadTerrainLayers(int size) {
     TextureArray t;
     if (!glad_glTexImage3D || !glad_glGenTextures) { LOG_WARN("Terrain", "texture arrays unavailable\n"); return t; }
     t.size = size;
     t.layers = LayerCount;
-    static const int anisoSetting = ParseTerrainAniso(std::getenv("RAYLIBGAME_TERRAIN_ANISO")); // read once
+    const int anisoSetting = TerrainLayers_Aniso();
     const float aniso = std::min((float)anisoSetting, GL_Caps().maxAnisotropy);
     glad_glGenTextures(1, &t.id);
     glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, t.id);
@@ -409,10 +432,12 @@ TextureArray LoadTerrainLayers(int size) {
     glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, 0);
     LOG_INFO("Terrain", "%d terrain layers (%dx%d) in texture array %u, detail maps %u, aniso setting %d (%.0f ms)\n", LayerCount, size, size, t.id, t.detailId,
                 anisoSetting, (GetTime() - t0) * 1000.0);
+    gLoadedLayers = t;
     return t;
 }
 
 void UnloadTextureArray(TextureArray& t) {
+    if (t.id == gLoadedLayers.id) gLoadedLayers = TextureArray{};
     if (t.id && glad_glDeleteTextures) glad_glDeleteTextures(1, &t.id);
     if (t.detailId && glad_glDeleteTextures) glad_glDeleteTextures(1, &t.detailId);
     t = TextureArray{};

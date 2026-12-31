@@ -1,5 +1,5 @@
 // civ/trader-barter (#3781, trader v0 part 3): the caravan's barter logic end to end in a sandbox world. The player sells eggs and
-// buys stone through the barter panel's functions (BarterUI_Sell / BarterUI_Buy): inventory, copper ledger, caravan stock and the
+// buys stone through the barter panel's functions (BarterUI_Sell / BarterUI_Buy): inventory, wallet, caravan stock and the
 // trade counter all move; then the caravan's save text, written and read back mid-visit, keeps the visit, the stock and the counter.
 // The panel's drawing is not checked here.
 #include "scenario.h"
@@ -25,13 +25,13 @@ SCENARIO("civ/trader-barter") {
         c.check("selling 4 eggs works", BarterUI_Sell("egg", 4), BarterUI_LastReason());
         c.check("the eggs left the inventory", inventory.count("egg") == 1);
         c.check("the caravan holds 20 eggs", Caravan_StockOf("egg") == 20);
-        c.check("the ledger got 24 copper", BarterUI_Copper() == 24, std::to_string(BarterUI_Copper()));
+        c.check("the wallet got 240 copper", BarterUI_Copper() == 240, std::to_string(BarterUI_Copper()));
         c.check("buying 5 stone works", BarterUI_Buy("stone", 5), BarterUI_LastReason());
         c.check("the stone is in the inventory", inventory.count("stone") == 5);
         c.check("the caravan holds 15 stone", Caravan_StockOf("stone") == 15);
-        c.check("the ledger paid 20 copper", BarterUI_Copper() == 4, std::to_string(BarterUI_Copper()));
+        c.check("the wallet paid 20 copper", BarterUI_Copper() == 220, std::to_string(BarterUI_Copper()));
         c.check("two trades completed", Caravan_TradesCompleted() == 2, std::to_string(Caravan_TradesCompleted()));
-        c.check("a buy beyond the ledger is refused", !BarterUI_Buy("stone", 2) && BarterUI_LastReason() == "not enough copper");
+        c.check("a buy beyond the wallet is refused", !BarterUI_Buy("egg", 2) && BarterUI_LastReason() == "not enough copper");
         c.check("the refusal moved nothing", inventory.count("stone") == 5 && Caravan_StockOf("stone") == 15 && Caravan_TradesCompleted() == 2);
         return true;
     });

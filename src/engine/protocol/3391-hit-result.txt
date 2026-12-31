@@ -1,0 +1,2 @@
+HitResult (NetMsg 86, #3391): the amounts a joined player's own hit on a creature dealt, their types, the source and the
+crit and resisted flags, sent by the server to the attacking player.

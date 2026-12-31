@@ -300,10 +300,18 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "cn_twohandpunish") ok = num(c.cn.twoHandPunish);
         else if (k == "cn_shieldcircle") ok = num(c.cn.shieldCircle);
         else if (k == "cn_shieldheavy") ok = num(c.cn.shieldHeavy);
+        else if (k == "cn_aimclose") ok = num(c.cn.aimClose);
+        else if (k == "cn_aimcircle") ok = num(c.cn.aimCircle);
+        else if (k == "cn_aimback") ok = num(c.cn.aimBack);
         else if (k == "heavywind") ok = num(c.heavyWind);
         else if (k == "heavydamage") ok = num(c.heavyDamage);
         else if (k == "feintgap") ok = num(c.feintGap);
         else if (k == "knock") ok = num(c.knockback);
+        else if (k == "charge") ok = num(c.charge); // (#3250)
+        else if (k == "chargemin") ok = num(c.chargeMin);
+        else if (k == "chargewind") ok = num(c.chargeWindUp);
+        else if (k == "chargespeed") ok = num(c.chargeSpeed) && c.chargeSpeed > 0.0f;
+        else if (k == "chargecooldown") ok = num(c.chargeCooldown);
         else if (k == "poise") ok = num(c.poise);
         else if (k == "parry_resist") c.parryResist = v == "1" || v == "yes";
         else if (k == "bite") c.bite = v == "1" || v == "yes";
@@ -654,8 +662,8 @@ void Noise_Clear() { gNoise.clear(); }
 
 // ---- The brain ----
 const char* Mood_Name(Mood m) {
-    static const char* n[] = { "idle", "wander", "alert", "chase", "attack", "retreat", "flee", "sleep" };
-    return n[std::clamp((int)m, 0, 7)];
+    static const char* n[] = { "idle", "wander", "alert", "chase", "attack", "retreat", "flee", "sleep", "warn", "withdraw" };
+    return n[std::clamp((int)m, 0, 9)];
 }
 
 const char* Squad_RoleName(SquadRole r) { static const char* n[] = { "none", "thrower", "front", "flanker" }; return n[std::clamp((int)r, 0, 3)]; }
@@ -809,6 +817,14 @@ static BrainOut Brain_Moves(BrainState& s, const CreatureSpec& c, const BrainInp
 static constexpr double kTargetMemFresh = 25.0;  // s a last-seen place stays worth walking to
 static constexpr double kTargetMemSearch = 20.0; // s it searches there before giving up
 
+// (#3690) Adds the player to the warned ones: false when already there, or the list is full (no further warnings).
+static bool Warned_Add(BrainState& s, uint64_t id) {
+    uint64_t* end = s.warnedIds + s.warnedN;
+    if (s.warnedN >= (int)std::size(s.warnedIds) || std::find(s.warnedIds, end, id) != end) return false;
+    *end = id; ++s.warnedN;
+    return true;
+}
+
 BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, float dt) {
     BrainOut o;
     const FactionTable& ft = Factions();
@@ -829,6 +845,11 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
             s.timer = 5.0f; s.goal = in.hurtFrom; Motor_Cancel(s.motor);
         } else { s.angryUntil = in.now + c.angryTime; s.angryAt = in.hurtBy; }
     }
+    if (in.cave && in.hurt) { // (#3690) hit: no more warning, and a withdrawing one stands its ground
+        s.warnUntil = -1.0;
+        if (in.hurtBy & kPlayerSource) Warned_Add(s, in.hurtBy);
+        if (in.withdraw) s.corneredUntil = in.now + WarnTune::kCornered;
+    }
     // Fleeing or retreating: away from what it runs from until the timer runs out (no attacks meanwhile).
     if ((s.mood == Mood::Flee || s.mood == Mood::Retreat) && s.timer > 0.0f) {
         s.timer -= dt;
@@ -843,6 +864,16 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
             o.mood = s.mood; o.move = true; o.away = true; o.goal = p.pos; o.speed = 1.0f;
             return o;
         }
+    if (in.withdraw && in.now >= s.corneredUntil) { // (#3690) the menace cap: home, and the fight is forgotten
+        s.mood = o.mood = Mood::Withdraw;
+        s.target = 0; s.tmem = TargetMemory{}; s.mem = FightMemory{}; s.move = MoveKind::Approach; s.heavy = false;
+        s.warnedN = 0; s.warnUntil = -1.0; s.angryUntil = -1.0;
+        Motor_Cancel(s.motor);
+        const float dx = in.home.x - in.self.x, dy = in.home.y - in.self.y, dz = in.home.z - in.self.z;
+        o.move = dx * dx + dy * dy + dz * dz > 4.0f; // there within 2 m
+        o.goal = in.home; o.speed = 1.0f;
+        return o;
+    }
     // A target: the nearest it is hostile to (a predator by its range; a territorial one when it comes near and is seen;
     // defensive and territorial ones also whoever hit it, while angry), within its chase range. Never on peaceful.
     const Percept* best = nullptr;
@@ -886,6 +917,20 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         s.tmem.id = best->id;
         if (best->seen) { s.tmem.lastSeen = best->pos; s.tmem.lastSeenAt = in.now; s.tmem.has = true; } // heard only: no place to walk to
         if (best->heard) s.tmem.lastHeardAt = in.now;
+    }
+    if (in.cave) { // (#3690) it warns a player before the first attack
+        if (in.now - s.targetAt > WarnTune::kForget && !in.hurt) { s.warnedN = 0; s.warnUntil = -1.0; }
+        s.targetAt = in.now;
+        // Each player gets one: a new one (re)starts the warning, switching back to a warned one does not.
+        if ((best->id & kPlayerSource) && best->dist <= WarnTune::kRange && Warned_Add(s, best->id)) {
+            s.warnUntil = in.now + WarnTune::kWarnFor; o.warnStarted = true;
+        }
+        if ((best->id & kPlayerSource) && in.now < s.warnUntil) { // backing off does not end it
+            Motor_Cancel(s.motor);
+            s.mood = o.mood = Mood::Warn;
+            o.goal = best->pos;
+            return o;
+        }
     }
     if (Creature_HasMoves(c)) return Brain_Moves(s, c, in, dt, *best, o);
     if (best->dist < c.reach) {
@@ -1197,6 +1242,11 @@ void Move_Weights(const CreatureSpec& c, const FightMemory& m, float dist, bool 
             if (sn->winded) {
                 mul(MoveKind::Light, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
                 mul(MoveKind::Heavy, mix(c.cn.windedAttack), "cn_windedattack", "target winded");
+            }
+            if (sn->aiming) { // (#3284) a ranged weapon is up: close in off its line (weights of moves not on offer stay 0)
+                mul(MoveKind::Approach, mix(c.cn.aimClose), "cn_aimclose", "target aiming: close in");
+                mul(MoveKind::Circle, mix(c.cn.aimCircle), "cn_aimcircle", "target aiming: sidestep");
+                mul(MoveKind::BackOff, mix(c.cn.aimBack), "cn_aimback", "target aiming: give no range");
             }
             if (sn->weaponReach > 0.0f && dist < sn->weaponReach && dist >= c.reach) { // its weapon reaches, ours does not
                 mul(MoveKind::BackOff, mix(c.cn.outreachBack), "cn_outreachback", "target outreaches us");
@@ -1719,6 +1769,32 @@ TEST(Creatures, MindCapsPersonalityKnob) {
         EXPECT_NEAR(w[(int)MoveKind::Light], want[r], 1e-4f) << rows[r];
         Move_Weights(c, mem, 0.5f, true, 100.0, w, nullptr, &kn); // nothing seen: the knob alone changes nothing
         EXPECT_FLOAT_EQ(w[(int)MoveKind::Light], 1.0f) << rows[r];
+    }
+}
+
+// (#3284) A target that draws or aims: cunning minds close in and sidestep, beasts and instinct minds sense nothing.
+TEST(Creatures, AimingTargetShiftsWeights) {
+    auto weights = [](const char* row, bool aiming, float out[(int)MoveKind::Count]) {
+        const CreatureSpec c = MindRow(row);
+        Senses s; s.known = true; s.aiming = aiming;
+        s = Mind_Senses(c.mind, s);
+        FightMemory mem; mem.lastSwing = 100.0;
+        Move_Weights(c, mem, 2.0f, true, 100.0, out, &s); // past reach 1.6, inside the circle and back-off ranges
+    };
+    float off[(int)MoveKind::Count], on[(int)MoveKind::Count];
+    for (const char* row : { "cunning=1 mind=cunning1", "cunning=1 mind=cunning2 cn_aimclose=3" }) {
+        weights(row, false, off);
+        weights(row, true, on);
+        const float cap = Mind_EffCunningCap(MindRow(row));
+        const float close = MindRow(row).cn.aimClose;
+        EXPECT_NEAR(on[(int)MoveKind::Approach] / off[(int)MoveKind::Approach], 1.0f + cap * (close - 1.0f), 1e-4f) << row;
+        EXPECT_NEAR(on[(int)MoveKind::Circle] / off[(int)MoveKind::Circle], 1.0f + cap * 0.6f, 1e-4f) << row;
+        EXPECT_NEAR(on[(int)MoveKind::BackOff] / off[(int)MoveKind::BackOff], 1.0f - cap * 0.5f, 1e-4f) << row;
+    }
+    for (const char* row : { "cunning=1 mind=beast", "cunning=1 mind=instinct" }) {
+        weights(row, false, off);
+        weights(row, true, on);
+        for (int i = 0; i < (int)MoveKind::Count; ++i) EXPECT_FLOAT_EQ(on[i], off[i]) << row << " move " << i;
     }
 }
 
