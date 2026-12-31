@@ -117,7 +117,7 @@ Shaders in `resources/` hot-reload when saved.
   milk (bucket) or eggs, LMB attacks (meat, hide, feathers). Holding an animal's food (select its hotbar slot)
   draws it to you within 16 m, wild ones too. Animals show as dots on the minimap. Raw meat cooks in a campfire.
   Animals are saved. Threats (not on peaceful): thornbacks (territorial) charge within 12 m; after dark, dusk stalkers
-  come out 45-60 m away and hunt you, keep 14 m from a campfire (one within 10 m keeps you safe) and leave at dawn.
+  come out 85-95 m away and hunt you, keep 14 m from a campfire (one within 10 m keeps you safe) and leave at dawn.
   No hostile herds within 500 m of the start.
 - **Vacuum and rocket damage** (plan 3, M18): only the explorer suit is rated for vacuum (space, the moon, ring
   rocks; `suits.txt`); in another suit vacuum is survivable for 60 s, then costs 4 health a second (a HUD countdown).

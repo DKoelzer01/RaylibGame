@@ -3,23 +3,31 @@
 #include "inventory.h"
 #include "net.h"
 #include "netclient.h"
+#include "survival.h"
+#include "trader_purse.h"
+#include "trader_rel.h"
+#include "uicues.h"
+#include "world.h"
 #include "imgui.h"
+#include <algorithm>
 #include <string>
 #include <vector>
 
 namespace {
-    int64_t copperLedger = 0;
     std::string lastReason;
     uint32_t nextReq = 0; // (#3781) a joined player's request counter: the host refuses one it has seen
     NetClient* JoinedClient() { return gNetRole == NetRole::Client && gNetClient && gNetClient->state == NetClient::State::Joined ? gNetClient : nullptr; }
 
-    bool Refuse(std::string* why, const char* text) { if (why) *why = text; return false; }
+    bool Refuse(std::string* why, const std::string& text) { if (why) *why = text; return false; }
+    TradePurse& CaravanPurse() { return TradePurse_Get(kCaravanPurseId, TradeRel_Day(WorldTime())); }
 }
 
-// Every refusal comes before any state moves: the caravan's stock, the counter, the ledger and the inventory.
-// Shared by the local player (BarterUI_Buy/Sell) and the host's joined players (their own inventory and ledger).
-bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why) {
+// Every refusal comes before any state moves: the caravan's stock, the counter, the wallet, the purse and the inventory.
+// Shared by the local player (BarterUI_Buy/Sell) and the host's joined players (their own inventory and wallet).
+bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, int qty, bool playerBuys, std::string* why,
+                    int64_t* filled) {
     if (why) why->clear();
+    if (filled) *filled = 0;
     if (qty < 1) return Refuse(why, "bad quantity");
     const TradeGoodsEntry* entry = nullptr;
     const std::vector<TradeGoodsEntry> goods = Caravan_Goods();
@@ -31,15 +39,25 @@ bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, in
         // (#3781) Inventory::add drops what does not fit: refuse first so a full inventory pays nothing.
         // Probe on a copy: no capacity API is public, and the probe must not move the real inventory.
         Inventory probe = inv;
+        probe.journal = false; probe.onAdded = nullptr; ++probe.muted; // (nothing hears of the probe)
         if (probe.addAmount(item, qty) > 0.0) return Refuse(why, "no room");
     } else if (inv.count(item) < qty) {
         return Refuse(why, "you do not have that many");
+    }
+    // (#5643) The caravan buys only as many as its purse pays for.
+    TradePurse& purse = CaravanPurse();
+    const int64_t unit = playerBuys ? entry->buyCopper : TradeGoods_SellCopper(*entry);
+    if (!playerBuys && unit > 0) {
+        qty = (int)std::min<int64_t>(qty, purse.left / unit);
+        if (qty < 1) return Refuse(why, "trader has only " + std::to_string(purse.left) + " copper left");
     }
     // nullptr playerItems: the inventory moves below.
     TradeGoodsResult r = Caravan_Deal(&copper, nullptr, playerBuys ? "sell" : "buy", item, qty);
     if (!r.ok) { if (why) *why = r.reason; return false; }
     if (playerBuys) inv.add(item, (int)r.qty);
     else inv.remove(item, (int)r.qty);
+    purse.left = playerBuys ? std::min(purse.max, purse.left + unit * r.qty) : purse.left - unit * r.qty;
+    if (filled) *filled = r.qty;
     return true;
 }
 
@@ -52,24 +70,33 @@ bool BarterUI_Request(NetClient& c, const std::string& item, int qty, bool playe
 void BarterUI_Poll(NetClient& c) {
     while (!c.barters.empty()) {
         const MsgBarterResult& r = c.barters.front();
-        copperLedger = r.copper;
+        c.wallet.copper = r.copper; c.wallet.caravanPurse = r.purse;
+        if (r.applied) UiCue_Play(UiCue::Trade); // (#5256)
         lastReason = r.applied ? std::string() : r.reason;
         c.barters.pop_front();
     }
 }
 bool BarterUI_Buy(const std::string& item, int qty) {
     if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, true);
-    return BarterUI_Apply(inventory, copperLedger, item, qty, true, &lastReason);
+    const bool ok = BarterUI_Apply(inventory, survival.copper, item, qty, true, &lastReason);
+    if (ok) UiCue_Play(UiCue::Trade); // (#5256)
+    return ok;
 }
 bool BarterUI_Sell(const std::string& item, int qty) {
     if (NetClient* c = JoinedClient()) return BarterUI_Request(*c, item, qty, false);
-    return BarterUI_Apply(inventory, copperLedger, item, qty, false, &lastReason);
+    const bool ok = BarterUI_Apply(inventory, survival.copper, item, qty, false, &lastReason);
+    if (ok) UiCue_Play(UiCue::Trade); // (#5256)
+    return ok;
 }
-int64_t BarterUI_Copper() { return copperLedger; }
+int64_t BarterUI_Copper() {
+    NetClient* c = JoinedClient();
+    return c ? c->wallet.copper : survival.copper;
+}
 const std::string& BarterUI_LastReason() { return lastReason; }
 
 void BarterUI_ResetForTests() {
-    copperLedger = 0;
+    survival.copper = 0;
+    TradePurse_Reset();
     lastReason.clear();
     nextReq = 0;
 }
@@ -81,7 +108,9 @@ void BarterUI_Draw() {
     bool open = true;
     ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Caravan##barter", &open, ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::Text("Copper: %lld", (long long)copperLedger);
+        NetClient* joined = JoinedClient();
+        ImGui::Text("Copper: %lld    Trader has %lld copper", (long long)BarterUI_Copper(),
+                    (long long)(joined ? joined->wallet.caravanPurse : CaravanPurse().left));
         ImGui::Separator();
         for (const TradeGoodsEntry& e : Caravan_Goods()) {
             ImGui::PushID(e.item.c_str());
@@ -113,15 +142,15 @@ void CleanSlate() {
 TEST(BarterUI, SellThenBuyMovesStockAndInventory) {
     CleanSlate();
     inventory.add("egg", 5);
-    // Egg costs 12 cp, so the caravan pays 6 cp a unit: 4 eggs bring 24.
+    // Egg costs 120 cp, so the caravan pays 60 cp a unit: 4 eggs bring 240.
     EXPECT_TRUE(BarterUI_Sell("egg", 4));
-    EXPECT_EQ(BarterUI_Copper(), 24);
+    EXPECT_EQ(BarterUI_Copper(), 240);
     EXPECT_EQ(inventory.count("egg"), 1);
     EXPECT_EQ(Caravan_StockOf("egg"), 20);
     EXPECT_EQ(Caravan_TradesCompleted(), 1);
-    // Stone costs 4 cp: 5 units take 20, leaving 4.
+    // Stone costs 4 cp: 5 units take 20, leaving 220.
     EXPECT_TRUE(BarterUI_Buy("stone", 5));
-    EXPECT_EQ(BarterUI_Copper(), 4);
+    EXPECT_EQ(BarterUI_Copper(), 220);
     EXPECT_EQ(inventory.count("stone"), 5);
     EXPECT_EQ(Caravan_StockOf("stone"), 15);
     EXPECT_EQ(Caravan_TradesCompleted(), 2);
@@ -133,13 +162,14 @@ TEST(BarterUI, ApplyOnAnotherInventoryAndLedger) { // (#3781) the host's path fo
     CleanSlate();
     Inventory theirs; int64_t copper = 0; std::string why;
     theirs.add("egg", 4);
-    EXPECT_TRUE(BarterUI_Apply(theirs, copper, "egg", 4, false, &why));
-    EXPECT_EQ(copper, 24); EXPECT_EQ(theirs.count("egg"), 0); EXPECT_EQ(why, "");
+    int64_t filled = 0;
+    EXPECT_TRUE(BarterUI_Apply(theirs, copper, "egg", 4, false, &why, &filled));
+    EXPECT_EQ(filled, 4); EXPECT_EQ(copper, 240); EXPECT_EQ(theirs.count("egg"), 0); EXPECT_EQ(why, "");
     EXPECT_TRUE(BarterUI_Apply(theirs, copper, "stone", 6, true, &why));
-    EXPECT_EQ(copper, 0); EXPECT_EQ(theirs.count("stone"), 6); EXPECT_EQ(Caravan_StockOf("stone"), 14);
-    EXPECT_FALSE(BarterUI_Apply(theirs, copper, "stone", 1, true, &why));
+    EXPECT_EQ(copper, 216); EXPECT_EQ(theirs.count("stone"), 6); EXPECT_EQ(Caravan_StockOf("stone"), 14);
+    EXPECT_FALSE(BarterUI_Apply(theirs, copper, "egg", 2, true, &why));
     EXPECT_EQ(why, "not enough copper");
-    EXPECT_EQ(copper, 0); EXPECT_EQ(Caravan_TradesCompleted(), 2);
+    EXPECT_EQ(copper, 216); EXPECT_EQ(Caravan_TradesCompleted(), 2);
     EXPECT_EQ(BarterUI_Copper(), 0);              // the local ledger and inventory were not touched
     EXPECT_EQ(inventory.count("stone"), 0);
     CleanSlate();
@@ -184,15 +214,28 @@ TEST(BarterUI, JoinedClientAnswersSetTheReasonAndCopper) { // (#3781)
     c.barters.push_back(MsgBarterResult{ 2, false, "not enough copper", 18 });
     BarterUI_Poll(c);
     EXPECT_TRUE(c.barters.empty());
-    EXPECT_EQ(BarterUI_Copper(), 18);
+    EXPECT_EQ(c.wallet.copper, 18);
     EXPECT_EQ(BarterUI_LastReason(), "not enough copper");
     c.barters.push_back(MsgBarterResult{ 3, true, "", 14 });
     BarterUI_Poll(c);
-    EXPECT_EQ(BarterUI_Copper(), 14);
+    EXPECT_EQ(c.wallet.copper, 14);
     EXPECT_EQ(BarterUI_LastReason(), "");              // a success clears the line
     NetClient idle;                                    // not joined: no request goes out
     EXPECT_FALSE(BarterUI_Request(idle, "stone", 1, true));
     EXPECT_EQ(Caravan_TradesCompleted(), 0);
+}
+
+TEST(BarterUI, AShortPurseTakesPartOfASale) { // (#5643)
+    CleanSlate();
+    TradePurse_Get(kCaravanPurseId, TradeRel_Day(WorldTime())).left = 200; // eggs at 60: three of ten
+    Inventory theirs; int64_t copper = 0, filled = 0; std::string why;
+    theirs.add("egg", 10);
+    EXPECT_TRUE(BarterUI_Apply(theirs, copper, "egg", 10, false, &why, &filled));
+    EXPECT_EQ(filled, 3); EXPECT_EQ(copper, 180); EXPECT_EQ(theirs.count("egg"), 7); EXPECT_EQ(Caravan_StockOf("egg"), 19);
+    EXPECT_FALSE(BarterUI_Apply(theirs, copper, "egg", 1, false, &why, &filled));
+    EXPECT_EQ(why, "trader has only 20 copper left");
+    EXPECT_EQ(copper, 180); EXPECT_EQ(theirs.count("egg"), 7); EXPECT_EQ(filled, 0);
+    CleanSlate();
 }
 
 TEST(BarterUI, FullInventoryRefusesBuy) {
@@ -200,7 +243,7 @@ TEST(BarterUI, FullInventoryRefusesBuy) {
     // Egg stacks to 8192 (StackLimit: field 3 of items.txt is the display name, not a stack limit);
     // 60 cells x StackLimit, minus the 60 eggs sold below, fills the inventory.
     inventory.add("egg", 60 * StackLimit("egg") - 60);
-    ASSERT_TRUE(BarterUI_Sell("egg", 1));            // 6 cp a unit -> 6 copper in the ledger
+    ASSERT_TRUE(BarterUI_Sell("egg", 1));            // 60 cp a unit -> 60 copper in the wallet
     const int64_t copper = BarterUI_Copper();
     const int eggs = inventory.count("egg");
     EXPECT_FALSE(BarterUI_Buy("stone", 1));          // no cell can hold stone

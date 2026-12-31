@@ -22,8 +22,8 @@ seconds" or a wall deadline sees water that has had far fewer steps than on this
 What to do:
 - Measure in **fluid time**: count ticks (`Fluid::GetStats().ticks`) or wait on a state (`Fluid::Asleep()`), not on
   seconds (#1431, #1835: issue texts not re-read). The idiom (`tests/scenarios/fluid_pour_dry.cpp`): keep `tick0`,
-  fluid seconds = `(ticks - tick0) * 0.025` (`ticks` counts jobs: a catch-up job of up to 8 ticks counts once, so this
-  can read low). Give the step far more sim time than the fluid time wanted (`fluid_pour_dry.cpp`: 720 s for 480 s;
+  fluid seconds = `(ticks - tick0) * 0.025` (`ticks` counts sim ticks, each tick of a catch-up job included, since
+  #5513). Give the step far more sim time than the fluid time wanted (`fluid_pour_dry.cpp`: 720 s for 480 s;
   `fluid_luna_pour.cpp`: 240 s for 10 s, fluid time at ~0.1 x sim on the headless CPU kernel) and a matching `timeout`.
 - Never read the wall clock in a scenario: static check 11 (`tools/ci/wall_clock_check.sh`) refuses `GetTime()` and
   the like (docs/notes/testing.md).

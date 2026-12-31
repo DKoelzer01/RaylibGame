@@ -23,7 +23,8 @@ constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near 
 }
 
 // Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
-bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const Planetoid& body, const DVec3& bodyLocal,
+bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, float& health, const Planetoid& body,
+                                 const DVec3& bodyLocal,
                                  uint64_t casterId, long long day, int rings, bool localQuest) {
     if (!body.plots) return false;
     DVec3 spot;
@@ -45,7 +46,7 @@ bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const P
     ev.casterId = casterId;
     ev.day = (int)day;
     ev.rings = std::max(1, rings);
-    ForbiddenMagic_Report(world, caster, ev, localQuest);
+    ForbiddenMagic_Report(world, caster, health, ev, localQuest);
     return true;
 }
 
@@ -138,7 +139,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     };
     if (!Glyph_Perform(me, LocalSession().survival.health, r, tier, start, why)) return false;
     const Planetoid* body = player.nearest;
-    if (body && Glyph_ReportIfDrawnOnLiving(world, me, *body, body->toLocalD(player.position), LocalSession().netId,
+    if (body && Glyph_ReportIfDrawnOnLiving(world, me, LocalSession().survival.health, *body, body->toLocalD(player.position), LocalSession().netId,
                                            Ritual_GameDay(), (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size(), true))
         GameUI_Toast("The glyph bites into living flesh");
     return true;

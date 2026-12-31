@@ -45,6 +45,7 @@ public:
     // The lines a level shows, newest first, at most kMaxLines.
     void visible(SubtitleLevel level, std::vector<const Line*>& out) const;
     const Line* find(const std::string& text) const { for (const Line& l : lines) if (l.text == text) return &l; return nullptr; }
+    void remove(const std::string& text);
 
 private:
     std::vector<Line> lines;
@@ -58,6 +59,7 @@ SubtitleLevel Subtitles_Level();
 void Subtitles_SetCaption(const std::string& sound, const std::string& text, bool important);
 // (#1635) A caption with no sound behind it (any audio engine: a creature's wind-up or hit). Same text as a sound's caption: one line.
 void Subtitles_Event(const std::string& text, bool important, const DVec3* pos, const AudioListener& listener);
+void Subtitles_Remove(const std::string& text);
 void Subtitles_OnSound(const std::string& sound, const DVec3* pos, const AudioListener& listener);
 // The HUD: the list and the edge arcs. `scale`: the interface size.
 void Subtitles_Draw(float scale);
