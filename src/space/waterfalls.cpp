@@ -516,7 +516,7 @@ namespace {
                 rlEnableShader(shader.shader.id);
                 rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
                 rlEnableVertexArray(trialVao);
-                rlDrawVertexArray((int)at, (int)(fall.end - at));
+                if (!(fallstrands::gDbg.load() & 2)) rlDrawVertexArray((int)at, (int)(fall.end - at));
                 rlDisableVertexArray();
                 rlBegin(RL_TRIANGLES);
                 at = fall.end;
