@@ -45,7 +45,7 @@ SCENARIO("diag/5439-realistic") {
     const char* cs = getenv("RAYLIBGAME_DIAG_5439_CASE");
     const std::string kase = cs ? cs : "base";
     const bool isLoad = kase == "load";
-    s.step(isLoad ? "place 13 full plots, wait for meshes" : "place one full plot, wait for meshes", 180.0, [](ScenarioCtx& c) {
+    s.step(isLoad ? "place 13 full plots, wait for meshes" : "place one full plot, wait for meshes", 180.0, [isLoad](ScenarioCtx& c) {
         if (c.T < 1.0 || !WorldIdle()) return false;
         if (isLoad) { for (int i = 0; i < 13; ++i) if (!fillPlot(c, i)) return false; }
         else { if (!fillPlot(c, 0)) return false; targetPlot = c.body->plots->plots.front().get(); }
