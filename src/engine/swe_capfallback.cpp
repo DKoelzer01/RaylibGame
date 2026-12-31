@@ -17,7 +17,7 @@ constexpr int64_t kM = 1000000;          // 1 m in um: one layer, and 1 m of wat
 constexpr int64_t kLevelUm = 13 * kM;    // 8 m of water over the lake floor at z = 5 m
 
 struct After {
-    int64_t cave = 0, pit = 0, refused = 0, cells = 0, lakeAtCorner = 0;
+    int64_t cave = 0, pit = 0, refused = 0, cells = 0, lakeAtCorner = 0, caveAt40 = 0;
     bool boxAtPit = false;
 };
 
@@ -49,9 +49,15 @@ After Scene(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
     h.evaluate();
     const int64_t start = h.totalUm();
     int64_t taken = 0;
+    int64_t caveAt40 = 0;
     for (int k = 0; k < 40 * seconds; ++k) {
         if (h.tickNo() == apply) taken = h.takeUm(pitI, kPit, 4 * kM);
         h.tick();
+        if (k + 1 == 40) {
+            for (int j = kCave0; j < kCave1; ++j)
+                for (int i = kCave0; i < kCave1; ++i)
+                    if (!isPit(i, j)) caveAt40 += h.columnWaterUm(i, j) - h.columnWaterAboveUm(i, j, 3 * kM);
+        }
     }
     EXPECT_EQ(taken, dig ? 4 * kM : 0);
     EXPECT_EQ(h.totalUm(), start - taken) << "mass";
@@ -62,7 +68,8 @@ After Scene(bool caveInRock, int pitI, int64_t maxCells3, int seconds) {
     for (int j = kCave0; j < kCave1; ++j)
         for (int i = kCave0; i < kCave1; ++i)          // the water under the roof's underside, the pit's column aside
             if (!isPit(i, j)) a.cave += h.columnWaterUm(i, j) - h.columnWaterAboveUm(i, j, 3 * kM);
-    if (!caveInRock) a.cave = 0;                       // no cave in the data: nothing is under a lake floor
+    a.caveAt40 = caveAt40;
+    if (!caveInRock) { a.cave = 0; a.caveAt40 = 0; }   // no cave in the data: nothing is under a lake floor
     a.pit = dig ? h.columnWaterUm(pitI, kPit) : 0;
     a.lakeAtCorner = h.columnWaterUm(2, 2);
     a.refused = h.capRefusedEdits();
@@ -95,14 +102,16 @@ TEST(SweCapFallback, UncappedBoxKeepsTheRoof) {
     EXPECT_GT(holed.cave, 0) << "a dig through the roof";
 }
 
-// KNOWN WRONG (#5335), pinned so that a fix shows up here: the 2D grid knows each column's bed and not its roof, so on surface
-// water only, lake water goes under a roof through intact rock, dug or not.
+// Cured by need-first (#6588): the cave's roofed tiles now go in 3D before the cap decides, so the roof holds.
+// What is left (#5335): the water of the first ticks, before any box is open (69.7 m^3 from tick 2, constant after).
 TEST(SweCapFallback, SurfaceWaterGoesThroughACaveRoof) {
     const After undug = Scene(true, -1, TierConfig{}.maxCells3, 120);
-    EXPECT_GT(undug.cave, 500 * kM);
+    EXPECT_LT(undug.cave, 100 * kM);
+    EXPECT_LE(undug.cave, undug.caveAt40 + 1 * kM) << "the roof holds once the box is open (1 m^3 slack)";
     const After beside = Scene(true, kCave0 - 4, TierConfig{}.maxCells3, 120);
     EXPECT_EQ(beside.refused, 1);
-    EXPECT_GT(beside.cave, 500 * kM);
+    EXPECT_LT(beside.cave, 100 * kM);
+    EXPECT_LE(beside.cave, beside.caveAt40 + 1 * kM) << "the roof holds once the box is open (1 m^3 slack)";
 }
 
 // (#4176, board 8889) A lake beside a dead-end tunnel in rock, bed 1 m, roof 4 m, lake level 8 m, and no 3D box: a cap of one cell

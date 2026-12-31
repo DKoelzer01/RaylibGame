@@ -2431,6 +2431,7 @@ struct Field {
 TierConfig Cfg(int halo = 0) {
     TierConfig c;
     c.halo = halo;
+    c.margin = halo;
     return c;
 }
 
@@ -2569,7 +2570,9 @@ TEST(SweTier, EventPromotesAtReceiptUncappedAppliesFourTicksLater) {
     Field f(16 * 8, 16 * 5, 0);                                  // dry, but for a pond in tiles 0-1 and a G1 everywhere
     for (int j = 0; j < 12; ++j)
         for (int i = 0; i < 32; ++i) f.at(i, j).depthUm = 1000000;
-    TierMask m(f.nx, f.ny, Cfg());
+    TierConfig eventCfg;                                         // halo 0, margin 1: events dilate by margin, not halo
+    eventCfg.halo = 0; eventCfg.margin = 1;
+    TierMask m(f.nx, f.ny, eventCfg);
     const int64_t apply = m.receiveEvent(10, 14, 4, 17, 6, 2);
     EXPECT_EQ(apply, 14) << "applied 4 ticks (100 ms) after receipt";
     TierDecision d = Step(m, 10, f);
@@ -2581,7 +2584,7 @@ TEST(SweTier, EventPromotesAtReceiptUncappedAppliesFourTicksLater) {
     Field g(16 * 8, 16 * 5);
     for (int b = 0; b < 5; ++b)
         for (int a = 0; a < 8; ++a) g.at(a * 16 + 3, b * 16 + 3).lidUm = 400000;
-    TierMask m2(g.nx, g.ny, Cfg());
+    TierMask m2(g.nx, g.ny, eventCfg);
     m2.receiveEvent(0, 0, 48, 127, 79, 0);                       // dilated by a tile: rows 2-4, 24 tiles
     EXPECT_EQ(Step(m2, 0, g).promote.size(), 24u + 16u);
 }
