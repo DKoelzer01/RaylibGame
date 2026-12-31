@@ -21,7 +21,7 @@ using stack::Sequences;
 // A straight river along x with a bank of 35 degrees on either side; the shale top `over` mm over the water at 100 m.
 struct Made {
     Ground gr; River rv; Set s; Rect all{ 0, 0, 0, 0 };
-    explicit Made(int64_t over, int64_t area = 40000) {
+    explicit Made(int64_t over, int64_t area = 70000) {
         gr.g = { 0, 0, 2, 141, 141 };
         const size_t n = 141 * 141; gr.h.resize(n); gr.water.assign(n, bakedfile::kNoLevel); gr.bed.resize(n); gr.seq.assign(n, 0); gr.massive.assign(n, -1);
         int seq = -1, top = 0; // a sequence with 6 m of shale under 4 m of hard sandstone
@@ -54,8 +54,15 @@ TEST(Rock3d, GroundIsReadExactly) {
     EXPECT_EQ(m.gr.height(101, 401), (m.gr.height(100, 400) * 3 + m.gr.height(100, 404)) / 4); // a plane between its nodes
 }
 
+std::string Cut(const Look& l, int64_t X, int64_t y0, int64_t y1, int64_t z0, int64_t z1) { // rock s shale, S sandstone, B block, . gone, blank air
+    std::string t;
+    for (int64_t z = z1; z >= z0; --z) { for (int64_t y = y0; y < y1; ++y) { bool k = false; const uint8_t c = l.code(X, y, z, &k); t += l.rock(X, y, z) ? k ? 'B' : c == SHALE ? 's' : c == SANDSTONE ? 'S' : 'o' : l.high[l.col(X, y)] > z * CELL ? '.' : ' '; } t += '\n'; }
+    return t;
+}
+
 TEST(Rock3d, ShaleGoesBackUnderAHardBed) {
     const Made m(2500); const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
+    SCOPED_TRACE(Cut(l, 280, 285, 325, 198, 216) + TextFormat("worn %d fell %d carried %d lying %d", (int)b.n.worn, (int)b.n.fell, (int)b.n.carried, (int)b.n.lying));
     double deepest = 0; for (const Roof& r : l.overhangs(1)) deepest = std::max(deepest, r.depth);
     EXPECT_GT(deepest, 2); EXPECT_LT(deepest, 6);
     EXPECT_EQ(l.floating(), 0);
