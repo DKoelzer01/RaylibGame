@@ -18,10 +18,10 @@ using namespace stack::rock3d;
 using stack::Beds;
 using stack::Sequences;
 
-// A straight river along x with a bank of 35 degrees on either side; the shale top `over` mm over the water at 100 m.
+// A straight river along x with a bank of 35 degrees (or `slope` permille) on either side; the shale top `over` mm over the water at 100 m.
 struct Made {
     Ground gr; River rv; Set s; Rect all{ 0, 0, 0, 0 };
-    explicit Made(int64_t over, int64_t area = 70000) {
+    explicit Made(int64_t over, int64_t area = 70000, int slope = 700) {
         gr.g = { 0, 0, 2, 141, 141 };
         const size_t n = 141 * 141; gr.h.resize(n); gr.water.assign(n, bakedfile::kNoLevel); gr.bed.resize(n); gr.seq.assign(n, 0); gr.massive.assign(n, -1);
         int seq = -1, top = 0; // a sequence with 6 m of shale under 4 m of hard sandstone
@@ -31,7 +31,7 @@ struct Made {
         }
         for (int j = 0; j < 141; ++j) for (int i = 0; i < 141; ++i) {
             const size_t k = (size_t)j * 141 + i; const int d = std::abs(j * 2 - 140);
-            gr.h[k] = 98000 + std::max(0, d - 9) * 700; if (gr.h[k] < 100000) gr.water[k] = 100000;
+            gr.h[k] = 98000 + std::max(0, d - 9) * slope; if (gr.h[k] < 100000) gr.water[k] = 100000;
             gr.bed[k] = 100000 + (int32_t)over - top * 1000; gr.seq[k] = (uint8_t)std::max(0, seq);
         }
         for (int k = 0; k <= 200; ++k) { Place p; p.p = { 40000 + k * 1000, 140000 }; p.ux = 1024; p.area = area; p.fall = 6000; p.half = 120; p.depth = 1200; p.level = 100000; rv.line.push_back(p); }
@@ -61,13 +61,13 @@ std::string Cut(const Look& l, int64_t X, int64_t y0, int64_t y1, int64_t z0, in
 }
 
 TEST(Rock3d, ShaleGoesBackUnderAHardBed) {
-    const Made m(2500); const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
+    const Made m(3500, 70000, 1400); // 54 degrees: on a flat bank the roof's thin end does not hold const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
     SCOPED_TRACE(Cut(l, 280, 285, 325, 198, 216) + TextFormat("worn %d fell %d carried %d lying %d", (int)b.n.worn, (int)b.n.fell, (int)b.n.carried, (int)b.n.lying));
     double deepest = 0; for (const Roof& r : l.overhangs(1)) deepest = std::max(deepest, r.depth);
     EXPECT_GT(deepest, 2); EXPECT_LT(deepest, 6);
     EXPECT_EQ(l.floating(), 0);
     EXPECT_EQ(b.n.fell - b.n.again, b.n.lying + b.n.carried);
-    Made one(2500); one.gr.oneRock = true; const Built c = one.build(); const Look k(one.gr, one.rv, one.s, one.all, c);
+    Made one(3500, 70000, 1400); one.gr.oneRock = true; const Built c = one.build(); const Look k(one.gr, one.rv, one.s, one.all, c);
     double control = 0; for (const Roof& r : k.overhangs(0.5)) control = std::max(control, r.depth);
     EXPECT_LE(control, 1.5);
 }

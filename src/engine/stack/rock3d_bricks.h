@@ -9,7 +9,7 @@
 // Reading of the page where it leaves room: "whole cells into the rock" are steps through side faces at one height; blocks do not
 // wear; a river site's attack goes 40 m from the middle line at most and starts 30 m above the site and ends 30 m below it; at the
 // fall the river's own attack holds too and the larger of the two counts; a block is in the channel when it comes to rest under
-// the flood's level.
+// the flood's level; the thickness of a bed is what still stands of it over that place, so a roof's thin end carries less far.
 #include <atomic>
 #include <map>
 #include <thread>
