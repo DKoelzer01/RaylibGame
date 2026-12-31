@@ -400,8 +400,16 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     auto no = [why](const char* s) { if (why) *why = s; return false; };
     if (field.moon || field.sandbox) return no("no water on this body");
     if (rect.nx < 4 || rect.ny < 4) return no("rectangle too small");
+    // (#6351) A column's touched flag depends only on probes along its own line, and the ring pass looks one cell out
+    // in every direction, so a bed depends on the sampled rectangle only through touched neighbours one cell outside
+    // it. Sample one cell past every edge when floorM and nz are given (as every caller does), so edge columns see
+    // their real 3x3 neighbourhood, then crop the margin away below. nz <= 0 derives floorM and nz from the ground,
+    // so leave the rectangle alone there.
+    Rect work = rect;
+    const bool margin = work.nz > 0;
+    if (margin) { work.i0 -= 1; work.j0 -= 1; work.nx += 2; work.ny += 2; }
     out = Table{};
-    out.nx = rect.nx; out.ny = rect.ny; out.i0 = rect.i0; out.j0 = rect.j0;
+    out.nx = work.nx; out.ny = work.ny; out.i0 = work.i0; out.j0 = work.j0;
     out.up = rect.frame.up; out.east = rect.frame.east; out.north = rect.frame.north;
     const float R = field.radius;
     const RiverNetwork::NaturalScope natural; // the generated water: a dam's or a release's flow override is not read
@@ -438,6 +446,45 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         const int64_t surf = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm), um = surf - out.bedUm[q];
         out.naturalDepthUm[q] = (int32_t)std::max<int64_t>(0, surf - out.naturalUm[q]);
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
+    }
+    if (margin) {
+        // Crop the 1-cell margin away, dropping the first and last row and column of every table. filledColumns
+        // stays as counted over the expanded box.
+        auto crop = [&](std::vector<int64_t>& v) {
+            std::vector<int64_t> c;
+            for (int j = 1; j < out.ny - 1; ++j)
+                for (int i = 1; i < out.nx - 1; ++i) c.push_back(v[(size_t)j * out.nx + i]);
+            v = std::move(c);
+        };
+        auto crop32 = [&](std::vector<int32_t>& v) {
+            std::vector<int32_t> c;
+            for (int j = 1; j < out.ny - 1; ++j)
+                for (int i = 1; i < out.nx - 1; ++i) c.push_back(v[(size_t)j * out.nx + i]);
+            v = std::move(c);
+        };
+        auto cropU8 = [&](std::vector<uint8_t>& v) {
+            std::vector<uint8_t> c;
+            for (int j = 1; j < out.ny - 1; ++j)
+                for (int i = 1; i < out.nx - 1; ++i) c.push_back(v[(size_t)j * out.nx + i]);
+            v = std::move(c);
+        };
+        crop(out.bedUm); crop(out.naturalUm); crop(out.sourceMm3s);
+        crop32(out.naturalDepthUm); crop32(out.lakeUm); crop32(out.riverUm);
+        cropU8(out.underSea);
+        std::vector<RiverColumn> river;
+        for (int j = 1; j < out.ny - 1; ++j)
+            for (int i = 1; i < out.nx - 1; ++i) river.push_back(out.river[(size_t)j * out.nx + i]);
+        out.river = std::move(river);
+        swe::Terrain3 rock(out.nx - 2, out.ny - 2, out.nz);
+        for (int j = 0; j < out.ny - 2; ++j)
+            for (int i = 0; i < out.nx - 2; ++i)
+                for (int k = 0; k < out.nz; ++k) rock.set(i, j, k, out.rock.solid(i + 1, j + 1, k));
+        out.rock = std::move(rock);
+        out.i0 += 1; out.j0 += 1; out.nx -= 2; out.ny -= 2;
+        // The box's middle where columnDir puts it, its corner half the box back along the axes (as Fill).
+        const Vector3 mid = DirOf(out, (float)out.i0 + 0.5f * (float)out.nx, (float)out.j0 + 0.5f * (float)out.ny, R);
+        out.origin = Vector3Subtract(Vector3Scale(mid, R + out.floorM),
+                                     Vector3Add(Vector3Scale(out.east, 0.5f * (float)out.nx), Vector3Scale(out.north, 0.5f * (float)out.ny)));
     }
     return true;
 }
@@ -914,6 +961,63 @@ TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
         printf("6351 seed %u: spots %zu, capped ring columns %d, over 1 m %d, over 0.5 m %d, worst %.2f m, open false band %d\n",
                seed, spots.size(), capped, over1, over05, (double)worst, openBand);
         EXPECT_EQ(over05, 0) << "seed " << seed << ": " << over05 << " ring columns over 0.5 m off, worst " << worst << " m";
+    }
+}
+
+// A 4x4 block rescan must match a large sample at every shared column: with no 1-cell margin a block's edge
+// columns miss the touched neighbours across the block edge that the large sample sees.
+TEST(S0Terrain, BlockRescansMatchLargeSample) {
+    for (const uint32_t seed : { 42u, 7u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+        auto rockAt = [&](Vector3 d, float elev, float h) {
+            return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+        };
+        std::vector<std::pair<int, int>> spots;
+        for (int j = 0; j < 1500 && spots.size() < 100; ++j)
+            for (int i = 0; i < 1500 && spots.size() < 100; ++i) {
+                const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+                const float elev = f.elevation(d, 0.0f);
+                if (elev < 8.0f || !rockAt(d, elev, 4.5f) || f.terrain3DColumn(d, elev).mask > 0.0f) continue;
+                bool near = false;
+                for (const auto& p : spots) if (std::abs(p.first - i) <= 8 && std::abs(p.second - j) <= 8) near = true;
+                if (!near) spots.push_back({ i, j });
+            }
+        int differing = 0;
+        auto check = [&](const std::pair<int, int>& spot, int cx, int cy) {
+            const Vector3 d = OffBy(f, base, base.up, (float)spot.first, (float)spot.second);
+            const s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -6.5f, -6.5f));
+            const Vector3 col = OffBy(f, fr, fr.up, (float)cx + 0.5f, (float)cy + 0.5f);
+            const float elev = f.elevation(col, 0.0f);
+            const auto deltas = Dug(f, fr, col, 0.4f, elev - 3.0f, elev + 1.0f);
+            auto makeRect = [&](int i0, int j0, int nx, int ny) {
+                s0terrain::Rect rect;
+                rect.frame = fr; rect.i0 = i0; rect.j0 = j0; rect.nx = nx; rect.ny = ny;
+                rect.floorM = std::floor(elev) - 16.0f; rect.nz = 48;
+                return rect;
+            };
+            s0terrain::Table large;
+            std::string why;
+            if (!s0terrain::SampleGround(f, deltas.get(), makeRect(-6, -6, 13, 13), large, &why)) return;
+            for (const int bi0 : { -6, -2, 2, 6 })
+                for (const int bj0 : { -6, -2, 2, 6 }) {
+                    s0terrain::Table block;
+                    if (!s0terrain::SampleGround(f, deltas.get(), makeRect(bi0, bj0, 4, 4), block, &why)) continue;
+                    for (int bj = 0; bj < 4; ++bj)
+                        for (int bi = 0; bi < 4; ++bi) {
+                            const int ax = bi0 + bi, ay = bj0 + bj;
+                            if (ax < -6 || ax >= 7 || ay < -6 || ay >= 7) continue;
+                            const size_t lq = (size_t)(ay + 6) * 13 + (ax + 6), bq = (size_t)bj * 4 + bi;
+                            bool diff = block.bedUm[bq] != large.bedUm[lq] || block.naturalUm[bq] != large.naturalUm[lq];
+                            for (int k = 0; !diff && k < 48; ++k) diff = block.rock.solid(bi, bj, k) != large.rock.solid(ax + 6, ay + 6, k);
+                            if (diff) ++differing;
+                        }
+                }
+        };
+        for (const auto& spot : spots) check(spot, 2, 2); // a 4x4 tile corner
+        if (!spots.empty()) { check(spots.front(), -6, -6); check(spots.front(), 6, 2); } // window corner and window edge
+        printf("block rescans seed %u: spots %zu, differing %d\n", seed, spots.size(), differing);
+        EXPECT_EQ(differing, 0) << "seed " << seed << ": " << differing << " columns differ from the large sample";
     }
 }
 
