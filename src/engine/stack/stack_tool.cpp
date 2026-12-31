@@ -2365,3 +2365,17 @@ TEST(Stack, KarstDepthHardGapGoesRound) {
 
 } // namespace
 #endif
+
+TEST(Stack, KarstProbeBeds) {
+    for (int32_t bed : {0, 320000, -320000}) {
+        Column c{}; c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = bed;
+        printf("bed %d runs from 10000 down:\n", (int)bed);
+        bool inRun = false; int32_t top = 0;
+        for (int32_t z = 10000; z >= -100000; z -= 1000) {
+            if (RockSoluble(c, z) >= 500) { if (!inRun) { inRun = true; top = z; } }
+            else if (inRun) { printf("  [%d, %d]\n", (int)(z + 1000), (int)top); inRun = false; }
+        }
+        if (inRun) printf("  [%d, %d]\n", -100000, (int)top);
+    }
+    SUCCEED();
+}

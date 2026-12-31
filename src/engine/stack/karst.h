@@ -480,7 +480,6 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     r.chamber.assign(n, 0); r.fault.assign(n, 0); r.underPressure.assign(n, 0);
     std::vector<char> isNoZ(n, 0);
     for (const int e : noZEntries) if (e >= 0 && (size_t)e < n) isNoZ[(size_t)e] = 1;
-    auto capOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
     for (size_t c = 0; c < n; ++c) {
         r.fault[c] = (g.col[c].faultw > 0 && std::abs(g.col[c].fault) < 225) ? 1 : 0;
         if (hasRoof[c] && r.flow[c] > 0) r.underPressure[c] = (r.roofZ[c] < capOf(c)) ? 1 : 0;
