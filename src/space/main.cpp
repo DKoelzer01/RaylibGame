@@ -3850,7 +3850,7 @@ int main(int argc, char** argv)
                         TerrainTool_Update(world, PlayerInput::None(), true); // aim only
                         uint64_t id = 0;
                         if (!TerrainTool_AimingPlant(&id)) {
-                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk: FAIL\n"); benchChop = false; }
+                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk -> FAIL\n"); benchChop = false; }
                         } else {
                             if (!chopId) { chopId = id; chopWood0 = inventory.count("any_log"); }
                             ++chopSwings;
@@ -6285,7 +6285,7 @@ int main(int argc, char** argv)
                         }
                     printf("\nbench: recipes: ore outside smelting/processing (#214): %zu", oreUses.size());
                     for (const auto& s : oreUses) printf("  [%s]", s.c_str());
-                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "PASS" : "FAIL");
+                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "-> PASS" : "-> FAIL");
                     benchRecipes = false;
                 } else if (benchShotTabs > 0 && (benchShotTabs > 1 || WorldIdle())) {
                     // --shot-tabs: screenshots of the Quest tree (some progress) and Suit tabs.
