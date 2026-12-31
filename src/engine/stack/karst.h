@@ -494,6 +494,73 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     for (size_t i = 0; i < r.entries.size(); ++i)
         if (r.entryNode[i] < 0 || r.nodes[(size_t)r.entryNode[i]].parent < 0) ++r.zeroPassageEntries; // no run, own outlet (-1) or never reached (-2)
 
+    // (#2516, board 16326 point 3) KARST_ENTRIES=1: one line per entry without outlet, with the facts for why. Read only.
+    if (getenv("KARST_ENTRIES")) {
+        auto wx = [&](size_t c) { return (int)(c % (size_t)w) * g.cell; };
+        auto wz = [&](size_t c) { return (int)(c / (size_t)w) * g.cell; };
+        for (const int e : r.entries) {
+            const size_t ec = (size_t)e;
+            const bool noRun = entryRun[ec] < 0;
+            if (!noRun && nodeParent[entryNode(e)] != -2) continue;
+            const int32_t cap = capArr[ec];
+            printf("kentry: x %d z %d flow %lld norun %d h %d table %d cap %d edgeM %d", wx(ec), wz(ec), (long long)headFlow[ec], noRun ? 1 : 0, g.h[ec], r.table[ec], cap,
+                   std::min({ wx(ec), wz(ec), (w - 1) * g.cell - wx(ec), (hgt - 1) * g.cell - wz(ec) }));
+            // nearest active outlet node (a seed of the search), by plan distance
+            int64_t bestD = -1; size_t bestO = 0;
+            for (const size_t o : outletNodes) if (!banned[o]) {
+                const int64_t dx = wx(nodeCell[o]) - wx(ec), dz = wz(nodeCell[o]) - wz(ec), d = dx * dx + dz * dz;
+                if (bestD < 0 || d < bestD) { bestD = d; bestO = o; }
+            }
+            if (bestD >= 0) printf(" nearX %d nearZ %d nearM %d nearFlow %lld nearTop %d", wx(nodeCell[bestO]), wz(nodeCell[bestO]), (int)std::lround(std::sqrt((double)bestD)), (long long)nodeFlow[bestO], runs[nodeCell[bestO]][nodeRun[bestO]].top);
+            if (noRun) { // no soluble metre in cap - deepBelow .. cap: look above the cap and further down
+                int32_t above = INT32_MIN, below = INT32_MIN;
+                for (int32_t z = g.h[ec]; z > cap; z -= 1000) if (RockSoluble(g.col[ec], z) >= 500) { above = z; break; }
+                for (int32_t z = cap - s.deepBelowMm - 1000; z >= cap - 1000000; z -= 1000) if (RockSoluble(g.col[ec], z) >= 500) { below = z; break; }
+                printf(" solAboveCapTop %d solBelowScanTop %d\n", above, below);
+                continue;
+            }
+            // the nodes the search could reach the entry from (its own edge test)
+            std::vector<char> in(totalNodes, 0);
+            std::vector<size_t> comp{ entryNode(e) }; in[comp[0]] = 1;
+            for (size_t q = 0; q < comp.size(); ++q) {
+                const size_t nd = comp[q], c = nodeCell[nd];
+                const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+                for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = x + dx, ny = y + dy;
+                    if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+                    const size_t t = idx(nx, ny);
+                    for (int rj = 0; rj < (int)runs[t].size(); ++rj) {
+                        const size_t m = nodeId(t, rj);
+                        if (in[m] || nodeBody[m] < 0 || !edgeOk(nd, m, dx, dy)) continue;
+                        in[m] = 1; comp.push_back(m);
+                    }
+                }
+            }
+            int edgeNodes = 0, waterNodes = 0, waterOpen = 0, springNodes = 0, made = 0, ban = 0;
+            int32_t minOpenDepth = INT32_MAX;
+            for (const size_t nd : comp) {
+                const size_t c = nodeCell[nd];
+                const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+                if (isEdge(c)) ++edgeNodes;
+                bool wat = false;
+                for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = x + dx, ny = y + dy;
+                    if ((dx || dy) && nx >= 0 && ny >= 0 && nx < w && ny < hgt && waterId[idx(nx, ny)] >= 0) wat = true;
+                }
+                if (wat) { ++waterNodes; if (openNode(nd)) ++waterOpen; }
+                if (openNode(nd)) {
+                    const int32_t dep = g.h[c] - runs[c][nodeRun[nd]].top;
+                    minOpenDepth = std::min(minOpenDepth, dep);
+                    if (dep <= s.springMm) ++springNodes;
+                }
+                if (outletIsNode[nd]) { ++made; if (banned[nd]) ++ban; }
+            }
+            printf(" body %d compNodes %zu edgeNodes %d waterNodes %d waterOpenNodes %d springNodes %d minOpenDepth %d outletsMade %d refused %d\n",
+                   nodeBody[entryNode(e)], comp.size(), edgeNodes, waterNodes, waterOpen, springNodes, minOpenDepth, made, ban);
+            for (const size_t nd : comp) if (outletIsNode[nd] && banned[nd])
+                printf("krefused: entry %d %d outlet %d %d level %d entryGround %d aboveBy %d edge %d\n", wx(ec), wz(ec), wx(nodeCell[nd]), wz(nodeCell[nd]), levelOf(nodeCell[nd]), g.h[ec], levelOf(nodeCell[nd]) - g.h[ec], isEdge(nodeCell[nd]) ? 1 : 0);
+        }
+    }
     // Chamber causes: a join (two children with flow, smaller at least a third of the larger), or a fault zone.
     std::vector<std::vector<size_t>> children((size_t)totalNodes);
     for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (r.nodes[nd].parent >= 0 && r.nodes[nd].flow > 0)
