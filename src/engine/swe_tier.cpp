@@ -1934,9 +1934,21 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
-            for (Box& b : boxes) b.s->readHeads();
+            // (#6640) readHeads is pure reads: parallel. After the grid, prepareBox + the box's own substep run on
+            // the pool (boxes are at least a tile apart, so their external columns and faces are disjoint, and
+            // Cells::substep only touches its own Cells); writebackBox writes shared grid state and stays
+            // sequential, in box order, so the result is the same on any thread count.
+            if (jobs && boxes.size() > 1)
+                ParallelParts(*jobs, (int)boxes.size(), [&](int k) { boxes[(size_t)k].s->readHeads(); }, 0.0f, JobTag::Fluid);
+            else
+                for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            if (jobs && boxes.size() > 1) {
+                ParallelParts(*jobs, (int)boxes.size(), [&](int k) { Box& b = boxes[(size_t)k]; b.s->prepareBox(dt); b.c->substep(dt); }, 0.0f, JobTag::Fluid);
+                for (Box& b : boxes) b.s->writebackBox();
+            } else {
+                for (Box& b : boxes) b.s->substepBox(dt);
+            }
             rem -= dt;
             check();
         }
@@ -5511,6 +5523,22 @@ TEST(SweHybrid, TimingTwoSmallBoxes) {
     EXPECT_EQ(h.worstLedgerUm(), 0);
     EXPECT_EQ(h.massErrorUm(), 0);
     EXPECT_EQ(h.seamErrorUm(), 0);
+}
+
+// (#6640) Several boxes substepped on the pool: same hash and exact ledgers on 1, 4 and 16 threads.
+TEST(SweHybrid, BoxesParallelSameHashAndMass) {
+    auto run = [](JobSystem* js) {
+        FallRiver r(js);
+        Hybrid& h = *r.h;
+        for (int k = 0; k < 400; ++k) h.tick();
+        EXPECT_GE(h.boxCount(), 2) << "several boxes substepped";
+        r.ledgersExact();
+        return h.stateHash();
+    };
+    JobSystem js4(4), js16(16);
+    const uint64_t a = run(nullptr);
+    EXPECT_EQ(run(&js4), a) << "4 threads against 1";
+    EXPECT_EQ(run(&js16), a) << "16 threads against 1";
 }
 
 // (#6626) Over the cap, a steady dig box closes last: a third dig needs room, the steady non-dig box (opened by
