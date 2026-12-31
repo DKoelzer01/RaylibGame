@@ -4,19 +4,23 @@ title: "RAYLIBGAME_FALL_TRIAL: the S0 fall sheet as white streams with gaps"
 kind: switch
 area: water
 topics: [water, waterfall, env, rendering]
-sources: [src/engine/fallstrands.h:TrialOn, src/space/waterfalls.cpp:BakeTrialTile, resources/waterfall.fs:trialSheet, src/engine/s0surface.cpp:Build, tests/scenarios/world_s0_window_draw.cpp, "#6033"]
-paths: [src/space/waterfalls.cpp, resources/waterfall.fs, src/engine/fallstrands.h]
+sources: [src/engine/fallstrands.h:TrialOn, src/space/waterfalls.cpp:BakeTrialTile, resources/waterfall.fs:trialMain, src/engine/fallstrands.h:TrialSheet, resources/waterfall.vs:main, src/engine/s0surface.cpp:Build, tests/scenarios/world_s0_window_draw.cpp, "#6033"]
+paths: [src/space/waterfalls.cpp, resources/waterfall.fs, resources/waterfall.vs, src/engine/fallstrands.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-26 ea35d2cb authored
+verified: 2026-12-27 5cab58e1 authored
 status: draft
 ---
 **Name:** `RAYLIBGAME_FALL_TRIAL`, read once by `fallstrands::TrialOn()`. **Default: off**; only a value starting with `1`
 turns it on. It only shows with the S0 window's sheets (`RAYLIBGAME_WATER_S0`).
 
-**On:** the S0 sheets are drawn as white streams with gaps (`waterfall.fs` `trialSheet`, pattern baked in
-`waterfalls.cpp`), the white starts 1 m before the lip, and the river's own surface is not continued down under the sheet
-past the lip. **Off:** today's sheet.
+**On:** a sheet at least 1.5 m wide with at least 0.2 m^2/s (`fallstrands::TrialSheet`) is drawn as white streams with
+gaps (`waterfall.fs` `trialMain`, pattern baked in `waterfalls.cpp`); a thinner or weaker flow keeps the old look (it
+has no strands yet). The flow per metre of lip sets the white's share of the width only up to about 0.6 m^2/s; more water
+fills the gaps with clear dark water. The river's own surface runs on over the lip (`kTrialApronM`, 0.25 m fallen) and
+not below; the sheet's clear water comes over it there, rippled, and darkens further down. Longer than that, the end of
+the river's run showed as a thin line. Looked down on, the first metres have little white. Light and fog are worked out
+per vertex, so that the falls pass stays cheap. **Off:** today's sheet.
 
 **Tests that set it:** `world/s0-window-falls` sets `fallstrands::gTrialForce` for one off/on pair at the real fall and
-counts changed and white pixels; its other steps run with the switch as the environment has it.
+counts changed pixels, and white and dark ones in the middle of the sheet; its other steps run with the switch as the environment has it.

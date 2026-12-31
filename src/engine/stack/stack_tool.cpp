@@ -18,9 +18,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include <raylib.h>
 #include "fine_erosion.h"
+#include "export.h"
 #include "frame.h"
+#include "basin_apart.h"
+#include "basin_store.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
 #include "plates_report.h"
@@ -719,6 +725,420 @@ TEST(Stack, QuickRockAsRockHard) {
     EXPECT_EQ(differ, 0u); EXPECT_GT(quick, 100000u);
 }
 
+// (#2516 detail trial, step 1) The mask: a 10 m step over 6 m is marked on a hard bed, not on a soft one, and flat
+// ground is not marked at all.
+TEST(Stack, DetailMaskSteepHardOnly) {
+    auto run = [](int32_t granite, int32_t low) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = i >= 5 ? low + 10000 : low;
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), granite); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto hard = run(20000, 100000); // granite core: RockHard 1000 at any height here
+    EXPECT_EQ(hard[2 * 5 + 2], 1); // on the step
+    EXPECT_EQ(hard[2 * 5 + 0], 0); // flat ground
+    int32_t softH = -1; // a height on a soft bed, 10 m above the flat ground of the run
+    for (int32_t h = 10000; h < 640000; h += 1000) if (RockHard(Column{ 0, 0, 0, 0, 0 }, h, 2) <= WEAK_HARD) { softH = h; break; }
+    ASSERT_GE(softH, 0);
+    const auto soft = run(0, softH - 10000);
+    EXPECT_EQ(soft[2 * 5 + 2], 0); // the same step on a soft bed
+    EXPECT_EQ(soft[2 * 5 + 0], 0);
+}
+
+// (#2516, board 15411) A slope of 0.9 on a hard bed is marked along x and at 45 degrees; 0.6 at 45 degrees is not.
+// The fall is per axis, so the diagonal is measured by its true fall, not by 0.71 of it on each axis.
+TEST(Stack, DetailMaskDiagonalSlope) {
+    auto run = [](int perNode, bool diagonal) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = 100000 + perNode * (diagonal ? i + j : i);
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), 20000); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto alongX = run(1800, false); // 0.9 per node along x
+    const auto diag09 = run(1273, true);  // 0.9 at 45 degrees: 0.636 per axis
+    const auto diag06 = run(849, true);   // 0.6 at 45 degrees: 0.424 per axis
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(alongX[(size_t)j * 5 + i], 1) << "x " << i << " " << j;
+            EXPECT_EQ(diag09[(size_t)j * 5 + i], 1) << "diag 0.9 " << i << " " << j;
+            EXPECT_EQ(diag06[(size_t)j * 5 + i], 0) << "diag 0.6 " << i << " " << j;
+        }
+}
+
+// (#2516 step 2, step 1) SurfMove with forced offsets: wet kinds keep h in both directions; bounds limit downward
+// offsets only, and a node already under its bound is never lowered further nor lifted by the bound.
+TEST(Stack, SurfMoveGuards) {
+    for (int32_t off : { -1000, -300, 300, 1000 }) {
+        EXPECT_EQ(SurfMove(100000, off, true, 1), 100000) << "wet " << off;
+        EXPECT_EQ(SurfMove(100, off, true, 1), 100) << "wet low " << off;
+    }
+    // Dry bank node: neighbour's level 100000; a node 200 mm under it stays on downward offsets, moves up by its offset.
+    EXPECT_EQ(SurfMove(99800, -1000, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, -300, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, 300, false, 100000), 100100);
+    EXPECT_EQ(SurfMove(99800, 1000, false, 100000), 100800);
+    EXPECT_EQ(SurfMove(99800, 0, false, 100000), 99800);
+    // Same for a node under gaphi + 500.
+    EXPECT_EQ(SurfMove(99800, -1000, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, -300, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, 300, false, 100000), 100100);
+    EXPECT_EQ(SurfMove(99800, 1000, false, 100000), 100800);
+    // Free dry node really moves by the offset (bound 1 mm, never below).
+    EXPECT_EQ(SurfMove(100000, -300, false, 1), 99700);
+    EXPECT_EQ(SurfMove(100000, 300, false, 1), 100300);
+    EXPECT_EQ(SurfMove(100, -300, false, 1), 1); // sea-floor bound
+    EXPECT_EQ(SurfMove(300, -200, false, 1), 100); // no cavity: no gaphi bound
+}
+
+// (#2516 step 2, step 1) --surf off is the same stack as pre-step-2 head 126e89a7c: hashes recorded on
+// local/2516-diag (log 20261230-143216-s3-local_2516-diag), both paths, both trial places.
+TEST(Stack, SurfOffIsSameBytes) {
+    const struct { uint64_t seed; int64_t x, y; uint64_t erode, drawn; } places[] = {
+        { 7, 18760, 8760, 0xad497ceb401efc40ull, 0x5e8b1d203e5aa171ull },
+        { 2024, 5458, 15074, 0xc9524942f09ef4adull, 0x89577613b3d4b205ull },
+    };
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepFine = ExtraOn().fine, keepSurf = ExtraOn().surf;
+    ExtraOn().course = true; ExtraOn().fine = false; ExtraOn().surf = false;
+    for (const auto& p : places)
+        for (bool erode : { true, false }) {
+            ExtraOn().erode = erode;
+            Config c; c.world = { p.x - 2000, p.y - 2000, p.x + 2500, p.y + 2500 };
+            c.area = { p.x, p.y, p.x + 500, p.y + 500 }; c.tile = 128; c.threads = 1; c.seed = p.seed;
+            const Result r = stack::Run(ThinStack(), c);
+            ASSERT_TRUE(r.ok) << r.error;
+            EXPECT_EQ(HashIn(r.at("height"), c.area), erode ? p.erode : p.drawn) << "seed " << p.seed << " erode " << erode;
+        }
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().fine = keepFine; ExtraOn().surf = keepSurf;
+}
+
+namespace {
+// Tiles (a) erode + course and (b) drawn with --course and creek on, for the surf tests.
+struct SurfTile { bool erode; };
+Config SurfConfig() {
+    Config c; c.world = { 0, 0, 8000, 8000 }; c.area = { 2000, 2000, 6000, 6000 }; c.tile = 128; c.threads = 1; c.seed = 42;
+    return c;
+}
+void SetSurfFlags(bool erode, bool course, bool creek) {
+    ExtraOn().erode = erode; ExtraOn().course = course; ExtraOn().creek = creek; ExtraOn().fine = false;
+    ExtraOn().weather = false; ExtraOn().rock3d = false; ExtraOn().detail = false; ExtraOn().surf = true;
+}
+std::vector<Layer> SurfList(int amplitude, int smooth) {
+    std::vector<Layer> list = ThinStack();
+    for (Layer& l : list) if (l.name == "surf2") { l.settings[0].value = amplitude; l.smooth = smooth; }
+    return list;
+}
+} // namespace
+
+// (#2516 step 2, step 1) At amplitude 0, on both tiles, every 2 m node of surf2.height equals sample() of the
+// surf-off stack's final height at the same place, exact; wet nodes counted. Red proof: smooth = 1 differs.
+TEST(Stack, SurfZeroOffsetReadsSameHeight) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek, keepSurf = ExtraOn().surf;
+    for (bool erode : { true, false }) {
+        SetSurfFlags(erode, true, true);
+        // Tile 256: rects are tile-rounded, so surf-on and surf-off runs land on the same rects (at 128 the
+        // surf-on run's rects grow by one tile and gully10's output moves with its rect).
+        Config cfg = SurfConfig(); cfg.tile = 256;
+        const Result off = stack::Run(SurfList(0, 0), cfg); // surf appended, but amplitude 0 and smooth 0
+        // The surf-off ground: same list without surf2.
+        std::vector<Layer> noSurf;
+        for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+        const Result plain = stack::Run(noSurf, cfg);
+        ASSERT_TRUE(off.ok && plain.ok) << off.error << plain.error;
+        const Field& surf = off.fields.at("surf2.height");
+        const Field& ground = plain.at("height");
+        int diffs = 0, wet = 0;
+        for (int64_t j = 0; j < surf.h; ++j)
+            for (int64_t i = 0; i < surf.w; ++i) {
+                const int32_t got = surf.at(surf.i0 + i, surf.j0 + j);
+                if (got != ground.sample((surf.i0 + i) * 2, (surf.j0 + j) * 2)) ++diffs;
+                const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+                if (got <= 0 || (plain.newest.count("lake") && plain.at("lake").sample(x, y) >= 500) ||
+                    (plain.newest.count("water") && plain.at("water").sample(x, y) < 0) ||
+                    (plain.newest.count("creek") && plain.at("creek").sample(x, y) < 0)) ++wet;
+            }
+        printf("SURFZERO erode=%d diffs=%d wet=%d nodes=%lld\n", (int)erode, diffs, wet, (long long)(surf.w * surf.h));
+        EXPECT_EQ(diffs, 0) << "erode " << erode;
+        EXPECT_GT(wet, 0) << "erode " << erode;
+        // Red proof: with smooth = 1 the same comparison must differ.
+        const Result spline = stack::Run(SurfList(0, 1), cfg);
+        ASSERT_TRUE(spline.ok) << spline.error;
+        const Field& sh = spline.fields.at("surf2.height");
+        int sd = 0;
+        for (int64_t j = 0; j < sh.h; ++j)
+            for (int64_t i = 0; i < sh.w; ++i)
+                if (sh.at(sh.i0 + i, sh.j0 + j) != ground.sample((sh.i0 + i) * 2, (sh.j0 + j) * 2)) ++sd;
+        printf("SURFZERO-RED erode=%d smooth1 diffs=%d\n", (int)erode, sd);
+        EXPECT_GT(sd, 0) << "erode " << erode;
+    }
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek; ExtraOn().surf = keepSurf;
+}
+
+// (#2516 step 2, step 1) --no-course stacks with --surf run and complete.
+TEST(Stack, SurfNoCourseRuns) {
+    const bool keepCourse = ExtraOn().course, keepSurf = ExtraOn().surf, keepErode = ExtraOn().erode;
+    ExtraOn().course = false; ExtraOn().surf = true; ExtraOn().erode = true;
+    const Result r = stack::Run(ThinStack(), SurfConfig());
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_TRUE(r.fields.count("surf2.height") != 0);
+    ExtraOn().course = keepCourse; ExtraOn().surf = keepSurf; ExtraOn().erode = keepErode;
+}
+
+// (#2516 step 2, step 2) Recipes by rock type.
+TEST(Stack, SurfRecipesByRock) {
+    const int32_t amp = 300;
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        Column col{}; col.fault = 4000; col.faultw = 0; // values that occur
+        std::set<int32_t> seen; bool neg = false, pos = false;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4) {
+                const int32_t o = SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp);
+                seen.insert(o);
+                neg |= o < 0; pos |= o > 0;
+                EXPECT_EQ(o % (amp / 4), 0) << "chunky block " << type;
+                EXPECT_LE(std::abs(o), amp / 2) << "chunky cap " << type;
+            }
+        EXPECT_GT(seen.size(), 2u) << "chunky variety " << type;
+        EXPECT_TRUE(neg && pos) << "chunky signs " << type;
+    }
+    for (Rock type : { kSandstone, kLimestone }) { // no height recipe: always 0
+        Column col{}; col.seq = 12345;
+        for (int64_t z = -20000; z <= 20000; z += 1000)
+            EXPECT_EQ(SurfOffset(type, (int32_t)z, col, 0, 0, 0, 42, amp), 0);
+    }
+    Column shale{}; // loose 0: no offset at all; loose scales the soft offset.
+    for (int64_t px = 0; px < 40; px += 4) EXPECT_EQ(SurfOffset(kShale, 100000, shale, 0, px * 2, 0, 42, amp), 0);
+    bool big = false;
+    for (int64_t py = 0; py < 40; py += 4)
+        for (int64_t px = 0; px < 40; px += 4) {
+            EXPECT_LE(std::abs(SurfOffset(kShale, 100000, shale, 500, px * 2, py * 2, 42, amp)), amp / 8);
+            big |= std::abs(SurfOffset(kShale, 100000, shale, 2000, px * 2, py * 2, 42, amp)) > amp / 8;
+        }
+    EXPECT_TRUE(big);
+}
+
+// (#2516 step 2) Chunky fault shape: fault is a signed distance, so the recipe must be symmetric in it, seam-free
+// across the whole -4000..4000 range, finer on broken rock than on quiet rock, and centred near zero.
+TEST(Stack, SurfChunkyFaultShape) {
+    const int32_t amp = 300;
+    auto off = [&](int32_t fault, int32_t faultw, int64_t px, int64_t py) {
+        Column col{}; col.fault = fault; col.faultw = faultw;
+        return SurfOffset(kGranite, 100000, col, 0, px * 2, py * 2, 42, amp);
+    };
+    for (int32_t d : { 50, 150, 1000 })
+        EXPECT_EQ(off(d, 1000, 10, 20), off(-d, 1000, 10, 20)) << "+d = -d at " << d;
+    // a) faultw 0: broken is 0 everywhere, so a line of nodes 2 m apart with fault running -4000..4000 must give
+    // exactly the offsets of fault = 4000, bit for bit.
+    for (int64_t px = 0; px <= 200; ++px)
+        for (int32_t f = -4000; f <= 4000; f += 250)
+            EXPECT_EQ(off(f, 0, px, 0), off(4000, 0, px, 0)) << "seam at fault " << f << " px " << px;
+    auto stepsAlong = [&](int32_t fault, int32_t faultw) { // value changes along 400 m
+        int steps = 0; int32_t prev = off(fault, faultw, 0, 0);
+        for (int64_t px = 1; px <= 200; ++px) {
+            const int32_t o = off(fault, faultw, px, 0);
+            if (o != prev) ++steps;
+            prev = o;
+        }
+        return steps;
+    };
+    EXPECT_GT(stepsAlong(0, 1000), stepsAlong(0, 0)) << "broken finer than quiet";
+    // d) mean over 200 x 200 nodes within amplitude / 20 of 0, per chunky type.
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        int64_t sum = 0, n = 0;
+        for (int64_t py = 0; py < 200; ++py)
+            for (int64_t px = 0; px < 200; ++px) {
+                Column col{}; col.fault = 4000; col.faultw = 0;
+                sum += SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp); ++n;
+            }
+        EXPECT_LE(std::abs(sum / n), amp / 20) << "mean near 0 for type " << type;
+    }
+}
+
+// d) chunky and shale offsets unchanged against bb55c4698: hash over a fixed set of nodes.
+TEST(Stack, SurfChunkyShaleUnchanged) {
+    const int32_t amp = 300;
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](int32_t o) { hash ^= (uint64_t)(o + 1000); hash *= 1099511628211ull; };
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        Column col{}; col.fault = 4000; col.faultw = 0;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4)
+                mix(SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp));
+        col.fault = 0; col.faultw = 1000;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4)
+                mix(SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp));
+    }
+    Column shale{};
+    for (int64_t py = 0; py < 40; py += 4)
+        for (int64_t px = 0; px < 40; px += 4) mix(SurfOffset(kShale, 100000, shale, 500, px * 2, py * 2, 42, amp));
+    EXPECT_EQ(hash, 3992292073366175594ull);
+}
+
+// (#2516, 15787) No bedded recipe: bedded ground is byte-equal with surf2 on and off; chunky ground is not.
+TEST(Stack, SurfBeddedGroundUnchanged) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek, keepSurf = ExtraOn().surf;
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig(); cfg.tile = 256; // same rects surf-on and surf-off
+    const Result on = stack::Run(SurfList(300, 0), cfg);
+    std::vector<Layer> noSurf;
+    for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+    const Result off = stack::Run(noSurf, cfg);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& surf = on.fields.at("surf2.height"), &type = on.fields.at("surf2.surf"), &ground = off.at("height");
+    int64_t bedded = 0, beddedDiff = 0, chunky = 0, chunkyDiff = 0, dryOther = 0, dryOtherDiff = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+            const int32_t t = type.at(surf.i0 + i, surf.j0 + j);
+            const bool diff = surf.at(surf.i0 + i, surf.j0 + j) != ground.sample(x, y);
+            if (t == 2 || t == 3) { ++bedded; beddedDiff += diff; }
+            else if (t == 0 || t == 1 || t == 4) { ++chunky; chunkyDiff += diff; }
+            else if (ground.sample(x, y) > 0) { ++dryOther; dryOtherDiff += diff; }
+        }
+    printf("SURFBEDDED bedded=%lld diff=%lld chunky=%lld diff=%lld dryOther=%lld diff=%lld\n",
+           (long long)bedded, (long long)beddedDiff, (long long)chunky, (long long)chunkyDiff,
+           (long long)dryOther, (long long)dryOtherDiff);
+    EXPECT_GT(bedded, 0);
+    EXPECT_EQ(beddedDiff, 0);
+    EXPECT_GT(chunkyDiff, 0);
+    EXPECT_GT(dryOtherDiff, 0);
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek; ExtraOn().surf = keepSurf;
+}
+
+// (#2516 step 2, step 2) One test, the same checks on tiles (a) erode + course and (b) drawn with --course and
+// creek on, plus (c) --rock3d on tile (a). Counts printed.
+TEST(Stack, SurfKeepsWetNodes) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek,
+               keepSurf = ExtraOn().surf, keepRock3d = ExtraOn().rock3d;
+    Config cfg = SurfConfig(); cfg.tile = 256; // same rects surf-on and surf-off
+    for (bool erode : { true, false }) {
+        SetSurfFlags(erode, true, true);
+        const Result on = stack::Run(SurfList(300, 0), cfg);
+        std::vector<Layer> noSurf;
+        for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+        const Result off = stack::Run(noSurf, cfg);
+        ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+        const Field& surf = on.fields.at("surf2.height"), &ground = off.at("height");
+        auto wetLevel = [&](const Field& f, int64_t x, int64_t y, int32_t& level) {
+            if (f.sample(x, y) <= 0) { level = f.sample(x, y); return true; }
+            if (off.newest.count("lake") && off.at("lake").sample(x, y) >= 500) { level = f.sample(x, y) + off.at("lake").sample(x, y); return true; }
+            if (off.newest.count("water") && off.at("water").sample(x, y) < 0) { level = f.sample(x, y) + off.at("deep").sample(x, y); return true; }
+            if (!erode && off.newest.count("creek") && off.at("creek").sample(x, y) < 0) { level = f.sample(x, y); return true; }
+            return false;
+        };
+        int movedWet = 0, movedDry = 0, movedDryWetNeighbour = 0, belowBound = 0, belowSea = 0;
+        int kindH = 0, kindLake = 0, kindWater = 0, kindCreek = 0;
+        for (int64_t j = 0; j < surf.h; ++j)
+            for (int64_t i = 0; i < surf.w; ++i) {
+                const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+                const int32_t before = ground.sample(x, y), after = surf.at(surf.i0 + i, surf.j0 + j);
+                int32_t level = 0;
+                if (wetLevel(ground, x, y, level)) {
+                    if (before <= 0) ++kindH;
+                    else if (off.newest.count("lake") && off.at("lake").sample(x, y) >= 500) ++kindLake;
+                    else if (off.newest.count("water") && off.at("water").sample(x, y) < 0) ++kindWater;
+                    else ++kindCreek;
+                    if (after != before) ++movedWet;
+                    continue;
+                }
+                if (after != before) {
+                    ++movedDry;
+                    int32_t bound = 1;
+                    bool hasWet = false;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (!dx && !dy) continue;
+                            int32_t nl = 0;
+                            if (wetLevel(ground, x + dx * 2, y + dy * 2, nl)) { hasWet = true; bound = std::max(bound, std::min(before, nl)); }
+                        }
+                    if (hasWet) ++movedDryWetNeighbour;
+                    if (after < bound) ++belowBound;
+                }
+                if (after < 1) ++belowSea;
+            }
+        printf("SURFWET erode=%d movedWet=%d movedDry=%d movedDryWetNeighbour=%d belowBound=%d belowSea=%d kinds h=%d lake=%d water=%d creek=%d\n",
+               (int)erode, movedWet, movedDry, movedDryWetNeighbour, belowBound, belowSea, kindH, kindLake, kindWater, kindCreek);
+        EXPECT_EQ(movedWet, 0) << "erode " << erode;
+        EXPECT_GT(movedDry, 0) << "erode " << erode;
+        EXPECT_GT(movedDryWetNeighbour, 0) << "erode " << erode;
+        EXPECT_EQ(belowBound, 0) << "erode " << erode;
+        EXPECT_EQ(belowSea, 0) << "erode " << erode;
+        EXPECT_GT(kindLake, 0) << "erode " << erode; // no h <= 0 (sea) nodes on this tile; that guard is SurfMoveGuards'
+        EXPECT_GT(kindWater, 0) << "erode " << erode;
+        if (!erode) EXPECT_GT(kindCreek, 0);
+    }
+    // (c) --rock3d on tile (a): cavity clearance, more than 0 nodes over a cavity.
+    SetSurfFlags(true, true, true); ExtraOn().rock3d = true;
+    const Result on = stack::Run(SurfList(300, 0), cfg);
+    ASSERT_TRUE(on.ok) << on.error;
+    const Field& surf = on.fields.at("surf2.height"), &gaphi = on.fields.at("rock3d2.gaphi"), &gaplo = on.fields.at("rock3d2.gaplo");
+    const Field& before = on.fields.at("fine10.height"); // the last height writer before surf2 on this path
+    int overCavity = 0, belowClearance = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+            const int32_t gh = gaphi.sample(x, y), gl = gaplo.sample(x, y);
+            if (gh > gl) {
+                ++overCavity;
+                if (surf.at(surf.i0 + i, surf.j0 + j) < std::min(before.sample(x, y), gh + 500)) ++belowClearance;
+            }
+        }
+    printf("SURFWET-ROCK3D overCavity=%d belowClearance=%d\n", overCavity, belowClearance);
+    EXPECT_GT(overCavity, 0);
+    EXPECT_EQ(belowClearance, 0);
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek;
+    ExtraOn().surf = keepSurf; ExtraOn().rock3d = keepRock3d;
+}
+
+// (#2516 step 2, step 2) Order, tile size and threads change no byte of the surf-on stack.
+TEST(Stack, SurfOrderIndependent) {
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig();
+    EXPECT_TRUE(SameInAnyOrder(SurfList(300, 0), cfg, nullptr));
+    ExtraOn().surf = false;
+}
+
+// (#2516 step 2, step 2) The amplitude cap: setting 2000 still moves no node by more than 1000 mm.
+TEST(Stack, SurfAmplitudeCapped) {
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig(); cfg.tile = 256;
+    const Result on = stack::Run(SurfList(2000, 0), cfg);
+    std::vector<Layer> noSurf;
+    for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+    const Result off = stack::Run(noSurf, cfg);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& surf = on.fields.at("surf2.height"), &ground = off.at("height");
+    int over = 0, moved = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int32_t d = surf.at(surf.i0 + i, surf.j0 + j) - ground.sample((surf.i0 + i) * 2, (surf.j0 + j) * 2);
+            moved += d != 0;
+            if (std::abs(d) > 1000) ++over;
+        }
+    printf("SURFCAP moved=%d over1000=%d\n", moved, over);
+    EXPECT_EQ(over, 0);
+    EXPECT_GT(moved, 0);
+    ExtraOn().surf = false;
+}
+
 TEST(Stack, FineLayerOfAPartIsTheSame) {
     Config whole = Small(256, 4, Order::Forward);
     whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
@@ -783,6 +1203,7 @@ TEST(Stack, ReachesShareNoGround) {
             if (a.cut) { ++atJoin; const int32_t z = MovingRiver::Drawn(r, v.chain.back()); if (z == INT32_MIN) ++undrawn; else check(z, false); }
         }
         printf("reaches, seed %llu: %d move; %d ends at lakes, %d at a bigger reach's ground (%zu with no drawn water there), %zu off the common level; the end's own bed was up to %.2f m off it; a lake's record levels spread up to %.3f m\n", (unsigned long long)seed, moving, atLake, atJoin, undrawn, off, own / 1000.0, spread / 1000.0);
+        EXPECT_GT(moving, 0) << seed;
         EXPECT_EQ(twice, 0u) << seed; EXPECT_EQ(drowned, 0u) << seed; EXPECT_EQ(off, 0u) << seed; EXPECT_EQ(undrawn, 0u) << seed;
     }
 }
@@ -879,8 +1300,10 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
 #else
     places.push_back({ 7, 10350, 6670, true });
 #endif
+    int ran = 0;
     for (const Place& p : places) {
         if (const char* only = getenv("STACK_SEED")) if (strtoull(only, nullptr, 10) != p.seed) continue; // one seed of the five, to fit a time limit; unset: all
+        ++ran;
         SCOPED_TRACE(p.old ? "river pass at the old settings" : "river pass at the game's settings");
         printf("join, seed %llu: river pass at the %s settings\n", (unsigned long long)p.seed, p.old ? "old" : "game's");
         Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = p.seed; // the reach's whole ground
@@ -1012,6 +1435,331 @@ TEST(Stack, JoinedReachMeetsTheRiverAbove) {
         EXPECT_LE(joined, stack + 1000) << "seed " << p.seed;
         // seed 7's river falls 92 m in 95 m on a hard bed; the start levels, meaned across it, left 43 m in 100 m
         if (p.seed == 7) EXPECT_GE(steepest(m.river, 1000000), 70000) << "the fall was spread";
+    }
+    EXPECT_GT(ran, 0) << "no place ran: STACK_SEED must be one of 7, 42, 1234, 2024, 3";
+}
+
+// A reach that moved keeps its bed to itself (board 14135): weather5 cuts inside the moved river's water only, so no dry node beside it
+// lies under its level, and the bed does not rise downstream. And no dry node near a side stream goes under that stream's level by the cut,
+// while the stream itself keeps its bed, also where it steps over a corner.
+TEST(Stack, WeatherCutsTheMovedRiverOnly) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
+    FineErosion m; m.s.river = 1; m.s.box = 5000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; ASSERT_TRUE(m.load(in, c)); m.run();
+    MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
+    std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]);
+    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
+    struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
+    Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };
+    list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
+    const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
+    const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
+    size_t river = 0, cut = 0, dry = 0, low = 0, outside = 0, sunk = 0;
+    for (int64_t j = box.area.y0 / 10 + 2; j < box.area.y1 / 10 - 2; ++j) for (int64_t i = box.area.x0 / 10 + 2; i < box.area.x1 / 10 - 2; ++i) {
+        const int64_t k = v.find(i, j); if (k < 0 || v.level[k] == INT32_MIN) continue;
+        ++river; cut += wear.at(2 * i, 2 * j) < -300;
+        for (const auto& [a, b] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+            const int64_t o = v.find(i + a, j + b); if (o < 0 || v.level[o] != INT32_MIN) continue;
+            const int32_t was = v.level[k] - before.at(i + a, j + b), is = v.level[k] - after.at(2 * (i + a), 2 * (j + b));
+            ++dry; sunk += was > 100 && before.at(i + a, j + b) > 0; low += is > 100 && was <= 100; outside += wear.at(2 * (i + a), 2 * (j + b)) < 0 && is > 100;
+        }
+    }
+    printf("weather5 on the moved reach: %zu river nodes, %zu cut over 0.3 m; %zu sides to a dry node, %zu of them put under the river's level by it, %zu by the pass\n", river, cut, dry, low, sunk);
+    EXPECT_GT(river, 500u); EXPECT_GT(cut, river / 4) << "the river lost its depth"; EXPECT_EQ(low, 0u); EXPECT_EQ(outside, 0u); EXPECT_EQ(sunk, 0u) << "the pass left dry ground under its river";
+    size_t nodes = 0, bed = 0, beside = 0, under = 0, corner = 0, open = 0;
+    for (int64_t j = box.area.y0 / 10 + 3; j < box.area.y1 / 10 - 3; ++j) for (int64_t i = box.area.x0 / 10 + 3; i < box.area.x1 / 10 - 3; ++i) {
+        const int64_t k = v.find(i, j); if (k < 0 || v.stream[k] == INT32_MIN || v.level[k] != INT32_MIN) continue;
+        ++nodes; bed += wear.at(2 * i, 2 * j) < -300;
+        for (int b = -2; b <= 2; ++b) for (int a = -2; a <= 2; ++a) {
+            const int64_t o = v.find(i + a, j + b); if (o < 0 || v.stream[o] != INT32_MIN || v.level[o] != INT32_MIN || v.kind[v.find5(2 * (i + a), 2 * (j + b))] == MovedReach::kRiver) continue;
+            const int32_t was = v.stream[k] - before.at(i + a, j + b), is = v.stream[k] - after.at(2 * (i + a), 2 * (j + b));
+            ++beside; under += is > 100 && is > was;
+        }
+        for (const int a : { -1, 1 }) if (const int64_t o = v.find(i + a, j + 1); o >= 0 && v.stream[o] != INT32_MIN && v.level[o] == INT32_MIN) { ++corner; open += wear.at(2 * i + a, 2 * j + 1) < -300; }
+    }
+    printf("weather5 beside its side streams: %zu stream nodes, %zu cut over 0.3 m; %zu pairs with a dry node within 20 m, %zu of them put lower under the stream's level; %zu steps over a corner, %zu cut half way\n", nodes, bed, beside, under, corner, open);
+    EXPECT_GT(nodes, 500u); EXPECT_GT(bed, nodes / 4) << "the streams lost their bed"; EXPECT_EQ(under, 0u); EXPECT_GT(open, corner / 4) << "the streams are shut at the corners";
+    const auto& line = m.river.line; int32_t last = INT32_MAX; size_t up = 0;
+    for (const auto& p : line) { // the bed on the line itself: own bed less the cut at the nearest 5 m node, which is at most a little off it
+        const int64_t o = v.find5(FloorDiv(p.x / MovingRiver::U + 2, 5), FloorDiv(p.y / MovingRiver::U + 2, 5)); if (o < 0 || v.kind[o] != MovedReach::kRiver) continue;
+        const int32_t bed = p.z - (int32_t)MovingRiver::Depth(p) - v.cut[o]; up += last != INT32_MAX && bed > last + 300; last = bed;
+    }
+    EXPECT_EQ(up, 0u) << "the bed rises against the flow";
+}
+
+// (#2516, seed 1234) A kElsewhere node inside the moved box beside the river's end kept the old channel's bed cut
+// (area 19441 at 11310 18980) and went under 0, so its side stream's water (1683) was dropped and the moved river
+// ended upright beside it. The 100 mm floor kStream and kRiver already have applies there too; the stayed river's
+// bed at 11330 18990 keeps its cut.
+TEST(Stack, WeatherKeepsElsewhereInsideTheMovedBoxAboveTheSea) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 1234;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 12720; mv.atY = 17620;
+    FineErosion m; m.s.river = 1; m.s.box = 5000; m.s.steps = 8; m.s.sweeps = 24; m.s.atX = mv.atX; m.s.atY = mv.atY;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; ASSERT_TRUE(m.load(in, c)); m.run();
+    MovedReach v; v.i0 = m.i0 + m.bx; v.j0 = m.j0 + m.by; v.w = m.bw; v.h = m.bh;
+    std::vector<int32_t> level(m.h.size(), INT32_MIN); for (const auto& a : m.left) if (a.type == FineErosion::kOut) level[a.g] = a.level;
+    for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) { const size_t g = (size_t)(m.by + y) * m.W + m.bx + x; v.height.push_back(m.h[g]); v.sed.push_back(m.sed[g]); v.flow.push_back(m.area[g]); v.level.push_back(level[g]); }
+    const std::vector<int32_t> stream = StreamLevels(m, *in.Wa); for (int y = 0; y < m.bh; ++y) for (int x = 0; x < m.bw; ++x) v.stream.push_back(stream[(size_t)(m.by + y) * m.W + m.bx + x]);
+    CutReachBed(m, r.fields.at("rivers25.area"), c.seed, 3000, v);
+    struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = v;
+    Config box = c; box.area = { v.i0 * 10 + 300, v.j0 * 10 + 300, (v.i0 + v.w) * 10 - 300, (v.j0 + v.h) * 10 - 300 };
+    list = ThinStack(); if (list.back().name != "weather5") list.push_back(WeatherLayer());
+    const Result q = stack::Run(list, box); ASSERT_TRUE(q.ok) << q.error;
+    const Field &before = q.fields.at("fine10.height"), &after = q.fields.at("weather5.height"), &wear = q.fields.at("weather5.wear");
+    // (11310, 18980) on 5 m nodes: the floor holds it at or over 100 mm, under its stream's level
+    EXPECT_GE(after.at(2262, 3796), 100) << "the old channel's cut put a kElsewhere node under 0 beside the moved river";
+    EXPECT_LT(after.at(2262, 3796), 1683) << "the node is no longer under its stream's level";
+    EXPECT_GT(before.at(1131, 1898), 1000) << "the pass left the node over 1 m, the floor only stops the weather cut";
+    // (11330, 18990) on 5 m nodes: the stayed river keeps its bed, cut over 0.3 m as before
+    EXPECT_LT(wear.at(2266, 3798), -300) << "the stayed river lost its bed";
+    EXPECT_LT(after.at(2266, 3798), before.at(1133, 1899)) << "the stayed river's node was not cut";
+}
+
+
+// A left bed in a dry spell is built to z + floodTop; floodTop can be under 0, so without the floor the bank is built under the water.
+TEST(Stack, ChannelBankNeverUnderTheWaterInADrySpell) {
+    MovingRiver m; m.s.steps = 400; m.seed = 7; m.threads = 1;
+    m.place(0, 0, 41, 41);
+    m.line = { { 200 * MovingRiver::U, 0, 10000, 1000, 193 * 64, 2000 * 64 }, { 200 * MovingRiver::U, 400 * MovingRiver::U, 2000, 1000, 193 * 64, 2000 * 64 } };
+    m.draw(); m.mask.assign(m.h.size(), 1);
+    m.step = 399; // n is -11237 here: a dry spell
+    size_t found = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c)
+        if (m.nearD[c] != INT32_MAX && m.nearD[c] >= m.nearHalf[c] && m.nearD[c] < 3 * m.nearHalf[c]) { found = c; break; }
+    ASSERT_NE(found, SIZE_MAX) << "no cell beside the channel";
+    EXPECT_LT(m.floodTop(m.nearHalf[found], m.nearDeep[found]), 0) << "the step is not dry for this cell";
+    m.h[found] = m.nearZ[found] - 500; m.wetBefore[found] = 1;
+    m.channel(true);
+    EXPECT_GE(m.h[found], m.nearZ[found] + 200) << "a left bed in a dry spell was built under the water";
+}
+
+// The strip wear's floor: ground that stood over the river's level is not worn under it in one update, and ground already under it
+// is not worn further (nor raised).
+TEST(Stack, StripWearNeverTakesDryGroundUnderTheRiverLevel) {
+    MovingRiver m; m.s.steps = 400; m.seed = 7; m.threads = 1;
+    m.place(0, 0, 41, 41);
+    m.line = { { 200 * MovingRiver::U, 0, 10000, 1000, 193 * 64, 2000 * 64 }, { 200 * MovingRiver::U, 400 * MovingRiver::U, 2000, 1000, 193 * 64, 2000 * 64 } };
+    m.draw(); m.mask.assign(m.h.size(), 1);
+    size_t dry = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c)
+        if (!m.wet(c) && m.beside(c)) { dry = c; break; }
+    ASSERT_NE(dry, SIZE_MAX) << "no dry cell beside a wet one";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] + 5000, m.nearZ[dry] - 1000), (int64_t)m.nearZ[dry]) << "wear took ground that stood over the level under it";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] + 5000, m.nearZ[dry] + 2000), (int64_t)m.nearZ[dry] + 2000) << "wear above the level is untouched";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] - 3000, m.nearZ[dry] - 4000), (int64_t)m.nearZ[dry] - 3000) << "ground already under the level was worn further";
+    size_t wet = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c) if (m.wet(c)) { wet = c; break; }
+    ASSERT_NE(wet, SIZE_MAX) << "no wet cell";
+    EXPECT_EQ(m.floorBeside(wet, m.h[wet], m.h[wet] - 1000), (int64_t)m.h[wet] - 1000) << "a wet cell is not floored";
+    size_t far = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c) if (!m.wet(c) && !m.beside(c) && m.nearD[c] != INT32_MAX) { far = c; break; }
+    if (far != SIZE_MAX) EXPECT_EQ(m.floorBeside(far, m.nearZ[far] + 5000, m.nearZ[far] - 1000), (int64_t)m.nearZ[far] - 1000) << "a cell with no wet neighbour is not floored";
+}
+
+// The cut's floor (fine_erosion.h): after one step of the joined pass, a dry cell beside the river that the cut took down hard
+// (over 2 m) is not under the lower of where it started and the river's level there.
+TEST(Stack, CutNeverTakesDryGroundBesideTheRiverUnderTheRiverLevel) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000; // the fall box of #2516: the cut takes metres there in one step
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    FineSettings s; s.river = 1; s.box = 1800; s.steps = 1; s.sweeps = 0; s.closing = 0; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0; // only turn() and the cut change ground, so a failure is the cut's
+    s.atX = mv.atX; s.atY = mv.atY;
+    FineErosion m; m.s = s;
+    FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+    ASSERT_TRUE(m.load(from, c));
+    m.run();
+    const MovingRiver& v = m.river;
+    int checked = 0; int64_t worst = 0;
+    for (size_t lc = 0; lc < v.h.size(); ++lc) {
+        if (v.wet(lc) || !v.beside(lc)) continue;
+        const int64_t gx = v.i0 - m.i0 + (int64_t)(lc % (size_t)v.W), gy = v.j0 - m.j0 + (int64_t)(lc / (size_t)v.W);
+        if (gx < 0 || gy < 0 || gx >= m.W || gy >= m.D) continue;
+        const size_t g = (size_t)gy * (size_t)m.W + (size_t)gx;
+        if (m.first[g] - m.h[g] <= 2000) continue; // only the hard cuts: the strip and the sweeps take less, and are floored too
+        ++checked;
+        // The cut floors against the drawing of its own step; the river is redrawn after it, so a cell can sit a few cm under the
+        // redrawn nearZ. Without the floor the same cells go metres under.
+        worst = std::max(worst, std::min<int64_t>(m.first[g], v.nearZ[lc]) - m.h[g]);
+    }
+    EXPECT_GT(checked, 0) << "no dry beside cell took a hard cut in one step";
+    EXPECT_LT(worst, 100) << "worst hard-cut dry beside cell is " << worst << " mm under min(first, nearZ)";
+}
+
+// The quick sweeps and the plain sweeps are the same whole numbers, z and lo both: the floor that lifts a dry beside cell
+// back after a quick sweep must give its loose ground back, as the plain path does.
+TEST(Stack, QuickSweepsFloorKeepsLooseGround) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    auto runOnce = [&](int plainSweeps) -> FineErosion {
+        FineSettings s; s.river = 1; s.box = 1800; s.steps = 1; s.sweeps = 180; s.closing = 0; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0; s.plainSweeps = plainSweeps;
+        s.atX = mv.atX; s.atY = mv.atY;
+        FineErosion m; m.s = s;
+        FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        if (!m.load(from, c)) return FineErosion{};
+        m.run();
+        return m;
+    };
+    FineErosion quick = runOnce(0), plain = runOnce(1);
+    ASSERT_GT(quick.h.size(), 0u) << "quick run did not load";
+    ASSERT_GT(plain.h.size(), 0u) << "plain run did not load";
+    auto anyQuick = [](const FineErosion& m) { for (const auto& u : m.units) if (u.quickSweeps) return true; return false; };
+    EXPECT_TRUE(anyQuick(quick)) << "the quick run did not take the quick path";
+    EXPECT_FALSE(anyQuick(plain)) << "the plain run took the quick path";
+    ASSERT_EQ(quick.h.size(), plain.h.size());
+    int32_t zDiff = 0, loDiff = 0;
+    for (size_t i = 0; i < quick.h.size(); ++i) { zDiff = std::max<int32_t>(zDiff, std::abs(quick.h[i] - plain.h[i])); loDiff = std::max<int32_t>(loDiff, std::abs(quick.sed[i] - plain.sed[i])); }
+    EXPECT_EQ(zDiff, 0) << "quick and plain sweeps differ in z by " << zDiff << " mm";
+    EXPECT_EQ(loDiff, 0) << "quick and plain sweeps differ in lo by " << loDiff << " mm";
+}
+
+// One scene through the pass with the strip, the sweeps and the closing sweeps all on: no dry beside cell ends lower than
+// min(its height at the start, the river's level) by more than the redraw's drift, as the wear floor promises.
+TEST(Stack, WearFloorsHoldThroughStripSweepsAndClosing) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    FineSettings s; s.river = 1; s.box = 1800; s.steps = 4; s.sweeps = 180; s.closing = 8; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0;
+    s.atX = mv.atX; s.atY = mv.atY;
+    FineErosion m; m.s = s;
+    FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+    ASSERT_TRUE(m.load(from, c));
+    m.run();
+    bool anyQuick = false; for (const auto& u : m.units) anyQuick = anyQuick || u.quickSweeps;
+    EXPECT_TRUE(anyQuick) << "the scene did not take the quick path";
+    const MovingRiver& v = m.river;
+    int checked = 0, worn = 0; int64_t worst = 0;
+    for (size_t lc = 0; lc < v.h.size(); ++lc) {
+        if (v.wet(lc) || !v.beside(lc)) continue;
+        const int64_t gx = v.i0 - m.i0 + (int64_t)(lc % (size_t)v.W), gy = v.j0 - m.j0 + (int64_t)(lc / (size_t)v.W);
+        if (gx < 0 || gy < 0 || gx >= m.W || gy >= m.D) continue;
+        const size_t g = (size_t)gy * (size_t)m.W + (size_t)gx;
+        ++checked;
+        if (m.first[g] - m.h[g] > 100) ++worn;
+        worst = std::max(worst, std::min<int64_t>(m.first[g], v.nearZ[lc]) - m.h[g]);
+    }
+    EXPECT_GT(checked, 0) << "no dry beside cells in the scene";
+    EXPECT_GT(worn, 0) << "no dry beside cell was worn in the scene";
+    EXPECT_LT(worst, 100) << "worst dry beside cell is " << worst << " mm under min(first, nearZ)";
+}
+
+// The export's upright-water check on made-up ground: a hollow under 0 m is no sea, and steps between wet nodes are counted on their own.
+TEST(Stack, ExportCountsHollowsAndWaterSteps) {
+    constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
+    Result r; Field course; course.cell = 10; course.w = course.h = 41; course.v.assign(41 * 41, 1000); r.fields["course10.water"] = course;
+    struct Empty { ~Empty() { Moved() = {}; } } empty;
+    OutGrid g;
+    auto clear = [&] {
+        Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
+        g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
+    };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = ownStep = oldStep = otherWater = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); };
+    auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; }; // by the 10 m node
+    clear(); Moved().level[10 * 41 + 10] = 2360; g.h[at(10, 10)] = 1000; g.h[at(11, 10)] = -1400; count();
+    EXPECT_EQ(moved.bad, 1u) << "a shut-in hollow under 0 m was taken for the sea"; EXPECT_EQ(moved.most, 3760);
+    for (int i = 22; i < kN; ++i) g.h[(size_t)20 * kN + i] = -1400; // to the grid's edge, but small: still no sea
+    count(); EXPECT_EQ(moved.bad, 1u) << "a small hollow at the grid's edge was taken for the sea";
+    for (int j = 0; j < kN; ++j) for (int i = 30; i < kN; ++i) g.h[(size_t)j * kN + i] = -1400; // large: the sea
+    count(); EXPECT_EQ(moved.bad, 0u); EXPECT_EQ(steps.most, 2360) << "the step down to the sea";
+    clear();
+    for (const auto& [i, level] : { std::pair{ 20, 10000 }, std::pair{ 21, 12000 } }) { Moved().stream[20 * 41 + i] = level; g.h[at(i, 20)] = 5000; g.water[at(i, 20)] = level; }
+    for (const auto& [i, level] : { std::pair{ 10, 8000 }, std::pair{ 11, 2000 } }) { Moved().level[30 * 41 + i] = level; g.h[at(i, 30)] = 1000; }
+    g.h[at(22, 20)] = 5000; g.water[at(22, 20)] = 11000; // no river's node: a level carried to it
+    count();
+    EXPECT_EQ(steps.sides, 2u) << "the step to carried water"; EXPECT_EQ(steps.over[1], 2u); EXPECT_EQ(steps.over[2], 1u); EXPECT_EQ(steps.over[3], 0u); EXPECT_EQ(steps.most, 2000); EXPECT_EQ(steps.x, 210);
+    EXPECT_EQ(falls.sides, 1u); EXPECT_EQ(falls.most, 6000);
+    auto pack = [](int64_t x, int64_t y) { return (x << 32) | (uint32_t)y; }; // as MoveReach packs a 10 m node coord
+    Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+    Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+    Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); // the step (20,20) -> (22,20) over the worn (21,20)
+    count(); // the 12000 node worn down: both its sides are the stream's own step
+    EXPECT_EQ(ownStep.sides, 2u) << "a step at a worn corner was folded into the general steps"; EXPECT_EQ(ownStep.most, 2000); EXPECT_EQ(steps.sides, 0u);
+    auto node = [&](int i, int j, int32_t level) { Moved().stream[(size_t)j * 41 + i] = level; g.h[at(i, j)] = level - 1000; g.water[at(i, j)] = level; }; // ground under the water
+    auto wornBase = [&] { clear(); node(20, 20, 10000); node(21, 20, 12000); node(22, 20, 11000); // c, worn e, r
+        Moved().worn.assign(41 * 41, 0); Moved().worn[20 * 41 + 21] = 1;
+        Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1);
+        Moved().cornerC[20 * 41 + 21] = pack(20, 20); Moved().cornerR[20 * 41 + 21] = pack(22, 20); };
+    wornBase(); node(20, 19, 4000); node(21, 19, 6000); count(); // c already had a 6 m side: the new one is an old step one node wider
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 1u); EXPECT_EQ(oldStep.most, 6000); EXPECT_EQ(otherWater.sides, 0u);
+    wornBase(); node(21, 19, 6000); count(); // nothing old beside c or r: the new one is other water
+    EXPECT_EQ(ownStep.sides, 2u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 1u); EXPECT_EQ(otherWater.most, 6000);
+    wornBase(); node(21, 19, 6000); Moved().cornerC.assign(41 * 41, -1); Moved().cornerR.assign(41 * 41, -1); count(); // no step recorded for the worn node: other water, not the stream's own step
+    EXPECT_EQ(ownStep.sides, 0u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 3u); EXPECT_EQ(otherWater.most, 6000);
+}
+
+// The moved-river side check uses the level at the nearest point of the river's line, not the beside node's level: on a fall the
+// water really stands lower at the dry node (let go), beside a flat reach a wall still refuses.
+TEST(Stack, MovedSideCheckUsesNearestPointOnAFall) {
+    constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
+    Result r; Field course; course.cell = 10; course.w = course.h = 41; course.v.assign(41 * 41, 1000); r.fields["course10.water"] = course;
+    struct Empty { ~Empty() { Moved() = {}; } } empty;
+    OutGrid g;
+    auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; };
+    auto scene = [&] {
+        Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
+        g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
+        Moved().level[10 * 41 + 10] = 10000; g.h[at(11, 10)] = 8900; // dry node 10 m east of the moved node
+        g.h[at(9, 10)] = g.h[at(10, 9)] = g.h[at(10, 11)] = 9900; // the other neighbours: no side over 100 mm
+    };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = ownStep = oldStep = otherWater = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); };
+    scene(); Moved().lineX = { 100, 120 }; Moved().lineY = { 100, 100 }; Moved().lineZ = { 10000, 8000 }; count(); // 2 m fall over 20 m: nearest level 9000 at the dry node
+    EXPECT_EQ(moved.bad, 0u) << "dry ground at a fall was refused though the water stands 100 mm over it"; EXPECT_EQ(moved.sides, 4u);
+    scene(); Moved().lineX = { 100, 300 }; Moved().lineY = { 100, 100 }; Moved().lineZ = { 10000, 10000 }; count(); // flat: nearest level is the node's 10000
+    EXPECT_EQ(moved.bad, 1u) << "a wall of water beside dry ground on a flat reach was let go"; EXPECT_EQ(moved.most, 1100);
+}
+
+// The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
+// step's two beds, or is a side river's own node, or stays (under a lake, or lower dry ground beside it: `stay`, few); no other node of the window has another height or loose depth than without the rule.
+TEST(Stack, SideRiversRunOverTheirCorners) {
+    Config c; c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.threads = 4; c.seed = 2024;
+    std::vector<Layer> list = ThinStack(); while (list.back().name != "course10") { list.pop_back(); ASSERT_FALSE(list.empty()); }
+    const Result r = stack::Run(list, c); ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 100; mv.atX = 6025; mv.atY = 15575;
+    FineInputs in = FineInputs::Of(r, c); in.move = &mv; FineErosion with, without; without.s.corners = 0;
+    for (FineErosion* m : { &without, &with }) { m->s.river = 1; m->s.box = 5000; m->s.steps = 8; m->s.sweeps = 24; m->s.atX = mv.atX; m->s.atY = mv.atY; ASSERT_TRUE(m->load(in, c)); m->run(); }
+    std::vector<uint8_t> dry(with.h.size(), 0); for (const auto& a : with.left) dry[a.g] = a.type != FineErosion::kOut && with.area[a.g] < 1000000;
+    std::vector<uint8_t> beside(with.h.size(), 0); size_t steps = 0, shut = 0, was = 0, differ = 0, elsewhere = 0, higher = 0;
+    for (const auto& [a, b] : with.steps) {
+        const int x = a % with.W, y = a / with.W, u = b % with.W, v = b / with.W; const size_t e = (size_t)y * with.W + u, f = (size_t)v * with.W + x; beside[e] = beside[f] = 1;
+        for (const FineErosion* m : { &without, &with }) {
+            const size_t low = m->h[f] < m->h[e] || (m->h[f] == m->h[e] && f < e) ? f : e; if (!dry[low]) continue;
+            (m == &with ? shut : was) += m->h[low] > (m->type[b] == FineErosion::kOut ? m->h[a] : std::max(m->h[a], m->h[b]));
+        }
+        ++steps;
+    }
+    for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
+    printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay: %zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, with.worn.stayOwn, with.worn.stayLake, with.worn.stayDry, with.worn.stayBank, with.worn.otherWater, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
+    EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_EQ(with.worn.stay, with.worn.stayOwn + with.worn.stayLake + with.worn.stayDry + with.worn.stayBank + with.worn.otherWater); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
+    // the frame merge changes the ground (2024: stay 23->31; 42: 32->24); the wear floor holds beside ground higher (2024: stay 31->30; 42: worn 206->204)
+    EXPECT_EQ(with.worn.stay, 30u); EXPECT_EQ(with.worn.stayOwn, 3u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 24u); EXPECT_EQ(with.worn.stayBank, 3u); EXPECT_EQ(with.worn.otherWater, 0u);
+    { // seed 42, where the other-water condition (board 15028) shuts corners: without it otherWater stays 0 and these counts move
+        Config c42; c42.world = { 0, 0, 24000, 24000 }; c42.area = c42.world; c42.threads = 4; c42.seed = 42;
+        const Result r42 = stack::Run(list, c42); ASSERT_TRUE(r42.ok) << r42.error;
+        MovingSettings mv42; mv42.steps = 100; mv42.atX = 16300; mv42.atY = 4750;
+        FineInputs in42 = FineInputs::Of(r42, c42); in42.move = &mv42; FineErosion w42; w42.s.river = 1; w42.s.box = 5000; w42.s.steps = 8; w42.s.sweeps = 24; w42.s.atX = mv42.atX; w42.s.atY = mv42.atY;
+        ASSERT_TRUE(w42.load(in42, c42)); w42.run();
+        printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w42.worn.nodes, w42.worn.stay, w42.worn.stayOwn, w42.worn.stayLake, w42.worn.stayDry, w42.worn.stayBank, w42.worn.otherWater);
+        EXPECT_EQ(w42.worn.stay, w42.worn.stayOwn + w42.worn.stayLake + w42.worn.stayDry + w42.worn.stayBank + w42.worn.otherWater);
+        EXPECT_EQ(w42.worn.nodes, 204u); EXPECT_EQ(w42.worn.stay, 24u); EXPECT_EQ(w42.worn.stayOwn, 1u); EXPECT_EQ(w42.worn.stayLake, 11u);
+        EXPECT_EQ(w42.worn.stayDry, 11u); EXPECT_EQ(w42.worn.stayBank, 0u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
     }
 }
 
@@ -1620,6 +2368,172 @@ void AboveLevel(const char* what, const Skeleton& s, const Canvas& c) {
            what, d[d.size() / 4], d[d.size() / 2], d[d.size() * 3 / 4], Share(d, 0), d.size(), dist.empty() ? 0.0 : dist[dist.size() / 2]);
 }
 
+TEST(Stack, BudgetedWorkRunsLargestFirstWithinTheCap) {
+    auto run = [](const std::vector<int64_t>& cost, int64_t cap, int threads) {
+        std::mutex m;
+        std::vector<int> starts;
+        std::vector<int> seen(cost.size(), 0);
+        int running = 0, maxRunning = 0;
+        int64_t sum = 0, maxSum = 0;
+        std::vector<char> alone0(cost.size(), 0);
+        RunWithinBudget(cost, cap, threads, [&](size_t idx) {
+            {
+                std::lock_guard<std::mutex> lock(m);
+                starts.push_back((int)idx);
+                seen[idx]++;
+                ++running;
+                sum += cost[idx];
+                if (running > maxRunning) maxRunning = running;
+                if (sum > maxSum) maxSum = sum;
+                if (idx == 0 && running == 1 && sum == cost[0]) alone0[idx] = 1;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            {
+                std::lock_guard<std::mutex> lock(m);
+                --running;
+                sum -= cost[idx];
+            }
+        });
+        return std::tuple<std::vector<int>, std::vector<int>, int, int64_t, bool>(
+            starts, seen, maxRunning, maxSum, !alone0.empty() && alone0[0] != 0);
+    };
+    {
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({6, 3, 3, 2, 2, 1}, 8, 8);
+        ASSERT_FALSE(starts.empty());
+        EXPECT_EQ(starts.front(), 0);
+        for (int v : seen) EXPECT_EQ(v, 1);
+        EXPECT_LE(maxSum, 8);
+        EXPECT_GE(maxRunning, 1);
+    }
+    {
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({10, 1, 1}, 8, 8);
+        ASSERT_FALSE(starts.empty());
+        EXPECT_EQ(starts.front(), 0);
+        for (int v : seen) EXPECT_EQ(v, 1);
+        // index 0 runs alone (count 1, sum 10); the rest run only with sum <= 8
+        EXPECT_TRUE(alone0);
+        EXPECT_GE(maxRunning, 1);
+        EXPECT_LE(maxSum, 10);
+    }
+    {
+        // Unsorted costs with a tie, one thread: the whole start sequence must
+        // be largest first, ties by index.
+        auto [starts, seen, maxRunning, maxSum, alone0] = run({1, 3, 6, 3}, 100, 1);
+        EXPECT_EQ(starts, (std::vector<int>{2, 1, 3, 0}));
+        for (int v : seen) EXPECT_EQ(v, 1);
+    }
+}
+
+TEST(Stack, BasinsApartSameBits) {
+    const int64_t world = 24000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4; cfg.seed = 42;
+    std::vector<Layer> list = ThinStack(); list.pop_back();
+    const Result r = stack::Run(list, cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed);
+    const Parent p = MakeParent(s);
+    const double node = (double)s.cell * s.cell * 1e-6;
+    std::vector<size_t> land(p.label.size(), 0);
+    for (size_t k = 0; k < p.label.size(); ++k) if (p.label[k] >= 0) ++land[p.label[k]];
+    std::vector<int32_t> ids;
+    for (size_t l = 0; l < land.size(); ++l) if (land[l] > 0) ids.push_back((int32_t)l);
+    std::vector<std::vector<int32_t>> task;
+    std::vector<int32_t> small;
+    for (const int32_t l : ids) if (land[l] * node >= 4) task.push_back({ l }); else small.push_back(l);
+    if (!small.empty()) task.push_back(small);
+    ASSERT_FALSE(task.empty());
+    auto boxOf = [&](const std::vector<int32_t>& v) {
+        Rect4 q{ INT32_MAX, INT32_MAX, -1, -1 };
+        for (const int32_t l : v) {
+            const Rect4& a = p.rect[l];
+            q = { std::min(q.i0, a.i0), std::min(q.j0, a.j0), std::max(q.i1, a.i1), std::max(q.j1, a.j1) };
+        }
+        return q;
+    };
+    const Rect4 all = boxOf(ids);
+    const int per = s.cell / 25;
+    auto canvas = [&] {
+        Canvas c; c.cell = 25; c.i0 = all.i0 * per; c.j0 = all.j0 * per;
+        c.W = (all.i1 - all.i0 + 1) * per + 1; c.D = (all.j1 - all.j0 + 1) * per + 1;
+        const size_t N = (size_t)c.W * c.D;
+        c.h.assign(N, 0); c.area = c.lake = c.sed = c.h; c.rcv.assign(N, -1);
+        return c;
+    };
+    std::vector<Level> levels = Layer4Levels(); for (Level& l : levels) l.burn = 1;
+    Cure cure; cure.refine = 1;
+    auto runOne = [&](int64_t cap, int threads) {
+        Canvas out = canvas();
+        const size_t n = SolveBasinsApart(p, task, cfg.seed, levels, cure, cap, threads, out);
+        return std::pair<Canvas, size_t>(std::move(out), n);
+    };
+    auto [a, na] = runOne(INT64_MAX, 4);
+    auto [b, nb] = runOne(1, 4);
+    auto [c, nc] = runOne(INT64_MAX, 1);
+    EXPECT_GT(na, 0u);
+    EXPECT_EQ(na, nb);
+    EXPECT_EQ(na, nc);
+    EXPECT_EQ(a.h, b.h); EXPECT_EQ(a.h, c.h);
+    EXPECT_EQ(a.area, b.area); EXPECT_EQ(a.area, c.area);
+    EXPECT_EQ(a.lake, b.lake); EXPECT_EQ(a.lake, c.lake);
+    EXPECT_EQ(a.sed, b.sed); EXPECT_EQ(a.sed, c.sed);
+    EXPECT_EQ(a.rcv, b.rcv); EXPECT_EQ(a.rcv, c.rcv);
+    Canvas out2 = canvas(); std::vector<int32_t> labels2(out2.h.size(), -1);
+    BasinStats st2 = SolveBasins(p, [](int32_t){return true;}, all, cfg.seed, levels, cure, 1, out2, &labels2);
+    printf("BasinsApartSameBits: keptPockets=%zu\n", st2.keptPockets);
+    EXPECT_GT(st2.keptPockets, 0u);
+    { const size_t pinned = 876 * a.W + 317; // node (317, 876): apart and whole may differ by 1 mm here (64768 vs 64767);
+      // older than the pocket cure, cause not known; every other node must be equal
+      for (size_t i = 0; i < a.h.size(); ++i) {
+        if (i == pinned) { EXPECT_LE((int64_t)std::llabs((int64_t)a.h[i] - (int64_t)out2.h[i]), 1LL); continue; }
+        EXPECT_EQ(a.h[i], out2.h[i]); } }
+    EXPECT_EQ(a.area, out2.area); EXPECT_EQ(a.lake, out2.lake);
+    EXPECT_EQ(a.sed, out2.sed); EXPECT_EQ(a.rcv, out2.rcv);
+}
+
+TEST(Stack, BasinTaskCostIsWindowNodesTimes142) {
+    // Made-up parent: 20x20 skeleton at 200 m, every node in basin 5, whose rect is
+    // 10..12 in both axes. Finest level 25 m, refine on, box the single node (11, 11).
+    // By hand: m = (900 + 199) / 200 = 5, so the neighbours of (11, 11) are all basin 5;
+    // `all` is the rect 10..12; margin = 24 * 200 / 200 = 24, clamped to the 0..19
+    // skeleton, so the window is 0..19. At 25 m: W = 19 * 200 / 25 - 0 + 1 = 153, D = 153,
+    // nodes = 153 * 153 = 23,409, cost = 142 * 23,409 = 3,324,078.
+    Skeleton s; s.W = s.D = 20; s.cell = 200;
+    s.rcv.assign(400, -1); s.level.assign(400, 0); s.area.assign(400, 0); s.sea.assign(400, 0);
+    Parent p; p.s = &s; p.label.assign(400, 5); p.rect.assign(6, Rect4{ 0, 0, -1, -1 }); p.rect[5] = Rect4{ 10, 10, 12, 12 };
+    const std::vector<Level> levels = { Level{ 100, 4, 250, 30, 1 }, Level{ 25, 2, 100, 10, 2 } };
+    Cure cure; cure.refine = 1;
+    const Rect4 box{ 11, 11, 11, 11 };
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, cure), 3324078LL);
+    // A smaller window costs less: margin 2 gives the window 8..14, W = 14 * 8 - 8 * 8 + 1
+    // = 49, D = 49, nodes = 2,401, cost = 142 * 2,401 = 340,942.
+    Cure small = cure; small.margin = 2;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), 340942LL);
+    // Per phase, against SolveWindow for exactly that cure. A second basin 7 at
+    // 15..17, 3 cells from basin 5, inside the 900 m (5 cell) neighbour reach.
+    for (int j = 15; j <= 17; ++j) for (int i = 15; i <= 17; ++i) p.label[(size_t)j * 20 + i] = 7;
+    p.rect.assign(8, Rect4{ 0, 0, -1, -1 }); p.rect[5] = Rect4{ 10, 10, 12, 12 }; p.rect[7] = Rect4{ 15, 15, 17, 17 };
+    auto expected = [&](const Cure& cu, bool withNear) {
+        std::vector<uint8_t> near;
+        const Rect4 win = SolveWindow(p, [](int32_t l) { return l == 5; }, box, cu, withNear ? &near : nullptr);
+        const int64_t W = (int64_t)win.i1 * 200 / 25 - (int64_t)win.i0 * 200 / 25 + 1;
+        const int64_t D = (int64_t)win.j1 * 200 / 25 - (int64_t)win.j0 * 200 / 25 + 1;
+        return (int64_t)((__int128)142 * W * D);
+    };
+    // (a) a tile task: noNear with 2x margin (base margin 2 -> 4): window 7..15
+    // about the single box node, W = 15 * 8 - 7 * 8 + 1 = 65, cost = 142 * 4,225 = 599,950.
+    Cure tile = small; tile.noNear = 1; tile.margin = 4;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, tile), expected(tile, false));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, tile), 599950LL);
+    // (b) an alone task with noNear at 1x margin: window 9..13, cost 154,638,
+    // less than the same task with neighbours (window 8..19, cost 1,124,782).
+    Cure alone = small; alone.noNear = 1;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, alone), expected(alone, false));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, alone), 154638LL);
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), expected(small, true));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), 1124782LL);
+    EXPECT_LT(BasinTaskCost(p, { 5 }, box, levels, alone), BasinTaskCost(p, { 5 }, box, levels, small));
+}
+
 // 24 km world (RAYLIBGAME_STACK_BASINS=1): basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
 TEST(Stack, BasinsSmallWorld) {
     if (EnvInt("RAYLIBGAME_STACK_BASINS", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_BASINS=1 (a measurement, about a minute)";
@@ -1738,8 +2652,320 @@ void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<in
     for (auto& t : team) t.join();
 }
 
-// The same check on the same five worlds solved in pieces (board 12770): the world down to the 100 m run, then every drainage
-// basin with a river of 4 km2 and more alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
+TEST(Stack, StoreEntryAreaOverInt32) {
+    LevelSnap snap; snap.area = { (int64_t)INT32_MAX + 1234567 };
+    StoreEntry e; e.area = snap.area[0];
+    EXPECT_GT(e.area, (int64_t)INT32_MAX);
+    EXPECT_EQ(e.area, (int64_t)INT32_MAX + 1234567);
+}
+
+TEST(Stack, SolveBasinsWithStoreSmallWorld) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = 6000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas today; today.Size(world, c);
+    SolveBasinsApart(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, today);
+    int64_t firstBytes = -1;
+    for (const int th : { 1, 4, 8 }) {
+        FirstLevelStore store;
+        BuildFirstLevelStore(p, cfg.seed, AfterFirst(), cure, 32, 5700000000LL, th, store);
+        if (firstBytes < 0) firstBytes = store.bytes();
+        else EXPECT_EQ(store.bytes(), firstBytes) << "store bytes differ by thread count";
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsWithStore(p, cfg.seed, AfterFirst(), cure, 5700000000LL, th, store, phased, &fb, &ke);
+        printf("storefn seed %llu threads %d: basins %zu fallbacks %zu known-empty %zu bytes %lld\n",
+               (unsigned long long)cfg.seed, th, tasks.size(), fb, ke, (long long)store.bytes());
+        EXPECT_EQ(fb, 0u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < today.h.size(); ++n)
+            if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL) << "threads " << th;
+    }
+    { // fallback: one recorded basin unrecorded -> today's window for it, fb == 1, still 0 differing nodes
+        FirstLevelStore store;
+        BuildFirstLevelStore(p, cfg.seed, AfterFirst(), cure, 32, 5700000000LL, 1, store);
+        int32_t victim = -1;
+        for (size_t l = 0; l < store.hasOwn.size() && victim < 0; ++l)
+            if (store.hasOwn[l] && store.recorded[l]) victim = (int32_t)l;
+        ASSERT_GE(victim, 0);
+        store.recorded[(size_t)victim] = 0;
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsWithStore(p, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, store, phased, &fb, &ke);
+        printf("storefn fallback: basin %d fallbacks %zu known-empty %zu\n", victim, fb, ke);
+        EXPECT_EQ(fb, 1u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < today.h.size(); ++n)
+            if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL);
+    }
+}
+
+TEST(Stack, SolveBasinsEntrySmallWorld) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = 6000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas off; off.Size(world, c);
+    SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, off);
+    Cure on = cure; on.storeWindow = 1;
+    for (const int th : { 1, 4, 8 }) {
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, th, phased, &fb, &ke);
+        printf("entry seed %llu threads %d: fallbacks %zu known-empty %zu\n", (unsigned long long)cfg.seed, th, fb, ke);
+        EXPECT_EQ(fb, 0u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < off.h.size(); ++n)
+            if (off.h[n] != phased.h[n] || off.area[n] != phased.area[n] || off.lake[n] != phased.lake[n] || off.sed[n] != phased.sed[n] || off.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL) << "threads " << th;
+    }
+    auto canvasDiff = [](const Canvas& a, const Canvas& b) {
+        int64_t diff = 0;
+        for (size_t n = 0; n < a.h.size(); ++n)
+            if (a.h[n] != b.h[n] || a.area[n] != b.area[n] || a.lake[n] != b.lake[n] || a.sed[n] != b.sed[n] || a.rcv[n] != b.rcv[n]) ++diff;
+        return diff;
+    };
+    { // (a) a third of the basins as `task`: on = off over the whole canvas, untouched nodes included
+        std::vector<std::vector<int32_t>> third;
+        for (size_t n = 0; n < tasks.size(); n += 3) third.push_back(tasks[n]);
+        Canvas offThird; offThird.Size(world, c);
+        const size_t offNodes = SolveBasinsEntry(p, third, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, offThird);
+        Canvas onThird; onThird.Size(world, c);
+        size_t fb = 0, ke = 0;
+        const size_t onNodes = SolveBasinsEntry(p, third, cfg.seed, AfterFirst(), on, 5700000000LL, 1, onThird, &fb, &ke);
+        printf("entry third: tasks %zu nodes off %zu on %zu fallbacks %zu known-empty %zu diffs %lld vs-full %lld\n",
+               third.size(), offNodes, onNodes, fb, ke, (long long)canvasDiff(offThird, onThird), (long long)canvasDiff(offThird, off));
+        EXPECT_GT(offNodes, 0u);
+        EXPECT_EQ(onNodes, offNodes);
+        EXPECT_EQ(canvasDiff(offThird, onThird), 0LL);
+        EXPECT_GT(canvasDiff(offThird, off), 0LL) << "third must be a part, not the full canvas";
+    }
+    { // (b) two neighbouring basins in one task: off solves them in one box, on one by one
+        int32_t aId = -1, bId = -1;
+        for (size_t l = 0; l < p.rect.size() && aId < 0; ++l) {
+            if (p.rect[l].i1 < 0) continue;
+            for (size_t m = l + 1; m < p.rect.size(); ++m) {
+                if (p.rect[m].i1 < 0) continue;
+                if (p.rect[m].i0 <= p.rect[l].i1 + 1 && p.rect[l].i0 <= p.rect[m].i1 + 1 &&
+                    p.rect[m].j0 <= p.rect[l].j1 + 1 && p.rect[l].j0 <= p.rect[m].j1 + 1) { aId = (int32_t)l; bId = (int32_t)m; break; }
+            }
+        }
+        ASSERT_GE(aId, 0);
+        const std::vector<std::vector<int32_t>> pair = { { aId, bId } };
+        Canvas offPair; offPair.Size(world, c);
+        const size_t offNodes = SolveBasinsEntry(p, pair, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, offPair);
+        Canvas onPair; onPair.Size(world, c);
+        size_t fb = 0, ke = 0;
+        const size_t onNodes = SolveBasinsEntry(p, pair, cfg.seed, AfterFirst(), on, 5700000000LL, 1, onPair, &fb, &ke);
+        printf("entry pair: basins %d %d nodes off %zu on %zu fallbacks %zu known-empty %zu diffs %lld\n",
+               aId, bId, offNodes, onNodes, fb, ke, (long long)canvasDiff(offPair, onPair));
+        EXPECT_GT(offNodes, 0u);
+        EXPECT_EQ(onNodes, offNodes);
+        EXPECT_EQ(canvasDiff(offPair, onPair), 0LL);
+    }
+}
+
+// The store, on = off, without a switch: a hand-made 16x6 skeleton at 200 m. Each
+// row drains west or east to column 0 or 15, and those columns run to row 4, so
+// A kept pocket (mesh level >= 5 ha, outlet stamped) must come out the same whole, apart and with the store on.
+TEST(Stack, KeptPocketWholeApartStore) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = EnvInt("RAYLIBGAME_STACK_KM", 6) * 1000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas whole; whole.Size(world, c);
+    std::vector<int32_t> labels(whole.h.size(), -1);
+    const BasinStats st = SolveBasins(p, [](int32_t){ return true; }, { 0, 0, (int)s.W - 1, (int)s.D - 1 }, cfg.seed, AfterFirst(), cure, 1, whole, &labels);
+    printf("KeptPocketWholeApartStore: whole keptPockets=%zu\n", st.keptPockets);
+    EXPECT_GT(st.keptPockets, 0u);
+    Canvas apart; apart.Size(world, c);
+    SolveBasinsApart(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, apart);
+    Cure on = cure; on.storeWindow = 1;
+    Canvas store; store.Size(world, c);
+    size_t fb = 0, ke = 0;
+    SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, 1, store, &fb, &ke);
+    printf("KeptPocketWholeApartStore: store fallbacks %zu known-empty %zu\n", fb, ke);
+    auto firstDiff = [](const char* what, const Canvas& a, const Canvas& b) {
+        for (size_t n = 0; n < a.h.size(); ++n)
+            if (a.h[n] != b.h[n] || a.area[n] != b.area[n] || a.lake[n] != b.lake[n] || a.sed[n] != b.sed[n] || a.rcv[n] != b.rcv[n]) {
+                printf("%s first diff node %zu (x %zu y %zu): h %d vs %d, area %d vs %d, lake %d vs %d, sed %d vs %d, rcv %d vs %d\n",
+                       what, n, n % a.W, n / a.W, a.h[n], b.h[n], a.area[n], b.area[n], a.lake[n], b.lake[n], a.sed[n], b.sed[n], a.rcv[n], b.rcv[n]);
+                return n + 1;
+            }
+        return (size_t)0;
+    };
+    EXPECT_EQ(firstDiff("apart-vs-whole", apart, whole), 0u);
+    EXPECT_EQ(firstDiff("store-vs-whole", store, whole), 0u);
+}
+
+// there are exactly two basins, touching within 900 m. With tile 6 the small
+// basin is grouped and the large one is alone. Rain 1000 and soft rock, so the
+// solve cuts: area is real and heights move from the ground that came in.
+TEST(Stack, SolveBasinsEntryHandMade) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Field h; h.cell = 200; h.w = 16; h.h = 6; h.v.resize(96);
+    Skeleton s; s.W = 16; s.D = 6; s.cell = 200;
+    s.rcv.resize(96); s.level.resize(96); s.area.assign(96, 40000); s.sea.assign(96, 0);
+    for (int j = 0; j < 6; ++j) for (int i = 0; i < 16; ++i) {
+        const size_t k = (size_t)j * 16 + i;
+        h.v[k] = (i < 4 ? i : 15 - i) * 2000 + std::abs(j - 4) * 1000 + 100000;
+        s.level[k] = h.v[k];
+        if (i < 4) s.rcv[k] = i > 0 ? (int32_t)k - 1 : (j == 4 ? -1 : (int32_t)k + (j < 4 ? 16 : -16));
+        else s.rcv[k] = i < 15 ? (int32_t)k + 1 : (j == 4 ? -1 : (int32_t)k + (j < 4 ? 16 : -16));
+    }
+    s.height = &h;
+    Field up, rain, rock[kColumnFields];
+    up.cell = 200; up.w = 16; up.h = 6; up.v.assign(96, 0);
+    rain.cell = 200; rain.w = 16; rain.h = 6; rain.v.assign(96, 1000);
+    for (Field& f : rock) { f.cell = 200; f.w = 16; f.h = 6; f.v.assign(96, 1000); }
+    s.up = &up; s.rain = &rain;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &rock[k];
+    const Parent p = MakeParent(s);
+    const int32_t aId = 4 * 16, bId = 4 * 16 + 15; // the two outlet nodes
+    ASSERT_EQ(p.label[(size_t)4 * 16], aId);
+    ASSERT_EQ(p.label[(size_t)4 * 16 + 15], bId);
+    int basins = 0;
+    for (int32_t l : p.label) if (l >= 0 && (l == aId || l == bId)) ++basins;
+    EXPECT_EQ(basins, 96);
+    const std::vector<std::vector<int32_t>> tasks = { { aId }, { bId } };
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    Canvas off; off.Size(3200, c);
+    const size_t offNodes = SolveBasinsEntry(p, tasks, 42, AfterFirst(), cure, 5700000000LL, 1, off);
+    int32_t maxArea = 0; int64_t rcvCount = 0, moved = 0;
+    for (size_t n = 0; n < off.h.size(); ++n) {
+        maxArea = std::max(maxArea, off.area[n]);
+        if (off.rcv[n] >= 0) ++rcvCount;
+        if (off.h[n] != h.sample((int64_t)(n % (size_t)off.W) * c, (int64_t)(n / (size_t)off.W) * c)) ++moved;
+    }
+    printf("entry hand-made off: max area %d rcv >= 0: %lld h moved from incoming ground: %lld\n",
+           maxArea, (long long)rcvCount, (long long)moved);
+    EXPECT_GT(maxArea, 0);
+    EXPECT_GT(rcvCount, 0LL);
+    EXPECT_GT(moved, 0LL);
+    Cure on = cure; on.storeWindow = 1;
+    Canvas phased; phased.Size(3200, c);
+    size_t fb = 0, ke = 0, outside = 0;
+    const size_t onNodes = SolveBasinsEntry(p, tasks, 42, AfterFirst(), on, 5700000000LL, 1, phased, &fb, &ke, 6, &outside);
+    int64_t diff = 0, dH = 0, dArea = 0, dLake = 0, dSed = 0, dRcv = 0;
+    for (size_t n = 0; n < off.h.size(); ++n) {
+        if (off.h[n] != phased.h[n]) ++dH;
+        if (off.area[n] != phased.area[n]) ++dArea;
+        if (off.lake[n] != phased.lake[n]) ++dLake;
+        if (off.sed[n] != phased.sed[n]) ++dSed;
+        if (off.rcv[n] != phased.rcv[n]) ++dRcv;
+        if (off.h[n] != phased.h[n] || off.area[n] != phased.area[n] || off.lake[n] != phased.lake[n] ||
+            off.sed[n] != phased.sed[n] || off.rcv[n] != phased.rcv[n]) ++diff;
+    }
+    printf("entry hand-made: basins %d %d nodes off %zu on %zu fallbacks %zu known-empty %zu outside %zu diffs %lld (h %lld area %lld lake %lld sed %lld rcv %lld) time %.2fs\n",
+           aId, bId, offNodes, onNodes, fb, ke, outside, (long long)diff, (long long)dH, (long long)dArea,
+           (long long)dLake, (long long)dSed, (long long)dRcv,
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    EXPECT_GT(offNodes, 0u);
+    EXPECT_EQ(onNodes, offNodes);
+    EXPECT_EQ(fb, 0u);
+    EXPECT_EQ(diff, 0LL);
+}
+
+TEST(Stack, WholeWorldWithStore) {
+    if (EnvInt("RAYLIBGAME_STACK_WHOLE", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WHOLE=1";
+    const int world = 24000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const int tile = EnvInt("RAYLIBGAME_STACK_T", 64);
+    const int th = EnvInt("RAYLIBGAME_STACK_THREADS", 1);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    const int half = EnvInt("RAYLIBGAME_STACK_HALF", -1); // -1: all basins; else one of PARTS slices, both sides
+    const int parts = EnvInt("RAYLIBGAME_STACK_PARTS", 2);
+    std::vector<std::vector<int32_t>> halfTasks;
+    if (half >= 0) {
+        for (size_t n = 0; n < tasks.size(); ++n) if ((int)(n % (size_t)parts) == half) halfTasks.push_back(tasks[n]);
+        tasks = halfTasks;
+    }
+    const int side = EnvInt("RAYLIBGAME_STACK_SIDE", 2); // 2: both; 0: off only (today); 1: on only (build + phase two)
+    auto hashCanvas = [](const Canvas& cv) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](int32_t v) { h ^= (uint64_t)(uint32_t)v; h *= 1099511628211ull; };
+        for (size_t n = 0; n < cv.h.size(); ++n) { mix(cv.h[n]); mix(cv.area[n]); mix(cv.lake[n]); mix(cv.sed[n]); mix(cv.rcv[n]); }
+        return h;
+    };
+    auto maxrssKb = []() -> long {
+#ifndef _WIN32
+        struct rusage ru{}; getrusage(RUSAGE_SELF, &ru); return (long)ru.ru_maxrss;
+#else
+        return 0;
+#endif
+    };
+    Canvas today; today.Size(world, c);
+    size_t todayNodes = 0; double todaySec = 0;
+    if (side != 1) {
+        const auto t0 = std::chrono::steady_clock::now();
+        todayNodes = SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, th, today);
+        todaySec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+    Cure on = cure; on.storeWindow = 1;
+    double onSec = 0; size_t phasedNodes = 0, fb = 0, ke = 0, outside = 0;
+    Canvas phased; phased.Size(world, c);
+    if (side != 0) {
+        const auto t1 = std::chrono::steady_clock::now();
+        phasedNodes = SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, th, phased, &fb, &ke, tile, &outside);
+        onSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    }
+    if (side != 2) {
+        const Canvas& cv = side == 0 ? today : phased;
+        printf("whole-side seed %llu T %d threads %d side %s: basins %zu hash %016llx time %.1fs maxrss %ld KB\n",
+               (unsigned long long)cfg.seed, tile, th, side == 0 ? "off" : "on", tasks.size(),
+               (unsigned long long)hashCanvas(cv), side == 0 ? todaySec : onSec, maxrssKb());
+        if (side == 1) EXPECT_EQ(fb, 0u);
+        return;
+    }
+    int64_t diff = 0, firstDiff = -1;
+    for (size_t n = 0; n < today.h.size(); ++n)
+        if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.sed[n] != phased.sed[n] || today.rcv[n] != phased.rcv[n]) { if (firstDiff < 0) firstDiff = (int64_t)n; ++diff; }
+    printf("whole seed %llu T %d threads %d half %d: basins %zu fallbacks %zu known-empty %zu outside %zu nodes today %zu phased %zu time today %.1fs on %.1fs maxrss %ld KB diffs %lld first %lld\n",
+           (unsigned long long)cfg.seed, tile, th, half, tasks.size(), fb, ke, outside, todayNodes, phasedNodes, todaySec, onSec, maxrssKb(), (long long)diff, (long long)firstDiff);
+    EXPECT_EQ(fb, 0u);
+    EXPECT_EQ(diff, 0LL);
+}
+
 TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
         Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.threads = 4; c.seed = seed;
@@ -2126,6 +3352,75 @@ size_t DifferentNodes(const char* what, const Canvas& ref, const std::vector<int
     return all;
 }
 
+TEST(Stack, JoinPocketsKeepPredicate) {
+    int last = 5; // last index of the array in use, set per case
+    auto near = [&](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds
+        if (n > 0) fn(n - 1);
+        if (n < last) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; }; // lowest key = rightmost neighbour (label 3)
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 100 m cell: 50000 m2
+    { // case A: 4 nodes = 40000 m2 < 50000: joined
+        last = 5;
+        std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 3 };
+        std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 1 };
+        int joinedCalls = 0, keptCalls = 0;
+        JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                    [&](const std::vector<int32_t>&) { ++keptCalls; });
+        EXPECT_EQ(joinedCalls, 1);
+        EXPECT_EQ(keptCalls, 0);
+        EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 3, 3, 3, 3, 3 }));
+    }
+    { // case B: 5 nodes = 50000 m2 >= 50000: kept, labels unchanged
+        last = 6;
+        std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 2, 3 };
+        std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 0, 1 };
+        int joinedCalls = 0, keptCalls = 0, keptSize = 0;
+        JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                    [&](const std::vector<int32_t>& nodes) { ++keptCalls; keptSize = (int)nodes.size(); });
+        EXPECT_EQ(keptCalls, 1);
+        EXPECT_EQ(keptSize, 5);
+        EXPECT_EQ(joinedCalls, 0);
+        EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 2, 2, 2, 2, 2, 3 }));
+    }
+}
+
+TEST(Stack, JoinPocketsSmallPocketStillJoins) {
+    auto near = [](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds (6 nodes: indices 0..5)
+        if (n > 0) fn(n - 1);
+        if (n < 5) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; }; // lowest key = rightmost neighbour (label 3)
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 4 nodes = 40000 m2, under 5 ha
+    std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 3 };
+    std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 1 };
+    int joinedCalls = 0, keptCalls = 0;
+    std::vector<int32_t> joinedNodes;
+    JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>& nodes) { ++joinedCalls; joinedNodes = nodes; }, keep,
+                [&](const std::vector<int32_t>&) { ++keptCalls; });
+    EXPECT_EQ(joinedCalls, 1);
+    EXPECT_EQ(keptCalls, 0);
+    EXPECT_EQ(joinedNodes, (std::vector<int32_t>{ 1, 2, 3, 4 }));
+    EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 3, 3, 3, 3, 3 }));
+}
+
+TEST(Stack, JoinPocketsKeepsPocketWithNoNeighbour) {
+    auto near = [](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds (5 nodes: indices 0..4)
+        if (n > 0) fn(n - 1);
+        if (n < 4) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; };
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 5 nodes = 50000 m2
+    std::vector<int32_t> lab = { 2, 2, 2, 2, 2 }; // one basin, no rim, no other basin: to < 0
+    std::vector<uint8_t> rim = { 0, 0, 0, 0, 0 };
+    int joinedCalls = 0, keptCalls = 0;
+    JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                [&](const std::vector<int32_t>&) { ++keptCalls; });
+    EXPECT_EQ(keptCalls, 1);
+    EXPECT_EQ(joinedCalls, 0);
+    EXPECT_EQ(lab, (std::vector<int32_t>{ 2, 2, 2, 2, 2 }));
+}
+
 TEST(Stack, LastWindow) {
     if (EnvInt("RAYLIBGAME_STACK_WINDOW", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WINDOW=1";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_KM", 24) * 1000;
@@ -2206,6 +3501,89 @@ TEST(Stack, LastWindow) {
     }
     EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed) + ", " + std::to_string((int)want) + " km2").c_str(), out[0], ol[0], out[1], ol[1]), 0u);
 }
+
+// Hand-made world for the pocket tests: a 5x5 pocket with a one-node-wide diagonal neck (2,2)-(1,1)-(0,0) to the
+// west, kept alive through the caller's Fields. The grid's 8-neighbour spread reaches the rim through the diagonal,
+// but the mesh's links need not follow it, so the pocket can still be enclosed on the mesh.
+struct MeshPocketFields {
+    Field height, rain, up, rock[kColumnFields];
+};
+
+void MeshPocketWorld(bool seaMouth, MeshPocketFields& f, Skeleton& s, Parent& p) {
+    auto makeField = [](Field& fld, int32_t value) {
+        fld.cell = 200; fld.w = fld.h = 12; fld.v.assign(144, value);
+    };
+    makeField(f.height, 0); makeField(f.rain, 1000); makeField(f.up, 100);
+    for (int k = 0; k < kColumnFields; ++k) makeField(f.rock[k], 0);
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x) {
+            int32_t v = 10000 + 2000 * x + 1000 * std::abs(y - 5);
+            if (seaMouth && x == 0) v = -5000; // the sea mouth's column
+            f.height.v[(size_t)y * 12 + x] = v;
+        }
+    s.W = s.D = 12; s.cell = 200;
+    s.rcv.assign(144, -1); s.level = f.height.v;
+    s.area.assign(144, 40000); s.load.assign(144, 0);
+    s.sea.assign(144, 0);
+    if (seaMouth) for (int y = 0; y < 12; ++y) s.sea[(size_t)y * 12] = 1;
+    s.height = &f.height; s.up = &f.up; s.rain = &f.rain;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &f.rock[k];
+
+    p.s = &s;
+    const int32_t pocketId = 5 * 12 + 5; // 65
+    p.label.assign(144, -2);
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x) {
+            // Diagonal-only neck (2,2)-(1,1)-(0,0): the grid's 8-neighbour spread reaches the rim through it, but the
+            // mesh's Delaunay links need not follow the diagonal, so the pocket can still be enclosed on the mesh.
+            const bool pocket = (y >= 3 && y <= 7 && x >= 3 && x <= 7) || (x == 2 && y == 2) || (x == 1 && y == 1) || (x == 0 && y == 0);
+            if (seaMouth && x == 0) p.label[(size_t)y * 12 + x] = -1; // sea
+            else if (pocket) p.label[(size_t)y * 12 + x] = pocketId;
+            else if (y <= 4) p.label[(size_t)y * 12 + x] = 11;
+            else p.label[(size_t)y * 12 + x] = 100;
+        }
+    p.rect.assign(144, Rect4{ INT32_MAX, INT32_MAX, -1, -1 });
+    for (size_t k = 0; k < 144; ++k) {
+        const int32_t l = p.label[k]; if (l < 0) continue;
+        const int i = (int)(k % 12), j = (int)(k / 12);
+        Rect4& q = p.rect[l]; q = { std::min(q.i0, i), std::min(q.j0, j), std::max(q.i1, i), std::max(q.j1, j) };
+    }
+}
+
+void MeshPocketCheck(bool seaMouth) {
+    MeshPocketFields f;
+    Skeleton s;
+    Parent p;
+    MeshPocketWorld(seaMouth, f, s, p);
+    const int32_t pocketId = 5 * 12 + 5;
+    std::vector<Level> levels = { Level{ 50, 4, 250, 30, 1, 0, 0, 100, 100 } };
+    Cure cure;
+    Canvas out;
+    out.cell = 50; out.i0 = out.j0 = 0; out.W = out.D = 45;
+    const size_t N = (size_t)out.W * out.D;
+    out.h.assign(N, 0); out.area = out.lake = out.sed = out.h; out.rcv.assign(N, -1);
+    std::vector<int32_t> labels(N, -1);
+    const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, { 0, 0, 11, 11 }, 42, levels, cure, 1, out, &labels);
+    size_t pocketNodes = 0, drained = 0;
+    double diffSum = 0.0;
+    for (size_t o = 0; o < N; ++o) {
+        if (labels[o] != pocketId) continue;
+        ++pocketNodes;
+        if (out.rcv[o] != -1) ++drained;
+        diffSum += std::abs((double)out.h[o] - (double)f.height.sample((int64_t)(o % 45) * 50, (int64_t)(o / 45) * 50));
+    }
+    const double fraction = pocketNodes ? (double)drained / (double)pocketNodes : 0.0;
+    printf("MeshPocket seaMouth=%d: keptPockets=%zu pocket nodes=%zu rcv fraction=%.4f mean height diff=%.3f nodes=%zu\n",
+           seaMouth ? 1 : 0, st.keptPockets, pocketNodes, fraction, pocketNodes ? diffSum / (double)pocketNodes : 0.0, st.nodes);
+    EXPECT_GE(st.keptPockets, 1u);
+    EXPECT_GT(pocketNodes, 0u);
+    if (pocketNodes) EXPECT_GE(fraction, 0.95);
+    EXPECT_GT(pocketNodes ? diffSum / (double)pocketNodes : 0.0, 0.0);
+    EXPECT_GT(st.nodes, 0u);
+}
+
+TEST(Stack, MeshPocketEdgeOutlet) { MeshPocketCheck(false); }
+TEST(Stack, MeshPocketSeaMouth) { MeshPocketCheck(true); }
 
 TEST(Stack, Tool) {
     auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };

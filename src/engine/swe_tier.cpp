@@ -827,6 +827,26 @@ int64_t Hybrid::pourCellarUm(int i, int j, int64_t um) {
     return put;
 }
 
+int64_t Hybrid::takeCellarUm(int i, int j, int64_t um) {
+    const int64_t got = std::max<int64_t>(0, std::min(um, cellarUm(i, j)));
+    if (got == 0) return 0;
+    const size_t q = (size_t)j * g.nx() + i;
+    waterT[(size_t)mask.tileOf(i, j)] = 1;
+    const int b = boxAt(i, j);
+    if (b < 0) {
+        cellars[q].heldUm -= got;
+        heldEditUm -= got;
+        return got;
+    }
+    Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t taken = 0;
+    for (int k = kb2[q] - 1; k >= 0 && taken < got; --k)
+        if (c.fillUm(ci, cj, k) > 0) taken -= c.editFillUm(ci, cj, k, taken - got);
+    boxes[b].ref.clear();
+    return taken;
+}
+
 void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     const int i = (int)(q % g.nx()), j = (int)(q / g.nx()), t = mask.tileOf(i, j), b = boxAt(i, j);
     probes.bind(dryTables());
@@ -838,10 +858,20 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     kl2[q] = lid;
     if (b < 0) g.setBedUm(i, j, (int32_t)std::min<int64_t>(bedOf(q), kBlockedBedUm));
     g.setLidUm(i, j, (int32_t)std::min<int64_t>(lidOf(q), kNoLidUm));
+    int64_t out = 0;
     if (b >= 0) {
         Box& box = boxes[(size_t)b];
         bool edge = false;
-        setBoxColumn(box, i, j, r, edge); // the rock that fills holds no water: takeCellar took it
+        out = setBoxColumn(box, i, j, r, edge);
+        // (#6584) water where the rock now is stood on a roof that stayed rounded up: it goes on top of it, each layer filled
+        // to what it holds; the last open one (under a lid, or the top) takes what is left
+        const int ci = i - box.r.x0, cj = j - box.r.y0;
+        const Cells& c = *box.c;
+        for (int k = kTop; k < c.nz() && !c.solid(ci, cj, k) && out > 0; ++k) {
+            const bool last = k + 1 >= c.nz() || c.solid(ci, cj, k + 1);
+            const int64_t room = last ? out : std::max<int64_t>(0, c.openUm(ci, cj, k) - c.fillUm(ci, cj, k));
+            out -= box.c->editFillUm(ci, cj, k, std::min(out, room));
+        }
         if (edge) {
             box.c->remakePorts([&] {
                 box.s = std::make_unique<Coupled>(g, *box.c, box.r.x0, box.r.y0);
@@ -857,6 +887,7 @@ void Hybrid::cellarRock(size_t q, const RockRuns& r, int kTop) {
     probes.recount(t);
     reprobeT[(size_t)t] = 1;
     waterT[(size_t)t] = 1;
+    if (out > 0) rockLostUm += out - pourAroundUm(i, j, out); // no open layer over the rock: to the columns round it
 }
 
 bool Hybrid::canCellar(int i, int j, const RockRuns& rock) const {
@@ -880,7 +911,15 @@ void Hybrid::setCellar(int i, int j, const RockRuns& rock) {
         g.exchangeSeamUm(i, j, -m.heldUm);
     }
     cellars[q] = m;
-    cellarRock(q, rock, rock.runs[roof + 1]);
+    // (#6568) the roof was rounded to a whole layer: where it went up, it ends at the layer below, and the rest is its share.
+    // (#6584) a roof of one layer moves down a layer for that, where the cellar keeps one; else it stays rounded up
+    RockRuns r = rock;
+    const int k = (int)(m.bedUm / cell), floorK = roof ? r.runs[roof - 1] : 0;
+    if (k < r.runs[roof + 1]) {
+        if (k > r.runs[roof]) r.runs[roof + 1] = k;
+        else if (k - 1 > floorK) { r.runs[roof] = k - 1; r.runs[roof + 1] = k; }
+    }
+    cellarRock(q, r, r.runs[roof + 1]);
 }
 
 int64_t Hybrid::takeCellar(int i, int j) {
@@ -896,6 +935,10 @@ int64_t Hybrid::takeCellar(int i, int j) {
         boxes[b].ref.clear();
     }
     std::vector<SolidSpan> solid = terr.spans(i, j);
+    // (#6561) the bed comes back as it was: the cellar's roof is stored in whole layers, its top over that bed. Left, a later
+    // edit read the higher bed as a raised floor and filled the cavity with rock
+    for (SolidSpan& s : solid)
+        if (s.z0Um < it->second.bedUm) s.z1Um = std::min(s.z1Um, it->second.bedUm);
     solid.push_back({ 0, it->second.bedUm });
     const RockRuns buried = RunsOf(std::move(solid), terr.nz, (int64_t)c3.cellMm * 1000);
     cellars.erase(it);
@@ -922,7 +965,7 @@ int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     const Cells& c = *boxes[b].c;
     const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
     int64_t sum = 0;
-    for (int k = 0; k < c.nz(); ++k)
+    for (int k = cellar((size_t)j * g.nx() + i) ? kb2[(size_t)j * g.nx() + i] : 0; k < c.nz(); ++k) // (#6427) as columnWaterUm
         if (!c.solid(ci, cj, k)) sum += above(c.cellFloorUm(ci, cj, k), std::max(0, c.fillUm(ci, cj, k)));
     return sum;
 }
@@ -1344,12 +1387,14 @@ void Hybrid::evaluate() {
         if (want && !now) d.promote.push_back(t);
         if (!want && now) d.demote.push_back(t);
     }
+    for (int t = 0; t < (int)refusedT.size(); ++t) gPrintStats.tiles += refusedT[t] && !inR(t); // (#6588) print only: tile-ticks
     if (!refusedT.empty())
         for (const TierMask::Edit& e : mask.lastEdits()) {   // an edit whose own columns the cap left in 2D
             bool out = false;
             for (int y = std::max(0, e.j0) / S; y <= std::min(ny - 1, e.j1) / S; ++y)
                 for (int x = std::max(0, e.i0) / S; x <= std::min(nx - 1, e.i1) / S; ++x) out = out || (refusedT[y * TX + x] && !inR(y * TX + x));
             nCapRefused += out;
+            gPrintStats.refused += out;
         }
     if (nCapRefused != nCapLogged && tickN - capLogAt >= 400) {
         // normal for an open dig by water: its 3D box would be over the cap, and 2D water fills it (under a roof: #5335)
@@ -1364,6 +1409,11 @@ void Hybrid::evaluate() {
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
     if (!same) rebuild(n);
+    // (#6588) the printed peak (gPrintStats); Sites evaluate their Hybrids on the pool
+    const int64_t cells = cells3();
+    int64_t peak = gPrintStats.peak.load();
+    while (cells > peak && !gPrintStats.peak.compare_exchange_weak(peak, cells)) {}
+    if (cells > peak || gPrintStats.cap.load() < 0) gPrintStats.cap = tc.maxCells3;
 }
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
@@ -1508,6 +1558,8 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
                 for (int k = terr.runs[2 * s]; k < terr.runs[2 * s + 1]; ++k) nc->setSolid(i, j, k, true);
             const int32_t part = terr.shareUm(r.x0 + i, r.y0 + j);           // (#5334) the bed's own height: the 2D bed
             if (part > 0) nc->setShareUm(i, j, terr.groundK(r.x0 + i, r.y0 + j), part);
+            const size_t q = (size_t)(r.y0 + j) * g.nx() + r.x0 + i;
+            if (const int32_t top = roofShareUm(q)) nc->setShareUm(i, j, kb2[q], top); // (#6568)
         }
     return nc;
 }

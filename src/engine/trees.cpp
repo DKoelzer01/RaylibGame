@@ -1,4 +1,5 @@
 #include "trees.h"
+#include "bakedpreview.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "gpumem.h"
@@ -1252,6 +1253,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             bool cleared = false;
             for (const Vector4& c : clearings) if (Vector3Distance(ground, { c.x, c.y, c.z }) < c.w) { cleared = true; break; }
             if (cleared) continue;
+            if (stone && f.preview && f.preview->nearEntrance(dir, f.radius)) continue; // #2516: no loose boulders in the passage's entrance
             const uint64_t id = PlantId(key, ci * kCells + cj);
             out.builtAt = now;
             bool young = false; // (#6060) regrowing
@@ -1276,6 +1278,7 @@ void BuildTile(const PlanetField& f, const TerrainDeltas& edits, const PlantRemo
             di->inst[mesh].insert(di->inst[mesh].end(), { p.x, p.y, p.z, scale, dir.x * code, dir.y * code, dir.z * code, h });
             di->ids[mesh].push_back(id);
             const VariantMesh& vm = Variant(mesh);
+            if (vm.trunkRadius > 0.0f && gBakedPreviewNoTrees && f.preview) { di->inst[mesh].resize(di->inst[mesh].size() - 8); di->ids[mesh].pop_back(); continue; } // #2516
             if (vm.trunkRadius > 0.0f) {
                 out.trunks.push_back({ p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale });
                 out.plants.push_back({ id, p, dir, vm.trunkHeight * scale, vm.trunkRadius * scale, scale, v, young });
@@ -1935,6 +1938,21 @@ void Trees_CountScatter(const PlanetField& f, uint32_t seed, Vector3 dir, float 
             if (Vector3Distance(p.base, at) > range) continue;
             if (p.stone()) ++stones; else if (p.tree()) ++trees; else ++bushes;
         }
+    }
+}
+
+// (#2516) The scatter around `dir` as generated (no edits, removals or clearings): every Plant of the 9 tiles.
+void Trees_CollectScatter(const PlanetField& f, uint32_t seed, Vector3 dir, std::vector<Plant>& out) {
+    const Vector3 d = Vector3Normalize(dir);
+    TreeTileKey keys[9]; int n = 0;
+    TilesAround(d, f.radius, keys, n);
+    const TerrainDeltas none;
+    const PlantRemovals noRemovals;
+    const std::vector<Vector4> noClearings;
+    for (int k = 0; k < n; ++k) {
+        TreeTile t;
+        BuildTile(f, none, noRemovals, noClearings, 0.0, seed, keys[k], t, nullptr);
+        out.insert(out.end(), t.plants.begin(), t.plants.end());
     }
 }
 

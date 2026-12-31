@@ -33,6 +33,9 @@ struct Column {
     float depthM = 0;        // supported water on the bed, m (0 when dry); in a cut column too: surfM - bedM, over its open part only
     float velX = 0, velY = 0; // depth mean of the supported water, m/s
     float lidM = INFINITY;    // (#2089) the underside of the first rock over the open run on the bed; INFINITY: open sky
+    // (#6561) over a 3D box, a column that is no cellar and has open cells over that rock: where they begin, and the top of
+    // the supported water under the rock (NaN: none). Under roofTopM that is the water; surfM may be what stands on the roof
+    float roofTopM = INFINITY, lowSurfM = NAN;
     int16_t box = -1;        // index in Snapshot::box of the 3D box over this column; -1 = 2D
 };
 
@@ -105,12 +108,23 @@ struct Drop {
     float footSpeed = 0;     // at impact, m/s (downward and sideways together)
 };
 
+// (#6427) A cellar column: rock under a roof, with water apart from the column's own (Column is what stands on the roof).
+struct CellarColumn {
+    uint16_t i = 0, j = 0;
+    float bedM = 0;           // the cellar's floor
+    float surfM = NAN;        // top of its supported water; NaN = dry
+    float depthM = 0;         // that water, m (0 when dry)
+    float velX = 0, velY = 0; // its depth mean, m/s
+    float roofM = NAN;        // the roof's drawn top (s0surface::RoofTops); NaN = the column's bedM
+};
+
 struct Snapshot {
     int64_t tick = 0;
     int nx = 0, ny = 0, nz = 0; // box bounds: columns east and north, cells up
     float cellM = 1;            // column and cell edge, m
     std::vector<Column> col;    // nx * ny, index j * nx + i
     std::vector<CutColumn> cut; // (#6092) by j, then i
+    std::vector<CellarColumn> cellar; // (#6427) every cellar column, dry ones too, by j, then i
     std::vector<Box3> box;
     std::vector<Air> air;       // by j, then i
     std::vector<Drop> drop;     // by j, then i, then face

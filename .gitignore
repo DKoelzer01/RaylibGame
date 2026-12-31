@@ -38,3 +38,5 @@ cache/
 # Python bytecode from tools/ test runs (code_worker flagged it out_of_scope, #2913)
 __pycache__/
 *.pyc
+# The bundle copies LLM weights into the root models/ folder (GAME_OUTPUT_DIR defaults to the source root)
+/models/

@@ -72,10 +72,10 @@ SCENARIO("trader/panel-screen") {
         // egg 120 copper, stock 32 (resources/data/trader_stock.txt): a neutral player pays 150 a piece. (#3087) Code read
         // the offer from the player's line; the model's money clause is dropped and code writes the price.
         // (#5643) an offer moves nothing until the player agrees
-        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 egg for 3 silver?", TraderPanel_TestStatus());
+        c.check("the offer waits", TraderPanel_TestStatus() == "not agreed yet: Buy 2 eggs for 3 silver?", TraderPanel_TestStatus());
         c.check("nothing moved yet", inventory.count("egg") == 0 && survival.copper == 1000, std::to_string(survival.copper));
         TraderPanel_Agree();
-        c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 egg for 3 silver (1 silver 50 copper each)", TraderPanel_TestStatus());
+        c.check("sold at the rule price", TraderPanel_TestStatus() == "sold 2 eggs for 3 silver (1 silver 50 copper each)", TraderPanel_TestStatus());
         c.check("the eggs arrived", inventory.count("egg") == 2, std::to_string(inventory.count("egg")));
         c.check("the copper left the wallet", survival.copper == 700, std::to_string(survival.copper));
         return true;

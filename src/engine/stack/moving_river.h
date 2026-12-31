@@ -108,6 +108,22 @@ struct MovingRiver {
     int64_t ease = 0; std::vector<int32_t> top, gave; // ease: over the last so many mm the rise fades out
     static int64_t Eased(int64_t rise, int64_t room, int64_t ease) { return ease <= 0 || rise <= 0 ? rise : std::min(rise * std::clamp<int64_t>(room, 0, ease) / ease, std::max<int64_t>(0, room)); }
     int64_t under(size_t c, int64_t z) const { return top.empty() ? z : std::min<int64_t>(z, top[c]); }
+    // Beside the river: one of the 8 neighbours is wet.
+    bool beside(size_t c) const {
+        const int x = (int)(c % W), y = (int)(c / W);
+        for (int q = -1; q <= 1; ++q) for (int p = -1; p <= 1; ++p) {
+            if (!p && !q) continue;
+            const int xx = x + p, yy = y + q;
+            if (xx >= 0 && yy >= 0 && xx < (int)W && yy < (int)D && wet((size_t)yy * W + xx)) return true;
+        }
+        return false;
+    }
+    // The wear floor, one for every place that takes ground off a dry cell beside the river: not worn under the lower of its height
+    // before this update (`before`) and the river's level there (its own nearZ). Never raises: if it already stands under the level,
+    // the floor is its own height.
+    // The floor itself, shared with the closing sweeps: not under the lower of `before` and the river's level there.
+    static int64_t wearFloor(int64_t before, int64_t nearZ, int64_t z) { return std::max<int64_t>(z, std::min<int64_t>(before, nearZ)); }
+    int64_t floorBeside(size_t c, int64_t before, int64_t z) const { return wet(c) || !beside(c) ? z : wearFloor(before, nearZ[c], z); }
 
     // Each point's width goes towards what its flow and fall ask for (river_width.h), a twentieth of the run to get most of the way: banks
     // take time. The fall is that of the levels over 300 m each way, near ones counting more. So the width swings neither from point
@@ -411,7 +427,7 @@ struct MovingRiver {
                 sed[c] = (int32_t)std::max<int64_t>(0, sed[c] + ch); h[c] = (int32_t)bed; was[c] = 1; wetBefore[c] = 1; shut[c] = 0; owe[c] = (int32_t)std::max<int64_t>(0, z + Bar(half) - bed); if (!this->top.empty()) this->top[c] = std::max(this->top[c], h[c]);
                 return;
             }
-            const int64_t top = z + floodTop(half, depth);
+            const int64_t top = z + std::max<int64_t>(floodTop(half, depth), 200); // a dry year builds a lower bank, never one under the water
             const bool off = wetBefore[c]; // the channel moved off it in this step
             if (silt) wetBefore[c] = 0;
             if (!silt || h[c] >= top) return;

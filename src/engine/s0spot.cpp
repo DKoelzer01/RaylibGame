@@ -59,9 +59,11 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 }
 
 // One column of a 3D box: its supported water (the snapshot's Column) and, with cells, its cells and falling stretches.
+// (#6427) The supported water of the cells under splitK is a cellar's: into `under`, not the column.
 void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
-               s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air) {
+               s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air, int splitK, s0snap::CellarColumn* under, int lidK) {
     float depth = 0, mx = 0, my = 0, surf = NAN;
+    float depthU = 0, mxU = 0, myU = 0, surfU = NAN; // the cellar's
     bool open = false; // the stretch of falling water being built is the last of air
     // the columns alone need no layer over the water (topK: no cell of the row at or over it holds any)
     const int top = cells ? c.nz() : std::min(c.nz(), c.topK(cj));
@@ -79,12 +81,19 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
         e.velY = (float)(c.velE9(ci, cj, k, 1) * 1e-9);
         e.velZ = (float)(c.velE9(ci, cj, k, 2) * 1e-9);
         const float floor = c.cellFloorUm(ci, cj, k) * 1e-6f;
-        if (sup) {
+        if (sup && k < splitK) {
+            open = false;
+            depthU += e.fillM;
+            mxU += e.fillM * e.velX;
+            myU += e.fillM * e.velY;
+            surfU = floor + e.fillM;
+        } else if (sup) {
             open = false;
             depth += e.fillM;
             mx += e.fillM * e.velX;
             my += e.fillM * e.velY;
             surf = floor + e.fillM;
+            if (k < lidK) col.lowSurfM = surf;
         } else if (!cells) {
             continue;
         } else if (open) {
@@ -99,6 +108,11 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
     col.surfM = surf;
     col.velX = depth > 0 ? mx / depth : 0.0f;
     col.velY = depth > 0 ? my / depth : 0.0f;
+    if (!under) return;
+    under->depthM = depthU;
+    under->surfM = surfU;
+    under->velX = depthU > 0 ? mxU / depthU : 0.0f;
+    under->velY = depthU > 0 ? myU / depthU : 0.0f;
 }
 
 } // namespace
@@ -217,6 +231,7 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
     s.col.resize((size_t)s.nx * s.ny);
     for (s0snap::Column& col : s.col) col = s0snap::Column{};
     s.cut.clear();
+    s.cellar.clear();
     s.air.clear();
     s.drop.clear();
     s.trickle.clear();
@@ -237,7 +252,21 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
             col.bedM = w.bedUm(i, j) * 1e-6f;
             if (const int lid = w.terrain().lidK(i, j); lid < w.terrain().nz) col.lidM = (float)lid * s.cellM; // (#2089)
             const int b = col.box;
+            // (#6427) a cellar column: its floor is the rock's, the column's bed the roof's top
+            const bool cellared = w.cellared(i, j);
+            const int64_t cellUm = (int64_t)g.config().cellMm * 1000;
+            s0snap::CellarColumn under;
+            if (cellared) {
+                under.i = (uint16_t)i;
+                under.j = (uint16_t)j;
+                under.bedM = (float)(w.terrain().groundK(i, j) * cellUm + w.terrain().column(i, j).share) * 1e-6f;
+                if (const int64_t held = b < 0 ? w.cellarUm(i, j) : 0; held > 0) {
+                    under.depthM = (float)held * 1e-6f;
+                    under.surfM = under.bedM + under.depthM;
+                }
+            }
             if (b < 0) {
+                if (cellared) s.cellar.push_back(under);
                 col.depthM = g.depthUm(i, j) * 1e-6f;
                 if (col.depthM > 0) {
                     if (const int64_t deep = g.surfaceUm(i, j) - g.bedUm(i, j); deep != g.depthUm(i, j)) col.depthM = deep * 1e-6f; // (#6092) not its volume
@@ -253,8 +282,17 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
             }
             s0snap::Box3& box = s.box[(size_t)b];
             const int ci = i - box.x0, cj = j - box.y0;
+            const int lidK = w.terrain().lidK(i, j); // (#6561) the open cells over the first roof
+            if (!cellared)
+                for (int k = lidK; k < w.terrain().nz; ++k)
+                    if (!w.terrain().solid(i, j, k)) {
+                        col.roofTopM = (float)k * s.cellM;
+                        break;
+                    }
             BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
-                      detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air);
+                      detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air,
+                      cellared ? (int)(w.bedUm(i, j) / cellUm) : 0, cellared ? &under : nullptr, lidK);
+            if (cellared) s.cellar.push_back(under);
         }
     if (detail) ListDrops(&g, s, band, originX, originY);
     else if (band) *band = TrickleBand{};
@@ -355,7 +393,10 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
         }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
-    return h->setColumns(all);
+    const int64_t bookedWas = h->massLedger().edits; // (#6588) print only
+    const swe::ColumnsDone done = h->setColumns(all);
+    swe::gPrintStats.booked(h->massLedger().edits - bookedWas);
+    return done;
 }
 
 bool Spot::PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const {
