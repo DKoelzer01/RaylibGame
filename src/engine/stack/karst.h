@@ -46,6 +46,9 @@ struct KarstResult {
     int64_t inMilli = 0, outMilli = 0, passageMm = 0, longestMm = 0;
     int64_t ownMilli = 0, leftMilli = 0; // sum of own water; water left at stream ends. own == in + left, or water was counted twice
     int zeroPassageEntries = 0;          // entries that are themselves an outlet: 0 m passage
+    int refusedOutlets = 0;              // outlets refused by rule A (level above an entry's ground)
+    int refusalRounds = 0;               // search rounds rule A needed
+    int edgeAboveGround = 0;             // entries still draining to a box-edge outlet above their ground
     int solubleNodes = 0;
     std::vector<int32_t> roofZ, spanBot; // mm; -1 = no soluble metre in the scan; span: contiguous soluble run below roofZ
     int passableNodes = 0, underPressureNodes = 0;
@@ -274,43 +277,80 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
 
     // Dijkstra from the outlets, whole numbers, ties by index. Cost = length * factor of the target:
     // solubility at the roof, fault zone, and factorRise where the table rises toward the outlet.
-    // Diagonal steps may not cut a holder's corner.
-    r.parent.assign(n, -2);
-    std::vector<int64_t> cost(n, std::numeric_limits<int64_t>::max());
+    // Diagonal steps may not cut a holder's corner. Banned outlets are not seeds; rule A re-runs
+    // this with more banned outlets until no entry drains to an outlet above its ground.
+    std::vector<int64_t> cost(n);
     std::vector<size_t> order;
-    std::priority_queue<std::pair<int64_t, size_t>, std::vector<std::pair<int64_t, size_t>>, std::greater<>> pq2;
-    for (const int o : r.outlets) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, (size_t)o}); order.push_back((size_t)o); }
-    while (!pq2.empty()) {
-        const auto [cv, c] = pq2.top(); pq2.pop();
-        if (cv != cost[c]) continue;
-        const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
-        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-            if (!dx && !dy) continue;
-            const int nx = x + dx, ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
-            const size_t t = idx(nx, ny);
-            if (r.body[t] < 0) continue;
-            if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue; // spans must overlap to pass between nodes
-            if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
-            int factor;
-            if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
-                const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
-                factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
-            } else { const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
-                   factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
-            if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
-            const int32_t capT = (r.table[t] < kUnreached ? std::min(r.table[t], g.h[t]) : g.h[t]);
-            const int32_t depthM = (capT - r.roofZ[t]) / 1000; // whole metres the roof lies below the cap
-            // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
-            const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
-            if (nc < cost[t]) {
-                if (r.parent[t] == -2) order.push_back(t); // first discovery; parents are re-set on better cost
-                cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t});
+    auto runSearch = [&](const std::vector<char>& banned) {
+        r.parent.assign(n, -2);
+        cost.assign(n, std::numeric_limits<int64_t>::max());
+        order.clear();
+        std::priority_queue<std::pair<int64_t, size_t>, std::vector<std::pair<int64_t, size_t>>, std::greater<>> pq2;
+        for (const int o : r.outlets) if (!banned[(size_t)o]) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, (size_t)o}); order.push_back((size_t)o); }
+        while (!pq2.empty()) {
+            const auto [cv, c] = pq2.top(); pq2.pop();
+            if (cv != cost[c]) continue;
+            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dy) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+                const size_t t = idx(nx, ny);
+                if (r.body[t] < 0) continue;
+                if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue; // spans must overlap to pass between nodes
+                if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
+                int factor;
+                if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
+                    const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
+                    factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
+                } else { const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
+                       factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
+                if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
+                const int32_t capT = (r.table[t] < kUnreached ? std::min(r.table[t], g.h[t]) : g.h[t]);
+                const int32_t depthM = (capT - r.roofZ[t]) / 1000; // whole metres the roof lies below the cap
+                // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
+                const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
+                if (nc < cost[t]) {
+                    if (r.parent[t] == -2) order.push_back(t); // first discovery; parents are re-set on better cost
+                    cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t});
+                }
             }
         }
+        // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cost[a] < cost[b] || (cost[a] == cost[b] && a < b); });
+    };
+    auto levelOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
+    auto isEdge = [&](size_t c) { const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w); return x == 0 || y == 0 || x == w - 1 || y == hgt - 1; };
+    std::vector<char> outletIs(n, 0);
+    for (const int o : r.outlets) outletIs[(size_t)o] = 1;
+    std::vector<char> banned(n, 0);
+    for (;;) {
+        runSearch(banned);
+        // Rule A: an entry with flow whose outlet's level is above the entry's ground cannot be real
+        // (an open system spills at the entry first). Per round, per body, refuse only the HIGHEST
+        // such outlet (tie: lower index); search again. Edge outlets are never refused.
+        std::vector<int> refuse;
+        for (int b = 0; b < r.bodies; ++b) {
+            int bestOutlet = -1; int32_t bestLevel = 0;
+            for (const int e : r.entries) {
+                if (headFlow[(size_t)e] <= 0 || r.body[(size_t)e] != b) continue;
+                int root = e;
+                while (r.parent[(size_t)root] >= 0) root = r.parent[(size_t)root];
+                if (!outletIs[(size_t)root] || banned[(size_t)root] || isEdge((size_t)root)) continue;
+                if (levelOf((size_t)root) > g.h[(size_t)e] && (bestOutlet < 0 || levelOf((size_t)root) > bestLevel || (levelOf((size_t)root) == bestLevel && root < bestOutlet))) { bestOutlet = root; bestLevel = levelOf((size_t)root); }
+            }
+            if (bestOutlet >= 0) refuse.push_back(bestOutlet);
+        }
+        if (refuse.empty()) break;
+        ++r.refusalRounds;
+        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; }
     }
-    // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cost[a] < cost[b] || (cost[a] == cost[b] && a < b); });
+    for (const int e : r.entries) {
+        if (headFlow[(size_t)e] <= 0) continue;
+        int root = e;
+        while (r.parent[(size_t)root] >= 0) root = r.parent[(size_t)root];
+        if (outletIs[(size_t)root] && isEdge((size_t)root) && levelOf((size_t)root) > g.h[(size_t)e]) ++r.edgeAboveGround;
+    }
 
     // No-z sink entries: candidate sinks with no soluble roof are their own outlet (zero passage);
     // not body nodes, so no neighbour can parent into them, and they are not Dijkstra seeds.
@@ -464,6 +504,7 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
     size_t outletsWithFlow = 0;
     for (int o : k.outlets) if (o >= 0 && (size_t)o < k.flow.size() && k.flow[o] > 0) ++outletsWithFlow;
     printf("karst: entries %zu\n", k.entries.size());
+    printf("karst: refused outlets %d in %d rounds, edge outlets above ground %d\n", k.refusedOutlets, k.refusalRounds, k.edgeAboveGround);
     printf("karst: outlets %zu (%zu carry flow)\n", k.outlets.size(), outletsWithFlow);
     printf("karst: bodies %d\n", k.bodies);
     printf("karst: soluble %d permille\n", solublePermille);
