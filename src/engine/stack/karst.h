@@ -618,8 +618,8 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
     }
     int windingOver4 = 0; double largestRatio = 0.0; // entry-to-outlet path length over the straight line between them
     for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size()) {
-        int64_t pathM = 0; int outlet = e;
-        for (int c = e; k.parent[(size_t)c] >= 0; c = k.parent[(size_t)c]) {
+        int64_t pathM = 0; int outlet = e; int guard = 0;
+        for (int c = e; k.parent[(size_t)c] >= 0 && guard++ <= (int)nodes; c = k.parent[(size_t)c]) { // cell-level parent can cycle after run projection; cap the walk
             const int p = k.parent[(size_t)c];
             pathM += (c % g.w != p % g.w && c / g.w != p / g.w) ? g.cell * 1414 / 1000 : g.cell;
             outlet = p;
@@ -632,8 +632,8 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
         struct Top { double ratio; int e, outlet; double straight, pathM; };
         std::vector<Top> tops;
         for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size()) {
-            int64_t pathM = 0; int outlet = e;
-            for (int c = e; k.parent[(size_t)c] >= 0; c = k.parent[(size_t)c]) {
+            int64_t pathM = 0; int outlet = e; int guard = 0;
+            for (int c = e; k.parent[(size_t)c] >= 0 && guard++ <= (int)nodes; c = k.parent[(size_t)c]) {
                 const int p = k.parent[(size_t)c];
                 pathM += (c % g.w != p % g.w && c / g.w != p / g.w) ? g.cell * 1414 / 1000 : g.cell;
                 outlet = p;
