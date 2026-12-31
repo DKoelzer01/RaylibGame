@@ -611,9 +611,6 @@ private:
     };
     static constexpr int64_t kSending = -1, kGivenUp = INT64_MAX;
     std::map<std::pair<int, int>, Shut> shutCols;
-    // (#6562) By region column (j, i), in the window: the um of its count that found no room anywhere (pourOff). settle() gives
-    // it back when there is some
-    std::map<std::pair<int, int>, int64_t> noRoom;
     int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
     int nGivenUp = 0;
     bool deep = false;
