@@ -519,7 +519,9 @@ inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
 struct MsgFire { uint64_t body = 0; DVec3 pos{}; Vector3 dir{ 0, 0, 1 }; float draw = 0.0f; std::string item, data; };
 struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world seconds; id 0 none (events.h)
 
-struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; }; std::vector<Entry> players; }; // everyone online
+// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "".
+std::string PlayerPublicId(const std::string& uuid);
+struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
 struct MsgLoadout { // session: 0 from a client
     uint32_t session = 0; std::string held; bool headlamp = false; uint8_t suitTier = 0;
     uint32_t suitColor = 0;          // 0xRRGGBB, picked when joining (#341); 0: the default suit
