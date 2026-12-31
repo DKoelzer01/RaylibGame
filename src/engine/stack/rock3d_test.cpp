@@ -140,7 +140,7 @@ TEST(Rock3d, Site) {
     }
     st = tall = 0; const auto s1 = after.steep(&st, &tall);
     printf("R3 %s steep bank AFTER: left %d right %d m; tallest face %.1f m\n", site->name, s1[0], s1[1], tall);
-    double deepReal = 0; std::vector<Roof> roofs = after.overhangs(clear); int shown = 0;
+    double deepReal = 0; const std::vector<Roof> roofs = after.overhangs(clear); int shown = 0;
     for (const Roof& r : roofs) if (r.depth >= 1 && shown++ < 14)
         printf("R3 %s overhang %s, river metre %.0f-%.0f: depth %.1f m, %d m long where 2 m deep, clear at the lip least %.1f middle %.1f most %.1f m, roof %s %.1f m over water, %zu columns%s\n", site->name, Side(r.side), r.from, r.to, r.depth, r.length, r.least, r.middle, r.most, kCodeName[r.rock], r.over, r.columns, r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10) ? " MEETS" : "");
     printf("R3 %s overhangs with %.0f m clear: %zu in all, %d of them under 1 m deep\n", site->name, clear, roofs.size(), (int)std::count_if(roofs.begin(), roofs.end(), [](const Roof& r) { return r.depth < 1; }));
