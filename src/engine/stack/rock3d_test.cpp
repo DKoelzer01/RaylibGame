@@ -3,7 +3,8 @@
 //   RAYLIBGAME_ROCK3D=b|run|measure RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
 //   --out> RAYLIBGAME_ROCK3D_OUT=<folder> game_tests --gtest_filter=Rock3d.Site
 // b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings; lines: that without
-// pictures; pictures: that without the slow lines; bytes: only the tilings. The sandbox stops a command after 15 min, so with the wall step: three commands a site.
+// pictures; pictures, wide: near and along the river, or from 50 m and along the valley side, without the slow lines; bytes: only the
+// tilings. The sandbox stops a command after 15 min and pictures are slow on a busy machine, so with the wall step: lines + bytes, pictures, wide.
 // RAYLIBGAME_ROCK3D_SITE=made|made-bend: a made-up valley of a site's size, to try the run itself; it says nothing about the sites.
 // RAYLIBGAME_ROCK3D_WALL=1: with the wall step (page, sections 8 and 9), else set 1. ground: b, and how much steep ground there is, no wear.
 // section, with RAYLIBGAME_ROCK3D_METRE and _BANK=left|right: the wall step on the bricks round ONE section (6 m of river either way, one
@@ -228,7 +229,7 @@ TEST(Rock3d, Site) {
     }
     if (mode == "section") { OneSection(gr, rv, s, atoi(Env("RAYLIBGAME_ROCK3D_METRE")), std::string(Env("RAYLIBGAME_ROCK3D_BANK")) == "right", out); return; }
 
-    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend" || name == "made-bend", numbers = mode != "pictures"; const double clear = isFall ? 2 : 1;
+    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend" || name == "made-bend", numbers = mode != "pictures" && mode != "wide", nearby = mode != "wide"; const double clear = isFall ? 2 : 1;
     int64_t x0 = INT64_MAX, y0 = x0, x1 = INT64_MIN, y1 = x1;
     for (int k = std::max(0, rv.first - s.runout); k <= std::min((int)rv.line.size() - 1, rv.last + s.runout); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
     auto low = [](int64_t v) { return stack::FloorDiv(v / CELL, 8) * 8; };
@@ -350,7 +351,7 @@ TEST(Rock3d, Site) {
     printf("\n");
     const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", wall ? "AFTER: WALL STEP, THEN THE RIVER" : "AFTER: SET 1, 8 ROUNDS", wall ? "CONTROL: ALL ROCK 650 HARD, WALL STEP AND RIVER" : "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
     std::vector<Pic> views, cuts;
-    for (int q = 0; q < 3; ++q) {
+    for (int q = 0; nearby && q < 3; ++q) {
         const Rays r(*looks[q], light, foot); Pic a = r.shoot(eye, 1280, 760, 8);
         a.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("RIVER METRE %d, %s BANK, FROM %.0f M; POLE 2 M. SOIL AND BED STRIPES ARE PAINT", k - rv.first, Side(side), std::sqrt(Dot(to - eye.at, to - eye.at))), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
         stack::WritePng(out + "/" + name + "-" + names[q] + ".png", a.w, a.h, a.rgb); views.push_back(a);
@@ -359,7 +360,7 @@ TEST(Rock3d, Site) {
         stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb); cuts.push_back(c2);
     }
     std::vector<Pic> wide, valley;
-    if (wall) { // the same place from 50 m, and along the valley side in low sun from over the river, so that steps would show
+    if (wall && mode != "pictures") { // the same place from 50 m, and along the valley side in low sun from over the river, so that steps would show
         Eye far50; int seen50 = -1;
         for (double a = -45; a <= 45; a += 5) for (double up = 2; up <= 14; up += 3) {
             const double f = std::sqrt(2500 - a * a); V3 e = to + n * -f + u * a; e[2] = std::max(p.level / 1000.0, after.top(std::lround(e[0] * 2), std::lround(e[1] * 2))) + up;
@@ -378,7 +379,7 @@ TEST(Rock3d, Site) {
     }
     std::vector<Pic> along, cuts2; // down the river from over its middle, and a cut at the other bank's furthest ledge
     const Place &from = rv.line[std::max(0, rv.first - 12)], &ahead = rv.line[rv.first + m / 2]; const int k2 = other[1 - side];
-    for (int q = 0; q < 2; ++q) {
+    for (int q = 0; nearby && q < 2; ++q) {
         const Eye e{ { from.p.x / 1000.0, from.p.y / 1000.0, from.level / 1000.0 + 5 }, { ahead.p.x / 1000.0, ahead.p.y / 1000.0, ahead.level / 1000.0 + 2 }, 80 };
         Pic a = Rays(*looks[q], light, foot).shoot(e, 1280, 760, 8);
         a.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), "DOWN THE RIVER FROM 5 M OVER THE WATER, 12 M ABOVE THE SITE. SOIL AND BED STRIPES ARE PAINT", "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
