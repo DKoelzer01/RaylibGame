@@ -2517,6 +2517,23 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
+TEST(Stack, KarstProbeRuns) {
+    for (int32_t bed : { 0, -66000, -60000, -20000 }) {
+        KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
+        const size_t n = 3;
+        g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+        g.col.assign(n, Column{});
+        for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = bed; }
+        g.col[2].karst = 20000;
+        g.area[0] = 600; g.area[1] = 600;
+        const KarstResult r = BuildKarst(g);
+        printf("bed %d entries %zu in %lld out %lld nodes %zu\n", (int)bed, r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size());
+        for (size_t i = 0; i < r.nodes.size(); ++i) printf("  node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
+        for (size_t i = 0; i < r.entries.size(); ++i) printf("  entry %d node %d\n", r.entries[i], i < r.entryNode.size() ? r.entryNode[i] : -99);
+    }
+    SUCCEED();
+}
+
 TEST(Stack, KarstUnreachedEntryInColumnWithFlowingRunCountsOnlyOwnWater) {
     // Centre entry: entry run unreached (parent -2), the other run carries a neighbour entry's
     // water. outMilli must add only this entry's headFlow, not r.flow[centre] (all runs summed).
