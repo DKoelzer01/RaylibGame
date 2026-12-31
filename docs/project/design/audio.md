@@ -90,7 +90,8 @@ Multiplayer (section 10, as written)
 ## Build status and steps
 v2 is on by default; `RAYLIBGAME_AUDIO_V2=0` keeps the old engine. The listening verdict behind the default (user,
 2026-12-31, decisions.md "Sounds: synth for now, recorded effects wanted"): the synth sounds are accepted for now, on
-eight listening clips of the v2 mixer; recorded effects follow (#6722). Issue states from gh api, 2026-12-08:
+eight listening clips of the v2 mixer; recorded effects follow (#6722). The 2026-12-11 condition also named E3
+(captions, #4024), whose PR #5292 was still open at the flip. Issue states from gh api, 2026-12-08:
 | Step | Issue | State |
 |---|---|---|
 | 1 Engine: buses, voices, asset slot | #1238 | closed (done) |

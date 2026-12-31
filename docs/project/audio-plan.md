@@ -22,7 +22,7 @@ One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO
 - Voice chat reversed into scope 2026-12-08 (#3134 voice chat): proximity voice between players, talking to NPCs by voice (#3135 talk to NPCs), TTS and speech-to-text on the in-engine model runtime (#3104 model runtime). No GPL engines: Piper ruled out (#3085 NPC voices).
 - No text pop-ups narrating events (#4024 remove event toasts; ruling 2026-12-12): creature and combat events read by seeing them, hearing them and Subtitles captions.
 - Every important sound gets a matching visual cue (#1017 accessibility baseline).
-- v2 is the default. The condition was: E1-E3 (audit, machine cues, captions) merged and a capture sounds right (user, 2026-12-11, #1003 comment). On 2026-12-31 the user accepted the synth sounds for now, on eight listening clips of the v2 mixer (decisions.md, "Sounds: synth for now, recorded effects wanted"); recorded effects follow (#6722). That was a verdict on clips, not a playtest of the game on a device.
+- v2 is the default. The condition was: E1-E3 (audit, machine cues, captions) merged and a capture sounds right (user, 2026-12-11, #1003 comment). On 2026-12-31 the user accepted the synth sounds for now, on eight listening clips of the v2 mixer (decisions.md, "Sounds: synth for now, recorded effects wanted"); recorded effects follow (#6722). That was a verdict on clips, not a playtest of the game on a device. E3 was not complete at the flip: PR #5292 (captions, #4024) was still open.
 
 ## What is open (issues labelled audio)
 
