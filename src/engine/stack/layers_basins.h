@@ -16,8 +16,14 @@
 
 namespace stack {
 
-// refine (board 11403): the divide is moved at every level by a local rule (see SolveBasins); band m, steps.
-struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0; }; // margin: 0 = as SolveWindow; whole 1: the last level in the first level's window (the reference) // board 11309
+// Cure fields (board 11309):
+// pinch: pinch the bed at the corners; jitter: node jitter in mm; rough: rough ground
+// refine: move the divide at every level by a local rule (see SolveBasins), band m, steps
+// margin: 0 = as SolveWindow; whole: the last level in the first level's window (the reference)
+// noNear: never build the 900 m neighbours (phase one)
+// storeWindow: first level per basin once, stored (SolveBasinsEntry)
+struct Cure { int pinch = 0, jitter = 400, rough = 0, refine = 0, band = 200, steps = 16, margin = 0, whole = 0, noNear = 0, storeWindow = 0; };
+inline constexpr int kStoreTileDefault = 64; // tile, in skeleton nodes, for grouped first levels when storeWindow is on
 
 // mask grown by r cells in every direction (a square), by rows and then by columns.
 inline std::vector<uint8_t> Grow(const std::vector<uint8_t>& mask, int W, int D, int r) {
@@ -137,7 +143,7 @@ inline Parent MakeParent(const Skeleton& s) {
     return p;
 }
 
-struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label
+struct BasinStats { size_t nodes = 0, cut = 0, pockets = 0, moved = 0, skipped = 0; int span = 0; }; // span: of the widest pocket, m // cut: no way to an outlet; pockets: nodes given a neighbour's label; skipped: stored entries outside the small window
 
 // Pockets with no way out join a neighbour (board 11403 item 4): a whole pocket takes the label of the lowest node of
 // another basin that touches it (key: skeleton ground, then global index), which no window changes. rim: ways out;
@@ -212,6 +218,26 @@ inline Rect4 SolveWindow(const Parent& p, const std::function<bool(int32_t)>& ta
     return { std::max(0, all.i0 - margin), std::max(0, all.j0 - margin), std::min(s.W - 1, all.i1 + margin), std::min(s.D - 1, all.j1 + margin) };
 }
 
+// First-level snapshot: when snapOut is given, SolveBasins fills it with the first
+// level's grids after level 0 (only when there is a second level). Phase one's result.
+struct LevelSnap {
+    bool have = false; int64_t a = 0, b = 0; int W = 0, D = 0, c = 0;
+    std::vector<int32_t> h, lab, rcv, fill; std::vector<int64_t> area; std::vector<uint8_t> solved;
+};
+
+// (#2516 phase two) One stored first-level node, put over the first level's grids
+// after level 0 and before the second level (see the inject parameter of SolveBasins).
+struct StoreEntry {
+    int64_t area = 0;              // first (area first: 40 bytes total)
+    int32_t cx = 0, cy = 0;        // first-level cell, absolute
+    int32_t lab = -1;              // basin label
+    int32_t h = 0;                 // height after the first level
+    int32_t level = 0;             // max(h, fill)
+    int32_t rcvCx = -1, rcvCy = -1; // receiver, absolute; -1: none
+    uint8_t solved = 0;
+};
+static_assert(sizeof(StoreEntry) == 40, "StoreEntry must be 40 bytes");
+
 // Solves the basins `take` wants (one of them, or all) inside the rectangle `box` through `levels` and writes their nodes
 // into the canvas (of the last level's cell size). labels, when given, receives the label of every canvas node.
 //
@@ -225,13 +251,13 @@ inline Rect4 SolveWindow(const Parent& p, const std::function<bool(int32_t)>& ta
 // its window is only their own box (as the level before left their labels) and the margin.
 inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)>& take, const Rect4& box, uint64_t seed, const std::vector<Level>& levels,
                               const Cure& cure, int threads, Canvas& out, std::vector<int32_t>* labels = nullptr,
-                              bool open = false) { // open: the last level drains anywhere (the baseline for the divides' price)
+                              bool open = false, LevelSnap* snapOut = nullptr, const std::vector<const StoreEntry*>* inject = nullptr) { // open: the last level drains anywhere (the baseline for the divides' price); snapOut: first level's grids (phase one); inject: stored first-level nodes put over the first level (phase two)
     const Skeleton& s = *p.s;
     BasinStats st;
     const int64_t worldX = (int64_t)(s.W - 1) * s.cell, worldY = (int64_t)(s.D - 1) * s.cell;
     // the basins built in the levels before the last: those taken, and with refinement their neighbours within 900 m
     std::vector<uint8_t> near;
-    const Rect4 win = SolveWindow(p, take, box, cure, cure.refine && levels.size() > 1 ? &near : nullptr);
+    const Rect4 win = SolveWindow(p, take, box, cure, cure.refine && !cure.noNear && levels.size() > 1 ? &near : nullptr);
     const int bi0 = win.i0, bj0 = win.j0, bi1 = win.i1, bj1 = win.j1;
     // the skeleton's tree cut to the window, for the courses of the first level
     Tree tree; tree.cell = s.cell; tree.i0 = bi0; tree.j0 = bj0; tree.W = bi1 - bi0 + 1; tree.D = bj1 - bj0 + 1;
@@ -498,11 +524,29 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
         SolveRivers(g);
         st.cut += N - (size_t)std::count(type.begin(), type.end(), (uint8_t)kOutside) - g.reached;
         if (ln + 1 < levels.size()) {
+            if (ln == 0 && snapOut) {
+                *snapOut = LevelSnap{ true, a, b, W, D, c, h, lab, g.rcv, g.fill, {}, {} };
+                snapOut->area.resize(g.area.size());
+                for (size_t n = 0; n < g.area.size(); ++n) snapOut->area[n] = g.area[n];
+            }
             tree = Tree{ c, W, D, a, b, g.rcv, h, g.area };
             for (size_t n = 0; n < N; ++n) tree.level[n] = type[n] == kOutside ? 0 : std::max(h[n], g.fill[n]);
             prevSolved.assign(N, 0);
             for (size_t n = 0; n < N; ++n) prevSolved[n] = type[n] != kOutside;
+            if (ln == 0 && snapOut && snapOut->have) snapOut->solved = prevSolved;
+            if (ln == 0 && snapOut) return st; // phase one: first level only, snapshot is the result
             prevH = std::move(h); prevLab = std::move(lab);
+            if (ln == 0 && inject) { // phase two: stored strips over the own first level
+                for (const StoreEntry* ep : *inject) { const StoreEntry& e = *ep;
+                    const int64_t x = (int64_t)e.cx - a, y = (int64_t)e.cy - b;
+                    if (x < 0 || y < 0 || x >= W || y >= D) { ++st.skipped; continue; }
+                    const size_t n = (size_t)y * W + x;
+                    prevH[n] = e.h; prevLab[n] = e.lab; prevSolved[n] = e.solved;
+                    const int64_t rx = (int64_t)e.rcvCx - a, ry = (int64_t)e.rcvCy - b;
+                    tree.rcv[n] = rx < 0 || ry < 0 || rx >= W || ry >= D ? -1 : (ptrdiff_t)(ry * W + rx);
+                    tree.area[n] = e.area; tree.level[n] = e.level;
+                }
+            }
             continue;
         }
         for (size_t n = 0; n < N; ++n) {

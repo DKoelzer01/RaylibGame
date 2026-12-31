@@ -18,11 +18,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include <raylib.h>
 #include "fine_erosion.h"
 #include "export.h"
 #include "frame.h"
 #include "basin_apart.h"
+#include "basin_store.h"
 #include "layers_basins.h"
 #include "layers_slopes.h"
 #include "plates_report.h"
@@ -1659,6 +1663,30 @@ TEST(Stack, BasinTaskCostIsWindowNodesTimes142) {
     // = 49, D = 49, nodes = 2,401, cost = 142 * 2,401 = 340,942.
     Cure small = cure; small.margin = 2;
     EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), 340942LL);
+    // Per phase, against SolveWindow for exactly that cure. A second basin 7 at
+    // 15..17, 3 cells from basin 5, inside the 900 m (5 cell) neighbour reach.
+    for (int j = 15; j <= 17; ++j) for (int i = 15; i <= 17; ++i) p.label[(size_t)j * 20 + i] = 7;
+    p.rect.assign(8, Rect4{ 0, 0, -1, -1 }); p.rect[5] = Rect4{ 10, 10, 12, 12 }; p.rect[7] = Rect4{ 15, 15, 17, 17 };
+    auto expected = [&](const Cure& cu, bool withNear) {
+        std::vector<uint8_t> near;
+        const Rect4 win = SolveWindow(p, [](int32_t l) { return l == 5; }, box, cu, withNear ? &near : nullptr);
+        const int64_t W = (int64_t)win.i1 * 200 / 25 - (int64_t)win.i0 * 200 / 25 + 1;
+        const int64_t D = (int64_t)win.j1 * 200 / 25 - (int64_t)win.j0 * 200 / 25 + 1;
+        return (int64_t)((__int128)142 * W * D);
+    };
+    // (a) a tile task: noNear with 2x margin (base margin 2 -> 4): window 7..15
+    // about the single box node, W = 15 * 8 - 7 * 8 + 1 = 65, cost = 142 * 4,225 = 599,950.
+    Cure tile = small; tile.noNear = 1; tile.margin = 4;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, tile), expected(tile, false));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, tile), 599950LL);
+    // (b) an alone task with noNear at 1x margin: window 9..13, cost 154,638,
+    // less than the same task with neighbours (window 8..19, cost 1,124,782).
+    Cure alone = small; alone.noNear = 1;
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, alone), expected(alone, false));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, alone), 154638LL);
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), expected(small, true));
+    EXPECT_EQ(BasinTaskCost(p, { 5 }, box, levels, small), 1124782LL);
+    EXPECT_LT(BasinTaskCost(p, { 5 }, box, levels, alone), BasinTaskCost(p, { 5 }, box, levels, small));
 }
 
 // 24 km world (RAYLIBGAME_STACK_BASINS=1): basin seams from the 200, 100 and 50 m levels, how far divides move, and why the finer river runs high.
@@ -1779,8 +1807,280 @@ void Apart(const Parent& p, const std::vector<Rect4>& rect, const std::vector<in
     for (auto& t : team) t.join();
 }
 
-// The same check on the same five worlds solved in pieces (board 12770): the world down to the 100 m run, then every drainage
-// basin with a river of 4 km2 and more alone to 25 m. A basin cannot see whether a low node is joined to the sea; it is given the 100 m run's sea.
+TEST(Stack, StoreEntryAreaOverInt32) {
+    LevelSnap snap; snap.area = { (int64_t)INT32_MAX + 1234567 };
+    StoreEntry e; e.area = snap.area[0];
+    EXPECT_GT(e.area, (int64_t)INT32_MAX);
+    EXPECT_EQ(e.area, (int64_t)INT32_MAX + 1234567);
+}
+
+TEST(Stack, SolveBasinsWithStoreSmallWorld) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = 6000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas today; today.Size(world, c);
+    SolveBasinsApart(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, today);
+    int64_t firstBytes = -1;
+    for (const int th : { 1, 4, 8 }) {
+        FirstLevelStore store;
+        BuildFirstLevelStore(p, cfg.seed, AfterFirst(), cure, 32, 5700000000LL, th, store);
+        if (firstBytes < 0) firstBytes = store.bytes();
+        else EXPECT_EQ(store.bytes(), firstBytes) << "store bytes differ by thread count";
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsWithStore(p, cfg.seed, AfterFirst(), cure, 5700000000LL, th, store, phased, &fb, &ke);
+        printf("storefn seed %llu threads %d: basins %zu fallbacks %zu known-empty %zu bytes %lld\n",
+               (unsigned long long)cfg.seed, th, tasks.size(), fb, ke, (long long)store.bytes());
+        EXPECT_EQ(fb, 0u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < today.h.size(); ++n)
+            if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL) << "threads " << th;
+    }
+    { // fallback: one recorded basin unrecorded -> today's window for it, fb == 1, still 0 differing nodes
+        FirstLevelStore store;
+        BuildFirstLevelStore(p, cfg.seed, AfterFirst(), cure, 32, 5700000000LL, 1, store);
+        int32_t victim = -1;
+        for (size_t l = 0; l < store.hasOwn.size() && victim < 0; ++l)
+            if (store.hasOwn[l] && store.recorded[l]) victim = (int32_t)l;
+        ASSERT_GE(victim, 0);
+        store.recorded[(size_t)victim] = 0;
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsWithStore(p, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, store, phased, &fb, &ke);
+        printf("storefn fallback: basin %d fallbacks %zu known-empty %zu\n", victim, fb, ke);
+        EXPECT_EQ(fb, 1u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < today.h.size(); ++n)
+            if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL);
+    }
+}
+
+TEST(Stack, SolveBasinsEntrySmallWorld) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = 6000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas off; off.Size(world, c);
+    SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, off);
+    Cure on = cure; on.storeWindow = 1;
+    for (const int th : { 1, 4, 8 }) {
+        Canvas phased; phased.Size(world, c);
+        size_t fb = 0, ke = 0;
+        SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, th, phased, &fb, &ke);
+        printf("entry seed %llu threads %d: fallbacks %zu known-empty %zu\n", (unsigned long long)cfg.seed, th, fb, ke);
+        EXPECT_EQ(fb, 0u);
+        int64_t diff = 0;
+        for (size_t n = 0; n < off.h.size(); ++n)
+            if (off.h[n] != phased.h[n] || off.area[n] != phased.area[n] || off.lake[n] != phased.lake[n] || off.sed[n] != phased.sed[n] || off.rcv[n] != phased.rcv[n]) ++diff;
+        EXPECT_EQ(diff, 0LL) << "threads " << th;
+    }
+    auto canvasDiff = [](const Canvas& a, const Canvas& b) {
+        int64_t diff = 0;
+        for (size_t n = 0; n < a.h.size(); ++n)
+            if (a.h[n] != b.h[n] || a.area[n] != b.area[n] || a.lake[n] != b.lake[n] || a.sed[n] != b.sed[n] || a.rcv[n] != b.rcv[n]) ++diff;
+        return diff;
+    };
+    { // (a) a third of the basins as `task`: on = off over the whole canvas, untouched nodes included
+        std::vector<std::vector<int32_t>> third;
+        for (size_t n = 0; n < tasks.size(); n += 3) third.push_back(tasks[n]);
+        Canvas offThird; offThird.Size(world, c);
+        const size_t offNodes = SolveBasinsEntry(p, third, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, offThird);
+        Canvas onThird; onThird.Size(world, c);
+        size_t fb = 0, ke = 0;
+        const size_t onNodes = SolveBasinsEntry(p, third, cfg.seed, AfterFirst(), on, 5700000000LL, 1, onThird, &fb, &ke);
+        printf("entry third: tasks %zu nodes off %zu on %zu fallbacks %zu known-empty %zu diffs %lld vs-full %lld\n",
+               third.size(), offNodes, onNodes, fb, ke, (long long)canvasDiff(offThird, onThird), (long long)canvasDiff(offThird, off));
+        EXPECT_GT(offNodes, 0u);
+        EXPECT_EQ(onNodes, offNodes);
+        EXPECT_EQ(canvasDiff(offThird, onThird), 0LL);
+        EXPECT_GT(canvasDiff(offThird, off), 0LL) << "third must be a part, not the full canvas";
+    }
+    { // (b) two neighbouring basins in one task: off solves them in one box, on one by one
+        int32_t aId = -1, bId = -1;
+        for (size_t l = 0; l < p.rect.size() && aId < 0; ++l) {
+            if (p.rect[l].i1 < 0) continue;
+            for (size_t m = l + 1; m < p.rect.size(); ++m) {
+                if (p.rect[m].i1 < 0) continue;
+                if (p.rect[m].i0 <= p.rect[l].i1 + 1 && p.rect[l].i0 <= p.rect[m].i1 + 1 &&
+                    p.rect[m].j0 <= p.rect[l].j1 + 1 && p.rect[l].j0 <= p.rect[m].j1 + 1) { aId = (int32_t)l; bId = (int32_t)m; break; }
+            }
+        }
+        ASSERT_GE(aId, 0);
+        const std::vector<std::vector<int32_t>> pair = { { aId, bId } };
+        Canvas offPair; offPair.Size(world, c);
+        const size_t offNodes = SolveBasinsEntry(p, pair, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, offPair);
+        Canvas onPair; onPair.Size(world, c);
+        size_t fb = 0, ke = 0;
+        const size_t onNodes = SolveBasinsEntry(p, pair, cfg.seed, AfterFirst(), on, 5700000000LL, 1, onPair, &fb, &ke);
+        printf("entry pair: basins %d %d nodes off %zu on %zu fallbacks %zu known-empty %zu diffs %lld\n",
+               aId, bId, offNodes, onNodes, fb, ke, (long long)canvasDiff(offPair, onPair));
+        EXPECT_GT(offNodes, 0u);
+        EXPECT_EQ(onNodes, offNodes);
+        EXPECT_EQ(canvasDiff(offPair, onPair), 0LL);
+    }
+}
+
+// The store, on = off, without a switch: a hand-made 16x6 skeleton at 200 m. Each
+// row drains west or east to column 0 or 15, and those columns run to row 4, so
+// there are exactly two basins, touching within 900 m. With tile 6 the small
+// basin is grouped and the large one is alone. Rain 1000 and soft rock, so the
+// solve cuts: area is real and heights move from the ground that came in.
+TEST(Stack, SolveBasinsEntryHandMade) {
+    const auto t0 = std::chrono::steady_clock::now();
+    Field h; h.cell = 200; h.w = 16; h.h = 6; h.v.resize(96);
+    Skeleton s; s.W = 16; s.D = 6; s.cell = 200;
+    s.rcv.resize(96); s.level.resize(96); s.area.assign(96, 40000); s.sea.assign(96, 0);
+    for (int j = 0; j < 6; ++j) for (int i = 0; i < 16; ++i) {
+        const size_t k = (size_t)j * 16 + i;
+        h.v[k] = (i < 4 ? i : 15 - i) * 2000 + std::abs(j - 4) * 1000 + 100000;
+        s.level[k] = h.v[k];
+        if (i < 4) s.rcv[k] = i > 0 ? (int32_t)k - 1 : (j == 4 ? -1 : (int32_t)k + (j < 4 ? 16 : -16));
+        else s.rcv[k] = i < 15 ? (int32_t)k + 1 : (j == 4 ? -1 : (int32_t)k + (j < 4 ? 16 : -16));
+    }
+    s.height = &h;
+    Field up, rain, rock[kColumnFields];
+    up.cell = 200; up.w = 16; up.h = 6; up.v.assign(96, 0);
+    rain.cell = 200; rain.w = 16; rain.h = 6; rain.v.assign(96, 1000);
+    for (Field& f : rock) { f.cell = 200; f.w = 16; f.h = 6; f.v.assign(96, 1000); }
+    s.up = &up; s.rain = &rain;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &rock[k];
+    const Parent p = MakeParent(s);
+    const int32_t aId = 4 * 16, bId = 4 * 16 + 15; // the two outlet nodes
+    ASSERT_EQ(p.label[(size_t)4 * 16], aId);
+    ASSERT_EQ(p.label[(size_t)4 * 16 + 15], bId);
+    int basins = 0;
+    for (int32_t l : p.label) if (l >= 0 && (l == aId || l == bId)) ++basins;
+    EXPECT_EQ(basins, 96);
+    const std::vector<std::vector<int32_t>> tasks = { { aId }, { bId } };
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    Canvas off; off.Size(3200, c);
+    const size_t offNodes = SolveBasinsEntry(p, tasks, 42, AfterFirst(), cure, 5700000000LL, 1, off);
+    int32_t maxArea = 0; int64_t rcvCount = 0, moved = 0;
+    for (size_t n = 0; n < off.h.size(); ++n) {
+        maxArea = std::max(maxArea, off.area[n]);
+        if (off.rcv[n] >= 0) ++rcvCount;
+        if (off.h[n] != h.sample((int64_t)(n % (size_t)off.W) * c, (int64_t)(n / (size_t)off.W) * c)) ++moved;
+    }
+    printf("entry hand-made off: max area %d rcv >= 0: %lld h moved from incoming ground: %lld\n",
+           maxArea, (long long)rcvCount, (long long)moved);
+    EXPECT_GT(maxArea, 0);
+    EXPECT_GT(rcvCount, 0LL);
+    EXPECT_GT(moved, 0LL);
+    Cure on = cure; on.storeWindow = 1;
+    Canvas phased; phased.Size(3200, c);
+    size_t fb = 0, ke = 0, outside = 0;
+    const size_t onNodes = SolveBasinsEntry(p, tasks, 42, AfterFirst(), on, 5700000000LL, 1, phased, &fb, &ke, 6, &outside);
+    int64_t diff = 0, dH = 0, dArea = 0, dLake = 0, dSed = 0, dRcv = 0;
+    for (size_t n = 0; n < off.h.size(); ++n) {
+        if (off.h[n] != phased.h[n]) ++dH;
+        if (off.area[n] != phased.area[n]) ++dArea;
+        if (off.lake[n] != phased.lake[n]) ++dLake;
+        if (off.sed[n] != phased.sed[n]) ++dSed;
+        if (off.rcv[n] != phased.rcv[n]) ++dRcv;
+        if (off.h[n] != phased.h[n] || off.area[n] != phased.area[n] || off.lake[n] != phased.lake[n] ||
+            off.sed[n] != phased.sed[n] || off.rcv[n] != phased.rcv[n]) ++diff;
+    }
+    printf("entry hand-made: basins %d %d nodes off %zu on %zu fallbacks %zu known-empty %zu outside %zu diffs %lld (h %lld area %lld lake %lld sed %lld rcv %lld) time %.2fs\n",
+           aId, bId, offNodes, onNodes, fb, ke, outside, (long long)diff, (long long)dH, (long long)dArea,
+           (long long)dLake, (long long)dSed, (long long)dRcv,
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    EXPECT_GT(offNodes, 0u);
+    EXPECT_EQ(onNodes, offNodes);
+    EXPECT_EQ(fb, 0u);
+    EXPECT_EQ(diff, 0LL);
+}
+
+TEST(Stack, WholeWorldWithStore) {
+    if (EnvInt("RAYLIBGAME_STACK_WHOLE", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WHOLE=1";
+    const int world = 24000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const int tile = EnvInt("RAYLIBGAME_STACK_T", 64);
+    const int th = EnvInt("RAYLIBGAME_STACK_THREADS", 1);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    const int half = EnvInt("RAYLIBGAME_STACK_HALF", -1); // -1: all basins; else one of PARTS slices, both sides
+    const int parts = EnvInt("RAYLIBGAME_STACK_PARTS", 2);
+    std::vector<std::vector<int32_t>> halfTasks;
+    if (half >= 0) {
+        for (size_t n = 0; n < tasks.size(); ++n) if ((int)(n % (size_t)parts) == half) halfTasks.push_back(tasks[n]);
+        tasks = halfTasks;
+    }
+    const int side = EnvInt("RAYLIBGAME_STACK_SIDE", 2); // 2: both; 0: off only (today); 1: on only (build + phase two)
+    auto hashCanvas = [](const Canvas& cv) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](int32_t v) { h ^= (uint64_t)(uint32_t)v; h *= 1099511628211ull; };
+        for (size_t n = 0; n < cv.h.size(); ++n) { mix(cv.h[n]); mix(cv.area[n]); mix(cv.lake[n]); mix(cv.sed[n]); mix(cv.rcv[n]); }
+        return h;
+    };
+    auto maxrssKb = []() -> long {
+#ifndef _WIN32
+        struct rusage ru{}; getrusage(RUSAGE_SELF, &ru); return (long)ru.ru_maxrss;
+#else
+        return 0;
+#endif
+    };
+    Canvas today; today.Size(world, c);
+    size_t todayNodes = 0; double todaySec = 0;
+    if (side != 1) {
+        const auto t0 = std::chrono::steady_clock::now();
+        todayNodes = SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, th, today);
+        todaySec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+    Cure on = cure; on.storeWindow = 1;
+    double onSec = 0; size_t phasedNodes = 0, fb = 0, ke = 0, outside = 0;
+    Canvas phased; phased.Size(world, c);
+    if (side != 0) {
+        const auto t1 = std::chrono::steady_clock::now();
+        phasedNodes = SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, th, phased, &fb, &ke, tile, &outside);
+        onSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    }
+    if (side != 2) {
+        const Canvas& cv = side == 0 ? today : phased;
+        printf("whole-side seed %llu T %d threads %d side %s: basins %zu hash %016llx time %.1fs maxrss %ld KB\n",
+               (unsigned long long)cfg.seed, tile, th, side == 0 ? "off" : "on", tasks.size(),
+               (unsigned long long)hashCanvas(cv), side == 0 ? todaySec : onSec, maxrssKb());
+        if (side == 1) EXPECT_EQ(fb, 0u);
+        return;
+    }
+    int64_t diff = 0, firstDiff = -1;
+    for (size_t n = 0; n < today.h.size(); ++n)
+        if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.sed[n] != phased.sed[n] || today.rcv[n] != phased.rcv[n]) { if (firstDiff < 0) firstDiff = (int64_t)n; ++diff; }
+    printf("whole seed %llu T %d threads %d half %d: basins %zu fallbacks %zu known-empty %zu outside %zu nodes today %zu phased %zu time today %.1fs on %.1fs maxrss %ld KB diffs %lld first %lld\n",
+           (unsigned long long)cfg.seed, tile, th, half, tasks.size(), fb, ke, outside, todayNodes, phasedNodes, todaySec, onSec, maxrssKb(), (long long)diff, (long long)firstDiff);
+    EXPECT_EQ(fb, 0u);
+    EXPECT_EQ(diff, 0LL);
+}
+
 TEST(Stack, RiversEndInTheSeaSolvedInPieces) {
     for (const uint64_t seed : { 3, 7, 42, 1234, 2024 }) {
         Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.threads = 4; c.seed = seed;

@@ -87,7 +87,7 @@ inline int64_t BasinTaskCost(const Parent& p, const std::vector<int32_t>& v, con
     for (const int32_t l : v) if (l >= 0 && (size_t)l < mine.size()) mine[l] = 1;
     std::vector<uint8_t> near;
     const Rect4 win = SolveWindow(p, [&](int32_t l) { return mine[l] != 0; }, box, cure,
-                                  cure.refine && levels.size() > 1 ? &near : nullptr);
+                                  cure.refine && !cure.noNear && levels.size() > 1 ? &near : nullptr);
     const Skeleton& s = *p.s;
     const int c = levels.back().cell;
     const int64_t W = (int64_t)win.i1 * s.cell / c - (int64_t)win.i0 * s.cell / c + 1;
