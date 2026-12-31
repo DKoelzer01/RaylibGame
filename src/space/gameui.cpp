@@ -2373,7 +2373,8 @@ static void DrawStats() {
                 for (const auto& [s2, per] : p->effects) if (s2 == stat) from += (from.empty() ? "" : ", ") + p->name + (p->ranks > 1 ? TextFormat(" %d", r) : "");
         for (const SynergyDef& y : Skills_Synergies()) // (#3362)
             for (const auto& [s2, v] : y.effects) if (s2 == stat && Skills_SynergyActive(st, y)) from += (from.empty() ? "" : ", ") + y.name;
-        ImGui::Text("%s x%.2f", Skills_StatName(stat), m);
+        if (stat == "riposte_window") ImGui::Text("%s %.1f s", Skills_StatName(stat), m - 1.0); // (#3362) seconds, not a multiplier
+        else ImGui::Text("%s x%.2f", Skills_StatName(stat), m);
         ImGui::SameLine(); ImGui::TextDisabled("(%s)", from.c_str());
         ++shown;
     }

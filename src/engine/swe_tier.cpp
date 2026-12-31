@@ -2,6 +2,7 @@
 #include "swe_tier.h"
 
 #include "jobsystem.h"
+#include "profiler.h"
 #include "utils/logger.h"
 
 #include <algorithm>
@@ -579,6 +580,24 @@ int Hybrid::boxAt(int i, int j) const {
 void Hybrid::setDepthUm(int i, int j, int32_t depthUm) {
     if (boxAt(i, j) < 0) g.setDepthUm(i, j, depthUm);
     if (i >= 0 && j >= 0 && i < g.nx() && j < g.ny()) waterT[(size_t)mask.tileOf(i, j)] = 1;
+}
+
+int64_t Hybrid::openRoomUm(int i, int j) const {
+    const int64_t cell = (int64_t)c3.cellMm * 1000;
+    const size_t q = (size_t)j * g.nx() + i;
+    int64_t open = std::max<int64_t>(0, terr.nz * cell - bedOf(q));
+    const uint32_t r0 = terr.first(i, j), r1 = r0 + terr.count(i, j);
+    for (uint32_t r = r0; r < r1; ++r)
+        if (terr.runs[2 * r] >= kb2[q]) open -= (terr.runs[2 * r + 1] - terr.runs[2 * r]) * cell;
+    return open;
+}
+
+void Hybrid::setStackedUm(int i, int j, int32_t depthUm) {
+    setDepthUm(i, j, depthUm);
+    if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || boxAt(i, j) >= 0) return;
+    const size_t q = (size_t)j * g.nx() + i;
+    if (kl2[q] < terr.nz && depthUm > g.volumeAtUm(i, j, kl2[q] * ((int64_t)c3.cellMm * 1000))) stacked.insert(q);
+    else stacked.erase(q);
 }
 
 void Hybrid::takeWaterTiles(std::vector<uint8_t>& out) {
@@ -1710,7 +1729,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 const int64_t h = g.depthUm(i, j);
                 const int64_t u = (int64_t)g.velXMmS(i, j) * 1000000, v = (int64_t)g.velYMmS(i, j) * 1000000;
                 // the open run from the bed: up to the lid (or nz); above a lid: overfill
-                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v));
+                g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v,
+                                                               stacked.erase((size_t)j * nx + i) > 0));
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
@@ -1900,7 +1920,11 @@ void Hybrid::tick() {
             }
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
-    auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
+    auto check = [&]() {
+        PROFILE_SCOPE("swe: tick ledger check");
+        worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm()));
+    };
+    { PROFILE_SCOPE("swe: tick substeps");
     if (!boxes.empty()) {
         int64_t rem = 25000;
         while (rem > 0) {                                      // as Coupled::step over every box, checking the ledgers per substep
@@ -1920,8 +1944,9 @@ void Hybrid::tick() {
         g.step(25000);
         check();
     }
+    }
     ++tickN;
-    evaluate();
+    { PROFILE_SCOPE("swe: tick evaluate"); evaluate(); }
     check();
 }
 
@@ -3380,6 +3405,43 @@ TEST(SweHybrid, EvaluateCostRestingBox) {
     EXPECT_EQ(probed, 0) << "a sleeping box's columns are not probed again";
     EXPECT_EQ(scanned, 0) << "nor its tiles scanned";
     EXPECT_EQ(h->g.stateHash() ^ h->cells()->stateHash(), water) << "evaluate at rest changes no water";
+}
+
+// (#6640) Probe only: Hybrid::tick's substeps, ledger checks and evaluate are separate profiler zones, and timing
+// changes no water. The roofed box below opens one 3D box, so all three zones run.
+TEST(SweHybrid, TickZonesSplitSubsteps) {
+    auto make = [&](bool timed) {
+        const int n = 96, nz = 32;
+        Terrain3 t(n, n, nz);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+                if (i >= 32 && i < 64 && j >= 32 && j < 64) t.set(i, j, 4, true);
+            }
+        Config c2;
+        c2.tileSize = 16;
+        TierConfig tc;
+        tc.maxCells3 = 0;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3700000 - h->bedUm(i, j)));
+        h->evaluate();
+        Profiler_Enable(timed);
+        if (timed) Profiler_Reset();
+        for (int k = 0; k < 10; ++k) h->tick();
+        if (timed) PROFILE_FRAME(); // drain the ring into zone stats while still enabled (queries return -1 once off)
+        else Profiler_Enable(false);
+        return h;
+    };
+    auto plain = make(false);
+    auto timed = make(true);
+    EXPECT_TRUE(timed->hasBox());
+    EXPECT_EQ(plain->stateHash(), timed->stateHash());
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick substeps"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick ledger check"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick evaluate"), 0.0);
+    Profiler_Enable(false);
+    EXPECT_EQ(timed->worstLedgerUm(), 0);
 }
 
 // (#4901) The cross-tick caches of evaluate() (kept probes, per-tile scans) give the decisions and the state of a run

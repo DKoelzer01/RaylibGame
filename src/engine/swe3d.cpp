@@ -3,6 +3,7 @@
 #include "swe_div.h"
 
 #include "jobsystem.h"
+#include "profiler.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -220,7 +221,7 @@ int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
     return moved;
 }
 
-int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9) {
+int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9, bool above) {
     int64_t rem = depthUm;
     int last = -1;
     for (int k = k0; k < k1 && rem > 0; ++k) {
@@ -230,9 +231,35 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
         last = k;
     }
     if (last < 0) return 0;
+    int top = last;
+    for (int k = k1; above && k < cfg.nz && rem > 0; ++k) {  // (#6562) the water that stands over the lid
+        if (solid(i, j, k)) continue;
+        const int64_t put = std::min<int64_t>(rem, openUm(i, j, k));
+        exchangeTierUm(i, j, k, put);
+        rem -= put;
+        top = k;
+    }
     exchangeTierUm(i, j, last, rem);                 // more than the run holds (a lid): overfill
-    for (int k = k0; k <= last; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
+    for (int k = k0; k <= top; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
     return depthUm;
+}
+
+int64_t Cells::fitColumnUm(int i, int j, int64_t um) {
+    int64_t have = 0;
+    for (int k = 0; k < cfg.nz; ++k)
+        if (!solid(i, j, k)) {
+            // the cell on the floor holds less where the floor has a share: the rest is poured with the others
+            if (openUm(i, j, k) < cap && fillUm(i, j, k) > openUm(i, j, k)) editFillUm(i, j, k, (int64_t)openUm(i, j, k) - fillUm(i, j, k));
+            have += fillUm(i, j, k);
+        }
+    for (int k = 0; k < cfg.nz && have < um; ++k) {
+        if (solid(i, j, k)) continue;
+        const int64_t room = (int64_t)openUm(i, j, k) - fillUm(i, j, k);
+        if (room > 0) have += editFillUm(i, j, k, std::min(um - have, room));
+    }
+    for (int k = cfg.nz - 1; k >= 0 && have > um; --k)
+        if (!solid(i, j, k) && fillUm(i, j, k) > 0) have += editFillUm(i, j, k, um - have);
+    return have;
 }
 
 int64_t Cells::leaveColumnUm(int i, int j, int64_t mom[2]) {
@@ -521,12 +548,12 @@ void Cells::substep(int64_t dtUs) {
         if (on) proc.push_back(j);
     }
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
-    forRows([this](int j) { passHeads(j); });
-    forRows([this](int j) { passFaces(j); });
+    { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
+    { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
     serialExternalLimits();
-    forRows([this](int j) { passImpulse(j); });
-    forRows([this](int j) { passLimit(j); });
-    forRows([this](int j) { passCells(j); });
+    { PROFILE_SCOPE("swe3d: passImpulse"); forRows([this](int j) { passImpulse(j); }); }
+    { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
+    { PROFILE_SCOPE("swe3d: passCells"); forRows([this](int j) { passCells(j); }); }
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
@@ -1400,6 +1427,29 @@ TEST(Swe3LakeAtRest, CavesBitExact) {
         std::printf("[ swe3 ] lake at rest, level %.2f m: %d capped cells held, hash %016llx\n", level * 1e-6, capped,
                     (unsigned long long)h0);
     }
+}
+
+// (#6640) Probe only: the five passes of one Cells::substep are separate profiler zones, and timing changes no water.
+TEST(Swe3LakeAtRest, PassZonesSplitTheSubstep) {
+    auto make = [&](bool timed) {
+        Cells c(C3(24, 20, 16));
+        CaveTerrain(c, 11, 1, 4, 15, 5);
+        c.fillToLevelUm(9500000);
+        Profiler_Enable(timed);
+        if (timed) Profiler_Reset();
+        for (int n = 0; n < 20; ++n) c.substep(10000);
+        // Zones sit in the ring until a frame drains them, and queries report -1 once off: drain first, stay on.
+        if (timed) PROFILE_FRAME(); else Profiler_Enable(false);
+        return c.stateHash();
+    };
+    const uint64_t plain = make(false), timed = make(true);
+    EXPECT_EQ(plain, timed);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passHeads"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passFaces"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passImpulse"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passLimit"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passCells"), 0.0);
+    Profiler_Enable(false);
 }
 
 // The pop gate: a level that is not a multiple of the slot stiffness (capped cells get a rounded overfill), 2 s of
