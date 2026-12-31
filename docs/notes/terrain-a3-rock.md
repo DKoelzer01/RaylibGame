@@ -168,8 +168,40 @@ Each section three times: wall only, river only (set 1), both. Once more with al
 
 **After it:** met = the Planner orders the 3D run as a new trial. Missed = no further rule, no other constant.
 
+### Result (2D [E], `rock3d_wall.py`; rule and constant as written above, not touched)
+**As written the wall step is MISSED: the thick hard bed gets a roof of 1.0 m, not 2, and the all-shale control gets upright walls.** The three river sections meet both lines.
+
+| Section | Variant | Roof depth, 1 m clear (clear at the lip) | Upright in hard rock: as written / strict | Rock lost, m2 | Scree lying / carried, m2 |
+|---|---|---|---|---|---|
+| Gorge 0 right | wall only | 1.5 m (2.2) | 4.0 / 1.5 m | 19.0 | 0 / 19.0 |
+| | river only | 1.5 m (1.9) | 2.5 / 1.5 m | 10.25 | 0 / 0.25 |
+| | **both** | **3.5 m (3.2)** | 6.5 / **3.0 m** | 32.75 | 0 / 20.75 |
+| Gorge 57 left | wall only | 1.5 m (1.9) | 3.5 / 1.5 m | 17.25 | 0 / 17.25 |
+| | river only | 1.5 m (1.9) | 4.5 / 1.0 m | 12.0 | 0 / 0.75 |
+| | **both** | **3.0 m (3.6)** | 4.0 / **2.5 m** | 31.25 | 0 / 20.5 |
+| Bend 15 right | wall only | 1.0 m (1.7) | 2.5 / 1.0 m | 13.75 | 0.25 / 13.5 |
+| | river only | 2.0 m (2.6) | 3.5 / 1.0 m | 14.0 | 0 / 0.25 |
+| | **both** | **3.0 m (3.4)** | 6.0 / **2.0 m** | 27.5 | 0 / 15.5 |
+| Thick bed | wall only | 1.0 m (1.9) | 4.0 / 1.5 m | 28.0 | 0.25 / 27.75 |
+| | river only | none | 0 / 0 m | 14.0 | 0 / 3.0 |
+| | **both** | **1.0 m (1.9)** | 4.0 / **1.5 m** | 42.75 | 0.25 / 31.5 |
+| All shale (any rock) | wall only | none | 2.0 / 1.5 m | 62.5 | 0.75 / 61.75 |
+| | river only | none | 3.0 / 2.0 m | 3.5 | 0 / 1.0 |
+| | **both** | none | 4.5 / **3.0 m** | 66.75 | 0 / 65.25 |
+
+Rock lost = scree + what the river wore. "River only" gives set 1's 2D depths again. Before any wear: no roof, no upright face anywhere.
+
+- **The face measure as written is too loose.** Its stretch may start at the back of the notch, and the lip in front then pays for a 40-degree slope above. "Strict" was **added after the result**: every metre of height moves less than 0.58 m, back or forward. It agrees with the pictures. By it the thick bed misses the face line too; the bend's 2.0 m is just on the line. Steps are 0.5 m.
+- **One hardness:** no roof on any section: pass. But an upright face in all-650 rock: 2.0 m strict at both gorge sections, 1.5 m at the bend, none at the thick bed. So at the gorge the face line is no proof of beds.
+- **Control:** no roof. Walls: 2.0 / 1.5 m in "wall only", at the rim, where the attack fades out; 3.0 m in "both", at the river. Its rock is not shale alone: a limestone bed (550) lies at and under the water.
+- **Floating** 0. **Seam** 0.05 m at most; under the water up to 0.10 m, by the rounding of stored distances (asked: 0).
+- **Flood-level line, report only:** as written "no" everywhere. Strict: yes for the shale control, river only, 1.5 m over flood level; in "both" that wall's top is 2.5 m over it, outside the window.
+- **Scree:** next to none stays. These banks are steeper than the rest slope, so all but 0.75 m2 runs into the river. No scree foot.
+- **Why the depth comes:** the shale goes back twice, 3.5 m dry and about 3.5 m by the river. This leans on point 7: f starts again at the new face. Fixed before the sum, but it is a choice; counted from the old face the river would get less. Not worked out.
+- **Why the thick bed fails:** dry weathering alone reaches it. Shale goes back 3.5 m, the sandstone's edge 0.5 m, and under it is a wedge on a 45-degree bank, as in set 1. Nothing of the sandstone breaks; the wall over the river stays a slope with a small nose.
+
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
-- `rock3d_slice.py`: the rule on one cross-section, before a set is run.
+- `rock3d_slice.py`: the rule on one cross-section, before a set is run. `rock3d_wall.py`: section 8 on five sections, with pictures.
 - Done for set 1, waits for the Planner on set 2: offline prototype on the three boxes, no game code; per site CPU ray pictures (before / after / one hardness) and a cross-section, which you judge before any export or preview work.

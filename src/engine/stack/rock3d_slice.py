@@ -25,7 +25,7 @@ def quant(mm):  # rock3d_bricks.h Quant, 1/16 m
 
 
 class Slice:
-    def __init__(self, gr, rv, metre, right):
+    def __init__(self, gr, rv, metre, right, wide=HALF, over=12000):  # wide: cells outwards; over: mm above flood level
         first = min(range(len(rv.line)), key=lambda i: math.dist(rv.line[i], rv.marks[0]))
         i, t = first + metre // 10, metre % 10 / 10
         rates = rv.rates()
@@ -41,7 +41,7 @@ class Slice:
         self.level, self.flood = int(level * 1000), int((level + depth * RISE) * 1000)
         self.power = int(6.5 * 10 * area * fall / (2 * half) * min(2, max(.25, 1 + s * rate)))  # K P B, mm a round, before the cap
         self.high, self.water, col = [], [], []
-        for q in range(-10, HALF):
+        for q in range(-10, wide):
             px, py = x + uy * s * q / 2, y - ux * s * q / 2
             self.high.append(math.floor(gr.height(px, py) * 1000))
             own = gr.level(px, py)
@@ -49,7 +49,7 @@ class Slice:
             col.append((px, py))
         self.n = len(self.high)
         self.z0 = min(self.high) // CELL - 4
-        self.nz = (self.flood + 12000) // CELL - self.z0
+        self.nz = (self.flood + over) // CELL - self.z0
         self.code = [[gr.rock(px, py, (self.z0 + z) * .5) for px, py in col] for z in range(self.nz)]
         self.hard = [[c[1] for c in row] for row in self.code]
 
@@ -63,48 +63,57 @@ class Slice:
         return min(1000, self.power * g // 1024)
 
     def run(self, weighted, rounds=8):
-        n, nz = self.n, self.nz
-        start = [[self.high[c] > (self.z0 + z) * CELL for c in range(n)] for z in range(nz)]
+        start = [[self.high[c] > (self.z0 + z) * CELL for c in range(self.n)] for z in range(self.nz)]
         rock = [row[:] for row in start]
-        lost = [[0] * n for _ in range(nz)]
-        deep = []
-        for row in start:  # steps through side faces to the starting air
-            d = [99 if v else 0 for v in row]
-            for c in range(1, n):
-                d[c] = min(d[c], d[c - 1] + 1)
-            for c in range(n - 2, -1, -1):
-                d[c] = min(d[c], d[c + 1] + 1)
-            deep.append(d)
+        lost = [[0] * self.n for _ in range(self.nz)]
+        deep = self.depths(start)
         self.fell = 0
         for _ in range(rounds):
-            for z in range(nz):
-                offers = {}
-                for c in range(1, n - 1):
-                    a = 0 if rock[z][c] else self.attack(c, z, weighted)
-                    for d in (1, -1):
-                        if a and rock[z][c + d]:
-                            offers[c + d] = max(offers.get(c + d, (0, 0)), (a, d))
-                done, gone = set(), []
-                while offers:
-                    after = {}
-                    for c, (a, d) in offers.items():
-                        if c in done:
-                            continue
-                        done.add(c)
-                        wf = (1100 - self.hard[z][c]) ** 3 * 1024 // 857375000 * shade(max(0, deep[z][c] - 1))
-                        need = CELL - lost[z][c]
-                        if a * wf >> 20 < need:
-                            lost[z][c] += a * wf >> 20
-                            continue
-                        gone.append(c)
-                        left = a - ((need << 20) + wf - 1) // wf
-                        if left > 0 and 0 < c + d < n - 1 and rock[z][c + d]:
-                            after[c + d] = max(after.get(c + d, (0, 0)), (left, d))
-                    offers = after
-                for c in gone:
-                    rock[z][c], lost[z][c] = False, 0
+            self.wear(rock, rock, lost, deep, lambda c, z: self.attack(c, z, weighted))
             self.drop(rock, lost)
         return self.stored(start, rock, lost)
+
+    def depths(self, start):  # steps through side faces to the starting air
+        deep = []
+        for row in start:
+            d = [99 if v else 0 for v in row]
+            for c in range(1, self.n):
+                d[c] = min(d[c], d[c - 1] + 1)
+            for c in range(self.n - 2, -1, -1):
+                d[c] = min(d[c], d[c + 1] + 1)
+            deep.append(d)
+        return deep
+
+    def wear(self, rock, full, lost, deep, attack):  # one round; `full`: cells that are not open air (rock, and scree where there is any)
+        n, worn = self.n, []
+        for z in range(self.nz):
+            offers = {}
+            for c in range(1, n - 1):
+                a = 0 if full[z][c] else attack(c, z)
+                for d in (1, -1):
+                    if a and rock[z][c + d]:
+                        offers[c + d] = max(offers.get(c + d, (0, 0)), (a, d))
+            done, gone = set(), []
+            while offers:
+                after = {}
+                for c, (a, d) in offers.items():
+                    if c in done:
+                        continue
+                    done.add(c)
+                    wf = (1100 - self.hard[z][c]) ** 3 * 1024 // 857375000 * shade(max(0, deep[z][c] - 1))
+                    need = CELL - lost[z][c]
+                    if a * wf >> 20 < need:
+                        lost[z][c] += a * wf >> 20
+                        continue
+                    gone.append(c)
+                    left = a - ((need << 20) + wf - 1) // wf
+                    if left > 0 and 0 < c + d < n - 1 and rock[z][c + d]:
+                        after[c + d] = max(after.get(c + d, (0, 0)), (left, d))
+                offers = after
+            for c in gone:
+                rock[z][c], lost[z][c] = False, 0
+            worn += [(z, c) for c in gone]
+        return worn
 
     def span(self, rock, z, c):
         h, t = self.hard[z][c], 1
