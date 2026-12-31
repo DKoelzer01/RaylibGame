@@ -442,13 +442,6 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             return true;
         }
 
-        if (composed && gCraftRequest) { // (#5589) the window assembles on the local inventory only
-            out.ok = false;
-            out.code = "joined_no_assemble";
-            gDone = true;
-            return true;
-        }
-
         // Try to craft each step
         for (const auto& step : plan.steps) {
             if (step.recipe >= table) continue; // the assembly itself, below
@@ -460,7 +453,11 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
             }
         }
 
-        if (composed) {
+        if (composed && gAssembleRequest) { // (#5589) joined: the parts above are only requested, not here yet, so no local trial
+            bool binds = false;
+            for (const auto& in : recipes[idx].inputs) binds = binds || in.first == "fibre_binding";
+            for (int k = 0; k < gAct.n; ++k) gAssembleRequest(cls, { head, "wood_handle", binds ? "fibre_binding" : "" });
+        } else if (composed) {
             for (int k = 0; k < gAct.n; ++k) {
                 AssemblyWin w;
                 w.cls = cls;
@@ -1424,6 +1421,26 @@ TEST(PtAct, GotoAndGatherWithNoTrees) {
         EXPECT_EQ(out.text, "nothing to gather within 4 m; goto first");
     }
     PtAct_SetHome(nullptr, -1, DVec3{ 0, 0, 0 }); // leave no dangling gBody
+}
+
+TEST(PtAct, AJoinedCraftAsksTheServerForThePartsThenTheTool) { // (#5589, #5624) a shape has no recipe line
+    UnitTest::EnsureItemDB(); Composed_Load();
+    const Inventory inv0 = inventory;
+    const bool creative0 = terrainTool.creative;
+    const auto craft0 = gCraftRequest;
+    const auto assemble0 = gAssembleRequest;
+    terrainTool.creative = false;
+    inventory = Inventory{};
+    inventory.add("stone_pick_head", 1); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    std::vector<std::string> asked;
+    gCraftRequest = [&](int, const std::string& output, int, bool, bool) { asked.push_back(output); };
+    gAssembleRequest = [&](const std::string& cls, const AssemblySlots& a) { asked.push_back(cls + " " + a.head + " " + a.handle + " " + a.binding); };
+    PtAct_Begin({ "craft", "stone_pickaxe", "", 1 });
+    PtResult out;
+    EXPECT_FALSE(PtAct_Step(UnitTest::FieldOnlyScene(), out)) << out.code << " " << out.text; // sent: now it waits
+    EXPECT_EQ(asked, (std::vector<std::string>{ "wood_handle", "fibre_binding", "tool_pickaxe stone_pick_head wood_handle fibre_binding" }));
+    EXPECT_EQ(inventory.count("oak_planks"), 2) << "nothing is made here";
+    gCraftRequest = craft0; gAssembleRequest = assemble0; inventory = inv0; terrainTool.creative = creative0;
 }
 
 #endif
