@@ -94,6 +94,11 @@ void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "",
 // (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
 // tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
 void ResearchGate_MarkFind(const std::string& what);
+constexpr float kDepthSurfaceM = 5.0f; // "back at the surface" = depth under this (m)
+void ResearchGate_MarkDepth(int metres); // (dormant) go that deep and return: every depth line with count <= metres is marked done
+bool ResearchGate_HasDepthLine(); // any loaded milestone option has kind == "depth"
+std::vector<int> ResearchGate_DepthTargets(); // the distinct depth counts of all loaded depth options, sorted ascending
+bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target); // pure tracker: reached target, then back under kDepthSurfaceM
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);
