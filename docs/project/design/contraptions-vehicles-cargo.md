@@ -59,6 +59,8 @@ We learn from behaviour and copy no code or assets (Sable is PolyForm Shield; Cr
 5. Trains: they follow a track graph, need no vehicle physics, and keep running while far away.
 6. Hovercraft, boat, balloon, aircraft.
 
+Order of what is next for steps 1 and 2 (Planner, 2026-12-24): the saw arm, then riding, then glue, all before the T3 travelling harvester.
+
 ## Open
 - The result of the physics trial. Weights per material. How a vehicle crosses plot frames when it lands on a grid.
 - How far a moving body may be from players and still simulate fully.

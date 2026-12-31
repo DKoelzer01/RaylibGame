@@ -157,12 +157,18 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
         // Move along path
         if (sc.walking && !sc.path.empty()) {
+            // Route points lie on the terrain and the settler is held at walkRadius (kept: following the route's height would
+            // sink one into a built floor, which is not terrain). So only the distance along the ground counts.
+            const auto along = [&](Vector3 p) {
+                const Vector3 d = Vector3Subtract(p, from);
+                return Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)));
+            };
             // Pop route points within 0.25f of from
-            while (!sc.path.empty() && Vector3Distance(sc.path.front(), from) < 0.25f)
+            while (!sc.path.empty() && Vector3Length(along(sc.path.front())) < 0.25f)
                 sc.path.erase(sc.path.begin());
             if (!sc.path.empty()) {
                 Vector3 next = sc.path.front();
-                Vector3 dir = Vector3Subtract(next, from);
+                Vector3 dir = along(next);
                 float dist = Vector3Length(dir);
                 if (dist > 1e-4f) {
                     float speed = kSettlerWalkSpeed;
@@ -425,6 +431,22 @@ static std::unique_ptr<Planetoid> PlannerBody(const char* name, uint32_t seed, S
     Settler s; s.netId = 5; s.body = name; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
     goals.work = { Vector3Scale(Vector3Normalize(Vector3{0.3f, 1.0f, 0.0f}), 110.0f) };
     return body;
+}
+
+TEST(SettlerSched, ASettlerHeldOverTheGroundStillFollowsItsRoute) { // (#3778) route points lie on the ground
+    SettlerGoals goals;
+    auto body = PlannerBody("schedoffset", 18u, goals);
+    Settlers()[0].pos = DVec3{0.0, 110.4, 0.0}; // 0.4 m over the flat ground: inside a ledge's reach, over the pop range
+    const Vector3 start = Settlers()[0].pos.toFloat();
+    double t = 600.0;
+    for (long long frameNo = 1; frameNo <= 1800 && Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]) >= 1.0f; ++frameNo) {
+        t += 1.0/60.0;
+        SettlerSched_Update(*body, goals, t, 1.0/60.0, frameNo);
+    }
+    EXPECT_GT(Vector3Distance(Settlers()[0].pos.toFloat(), start), 5.0f);
+    EXPECT_LT(Vector3Distance(Settlers()[0].pos.toFloat(), goals.work[0]), 1.0f);
+    EXPECT_NEAR(Vector3Length(Settlers()[0].pos.toFloat()), 110.4f, 0.01f); // its own height is kept
+    SettlerSched_Reset();
 }
 
 TEST(SettlerSched, ResetDropsSettlersAndTheirSearch) {

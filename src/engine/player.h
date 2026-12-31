@@ -249,6 +249,7 @@ private:
     int netCacheSpawns = -1;
     void CacheNetState(const Scene& world);
 public: CollideCache& cacheForTest() { return collideCache; }
+    bool resolveCollisionsForTest(Scene& world, Vector3& feet) { return resolveCollisions(world, feet); }
 };
 
 extern Player& player;         // the local PlayerSession's (src/space/playersession.h, #313)

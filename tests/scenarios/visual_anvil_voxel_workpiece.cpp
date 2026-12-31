@@ -2,7 +2,7 @@
 // sandbox by day: an iron ingot put on with a hammer head picked starts a session; the voxels drawn are as many as the
 // grid's height units (36 at the start). Then half of the solver's strokes are played as the player's: the grid has
 // changed and the voxels drawn still follow it. Last, a crosshair ray picks a cell and the cursor and target outline are
-// drawn. Then (slice 3) the piece is left to cool under working heat (~40 s of ticks): a stroke moves nothing and throws no sparks;
+// drawn. Then (slice 3) the piece cools under working heat (the factory clock skipped ~35 s): a stroke moves nothing and throws no sparks;
 // a Reheat makes it glow; a stroke that moves metal throws sparks and shows the hammer. Shots: anvil_voxels_start,
 // anvil_voxels_worked, anvil_voxels_aimed, anvil_voxels_cold, anvil_voxels_hot (the same view), anvil_voxels_struck.
 #include "scenario.h"
@@ -87,7 +87,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.shot("anvil_voxels_start", 100.0);
         plan = Forge_Solve(*v.pattern, v.metalTier);
         half = plan.size() / 2;
-        next = 0; at = c.t;
+        next = 0; at = 0.0; // c.t starts again in the next step
         return true;
     });
     s.step("struck: the voxels follow the grid", 60.0, [](ScenarioCtx& c) {
@@ -107,7 +107,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.eq("voxels drawn: the grid's units", Machines_VoxelsDrawn(), Units(v.state.h));
         c.shot("anvil_voxels_worked", 100.0);
         BuildTool_TestAim(bodyId, plot->id, anvil, PartType::Anvil); // keeps the real aim from clearing the cursor
-        at = c.t;
+        at = 0.0;
         return true;
     });
     s.step("aimed: the cursor's cell and the target's outline", 20.0, [](ScenarioCtx& c) {
@@ -129,6 +129,9 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.check("marks drawn", Machines_ForgeMarksDrawn() > 4);
         c.shot("anvil_voxels_aimed", 100.0);
         aimRay = ray; phase = 0; at = 0.0;
+        // (#5785) The cooling is counted in factory ticks, which follow sim time: ~35 s of frames, half an hour without a
+        // GPU. Move the factory clock on by a full piece's cooling to under working heat; the next probe reads cold.
+        Factory::SkipTicks((kForgeHeatFull - kForgeWorkingHeat + 1) * kTicksPerSecond / Forge_CoolRate(v.metalTier) + 1);
         return true;
     });
     s.step("cold: under working heat a stroke moves nothing and throws no sparks", 900.0, [](ScenarioCtx& c) {
@@ -180,7 +183,7 @@ SCENARIO("visual/anvil-voxel-workpiece") {
         c.check("the hot colour differs from the cold one", hot.r > coldTint.r + 40, TextFormat("cold %d,%d,%d hot %d,%d,%d", coldTint.r, coldTint.g, coldTint.b, hot.r, hot.g, hot.b));
         c.eq("a Reheat throws no sparks", Machines_ForgeSparksEmitted() - sparks0, 0);
         c.shot("anvil_voxels_hot", 100.0);
-        phase = 0; at = c.t;
+        phase = 0; at = 0.0;
         return true;
     });
     s.step("struck hot: sparks and the hammer", 20.0, [](ScenarioCtx& c) {

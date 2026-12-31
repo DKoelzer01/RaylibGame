@@ -4,7 +4,7 @@ title: The merge bot (mergebot.py) - what the ready label does
 kind: subsystem
 area: tools-and-ci
 topics: [mergebot, merging, labels, ci]
-sources: [tools/mergebot/mergebot.py:cycle, tools/mergebot/mergebot.py:runner_state, tools/mergebot/mergebot.py:guard_evidence, tools/mergebot/mergebot.py:label_merged, tools/mergebot/mergebot.py:handle_stack, .github/CI.md, "#1744", "#2135", "#2241", "#2542", "#2951"]
+sources: [tools/mergebot/mergebot.py:cycle, tools/mergebot/mergebot.py:release_auto_merge, tools/mergebot/mergebot.py:runner_state, tools/mergebot/mergebot.py:guard_evidence, tools/mergebot/mergebot.py:label_merged, tools/mergebot/mergebot.py:handle_stack, .github/CI.md, "#1744", "#2135", "#2241", "#2542", "#2951"]
 paths: [tools/mergebot/mergebot.py, tools/mergebot/test_mergebot.py]
 confidence: code-verified
 supersedes: []
@@ -20,7 +20,10 @@ Per open PR, `mergebot.py:cycle` does this:
   branch is a stack. `handle_stack` retargets it to the managed base once its base branch's own PR has merged there
   and the branch still sits at that merged head (or is deleted), then calls update-branch once so CI runs (#2135).
   PRs into `develop` or `main` are never touched.
-- **Draft, or no `ready` label:** skipped.
+- **Draft, or no `ready` label:** skipped, with one exception (#5983): auto-merge that the bot itself turned on
+  (`release_auto_merge`, recorded in the bot's state under `automerged`) is turned off when `ready` is removed from a
+  non-draft PR. Auto-merge a person turned on is not in that record and is left alone. This takes effect only once the
+  bot is deployed; until then the repository copy is a hand copy and does not run.
 - **`runner-evidence` label:** on a base that is not on the merge train the PR waits for a `selfhosted.yml` run on its
   head commit; `guard_evidence` turns auto-merge off again when it is on and that run has not passed (#2542).
   `runner_state` also accepts a run on an earlier head when every commit since is a merge of the base
@@ -33,7 +36,8 @@ Per open PR, `mergebot.py:cycle` does this:
   GitHub refuses because the PR is already clean, or unstable from a non-required check, the bot merges directly when
   `ci_ok_green` says `CI ok` succeeded on the head (#2241).
 - **Red by-hand run** (#5559): while the newest `CI ok (manual)` verdict on the head is red (`manual_red`), the bot holds
-  a `ready` PR and turns off its auto-merge if already on; drafts and PRs without `ready` are left alone. GitHub does
+  a `ready` PR and turns off its auto-merge if already on; drafts and PRs without `ready` are left alone (the
+  auto-merge exception above still applies to the latter). GitHub does
   not require that check, so a merge can still slip in before the bot's next cycle.
 
 Messages: `CI ok` failed, or a conflict (`mergeable_state` dirty), is posted to the board inbox once per head commit.

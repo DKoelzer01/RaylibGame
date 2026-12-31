@@ -1,0 +1,2 @@
+RiftRequest, RiftResult and RiftState (NetMsg 94-96, #3859): a joined player's repair of a rift end and travel through the
+gate, decided and paid by the server, and the built and repaired ends sent to joined clients. NetGuard rates the request.

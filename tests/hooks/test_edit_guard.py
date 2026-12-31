@@ -50,6 +50,24 @@ class EditGuardTests(unittest.TestCase):
             f.write('One-Line: typo\nsecond line\n')
         self.assertEqual(self.call('src/space/a.cpp').returncode, 0)
 
+    def test_s0_default_marker_allows(self):
+        with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
+            f.write('s0-default: pipes\n')
+        self.assertEqual(self.call('src/space/a.cpp').returncode, 0)
+
+    def test_local_mode_marker_only_while_local_mode_is_on(self):
+        home = os.path.join(self.td.name, 'home')
+        os.makedirs(os.path.join(home, 'llm'))
+        env = {'HOME': home}
+        with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
+            f.write('local-mode: any task\n')
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 2)  # off
+        flag = os.path.join(home, 'llm', 'LOCAL_MODE')
+        open(flag, 'w').close()
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 0)  # on
+        os.remove(os.path.join(self.root, 'build/manual-edit.txt'))
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 2)  # on, but nothing declared
+
     def test_unknown_marker_refuses(self):
         with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
             f.write('because\n')
