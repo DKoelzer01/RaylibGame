@@ -2518,16 +2518,18 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
 }
 
 TEST(Stack, KarstProbeRuns) {
-    for (int32_t bed : { -66000, -62000, -70000, -68000, -64000, -60000 }) {
-        KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
-        const size_t n = 3;
-        g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    {
+        KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
+        const size_t n = 9;
+        g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
         g.col.assign(n, Column{});
-        for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = bed; }
-        g.col[2].karst = 20000;
-        g.area[0] = 600; g.area[1] = 600;
+        for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = -68000; }
+        g.col[4].granite = 4740; // centre: limestone run + marble sliver
+        g.h[5] = 0; g.col[5].karst = 20000; // sea (2,1)
+        g.h[6] = 5000; // third column (0,2): lowest-h edge node
+        g.area[4] = 600; g.area[7] = 600; // entries: centre (1,1), neighbour (1,2)
         const KarstResult r = BuildKarst(g);
-        printf("bed %d entries %zu in %lld out %lld nodes %zu table %d %d %d solbed %d %d\n", (int)bed, r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size(), r.table[0], r.table[1], r.table[2], (int)RockSoluble(g.col[0], 10000), (int)RockSoluble(g.col[1], 10000));
+        printf("entries %zu in %lld out %lld nodes %zu flow4 %lld flow7 %lld\n", r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size(), (long long)r.flow[4], (long long)r.flow[7]);
         for (size_t i = 0; i < r.nodes.size(); ++i) printf("  node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
         for (size_t i = 0; i < r.entries.size(); ++i) printf("  entry %d node %d\n", r.entries[i], i < r.entryNode.size() ? r.entryNode[i] : -99);
     }
