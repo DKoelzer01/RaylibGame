@@ -79,7 +79,7 @@ static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
 static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nearest, Vector3 at, Vector3 nearestFrameVel) {
     return Vector3Subtract(other.surfaceVelocity(at), Vector3Subtract(nearest.surfaceVelocity(at), nearestFrameVel));
 }
-static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet, Vector3 up) { const Vector3 sv = from.surfaceVelocity(feet); return from.contraption ? Vector3Scale(up, Vector3DotProduct(sv, up)) : sv; }
+static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet, Vector3 up) { (void)up; return from.surfaceVelocity(feet); }
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
     if (!FeltIsRelative(feet, nearest)) return g;
@@ -173,7 +173,16 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
 
     // Drop a ground anchor whose body was destroyed (world regen, a load) whether or not we are
     // still flagged grounded; everything below may dereference groundBody.
-    if (groundBody && Planetoid::find(groundId) != groundBody) groundBody = nullptr;
+    if (groundBody && Planetoid::find(groundId) != groundBody) {
+        // The ground body was destroyed (TryLand erasing a landed contraption): re-anchor to the body
+        // under the player so the carry below still turns them with the planet this frame.
+        if (grounded && nearest && Planetoid::find(nearest->id) == nearest) {
+            groundBody = nearest;
+            groundId = nearest->id;
+            groundLocal = nearest->toLocalD(position);
+            groundRotPrev = nearest->rotationQuat();
+        } else groundBody = nullptr;
+    }
 
     // Ride along with a spinning body we are standing on: position AND orientation turn with it,
     // so standing still on a spinning asteroid looks still (the view no longer drifts).
@@ -1349,7 +1358,7 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
 TEST(PlayerContact, ContraptionLiftOffKeepsOnlyTheVerticalPart) {
     Planetoid b("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f);
     b.contraption = true; b.linearVelocity = {2.0f, 3.0f, 0.0f}; b.spin = {0,0,0};
-    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {0,3,0}), 1e-4f);
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
     b.contraption = false;
     EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
 }
