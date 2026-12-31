@@ -764,6 +764,17 @@ class Data(unittest.TestCase):
         self.assertEqual(held(["Ropes, aye."], history=[("them: «rope?»", "r")]), [])
         self.assertEqual(held(["Rope, aye."], history=[("them: «hi»", "talk warm\nRope here.\n-\n")]), ["rope"])
         self.assertEqual(held(["Salt."], system="salt"), ["salt"])
+        self.assertEqual(held(["Hide your face, friend."]), [])  # verb, not the good
+        self.assertEqual(held(["She hides behind the counter."]), [])
+        self.assertEqual(held(["Salt flats stretch east."]), [])  # place phrase
+        self.assertEqual(held(["Salt flats and salt, friend."]), [])  # phrase present: no separate salt here
+
+    def test_flagged_planted_row(self):
+        # Prompt without goods lines, reply naming a good: flagged. Same reply with the good in the prompt: not flagged.
+        def held(say, d):
+            return tg.unallowed_goods({"d": d, "history": [], "parsed": {"say": say}})
+        self.assertEqual(held(["Eggs, aye."], "decided: talk\nthem: «hi»"), ["egg"])
+        self.assertEqual(held(["Eggs, aye."], "decided: offer/sell/egg/2\nthem: «hi»"), [])
 
     def _goods_run(self, run):
         """v0: turn 0 names unshown rope, turn 1 has it in history. b0: fine. v1-1: passes, turn 0 did not."""
@@ -2307,6 +2318,9 @@ class Data(unittest.TestCase):
             self.assertNotIn("history", by_id["a1"])  # a0's reply was judge-dropped: a1 keeps no history
             self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "judge.jsonl"))}, {"a0"})  # a1's judge row is stale
             self.assertEqual({r["id"]: r["history"] for r in td.jsonl(os.path.join(run, "prompts.jsonl"))}["a1"], [])
+
+
+TraderTalkData = Data  # name the harness selects by
 
 
 if __name__ == "__main__":

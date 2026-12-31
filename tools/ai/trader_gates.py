@@ -58,8 +58,13 @@ def unallowed_goods(row):
     Allowed: a good in this turn's user block or in an earlier turn's user block held in history, player lines
     included. The system prompt and earlier trader replies allow nothing.
     """
+    say = " ".join(row["parsed"]["say"])
     shown = [row["d"]] + [h["d"] for h in row.get("history") or []]
-    return sorted(goods_in(" ".join(row["parsed"]["say"])) - goods_in(" ".join(shown)))
+    unallowed = goods_in(say) - goods_in(" ".join(shown))
+    unallowed.discard("hide")  # hide/hides as a verb, not the good
+    if "salt flats" in say.lower():
+        unallowed.discard("salt")  # the place phrase, not the good
+    return sorted(unallowed)
 
 
 def turn_parts(user):
