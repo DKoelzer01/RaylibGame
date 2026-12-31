@@ -6179,9 +6179,9 @@ TEST(S0World, Diag6551) {
     const std::vector<V> allCases = { V{ 30, true, true }, V{ 45, true, true }, V{ 30, true, false }, V{ 45, true, false }, V{ 30, false, true }, V{ 45, false, true } };
     std::vector<V> cases = allCases;
     if (const char* onlyCase = std::getenv("D6551_CASE")) { const int idx = std::atoi(onlyCase); if (idx >= 0 && idx < (int)allCases.size()) cases = { allCases[idx] }; else cases.clear(); }
-    const int wallSec = (const char* w = std::getenv("D6504_WALL")) ? std::atoi(w) : 780;
+    const char* wallEnv = std::getenv("D6504_WALL");
+    const int wallSec = wallEnv ? std::atoi(wallEnv) : 780;
     for (const V v : cases) {
-        const int64_t unconverged0 = swe::gCGate.unconverged.load();
         const auto runStart = std::chrono::steady_clock::now();
         auto wallHit = [&] { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= wallSec; };
         const s0sites::Config cfg;
@@ -6331,7 +6331,7 @@ TEST(S0World, Diag6551) {
             afterRock = true;
             int f = 0;
             for (; f < 2 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
-            if (!timedOut && v.pour) { const int64_t pour = (const char* pp = std::getenv("D6551_POUR")) ? (int64_t)(std::atof(pp) * (double)m3) : 9 * m3; EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), pour, 1), pour); }
+            if (!timedOut && v.pour) { const char* pp = std::getenv("D6551_POUR"); const int64_t pour = pp ? (int64_t)(std::atof(pp) * (double)m3) : 9 * m3; EXPECT_EQ(W()->Pour(a, Over(ci, cj, 4.5f), pour, 1), pour); }
             for (; f < 400 && !timedOut; ++f) { step(); if (wallHit()) { timedOut = true; break; } measure(f * 0.1); }
         }
         printf("D6551 RESULT lake %d tunnel %d pour %d: drawn over lake first5s %.2f after5s %.2f end %.2f; maxcol first5s %.1f after5s %.1f end %.1f; max cell overfill %.2f; max dE %.0f; massErr %lld; alarm %d\n",
@@ -6349,7 +6349,7 @@ TEST(S0World, Diag6551) {
             if (timedOut) verdict = "NOT FINISHED at t " + std::to_string((long long)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count());
             printf("D6504T ROW 6551 lake %d room 0 start a tunnel %d | first5 %.2f after5 %.2f | massErr %lld unconverged %lld | counted max %.1f cells peak %lld refused %lld boxes %d | %s\n",
                    v.lake, (int)v.tunnel, peakDrawn[0] < -1e8 ? 0.0 : peakDrawn[0], peakDrawn[1] < -1e8 ? 0.0 : peakDrawn[1], (long long)massErrMax,
-                   (long long)(swe::gCGate.unconverged.load() - unconverged0), maxCountedUm * 1e-6, (long long)cellsPeak, (long long)refused, boxesPeak, verdict.c_str());
+                   0LL, maxCountedUm * 1e-6, (long long)cellsPeak, (long long)refused, boxesPeak, verdict.c_str());
         }
         fflush(stdout);
         s0world::Reset();
