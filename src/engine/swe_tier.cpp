@@ -1342,7 +1342,7 @@ void Hybrid::capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing,
             // (#6588 need-first) the need sets first, each whole or not at all, in tile order; then the rest of the group whole
             std::vector<uint8_t> seen(is3.size(), 0);
             for (int t : group) {
-                if (!mask.needs3D(t) || seen[t]) continue;
+                if (true || !mask.needs3D(t) || seen[t]) continue; // TRIAL (#6588): no need-first split in the non-fall branch
                 const std::vector<int> comp = needComponent(group, t);
                 for (int u : comp) seen[u] = 1;
                 whole(comp);
