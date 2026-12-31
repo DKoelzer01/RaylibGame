@@ -241,7 +241,7 @@ inline void JoinPockets(std::vector<int32_t>& lab, const std::vector<uint8_t>& r
                 again = true;
             } else if (to >= 0) join.emplace_back(pocket, to);
         }
-        for (const auto& [nodes, to] : join) joined(nodes, to);
+        for (const auto& [nodes, to] : join) joined(nodes);
         for (const auto& [nodes, to] : join)
             for (const int32_t n : nodes) { lab[n] = to; ok[n] = 1; q.push_back(n); again = true; }
         spread();
@@ -635,9 +635,9 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
             JoinPockets(ms.lab, rim,
                 [&](int32_t k, auto&& fn) { for (int n = ms.m.first[k]; n < ms.m.first[k + 1]; ++n) fn(ms.m.link[n]); },
                 [&](int32_t k) { int64_t px, py; at(k, px, py); return std::pair<int64_t, int64_t>{ s.height->sample(px, py), ms.m.p[k].y * (4 * worldX) + ms.m.p[k].x }; },
-                [&](const std::vector<int32_t>& nodes, int32_t) {
+                [&](const std::vector<int32_t>& nodes) {
                     st.pockets += nodes.size();
-                    const int32_t oldL = ms.lab[nodes[0]];
+                    const int32_t oldL = ms.lab[nodes[0]]; // still the old label: relabelling comes after this call
                     if (oldL >= 0 && (int64_t)nodes.size() * L.space * L.space > 300000) st.joinedBig.push_back(oldL); // b2: mesh points at their own spacing
                 },
                 [&](const std::vector<int32_t>& nodes) { return nodes.size() * (int64_t)L.space * L.space >= 50000; },
