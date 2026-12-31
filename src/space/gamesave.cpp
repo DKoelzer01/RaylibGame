@@ -807,6 +807,7 @@ std::string GameSave_SetOldWater(const std::string& save) {
     const bool written = Save_WriteLines(tmp, lines);
     if (written) std::filesystem::rename(tmp, save, ec); // replaces the old save in one step
     if (!written || ec) { std::filesystem::remove(tmp, ec); return ""; }
+    std::filesystem::remove(save + ".s0", ec); // the new save is safely in place; the stale S0 water must not survive
     return backup;
 }
 
@@ -1246,6 +1247,27 @@ TEST_F(SaveTest, SwitchingBackToOldWaterBacksUpTheSaveFirst) {
     Spit(stuck + ".backups", "a file where the backup folder goes");
     EXPECT_EQ(GameSave_SetOldWater(stuck), "");
     EXPECT_EQ(Slurp(stuck), with);
+}
+
+// (#6392) A successful switch drops the stale .s0 beside the save (the backup keeps a copy); a failed switch leaves it.
+TEST_F(SaveTest, SwitchingToOldWaterRemovesTheStaleS0File) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nseed 4\nwater_s0 1\n";
+    Spit(save, with);
+    Spit(save + ".s0", "water");
+    const std::string backup = GameSave_SetOldWater(save);
+    ASSERT_FALSE(backup.empty());
+    EXPECT_FALSE(fs::exists(save + ".s0"));
+    EXPECT_EQ(Slurp(backup + "/s0.sav.s0"), "water");
+
+    const std::string stuck = dir + "/stuck.sav";
+    Spit(stuck, with);
+    Spit(stuck + ".s0", "water");
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_EQ(GameSave_SetOldWater(stuck), "");
+    EXPECT_EQ(Slurp(stuck), with);
+    EXPECT_EQ(Slurp(stuck + ".s0"), "water");
 }
 
 // (#6067) A part that cannot be read or copied: the switch back changes nothing and leaves no half backup.
