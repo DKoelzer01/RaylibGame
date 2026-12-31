@@ -51,7 +51,7 @@ ImU32 LineColour(const std::string& line) {
 int ResearchTab_Team() {
     if (gNetRole == NetRole::Client && TeamStore_LocalTeam()) return TeamStore_LocalTeam(); // (#1886) the host's state, mirrored
     int team = Teams_Of(PlayerId_Local());
-    if (!team) team = Teams_CreateSolo(PlayerId_Local(), settings.mpName);
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), Settings_LocalNameOrDefault(settings.mpName));
     return team;
 }
 

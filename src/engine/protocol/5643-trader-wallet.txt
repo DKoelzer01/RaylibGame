@@ -1,0 +1,2 @@
+Saved wallet and trader purses (#5643): new MsgWallet (NetMsg 100, server -> owner: copper, both trader purses, the
+best trade prices). TradeResult and BarterResult gain the filled quantity and the trader's purse.

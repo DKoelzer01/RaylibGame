@@ -35,8 +35,9 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 - Past 99: each level gives a point for infinite perks with greatly diminished returns: bonus = max x (1 - 0.97^n)
   (GUESS), several per skill; the XP cost also doubles every 7 levels.
 - Synergy perks need two skills at 30+ (e.g. spear and shield). Built (#3362): Phalanx (Polearms + Shields), Juggernaut
-  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), `synergy` rows in skills.txt, no point cost, numbers GUESS.
-  Riposte would come next.
+  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), Riposte (Blades + Shields: after a parry the next blade hit
+  within 2 s does +25%, one hit uses it up, judged on the host; the pair and effect are the Planner's call), `synergy` rows
+  in skills.txt, no point cost, numbers GUESS.
 - Abilities cost stamina (or power) and have a cooldown; one per held weapon, bound from the family's learned abilities.
 - Respec: the craftable item (2026-11-18), refunding points inside one skill.
 
@@ -48,7 +49,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 
 ### The skills (23)
 - Combat, by weapon family: Blades, Blunt, Polearms, Knives and Unarmed, Shields, Armour (light, medium, heavy
-  branches), Bows, Firearms, Thrown. Magic schools later (#1001). **Combat level** = the sum of the combat skill
+  branches), Bows, Firearms, Thrown, and Arcane (spell damage, #3675; one skill for now, its tree with #2407). **Combat level** = the sum of the combat skill
   levels; it raises loot rarity odds (#3329).
 - Gathering: Excavation (Mining and Digging merged; existing XP and perks map into it), Woodcutting, Foraging, Farming,
   Fishing (new), Husbandry (new: taming, breeding, a companion).
@@ -95,6 +96,8 @@ What the code does (src/space/skills.h/.cpp, resources/data/skills.txt), where i
   client runs `Skills_ValidateSlots` on it); a click on Slot or Unslot sends `SkillSlot` (NetMsg 65, kNetProtocol 96) and the
   host decides with `Skills_ApplySlot` (swap range at the remote player's feet, then the slot rules) and answers with a
   SkillState. A refusal is a chat line. Test: scenario `net/skill-slot`.
+- Retraining joined (#5648): the client sends `SkillSpend` with `retrain:<skill id>`; the host runs `Skills_Retrain` (one manual
+  from the inventory it keeps, nothing with no points spent) and answers with SkillState and InventoryDelta. Same test.
 - Swap rule: `Skills_SwapBlocked()` reads the hook `gSkillNearestStation` (m to the nearest crafting station, bed or camp;
   within `kSkillSwapRange` = 4 m allows a swap). `SkillPlay_Init` sets the hook (#3376): `SkillPlay_Step` scans the plots of
   every body 4 times a second for the nearest Campfire, Bed, ResearchTable, Furnace, Kiln or Anvil (`SkillPlay_IsStationPart`,
@@ -152,6 +155,14 @@ Skills `bows`, `firearms`, `thrown` (group combat; combat level is now the sum o
   (Polearms, thrown-spear damage), every tier 4+ node. (Projectile speed, crit chance and damage, and arrow and thrown recovery
   are built: "Cheap stat nodes" below.)
 - Test: unit `SkillsCombat.RangedSkillMapping`, `SkillsCombatData.*`, `SkillPlayRanged.*`, `Ranged.*`; scenario `skills/ranged-xp`.
+
+## Built: Cooking (#3361)
+- XP (GUESS): 5 per food a campfire finishes, to the player who started the cook (user, 2026-12-22): who put the food on
+  a fire that had nobody's, or who set a stopped one going. Relighting pays only the hand-loaded food; food taken back
+  stops counting. Belt-fed food and charcoal pay nothing. Host-counted.
+- Tiers 1-3 (GUESS): campfire cook speed +10% x3 and +25% (same fuel); cooked food you eat fills +10% x3 and +25%.
+- The cook is not saved: food still on the fire at a load pays no XP. A plot in the far summary sim pays none either.
+- Not built: upper tiers, keystones.
 
 ## Built: Husbandry (#3361 slice 3)
 - XP (GUESS): 3 for a feed that turns an unfed animal fed, 5 for collecting wool, milk or eggs. Host and joined players.

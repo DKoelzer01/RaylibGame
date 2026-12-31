@@ -33,8 +33,7 @@ status: reviewed
 3. Data: `machines.txt` row, `machine_recipes.txt` rows, `items.txt`, `recipes.txt` (hand recipe), a gate in
    `recipe_unlocks.txt` or `machine:<part>` on a research node; optional `tiers.txt` task, `machine_tiers.txt`
    successor, `models.txt` (`model part:<item> <file>.glb`).
-4. Reserve the next number in `tools/ci/protocol_reservations.txt`, bump `kNetProtocol`, add to the history comment
-   in `src/engine/netproto.h`.
+4. Add `src/engine/protocol/<issue>-<slug>.txt` (`core.versioned-numbers`).
 5. `src/space/machinemodels.cpp` (drawn details) and `machinesounds.cpp` (its hum; default silent).
 6. Tests: a unit test, a `factory/<name>` scenario, and a step in `src/space/progression_test.cpp` (`--test-progression`).
 

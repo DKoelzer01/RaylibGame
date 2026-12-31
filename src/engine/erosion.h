@@ -85,6 +85,7 @@ public:
     uint64_t hash() const { return hashValue; }
     float buildSeconds = 0.0f, coarseSeconds = 0.0f, refineSeconds = 0.0f, maxCut = 0.0f, maxRaise = 0.0f;
     std::string profile;      // #605: seconds per pass of the last build()
+    std::string floorProfile; // #2516 (RAYLIBGAME_RIVER_FLOOR): the last build's write-back, seconds and counts ("": off)
     float heightScale = 1.0f; // #587: the bake's result = its simulation heights x this (strata are laid in simulation heights)
     int cells() const { return 6 * n * n; }
     int bFace = -1;           // #1988: the option B face (ErosionParams::bFace; set by build and after a load)
@@ -130,6 +131,11 @@ public:
     // empty, the cell is a channel or filled, or the bed is soft. Nearest cell.
     struct CliffBand { uint16_t bed; uint8_t strength; };
     CliffBand bandAt(Vector3 dir) const;
+    // #3678: the field for geometry, continuous (the four cells around, over cube edges too): the strength of `bed`
+    // (0..1; a cell cropping another bed counts as zero), and whether any of the four carries a band at all.
+    bool hasCliffField() const { return !cliff.empty(); }
+    float bandStrength(Vector3 dir, int bed) const;
+    bool bandNear(Vector3 dir) const;
 
     // #1989: what the bake says about a place, for the biome choice (the bake shapes the biome; interface agreed with
     // Lighting on the issue). Each one continuous (smoothstep-bilinear over its grid), deterministic, from the cache:
@@ -148,6 +154,8 @@ private:
     void computeWet();
     std::vector<CliffBand> cliff; // #2527 (ERO10): per flow cell (derived: computeCliffBands)
     void computeCliffBands(const StrataFn& strata, int threads);
+    struct BandTaps { int g[4]; float w[4]; };
+    BandTaps bandTaps(Vector3 dir) const;
     float flowBilinear(Vector3 dir, float (PlanetErosion::*cell)(int) const) const; // drainageAt's sampling, any per-cell value
     float wetOf(int g) const { return wet[g] / 255.0f; }
     float drainOf(int g) const;

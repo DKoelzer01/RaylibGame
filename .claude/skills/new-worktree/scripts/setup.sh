@@ -11,9 +11,9 @@ main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 [ "$wt" = "$main" ] && { echo "setup: this is the main checkout, not a worktree; refusing (its game.exe is the user's)"; exit 1; }
 [ -f "$wt/CMakeUserPresets.json" ] || cp "$main/CMakeUserPresets.json" "$wt/" 2>/dev/null && echo "setup: presets copied"
 out="$wt/build/check/bin"
-# (#1758) -O1: an agent build checks behaviour; timing on the PC needs a -O3 build (RAYLIBGAME_FAST_BUILD=OFF)
+# (#1758) -O1: an agent build checks behaviour; timing needs a -O3 build (RAYLIBGAME_FAST_BUILD=OFF)
 # (#1804) The preset's compilers (CMakeUserPresets.json "w64devkit"): w64devkit's own gcc/g++/make, not whatever cc/c++
-# come first on PATH (MSYS2's do on this PC).
+# come first on PATH (historical, PC era: MSYS2's did on the Windows PC).
 wk="C:/raylib/w64devkit/bin"
 conf() { cmake -S "$wt" -B "$wt/build/check" -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DRAYLIBGAME_FAST_BUILD=ON -DGAME_OUTPUT_DIR="$out" \
     -DCMAKE_C_COMPILER="$wk/gcc.exe" -DCMAKE_CXX_COMPILER="$wk/g++.exe" -DCMAKE_MAKE_PROGRAM="$wk/mingw32-make.exe" > "$wt/build/configure.log" 2>&1; }

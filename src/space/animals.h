@@ -51,7 +51,9 @@ uint64_t Animals_LockOn();
 bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creature's centre (world); false without a lock
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
+void Animals_TestSetHome(int index, Vector3 bodyLocal); // (#3690 tests) where a cave creature goes back to
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
+bool Animals_TestDrawnCentre(Scene& world, int index, Vector3& render);  // (#1712 tests) its centre where it is drawn this frame
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
 void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
@@ -139,6 +141,8 @@ void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
+Vector3 Animals_CentreOf(int index);                           // (#3391) body-local centre; (0,0,0): no such animal
+bool Animals_Resists(int index, const struct DamageEvent& e);  // (#3391) the creature resists a component of the hit
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)

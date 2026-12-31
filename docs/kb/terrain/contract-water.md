@@ -1,6 +1,6 @@
 ---
 id: terrain.contract-water
-title: Terrain and Water: who promises what
+title: "Terrain and Water: who promises what"
 kind: contract
 area: terrain
 areas: [terrain, water]
@@ -19,7 +19,7 @@ Water's side of this boundary is `water.contract-terrain`; read both.
   2 lake, 3 pond, with the level), `waterElevation` (`kNoWater` where dry), `waterElevationMesh`, `inlandWaterNear`,
   `drainableLake`, `pondCensus`, and the `RiverNetwork` queries (`nearest`, `lakeAt`, `waterfalls`).
 - Ground that fits those levels: channels and bowls are cut, never built up (the invariant in
-  `terrain.elevation`; the one exception is the freeboard rule); the bed keeps detail noise and rock features out of channels
+  `terrain.elevation`; the one exception is the freeboard rule); the bed keeps detail noise, rock features and stones (#6097) out of channels
   (`riverChannel`, the `river` weight in `Column3D`), so a reported river is not a dry sandy channel (#1438).
 - Chunk meshes carry the generated water surfaces (`BuildChunkWater`, `ChunkWaterGen`, `ChunkWaterCache` with a
   128 MiB cap); how they are drawn is `water.water-mesh` and `water.mesh-chunk-water`.

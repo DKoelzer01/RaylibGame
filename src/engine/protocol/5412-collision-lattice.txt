@@ -1,0 +1,2 @@
+Collision reads the terrain mesh's height lattice (#5412): host and client must agree on where the ground is solid.
+No message layout change.

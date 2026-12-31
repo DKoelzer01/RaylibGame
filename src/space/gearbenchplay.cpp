@@ -166,7 +166,8 @@ void GearBenchPlay_DrawUI(Scene& world) {
     if (!near) ImGui::TextDisabled("Stand within %.0f m of an anvil to use the bench", kGearBenchRange);
     for (const Row& row : rows) {
         const int rarity = Gear_RarityOf(row.data);
-        const std::string name = Composed_DisplayName(row.id, row.data);
+        std::string name = Composed_DisplayName(row.id, row.data);
+        if (name.empty()) { const ItemDef* d = itemDB.find(row.id); name = d ? d->name : row.id; } // (#3675) a focus
         ImGui::PushID(row.cell);
         if (rarity > 0) {
             const int n = GearBench_SalvageYield(rarity, Gear_TierOf(row.id, row.data));
@@ -278,12 +279,14 @@ void GearBenchPlay_DrawUI(Scene& world) {
             ImGui::Unindent();
         }
         // One socket per use up to the cap (#3354); the click asks the bench like the others.
-        const bool atCap = SocketAtCap(row.id, row.data);
-        const std::string label = SocketLabel(row.id, row.data);
-        ImGui::BeginDisabled(!near || atCap);
-        const bool socketGo = ImGui::SmallButton(label.c_str());
-        ImGui::EndDisabled();
-        if (socketGo) act = { 6, row, "" };
+        if (Composed_Is(row.id)) { // (#3675) a focus has no sockets
+            const bool atCap = SocketAtCap(row.id, row.data);
+            const std::string label = SocketLabel(row.id, row.data);
+            ImGui::BeginDisabled(!near || atCap);
+            const bool socketGo = ImGui::SmallButton(label.c_str());
+            ImGui::EndDisabled();
+            if (socketGo) act = { 6, row, "" };
+        }
         ImGui::PopID();
     }
     ImGui::PopTextWrapPos();

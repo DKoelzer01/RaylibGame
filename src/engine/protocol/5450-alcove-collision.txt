@@ -1,0 +1,2 @@
+Alcoves behind waterfalls are carved in single samples (collision, aim, digging) as in the mesh (#5450): host and client
+must agree on which ground is open there. No message layout change.

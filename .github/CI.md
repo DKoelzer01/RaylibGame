@@ -5,7 +5,8 @@ Three places run checks, each for what it can do safely.
 | Where | Workflow | Triggers | What |
 | --- | --- | --- | --- |
 | GitHub-hosted runners | `workflows/pr-checks.yml` | every PR into `staging` / `develop` / `main` (forks too), pushes to `staging` / `develop`, nightly 04:17 UTC (static + Windows only), manual | static checks, Windows build (w64devkit; skipped on PRs into `staging`) + `game_tests`, Linux headless build + `game_tests` + a dedicated-server smoke test |
-| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only self-hosted schedule, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| Self-hosted runner on deweyserver (labels `raylibgame-linux`, `gpu`, `cpu`; the PC runner is retired, 2026-12-19) | `workflows/selfhosted.yml` | pushes to `develop`, nightly 05:00 UTC (the only schedule of this workflow, #2315), manual (tiers: see "Tiers", #1871). **Never** `pull_request` / `pull_request_target` | Linux server build, `game_tests` and the server package (their own job, `cpu`), the GPU bit-exact check (`--test-terrain-gpu` on EGL; `gpu`), headless scenarios (fluid, craft, skills, world), `tools/test_server.sh` + `tools/test_join.sh` (`cpu`), the server tarball as an artifact; nightly (and on dispatch with `regression=headless`) the headless half of the regression, `tools/regression.sh planet --only headless` (`cpu`) |
+| Self-hosted runner, `cpu` | `workflows/llm-golden.yml` | nightly 11:30 UTC except Thursdays (the weekly regression needs the cpu runners then), manual | the llama.cpp golden tests on the real Qwen3-0.6B Q8_0 weights (`tools/ci/llm_golden.sh`: pinned revision and SHA-256, cached on the runner; red on missing or wrong weights and on a skip, #3119) |
 | gpu-jobs on devbox (RTX 2080 SUPER, mid tier) and deweyserver (Intel UHD 630, budget tier) | none (the `gpu_job_add` queue) | by hand | rendering, visual baselines and captures, perf timing. Replaces the retired home PC (2026-12-19); the local half of the regression (`tools/regression.sh planet --only local`) has no scheduled run there yet |
 
 Why the split: the repo is public, so hosted runners are free and safe for code from anyone (read-only token, no
@@ -16,17 +17,35 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
 ## PR checks (hosted)
 
 - **Static checks** (seconds, `tools/ci/static_checks.sh`): NetMsg ids unique and 1..255; a PR that adds, removes or
-  renumbers a NetMsg or bumps `kNetProtocol` says so in the job summary (a NetMsg change without a bump is a warning);
+  renumbers a NetMsg or changes the network protocol says so in the job summary; a NetMsg change without an added
+  `src/engine/protocol/<issue>-<slug>.txt` is an error (#5619; a removed protocol file is a warning), as are a badly
+  named protocol file, a `kNetProtocol` literal and a protocol number line in the reservation file;
   erosion bake code changed without a `kErosionBakeVersion` bump is a warning; a new `gh project` command in `tools/` is
-  an error; a `kNetProtocol` not reserved in `tools/ci/protocol_reservations.txt` (or one marked "(unused)") is an error
-  (#1480), and so is a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
-  #2009). Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
+  an error; so are a `kSaveVersion` (`save <n>` lines, #1881) or a changed `kErosionBakeVersion` (`erosion <n>` lines,
+  #2009) not reserved in `tools/ci/protocol_reservations.txt` (or marked "(unused)"). Check 22 runs the generated
+  protocol's own tests. Check 7 (`tools/ci/reservation_clash.sh`, #2009) fails a number this branch reserves when `origin/staging`,
   `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
   skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
-  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root.
-- **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
-  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
+  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then a `log.txt` crash-entry check; the job
+  uploads `game_tests.exe` (artifact `game-tests-exe-windows`, 3 days) and runs no unit tests itself. Job limit 100 min.
+  On pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout
+  with Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the
+  step ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
+  layout (no world, save or clean exit).
+- **Windows unit tests 1/5 .. 5/5** (#5961, #6660): after a successful build job, five jobs on their own VMs run its
+  `game_tests.exe` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1 to 4 name their suites, part 5 is
+  every other test, and each job first checks that the five listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-windows-1` / `-2` / `-3` / `-4` / `-5` (3 days). Part 4 also runs the known failing tests (report only).
+- **Linux build (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
+  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `tools/test_server.sh` on the null GL, and stages the game
+  for the scenario shards. The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
+- **Linux unit tests 1/4 .. 4/4** (#5961): after a successful build job, four jobs on their own VMs run its
+  `game_tests` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1, 2 and 3 name their suites, part 4 is
+  every other test, and each job first checks that the four listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-linux-1` / `-2` / `-3` / `-4` (3 days). Part 4 also runs the known failing tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (the `nogl-bin` artifact, kept 3 days; a
@@ -36,8 +55,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows is off pull requests into `staging`**: such a PR run skips the Windows job; PRs into `develop` / `main`
-  keep it. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
+- **Windows is off pull requests into `staging`**: such a PR run skips the Windows build and unit test jobs; PRs
+  into `develop` / `main` keep them. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
   older one) and nightly at 04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). A PR that touches
   platform code gets a manual Windows run before `ready`: `gh workflow run pr-checks.yml -r <branch>`. A red push or nightly run shows
   as a failed run in Actions and on the commit; it blocks no PR.
@@ -47,7 +66,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   A by-hand run reports `CI ok (manual)` (#5559): a PR without a `pull_request` run can no longer get `CI ok` by hand, so resolve its conflicts first. A red one still holds the merge bot (`ready` PRs only) and `merge-ready.sh`, not GitHub's own auto-merge.
 
 Caches (actions/cache, 10 GB per repo, least recently used goes first): ccache per branch (a PR falls back to its base
-branch's, which the push runs keep warm), the toolchain downloads, the raylib / googletest sources
+branch's: the Linux one is saved by `workflows/ccache-warm.yml` on a push to `staging` / `develop` that changes compiled
+files, the Windows one by the push run of `pr-checks.yml`), the toolchain downloads, the raylib / googletest sources
 (`tools/ci/fetch_deps.sh`, keyed on the tags in CMakeLists.txt) and the GameNetworkingSockets install (keyed on
 `tools/build_gns.sh`). A cold run builds GNS (protobuf) once per OS; later runs only compile what changed.
 `concurrency` cancels a PR's older run when it is pushed again. Push runs are not cancelled once running; a newer push
@@ -105,7 +125,7 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two parts at the same time in full and batch runs in one 120-min step (#1367, #1768: fluid, frames and factory; the rest), `test_server.sh` / `test_join.sh`,
 whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; weekly on Thursday or on
 request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
@@ -202,7 +222,7 @@ branch's workflow; `-f regression_sets="multiplayer planet"` is the default, in 
 **The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
 `staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
 silent (keep exactly one nightly run). On Thursdays (UTC) the nightly's plan job skips the run, the sanitizer
-included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. If the schedule ever stops, the nightly can be started from outside:
+included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. The sanitizer job runs as two matrix shards (0 and 1, fail-fast off, 90 minutes each) sharing the suite via GTEST_TOTAL_SHARDS/GTEST_SHARD_INDEX, with the child-process re-run only on shard 0. If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

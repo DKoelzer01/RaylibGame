@@ -73,6 +73,7 @@ struct SpBuilt {
 
 struct SiteBrief {
     std::string kind, culture, era, purpose, builder, age, biome, building, size;
+    std::string roof, windows, decor;
     int partBudget = 0;
     int storeys = 1;
     float wear = 0.f;
