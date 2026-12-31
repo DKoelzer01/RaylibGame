@@ -107,6 +107,7 @@ enum class PartType : uint8_t {
     GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
     SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
+    AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -152,6 +153,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Shrine: case PartType::TransmutationCircle: case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat:
         case PartType::Arch: case PartType::Column: case PartType::WindowFrame: case PartType::Decor: case PartType::DecorTall: case PartType::LaunchPad:
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort:
+        case PartType::AnchorStone:
             return S0Water::AsBefore;
         case PartType::Count: break;
     }
