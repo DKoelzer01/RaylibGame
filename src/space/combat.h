@@ -79,8 +79,17 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills);
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry);
 void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in);
 bool Combat_IsShield(const std::string& id);
-// (#3685) seenAt: the sim time the defence is judged at, for a hit a server held until its defender saw it; < 0: now.
-DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double seenAt = -1.0); // (#337) any player's state (a server's remote players)
+// (#3685) The defence a player had up as a held hit struck. A dodge or a block then still counts when the hit is judged
+// (Planner's decision 2026-12-31, board 16480).
+struct StrikeDefence {
+    bool dodging = false;    // a dodge's invulnerability was running
+    bool guarding = false;   // blocking and facing the source, both at that moment
+    float shieldStops = 0.0f; // that block's share
+};
+StrikeDefence Combat_DefenceNow(const SurvivalState& survival, const Player& player, const DamageEvent& e);
+// (#3685) seenAt: the sim time the parry is judged at, for a hit a server held until its defender saw it; < 0: now.
+// atStrike: that held hit's defence at the strike (nullptr: not held); then the order is parry, dodge, block.
+DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double seenAt = -1.0, const StrikeDefence* atStrike = nullptr); // (#337) any player's state (a server's remote players)
 // (#1776) A parry: the window opened at pressAt overlaps the attack's live span [strikeAt - hitWindow, strikeAt].
 bool Combat_ParryOverlaps(double pressAt, double window, double strikeAt, double hitWindow);
 // (#3685) Latency-fair parries (ruling 2026-12-11: the defender wins, capped): a server holds a remote player's parryable

@@ -232,29 +232,37 @@ float Combat_ParryHoldSec(int pingMs) {
 bool Combat_ParryOverlaps(double pressAt, double window, double strikeAt, double hitWindow) {
     return pressAt <= strikeAt + 1e-6 && pressAt + window >= strikeAt - hitWindow - 1e-6;
 }
-DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double seenAt) {
+// Away from the source, level with the ground where the player stands.
+static Vector3 AwayFromSource(const Player& p, const DamageEvent& e) {
+    if (!e.hasSource) return Vector3{ 0, 0, 0 };
+    const Vector3 d = (p.position - e.source).toFloat(); // a short difference: fine in float
+    const Vector3 away = Vector3Subtract(d, Vector3Scale(p.up, Vector3DotProduct(d, p.up)));
+    const float l = Vector3Length(away);
+    return l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
+}
+// Facing the source: within the shield's arc around the level view.
+static bool FacingSource(const SurvivalState& sv, const Player& p, const DamageEvent& e) {
+    const Vector3 away = AwayFromSource(p, e);
+    if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
+    const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
+    return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
+}
+StrikeDefence Combat_DefenceNow(const SurvivalState& sv, const Player& p, const DamageEvent& e) {
+    return StrikeDefence{ sv.dodgeInvuln > 0.0f, sv.blocking && FacingSource(sv, p, e), sv.shieldStops };
+}
+DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e, const SkillState* skills, double seenAt, const StrikeDefence* atStrike) {
     DamageResult r;
     if (sv.dead || sv.invulnerable || e.amount <= 0.0f) return r; // (#1561: creative takes no hits, no knockback)
     if (&sv != &LocalSession().survival) { Combat_RefreshArmour(sv, 0.0f); if (skills) Combat_ApplyArmourPerks(sv, *skills); } // (#3433) the refresh overwrites perk-scaled values: re-apply
     // (#1218) A dodge's invulnerability: the hit passes through.
-    if (Combat4_On() && sv.dodgeInvuln > 0.0f && e.kind != DamageKind::Other) { r.dodged = true; return r; }
+    // (#3685) A held hit: invulnerable at the strike or now; a parry comes first.
+    const bool dodging = Combat4_On() && (sv.dodgeInvuln > 0.0f || (atStrike && atStrike->dodging)) && e.kind != DamageKind::Other;
+    if (dodging && !atStrike) { r.dodged = true; return r; }
     float amount = e.amount, push = e.knockback;
     float extra = e.extraAmount;
     if (PlantedFault("combat-damage-half")) amount *= 0.5f; // (#3715) planted fault: every hit lands at half its amount
-    // Away from the source, level with the ground where the player stands.
-    Vector3 away = { 0, 0, 0 };
-    if (e.hasSource) {
-        const Vector3 d = (p.position - e.source).toFloat(); // a short difference: fine in float
-        away = Vector3Subtract(d, Vector3Scale(p.up, Vector3DotProduct(d, p.up)));
-        const float l = Vector3Length(away);
-        away = l > 1e-4f ? Vector3Scale(away, 1.0f / l) : Vector3{ 0, 0, 0 };
-    }
-    // Facing the source: within the shield's arc around the level view.
-    auto facing = [&] {
-        if (!e.hasSource || Vector3LengthSqr(away) <= 0.0f) return false;
-        const Vector3 fwd = Vector3Normalize(Vector3Subtract(p.forward, Vector3Scale(p.up, Vector3DotProduct(p.forward, p.up))));
-        return Vector3DotProduct(fwd, Vector3Negate(away)) >= (Combat4_On() ? cosf(sv.shieldArcDeg * DEG2RAD) : kBlockArcCos);
-    };
+    const Vector3 away = AwayFromSource(p, e);
+    auto facing = [&] { return FacingSource(sv, p, e); };
     // (#1218, #1776) A parry: the tap's window overlaps the attack's live span [t - hitWindow, t] (the window may have just
     // closed as the blow lands), facing it. A melee hit, a bite or a projectile is stopped whole, for no stamina (a melee
     // attacker staggers: animals.cpp). One parry per tap.
@@ -268,10 +276,14 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
             return r;
         }
     }
-    // A block stops part of a hit it faces while stamina lasts.
-    if (sv.blocking && facing()) {
+    if (dodging) { r.dodged = true; return r; }
+    // A block stops part of a hit it faces while stamina lasts. (#3685) A held hit: the block up now, else the one at the
+    // strike; blocking and facing are never taken from different moments. Stamina is one pool, checked and charged now.
+    const bool guardNow = sv.blocking && facing(), guarding = guardNow || (atStrike && atStrike->guarding);
+    const float guardStops = !Combat4_On() ? kShieldBlockFraction : guardNow || !atStrike ? sv.shieldStops : atStrike->shieldStops;
+    if (guarding) {
         {
-            const float share = Combat4_On() ? sv.shieldStops : kShieldBlockFraction; // (#3475) the block covers the whole hit, added part included
+            const float share = guardStops; // (#3475) the block covers the whole hit, added part included
             const float stopped = (amount + extra) * share;
             const float cost = stopped * kBlockCostPerDamage * sv.staminaScale * (float)(skills ? Skills_Stat(*skills, "block_cost") : 1.0); // (#3433) Counterweight
             if (sv.stamina >= cost) {
@@ -300,7 +312,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const float pmax = Poise_PlayerMax(sv.resist.armour) + sv.armourPoise;
         if (sv.poise.max != pmax) { const float f = sv.poise.max > 0.0f ? sv.poise.value / sv.poise.max : 1.0f; sv.poise.max = pmax; sv.poise.value = pmax * f; }
         float pd = e.poise > 0.0f ? e.poise : (e.amount + e.extraAmount) * PoiseTune::kAttackPoisePerDamage;
-        if (r.blocked) pd *= 1.0f - (Combat4_On() ? sv.shieldStops : kShieldBlockFraction);
+        if (r.blocked) pd *= 1.0f - guardStops;
         if (skills && !e.heavy && Skills_Flag(*skills, "light_stagger_immune")) pd = std::min(pd, std::max(0.0f, sv.poise.value - 1e-3f)); // (#3433) Living Fortress: light hits wear poise, never stagger (Poise_Hit staggers at poise <= 0; the clamp leaves a sliver)
         if (Poise_Hit(sv.poise, pd, e.heavy, false, sv.hyperArmour, PoiseTune::kPlayerStaggerTime).staggered) { ++sv.staggers; r.staggered = true; }
     }
