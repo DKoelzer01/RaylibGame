@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "s0world.h"
 #include "animclock.h"
 #include "artdraw.h"
 #include "biomevariants.h"
@@ -21,7 +22,9 @@
 #include "scenetarget.h"
 #include "splatrender.h"
 #include "skycube.h"
+#include "skyhalf.h"
 #include "skyphys.h"
+#include "presetknobs.h"
 #include "startphases.h"
 #include "starmath.h"
 #include "terraingpu.h"
@@ -33,7 +36,7 @@
 #include <cmath>
 #include <algorithm>
 
-#define SHADOW_MAP_SIZE 2048
+static const int SHADOW_MAP_SIZE = PresetKnob_ShadowMapSize(); // (#4888) 2048 unless RAYLIBGAME_SHADOW_MAP
 
 bool benchMode = false; // set by the game executables (--bench)
 
@@ -43,7 +46,7 @@ int Scene_ShadowQuality() { return gShadowQuality; }
 bool Scene_WideShadowsWanted(int quality) { return quality >= 1; }
 
 static bool gShadowsMinimal = gSunShutFlags; // the environment's switch (voxel.h)
-void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) gSunShutFlags = true; }
+void Scene_SetShadowsMinimal(bool on) { gShadowsMinimal = on; if (on) SunShutFlags_Require(); }
 bool Scene_ShadowsMinimal() { return gShadowsMinimal; }
 static Scene* gSunScene = nullptr; // the scene being drawn
 // The probe on one body. renderPos is render space: toLocalRenderD, not toLocal(renderPos + renderOrigin), which counted the
@@ -162,11 +165,13 @@ bool HotShader::reloadIfChanged(bool force) {
         LOG_DEBUG("Shader", "%s: compiling (vs %s)", fsPath.c_str(), vsPath.empty() ? "raylib default" : vsPath.c_str()); // (#2245) a hang shows which
         s = LoadShaderFromMemory(vsSrc.empty() ? nullptr : vsSrc.c_str(), fsSrc.empty() ? nullptr : fsSrc.c_str());
         const double ms = (GetTime() - t0) * 1000.0;
-        LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
         StartPhases::Accum("shaders-raster-cold", ms, "raster compiles"); // (#2433)
-        // a slow compile stalls its frame and every scenario's start (a cold driver cache)
-        if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
-        if (!cacheFile.empty() && IsShaderValid(s) && s.id != rlGetShaderIdDefault()) ProgramCache_Save(cacheFile, s.id);
+        if (IsShaderValid(s) && s.id != rlGetShaderIdDefault()) {
+            LOG_DEBUG("Shader", "%s: compiled and linked in %.1f ms", fsPath.c_str(), ms);
+            // a slow compile stalls its frame and every scenario's start (a cold driver cache)
+            if (ms > 50.0) TraceLog(LOG_WARNING, "Shader %s: compiled and linked in %.0f ms", fsPath.c_str(), ms);
+            if (!cacheFile.empty()) ProgramCache_Save(cacheFile, s.id);
+        }
     }
     // On a compile/link error raylib hands back its default shader instead.
     if (!IsShaderValid(s) || s.id == rlGetShaderIdDefault()) {
@@ -360,19 +365,22 @@ Scene::Scene(std::string name, bool isActive)
     farSphere.reloadIfChanged(true);
     parts.reloadIfChanged(true);
     atmosphereShader.reloadIfChanged(true);
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged(true);
     atmosphereDome = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
 
-    shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
-    if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
-    terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
-    terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+    // (#5243) The shadow maps are made at the first draw (ensureShadowMaps), not here: a scene that
+    // is never drawn (the main menu) then holds no shadow maps at all.
 
     depth.reloadIfChanged(true);
-    depthMaterial.shader = depth.shader;
+    // First-load failure leaves depth.shader default (id 0, locs null): do not install it, or
+    // ChunkBatch would read null locs. reloadIfChanged keeps the previous program on a failed
+    // reload, so a failed reload never reaches here with an empty shader. (#6178)
+    if (depth.shader.id != 0) depthMaterial.shader = depth.shader;
+    else LOG_ERROR("Shader", "Shader %s failed on first load; depth material left with no shader\n", depth.fsPath.c_str());
     lighting.reloadIfChanged(true);
+    if (lighting.shader.id == 0) LOG_ERROR("Shader", "Shader %s failed on first load; lighting locations not applied\n", lighting.fsPath.c_str());
 
     // Slot 0 is the sun. (Not rlights' CreateLight: it numbers lights with a global counter across
     // all scenes, so the second scene's sun was written into lights[1] and left there as a frozen
@@ -391,6 +399,9 @@ Scene::Scene(std::string name, bool isActive)
 
 void Scene::applyLightingShader() {
     Shader& s = lighting.shader;
+    // First-load failure leaves a default Shader (id 0, locs null): writing s.locs[...] would
+    // segfault. A failed reload keeps the previous program, so this only fires on first load. (#6178)
+    if (s.id == 0 || s.locs == nullptr) return;
     // Map raylib's material slots to our sampler names. DrawMesh binds maps[i] to texture unit i
     // and sets locs[SHADER_LOC_MAP_DIFFUSE + i] = i, so textures can never end up on the wrong unit.
     s.locs[SHADER_LOC_MAP_ALBEDO]    = GetShaderLocation(s, "colorTexture");
@@ -591,9 +602,19 @@ static WaterLocs& WaterLocsFor(Shader& s) {
     return w;
 }
 
+void Scene::ensureShadowMaps() { // (#5243) once, at the first draw: the three 2048 depth maps and their terrain slots
+    if (shadowMapsMade) return;
+    shadowMapsMade = true;
+    shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
+    terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
+    terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+}
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
+    ensureShadowMaps(); // (#5243) first draw only; a never-drawn scene allocates nothing
     opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
     ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
@@ -609,6 +630,7 @@ void Scene::drawScene(int gamestate) {
     farSphere.reloadIfChanged();
     parts.reloadIfChanged();
     atmosphereShader.reloadIfChanged();
+    if (SkyHalf_On()) skyHalfShader.reloadIfChanged();
 
     if (IsKeyPressed(KEY_F3)) debugDraw = !debugDraw;
 
@@ -961,7 +983,7 @@ void Scene::drawScene(int gamestate) {
                 }
             }
         }
-        if (alt < 0.0f && IsUnderwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
+        if ((alt < 0.0f && IsUnderwater(*this, camera.position)) || s0world::Underwater(*this, camera.position)) { effFog = { 0.004f, 0.02f, 0.035f }; effFogDensity = 0.06f; } // in the sea (not a dry cave below sea level)
     }
     SetShaderValue(s, locFogColor, &effFog, SHADER_UNIFORM_VEC3);
     SetShaderValue(s, locFogDensity, &effFogDensity, SHADER_UNIFORM_FLOAT);
@@ -1126,7 +1148,9 @@ void Scene::drawScene(int gamestate) {
                 }
                 atmosphereDome.materials[0].shader = as;
             }
-            DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
+            // (#4884) RAYLIBGAME_SKY_HALF: at half resolution and upsampled (the sun disc at full), else plainly.
+            if (!SkyHalf_On() || !SkyHalf_Draw(atmosphereDome, skyHalfShader.shader, sun))
+                DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
         };
         if (drawSkybox && !skyLate) drawDome();
         if (!skyLate) Profiler_Counter("loc lookups: sky", skyLocs); // (#4854; with the late dome it counts at the late draw)
@@ -1520,6 +1544,8 @@ void Scene::drawScene(int gamestate) {
                 if (s->id == 0) continue;
                 Shader& ws = *s;
                 WaterLocs& L = WaterLocsFor(ws);
+                SetShaderValue(ws, GetShaderLocation(ws, "foamRule"), &gWaterFoam, SHADER_UNIFORM_INT);
+                SetShaderValue(ws, GetShaderLocation(ws, "lookRule"), &gWaterLook, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFarCalm, farCalm)) SetShaderValue(ws, L.farCalm, &farCalm, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vThickOn, thickOn)) SetShaderValue(ws, L.thickOn, &thickOn, SHADER_UNIFORM_INT);
                 if (UniformGateSet(L.vFilmDrape, filmDrape)) SetShaderValue(ws, L.filmDrape, &filmDrape, SHADER_UNIFORM_INT);
@@ -1636,6 +1662,8 @@ Scene::~Scene() {
     farSphere.unload();
     parts.unload();
     atmosphereShader.unload();
+    skyHalfShader.unload();
+    SkyHalf_Unload();
     UnloadShadowmapRenderTexture(shadowMap);
     UnloadShadowmapRenderTexture(shadowNear);
     if (shadowWide.id > 0) UnloadShadowmapRenderTexture(shadowWide);
@@ -1801,8 +1829,8 @@ TEST(ShadowCascadeClip, NearKeepsTodaysValuesFarGetsItsOwn) {
     EXPECT_FLOAT_EQ(far2000.clipNear, 1.0f);
     EXPECT_FLOAT_EQ(far2000.clipFar, 4000.0f);
     EXPECT_FLOAT_EQ(far2000.depthRange, 3999.0f);
-    // FieldOnlyScene's storage is zero-filled (its constructor never ran), so seed the two fields the
-    // test checks and read them back through the reference.
+    // FieldOnlyScene is shared by the whole process, so seed the two fields the test checks and read them
+    // back through the reference.
     Scene& world = UnitTest::FieldOnlyScene();
     world.sunDistance = 500.0f;
     world.shadowFarDistance = 2000.0f;

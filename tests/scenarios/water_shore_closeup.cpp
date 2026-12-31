@@ -10,6 +10,8 @@
 #include "waterfield.h"
 #include "voxel.h"
 #include "weather.h"
+#include "s0_water_helper.h"
+#include "s0world.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
@@ -18,8 +20,13 @@ namespace {
 struct State {
     Vector3 top{}, down{}, up{}, side{}, mid{};
     bool found = false, haveMid = false, cued = false;
+    bool sawWindow = false, foundWater = false, checkedDry = false;
+    double poured = 0.0;
     double nextPour = 0.0;
+    double pourT0 = -1.0; // S0 only: c.t when the window first exists, the pour/settle clock starts there
+    double answerT0 = -1.0; // S0 only: c.clock when pouring starts, the pour-point answer deadline runs from there
     float edge = 0.0f, grade = 0.0f;
+    bool waitingWindow = false;
 } S;
 
 Vector3 Ortho(Vector3 me) { return Vector3Normalize(Vector3CrossProduct(me, fabsf(me.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 })); }
@@ -58,7 +65,11 @@ bool FindSlope(ScenarioCtx& c, Vector3 me) {
                 const float g = (h0 - prev) / 8.0f;
                 if (g <= best) continue;
                 const Vector3 at = Vector3Scale(dirAt(x, y), R + h0);
-                if (Fluid::AnyWaterNear(*c.body, at, 10.0f)) continue; // wet spots: the film would not be the pour's alone
+                if (!s0world::Owns(*c.body) && Fluid::AnyWaterNear(*c.body, at, 10.0f)) continue; // wet spots: the film would not be the pour's alone
+                if (s0world::Owns(*c.body)) { // AnyWaterNear is always false under S0: ask the window instead (once it exists)
+                    s0spot::Sample s;
+                    if (s0world::Query(*c.body, Vector3Add(at, Vector3Scale(dirAt(x, y), 1.0f)), s) && !std::isnan(s.surfM) && s.surfM > s.bedM) continue;
+                }
                 S.top = at;
                 const Vector3 low = Vector3Scale(dirAt(x + dx * 8.0f, y + dy * 8.0f), R + prev);
                 S.up = dirAt(x, y);
@@ -81,20 +92,34 @@ Vector3 Eye(ScenarioCtx& c, Vector3 p, float clear) {
 // The first call finds the film's centre (S.mid, S.haveMid) where the water lies, not where it was poured.
 void Count(ScenarioCtx& c, int& thin, int& deep) {
     thin = deep = 0;
-    const WaterField::SnapshotPtr snap = WaterField::Current();
-    if (!snap) return;
     const Vector3 mid = S.haveMid ? S.mid : Vector3Add(S.top, Vector3Scale(S.down, 4.0f));
     const float hz = fminf(1.0f + 10.0f * S.grade, 3.0f);
     Vector3 sum{};
-    for (float u = -10.0f; u <= 10.0f; u += 0.25f)
-        for (float v = -8.0f; v <= 8.0f; v += 0.25f)
-            for (float w = -hz; w <= hz; w += 0.25f) {
-                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
-                const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
-                if (f <= 0) continue;
-                (f < 64 ? thin : deep)++;
-                sum = Vector3Add(sum, p);
+    if (s0world::Owns(*c.body)) {
+        // One column per (u, v): Query returns the same column at every height, so a w loop recounts it.
+        for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+            for (float v = -8.0f; v <= 8.0f; v += 0.25f) {
+                const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, hz))));
+                s0spot::Sample s;
+                if (!s0world::Query(*c.body, p, s) || std::isnan(s.surfM)) continue;
+                const float depth = s.surfM - s.bedM;
+                if (depth <= 0.0f) continue;
+                (depth <= 0.25f * 63.0f / 255.0f ? thin : deep)++;
+                sum = Vector3Add(sum, Vector3Add(p, Vector3Scale(S.up, s.surfM - s.heightM))); // the point on the surface, not up to +hz above it
             }
+    } else {
+        const WaterField::SnapshotPtr snap = WaterField::Current();
+        if (!snap) return;
+        for (float u = -10.0f; u <= 10.0f; u += 0.25f)
+            for (float v = -8.0f; v <= 8.0f; v += 0.25f)
+                for (float w = -hz; w <= hz; w += 0.25f) {
+                    const Vector3 p = Vector3Add(mid, Vector3Add(Vector3Scale(S.down, u), Vector3Add(Vector3Scale(S.side, v), Vector3Scale(S.up, w))));
+                    const int f = WaterField::CellFill(*snap, c.body->id, p, 0);
+                    if (f <= 0) continue;
+                    (f < 64 ? thin : deep)++;
+                    sum = Vector3Add(sum, p);
+                }
+    }
     if (!S.haveMid && thin + deep > 0) {
         S.mid = Vector3Scale(sum, 1.0f / (float)(thin + deep));
         S.haveMid = true;
@@ -103,9 +128,22 @@ void Count(ScenarioCtx& c, int& thin, int& deep) {
 
 // The film's side edge: the farthest `side` distance from its centre (0.25 m apart, out to 10 m) with a wet cell over it.
 float FilmEdge(ScenarioCtx& c) {
+    float edge = 0.0f;
+    if (s0world::Owns(*c.body)) {
+        for (float v = 0.25f; v <= 10.0f; v += 0.25f) {
+            bool wet = false;
+            for (float w = -3.0f; w <= 3.0f && !wet; w += 0.25f) {
+                const Vector3 p = Vector3Add(Vector3Add(S.mid, Vector3Scale(S.side, v)), Vector3Scale(S.up, w));
+                s0spot::Sample s;
+                wet = s0world::Query(*c.body, p, s) && !std::isnan(s.surfM) && s.surfM > s.bedM;
+            }
+            if (!wet) break;
+            edge = v;
+        }
+        return edge;
+    }
     const WaterField::SnapshotPtr snap = WaterField::Current();
     if (!snap) return 0.0f;
-    float edge = 0.0f;
     for (float v = 0.25f; v <= 10.0f; v += 0.25f) {
         bool wet = false;
         for (float w = -3.0f; w <= 3.0f && !wet; w += 0.25f) {
@@ -138,11 +176,54 @@ SCENARIO("water/shore-closeup") {
         return true;
     });
     s.step("pour and settle", 90.0, [](ScenarioCtx& c) {
-        if (c.t >= S.nextPour - 1e-6 && c.t < 2.0) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
-            S.nextPour = c.t + 0.1;
-            Fluid::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f);
+        const bool s0 = s0world::Owns(*c.body);
+        if (s0) {
+            // The window follows the player, who still stands at the start up to 80 m from the slope: stand at the top so the window covers the pour point.
+            c.camera(Vector3Add(S.top, Vector3Scale(S.up, 1.0f)), Vector3Add(S.top, Vector3Scale(S.down, 4.0f)), S.up);
+            if (!s0world::Active() || !s0world::Active()->view().now) {
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window");
+                if (c.clock > 30.0) { c.fail("dry guard: window did not exist after 30 s (view().now=0)"); return true; }
+                return false; // no pour until the window exists
+            }
+            S.waitingWindow = false;
+            if (S.pourT0 < 0.0) {
+                S.pourT0 = c.t; S.nextPour = c.t; S.answerT0 = c.clock; // the wait advanced c.t: pour and settle run from readiness
+                S.sawWindow = true;
+            }
         }
-        return c.t >= 25.0; // settled: NOEVAP keeps the film till the view
+        if (c.t >= S.nextPour - 1e-6 && c.t < (s0 ? S.pourT0 + 2.0 : 2.0)) { // 1e-6: nextPour lands on a frame (fluid/displaced, #3427). 0.025 m^3 each 0.1 s
+            S.nextPour = c.t + 0.1;
+            const float got = s0water::Pour(*c.body, Vector3Add(S.top, Vector3Scale(S.up, 0.3f)), 0.025f);
+            if (got <= 0.0f) { c.fail("pour accepted nothing"); return true; }
+            S.poured += got;
+        }
+        if (s0 && S.pourT0 >= 0.0 && !S.checkedDry) {
+            // The window answers only once it holds water, so the answer is required after the pour, not before it.
+            const Vector3 pourPoint = Vector3Add(S.top, Vector3Scale(S.up, 0.3f));
+            if (!s0water::Answered(*c.body, pourPoint)) {
+                S.waitingWindow = true;
+                c.waitingForWall("the S0 window at the pour point after the pour");
+                if (c.clock - S.answerT0 > 30.0) { c.fail(TextFormat("dry guard: window did not answer at pour point after the pour (answered=0, view().now=%d)", (int)(s0world::Active() && s0world::Active()->view().now))); return true; }
+                return false;
+            }
+            S.checkedDry = true;
+            // 6 m uphill of the pour: the film runs downhill, so this stays dry. The ground rises that way, so anchor
+            // the +0.3 m to the local ground, not to S.top: on the slope it would sit metres under the bed (unanswered).
+            const Vector3 dryDir = Vector3Normalize(Vector3Subtract(S.top, Vector3Scale(S.down, 6.0f)));
+            const Vector3 dryPoint = Vector3Scale(dryDir, c.field->radius + c.field->elevation(dryDir) + 0.3f);
+            const bool answered = s0water::Answered(*c.body, dryPoint);
+            const s0water::WetAnswer wet = s0water::WetState(*c.body, dryPoint);
+            const float vol = s0water::VolumeInBox(*c.body, dryPoint, S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            const float take = s0water::Take(*c.body, dryPoint, 0.1f);
+            const float buried = s0water::VolumeInBox(*c.body, Vector3Subtract(S.top, Vector3Scale(S.up, 2.0f)), S.down, S.side, S.up, 0.5f, 0.5f, 0.5f);
+            if (!answered) { c.fail("dry guard: window did not answer at the dry point uphill of the pour"); return true; }
+            if (wet != s0water::WetAnswer::Dry) { c.fail(TextFormat("dry guard: dry point not dry (wet=%s)", wet == s0water::WetAnswer::Wet ? "wet" : "unanswered")); return true; }
+            if (!(vol >= 0.0f && vol < 0.01f)) { c.fail(TextFormat("dry guard: dry-point volume %.4f m^3, want [0, 0.01)", vol)); return true; }
+            if (take != 0.0f) { c.fail(TextFormat("dry guard: Take at the dry point returned %.4f m^3, want 0", take)); return true; }
+            if (buried != -1.0f) { c.fail(TextFormat("dry guard: buried-box volume %.4f m^3, want -1 (unanswered)", buried)); return true; }
+        }
+        return c.t >= (s0 ? S.pourT0 + 25.0 : 25.0); // settled: NOEVAP keeps the film till the view
     });
     s.step("hold the close-up", 30.0, [](ScenarioCtx& c) {
         // Daylight: the scenario world starts at night, where a film is a dark patch. Sun 35 deg up, shining down the slope.
@@ -152,6 +233,8 @@ SCENARIO("water/shore-closeup") {
             int thin = 0, deep = 0;
             Count(c, thin, deep);
             S.edge = FilmEdge(c);
+            S.foundWater = thin + deep > 0;
+            if (s0world::Owns(*c.body)) c.check("saw a window before pouring", S.sawWindow);
             c.note(TextFormat("the close-up at %.0f s: %d thin cells (fill 1-63), %d deeper, the film's side edge %.2f m", c.t, thin, deep, S.edge));
             c.cue();
             S.cued = true;
@@ -165,6 +248,8 @@ SCENARIO("water/shore-closeup") {
         return c.t >= 31.0;
     });
     s.step("done", 1.0, [](ScenarioCtx& c) {
+        c.check("found water after pouring", S.foundWater);
+        c.check("poured water", S.poured > 0.0);
         c.keepCapture("shore close-up of a thin film (#3420): A/B RAYLIBGAME_WATER_FILM_DRAPE");
         return true;
     });

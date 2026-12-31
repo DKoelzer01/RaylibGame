@@ -2,13 +2,15 @@
 // 14), and the host checks the requester's team has it. The game hosts (--host; needs a GameNetworkingSockets build, else
 // one SKIP check passes); bob and carol join, each in a team of one, and stand by a coke oven on the host. bob's team has
 // packed_coke, carol's doesn't: carol's request is refused (the oven keeps its base recipes, she hears why), bob's sets
-// it, and bob's "" request goes back to the base recipes.
+// it, and bob's "" request goes back to the base recipes. Then (#5558) a coke oven battery: unformed, its controller is
+// refused; formed, bob watches it (6), gets its view and picks the alternate (14).
 #include "scenario.h"
 #include "buildtool.h"
 #include "caches.h"
 #include "factory.h"
 #include "hostserver.h"
 #include "machineact.h"
+#include "multiblock.h"
 #include "netclient.h"
 #include "net.h"
 #include "playerrecord.h"
@@ -32,7 +34,8 @@ struct State {
     NetClient bob, carol;
     uint64_t bodyNet = 0;
     uint32_t plotId = 0;
-    int oven = -1;
+    int oven = -1, battery = -1;
+    size_t chatFrom = 0;
     double t0 = 0.0;
     bool skip = false;
 } S;
@@ -40,14 +43,20 @@ bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); for (NetClient* n : { &S.bob, &S.carol }) if (n->state != NetClient::State::Idle) NetClient_Update(*n); }
 bool Heard(const NetClient& n, const char* text) { for (const MsgChat& m : n.chat) if (m.text.find(text) != std::string::npos) return true; return false; }
 std::string ChatTail(const NetClient& n) { std::string out; const size_t from = n.chat.size() > 4 ? n.chat.size() - 4 : 0; for (size_t i = from; i < n.chat.size(); ++i) out += (out.empty() ? "" : " | ") + n.chat[i].text; return out.empty() ? std::string("-") : out; }
-std::string OvenAlt(ScenarioCtx& c) {
-    Factory::View(c.body->id, S.plotId, S.oven); Factory::WaitTicks(2); // (View follows one machine: the first call after a switch is stale)
-    return Factory::View(c.body->id, S.plotId, S.oven).alt;
+std::string AltOf(ScenarioCtx& c, int part) {
+    Factory::View(c.body->id, S.plotId, part); Factory::WaitTicks(2); // (View follows one machine: the first call after a switch is stale)
+    return Factory::View(c.body->id, S.plotId, part).alt;
 }
+std::string OvenAlt(ScenarioCtx& c) { return AltOf(c, S.oven); }
 // The host's reach check uses the player's stored world position, stale as the body spins: put the sender on his own spot to refresh it.
-void Send(ScenarioCtx& c, NetClient& n, const std::string& id) {
+void SendTo(ScenarioCtx& c, NetClient& n, int part, int action, const std::string& id) {
     Host_TestPutPlayerAt(c.world, n.welcome.session, n.welcome.session);
-    NetClient_MachineAction(n, S.bodyNet, S.plotId, S.oven, kMachineActChooseAlt, id, 0, 0, 0);
+    NetClient_MachineAction(n, S.bodyNet, S.plotId, part, action, id, 0, 0, 0);
+}
+void Send(ScenarioCtx& c, NetClient& n, const std::string& id) { SendTo(c, n, S.oven, kMachineActChooseAlt, id); }
+bool Refused(const NetClient& n) {
+    for (size_t i = S.chatFrom; i < n.chat.size(); ++i) if (n.chat[i].text.find("isn't there any more") != std::string::npos) return true;
+    return false;
 }
 }
 
@@ -145,6 +154,57 @@ SCENARIO("net/alt-recipe") {
             if (c.t - S.t0 > 5.0) c.fail(TextFormat("bob's \"\" not applied after 5 s (last chat: %s)", ChatTail(S.bob).c_str()));
             return false;
         }
+        // (#5558) a coke oven battery beside the oven, not formed yet
+        const MbDef* d = Multiblock_All().find("coke_oven_battery");
+        Plot* plot = c.body->plots->byId(S.plotId);
+        PartType type; int material = 0;
+        if (!c.check("coke_oven_battery defined", d && plot && Multiblock_ItemPart("coke_oven_battery_controller", type, material))) return true;
+        S.battery = plot->place({ type, { 6, 0, 0 }, 0, (uint8_t)material });
+        if (!c.check("controller placed", S.battery >= 0)) return true;
+        const MbResult r = Multiblock_CheckController(*plot, S.battery);
+        const MbPlan plan = Multiblock_Plan(*d, Multiblock_All(), r);
+        for (size_t i = 0; i < r.cells.size(); ++i) {
+            if (plan.part[i].empty() || !Multiblock_ItemPart(plan.part[i], type, material)) continue;
+            plot->place({ type, { r.cells[i].world.x, r.cells[i].world.y, r.cells[i].world.z }, 0, (uint8_t)material });
+        }
+        S.battery = plot->partAt({ 6, 0, 0 });
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        S.chatFrom = S.bob.chat.size();
+        SendTo(c, S.bob, S.battery, kMachineActChooseAlt, "packed_coke");
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("an unformed controller is refused", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        c.waitingFor("bob hears the refusal");
+        if (!Refused(S.bob)) {
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("no refusal for the unformed controller after 5 s (last chat: %s)", ChatTail(S.bob).c_str()));
+            return false;
+        }
+        Plot* plot = c.body->plots->byId(S.plotId);
+        if (!c.check("the battery forms", Multiblock_CheckController(*plot, S.battery).formed)) return true;
+        Multiblock_SetFormed(*plot, S.battery, true);
+        Factory::Sync(c.world);
+        Factory::WaitTicks(3);
+        S.chatFrom = S.bob.chat.size();
+        SendTo(c, S.bob, S.battery, 6, ""); // (watch: what his client sends for the panel's recipe line)
+        SendTo(c, S.bob, S.battery, kMachineActChooseAlt, "packed_coke");
+        S.t0 = c.t;
+        return true;
+    });
+    s.step("formed: bob watches it and picks packed coke", 10.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        UpdateAll();
+        const std::string alt = AltOf(c, S.battery);
+        const bool seen = S.bob.lastMachineView.part == S.battery && S.bob.lastMachineView.view.alt == "packed_coke";
+        c.waitingFor(TextFormat("the battery's alternate '%s', bob's view of it %d", alt.c_str(), (int)seen));
+        if (alt != "packed_coke" || !seen) {
+            if (c.t - S.t0 > 5.0) c.fail(TextFormat("battery alternate '%s', in bob's view %d after 5 s (last chat: %s)", alt.c_str(), (int)seen, ChatTail(S.bob).c_str()));
+            return false;
+        }
+        c.check("bob heard no refusal", !Refused(S.bob));
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         for (NetClient* n : { &S.bob, &S.carol }) NetClient_Disconnect(*n);
         return true;

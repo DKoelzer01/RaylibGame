@@ -20,6 +20,6 @@ set camp
 gate 0 -6
 fence -8 -6 8 2
 path 0 -7 0 -12
-part campfire 0 -2 0 0
+part campfire -3 0 -2 0
 heap 3 -3 4
 well -6 0

@@ -124,5 +124,7 @@ struct AssemblySlots {
 };
 enum class AssemblyWhy { Ok, NoHead, WrongPart, NotEnough, NoRoom };
 bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inventory& inv, InvSlot& out, AssemblyWhy* why);
+// The parts one assembled copy of cls takes (assembly_slots.txt); false when the class has no row (armour). binding 0: no slot.
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding);
 
 #endif

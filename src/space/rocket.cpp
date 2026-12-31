@@ -20,6 +20,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "worldtypes.h"
 #include "ring.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) hand marks move with a plot
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
@@ -39,6 +40,12 @@ namespace {
     // #1857 M7: one launch per step, avoid double Launch on Ascent autopilot
     bool LaunchWanted(float throttle, bool ready, float thrust, float mass, float surfaceGravity, bool ascentAutopilot) {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
+    }
+    // #5567: Circularize cutoff periapsis. Never below orbit altitude, so a 45 km
+    // target (45 - 6 = 39 km) cannot switch off under the 40 km orbit line.
+    // The 500 m margin is a guess, not a measured value.
+    double CircularizeCutoff(double autoTarget) {
+        return std::max(autoTarget - 6000.0, kRocketOrbitAltitude + 500.0);
     }
     constexpr double kG0 = 9.80665;
     constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
@@ -296,6 +303,7 @@ namespace {
         const uint32_t fromPlot = plot->id;
         Plot* placed = body.plots->adopt(std::move(plot));
         Factory::MovePlot(veh->id, fromPlot, body.id, placed->id); // its machines (a cargo chest) come along
+        SettlementFood_MovePlot(veh->netId, fromPlot, body.netId, placed->id); // (#3780)
         for (const Part& p : placed->parts)
             if (p.type != PartType::Count && !placed->cells.count({ p.origin.x, p.origin.y - 1, p.origin.z })) BuildTool_LayFoundation(body, *placed, p);
         padBody = body.id;
@@ -369,7 +377,9 @@ namespace {
         plot->up = { 0, 1, 0 };
         plot->north = { 0, 0, -1 };
         const uint32_t fromPlot = plot->id;
-        Factory::MovePlot(body->id, fromPlot, veh->id, veh->plots->adopt(std::move(plot))->id); // its machines fly along
+        const uint32_t toPlot = veh->plots->adopt(std::move(plot))->id;
+        Factory::MovePlot(body->id, fromPlot, veh->id, toPlot); // its machines fly along
+        SettlementFood_MovePlot(body->netId, fromPlot, veh->netId, toPlot); // (#3780)
         vehicleId = veh->id;
         com = originW + DVec3(Vector3RotateByQuaternion(comLocal, rot));
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
@@ -441,8 +451,9 @@ namespace {
             a.steer = true;
             const float vv = Vector3DotProduct(vin, up);
             const bool nearAp = vv < 25.0f;                       // close to apoapsis (climbing slowly or falling)
-            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < autoTarget - 6000.0) ? 1.0f : 0.0f;
-            if (rp - R >= autoTarget - 6000.0) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
+            const double cutoff = CircularizeCutoff(autoTarget);
+            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < cutoff) ? 1.0f : 0.0f;
+            if (rp - R >= cutoff) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
             break;
         }
         case RocketAutopilot::Deorbit: {
@@ -1561,6 +1572,7 @@ bool Rocket_Dock() {
     const uint32_t fromPlot = plot->id;
     Plot* placed = st->plots->adopt(std::move(plot));
     Factory::MovePlot(veh->id, fromPlot, st->id, placed->id);
+    SettlementFood_MovePlot(veh->netId, fromPlot, st->netId, placed->id); // (#3780)
     padBody = st->id;
     padPlot = placed->id;
     for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
@@ -1729,6 +1741,11 @@ TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
     terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
     const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
     EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+TEST(RocketOrbit, CircularizeCutoffStaysAboveOrbitAltitude) { // (#5567)
+    EXPECT_GT(CircularizeCutoff(45000.0), kRocketOrbitAltitude);
+    EXPECT_EQ(CircularizeCutoff(100000.0), 94000.0);
 }
 
 TEST(RocketSoundingRocket, HookIdMatchesTheTier7Milestone) {

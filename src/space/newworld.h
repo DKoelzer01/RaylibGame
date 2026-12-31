@@ -8,6 +8,7 @@
 // right before the world is generated.
 #include "worldgenparams.h"
 #include "skills.h"
+#include "s0world.h"
 #include <cstdint>
 
 struct NewWorldChoice {
@@ -17,10 +18,11 @@ struct NewWorldChoice {
     int difficulty = 1; // 0 peaceful, 1 normal, 2 hard, 3 easy (appended after hard so old saves keep their numbers): chosen here and kept by the world for good (#526, #3278)
     float xpRate = 1.0f; // (#883) the world's skill XP rate: 0.5, 1, 2 or 5
     WorldLength length = WorldLength::Normal; // (#4284) the world's length preset: chosen here, kept by the world
+    bool s0Water = s0world::kNewWorldS0; // (#6067) the Water row (hidden until the go): new (S0) water, else old
 };
 inline constexpr float kXpRates[4] = { 0.5f, 1.0f, 2.0f, 5.0f }; // (#883) the XP rates the New World screen offers
 
-void NewWorld_Open();               // a random seed, default parameters, the preview starts building
+void NewWorld_Open(bool forServer = false); // a random seed, default parameters, the preview starts building; a server's world has no Water row (old water)
 NewWorldChoice NewWorld_Draw();     // each frame while the screen is up; None until a button is pressed
 void NewWorld_Apply(const NewWorldChoice& c); // worldGen.seed, and <WorldSavePath()>.worldgen
 void NewWorld_Shutdown();           // waits for a preview build in flight (program exit)

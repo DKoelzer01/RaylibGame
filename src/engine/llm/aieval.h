@@ -4,6 +4,8 @@
 #include <vector>
 #include "llm/aijson.h"
 
+struct AiEvalHistory { std::string d; std::string reply; };
+
 struct AiEvalCase {
     std::string id;
     std::string cat;
@@ -11,6 +13,7 @@ struct AiEvalCase {
     std::string player;
     AiJson ctx;
     AiJson expect;
+    std::vector<AiEvalHistory> history;
 };
 bool AiEval_ParseCase(const std::string& line, AiEvalCase* out, std::string* err);
 
