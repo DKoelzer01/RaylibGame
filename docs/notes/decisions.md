@@ -2644,6 +2644,21 @@ The user saw the pictures and clips and answered seven questions.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
 
+## Sounds: synth for now, recorded effects wanted (user, 2026-12-31, 14:51 CST, #1003, #6722)
+
+- On the eight listening clips of the v2 mixer: "I am fine with them being synth for now, but I would ideally like proper sound effects, possibly from
+  an online source." The Planner reads this as the listening verdict for making v2 the default.
+- Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
+- Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
+  user's OK first; the user hears synth and recording back to back before the first batch is merged.
+
+## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
+
+- User: "Go with recommended", on two questions:
+  - Every job costs a fixed amount of grid mana; a strong ley grid makes the work faster, not cheaper.
+  - One frame type per job (for example crushing, moving items); stone, wood and crystal are its tiers.
+- Planner's order, not a user ruling: familiars haul first, farming is the next slice.
+
 ## Rock detail up to 0.5 m is worked out in the game (user, 2026-12-31, 14:22 CST, #2516)
 
 - Asked: A = the game works the cracks, ledges and blocks out near the player with a fixed formula; B = the bake stores them (very roughly 8 GB and
