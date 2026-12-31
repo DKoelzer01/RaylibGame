@@ -15,7 +15,7 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
   judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
   assemble RUN                         RUN/train.jsonl, RUN/val.jsonl; rows whose reply names a good the prompt does
-                                       not show go to RUN/held_goods.jsonl instead
+                                       not show are reported in RUN/flagged_goods.jsonl and kept
   goods-report FILE...                 the same goods check over written train/val/world files, which stay unchanged
   trial-report RUN                     per kind, first and later turns: planned, kept and what was lost where
   card RUN                             RUN/card.json (requires plan, prompts, replies, checked, judge, train and val)
@@ -1249,11 +1249,39 @@ def per_kind(counts):
     return " ".join(f"{k}={n}" for k, n in sorted(counts.items())) or "none"
 
 
-def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False, held_goods=None):
+def goods_prompt_lines(texts):
+    """Lines of each shown `d` (current then history) starting with decided:, you sell:, you buy: or them:."""
+    prefixes = ("decided:", "you sell:", "you buy:", "them:")
+    out = []
+    for text in texts:
+        for line in text.splitlines():
+            if line.startswith(prefixes):
+                out.append(line)
+    return out
+
+
+def flagged_entries(id, kind, say, shown_texts):
+    """One entry per unallowed good in `say` against `shown_texts` (current then history `d` texts)."""
+    goods = tg.unallowed_goods({"d": shown_texts[0] if shown_texts else "",
+                                 "history": [{"d": t} for t in shown_texts[1:]],
+                                 "parsed": {"say": say}})
+    prompt_lines = goods_prompt_lines(shown_texts)
+    out = []
+    for good in goods:
+        clause = ""
+        for c in say:
+            if good in {tg.good_base(w) for w in tg.words(c)}:
+                clause = c
+                break
+        out.append({"id": id, "kind": kind, "word": good, "clause": clause, "prompt_lines": prompt_lines})
+    return out
+
+
+def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False, flagged_goods=None):
     """(train, val, world): judged replies, one speech at most three times, no held-out line, val disjoint from train; world rows held out unless with_world.
 
-    A reply naming a good its prompt does not show (tg.unallowed_goods) is left out, and so is a later turn whose
-    history holds such a reply; the first kind is appended to held_goods when a list is given.
+    A reply naming a good its prompt does not show (tg.unallowed_goods) is reported in flagged_goods when a list is
+    given, and the row is kept: the goods check is report-only.
     """
     ok = {(r["id"], r["attempt"]) for r in judged if r["ok"]}
     held = index([tg.norm(s) for s in heldout_lines])
@@ -1269,26 +1297,19 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
     dropped_time_weather, dropped_wrong_buy, dropped_no_history = collections.Counter(), 0, 0
     rows, times = [], collections.Counter()
     no_history = {i for i in ids if cases[i].get("turn", 0) >= 1 and not (prompts[i].get("history") or [])}
-    unshown = {}  # id -> goods
-    for i in ids:
-        if i not in no_history:
-            goods = tg.unallowed_goods({"d": prompts[i]["user"], "history": prompts[i].get("history"),
-                                        "parsed": {"say": replies[i]["say"]}})
-            if goods:
-                unshown[i] = goods
-    after_held = collections.Counter()
+    unshown = {}  # id -> goods, for the flagged report only; nothing is dropped for goods
+    for i in ids:  # every judged id, including no-history ids, before the no-history drop
+        shown = [prompts[i]["user"]] + [h["d"] for h in prompts[i].get("history") or []]
+        entries = flagged_entries(i, cases[i]["cat"], replies[i]["say"], shown)
+        if entries:
+            unshown[i] = entries
+            if flagged_goods is not None:
+                flagged_goods.extend(entries)
     for i in ids:
         r, c, p = replies[i], cases[i], prompts[i]
         if i in no_history:
             dropped_no_history += 1
             continue  # earlier turns never got accepted replies: no history to carry
-        if i in unshown:
-            if held_goods is not None:
-                held_goods.append({"id": i, "kind": c["cat"], "goods": unshown[i], "say": r["say"]})
-            continue
-        if history_holds(i, unshown, cases, prompts):
-            after_held[c["cat"]] += 1
-            continue
         if c["cat"] in talk_kinds:
             prompt_words = set(re.findall(r"[a-z]+", (p["system"] + " " + p["user"]).lower()))
             reply_words = set(re.findall(r"[a-z]+", " ".join(r["say"]).lower()))
@@ -1319,8 +1340,7 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
     print("dropped time/weather: " + " ".join(f"{k}={dropped_time_weather[k]}" for k in talk_kinds))
     print(f"dropped no history: {dropped_no_history}")
     print(f"dropped wrong-direction buy accept: {dropped_wrong_buy}")
-    print("held for unshown goods: " + per_kind(collections.Counter(cases[i]["cat"] for i in unshown)))
-    print("dropped, history holds a reply with unshown goods: " + per_kind(after_held))
+    print("flagged for unshown goods: " + per_kind(collections.Counter(cases[i]["cat"] for i in unshown)))
     def is_world(e):
         c = cases[e["id"]]
         if c.get("world"):
@@ -1376,11 +1396,11 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
 
 def cmd_assemble(a):
     by_id = lambda name: {r["id"]: r for r in jsonl(os.path.join(a.run, name))}
-    held_goods = []
+    flagged_goods = []
     train, val, world = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
                           jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)],
-                          with_world=getattr(a, "with_world", False), held_goods=held_goods)
-    write_jsonl(os.path.join(a.run, "held_goods.jsonl"), held_goods)
+                          with_world=getattr(a, "with_world", False), flagged_goods=flagged_goods)
+    write_jsonl(os.path.join(a.run, "flagged_goods.jsonl"), flagged_goods)
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
     if not getattr(a, "with_world", False):
@@ -1402,18 +1422,20 @@ def cmd_goods_report(a):
     missing = [f for f in a.files if not os.path.exists(f)]
     if missing:
         sys.exit("goods-report: no such file: " + ", ".join(missing))
-    total, held = collections.Counter(), collections.Counter()
+    total, flagged = collections.Counter(), collections.Counter()
     for f in a.files:
         for row in jsonl(f):
             kind = row["meta"]["intent"]
             total[kind] += 1
-            goods = tg.unallowed_goods(row)
-            if goods:
-                held[kind] += 1
-                print(f"{row['id']}\t{kind}\t{','.join(goods)}\t{' | '.join(row['parsed']['say'])}")
+            shown = [row["d"]] + [h["d"] for h in row.get("history") or []]
+            entries = flagged_entries(row["id"], kind, row["parsed"]["say"], shown)
+            if entries:
+                flagged[kind] += 1  # flagged rows, not good entries
+                for e in entries:
+                    print(f"{e['id']}\t{e['kind']}\t{e['word']}\t{e['clause']}\t{' | '.join(e['prompt_lines'])}")
     for kind in sorted(total):
-        print(f"held {kind}: {held[kind]}/{total[kind]}")
-    print(f"held all: {sum(held.values())}/{sum(total.values())}")
+        print(f"flagged {kind}: {flagged[kind]}/{total[kind]}")
+    print(f"flagged all: {sum(flagged.values())}/{sum(total.values())}")
 
 
 def trial_report(run):
@@ -1425,21 +1447,20 @@ def trial_report(run):
     if not plan:
         sys.exit("trial-report: no plan.jsonl in the run")
     missing = [n for n in ("cases.jsonl", "prompts.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl",
-                           "train.jsonl", "val.jsonl", "held_goods.jsonl", "rejected.jsonl")
+                           "train.jsonl", "val.jsonl", "flagged_goods.jsonl", "rejected.jsonl")
                if not os.path.exists(os.path.join(run, n))]
     cases = {r["id"]: r for r in read("cases.jsonl")}
     prompts = {r["id"]: r for r in read("prompts.jsonl")}
     kept = {r["id"] for n in ("train.jsonl", "val.jsonl") for r in read(n)}
     world = {r["id"] for r in read("world.jsonl")}
-    held = {r["id"] for r in read("held_goods.jsonl")}
+    flagged = {r["id"] for r in read("flagged_goods.jsonl")}
     rejected = read("rejected.jsonl")
     near = collections.Counter(r["id"] for r in rejected if r.get("stage") == "line" and r.get("reason") == "near another line")
     last_reject = {r["id"]: r for r in rejected}
     judged = {(r["id"], r["attempt"]) for r in read("judge.jsonl") if r.get("ok")}
     passing = {i: r for i, r in passed(run).items() if (i, r["attempt"]) in judged and i in prompts}
     turns = all("turn" in p for p in plan)
-    columns = ("planned", "kept", "world", "held_goods", "near_dup_attempts", "near_dup_lost", "after_held",
-               "earlier_failed")
+    columns = ("planned", "kept", "world", "flagged_goods", "near_dup_attempts", "near_dup_lost", "earlier_failed")
     table = collections.defaultdict(collections.Counter)
     for p in plan:
         i = p["id"]
@@ -1448,29 +1469,28 @@ def trial_report(run):
         n["planned"] += 1
         n["kept"] += i in kept
         n["world"] += i in world
-        n["held_goods"] += i in held
+        n["flagged_goods"] += i in flagged
         n["near_dup_attempts"] += near[i]
         n["near_dup_lost"] += i not in cases and last_reject.get(i, {}).get("reason") == "near another line"
-        if later and i in passing and i not in held:
-            if prompts[i].get("history"):
-                n["after_held"] += history_holds(i, held & set(prompts), cases, prompts)
-            else:
-                n["earlier_failed"] += not tg.unallowed_goods({"d": prompts[i]["user"],
-                                                               "parsed": {"say": passing[i]["say"]}})
+        if later and i in passing and i not in flagged and not prompts[i].get("history"):
+            n["earlier_failed"] += not tg.unallowed_goods({"d": prompts[i]["user"],
+                                                           "parsed": {"say": passing[i]["say"]}})
     out = ["\t".join(("kind", "turns") + columns)]
     for (kind, part), n in sorted(table.items()):
-        out.append("\t".join([kind, part] + [str(n[c]) if turns or c not in ("after_held", "earlier_failed") else "-"
+        out.append("\t".join([kind, part] + [str(n[c]) if turns or c not in ("earlier_failed",) else "-"
                                              for c in columns]))
     out.append("near_dup: player lines rejected as near another line (attempts), and planned rows left without a line "
-               "by it. after_held: dropped because the history holds a reply held for goods. earlier_failed: passed "
+               "by it. earlier_failed: passed "
                "rules, game, judge and goods checks, but no history because an earlier turn failed.")
     if not turns:
-        out.append("not recorded: plan.jsonl has no turn, so first and later turns, after_held and earlier_failed "
+        out.append("not recorded: plan.jsonl has no turn, so first and later turns and earlier_failed "
                    "cannot be told")
     elif any(p["turn"] >= 1 for p in plan) and not any(p.get("history") for p in prompts.values()):
         out.append("not recorded: no prompt has history; the run files do not say whether the history step ran")
     if missing:
         out.append("not recorded, its counts read 0: missing " + ", ".join(missing))
+    for e in read("flagged_goods.jsonl"):
+        out.append(f"{e['id']}\t{e['kind']}\t{e['word']}\t{e['clause']}\t{' | '.join(e['prompt_lines'])}")
     return out
 
 

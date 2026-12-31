@@ -2320,6 +2320,76 @@ class Data(unittest.TestCase):
             self.assertEqual({r["id"]: r["history"] for r in td.jsonl(os.path.join(run, "prompts.jsonl"))}["a1"], [])
 
 
+    def _goods_run(self, run):
+        ctx = {"action": "talk", "sells": ["rope", "egg"], "buys": []}
+        ids = [("v0-0", "v0", 0), ("v0-1", "v0", 1), ("v1-0", "v1", 0), ("v1-1", "v1", 1), ("b0", "b0", 0)]
+        td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                       [{"id": i, "kind": "chat", "visit": v, "turn": t, "ctx": ctx} for i, v, t in ids])
+        players = {"v0-0": "alpha bravo", "v0-1": "echo foxtrot", "v1-0": "india juliett",
+                   "v1-1": "mike november", "b0": "oscar papa"}
+        td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                       [{"id": i, "cat": "chat", "ctx": ctx, "player": players[i], "visit": v, "turn": t}
+                        for i, v, t in ids])
+        users = {"v0-0": "decided: talk\nthem: «alpha bravo»", "v0-1": "decided: talk\nthem: «echo foxtrot»",
+                 "v1-0": "decided: talk\nthem: «india juliett»", "v1-1": "decided: talk\nthem: «mike november»",
+                 "b0": "decided: talk\nthem: «oscar papa»"}
+        prompts = [{"id": "v0-0", "system": "sys", "user": users["v0-0"], "history": []},
+                   {"id": "v0-1", "system": "sys", "user": users["v0-1"],
+                    "history": [{"d": users["v0-0"], "reply": "warm\nRope too, friend.\n-\n"}]},
+                   {"id": "v1-0", "system": "sys", "user": users["v1-0"], "history": []},
+                   {"id": "v1-1", "system": "sys", "user": users["v1-1"], "history": []},
+                   {"id": "b0", "system": "sys", "user": users["b0"], "history": []}]
+        td.write_jsonl(os.path.join(run, "prompts.jsonl"), prompts)
+        says = {"v0-0": "Rope too, friend.", "v0-1": "A fine day, friend.", "v1-0": "Morning, friend.",
+                "v1-1": "A good day, friend.", "b0": "Good day, friend."}
+        td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                       [{"id": i, "attempt": 0, "mood": "warm", "say": [says[i]], "faults": []} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                       [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "judge.jsonl"),
+                       [{"id": i, "attempt": 0, "ok": True} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                       [{"stage": "line", "id": "v0-0", "attempt": 0, "reason": "near another line"}])
+        td.write_jsonl(os.path.join(run, "heldout.jsonl"), [{"player": "india juliett"}])
+
+    def test_assemble_flagged_report_only(self):
+        with tempfile.TemporaryDirectory() as run:
+            self._goods_run(run)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["assemble", run, "--heldout", os.path.join(run, "heldout.jsonl")])
+            out = buf.getvalue()
+            kept = {r["id"] for n in ("train.jsonl", "val.jsonl") for r in td.jsonl(os.path.join(run, n))}
+            self.assertEqual(kept, {"v0-0", "v0-1", "b0"})
+            self.assertEqual(td.jsonl(os.path.join(run, "flagged_goods.jsonl")),
+                             [{"id": "v0-0", "kind": "chat", "word": "rope", "clause": "Rope too, friend.",
+                               "prompt_lines": ["decided: talk", "them: «alpha bravo»"]}])
+            self.assertIn("flagged for unshown goods: chat=1", out)
+            self.assertNotIn("held for unshown goods", out)
+            lines = td.trial_report(run)
+            self.assertIn("chat\tfirst\t3\t2\t0\t1\t1\t0\t0", lines)
+            self.assertIn("chat\tlater\t2\t1\t0\t0\t0\t0\t1", lines)
+            self.assertIn("v0-0\tchat\trope\tRope too, friend.\tdecided: talk | them: «alpha bravo»", lines)
+
+    def test_goods_report_reads_only(self):
+        with tempfile.TemporaryDirectory() as run:
+            path = os.path.join(run, "rows.jsonl")
+            td.write_jsonl(path, [
+                {"id": "a", "d": "decided: talk\nthem: «hi»", "history": [],
+                 "parsed": {"say": ["Eggs here."]}, "meta": {"intent": "chat"}},
+                {"id": "b", "d": "decided: talk\nthem: «hi»", "history": [],
+                 "parsed": {"say": ["Fine day."]}, "meta": {"intent": "chat"}}])
+            before = open(path, encoding="utf-8").read()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["goods-report", path])
+            self.assertEqual(buf.getvalue().splitlines(),
+                             ["a\tchat\tegg\tEggs here.\tdecided: talk | them: «hi»",
+                              "flagged chat: 1/2", "flagged all: 1/2"])
+            self.assertEqual(open(path, encoding="utf-8").read(), before)
+            self.assertEqual(os.listdir(run), ["rows.jsonl"])
+
+
 TraderTalkData = Data  # name the harness selects by
 
 
