@@ -471,7 +471,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     for (const int e : r.entries)
         if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] == -2) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
     for (const int e : noZEntries) r.outMilli += r.flow[(size_t)e]; // no-z entries exit at themselves, after flow has passed up
-    for (const int e : r.entries) if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] == -1) ++r.zeroPassageEntries;
+    for (const int e : r.entries) if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] < 0) ++r.zeroPassageEntries; // -1: own outlet; -2: never reached, own outlet too
     for (const int e : r.entries) if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] < 0) ++r.zeroPassageEntries;
 
     // Sizes: integer square root of the flow, then the span cap wins over the 2000 mm minimum.
