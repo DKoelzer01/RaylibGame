@@ -2654,6 +2654,37 @@ The user saw the pictures and clips and answered seven questions.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
 
+## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
+
+- User: "Go with your recommended". Soft beds weather back over the whole wall, then the river cuts in; this is tried in 3D at the three river places
+  (gorge, bend, chute), after the even steps in all-soft rock are cured.
+- The 2D calculation is recorded as missed: the thick hard bed gave 1.0 m instead of 2 m, and the all-shale control kept upright walls. The three river
+  places reach 3 to 3.5 m.
+- Not chosen: keeping roofs up to about 1.5 m, or placing the overhangs.
+- Planner's order, revertible: one run, then a stop with pictures; the second set of the older prototype (attack weighted by height) is dropped.
+
+## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
+
+- User: "Go with your recommended". Block hides a player's voice and text, only for the player who blocks, and the game remembers it.
+- Report waits for the Steam work; today there is nobody a report could go to.
+- Planner's way, revertible: the host works out a public id from the player's uuid with a library hash and sends that in the roster; the uuid itself never
+  goes to another client. The id is the same on every server, so a block holds everywhere; accepted price: two servers can tell it is the same player.
+
+## Hazard gear for cold, dark and vacuum (Planner, revertible, 2026-12-31, #3668)
+
+- Cold, explore route: rare gear slows the loss, it is not immunity; pieces add up to one cap below the tech regulator.
+- Dark: lamps are the tech answer, night-eye the magic one; no darkness penalty is added.
+- Vacuum, magic and explore routes: full protection, but oxygen still runs down. Neither comes earlier than the pressure seal module. The draught warns 60 s
+  and 15 s before it ends; after it, or when the piece is taken off, the normal 60 s of grace starts.
+- Civilization services as a hazard answer wait for that lane's service design.
+
+## One part placed on a full plot: order of the cures (Planner, revertible, 2026-12-31, #6693, #5690)
+
+- First work out machine spots again only where cells changed, then build section meshes on a worker the way the micro meshes do, then drop the second
+  pass over all cells after a base build.
+- A finished mesh is uploaded when it is newer than the one drawn, even if the section was edited since; else dragging a wall would freeze the section.
+- Line: at most 4 ms on top of a frame without a placement.
+
 ## Sounds: synth for now, recorded effects wanted (user, 2026-12-31, 14:51 CST, #1003, #6722)
 
 - On the eight listening clips of the v2 mixer: "I am fine with them being synth for now, but I would ideally like proper sound effects, possibly from
