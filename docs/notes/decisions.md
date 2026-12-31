@@ -2643,3 +2643,19 @@ The user saw the pictures and clips and answered seven questions.
   the retention that exists, not by a second set of rules.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+
+## Rock detail up to 0.5 m is worked out in the game (user, 2026-12-31, 14:22 CST, #2516)
+
+- Asked: A = the game works the cracks, ledges and blocks out near the player with a fixed formula; B = the bake stores them (very roughly 8 GB and
+  7 to 25 core-hours a planet). User: "A".
+- This is an exception to "all of the terrain generation done via the bake" (2026-12-25) for this detail only. The bake still decides where rock is, its
+  type and how broken it is. Deep overhangs stay stored in the bake.
+- Condition put to the user with A: it may add at most a quarter to today's time for building a near piece of ground, measured before it is switched
+  on. If it misses that, the question goes back to the user.
+
+## Waterfalls: the look with separate streams (user, 2026-12-31, 14:21 CST, #6033)
+
+- On two pictures (near and 50 m, `claude-media/notes/rendering/2026-12-31-fall-current/`), today's look beside the trial: "Yes the waterfall looks the
+  way I want it."
+- So the trial's look (distinct white streams over dark water) is the aim. The next round cures its close-up faults (flat hard-edged streams, the dotted
+  line at the lip, the gap at the foot) without changing that character.
