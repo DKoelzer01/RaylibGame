@@ -1864,8 +1864,9 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
         int deepest = 0;
         for (const auto& col : FootingColumns(foot, rule.style == "piers" ? rule.pierEvery : 0)) {
             const uint8_t mat = item >= 0 ? (uint8_t)BiomeStone(item, biome) : foot[col];
-            int drop = 0; // cells of air over the ground; no ground within reach: no footing (it would hang)
-            auto air = [&](int d) { return body.densityAt(plot->toBody({ (col.first + 0.5f) * kCellSize, (dy - d + 0.5f) * kCellSize, (col.second + 0.5f) * kCellSize })) < ISO_LEVEL; };
+            int drop = 0; // cells down to the ground; no ground within reach: no footing (it would hang)
+            // Probed just under each cell's top face: ground anywhere lower in the cell still leaves a slit under the part above.
+            auto air = [&](int d) { return body.densityAt(plot->toBody({ (col.first + 0.5f) * kCellSize, (dy - d + 0.9f) * kCellSize, (col.second + 0.5f) * kCellSize })) < ISO_LEVEL; };
             while (drop <= footMaxDrop && air(drop + 1)) ++drop;
             if (drop > footMaxDrop) continue;
             for (int d = 1; d <= drop; ++d) job.parts.push_back({ Part{ PartType::Cube, { col.first, dy - d, col.second }, 0, mat }, "footing" });
@@ -4160,7 +4161,7 @@ TEST(StructuresSite, FloorCostOfACottage) { // (#3979) parts and terrain edits t
     EXPECT_LE(strokes[1] - strokes[0], 0); // the floor cuts no foundations of its own
 }
 
-// (#3979) Foot columns with no footed column (bottom on ground) within `reach` cells: what would be left over air.
+// (#3979) Foot columns with no footed column (bottom touching ground, to 5 cm) within `reach` cells: what would be left over air.
 int UnsupportedColumns(Planetoid& body, const Plot& plot, int reach, int& columns) {
     std::set<std::pair<int, int>> foot, grounded;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -4174,7 +4175,7 @@ int UnsupportedColumns(Planetoid& body, const Plot& plot, int reach, int& column
     for (const auto& col : foot) {
         int y = lastSiteFloorY;
         while (plot.partAt({ col.first, y - 1, col.second }) >= 0 && !IsSiteFloorPart(plot.parts[plot.partAt({ col.first, y - 1, col.second })])) --y;
-        const Vector3 below = plot.toBody({ (col.first + 0.5f) * kCellSize, (y - 0.5f) * kCellSize, (col.second + 0.5f) * kCellSize });
+        const Vector3 below = plot.toBody({ (col.first + 0.5f) * kCellSize, (y - 0.1f) * kCellSize, (col.second + 0.5f) * kCellSize });
         if (body.densityAt(below) >= ISO_LEVEL) grounded.insert(col);
     }
     columns = (int)foot.size();
@@ -4262,7 +4263,7 @@ TEST(StructuresSite, NoColumnOverAirOnBrokenGround) {
             printf("footings, %s %s %s, %s: %d foot columns, over air %d -> %d, parts %d -> %d\n", kc.culture, kc.size, kc.building,
                    broken ? "hole" : "natural slope", columns, left[0], left[1], parts[0], parts[1]);
             // A natural dip shallower than a cell leaves no column over air (the small cottage's footprint finds none deeper).
-            if (broken || dip > kCellSize) { EXPECT_GT(left[0], 0); natural += broken ? 0 : 1; }
+            if (broken || dip > kCellSize) { EXPECT_GT(left[0], 0); natural += broken ? 0 : 1; } // (a slit under a part counts)
             EXPECT_EQ(left[1], 0);
         }
     }
