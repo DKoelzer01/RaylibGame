@@ -134,6 +134,7 @@ const char* Skills_StatName(const std::string& stat) {
         { "grounded_light_dmg", "Grounded light attack damage" }, { "no_block", "No blocking" },
         { "no_parry", "No parrying" }, { "no_dodge_roll", "No dodge-roll" }, { "no_sprint", "No sprinting" },
         { "no_charge_heavy", "No heavy charge" },
+        { "riposte_window", "Riposte window" }, { "riposte_bonus", "Riposte hit damage" },
     };
     for (const auto& n : kNames) if (stat == n.id) return n.name;
     return stat.c_str();
@@ -792,7 +793,8 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
         // (#3433) keystone hooks
         "parry_refund", "bleed_on_hit", "poison_on_knife", "free_melee_stamina",
         "backhit_crit", "light_stagger_immune", "low_health_dmg", "not_low_health_dmg", "half_health_dmg", "armoured_dmg",
-        "front_dmg", "blades_crit_chance", "polearms_crit_dmg", "after_dodge_dmg", "grounded_light_dmg" };
+        "front_dmg", "blades_crit_chance", "polearms_crit_dmg", "after_dodge_dmg", "grounded_light_dmg",
+        "riposte_window", "riposte_bonus" };
     for (const PerkDef& p : Skills_Perks()) {
         withTree.insert(p.skill);
         for (const auto& [stat, per] : p.effects) EXPECT_TRUE(kRead.count(stat)) << p.id << ": " << stat << " is read nowhere";
@@ -806,9 +808,10 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
     ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
-    ASSERT_EQ(Skills_Synergies().size(), 3u);
+    ASSERT_EQ(Skills_Synergies().size(), 4u);
     const struct { const char* a; const char* b; const char* stat; double on; } rows[] = {
-        { "polearms", "shields", "polearms_poise", 1.15 }, { "blunt", "armour", "armour_load", 0.90 }, { "knives_unarmed", "thrown", "thrown_damage", 1.08 } };
+        { "polearms", "shields", "polearms_poise", 1.15 }, { "blunt", "armour", "armour_load", 0.90 }, { "knives_unarmed", "thrown", "thrown_damage", 1.08 },
+        { "blades", "shields", "riposte_bonus", 1.25 } };
     const auto to = [](int level) { double t = 0.0; for (int k = 1; k <= level; ++k) t += Skills_XpForLevel(k); return t; };
     for (const auto& row : rows) {
         SkillState s;
