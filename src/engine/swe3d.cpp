@@ -1,4 +1,7 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include "swe3d.h"
 #include "swe_div.h"
 
@@ -535,6 +538,45 @@ int Cells::awakeRows() const {
     return n;
 }
 
+// (#6504) DIAG, never merge: energy of the box per substep against head x volume let in through its ports.
+void Cells::diag6504(int phase) {
+    if (!std::getenv("D6504E")) return;
+    double E = 0, comp = 0, kin = 0, over = 0, top = 0, vmaxs = 0, hmax = 0;
+    for (int k = 0; k < cfg.nz; ++k)
+        for (int j = 0; j < cfg.ny; ++j)
+            for (int i = 0; i < cfg.nx; ++i) {
+                const size_t c = idx(i, j, k);
+                if (sol[c] || f[c] <= 0) continue;
+                const double fm = f[c] * 1e-6, cc = capAt(c) * 1e-6, z = (floorUm(k) + shareAt(c)) * 1e-6;
+                const double o = std::max(0.0, fm - cc);
+                double v2 = 0;
+                for (int a = 0; a < 3; ++a) { const double v = (double)p[a][c] / f[c] * 1e-9; v2 += v * v; }
+                const double ck = 0.5 * cfg.slotK * o * o, kk = fm * v2 / 19.62;
+                E += fm * (z + 0.5 * std::min(fm, cc)) + o * cc * 0.5 + ck + kk;
+                comp += ck; kin += kk; over += o;
+                if (fm > 0.05) { top = std::max(top, z + std::min(fm, cc)); vmaxs = std::max(vmaxs, std::sqrt(v2)); }
+                if (sup[c]) hmax = std::max(hmax, H[c] * 1e-6);
+            }
+    if (phase == 0) { d6504E0 = E; return; }
+    d6504dE += E - d6504E0;
+    for (const Port& pt : ports) {
+        if (pt.lastIn == 0) continue;
+        const External& e = exts[pt.ext];
+        const double in = pt.lastIn * 1e-6, vx = e.vel[0] * 1e-9, vy = e.vel[1] * 1e-9;
+        const double hd = e.head * 1e-6 + (vx * vx + vy * vy) / 19.62;
+        d6504Sup += in * hd;
+        d6504V += in;
+        if (in > 0) { d6504Vin += in; d6504Head = std::max(d6504Head, hd); }
+    }
+    if (simUs / 25000 != d6504Tick) {
+        d6504Tick = simUs / 25000;
+        printf("D6504E box %p t %lld ports %d | tick dE %.0f supply %.0f | cum dE %.0f supply %.0f netV %.1f inV %.1f | E %.0f comp %.0f kin %.0f overV %.1f | top %.2f Hmax %.2f portHead %.2f vmax %.1f\n",
+               (const void*)this, (long long)d6504Tick, (int)ports.size(), d6504dE - d6504dEp, d6504Sup - d6504Supp,
+               d6504dE, d6504Sup, d6504V, d6504Vin, E, comp, kin, over, top, hmax, d6504Head, vmaxs);
+        d6504dEp = d6504dE; d6504Supp = d6504Sup;
+    }
+}
+
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
     curDtUs = dtUs;
@@ -548,6 +590,7 @@ void Cells::substep(int64_t dtUs) {
         if (on) proc.push_back(j);
     }
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
+    diag6504(0);
     { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
     { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
     serialExternalLimits();
@@ -563,6 +606,7 @@ void Cells::substep(int64_t dtUs) {
     applySources();
     ++nSub;
     simUs += dtUs;
+    diag6504(1);
 }
 
 // Pass 1 (row j): support bottom-up, then heads top-down, per column of cells.

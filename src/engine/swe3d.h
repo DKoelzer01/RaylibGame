@@ -326,6 +326,9 @@ private:
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
+    void diag6504(int phase);
+    double d6504E0 = 0, d6504dE = 0, d6504dEp = 0, d6504Sup = 0, d6504Supp = 0, d6504V = 0, d6504Vin = 0, d6504Head = 0;
+    int64_t d6504Tick = 0;
     void passHeads(int j);
     void passFaces(int j);
     void passImpulse(int j);
