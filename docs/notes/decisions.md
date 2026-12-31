@@ -2604,3 +2604,41 @@ The user saw the pictures and clips and answered seven questions.
 - So terrain work no longer waits for the paused Claude terrain lane. It confirms the entry of 2026-12-28, 11:19 (local lanes do the full work, with a
   Claude review). The Claude review, the Planner's push and the judging of pictures by Claude stay.
 - Planner, revertible: the underground starts with an inventory and one design now. It still goes into the game after the new surface (2026-12-25).
+
+## Claude lanes back to full work, local lanes paused below 80 % usage (user, 2026-12-31, CST afternoon, given in the Infra session)
+
+- User, word for word: "The local lanes should be paused until usage is over 80%, unpause all other lanes to resume full work once I have rebooted".
+- So all Claude lanes (5 to 22) are active again, and the older pauses ("until the S0 default", "all others paused") are void. The local lanes 23 to 28
+  come back by a script of Infra's when weekly usage passes 80 %.
+- Lane cap 12 until 2027-01-03 00:00 CST (the user's word via Infra), then 8 again by itself. S0 and performance stay first.
+
+## Deep water under lakes: cubes with a coarse solve, no tall cell (Planner, revertible, 2026-12-31, #6504, #5887)
+
+- Carries out the user's ruling of 2026-12-27, 14:05 (fixed at every depth). Replaces the design of one tall cell per box column.
+- The tall cell is dropped: in its deciding test it missed the lines fixed before (splash 3.2 to 3.5 m against 3 m, room fill at 2 s 7.7 to 9.2 %
+  off against 5 %) and it was slower than cubes at 30 m and at 90 m of water. Record: branch `diag/s0-c-tall-5887`. Don't restart it.
+- The way: full cubes plus a coarse solve. Pressure on the box top and 2 m cubes are out for now.
+- The height limit of the water follows from the height of the region, not from a fixed 30 or 90 m, and goes in with the coarse solver or after it.
+- A dig always gets its water box, past 20,000 cells if needed. The water there may run slower than real time; the frame does not wait for it.
+  No opening stays shut because of a limit.
+- Every step is its own PR behind a switch that is off. If the coarse solver stays more than 1.5 x slower than today's on mine 42 after its one
+  round of speeding up, it ends in this form and the way is decided again.
+
+## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
+
+- The check for goods that the prompt does not show flags a training row and holds none: all 16 rows it held out of 1031 were false alarms.
+- The trader's stock is not added to prompts for this. Whoever reads rows for quality gets the whole prompt, goods lines included.
+
+## In-game LLM: the daily cap is shared by the players who talk (Planner, revertible, 2026-12-31, #3214, #6694)
+
+- Cap per game day for decisions and scenes = base / max(1, players who are talking).
+- The game does not use the LLM scheduler yet. Moving it there is #6694 and comes after the trader path; until then #3214 has no effect in play.
+
+## Ground after a load and after large edits (Planner, revertible, 2026-12-31, #5668, #6170)
+
+- #5668 (grey ground after a load): while a wanted piece of ground is not ready, its parent is drawn whole, and ready pieces under it are hidden until
+  all are ready; then they swap in one frame. No partial tiles, no shader change.
+- Only where nothing is drawn yet: ground that is kept from the last frame wins, so walking and edits look as before. A drawn parent is kept by
+  the retention that exists, not by a second set of rules.
+- #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
+  small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
