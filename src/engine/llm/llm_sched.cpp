@@ -851,6 +851,23 @@ TEST_F(LlmSchedTest, OnlyHeldReturnsFalse) {
     s.SetFrameMs(5.0); std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
     ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk);
 }
+TEST_F(LlmSchedTest, TargetZeroChangesNothing) {
+    LlmSched s(model, kLlmPathRef); s.SetFrameMs(99.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 3; s.Submit(r);
+    std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk); EXPECT_EQ(res[0].tokens.size(), 2u);
+}
+TEST_F(LlmSchedTest, HeldRequestCancelledAndTimesOut) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 2;
+    LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    const uint64_t id = s.Submit(r); s.Cancel(id); s.StepOnce();
+    std::vector<LlmSchedResult> t; ASSERT_TRUE(s.Drain(&t)); ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0].id, id); EXPECT_EQ(t[0].status, kSchedCancelled);
+    LlmSched s2(model, kLlmPathRef, o); s2.SetFrameMs(20.0); r.deadlineSec = 1e-9;
+    const uint64_t dead = s2.Submit(r); s2.StepOnce();
+    std::vector<LlmSchedResult> t2; ASSERT_TRUE(s2.Drain(&t2)); ASSERT_EQ(t2.size(), 1u);
+    EXPECT_EQ(t2[0].id, dead); EXPECT_EQ(t2[0].status, kSchedTimedOut);
+}
 TEST_F(LlmSchedTest, HeartbeatFailover) {
     {
         LlmSchedOptions o;
