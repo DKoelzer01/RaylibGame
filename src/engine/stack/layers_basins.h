@@ -547,7 +547,7 @@ inline BasinStats SolveBasins(const Parent& p, const std::function<bool(int32_t)
                         }
                 },
                 [&](int32_t o) { return std::pair<int64_t, int64_t>{ s.height->sample((a + o % W) * c, (b + o / W) * c), (b + o / W) * (worldX / c + 1) + a + o % W }; },
-                [&](const std::vector<int32_t>& nodes, int32_t) {
+                [&](const std::vector<int32_t>& nodes) {
                     int x0 = W, x1 = 0, y0 = D, y1 = 0;
                     for (const int32_t n : nodes) { x0 = std::min(x0, n % W); x1 = std::max(x1, n % W); y0 = std::min(y0, n / W); y1 = std::max(y1, n / W); }
                     st.span = std::max(st.span, std::max(x1 - x0, y1 - y0) * c);
