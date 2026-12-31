@@ -142,18 +142,41 @@ public:
         return out;
     }
     // How far shale faces between water and flood went back, m, on one bank of one place: the mean over the heights that start in shale.
-    double back(int k, bool rightBank) const {
+    // `whole`: written after the first run. Where a low hump before the bank is gone altogether, the plain measure runs on to the bank
+    // behind it (up to 18 m at the bend); `whole` stops where the first rock ended at the start, so it gives what really went.
+    double back(int k, bool rightBank, bool whole = false) const {
         const Place& t = rv.line[k]; const double wx = (rightBank ? t.uy : -t.uy) / 1024.0, wy = (rightBank ? -t.ux : t.ux) / 1024.0; double sum = 0; int n = 0;
         for (int64_t Z = FloorDiv(t.level, CELL) + 1; Z * CELL <= t.flood(s); ++Z) {
             double a = -1, b = -1;
             for (double q = 0; q < 40 && b < 0; q += 0.1) {
                 const int64_t X = (int64_t)std::lround((t.p.x / 1000.0 + wx * q) * 2), Y = (int64_t)std::lround((t.p.y / 1000.0 + wy * q) * 2);
                 if (a < 0 && high[col(X, Y)] > Z * CELL) { if (gr.code(gr.column(X, Y), Z * CELL) != SHALE) break; a = q; }
-                if (a >= 0 && rock(X, Y, Z)) b = q;
+                if (a >= 0 && (rock(X, Y, Z) || (whole && high[col(X, Y)] <= Z * CELL))) b = q;
             }
             if (a >= 0) { sum += (b < 0 ? 40 : b) - a; ++n; }
         }
         return n ? sum / n : -1;
+    }
+    // The first rock at one height on the way out from the river's middle, m; -1: none within 40 m
+    double face(int k, bool rightBank, int64_t Z, bool now) const {
+        const Place& t = rv.line[k]; const double wx = (rightBank ? t.uy : -t.uy) / 1024.0, wy = (rightBank ? -t.ux : t.ux) / 1024.0;
+        for (double q = 0; q < 40; q += 0.1) { const int64_t X = (int64_t)std::lround((t.p.x / 1000.0 + wx * q) * 2), Y = (int64_t)std::lround((t.p.y / 1000.0 + wy * q) * 2); if (now ? rock(X, Y, Z) : high[col(X, Y)] > Z * CELL) return q; }
+        return -1;
+    }
+    uint8_t codeAt(int k, bool rightBank, double q, int64_t Z) const { const Place& t = rv.line[k]; const double s = rightBank ? q : -q; return gr.code(gr.column(std::lround((t.p.x / 1000.0 + t.uy / 1024.0 * s) * 2), std::lround((t.p.y / 1000.0 - t.ux / 1024.0 * s) * 2)), Z * CELL); }
+    // Where harder rock lies on shale in the bank between water and flood, metres: how far the shale's top went back, how far the
+    // rock over it, how far that stands out now, and how far over a floor 1 m lower. False: no such contact.
+    bool ledge(int k, bool rightBank, std::array<double, 4>& o) const {
+        const Place& t = rv.line[k];
+        for (int64_t Z = FloorDiv(t.level, CELL) + 1; Z * CELL <= t.flood(s); ++Z) {
+            const double a = face(k, rightBank, Z, false), h = face(k, rightBank, Z + 1, false);
+            if (a < 0 || h < 0 || codeAt(k, rightBank, a + 0.5, Z) != SHALE || codeAt(k, rightBank, h + 0.5, Z + 1) == SHALE) continue;
+            const double b = face(k, rightBank, Z, true), g = face(k, rightBank, Z + 1, true), c = face(k, rightBank, Z - 1, true);
+            if (b < 0 || g < 0 || c < 0 || b - a > 6 || g - h > 6) return false; // or a hump that is gone: the next rock is another
+            o = { b - a, g - h, b - g, c - g };
+            return true;
+        }
+        return false;
     }
 };
 
@@ -194,6 +217,8 @@ public:
     double rock(const V3& p) const { // m, > 0 inside, held in half a metre
         if (!bricks(p[0], p[1])) return std::clamp(ground(p[0], p[1]) - p[2], -.5, .5);
         const double a = p[0] * 2, b = p[1] * 2, c = p[2] * 2; const int64_t i = (int64_t)std::floor(a), j = (int64_t)std::floor(b), k = (int64_t)std::floor(c); double sum = 0;
+        bool stored = false; for (int q = 0; q < 8 && !stored; ++q) stored = l.at.count({ (int32_t)FloorDiv(i + (q & 1), 8), (int32_t)FloorDiv(j + (q >> 1 & 1), 8), (int32_t)FloorDiv(k + (q >> 2), 8) }) > 0;
+        if (!stored) return std::clamp(ground(p[0], p[1]) - p[2], -.5, .5); // no brick at any corner: the ground itself, as in the before picture
         for (int q = 0; q < 8; ++q) sum += l.dist(i + (q & 1), j + (q >> 1 & 1), k + (q >> 2)) * (q & 1 ? a - i : 1 - a + i) * (q & 2 ? b - j : 1 - b + j) * (q & 4 ? c - k : 1 - c + k);
         return sum / 16;
     }

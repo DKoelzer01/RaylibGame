@@ -160,17 +160,30 @@ TEST(Rock3d, Site) {
         for (int k = rv.first; k <= rv.last; ++k) { const double d = after.back(k, side); if (d < 0) continue; a += d; a2 += d * d; ++n; if ((k - rv.first) % 5 == 0) row += TextFormat(" %.1f", d); }
         if (n) printf("R3 %s shale between water and flood, %s bank: went back %.2f m, spread %.2f, on %d places; every 5 m:%s\n", site->name, Side(side), a / n, std::sqrt(std::max(0.0, a2 / n - a * a / n / n)), n, row.c_str());
     }
+    int other[2] = { -1, -1 }; // per bank: where the roof stands out furthest
+    for (int side = 0; side < 2; ++side) {
+        std::array<double, 4> o{}, sum{}; int n = 0; double far = -1e9; std::string row;
+        for (int k = rv.first; k <= rv.last; ++k) if (after.ledge(k, side, o)) {
+            ++n; for (int q = 0; q < 4; ++q) sum[(size_t)q] += o[(size_t)q];
+            if (o[2] > far) { far = o[2]; other[side] = k; }
+            if ((k - rv.first) % 10 == 0) row += TextFormat(" [%d: %.1f %.1f %.1f %.1f]", k - rv.first, o[0], o[1], o[2], o[3]);
+        }
+        if (n) printf("R3 %s ledge, %s bank, %d places: shale's top went back %.2f, the rock over it %.2f, that stands out %.2f, over a floor 1 m lower %.2f m (means); most out %.1f at metre %d; every 10 m:%s\n", site->name, Side(side), n, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, far, other[side] - rv.first, row.c_str());
+    }
     if (isBend) {
-        auto ratio = [&](const Look& l) {
+        auto ratio = [&](const Look& l, bool whole) {
         double o = 0, i = 0; int no = 0, ni = 0;
-        for (int k = rv.first; k <= rv.last; ++k) { const int r = rv.line[k].rate; if (std::abs(r) * 3 < 1024) continue; const double a = l.back(k, r > 0), c = l.back(k, r < 0); if (a >= 0) { o += a; ++no; } if (c >= 0) { i += c; ++ni; } }
+        for (int k = rv.first; k <= rv.last; ++k) { const int r = rv.line[k].rate; if (std::abs(r) * 3 < 1024) continue; const double a = l.back(k, r > 0, whole), c = l.back(k, r < 0, whole); if (a >= 0) { o += a; ++no; } if (c >= 0) { i += c; ++ni; } }
         return std::array<double, 5>{ no ? o / no : 0, (double)no, ni ? i / ni : 0, (double)ni, no && ni && i > 0 ? o / no / (i / ni) : 0 };
         };
         River flat = rv; for (Place& p : flat.line) p.rate = 0; // the control: the same bend, B = 1 on both banks; places and sides stay the bend's
         const Built even = Build(gr, flat, s, all, s.rounds); const Look level(gr, rv, s, all, even);
-        const auto x = ratio(after), y = ratio(level);
+        for (int whole = 0; whole < 2; ++whole) {
+        const auto x = ratio(after, whole), y = ratio(level, whole);
+        printf("R3 bend measure: %s\n", whole ? "second, added after the first run (stops where the first rock ended)" : "first, as fixed before the run");
         printf("R3 bend |rate| >= 1/3: outer %.2f m (%.0f places), inner %.2f m (%.0f places), ratio %.2f (line 1.4)\n", x[0], x[1], x[2], x[3], x[4]);
         printf("R3 bend control, rate = 0, same places: outer %.2f m (%.0f), inner %.2f m (%.0f), ratio %.2f (line: under 1.1)\n", y[0], y[1], y[2], y[3], y[4]);
+        }
     }
 
     Ground single = gr; single.oneRock = true; const Built c = Build(single, rv, s, all, s.rounds); const Look one(single, rv, s, all, c); double deepOne = 0;
@@ -217,7 +230,20 @@ TEST(Rock3d, Site) {
         c2.caption({ TextFormat("%s, CUT AT RIVER METRE %d, LOOKING DOWNSTREAM, RIGHT BANK AT THE RIGHT: %s", site->name, k - rv.first, q == 0 ? "BEFORE" : q == 1 ? "AFTER" : "ONE HARDNESS"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD. PINK HATCH: ROCK THAT WENT", "GREY-BLUE SHALE, TAN SANDSTONE, PALE LIMESTONE. FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
         stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb); cuts.push_back(c2);
     }
-    for (const auto& [v, kind] : { std::pair{ &views, "" }, std::pair{ &cuts, "-cut" } }) { // before and after side by side, same scale
+    std::vector<Pic> along, cuts2; // down the river from over its middle, and a cut at the other bank's furthest ledge
+    const Place &from = rv.line[std::max(0, rv.first - 12)], &ahead = rv.line[rv.first + m / 2]; const int k2 = other[1 - side];
+    for (int q = 0; q < 2; ++q) {
+        const Eye e{ { from.p.x / 1000.0, from.p.y / 1000.0, from.level / 1000.0 + 5 }, { ahead.p.x / 1000.0, ahead.p.y / 1000.0, ahead.level / 1000.0 + 2 }, 80 };
+        Pic a = Rays(*looks[q], light, foot).shoot(e, 1280, 760, 8);
+        a.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), "DOWN THE RIVER FROM 5 M OVER THE WATER, 12 M ABOVE THE SITE. SOIL AND BED STRIPES ARE PAINT", "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
+        along.push_back(a);
+        if (k2 < 0) continue;
+        Pic c2 = Section(*looks[q], k2, 32, 4, 14);
+        c2.caption({ TextFormat("%s, CUT AT RIVER METRE %d, LOOKING DOWNSTREAM, RIGHT BANK AT THE RIGHT: %s", site->name, k2 - rv.first, q ? "AFTER" : "BEFORE"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD. PINK HATCH: ROCK THAT WENT", "GREY-BLUE SHALE, TAN SANDSTONE, PALE LIMESTONE. FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
+        cuts2.push_back(c2);
+    }
+    for (const auto& [v, kind] : { std::pair{ &views, "" }, std::pair{ &cuts, "-cut" }, std::pair{ &along, "-along" }, std::pair{ &cuts2, "-cut2" } }) { // before and after side by side, same scale
+        if (v->size() < 2) continue;
         const Pic &a = (*v)[0], &c2 = (*v)[1]; Pic j(a.w * 2 + 8, a.h);
         for (int y = 0; y < a.h; ++y) { std::copy_n(&a.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[(size_t)y * j.w * 3]); std::copy_n(&c2.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[((size_t)y * j.w + a.w + 8) * 3]); }
         stack::WritePng(out + "/" + name + kind + "-pair.png", j.w, j.h, j.rgb);
