@@ -1811,6 +1811,22 @@ TEST(Stack, Tool) {
     }
 }
 
+TEST(Stack, KarstSeaFloorTableNotBelowZero) {
+    // Sea floor at -50 m beside land: a holder's level is h + lake, and the sea's lake is 0, so without
+    // the clamp the table would seed at the sea floor and stay below zero on land. Land must be >= 0.
+    KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
+    const size_t n = 3;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[0] = -50000; // sea floor
+    g.down.assign(n, -1);
+    const KarstResult r = BuildKarst(g);
+    EXPECT_EQ(r.table[0], 0);
+    EXPECT_GE(r.table[1], 0);
+    EXPECT_GE(r.table[2], 0);
+}
+
 TEST(Stack, KarstBalanceAndTableRule) {
     KarstGrid g; g.w = 7; g.d = 7; g.cell = 25;
     const size_t n = 49;

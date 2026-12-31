@@ -64,7 +64,8 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     r.table.assign(n, kUnreached);
     using Node = std::pair<int64_t, size_t>; // (table value, cell), lowest first
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
-    for (size_t c = 0; c < n; ++c) if (holder[c]) { r.table[c] = g.h[c] + g.lake[c]; pq.push({r.table[c], c}); }
+    // Sea holders: lake is 0, so h + lake would seed at the sea floor; the table starts at 0 there.
+    for (size_t c = 0; c < n; ++c) if (holder[c]) { r.table[c] = std::max(0, g.h[c] + g.lake[c]); pq.push({r.table[c], c}); }
     std::vector<char> done(n, 0);
     while (!pq.empty()) {
         const auto [val, c] = pq.top(); pq.pop();
@@ -79,11 +80,11 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             const int rise = RockSoluble(g.col[t], g.h[t] - 10000) >= 500 ? s.riseSol : s.rise; // mm/m, as under25
             int64_t cand = val + (int64_t)rise * distM(dx, dy);
             cand = std::max<int64_t>(cand, (int64_t)g.h[t] - s.deepMm);
-            cand = std::min<int64_t>(cand, (int64_t)g.h[t] + g.lake[t]);
+            cand = std::min<int64_t>(cand, std::max<int64_t>(0, (int64_t)g.h[t] + g.lake[t])); // sea cap: 0, not the sea floor
             if (cand < r.table[t]) { r.table[t] = (int32_t)cand; pq.push({cand, t}); }
         }
     }
-    auto solubleAtTable = [&](size_t c) { return RockSoluble(g.col[c], r.table[c] >= kUnreached ? g.h[c] : r.table[c]) >= 500; };
+    auto solubleAtTable = [&](size_t c) { return RockSoluble(g.col[c], r.table[c] >= kUnreached ? g.h[c] : std::min(r.table[c], g.h[c])) >= 500; };
     std::vector<char> soluble(n);
     for (size_t c = 0; c < n; ++c) { soluble[c] = solubleAtTable(c); if (soluble[c]) ++r.solubleNodes; }
 
