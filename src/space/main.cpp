@@ -15634,7 +15634,7 @@ int main(int argc, char** argv)
         Diag5439::DrawEnd();
         if (Diag5439::armed && !Diag5439::done) { // (#5439 diag only) summary once no plot has a dirty key left
             bool clean = true;
-            for (auto& obj : world.objects) { auto* b = dynamic_cast<Planetoid*>(obj.get()); if (b && b->plots) for (auto& p : b->plots->plots) if (!p->dirtyKeys.empty()) clean = false; }
+            for (auto& obj : world.objects) { auto* b = dynamic_cast<Planetoid*>(obj.get()); if (b && b->plots) for (auto& p : b->plots->plots) if (p->dirtySectionCount() > 0) clean = false; }
             if (clean) Diag5439::PrintSummary();
         }
         gInFrame = false;
