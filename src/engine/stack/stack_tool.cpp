@@ -305,6 +305,420 @@ TEST(Stack, QuickRockAsRockHard) {
     EXPECT_EQ(differ, 0u); EXPECT_GT(quick, 100000u);
 }
 
+// (#2516 detail trial, step 1) The mask: a 10 m step over 6 m is marked on a hard bed, not on a soft one, and flat
+// ground is not marked at all.
+TEST(Stack, DetailMaskSteepHardOnly) {
+    auto run = [](int32_t granite, int32_t low) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = i >= 5 ? low + 10000 : low;
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), granite); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto hard = run(20000, 100000); // granite core: RockHard 1000 at any height here
+    EXPECT_EQ(hard[2 * 5 + 2], 1); // on the step
+    EXPECT_EQ(hard[2 * 5 + 0], 0); // flat ground
+    int32_t softH = -1; // a height on a soft bed, 10 m above the flat ground of the run
+    for (int32_t h = 10000; h < 640000; h += 1000) if (RockHard(Column{ 0, 0, 0, 0, 0 }, h, 2) <= WEAK_HARD) { softH = h; break; }
+    ASSERT_GE(softH, 0);
+    const auto soft = run(0, softH - 10000);
+    EXPECT_EQ(soft[2 * 5 + 2], 0); // the same step on a soft bed
+    EXPECT_EQ(soft[2 * 5 + 0], 0);
+}
+
+// (#2516, board 15411) A slope of 0.9 on a hard bed is marked along x and at 45 degrees; 0.6 at 45 degrees is not.
+// The fall is per axis, so the diagonal is measured by its true fall, not by 0.71 of it on each axis.
+TEST(Stack, DetailMaskDiagonalSlope) {
+    auto run = [](int perNode, bool diagonal) {
+        const int H = 3, S = 11, W = 5;
+        std::vector<int32_t> h((size_t)S * S), col((size_t)S * S, 0);
+        std::vector<int32_t> outs[3];
+        for (int q = 0; q < 3; ++q) outs[q].assign((size_t)W * W, -1);
+        for (int j = 0; j < S; ++j)
+            for (int i = 0; i < S; ++i) h[(size_t)j * S + i] = 100000 + perNode * (diagonal ? i + j : i);
+        std::vector<const int32_t*> inputs{ h.data() };
+        for (int k = 0; k < kColumnFields; ++k) { if (k == 1) std::fill(col.begin(), col.end(), 20000); inputs.push_back(col.data()); }
+        int32_t set[3] = { 700, 1000, 1400 };
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 2; t.stride = S; t.set = set; t.inputs = inputs;
+        t.outputs = { outs[0].data(), outs[1].data(), outs[2].data() };
+        DetailMask(t);
+        return outs[0];
+    };
+    const auto alongX = run(1800, false); // 0.9 per node along x
+    const auto diag09 = run(1273, true);  // 0.9 at 45 degrees: 0.636 per axis
+    const auto diag06 = run(849, true);   // 0.6 at 45 degrees: 0.424 per axis
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(alongX[(size_t)j * 5 + i], 1) << "x " << i << " " << j;
+            EXPECT_EQ(diag09[(size_t)j * 5 + i], 1) << "diag 0.9 " << i << " " << j;
+            EXPECT_EQ(diag06[(size_t)j * 5 + i], 0) << "diag 0.6 " << i << " " << j;
+        }
+}
+
+// (#2516 step 2, step 1) SurfMove with forced offsets: wet kinds keep h in both directions; bounds limit downward
+// offsets only, and a node already under its bound is never lowered further nor lifted by the bound.
+TEST(Stack, SurfMoveGuards) {
+    for (int32_t off : { -1000, -300, 300, 1000 }) {
+        EXPECT_EQ(SurfMove(100000, off, true, 1), 100000) << "wet " << off;
+        EXPECT_EQ(SurfMove(100, off, true, 1), 100) << "wet low " << off;
+    }
+    // Dry bank node: neighbour's level 100000; a node 200 mm under it stays on downward offsets, moves up by its offset.
+    EXPECT_EQ(SurfMove(99800, -1000, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, -300, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, 300, false, 100000), 100100);
+    EXPECT_EQ(SurfMove(99800, 1000, false, 100000), 100800);
+    EXPECT_EQ(SurfMove(99800, 0, false, 100000), 99800);
+    // Same for a node under gaphi + 500.
+    EXPECT_EQ(SurfMove(99800, -1000, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, -300, false, 100000), 99800);
+    EXPECT_EQ(SurfMove(99800, 300, false, 100000), 100100);
+    EXPECT_EQ(SurfMove(99800, 1000, false, 100000), 100800);
+    // Free dry node really moves by the offset (bound 1 mm, never below).
+    EXPECT_EQ(SurfMove(100000, -300, false, 1), 99700);
+    EXPECT_EQ(SurfMove(100000, 300, false, 1), 100300);
+    EXPECT_EQ(SurfMove(100, -300, false, 1), 1); // sea-floor bound
+    EXPECT_EQ(SurfMove(300, -200, false, 1), 100); // no cavity: no gaphi bound
+}
+
+// (#2516 step 2, step 1) --surf off is the same stack as pre-step-2 head 126e89a7c: hashes recorded on
+// local/2516-diag (log 20261230-143216-s3-local_2516-diag), both paths, both trial places.
+TEST(Stack, SurfOffIsSameBytes) {
+    const struct { uint64_t seed; int64_t x, y; uint64_t erode, drawn; } places[] = {
+        { 7, 18760, 8760, 0xad497ceb401efc40ull, 0x5e8b1d203e5aa171ull },
+        { 2024, 5458, 15074, 0xc9524942f09ef4adull, 0x89577613b3d4b205ull },
+    };
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepFine = ExtraOn().fine, keepSurf = ExtraOn().surf;
+    ExtraOn().course = true; ExtraOn().fine = false; ExtraOn().surf = false;
+    for (const auto& p : places)
+        for (bool erode : { true, false }) {
+            ExtraOn().erode = erode;
+            Config c; c.world = { p.x - 2000, p.y - 2000, p.x + 2500, p.y + 2500 };
+            c.area = { p.x, p.y, p.x + 500, p.y + 500 }; c.tile = 128; c.threads = 1; c.seed = p.seed;
+            const Result r = stack::Run(ThinStack(), c);
+            ASSERT_TRUE(r.ok) << r.error;
+            EXPECT_EQ(HashIn(r.at("height"), c.area), erode ? p.erode : p.drawn) << "seed " << p.seed << " erode " << erode;
+        }
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().fine = keepFine; ExtraOn().surf = keepSurf;
+}
+
+namespace {
+// Tiles (a) erode + course and (b) drawn with --course and creek on, for the surf tests.
+struct SurfTile { bool erode; };
+Config SurfConfig() {
+    Config c; c.world = { 0, 0, 8000, 8000 }; c.area = { 2000, 2000, 6000, 6000 }; c.tile = 128; c.threads = 1; c.seed = 42;
+    return c;
+}
+void SetSurfFlags(bool erode, bool course, bool creek) {
+    ExtraOn().erode = erode; ExtraOn().course = course; ExtraOn().creek = creek; ExtraOn().fine = false;
+    ExtraOn().weather = false; ExtraOn().rock3d = false; ExtraOn().detail = false; ExtraOn().surf = true;
+}
+std::vector<Layer> SurfList(int amplitude, int smooth) {
+    std::vector<Layer> list = ThinStack();
+    for (Layer& l : list) if (l.name == "surf2") { l.settings[0].value = amplitude; l.smooth = smooth; }
+    return list;
+}
+} // namespace
+
+// (#2516 step 2, step 1) At amplitude 0, on both tiles, every 2 m node of surf2.height equals sample() of the
+// surf-off stack's final height at the same place, exact; wet nodes counted. Red proof: smooth = 1 differs.
+TEST(Stack, SurfZeroOffsetReadsSameHeight) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek, keepSurf = ExtraOn().surf;
+    for (bool erode : { true, false }) {
+        SetSurfFlags(erode, true, true);
+        // Tile 256: rects are tile-rounded, so surf-on and surf-off runs land on the same rects (at 128 the
+        // surf-on run's rects grow by one tile and gully10's output moves with its rect).
+        Config cfg = SurfConfig(); cfg.tile = 256;
+        const Result off = stack::Run(SurfList(0, 0), cfg); // surf appended, but amplitude 0 and smooth 0
+        // The surf-off ground: same list without surf2.
+        std::vector<Layer> noSurf;
+        for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+        const Result plain = stack::Run(noSurf, cfg);
+        ASSERT_TRUE(off.ok && plain.ok) << off.error << plain.error;
+        const Field& surf = off.fields.at("surf2.height");
+        const Field& ground = plain.at("height");
+        int diffs = 0, wet = 0;
+        for (int64_t j = 0; j < surf.h; ++j)
+            for (int64_t i = 0; i < surf.w; ++i) {
+                const int32_t got = surf.at(surf.i0 + i, surf.j0 + j);
+                if (got != ground.sample((surf.i0 + i) * 2, (surf.j0 + j) * 2)) ++diffs;
+                const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+                if (got <= 0 || (plain.newest.count("lake") && plain.at("lake").sample(x, y) >= 500) ||
+                    (plain.newest.count("water") && plain.at("water").sample(x, y) < 0) ||
+                    (plain.newest.count("creek") && plain.at("creek").sample(x, y) < 0)) ++wet;
+            }
+        printf("SURFZERO erode=%d diffs=%d wet=%d nodes=%lld\n", (int)erode, diffs, wet, (long long)(surf.w * surf.h));
+        EXPECT_EQ(diffs, 0) << "erode " << erode;
+        EXPECT_GT(wet, 0) << "erode " << erode;
+        // Red proof: with smooth = 1 the same comparison must differ.
+        const Result spline = stack::Run(SurfList(0, 1), cfg);
+        ASSERT_TRUE(spline.ok) << spline.error;
+        const Field& sh = spline.fields.at("surf2.height");
+        int sd = 0;
+        for (int64_t j = 0; j < sh.h; ++j)
+            for (int64_t i = 0; i < sh.w; ++i)
+                if (sh.at(sh.i0 + i, sh.j0 + j) != ground.sample((sh.i0 + i) * 2, (sh.j0 + j) * 2)) ++sd;
+        printf("SURFZERO-RED erode=%d smooth1 diffs=%d\n", (int)erode, sd);
+        EXPECT_GT(sd, 0) << "erode " << erode;
+    }
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek; ExtraOn().surf = keepSurf;
+}
+
+// (#2516 step 2, step 1) --no-course stacks with --surf run and complete.
+TEST(Stack, SurfNoCourseRuns) {
+    const bool keepCourse = ExtraOn().course, keepSurf = ExtraOn().surf, keepErode = ExtraOn().erode;
+    ExtraOn().course = false; ExtraOn().surf = true; ExtraOn().erode = true;
+    const Result r = stack::Run(ThinStack(), SurfConfig());
+    ASSERT_TRUE(r.ok) << r.error;
+    EXPECT_TRUE(r.fields.count("surf2.height") != 0);
+    ExtraOn().course = keepCourse; ExtraOn().surf = keepSurf; ExtraOn().erode = keepErode;
+}
+
+// (#2516 step 2, step 2) Recipes by rock type.
+TEST(Stack, SurfRecipesByRock) {
+    const int32_t amp = 300;
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        Column col{}; col.fault = 4000; col.faultw = 0; // values that occur
+        std::set<int32_t> seen; bool neg = false, pos = false;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4) {
+                const int32_t o = SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp);
+                seen.insert(o);
+                neg |= o < 0; pos |= o > 0;
+                EXPECT_EQ(o % (amp / 4), 0) << "chunky block " << type;
+                EXPECT_LE(std::abs(o), amp / 2) << "chunky cap " << type;
+            }
+        EXPECT_GT(seen.size(), 2u) << "chunky variety " << type;
+        EXPECT_TRUE(neg && pos) << "chunky signs " << type;
+    }
+    for (Rock type : { kSandstone, kLimestone }) { // no height recipe: always 0
+        Column col{}; col.seq = 12345;
+        for (int64_t z = -20000; z <= 20000; z += 1000)
+            EXPECT_EQ(SurfOffset(type, (int32_t)z, col, 0, 0, 0, 42, amp), 0);
+    }
+    Column shale{}; // loose 0: no offset at all; loose scales the soft offset.
+    for (int64_t px = 0; px < 40; px += 4) EXPECT_EQ(SurfOffset(kShale, 100000, shale, 0, px * 2, 0, 42, amp), 0);
+    bool big = false;
+    for (int64_t py = 0; py < 40; py += 4)
+        for (int64_t px = 0; px < 40; px += 4) {
+            EXPECT_LE(std::abs(SurfOffset(kShale, 100000, shale, 500, px * 2, py * 2, 42, amp)), amp / 8);
+            big |= std::abs(SurfOffset(kShale, 100000, shale, 2000, px * 2, py * 2, 42, amp)) > amp / 8;
+        }
+    EXPECT_TRUE(big);
+}
+
+// (#2516 step 2) Chunky fault shape: fault is a signed distance, so the recipe must be symmetric in it, seam-free
+// across the whole -4000..4000 range, finer on broken rock than on quiet rock, and centred near zero.
+TEST(Stack, SurfChunkyFaultShape) {
+    const int32_t amp = 300;
+    auto off = [&](int32_t fault, int32_t faultw, int64_t px, int64_t py) {
+        Column col{}; col.fault = fault; col.faultw = faultw;
+        return SurfOffset(kGranite, 100000, col, 0, px * 2, py * 2, 42, amp);
+    };
+    for (int32_t d : { 50, 150, 1000 })
+        EXPECT_EQ(off(d, 1000, 10, 20), off(-d, 1000, 10, 20)) << "+d = -d at " << d;
+    // a) faultw 0: broken is 0 everywhere, so a line of nodes 2 m apart with fault running -4000..4000 must give
+    // exactly the offsets of fault = 4000, bit for bit.
+    for (int64_t px = 0; px <= 200; ++px)
+        for (int32_t f = -4000; f <= 4000; f += 250)
+            EXPECT_EQ(off(f, 0, px, 0), off(4000, 0, px, 0)) << "seam at fault " << f << " px " << px;
+    auto stepsAlong = [&](int32_t fault, int32_t faultw) { // value changes along 400 m
+        int steps = 0; int32_t prev = off(fault, faultw, 0, 0);
+        for (int64_t px = 1; px <= 200; ++px) {
+            const int32_t o = off(fault, faultw, px, 0);
+            if (o != prev) ++steps;
+            prev = o;
+        }
+        return steps;
+    };
+    EXPECT_GT(stepsAlong(0, 1000), stepsAlong(0, 0)) << "broken finer than quiet";
+    // d) mean over 200 x 200 nodes within amplitude / 20 of 0, per chunky type.
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        int64_t sum = 0, n = 0;
+        for (int64_t py = 0; py < 200; ++py)
+            for (int64_t px = 0; px < 200; ++px) {
+                Column col{}; col.fault = 4000; col.faultw = 0;
+                sum += SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp); ++n;
+            }
+        EXPECT_LE(std::abs(sum / n), amp / 20) << "mean near 0 for type " << type;
+    }
+}
+
+// d) chunky and shale offsets unchanged against bb55c4698: hash over a fixed set of nodes.
+TEST(Stack, SurfChunkyShaleUnchanged) {
+    const int32_t amp = 300;
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](int32_t o) { hash ^= (uint64_t)(o + 1000); hash *= 1099511628211ull; };
+    for (Rock type : { kGranite, kBasalt, kMarble }) {
+        Column col{}; col.fault = 4000; col.faultw = 0;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4)
+                mix(SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp));
+        col.fault = 0; col.faultw = 1000;
+        for (int64_t py = 0; py < 40; py += 4)
+            for (int64_t px = 0; px < 40; px += 4)
+                mix(SurfOffset(type, 100000, col, 0, px * 2, py * 2, 42, amp));
+    }
+    Column shale{};
+    for (int64_t py = 0; py < 40; py += 4)
+        for (int64_t px = 0; px < 40; px += 4) mix(SurfOffset(kShale, 100000, shale, 500, px * 2, py * 2, 42, amp));
+    EXPECT_EQ(hash, 3992292073366175594ull);
+}
+
+// (#2516, 15787) No bedded recipe: bedded ground is byte-equal with surf2 on and off; chunky ground is not.
+TEST(Stack, SurfBeddedGroundUnchanged) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek, keepSurf = ExtraOn().surf;
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig(); cfg.tile = 256; // same rects surf-on and surf-off
+    const Result on = stack::Run(SurfList(300, 0), cfg);
+    std::vector<Layer> noSurf;
+    for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+    const Result off = stack::Run(noSurf, cfg);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& surf = on.fields.at("surf2.height"), &type = on.fields.at("surf2.surf"), &ground = off.at("height");
+    int64_t bedded = 0, beddedDiff = 0, chunky = 0, chunkyDiff = 0, dryOther = 0, dryOtherDiff = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+            const int32_t t = type.at(surf.i0 + i, surf.j0 + j);
+            const bool diff = surf.at(surf.i0 + i, surf.j0 + j) != ground.sample(x, y);
+            if (t == 2 || t == 3) { ++bedded; beddedDiff += diff; }
+            else if (t == 0 || t == 1 || t == 4) { ++chunky; chunkyDiff += diff; }
+            else if (ground.sample(x, y) > 0) { ++dryOther; dryOtherDiff += diff; }
+        }
+    printf("SURFBEDDED bedded=%lld diff=%lld chunky=%lld diff=%lld dryOther=%lld diff=%lld\n",
+           (long long)bedded, (long long)beddedDiff, (long long)chunky, (long long)chunkyDiff,
+           (long long)dryOther, (long long)dryOtherDiff);
+    EXPECT_GT(bedded, 0);
+    EXPECT_EQ(beddedDiff, 0);
+    EXPECT_GT(chunkyDiff, 0);
+    EXPECT_GT(dryOtherDiff, 0);
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek; ExtraOn().surf = keepSurf;
+}
+
+// (#2516 step 2, step 2) One test, the same checks on tiles (a) erode + course and (b) drawn with --course and
+// creek on, plus (c) --rock3d on tile (a). Counts printed.
+TEST(Stack, SurfKeepsWetNodes) {
+    const bool keepErode = ExtraOn().erode, keepCourse = ExtraOn().course, keepCreek = ExtraOn().creek,
+               keepSurf = ExtraOn().surf, keepRock3d = ExtraOn().rock3d;
+    Config cfg = SurfConfig(); cfg.tile = 256; // same rects surf-on and surf-off
+    for (bool erode : { true, false }) {
+        SetSurfFlags(erode, true, true);
+        const Result on = stack::Run(SurfList(300, 0), cfg);
+        std::vector<Layer> noSurf;
+        for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+        const Result off = stack::Run(noSurf, cfg);
+        ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+        const Field& surf = on.fields.at("surf2.height"), &ground = off.at("height");
+        auto wetLevel = [&](const Field& f, int64_t x, int64_t y, int32_t& level) {
+            if (f.sample(x, y) <= 0) { level = f.sample(x, y); return true; }
+            if (off.newest.count("lake") && off.at("lake").sample(x, y) >= 500) { level = f.sample(x, y) + off.at("lake").sample(x, y); return true; }
+            if (off.newest.count("water") && off.at("water").sample(x, y) < 0) { level = f.sample(x, y) + off.at("deep").sample(x, y); return true; }
+            if (!erode && off.newest.count("creek") && off.at("creek").sample(x, y) < 0) { level = f.sample(x, y); return true; }
+            return false;
+        };
+        int movedWet = 0, movedDry = 0, movedDryWetNeighbour = 0, belowBound = 0, belowSea = 0;
+        int kindH = 0, kindLake = 0, kindWater = 0, kindCreek = 0;
+        for (int64_t j = 0; j < surf.h; ++j)
+            for (int64_t i = 0; i < surf.w; ++i) {
+                const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+                const int32_t before = ground.sample(x, y), after = surf.at(surf.i0 + i, surf.j0 + j);
+                int32_t level = 0;
+                if (wetLevel(ground, x, y, level)) {
+                    if (before <= 0) ++kindH;
+                    else if (off.newest.count("lake") && off.at("lake").sample(x, y) >= 500) ++kindLake;
+                    else if (off.newest.count("water") && off.at("water").sample(x, y) < 0) ++kindWater;
+                    else ++kindCreek;
+                    if (after != before) ++movedWet;
+                    continue;
+                }
+                if (after != before) {
+                    ++movedDry;
+                    int32_t bound = 1;
+                    bool hasWet = false;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (!dx && !dy) continue;
+                            int32_t nl = 0;
+                            if (wetLevel(ground, x + dx * 2, y + dy * 2, nl)) { hasWet = true; bound = std::max(bound, std::min(before, nl)); }
+                        }
+                    if (hasWet) ++movedDryWetNeighbour;
+                    if (after < bound) ++belowBound;
+                }
+                if (after < 1) ++belowSea;
+            }
+        printf("SURFWET erode=%d movedWet=%d movedDry=%d movedDryWetNeighbour=%d belowBound=%d belowSea=%d kinds h=%d lake=%d water=%d creek=%d\n",
+               (int)erode, movedWet, movedDry, movedDryWetNeighbour, belowBound, belowSea, kindH, kindLake, kindWater, kindCreek);
+        EXPECT_EQ(movedWet, 0) << "erode " << erode;
+        EXPECT_GT(movedDry, 0) << "erode " << erode;
+        EXPECT_GT(movedDryWetNeighbour, 0) << "erode " << erode;
+        EXPECT_EQ(belowBound, 0) << "erode " << erode;
+        EXPECT_EQ(belowSea, 0) << "erode " << erode;
+        EXPECT_GT(kindLake, 0) << "erode " << erode; // no h <= 0 (sea) nodes on this tile; that guard is SurfMoveGuards'
+        EXPECT_GT(kindWater, 0) << "erode " << erode;
+        if (!erode) EXPECT_GT(kindCreek, 0);
+    }
+    // (c) --rock3d on tile (a): cavity clearance, more than 0 nodes over a cavity.
+    SetSurfFlags(true, true, true); ExtraOn().rock3d = true;
+    const Result on = stack::Run(SurfList(300, 0), cfg);
+    ASSERT_TRUE(on.ok) << on.error;
+    const Field& surf = on.fields.at("surf2.height"), &gaphi = on.fields.at("rock3d2.gaphi"), &gaplo = on.fields.at("rock3d2.gaplo");
+    const Field& before = on.fields.at("fine10.height"); // the last height writer before surf2 on this path
+    int overCavity = 0, belowClearance = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int64_t x = (surf.i0 + i) * 2, y = (surf.j0 + j) * 2;
+            const int32_t gh = gaphi.sample(x, y), gl = gaplo.sample(x, y);
+            if (gh > gl) {
+                ++overCavity;
+                if (surf.at(surf.i0 + i, surf.j0 + j) < std::min(before.sample(x, y), gh + 500)) ++belowClearance;
+            }
+        }
+    printf("SURFWET-ROCK3D overCavity=%d belowClearance=%d\n", overCavity, belowClearance);
+    EXPECT_GT(overCavity, 0);
+    EXPECT_EQ(belowClearance, 0);
+    ExtraOn().erode = keepErode; ExtraOn().course = keepCourse; ExtraOn().creek = keepCreek;
+    ExtraOn().surf = keepSurf; ExtraOn().rock3d = keepRock3d;
+}
+
+// (#2516 step 2, step 2) Order, tile size and threads change no byte of the surf-on stack.
+TEST(Stack, SurfOrderIndependent) {
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig();
+    EXPECT_TRUE(SameInAnyOrder(SurfList(300, 0), cfg, nullptr));
+    ExtraOn().surf = false;
+}
+
+// (#2516 step 2, step 2) The amplitude cap: setting 2000 still moves no node by more than 1000 mm.
+TEST(Stack, SurfAmplitudeCapped) {
+    SetSurfFlags(true, true, true);
+    Config cfg = SurfConfig(); cfg.tile = 256;
+    const Result on = stack::Run(SurfList(2000, 0), cfg);
+    std::vector<Layer> noSurf;
+    for (const Layer& l : ThinStack()) if (l.name != "surf2") noSurf.push_back(l);
+    const Result off = stack::Run(noSurf, cfg);
+    ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+    const Field& surf = on.fields.at("surf2.height"), &ground = off.at("height");
+    int over = 0, moved = 0;
+    for (int64_t j = 0; j < surf.h; ++j)
+        for (int64_t i = 0; i < surf.w; ++i) {
+            const int32_t d = surf.at(surf.i0 + i, surf.j0 + j) - ground.sample((surf.i0 + i) * 2, (surf.j0 + j) * 2);
+            moved += d != 0;
+            if (std::abs(d) > 1000) ++over;
+        }
+    printf("SURFCAP moved=%d over1000=%d\n", moved, over);
+    EXPECT_EQ(over, 0);
+    EXPECT_GT(moved, 0);
+    ExtraOn().surf = false;
+}
+
 TEST(Stack, FineLayerOfAPartIsTheSame) {
     Config whole = Small(256, 4, Order::Forward);
     whole.world = { 0, 0, 16000, 16000 }; whole.area = { 5000, 5000, 11000, 11000 };
