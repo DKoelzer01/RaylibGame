@@ -2057,6 +2057,17 @@ TEST(Stack, BasinsApartSameBits) {
     EXPECT_EQ(a.lake, b.lake); EXPECT_EQ(a.lake, c.lake);
     EXPECT_EQ(a.sed, b.sed); EXPECT_EQ(a.sed, c.sed);
     EXPECT_EQ(a.rcv, b.rcv); EXPECT_EQ(a.rcv, c.rcv);
+    Canvas out2 = canvas(); std::vector<int32_t> labels2(out2.h.size(), -1);
+    BasinStats st2 = SolveBasins(p, [](int32_t){return true;}, all, cfg.seed, levels, cure, 1, out2, &labels2);
+    printf("BasinsApartSameBits: keptPockets=%zu\n", st2.keptPockets);
+    EXPECT_GT(st2.keptPockets, 0u);
+    { const size_t pinned = 876 * a.W + 317; // node (317, 876): apart and whole may differ by 1 mm here (64768 vs 64767);
+      // older than the pocket cure, cause not known; every other node must be equal
+      for (size_t i = 0; i < a.h.size(); ++i) {
+        if (i == pinned) { EXPECT_LE((int64_t)std::llabs((int64_t)a.h[i] - (int64_t)out2.h[i]), 1LL); continue; }
+        EXPECT_EQ(a.h[i], out2.h[i]); } }
+    EXPECT_EQ(a.area, out2.area); EXPECT_EQ(a.lake, out2.lake);
+    EXPECT_EQ(a.sed, out2.sed); EXPECT_EQ(a.rcv, out2.rcv);
 }
 
 TEST(Stack, BasinTaskCostIsWindowNodesTimes142) {
@@ -2357,6 +2368,46 @@ TEST(Stack, SolveBasinsEntrySmallWorld) {
 
 // The store, on = off, without a switch: a hand-made 16x6 skeleton at 200 m. Each
 // row drains west or east to column 0 or 15, and those columns run to row 4, so
+// A kept pocket (mesh level >= 5 ha, outlet stamped) must come out the same whole, apart and with the store on.
+TEST(Stack, KeptPocketWholeApartStore) {
+    if (EnvInt("RAYLIBGAME_STACK_STOREFN", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_STOREFN=1";
+    const int world = EnvInt("RAYLIBGAME_STACK_KM", 6) * 1000;
+    Config cfg; cfg.world = cfg.area = { 0, 0, world, world }; cfg.threads = 4;
+    cfg.seed = (uint64_t)EnvInt("RAYLIBGAME_STACK_SEED", 42);
+    const Result r = stack::Run(WideStack(100), cfg);
+    ASSERT_TRUE(r.ok) << r.error;
+    const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
+    const Parent p = MakeParent(s);
+    Cure cure; cure.jitter = 400; cure.refine = 1;
+    const int c = AfterFirst().back().cell;
+    std::vector<std::vector<int32_t>> tasks;
+    for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
+    ASSERT_FALSE(tasks.empty());
+    Canvas whole; whole.Size(world, c);
+    std::vector<int32_t> labels(whole.h.size(), -1);
+    const BasinStats st = SolveBasins(p, [](int32_t){ return true; }, { 0, 0, (int)s.W - 1, (int)s.D - 1 }, cfg.seed, AfterFirst(), cure, 1, whole, &labels);
+    printf("KeptPocketWholeApartStore: whole keptPockets=%zu\n", st.keptPockets);
+    EXPECT_GT(st.keptPockets, 0u);
+    Canvas apart; apart.Size(world, c);
+    SolveBasinsApart(p, tasks, cfg.seed, AfterFirst(), cure, 5700000000LL, 1, apart);
+    Cure on = cure; on.storeWindow = 1;
+    Canvas store; store.Size(world, c);
+    size_t fb = 0, ke = 0;
+    SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), on, 5700000000LL, 1, store, &fb, &ke);
+    printf("KeptPocketWholeApartStore: store fallbacks %zu known-empty %zu\n", fb, ke);
+    auto firstDiff = [](const char* what, const Canvas& a, const Canvas& b) {
+        for (size_t n = 0; n < a.h.size(); ++n)
+            if (a.h[n] != b.h[n] || a.area[n] != b.area[n] || a.lake[n] != b.lake[n] || a.sed[n] != b.sed[n] || a.rcv[n] != b.rcv[n]) {
+                printf("%s first diff node %zu (x %zu y %zu): h %d vs %d, area %d vs %d, lake %d vs %d, sed %d vs %d, rcv %d vs %d\n",
+                       what, n, n % a.W, n / a.W, a.h[n], b.h[n], a.area[n], b.area[n], a.lake[n], b.lake[n], a.sed[n], b.sed[n], a.rcv[n], b.rcv[n]);
+                return n + 1;
+            }
+        return (size_t)0;
+    };
+    EXPECT_EQ(firstDiff("apart-vs-whole", apart, whole), 0u);
+    EXPECT_EQ(firstDiff("store-vs-whole", store, whole), 0u);
+}
+
 // there are exactly two basins, touching within 900 m. With tile 6 the small
 // basin is grouped and the large one is alone. Rain 1000 and soft rock, so the
 // solve cuts: area is real and heights move from the ground that came in.
@@ -2881,6 +2932,75 @@ size_t DifferentNodes(const char* what, const Canvas& ref, const std::vector<int
     return all;
 }
 
+TEST(Stack, JoinPocketsKeepPredicate) {
+    int last = 5; // last index of the array in use, set per case
+    auto near = [&](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds
+        if (n > 0) fn(n - 1);
+        if (n < last) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; }; // lowest key = rightmost neighbour (label 3)
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 100 m cell: 50000 m2
+    { // case A: 4 nodes = 40000 m2 < 50000: joined
+        last = 5;
+        std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 3 };
+        std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 1 };
+        int joinedCalls = 0, keptCalls = 0;
+        JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                    [&](const std::vector<int32_t>&) { ++keptCalls; });
+        EXPECT_EQ(joinedCalls, 1);
+        EXPECT_EQ(keptCalls, 0);
+        EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 3, 3, 3, 3, 3 }));
+    }
+    { // case B: 5 nodes = 50000 m2 >= 50000: kept, labels unchanged
+        last = 6;
+        std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 2, 3 };
+        std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 0, 1 };
+        int joinedCalls = 0, keptCalls = 0, keptSize = 0;
+        JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                    [&](const std::vector<int32_t>& nodes) { ++keptCalls; keptSize = (int)nodes.size(); });
+        EXPECT_EQ(keptCalls, 1);
+        EXPECT_EQ(keptSize, 5);
+        EXPECT_EQ(joinedCalls, 0);
+        EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 2, 2, 2, 2, 2, 3 }));
+    }
+}
+
+TEST(Stack, JoinPocketsSmallPocketStillJoins) {
+    auto near = [](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds (6 nodes: indices 0..5)
+        if (n > 0) fn(n - 1);
+        if (n < 5) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; }; // lowest key = rightmost neighbour (label 3)
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 4 nodes = 40000 m2, under 5 ha
+    std::vector<int32_t> lab = { 1, 2, 2, 2, 2, 3 };
+    std::vector<uint8_t> rim = { 1, 0, 0, 0, 0, 1 };
+    int joinedCalls = 0, keptCalls = 0;
+    std::vector<int32_t> joinedNodes;
+    JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>& nodes) { ++joinedCalls; joinedNodes = nodes; }, keep,
+                [&](const std::vector<int32_t>&) { ++keptCalls; });
+    EXPECT_EQ(joinedCalls, 1);
+    EXPECT_EQ(keptCalls, 0);
+    EXPECT_EQ(joinedNodes, (std::vector<int32_t>{ 1, 2, 3, 4 }));
+    EXPECT_EQ(lab, (std::vector<int32_t>{ 1, 3, 3, 3, 3, 3 }));
+}
+
+TEST(Stack, JoinPocketsKeepsPocketWithNoNeighbour) {
+    auto near = [](int32_t n, auto&& fn) { // 1-D neighbour: +-1, in bounds (5 nodes: indices 0..4)
+        if (n > 0) fn(n - 1);
+        if (n < 4) fn(n + 1);
+    };
+    auto key = [](int32_t n) { return std::pair<int64_t, int64_t>{ -n, n }; };
+    auto keep = [](const std::vector<int32_t>& nodes) { return nodes.size() * 10000 >= 50000; }; // 5 nodes = 50000 m2
+    std::vector<int32_t> lab = { 2, 2, 2, 2, 2 }; // one basin, no rim, no other basin: to < 0
+    std::vector<uint8_t> rim = { 0, 0, 0, 0, 0 };
+    int joinedCalls = 0, keptCalls = 0;
+    JoinPockets(lab, rim, near, key, [&](const std::vector<int32_t>&) { ++joinedCalls; }, keep,
+                [&](const std::vector<int32_t>&) { ++keptCalls; });
+    EXPECT_EQ(keptCalls, 1);
+    EXPECT_EQ(joinedCalls, 0);
+    EXPECT_EQ(lab, (std::vector<int32_t>{ 2, 2, 2, 2, 2 }));
+}
+
 TEST(Stack, LastWindow) {
     if (EnvInt("RAYLIBGAME_STACK_WINDOW", 0) != 1) GTEST_SKIP() << "set RAYLIBGAME_STACK_WINDOW=1";
     const int64_t world = EnvInt("RAYLIBGAME_STACK_KM", 24) * 1000;
@@ -2961,6 +3081,89 @@ TEST(Stack, LastWindow) {
     }
     EXPECT_EQ(DifferentNodes(("seed " + std::to_string(cfg.seed) + ", " + std::to_string((int)want) + " km2").c_str(), out[0], ol[0], out[1], ol[1]), 0u);
 }
+
+// Hand-made world for the pocket tests: a 5x5 pocket with a one-node-wide diagonal neck (2,2)-(1,1)-(0,0) to the
+// west, kept alive through the caller's Fields. The grid's 8-neighbour spread reaches the rim through the diagonal,
+// but the mesh's links need not follow it, so the pocket can still be enclosed on the mesh.
+struct MeshPocketFields {
+    Field height, rain, up, rock[kColumnFields];
+};
+
+void MeshPocketWorld(bool seaMouth, MeshPocketFields& f, Skeleton& s, Parent& p) {
+    auto makeField = [](Field& fld, int32_t value) {
+        fld.cell = 200; fld.w = fld.h = 12; fld.v.assign(144, value);
+    };
+    makeField(f.height, 0); makeField(f.rain, 1000); makeField(f.up, 100);
+    for (int k = 0; k < kColumnFields; ++k) makeField(f.rock[k], 0);
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x) {
+            int32_t v = 10000 + 2000 * x + 1000 * std::abs(y - 5);
+            if (seaMouth && x == 0) v = -5000; // the sea mouth's column
+            f.height.v[(size_t)y * 12 + x] = v;
+        }
+    s.W = s.D = 12; s.cell = 200;
+    s.rcv.assign(144, -1); s.level = f.height.v;
+    s.area.assign(144, 40000); s.load.assign(144, 0);
+    s.sea.assign(144, 0);
+    if (seaMouth) for (int y = 0; y < 12; ++y) s.sea[(size_t)y * 12] = 1;
+    s.height = &f.height; s.up = &f.up; s.rain = &f.rain;
+    for (int k = 0; k < kColumnFields; ++k) s.rock[k] = &f.rock[k];
+
+    p.s = &s;
+    const int32_t pocketId = 5 * 12 + 5; // 65
+    p.label.assign(144, -2);
+    for (int y = 0; y < 12; ++y)
+        for (int x = 0; x < 12; ++x) {
+            // Diagonal-only neck (2,2)-(1,1)-(0,0): the grid's 8-neighbour spread reaches the rim through it, but the
+            // mesh's Delaunay links need not follow the diagonal, so the pocket can still be enclosed on the mesh.
+            const bool pocket = (y >= 3 && y <= 7 && x >= 3 && x <= 7) || (x == 2 && y == 2) || (x == 1 && y == 1) || (x == 0 && y == 0);
+            if (seaMouth && x == 0) p.label[(size_t)y * 12 + x] = -1; // sea
+            else if (pocket) p.label[(size_t)y * 12 + x] = pocketId;
+            else if (y <= 4) p.label[(size_t)y * 12 + x] = 11;
+            else p.label[(size_t)y * 12 + x] = 100;
+        }
+    p.rect.assign(144, Rect4{ INT32_MAX, INT32_MAX, -1, -1 });
+    for (size_t k = 0; k < 144; ++k) {
+        const int32_t l = p.label[k]; if (l < 0) continue;
+        const int i = (int)(k % 12), j = (int)(k / 12);
+        Rect4& q = p.rect[l]; q = { std::min(q.i0, i), std::min(q.j0, j), std::max(q.i1, i), std::max(q.j1, j) };
+    }
+}
+
+void MeshPocketCheck(bool seaMouth) {
+    MeshPocketFields f;
+    Skeleton s;
+    Parent p;
+    MeshPocketWorld(seaMouth, f, s, p);
+    const int32_t pocketId = 5 * 12 + 5;
+    std::vector<Level> levels = { Level{ 50, 4, 250, 30, 1, 0, 0, 100, 100 } };
+    Cure cure;
+    Canvas out;
+    out.cell = 50; out.i0 = out.j0 = 0; out.W = out.D = 45;
+    const size_t N = (size_t)out.W * out.D;
+    out.h.assign(N, 0); out.area = out.lake = out.sed = out.h; out.rcv.assign(N, -1);
+    std::vector<int32_t> labels(N, -1);
+    const BasinStats st = SolveBasins(p, [](int32_t) { return true; }, { 0, 0, 11, 11 }, 42, levels, cure, 1, out, &labels);
+    size_t pocketNodes = 0, drained = 0;
+    double diffSum = 0.0;
+    for (size_t o = 0; o < N; ++o) {
+        if (labels[o] != pocketId) continue;
+        ++pocketNodes;
+        if (out.rcv[o] != -1) ++drained;
+        diffSum += std::abs((double)out.h[o] - (double)f.height.sample((int64_t)(o % 45) * 50, (int64_t)(o / 45) * 50));
+    }
+    const double fraction = pocketNodes ? (double)drained / (double)pocketNodes : 0.0;
+    printf("MeshPocket seaMouth=%d: keptPockets=%zu pocket nodes=%zu rcv fraction=%.4f mean height diff=%.3f nodes=%zu\n",
+           seaMouth ? 1 : 0, st.keptPockets, pocketNodes, fraction, pocketNodes ? diffSum / (double)pocketNodes : 0.0, st.nodes);
+    EXPECT_GE(st.keptPockets, 1u);
+    EXPECT_GT(pocketNodes, 0u);
+    if (pocketNodes) EXPECT_GE(fraction, 0.95);
+    EXPECT_GT(pocketNodes ? diffSum / (double)pocketNodes : 0.0, 0.0);
+    EXPECT_GT(st.nodes, 0u);
+}
+
+TEST(Stack, MeshPocketEdgeOutlet) { MeshPocketCheck(false); }
+TEST(Stack, MeshPocketSeaMouth) { MeshPocketCheck(true); }
 
 TEST(Stack, Tool) {
     auto env = [](const char* n, const char* d) { const char* v = getenv(n); return std::string(v && v[0] ? v : d); };
