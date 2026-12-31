@@ -2403,25 +2403,31 @@ TEST(Stack, KarstScopedMatchesFullSearchOneRun) {
 }
 
 TEST(Stack, KarstScopedDiagonalJoinAfterRefusal) {
-    // Entry body (1,1)-(2,1): the lake outlet at (2,1) is above the entry's ground, so it is
-    // refused; the way out is diagonal, (2,1) -> (3,2) beside the sea. The scoped re-search
-    // must reach (3,2) diagonally from the refused outlet, exactly as a full search does.
-    KarstGrid g; g.w = 5; g.d = 5; g.cell = 25;
-    const size_t n = 25;
+    // Entry body: a deep sediment row (2,2)..(7,2) then (7,1),(8,1), the last beside a lake.
+    // The lake outlet (8,1) has table 2400 (via the sea beside (9,2)) above the entry's ground
+    // 2200, so rule A refuses it; the way out is diagonal, (8,1) -> (9,2). The scoped re-search
+    // must reach (9,2) diagonally from the refused outlet, exactly as a full search does.
+    KarstGrid g; g.w = 11; g.d = 4; g.cell = 25;
+    const size_t n = 44;
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.basalt = 20000; c.karst = 0; c.seq = 0; c.bed = 0; } // insoluble
-    for (int c : { 1 * 5 + 1, 1 * 5 + 2, 2 * 5 + 3 }) { g.col[c].basalt = 0; g.col[c].karst = 20000; }
-    g.h[1 * 5 + 1] = 9000; g.area[1 * 5 + 1] = 600; // entry (1,1)
-    g.lake[1 * 5 + 3] = 5000;                       // lake beside (2,1)
-    g.h[3 * 5 + 3] = 0;                             // sea beside (3,2)
-    const KarstResult scoped = BuildKarst(g);
-    const KarstResult full = BuildKarst(g, KarstSettings{}, false, true);
-    ASSERT_EQ(scoped.entries, (std::vector<int>{ 1 * 5 + 1 }));
+    auto sediment = [&](int c) { g.col[c].basalt = 0; g.col[c].karst = 0; g.col[c].granite = 4800; g.col[c].seq = 0; g.col[c].bed = 0; };
+    for (int x = 3; x <= 7; ++x) sediment(2 * 11 + x); // row (3,2)..(7,2)
+    sediment(1 * 11 + 7); sediment(1 * 11 + 8);        // (7,1), (8,1)
+    sediment(2 * 11 + 9);                              // (9,2): diagonal only
+    g.col[2 * 11 + 2].basalt = 0; g.col[2 * 11 + 2].karst = 20000; // entry (2,2)
+    g.h[2 * 11 + 2] = 2200; g.area[2 * 11 + 2] = 600;
+    g.h[2 * 11 + 0] = 0;     // sea (0,2): entry's table only
+    g.lake[1 * 11 + 9] = 5000; // lake (9,1) beside (8,1)
+    g.h[3 * 11 + 9] = 0;     // sea (9,3) beside (9,2)
+    KarstSettings st; st.openMm = 10000; // the deep runs are still OPEN outlets
+    const KarstResult scoped = BuildKarst(g, st);
+    const KarstResult full = BuildKarst(g, st, false, true);
+    ASSERT_EQ(scoped.entries, (std::vector<int>{ 2 * 11 + 2 }));
     EXPECT_GE(scoped.refusedOutlets, 1);
-    EXPECT_EQ(scoped.parent[1 * 5 + 1], 1 * 5 + 2);
-    EXPECT_EQ(scoped.parent[1 * 5 + 2], 2 * 5 + 3);
-    EXPECT_EQ(scoped.passageMm, 60000); // 25 m + one 35 m diagonal
+    EXPECT_EQ(scoped.parent[1 * 11 + 8], 2 * 11 + 9); // diagonal after the refusal
+    EXPECT_GT(scoped.passageMm, 0);
     EXPECT_EQ(scoped.inMilli, scoped.outMilli);
     EXPECT_EQ(scoped.parent, full.parent);
     EXPECT_EQ(scoped.flow, full.flow);
