@@ -7,7 +7,7 @@ topics: [shallow-water, swe, seam, scenes]
 status: draft
 confidence: code-verified
 paths: [src/engine/swe.h, src/engine/swe.cpp, src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_reach.h, src/engine/swe_reach.cpp, src/engine/swe_scenes.h, src/engine/swe_scenes.cpp, src/engine/swe_tier.h, src/engine/swe_tier.cpp, src/engine/swedbg.h, src/engine/swedbg.cpp, src/engine/ipbf_solver.h, src/engine/swe_carry.cpp, src/engine/swe_state.h, src/engine/swe_state.cpp, src/engine/s0sites.cpp]
-sources: ["#4176", "#4339", src/engine/swe_carry.cpp:Hybrid::carry, src/engine/s0sites.cpp:Site::swapIn, "#5814"]
+sources: ["#4176", "#4339", src/engine/swe_carry.cpp:Hybrid::carry, src/engine/s0sites.cpp:Site::swapIn, "#5814", "#6562"]
 supersedes: []
 verified: 2026-12-22 24aa82a6 kbw-factcheck
 ---
@@ -26,11 +26,11 @@ verified: 2026-12-22 24aa82a6 kbw-factcheck
 
 ## S0 window moves - src/engine/swe_carry.cpp
 
-`Hybrid::carryColumns` / `Hybrid::carry` take the columns a new window shares with the old one over the same rock, with momentum (`Grid::carry`, `TierMask::carry`, `Cells::adoptPorts`, the rebinding `Coupled` constructor). Caller: `s0sites::Site::swapIn`. Add new per-box, per-grid or per-mask sim state to carry as well as to `Hybrid::adopt` (absorb/crop), or it restarts at a window move. Do not call `evaluate()` after a carry: the next tick does, and an extra one ages the mask's counters. Tests: SweCarry.*, `S0Sites.ARiverWithAFallFlowsOnThroughTenMoves` (s0sites.cpp).
+`Hybrid::carryColumns` / `Hybrid::carry` take the columns a new window shares with the old one over the same rock, with momentum (`Grid::carry`, `TierMask::carry`, `Cells::adoptPorts`, the rebinding `Coupled` constructor). Caller: `s0sites::Site::swapIn`. Add new per-box, per-grid or per-mask sim state to carry as well as to `Hybrid::adopt` (absorb/crop), or it restarts at a window move. A box column over another floor only keeps its cells and momentum (`Cells::fitColumnUm`, #6562); one over other rock is set anew by swapIn: water that passes its lid goes over it (`setStackedUm`), what the column has no room for goes to the columns round it (`Site::pourOff`). Do not call `evaluate()` after a carry: the next tick does, and an extra one ages the mask's counters. Tests: SweCarry.*, `S0Sites.ARiverWithAFallFlowsOnThroughTenMoves` (s0sites.cpp).
 
 ## Saved state - src/engine/swe_state.{h,cpp}
 
-`Hybrid::captureState` / `restoreState` (`Grid`, `Cells`, `TierMask` have their own) write the whole moving state between two ticks and put it into a Hybrid over the same ground: the next tick is bit-identical (#6368). Add new sim state there too. Not called by the S0 sidecar yet. Tests: SweState.*.
+`Hybrid::captureState` / `restoreState` (`Grid`, `Cells`, `TierMask` have their own) write the whole moving state between two ticks and put it into a Hybrid over the same ground: the next tick is bit-identical (#6368). Add new sim state there too. The S0 save uses it (`Site::captureMotion`, `restoreMotion`): it is refused, and the water starts at rest, unless the load builds the same beds and walls to the bit, so a dig is scanned on the source's own axes (`World::ScanEdited`, #6562). Tests: SweState.*.
 
 ## Reach scenes A-D - src/engine/swe_reach.{h,cpp}
 

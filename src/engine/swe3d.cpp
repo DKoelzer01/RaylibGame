@@ -221,7 +221,7 @@ int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
     return moved;
 }
 
-int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9) {
+int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9, bool above) {
     int64_t rem = depthUm;
     int last = -1;
     for (int k = k0; k < k1 && rem > 0; ++k) {
@@ -231,9 +231,35 @@ int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int6
         last = k;
     }
     if (last < 0) return 0;
+    int top = last;
+    for (int k = k1; above && k < cfg.nz && rem > 0; ++k) {  // (#6562) the water that stands over the lid
+        if (solid(i, j, k)) continue;
+        const int64_t put = std::min<int64_t>(rem, openUm(i, j, k));
+        exchangeTierUm(i, j, k, put);
+        rem -= put;
+        top = k;
+    }
     exchangeTierUm(i, j, last, rem);                 // more than the run holds (a lid): overfill
-    for (int k = k0; k <= last; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
+    for (int k = k0; k <= top; ++k) { setVelE9(i, j, k, 0, uE9); setVelE9(i, j, k, 1, vE9); }
     return depthUm;
+}
+
+int64_t Cells::fitColumnUm(int i, int j, int64_t um) {
+    int64_t have = 0;
+    for (int k = 0; k < cfg.nz; ++k)
+        if (!solid(i, j, k)) {
+            // the cell on the floor holds less where the floor has a share: the rest is poured with the others
+            if (openUm(i, j, k) < cap && fillUm(i, j, k) > openUm(i, j, k)) editFillUm(i, j, k, (int64_t)openUm(i, j, k) - fillUm(i, j, k));
+            have += fillUm(i, j, k);
+        }
+    for (int k = 0; k < cfg.nz && have < um; ++k) {
+        if (solid(i, j, k)) continue;
+        const int64_t room = (int64_t)openUm(i, j, k) - fillUm(i, j, k);
+        if (room > 0) have += editFillUm(i, j, k, std::min(um - have, room));
+    }
+    for (int k = cfg.nz - 1; k >= 0 && have > um; --k)
+        if (!solid(i, j, k) && fillUm(i, j, k) > 0) have += editFillUm(i, j, k, um - have);
+    return have;
 }
 
 int64_t Cells::leaveColumnUm(int i, int j, int64_t mom[2]) {
