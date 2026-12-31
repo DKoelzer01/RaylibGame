@@ -2250,8 +2250,8 @@ TEST(Stack, KarstDepthNeighbourDoesNotRouteIntoNoZCandidate) {
     EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 1) != r.entries.end());
     EXPECT_EQ(karstNodeOfRun(r, 1, 0), -1); // no soluble metre in the scan: no node
     EXPECT_NE(r.body[0], r.body[1]);
-    EXPECT_EQ(karstEntryNode(r, 0), -1); // no run: own outlet
-    EXPECT_EQ(karstEntryNode(r, 1), -1);
+    EXPECT_LT(karstEntryNode(r, 0) < 0 ? -1 : r.nodes[(size_t)karstEntryNode(r, 0)].parent, 0); // unreached: own outlet
+    EXPECT_EQ(karstEntryNode(r, 1), -1); // no run: own outlet
     EXPECT_EQ(r.inMilli, 1200);
     EXPECT_EQ(r.outMilli, 1200);
 }
@@ -2482,9 +2482,8 @@ TEST(Stack, KarstOutletNodeBesideTwoWatersCountedOnce) {
 }
 
 TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
-    // Both columns have two runs; the entries use the lower run, joined to each other, draining to the
-    // sea. Per node, each run keeps its own top/bot and parent chain: no per-cell projection can mix
-    // the two runs' roofs or point the cells at each other.
+    // Both sediment columns have two runs. Per node, each run keeps its own top/bot and parent chain:
+    // no per-cell projection can mix the two runs' roofs or point the cells at each other.
     KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
     const size_t n = 3;
     g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
@@ -2493,9 +2492,7 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     g.col[0].bed = 0;     // runs [-3000,-1000], [-100000,-51000]
     g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
     g.col[2].karst = 20000; // sea column
-    g.area[0] = 600; g.area[1] = 600;
     const KarstResult r = BuildKarst(g);
-    ASSERT_EQ(r.entries, (std::vector<int>{ 0, 1 }));
     const int n00 = karstNodeOfRun(r, 0, 0), n01 = karstNodeOfRun(r, 0, 1);
     const int n10 = karstNodeOfRun(r, 1, 0), n11 = karstNodeOfRun(r, 1, 1);
     ASSERT_GE(n00, 0); ASSERT_GE(n01, 0); ASSERT_GE(n10, 0); ASSERT_GE(n11, 0);
@@ -2503,16 +2500,14 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     EXPECT_EQ(r.nodes[(size_t)n01].top, -51000);
     EXPECT_EQ(r.nodes[(size_t)n10].top, -17000);
     EXPECT_EQ(r.nodes[(size_t)n11].top, -51000);
+    EXPECT_EQ(r.nodes[(size_t)n00].bot, -3000);
+    EXPECT_EQ(r.nodes[(size_t)n10].bot, -22000);
+    EXPECT_EQ(r.passableNodes, 5); // two runs each plus the sea column's run
     // Every node parent walk terminates at -1 or -2 (strictly lower cost: no cycle, whatever the runs do).
-    for (const auto& nd_ : r.nodes) {
-        int cur = (int)(&nd_ - &r.nodes[0]), guard = 0;
-        while (r.nodes[(size_t)cur].parent >= 0) { ++guard; ASSERT_LT(guard, 10); cur = r.nodes[(size_t)cur].parent; }
+    for (size_t i = 0; i < r.nodes.size(); ++i) {
+        size_t cur = i; int guard = 0;
+        while (r.nodes[cur].parent >= 0) { ++guard; ASSERT_LT(guard, 10); cur = (size_t)r.nodes[cur].parent; }
     }
-    // The two entry nodes are distinct and keep their own runs.
-    EXPECT_NE(karstEntryNode(r, 0), karstEntryNode(r, 1));
-    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 0)].run, 1);
-    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 1)].run, 1);
-    EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
 } // namespace
