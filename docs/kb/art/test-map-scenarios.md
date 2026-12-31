@@ -1,10 +1,10 @@
 ---
 id: art.test-map-scenarios
-title: The visual/art-* scenarios: what they check and where they run
+title: "The visual/art-* scenarios: what they check and where they run"
 kind: test-map
 area: art
 topics: [tests, scenarios, visual, baselines, runner]
-sources: [.github/workflows/selfhosted.yml, tests/scenarios/visual_art_part_tiles.cpp, tests/scenarios/visual_art_anvil.cpp, tests/scenarios/visual_machine_states.cpp, tests/scenarios/visual_art_ranged.cpp, tests/scenarios/visual_art_rocket_flight.cpp, src/space/scenario.cpp:CompareShot, docs/notes/testing.md, "#2663", "scenario_history 2026-12-04"]
+sources: [.github/workflows/selfhosted.yml, tests/scenarios/visual_art_part_tiles.cpp, tests/scenarios/visual_art_anvil.cpp, tests/scenarios/visual_machine_states.cpp, tests/scenarios/visual_art_ranged.cpp, tests/scenarios/visual_art_rocket_flight.cpp, src/space/scenario.cpp:CompareShot, docs/notes/testing.md, "#2663", "scenario_history 2026-12-04", tests/scenarios/art_inventory.cpp, "#1275"]
 paths: [tests/scenarios/visual_art_anvil.cpp, tests/scenarios/visual_machine_states.cpp, src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
@@ -47,3 +47,5 @@ that landed (2026-12-01), 17 passes since, to 2026-12-04.
 None of these is in a `tools/ci/*.txt` list.
 
 A new model's check goes into the scenario of its group, or a new `visual/art-<x>`; keep the tags to `visual`, `art`.
+
+`art/inventory` (tests/scenarios/art_inventory.cpp, tags `art`, `local`: run by hand) shoots every animal species and every `PartType` except beams, four views each. A new part type appears in its output with no scenario edit.

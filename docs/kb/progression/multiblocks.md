@@ -8,7 +8,7 @@ sources: [src/engine/multiblock.h, resources/data/multiblocks.txt, src/engine/fa
 paths: [src/engine/multiblock.cpp, src/engine/multiblock.h, src/engine/factory.cpp, resources/data/multiblocks.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 59939ba6 delegate-p2-3893
+verified: 2026-12-22 42c3d624 kb-review-set-B
 status: reviewed
 ---
 A multiblock is a shape of casings, hatches and one controller defined in `resources/data/multiblocks.txt` (`casing` and `hatch` part lines, then per structure `legend`, `layer`, `stretch`, `hatches <kind> min..max`, `machine`,
@@ -27,8 +27,9 @@ A multiblock is a shape of casings, hatches and one controller defined in `resou
   only if the index still names a recipe with that first output. A removed controller gives back its claimed inputs
   (`Factory.AStructuresJobsSaveAndARemovedControllerGivesBackItsClaimedInputs`; test body not read).
 - A large boiler (`machine boiler`) is stepped in `RotationStep`, not `MbStep`.
-- `MbStart` first tries the rows of the cache alternate the controller chose, then the base rows; in each pass the first
-  row in table order whose pooled inputs and output room fit starts (`progression.gotcha-multiblock-ignores-alt`, #3005).
+- `MbStart` tries the chosen alternate's rows first, then base rows; within a pass the first row in table order whose pooled
+  inputs and output room fit starts. Other alternates never run (`progression.gotcha-multiblock-ignores-alt`). Test:
+  `Factory.AStructureRunsItsChosenAlternateOnlyWhenChosen`.
 - A plot with a formed structure enters the summary sim once measured (#1763 merged): `UpdateMode` has no `hasStructures` early return; its far nodes come from the measuring window (`progression.plot-modes-summary`).
 - `Def(MbController)` is a default `MachineDef`: a structure's recipes, power and water are its `machine`'s, named by `m.mbMachine` (set at formation, `ApplyLayout`; default `PartType::Count`). Check `Def(m.mbMachine).power`, never `Def(m.type).power` - `MbBoiler` (water), `MbElectric` (power) and the summary's `nodeEu` all read the structure's machine that way.
 

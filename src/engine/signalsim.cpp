@@ -176,11 +176,11 @@ Signal Signal_Arith(const SignalNetwork& net, int a, int op, int b, int c) {
     Signal result;
     result.id = a;
     if (op == 0) {
-        result.value = value(a) + value(b);
+        result.value = value(b) + value(c);
     } else if (op == 1) {
-        result.value = value(a) - value(b);
+        result.value = value(b) - value(c);
     } else if (op == 2) {
-        result.value = value(a) * value(b);
+        result.value = value(b) * value(c);
     } else if (op == 3) {
         const int64_t vc = value(c);
         result.value = (vc == 0) ? 0 : value(b) / vc;
@@ -311,19 +311,23 @@ TEST(Signal, MatchesCompares) {
 }
 
 TEST(Signal, ArithOps) {
-    SignalNetwork net; net.id = 0; net.values = { {1,10}, {2,-3} };
-    const Signal add = Signal_Arith(net, 1, 0, 2, 2);
+    // a, b and c are three different signals with different values: reading a as an operand can't pass.
+    SignalNetwork net; net.id = 0; net.values = { {1,100}, {2,-3}, {4,21} };
+    const Signal add = Signal_Arith(net, 1, 0, 4, 2);
     EXPECT_EQ(add.id, 1);
-    EXPECT_EQ(add.value, 7);
-    const Signal sub = Signal_Arith(net, 1, 1, 2, 3);
+    EXPECT_EQ(add.value, 18);
+    const Signal sub = Signal_Arith(net, 1, 1, 4, 2);
     EXPECT_EQ(sub.id, 1);
-    EXPECT_EQ(sub.value, 13);
-    const Signal mul = Signal_Arith(net, 1, 2, 2, 4);
+    EXPECT_EQ(sub.value, 24);
+    const Signal mul = Signal_Arith(net, 1, 2, 4, 2);
     EXPECT_EQ(mul.id, 1);
-    EXPECT_EQ(mul.value, -30);
-    const Signal missing = Signal_Arith(net, 1, 0, 3, 5);
+    EXPECT_EQ(mul.value, -63);
+    const Signal div = Signal_Arith(net, 1, 3, 4, 2);
+    EXPECT_EQ(div.id, 1);
+    EXPECT_EQ(div.value, -7);
+    const Signal missing = Signal_Arith(net, 1, 0, 3, 4);  // signal 3 is not on the network: reads 0
     EXPECT_EQ(missing.id, 1);
-    EXPECT_EQ(missing.value, 10);
+    EXPECT_EQ(missing.value, 21);
 }
 
 TEST(Signal, DivByZeroIsZero) {

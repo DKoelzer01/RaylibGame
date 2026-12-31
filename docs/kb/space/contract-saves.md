@@ -9,11 +9,11 @@ sources: [src/space/rocket.cpp:Rocket_Save, src/space/rocket.cpp:Rocket_LoadLine
 paths: [src/space/rocket.cpp, src/space/station.cpp, src/engine/ring.cpp, src/space/gamesave.cpp, src/engine/saveversion.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b kbs1-g2
 status: reviewed
 ---
-`kSaveVersion` is 14. The space lines live in the world file's extras block, written by the hook in
-`GameSave_Register` in this order: `NetId_Save` first, ... `Rocket_Save(f)`, `Station_Save(f)`. Load: `Station_Reset()`
+`kSaveVersion` is 17. The rocket and station lines live in the world file's extras block, written by the hook in
+`GameSave_Register` in this order: `NetId_Save` first, ... `Rocket_Save(f)`, ... `Station_Save(f)`. Load: `Station_Reset()`
 before the lines, then `Rocket_LoadLine(tok, f)` and `Station_LoadLine(tok, f)` take the tokens they know.
 
 **Rocket.** `rocket none`, or `rocket flying` + 19 numbers: com (3, `%.6f`), vel (3), rotation quaternion (4),
@@ -26,16 +26,16 @@ foot after a load.
 **Station.** `station <parentName> <r xyz> <v xyz> <rot xyz> <radius>`, its plots and machines, `station_id <netId>`.
 Elements are rebuilt from r and v; the parent is found by name.
 
-**Ring rocks.** `ringrock <ringNo> <rock> strokes <N>` with plots and machines; the body save skips `vehicle` bodies
+**Ring rocks** (outside the extras block, written by `RingSystem::save` after the bodies). `ringrock <ringNo> <rock> strokes <N>` with plots and machines; the body save skips `vehicle` bodies
 and promoted rocks. A `ringNo` with no ring is skipped on load.
 
 **Space promises:** ids are saved (`space.invariant-netids-saved`); a body's name in bodies.txt is not changed once stations can orbit it.
 
-**Not saved:** room air (rooms load at 1 atm), warp level, autopilot mode, part temperature.
+**Not saved:** room air (rooms load at 1 atm), warp level, autopilot mode, the rocket's leading-face temperature.
 
 **The save side promises:** an unknown token is dropped, word by word (`space.gotcha-save-unknown-tokens`); parts
-are saved by name through the `part_palette` line (version 14, #1881); a version 13 save is migrated
-(savemigrate.cpp), older ones are refused (`kOldestSaveVersion` = 13, #1693).
+are saved by name through the `part_palette` line (version 14, #1881); saves from version 13 to 16 are migrated
+(src/engine/savemigrate.cpp), older ones are refused (`kOldestSaveVersion` = 13, #1693).
 
 Changing a line's format is save-breaking: note it in the PR. Frames in the player
 record: `water.contract-saves`.

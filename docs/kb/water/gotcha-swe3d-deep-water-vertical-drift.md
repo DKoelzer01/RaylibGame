@@ -4,8 +4,8 @@ title: "Deep water in swe3d: what was fixed and which gates hold it"
 kind: gotcha
 area: water
 topics: [swe, swe3d, seam, gates]
-sources: [src/engine/swe3d.cpp:passFaces, src/engine/swe3d.h:cflPressurePermille, src/engine/swe_tier.cpp, "#4535", "#4993", "#4176"]
-paths: [src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_tier.cpp]
+sources: [src/engine/swe3d.cpp:passFaces, src/engine/swe3d.h:cflPressurePermille, src/engine/swe_tier.cpp, src/engine/swe_scenes.cpp, "#4535", "#4993", "#4176"]
+paths: [src/engine/swe3d.h, src/engine/swe3d.cpp, src/engine/swe_tier.cpp, src/engine/swe_scenes.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 24aa82a6 kbw-factcheck
@@ -21,5 +21,7 @@ Also held by gates:
 - Seam pump into a held 3D box: a drowned side port takes inflow at the cell's velocity
   (`SweHybrid.SeamLakeHoldsLevel`).
 - A level at a cell top across the seam: `SweHybrid.SeamPortToggle`.
+- Scene G's time-averaged seam step: `SweScenes.G_TwoStoreyFlood` and `SweScenesAuto.G_TwoStoreyFloodStudy`
+  (swe_scenes.cpp).
 
 Do not loosen gates: `water.gotcha-swe-gates-live-in-code`.

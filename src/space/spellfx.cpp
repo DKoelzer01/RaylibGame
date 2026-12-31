@@ -1,4 +1,5 @@
 #include "spellfx.h"
+#include "spellsounds.h"
 
 #include "locallights.h"
 #include "magicsight.h"
@@ -249,6 +250,7 @@ bool PlaceMark(const Planetoid& body, Vector3 local, float radius, Vector3& at, 
 }
 
 bool SpellFx_Deliver(const std::string& code, const Planetoid& body, Vector3 local) {
+    SpellSounds_Impact(code, body, local); // (#5254) heard wherever the effect is shown (host and joined clients)
     if (!loaded) SpellFx_Load();
     const auto it = table.bursts.find(code);
     const auto mk = table.marks.find(code);

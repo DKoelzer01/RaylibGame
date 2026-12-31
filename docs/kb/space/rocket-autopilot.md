@@ -1,6 +1,6 @@
 ---
 id: space.rocket-autopilot
-title: The rocket autopilot: Ascent, Circularize, Deorbit, Land
+title: "The rocket autopilot: Ascent, Circularize, Deorbit, Land"
 kind: subsystem
 area: space
 topics: [rocket, autopilot, landing, orbit]
@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:RunAutopilot, src/space/rocket.h:RocketAutopilot,
 paths: [src/space/rocket.cpp, src/space/rocket.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 1b75574b fact-check
 status: reviewed
 ---
 `enum class RocketAutopilot { Off, Ascent, Circularize, Deorbit, Land }`. Set with

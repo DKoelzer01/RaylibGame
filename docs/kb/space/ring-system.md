@@ -1,6 +1,6 @@
 ---
 id: space.ring-system
-title: The ring: instanced rocks promoted to voxel bodies
+title: "The ring: instanced rocks promoted to voxel bodies"
 kind: subsystem
 area: space
 topics: [ring, asteroids, promotion, instancing, saves]
@@ -8,15 +8,16 @@ sources: [src/engine/ring.h:RingSystem, src/engine/ring.cpp, src/engine/world.cp
 paths: [src/engine/ring.cpp, src/engine/ring.h, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 fact-check
 status: reviewed
 ---
 A `ring` line with an `orbit` becomes one `RingSystem` (list: `Rings()` in world.cpp). Terra's ring `rock` has 60,000
 rocks at 50,000 m altitude.
 
 **Far rocks** are instances: `kVariants = 12` meshes at `kLevels = 2` detail levels, sorted into `kBins = 2048`
-angular bins and re-binned every `kRebinSeconds = 5` s. Small rocks draw within `kSmallReach = 40,000 m`, the rest
-within `kRockReach = 50,000 m`, plus a band (`drawBand`). Drawing hooks into the scene through
+angular bins and re-binned every `kRebinSeconds = 5` s. With the camera near the band, rocks come from the bins within
+about `kSmallReach = 40,000 m`; large rocks are taken from the whole ring. No rock draws beyond `kRockReach = 50,000 m`;
+there is also a band (`drawBand`). Drawing hooks into the scene through
 `world.drawFarExtra` / `world.drawPassExtra`. About 1% of rocks are 5 times bigger.
 
 **Promotion.** `RingSystem::update(world, foci)` runs once a frame from the streaming update in world.cpp, before LOD
@@ -38,8 +39,6 @@ its index with radius 0 (`space.invariant-ring-rock-index`).
 machines. Promoted rocks are skipped by the ordinary body save.
 
 **Queries:** `rockPosition`, `promotedBody`, `nearestRock`.
-
-Why instancing: 60,000 voxel bodies cannot exist at once; only the few near a player need terrain.
 
 Do not: hold a `Planetoid*` to a ring rock across frames (demotion frees it; keep the netId and use
 `Planetoid::findNet`); change how rock positions are generated (saved rocks are found by index). The bench gate: `space.test-map-ring-bench`.

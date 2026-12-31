@@ -85,15 +85,22 @@ DVec3 Audio_DebugEmitterPos(int e);   // where the emitter was last resolved to 
 int Audio_DebugEmitterVoice(int e);
 bool Audio_DebugVoiceLR(int voice, float* l, float* r, bool reset = true);
 float Audio_DebugVoiceGain(int voice); // the volume last handed to raylib (#1020), -1: no voice
+void Audio_SetRayTimeBudget(bool on); // (#1020) off: our own rays are limited by count only (scenarios)
 void Audio_DebugOwnOcclusion(bool on); // (#1020) our own rays occlude in place of Steam Audio's simulation
 
 // ---- Generated PCM sources (#3206, v2): mono 44100 Hz float PCM pushed into a ring, played by a
-// positional voice. endOfStream: the voice ends when the ring drains (empty alone = underrun).
+// positional voice. endOfStream: the voice ends when the ring drains (empty alone = underrun); samples may be null
+// when n is 0, to end a stream without more PCM.
 int Audio_PcmSourceCreate(AudioBus bus, AudioPriority priority, const AudioAttenuation& att = {}, const DVec3* pos = nullptr, const char* caption = nullptr);
 int Audio_PcmSourcePush(int src, const float* samples, int n, bool endOfStream = false);
 void Audio_PcmSourceSetPosition(int src, const DVec3& posGlobal);
 void Audio_PcmSourceStop(int src);
 void Audio_PcmSourceDestroy(int src);
+// Underruns since Create: blocks of AudioPcmRing::kUnderrunBlock (256) output samples with missing PCM. The two mixer
+// paths pop at different times (Steam Audio renders a block ahead), so under live pushing their counts may differ;
+// they match only when starved throughout. Waiting for the first push counts; silence after endOfStream does not.
+// 0 for a bad or destroyed handle; Stop resets it.
+uint64_t Audio_PcmSourceUnderruns(int src);
 
 // Master volume 0..1 (applies to every sound). Default 0.35: the procedural effects are loud at full.
 void Audio_SetMasterVolume(float v);

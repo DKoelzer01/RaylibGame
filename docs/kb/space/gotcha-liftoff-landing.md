@@ -8,10 +8,10 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/rocket.cpp:Rocket_LoadLine,
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 coordinator-15 kbs2
 status: reviewed
 ---
-**Symptom (#93, closed):** a rocket lifting off slowly (TWR just over 1) was put back on its pad at once: the contact
+**Symptom (#93, closed):** a rocket lifting off slowly (TWR under about 2) was put back on its pad at once: the contact
 test saw it touching the ground at low speed and called `Land`.
 
 **Cause:** just after `Launch` the rocket still overlaps the pad surface, and "slow and upright on the ground" is also

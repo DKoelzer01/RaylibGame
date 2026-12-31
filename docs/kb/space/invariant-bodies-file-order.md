@@ -8,7 +8,7 @@ sources: [src/engine/world.cpp:generateWorld, src/engine/bodies.cpp:LoadSystemDe
 paths: [resources/data/bodies.txt, src/engine/world.cpp, src/engine/bodies.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 fact-check
 status: reviewed
 ---
 Bodies are created in file order (`generateWorld`), and three things depend on it:
@@ -17,9 +17,9 @@ Bodies are created in file order (`generateWorld`), and three things depend on i
 - each ring with an `orbit` gets `ringNo`, its place among such rings: it seeds the ring and is written in
   `ringrock <ringNo> ...` save lines.
 
-So new asteroids, planets and moons go at the END of `resources/data/bodies.txt`; a new orbiting ring goes after
-every existing ring and after its parent's line (`LoadSystemDef`). Only a `star` line makes no draws and takes no
-index: it can sit anywhere.
+So new asteroids, planets and moons go at the END of `resources/data/bodies.txt`, and a new orbiting ring after every
+existing ring and after its parent's line (`LoadSystemDef`). `star` and orbiting-ring lines make no draws and take no
+index.
 
-If broken: bodies after the moved line get other seeds and spins, old saves attach plots, edits and players to the
-wrong body, and built ring rocks load into another ring.
+If broken: the same world seed gives a different new world. An existing save is rebuilt from the system definition
+stored in it, not from `bodies.txt`.

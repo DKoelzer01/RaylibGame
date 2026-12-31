@@ -20,4 +20,4 @@ To show that a refactor or switch (e.g. #3651's persistent CPU slots against the
 
 If the traces part, localise with `RAYLIBGAME_FLUID_TRACE_BRICKS=1` and `RAYLIBGAME_FLUID_TRACE_CELLS=i,j,k` (see water.cpu-only-fluid-sim and water.switch-fluid-lockstep).
 
-**Not:** do not leave out `RAYLIBGAME_FLUID_LOCKSTEP=1`: without it no trace is written.
+**Not:** do not leave out `RAYLIBGAME_FLUID_LOCKSTEP=1`: without it no tick lines or trace file are written.

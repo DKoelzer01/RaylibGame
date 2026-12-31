@@ -8,7 +8,7 @@ sources: [src/space/combat.cpp:Combat_SameTeam, src/space/combat.h:gSameTeam, sr
 paths: [src/space/combat.cpp, src/space/combat.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-22 46de9de1 coordinator-15 kbs2
 status: draft
 ---
 `Combat_SameTeam(a, b)` (`src/space/combat.cpp`) returns true at once when `a == b`; only otherwise it calls `gSameTeam` (a

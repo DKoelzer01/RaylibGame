@@ -2,10 +2,12 @@
 // A 2.2 m ball is carved into the sandbox's flat ground, 3 m^3 of lava poured into it and left to pool. An empty bucket in
 // hand, aimed at the pit's floor: TerrainTool_Bucket turns it into one "lava_bucket" (no empty bucket left, the held tool
 // follows) and the lava in the pit falls by about 1 m^3. Then aimed at the ground beside the pit, the same call pours it:
-// the bucket is empty again and 1 m^3 of lava is on the ground (no water appears).
+// the bucket is empty again and 1 m^3 of lava is on the ground (no water appears). (#5567) The pour is the player's RMB
+// (TerrainTool_Update).
 #include "scenario.h"
 #include "fluid.h"
 #include "player.h"
+#include "playerinput.h"
 #include "playersession.h"
 #include "terraintool.h"
 #include "voxel.h"
@@ -74,7 +76,9 @@ SCENARIO("fluid/lava-bucket") {
         auto& inv = LocalSession().inventory;
         S.side0 = Fluid::FluidAt(*c.body, hl, 3.0f, S.lava);
         const float water0 = Fluid::FluidAt(*c.body, hl, 3.0f, 0);
-        TerrainTool_Bucket(c.world);
+        terrainTool.holdingItem = false;
+        PlayerInput in; in.press(Act::Secondary); // (#5567) the player's RMB, not the direct call
+        TerrainTool_Update(c.world, in, true);
         c.check("the bucket is empty again", inv.count("bucket") == 1 && inv.count("lava_bucket") == 0);
         c.check("the held tool is the empty bucket", terrainTool.heldTool == "bucket");
         c.lt("no water in the poured spot yet (m^3)", water0, 0.01);

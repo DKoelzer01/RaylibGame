@@ -280,7 +280,6 @@ SCENARIO("creatures/gym-replay") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 600.0;
-    s.needsRender = true;
 
     s.step("load or run the fights", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("1 s of play and an idle world");
