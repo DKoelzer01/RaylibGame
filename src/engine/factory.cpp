@@ -26,6 +26,7 @@
 #include "simclock.h"
 #include "scene.h"
 #include "envflag.h"
+#include "diag5439.h" // (#5439 diag only)
 #include "plantedfault.h"
 #include "profiler.h"
 #include <raymath.h>
@@ -4671,6 +4672,9 @@ FactoryLayoutStats& Factory_LayoutStats() { static FactoryLayoutStats s; return 
 
 void Factory::Sync(Scene& world) {
     if (!running) Start();
+    const bool diag5439 = Diag5439::inSync; // (#5439 diag only)
+    const auto diagBody0 = std::chrono::steady_clock::now();
+    double diagLayout = 0.0;
     static double lastNear = 0.0;
     const bool nearCheck = SimTime() - lastNear > 0.5 || SimTime() < lastNear;
     if (nearCheck) lastNear = SimTime();
@@ -4681,6 +4685,7 @@ void Factory::Sync(Scene& world) {
             // (#1429 PR 4) forming or unforming a structure changes no part (no version): its list resends the layout too
             uint64_t formedHash = 1469598103934665603ULL;
             for (int f : pl->formed) formedHash = (formedHash ^ (uint64_t)(uint32_t)f) * 1099511628211ULL;
+            const auto diagBlock0 = diag5439 ? std::chrono::steady_clock::now() : diagBody0;
             if (sentLedger.NeedsSend(body->id, pl->id, pl->version, formedHash)) {
                 const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
                 const double probeLayout0 = probeOn ? GetTime() : 0.0; // (#3564)
@@ -4785,6 +4790,7 @@ void Factory::Sync(Scene& world) {
                 sentLedger.Record(body->id, pl->id, pl->version, formedHash);
                 if (probeOn) Profiler_Sample("probe:factory layout rebuild", (GetTime() - probeLayout0) * 1000.0); // (#3564)
             }
+            if (diag5439) diagLayout += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagBlock0).count();
             if (nearCheck) {
                 const Vector3 o = body->toWorld({ (float)pl->origin.x, (float)pl->origin.y, (float)pl->origin.z });
                 bool near = cameraNear && Vector3Distance(o, world.camera.position) < 1000.0f; // (#1302: not on a dedicated server)
@@ -4794,6 +4800,8 @@ void Factory::Sync(Scene& world) {
             }
         }
     }
+    if (diag5439) { const double bodyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagBody0).count(); Diag5439::syncLayoutMs += diagLayout; Diag5439::syncBodyOtherMs += std::max(0.0, bodyMs - diagLayout); }
+    const auto diagTail0 = std::chrono::steady_clock::now();
     RotationSources_Update(world); // (#1270) water wheels and windmills: their river or wind, twice a second
     // Items back from the simulation.
     std::vector<ItemOut> back;
@@ -4823,6 +4831,7 @@ void Factory::Sync(Scene& world) {
     // kHotItem marks what came out of a heating machine's output (#580): it arrives hot, in the inventory or on the cursor.
     for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
     for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data, r.fresh); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
+    if (diag5439) Diag5439::syncTailMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagTail0).count();
 }
 
 void Factory::TakeSlotToCursor(uint64_t body, uint32_t plot, int part, int slot, int which, int count, uint32_t to) {

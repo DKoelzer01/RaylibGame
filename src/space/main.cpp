@@ -20,6 +20,7 @@
 #include "caveislands.h"
 #include "underground.h"
 #include "envflag.h"
+#include "diag5439.h" // (#5439 diag only)
 #include "cliflags.h"
 #include "textsafe.h" // (#3105) --test-teams
 #include "conjurefield.h"
@@ -11531,6 +11532,7 @@ int main(int argc, char** argv)
         gFrameDroppedSim = paused ? 0.0 : std::max(0.0, (double)GameFrameTime() - frameDt) + (gSimDropped - simDroppedBefore);
         if (gameState == 1 && gameInput && alive && !loading && !ship.piloted && !Rocket_Boarded() && !player.flyMode) player.look(PlayerInput_Frame().look);
         for (int simStep = 0; simStep < simSteps; ++simStep) {
+        Diag5439::StepBegin(simSteps);
         const float simDt = SimDt();
         PlayerSession& session = LocalSession(); // single-player: one session (#313); a server steps each one
         session.input = PlayerInput_Step();
@@ -11714,10 +11716,14 @@ int main(int argc, char** argv)
             if (!loading) { MAIN_BUDGET("animals", 16.0); Animals_Update(world, simDt, simDt * timeScale * gDebugTimeScale * Rocket_Warp(), gameInput && alive && !ship.piloted);
                             Flares_Update(world, simDt); } // (#2062) thrown flares fall, land and burn out
             GpuTimer_CpuMark("step: animals");
+            Diag5439::WeatherBegin();
             if (!loading) { MAIN_BUDGET("weather", 12.0); Weather_Update(world, simDt * timeScale * gDebugTimeScale, simDt); } // the sky, rain and snow, lightning (the gusts on real time, #888)
+            Diag5439::WeatherEnd();
             {
             MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
+            Diag5439::SyncBegin();
             Factory::Sync(world);                                // machine layouts in, items out
+            Diag5439::SyncEnd();
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
             MagicMachines_Update(world, SimTime());               // (#1252) magic: siphons on their nodes, the research table's reach
@@ -11728,8 +11734,10 @@ int main(int argc, char** argv)
             if (!loading && !survival.dead && player.nearest) // (#1018) blueprint ghosts within reach build themselves from the inventory
                 Blueprint_UpdateGhosts(player.nearest, player.nearest->toLocalOf(player.position, world.renderOrigin), SimTime());
             }
+            Diag5439::FactoryRestEnd();
             GpuTimer_CpuMark("step: weather, factory");
             GpuTimer_Mark("w-sim-pre");                          // (benches: the fluid's own share below)
+            Diag5439::FluidsBegin();
             {
             MAIN_BUDGET("fluids", 1.0);
             Fluid::Focus localFocus;                             // (#3757) this machine's player, for the far-skip
@@ -11738,6 +11746,7 @@ int main(int argc, char** argv)
             GpuTimer_Mark("fluid");                              // its GPU step dispatches and readback (#642 perf)
             Waterworks_Update(world, simDt);                     // pumps send water down pipes to outlets
             }
+            Diag5439::FluidsEnd();
             GpuTimer_CpuMark("step: fluids, waterworks");
             if (!loading) { MAIN_BUDGET("contraption", 1.0); Contraption_UpdateWorld(world); } // (#3839 C1) assembled bodies' pistons, one sim tick
             { PROFILE_SCOPE("gu: Objectives_Update"); Objectives_Update(world); }
@@ -11746,6 +11755,7 @@ int main(int argc, char** argv)
         if (Magic_Enabled() && gNetRole != NetRole::Client) SpellHost_Step(world, SimTick()); // (#2596) the cast host: decks, then the spells in flight (offline and host)
         PlayerInput_EndStep();
         SimClock_EndStep();
+        Diag5439::StepEnd();
         }
         // (#5655) the S0 water test spot, after the frame's steps so its cap is per frame. Off without RAYLIBGAME_WATER_S0_SPOT.
         if (!loading) { PROFILE_SCOPE("gu: s0spot"); s0spot::Frame(world, simSteps * (double)SimDt()); }
@@ -15380,6 +15390,7 @@ int main(int argc, char** argv)
         
 
         GpuTimer_Mark("pre-draw (uploads, updates)");
+        Diag5439::DrawBegin();
         BeginDrawing();
         gInFrame = true; // (#362: world generation started from inside a frame - the debug menu - must not draw its own)
             ClearBackground(crackCheck ? MAGENTA : BLACK); // --crack-check: holes in the terrain show magenta
@@ -15619,6 +15630,7 @@ int main(int argc, char** argv)
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
         EndDrawing();
+        Diag5439::DrawEnd();
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
