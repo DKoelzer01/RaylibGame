@@ -281,12 +281,12 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     // this with more banned outlets until no entry drains to an outlet above its ground.
     std::vector<int64_t> cost(n);
     std::vector<size_t> order;
-    auto runSearch = [&](const std::vector<char>& banned) {
-        r.parent.assign(n, -2);
-        cost.assign(n, std::numeric_limits<int64_t>::max());
-        order.clear();
+    // Bodies never touch each other: the body BFS and this search use the same span-overlap join,
+    // so a search seeded in one body stays in it. Rule A therefore re-runs only the bodies that
+    // had an outlet refused; other bodies keep their cost and parent, byte for byte.
+    auto dijkstra = [&](const std::vector<char>& banned, const std::vector<size_t>& seeds, const std::vector<char>& inScope) {
         std::priority_queue<std::pair<int64_t, size_t>, std::vector<std::pair<int64_t, size_t>>, std::greater<>> pq2;
-        for (const int o : r.outlets) if (!banned[(size_t)o]) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, (size_t)o}); order.push_back((size_t)o); }
+        for (const size_t o : seeds) if (!banned[o]) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, o}); }
         while (!pq2.empty()) {
             const auto [cv, c] = pq2.top(); pq2.pop();
             if (cv != cost[c]) continue;
@@ -296,7 +296,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 const int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
                 const size_t t = idx(nx, ny);
-                if (r.body[t] < 0) continue;
+                if (!inScope[t]) continue;
                 if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue; // spans must overlap to pass between nodes
                 if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
                 int factor;
@@ -310,13 +310,32 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 const int32_t depthM = (capT - r.roofZ[t]) / 1000; // whole metres the roof lies below the cap
                 // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
                 const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
-                if (nc < cost[t]) {
-                    if (r.parent[t] == -2) order.push_back(t); // first discovery; parents are re-set on better cost
-                    cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t});
-                }
+                if (nc < cost[t]) { cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t}); }
             }
         }
-        // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
+    };
+    auto runSearchAll = [&](const std::vector<char>& banned) {
+        r.parent.assign(n, -2);
+        cost.assign(n, std::numeric_limits<int64_t>::max());
+        std::vector<char> inScope(n, 0);
+        for (size_t c = 0; c < n; ++c) inScope[c] = r.body[c] >= 0;
+        std::vector<size_t> seeds;
+        for (const int o : r.outlets) seeds.push_back((size_t)o);
+        dijkstra(banned, seeds, inScope);
+    };
+    auto runSearchBodies = [&](const std::vector<char>& banned, const std::vector<int>& bodies) {
+        std::vector<char> inScope(n, 0);
+        std::vector<size_t> seeds;
+        for (const int b : bodies) {
+            for (const size_t c : bodyNodes[(size_t)b]) { inScope[c] = 1; r.parent[c] = -2; cost[c] = std::numeric_limits<int64_t>::max(); }
+            for (const int o : r.outlets) if (r.body[(size_t)o] == b) seeds.push_back((size_t)o);
+        }
+        dijkstra(banned, seeds, inScope);
+    };
+    // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
+    auto rebuildOrder = [&]() {
+        order.clear();
+        for (size_t c = 0; c < n; ++c) if (r.parent[c] != -2) order.push_back(c);
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cost[a] < cost[b] || (cost[a] == cost[b] && a < b); });
     };
     auto levelOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
@@ -324,8 +343,8 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     std::vector<char> outletIs(n, 0);
     for (const int o : r.outlets) outletIs[(size_t)o] = 1;
     std::vector<char> banned(n, 0);
+    runSearchAll(banned);
     for (;;) {
-        runSearch(banned);
         // Rule A: an entry with flow whose outlet's level is above the entry's ground cannot be real
         // (an open system spills at the entry first). Per round, per body, refuse only the HIGHEST
         // such outlet (tie: lower index); search again. Edge outlets are never refused.
@@ -343,8 +362,13 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         }
         if (refuse.empty()) break;
         ++r.refusalRounds;
-        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; }
+        std::vector<int> affected;
+        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; if (r.body[(size_t)o] >= 0) affected.push_back(r.body[(size_t)o]); }
+        std::sort(affected.begin(), affected.end());
+        affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+        runSearchBodies(banned, affected); // only the bodies with a refusal; the rest keep their result
     }
+    rebuildOrder();
     for (const int e : r.entries) {
         if (headFlow[(size_t)e] <= 0) continue;
         int root = e;
