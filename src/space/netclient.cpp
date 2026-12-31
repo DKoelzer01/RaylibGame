@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "navigation.h" // (#3105) Nav_PinName for the map pin name
 #include "contraption.h" // (#3839)
 #include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
@@ -1445,11 +1446,15 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
+    MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
+    m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
+    return m;
+}
+
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name) {
     if (c.state != NetClient::State::Joined || !c.conn) return false;
-    MsgMapPin m; m.add = add; m.body = body; m.name = name;
-    m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
-    SendMsg(c, m);
+    SendMsg(c, NetClient_MakeMapPin(add, body, dir, name));
     ++c.mapPinsSent;
     return true;
 }
@@ -2092,6 +2097,20 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     deliver(MsgChat{ 0, "The vault door unlocks" });
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "The vault door unlocks");
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+// (#3105) The pin name is cleaned before it is sent: zero-width space dropped, space as '_'.
+TEST(NetClientMapPin, MakeMapPinCleansTheName) {
+    MsgMapPin m = NetClient_MakeMapPin(true, "terra", Vector3{ 0.0f, 1.0f, 0.0f }, "bad\xE2\x80\x8Bname hill");
+    EXPECT_TRUE(m.add);
+    EXPECT_EQ(m.body, "terra");
+    EXPECT_EQ(m.name, "badname_hill");
+    EXPECT_FLOAT_EQ(m.dir[0], 0.0f);
+    EXPECT_FLOAT_EQ(m.dir[1], 1.0f);
+    EXPECT_FLOAT_EQ(m.dir[2], 0.0f);
 }
 #endif
 
