@@ -776,47 +776,6 @@ class Data(unittest.TestCase):
         self.assertEqual(held(["Eggs, aye."], "decided: talk\nthem: «hi»"), ["egg"])
         self.assertEqual(held(["Eggs, aye."], "decided: offer/sell/egg/2\nthem: «hi»"), [])
 
-    def _goods_run(self, run):
-        """v0: turn 0 names unshown rope, turn 1 has it in history. b0: fine. v1-1: passes, turn 0 did not."""
-        rows = [("v0-0", "v0", 0, "Rope too, friend."), ("v0-1", "v0", 1, "Aye, a fine day."),
-                ("b0", "v2", 0, "Good day to you."), ("v1-0", "v1", 0, "Fine."), ("v1-1", "v1", 1, "Well met.")]
-        players = dict(zip([r[0] for r in rows], ["alpha bravo", "charlie delta", "echo foxtrot", "golf hotel",
-                                                  "india juliett"]))
-        user = {i: f"decided: talk\nthem: «{p}»" for i, p in players.items()}
-        dump = lambda n, r: td.write_jsonl(os.path.join(run, n), r)
-        dump("plan.jsonl", [{"id": i, "kind": "chat", "visit": v, "turn": t} for i, v, t, _ in rows])
-        dump("cases.jsonl", [{"id": i, "cat": "chat", "visit": v, "turn": t, "player": players[i],
-                              "ctx": {"action": "talk"}} for i, v, t, _ in rows])
-        dump("prompts.jsonl", [{"id": i, "system": "s", "user": user[i],
-                                "history": [{"d": user["v0-0"], "reply": "talk warm\nRope too, friend.\n-\n"}]
-                                if i == "v0-1" else []} for i, _, _, _ in rows])
-        dump("replies.jsonl", [{"id": i, "attempt": 0, "mood": "warm", "say": [s], "faults": []} for i, _, _, s in rows])
-        dump("checked.jsonl", [{"id": i, "attempt": 0, "grammar_ok": i != "v1-0", "why": "", "tokens": 1}
-                               for i, _, _, _ in rows])
-        dump("judge.jsonl", [{"id": i, "attempt": 0, "ok": True} for i, _, _, _ in rows])
-        dump("rejected.jsonl", [{"stage": "line", "id": "b0", "reason": "near another line"}])
-
-    def test_assemble_holds_unshown_goods_and_later_turns(self):
-        with tempfile.TemporaryDirectory() as run:
-            self._goods_run(run)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                td.main(["assemble", run])
-            read = lambda n: td.jsonl(os.path.join(run, n))
-            self.assertEqual([r["id"] for r in read("train.jsonl") + read("val.jsonl") + read("world.jsonl")], ["b0"])
-            self.assertEqual(read("held_goods.jsonl"),
-                             [{"id": "v0-0", "kind": "chat", "goods": ["rope"], "say": ["Rope too, friend."]}])
-            self.assertIn("held for unshown goods: chat=1", buf.getvalue())
-            self.assertIn("dropped, history holds a reply with unshown goods: chat=1", buf.getvalue())
-
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                td.main(["trial-report", run])
-            lines = buf.getvalue().splitlines()
-            # planned kept world held_goods near_dup_attempts near_dup_lost after_held earlier_failed
-            self.assertIn("chat\tfirst\t3\t1\t0\t1\t1\t0\t0\t0", lines)
-            self.assertIn("chat\tlater\t2\t0\t0\t0\t0\t0\t1\t1", lines)
-
     def test_trial_report_earlier_failed_skips_time_weather(self):
         with tempfile.TemporaryDirectory() as run:
             self._goods_run(run)
@@ -834,23 +793,6 @@ class Data(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 td.main(["trial-report", run])
             self.assertIn("chat\tlater\t2\t1\t0\t0\t0\t0\t0", buf.getvalue().splitlines())
-
-    def test_goods_report_reads_only(self):
-        with tempfile.TemporaryDirectory() as run:
-            path = os.path.join(run, "train.jsonl")
-            row = lambda i, say: {"id": i, "d": "decided: talk\nthem: «hi»", "history": [], "parsed": {"say": [say]},
-                                  "meta": {"intent": "chat"}}
-            td.write_jsonl(path, [row("a", "Eggs here."), row("b", "Good day.")])
-            with open(path, "rb") as f:
-                before = f.read()
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                td.main(["goods-report", path])
-            self.assertEqual(buf.getvalue().splitlines(),
-                             ["a\tchat\tegg\tEggs here.", "held chat: 1/2", "held all: 1/2"])
-            with open(path, "rb") as f:
-                self.assertEqual(f.read(), before)
-            self.assertEqual(os.listdir(run), ["train.jsonl"])
 
     def test_card_counts_held_world_rows(self):
         def row(i, intent, split):

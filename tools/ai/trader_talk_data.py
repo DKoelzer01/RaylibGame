@@ -1235,16 +1235,6 @@ def cmd_judge(a):
                  f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
-def history_holds(i, held_ids, cases, prompts):
-    """True when the history of row i holds an earlier turn of its visit that is in held_ids."""
-    c = cases[i]
-    if "visit" not in c:
-        return False
-    blocks = {h["d"] for h in prompts[i].get("history") or []}
-    return any(cases[j].get("visit") == c["visit"] and cases[j].get("turn", 0) < c.get("turn", 0)
-               and prompts[j]["user"] in blocks for j in held_ids)
-
-
 def per_kind(counts):
     return " ".join(f"{k}={n}" for k, n in sorted(counts.items())) or "none"
 
