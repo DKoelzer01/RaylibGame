@@ -14492,8 +14492,9 @@ int main(int argc, char** argv)
             if (step == 7 || GetTime() - t0 > 180.0) {
                 const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && masked && unmasked && carolRefused && kicked;
                 printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d, a listed word masked %d, unmasked with the filter off %d; "
-                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; step %d -> %s\n",
-                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
+                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; alice %s teamMsgs %d; bob %s teamMsgs %d; carol %s teamMsgs %d; step %d -> %s\n",
+                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked,
+                       NetClient_StateName(alice.state), alice.teamMsgs, NetClient_StateName(bob.state), bob.teamMsgs, NetClient_StateName(carol.state), carol.teamMsgs, step, ok ? "PASS" : "FAIL");
                 for (NetClient* c : { &alice, &bob, &carol }) NetClient_Disconnect(*c);
                 benchTeams = false;
             }
