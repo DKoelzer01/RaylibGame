@@ -2,6 +2,7 @@
 // S0 window's sheet at a natural fall, by day, on an idle world. S0FALL_SITE=real (the 6.9 m river fall) | wide | weak | thin
 // | list; S0FALL_PICK=n: the n-th of the list; S0FALL_VIEWS=0: no pictures; S0FALL_CLIP=1: the recording; S0FALL_COST=1.
 #include "scenario.h"
+#include "scenetarget.h"
 #include "fallstrands.h"
 #include "profiler.h"
 #include "rivers.h"
@@ -194,15 +195,17 @@ SCENARIO("visual/s0-fall-look") {
             }
         return true;
     });
-    for (int dbg : { 0, 1, 2, 4 })
-        for (const char* name : { "near", "lip_top" }) {
-            s.step(std::string("dbg ") + std::to_string(dbg) + " " + name, 120.0, [name, dbg](ScenarioCtx& c) {
+    // post: 0 all on, 1 no contact shadows, 2 no SSAO, 3 neither
+    for (int post : { 0, 1, 2, 3 })
+        for (const char* name : { "near", "lip_top", "d50" }) {
+            if (post != 0 && std::string(name) != "near") continue;
+            s.step(std::string("post ") + std::to_string(post) + " " + name, 120.0, [name, post](ScenarioCtx& c) {
                 Cam(c, View(c, name));
                 static double from = -1.0;
-                if (from < 0.0) { fallstrands::gDbg = dbg; Force(1); from = c.t; return false; }
+                if (from < 0.0) { SceneTarget_SetPostEffects(!(post & 2), !(post & 1), true); Force(1); from = c.t; return false; }
                 if (c.t < from + 6.0 || !Ready(c, 0.0)) return false;
                 from = -1.0;
-                Grab(std::string(name) + "_dbg" + std::to_string(dbg));
+                Grab(std::string(name) + "_post" + std::to_string(post));
                 return true;
             });
         }

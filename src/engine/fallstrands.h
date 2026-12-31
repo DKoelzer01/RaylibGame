@@ -34,16 +34,10 @@ constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near
 constexpr int64_t kHoldTicks = 40;     // a fall that has landed stays drawn over a shorter gap in the water below it
 constexpr float kDropStepM = 1.0f;     // ground this far under a landing is another step (s0spot's drop threshold)
 
-<<<<<<< HEAD
-// (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs), and none of the
-// river's water under it past the lip (s0surface), so that the rock shows through the gaps.
-inline std::atomic<int> gTrialForce{ -1 };
-inline std::atomic<int> gDbg{ 0 }; // scratch: 1 no apron, 2 no trial sheet, 4 whole apron // -1: the switch; 0, 1: a scenario's off and on in one run
-=======
 // (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs). The river's own
 // water (s0surface) runs on under it only to kTrialApronM fallen past the lip; below that the gaps show what is behind.
 inline std::atomic<int> gTrialForce{ -1 }; // -1: the switch; 0, 1: a scenario's off and on in one run
->>>>>>> dee5e68f8 (Waterfall trial: depth and break-up close up, churned foot (#6033))
+inline std::atomic<int> gDbg{ 0 }; // scratch: 1 no apron, 2 no trial sheet, 4 whole apron // -1: the switch; 0, 1: a scenario's off and on in one run
 inline bool TrialOn() {
     static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';
     const int force = gTrialForce.load();
