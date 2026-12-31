@@ -1811,6 +1811,28 @@ TEST(Stack, Tool) {
     }
 }
 
+// Per-node helpers: entryNode is per entries index; node parents have strictly lower cost, so walks end.
+static int karstEntryNode(const KarstResult& r, int cell) {
+    for (size_t i = 0; i < r.entries.size(); ++i) if (r.entries[i] == cell) return i < r.entryNode.size() ? r.entryNode[i] : -1;
+    return -1;
+}
+static int karstNodeOfRun(const KarstResult& r, int cell, int run) {
+    for (size_t i = 0; i < r.nodes.size(); ++i) if (r.nodes[i].cell == cell && r.nodes[i].run == run) return (int)i;
+    return -1;
+}
+static int karstRootCell(const KarstResult& r, int cell) { // cell of the outlet node an entry drains to, or the entry itself
+    const int en = karstEntryNode(r, cell);
+    if (en < 0) return cell;
+    int nd_ = en;
+    while (r.nodes[(size_t)nd_].parent >= 0) nd_ = r.nodes[(size_t)nd_].parent;
+    return r.nodes[(size_t)nd_].cell;
+}
+static int karstParentCell(const KarstResult& r, int cell, int run = 0) { // parent cell of the run's node, -1 when none
+    const int nd_ = karstNodeOfRun(r, cell, run);
+    if (nd_ < 0 || r.nodes[(size_t)nd_].parent < 0) return -1;
+    return r.nodes[(size_t)r.nodes[(size_t)nd_].parent].cell;
+}
+
 TEST(Stack, KarstSeaFloorTableNotBelowZero) {
     // Sea floor at -50 m beside land: a holder's level is h + lake, and the sea's lake is 0, so without
     // the clamp the table would seed at the sea floor and stay below zero on land. Land must be >= 0.
@@ -1843,15 +1865,13 @@ TEST(Stack, KarstOutletAboveEntryGroundRefusedFarLowKept) {
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
     EXPECT_EQ(r.entries[0], E);
-    int root = E;
-    while (r.parent[root] >= 0) root = r.parent[root];
-    EXPECT_EQ(root, 1 * 50 + 1);
+    EXPECT_EQ(karstRootCell(r, E), 1 * 50 + 1);
     EXPECT_EQ(r.refusedOutlets, 1);
     EXPECT_EQ(r.refusalRounds, 1);
     EXPECT_GT(r.passageMm, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
     const KarstResult r2 = BuildKarst(g);
-    EXPECT_EQ(r.parent, r2.parent);
+    EXPECT_EQ(r.nodes, r2.nodes);
 }
 
 TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
@@ -1869,7 +1889,7 @@ TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
     g.lake[1 * 50 + 49] = 5000;
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
-    EXPECT_EQ(r.parent[E], -1);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, E)].parent, -2); // refused, never reached: own outlet
     EXPECT_EQ(r.zeroPassageEntries, 1);
     EXPECT_EQ(r.passageMm, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
@@ -1891,9 +1911,7 @@ TEST(Stack, KarstOutletAboveTableBelowGroundKept) {
     g.lake[1 * 10 + 9] = 5000;
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
-    int root = 1 * 10 + 2;
-    while (r.parent[root] >= 0) root = r.parent[root];
-    EXPECT_EQ(root, 1 * 10 + 8);
+    EXPECT_EQ(karstRootCell(r, 1 * 10 + 2), 1 * 10 + 8);
     EXPECT_EQ(r.refusedOutlets, 0);
     EXPECT_GT(r.passageMm, 0);
 }
@@ -1915,8 +1933,10 @@ TEST(Stack, KarstBalanceAndTableRule) {
     EXPECT_LT(r.table[entry], 1000);
     EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), entry) != r.entries.end());
     for (const int e : r.entries) {
-        int c = e;
-        while (r.parent[c] != -1) { ASSERT_NE(r.parent[c], -2) << "entry " << e << " reaches no outlet"; c = r.parent[c]; }
+        const int en = karstEntryNode(r, e);
+        ASSERT_GE(en, 0) << "entry " << e << " has no run";
+        int nd_ = en;
+        while (r.nodes[(size_t)nd_].parent != -1) { ASSERT_NE(r.nodes[(size_t)nd_].parent, -2) << "entry " << e << " reaches no outlet"; nd_ = r.nodes[(size_t)nd_].parent; }
     }
     EXPECT_EQ(r.inMilli, 1000);
     EXPECT_EQ(r.outMilli, 1000);
@@ -1924,7 +1944,7 @@ TEST(Stack, KarstBalanceAndTableRule) {
     EXPECT_GT(r.passageMm, 0);
     const KarstResult r2 = BuildKarst(g);
     EXPECT_EQ(r.table, r2.table);
-    EXPECT_EQ(r.parent, r2.parent);
+    EXPECT_EQ(r.nodes, r2.nodes);
     EXPECT_EQ(r.flow, r2.flow);
     EXPECT_EQ(r.entries, r2.entries);
     EXPECT_EQ(r.outlets, r2.outlets);
@@ -1994,8 +2014,10 @@ TEST(Stack, KarstPassageJoinsCountSharedPartOnce) {
     int64_t uniqueMm = 0, sumPaths = 0, longestPath = 0;
     for (int e : r.entries) {
         int64_t path = 0;
-        for (int c = e; r.parent[c] >= 0; c = r.parent[c]) {
-            const int p = r.parent[c];
+        const int en = karstEntryNode(r, e);
+        ASSERT_GE(en, 0) << "entry " << e << " has no run";
+        for (int nd_ = en; r.nodes[(size_t)nd_].parent >= 0; nd_ = r.nodes[(size_t)nd_].parent) {
+            const int c = r.nodes[(size_t)nd_].cell, p = r.nodes[(size_t)r.nodes[(size_t)nd_].parent].cell;
             path += edgeMm(c, p);
             if (seen.insert({std::min(c, p), std::max(c, p)}).second) uniqueMm += edgeMm(c, p);
         }
@@ -2092,12 +2114,11 @@ TEST(Stack, KarstReportBalancedOnThinStack) {
     const KarstResult k = KarstFromResult(r, c.area, &seconds);
     EXPECT_EQ(k.inMilli, k.outMilli);
     for (int e : k.entries) {
-        int cur = e;
-        for (int steps = 0; steps < 10000; ++steps) {
-            if (cur < 0 || (size_t)cur >= k.parent.size() || k.parent[cur] == -1) break;
-            cur = k.parent[cur];
-        }
-        ASSERT_TRUE(cur >= 0 && (size_t)cur < k.parent.size() && k.parent[cur] == -1) << "entry " << e << " reaches no outlet";
+        const int en = karstEntryNode(k, e);
+        if (en < 0) continue; // no run: own outlet
+        int nd_ = en;
+        for (int steps = 0; steps < 10000 && k.nodes[(size_t)nd_].parent >= 0; ++steps) nd_ = k.nodes[(size_t)nd_].parent;
+        ASSERT_EQ(k.nodes[(size_t)nd_].parent, -1) << "entry " << e << " reaches no outlet";
     }
     EXPECT_GE(k.solubleNodes, 0);
     EXPECT_TRUE(k.passageMm >= 0);
@@ -2113,17 +2134,18 @@ TEST(Stack, KarstDepthTiltedBedGoesStraightUnder) {
     g.area[0] = 600; g.down = { 5, 5, 5, 5, -1 }; // down 5 = +x
     const KarstResult r = BuildKarst(g);
     EXPECT_EQ(r.entries, (std::vector<int>{ 0 }));
-    EXPECT_EQ(r.parent[0], 1);
-    EXPECT_EQ(r.parent[1], 2);
-    EXPECT_EQ(r.parent[2], 3);
-    EXPECT_EQ(r.parent[3], -1);
+    EXPECT_EQ(karstParentCell(r, 0), 1);
+    EXPECT_EQ(karstParentCell(r, 1), 2);
+    EXPECT_EQ(karstParentCell(r, 2), 3);
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 3, 0)].parent, -1);
     EXPECT_EQ(r.inMilli, 600);
     EXPECT_EQ(r.outMilli, 600);
-    EXPECT_LT(r.roofZ[2], std::min(r.table[2], 40000)); // roof below the cap: under pressure
-    EXPECT_GE(RockSoluble(g.col[2], r.roofZ[2]), 500);
-    EXPECT_LT(RockSoluble(g.col[2], r.roofZ[2] + 1000), 500); // first soluble metre below the cap
-    EXPECT_GE(RockSoluble(g.col[2], r.spanBot[2]), 500);
-    EXPECT_TRUE(r.spanBot[2] == std::min(r.table[2], 40000) - 100000 || RockSoluble(g.col[2], r.spanBot[2] - 1000) < 500);
+    const auto& nd2 = r.nodes[(size_t)karstNodeOfRun(r, 2, 0)];
+    EXPECT_LT(nd2.top, std::min(r.table[2], 40000)); // roof below the cap: under pressure
+    EXPECT_GE(RockSoluble(g.col[2], nd2.top), 500);
+    EXPECT_LT(RockSoluble(g.col[2], nd2.top + 1000), 500); // first soluble metre below the cap
+    EXPECT_GE(RockSoluble(g.col[2], nd2.bot), 500);
+    EXPECT_TRUE(nd2.bot == std::min(r.table[2], 40000) - 100000 || RockSoluble(g.col[2], nd2.bot - 1000) < 500);
 }
 
 TEST(Stack, KarstSizeWidthFromFlowAndFloorInsideSpan) {
@@ -2136,17 +2158,20 @@ TEST(Stack, KarstSizeWidthFromFlowAndFloorInsideSpan) {
     g.area[0] = 1500; g.area[1] = 1500; g.area[2] = 1500; g.area[3] = 500; g.down = { 5, 5, 5, 5, -1 };
     const KarstResult r = BuildKarst(g);
     ASSERT_FALSE(r.entries.empty());
-    const int e = r.entries[0];
-    ASSERT_GT(r.flow[e], 0);
-    int64_t sq = 0; while ((sq + 1) * (sq + 1) <= r.flow[e]) ++sq; // 5 m3/s class -> about 13 m
-    EXPECT_EQ(r.widthMm[e], 1000 + 174 * (int)sq);
-    EXPECT_LE(r.heightMm[e], r.roofZ[e] - r.spanBot[e]); // height never exceeds the span thickness
-    EXPECT_EQ(r.floorZ[e], r.roofZ[e] - r.heightMm[e]);
-    EXPECT_GE(r.floorZ[e], r.spanBot[e]); // floor inside the span
-    for (size_t c = 0; c < n; ++c) if (r.flow[c] > 0 && r.widthMm[c] > 0) {
-        EXPECT_LE(r.heightMm[c], 30000);
-        EXPECT_LE(r.widthMm[c], 30000);
-        if (r.spanBot[c] >= 0) { EXPECT_GE(r.floorZ[c], r.spanBot[c]); EXPECT_LE(r.floorZ[c], r.roofZ[c]); }
+    const int en = karstEntryNode(r, r.entries[0]);
+    ASSERT_GE(en, 0);
+    const auto& nd_ = r.nodes[(size_t)en];
+    ASSERT_GT(nd_.flow, 0);
+    int64_t sq = 0; while ((sq + 1) * (sq + 1) <= nd_.flow) ++sq; // 5 m3/s class -> about 13 m
+    EXPECT_EQ(nd_.widthMm, 1000 + 174 * (int)sq);
+    EXPECT_LE(nd_.heightMm, nd_.top - nd_.bot); // height never exceeds the run thickness
+    EXPECT_EQ(nd_.floorZ, nd_.top - nd_.heightMm);
+    EXPECT_GE(nd_.floorZ, nd_.bot); // floor inside the run
+    for (const auto& nd : r.nodes) if (nd.flow > 0 && nd.widthMm > 0) {
+        EXPECT_LE(nd.heightMm, 30000);
+        EXPECT_LE(nd.widthMm, 30000);
+        EXPECT_GE(nd.floorZ, nd.bot);
+        EXPECT_LE(nd.floorZ, nd.top);
     }
 }
 
@@ -2159,8 +2184,9 @@ TEST(Stack, KarstSizeHalfCubicMetreIsAboutFiveMetres) {
     g.col[2].karst = 0; g.col[2].granite = 4800;
     g.area[0] = 500; g.down = { 5, 5, 5, 5, -1 };
     const KarstResult r = BuildKarst(g);
-    ASSERT_GT(r.flow[0], 0);
-    EXPECT_EQ(r.widthMm[0], 1000 + 174 * 22); // 0.5 m3/s -> about 5 m
+    const auto& nd_ = r.nodes[(size_t)karstEntryNode(r, 0)];
+    ASSERT_GT(nd_.flow, 0);
+    EXPECT_EQ(nd_.widthMm, 1000 + 174 * 22); // 0.5 m3/s -> about 5 m
 }
 
 TEST(Stack, KarstDepthNonOverlappingSpansDoNotJoin) {
@@ -2174,7 +2200,7 @@ TEST(Stack, KarstDepthNonOverlappingSpansDoNotJoin) {
     EXPECT_GE(r.body[0], 0);
     EXPECT_GE(r.body[1], 0);
     EXPECT_NE(r.body[0], r.body[1]);
-    EXPECT_GT(r.spanBot[1], r.roofZ[0]); // disjoint spans
+    EXPECT_GT(r.nodes[(size_t)karstNodeOfRun(r, 1, 0)].bot, r.nodes[(size_t)karstNodeOfRun(r, 0, 0)].top); // disjoint spans
 }
 
 TEST(Stack, KarstDepthHeightChangingColumn) {
@@ -2186,13 +2212,14 @@ TEST(Stack, KarstDepthHeightChangingColumn) {
     g.col[1].karst = 0; g.col[1].granite = 4800;
     g.area[0] = 600; g.down = { 5, 5, -1 };
     const KarstResult r = BuildKarst(g);
-    EXPECT_LT(r.roofZ[1], std::min(r.table[1], 10000)); // roof below the cap
-    EXPECT_GE(RockSoluble(g.col[1], r.roofZ[1]), 500);
-    EXPECT_LT(RockSoluble(g.col[1], r.roofZ[1] + 1000), 500); // first soluble metre
+    const auto& nd1 = r.nodes[(size_t)karstNodeOfRun(r, 1, 0)];
+    EXPECT_LT(nd1.top, std::min(r.table[1], 10000)); // roof below the cap
+    EXPECT_GE(RockSoluble(g.col[1], nd1.top), 500);
+    EXPECT_LT(RockSoluble(g.col[1], nd1.top + 1000), 500); // first soluble metre
     EXPECT_LT(RockSoluble(g.col[1], r.table[1]), 500);
-    EXPECT_TRUE(r.spanBot[1] == std::min(r.table[1], 10000) - 100000 || RockSoluble(g.col[1], r.spanBot[1] - 1000) < 500);
-    EXPECT_EQ(r.parent[0], 1);
-    EXPECT_EQ(r.parent[1], -1);
+    EXPECT_TRUE(nd1.bot == std::min(r.table[1], 10000) - 100000 || RockSoluble(g.col[1], nd1.bot - 1000) < 500);
+    EXPECT_EQ(karstParentCell(r, 0), 1);
+    EXPECT_EQ(nd1.parent, -1);
     EXPECT_EQ(r.inMilli, 600);
     EXPECT_EQ(r.outMilli, 600);
 }
@@ -2206,8 +2233,8 @@ TEST(Stack, KarstDepthTableAboveGround) {
     g.lake[0] = 5000;
     const KarstResult r = BuildKarst(g);
     EXPECT_GT(r.table[0], g.h[0]);
-    EXPECT_EQ(r.roofZ[0], 10000);
-    EXPECT_LE(r.roofZ[0], g.h[0]); // roof never above ground
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 0, 0)].top, 10000);
+    EXPECT_LE(r.nodes[(size_t)karstNodeOfRun(r, 0, 0)].top, g.h[0]); // roof never above ground
 }
 
 TEST(Stack, KarstDepthNeighbourDoesNotRouteIntoNoZCandidate) {
@@ -2221,10 +2248,10 @@ TEST(Stack, KarstDepthNeighbourDoesNotRouteIntoNoZCandidate) {
     const KarstResult r = BuildKarst(g);
     EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 0) != r.entries.end());
     EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 1) != r.entries.end());
-    EXPECT_EQ(r.roofZ[1], -1);
+    EXPECT_EQ(karstNodeOfRun(r, 1, 0), -1); // no soluble metre in the scan: no node
     EXPECT_NE(r.body[0], r.body[1]);
-    EXPECT_EQ(r.parent[0], -1);
-    EXPECT_EQ(r.parent[1], -1);
+    EXPECT_EQ(karstEntryNode(r, 0), -1); // no run: own outlet
+    EXPECT_EQ(karstEntryNode(r, 1), -1);
     EXPECT_EQ(r.inMilli, 1200);
     EXPECT_EQ(r.outMilli, 1200);
 }
@@ -2239,8 +2266,8 @@ TEST(Stack, KarstDepthEntryOverHardRockZeroPassage) {
     g.area[0] = 600; g.down = { 5, -1 };
     const KarstResult r = BuildKarst(g);
     EXPECT_EQ(r.entries, (std::vector<int>{ 0 }));
-    EXPECT_EQ(r.roofZ[0], -1);
-    EXPECT_EQ(r.parent[0], -1);
+    EXPECT_EQ(karstNodeOfRun(r, 0, 0), -1); // no node
+    EXPECT_EQ(karstEntryNode(r, 0), -1); // no run: own outlet
     EXPECT_EQ(r.zeroPassageEntries, 1);
     EXPECT_EQ(r.inMilli, 600);
     EXPECT_EQ(r.outMilli, 600);
@@ -2259,8 +2286,8 @@ TEST(Stack, KarstDepthEnclosedBodyLowestOutlet) {
     const KarstResult r = BuildKarst(g);
     EXPECT_EQ(r.bodies, 1);
     EXPECT_EQ(r.outlets, (std::vector<int>{ 10 })); // spring: node 10 is OPEN and at the ground (15596: pass 1 for every body)
-    EXPECT_EQ(r.parent[6], 10);
-    EXPECT_EQ(r.parent[10], -1);
+    EXPECT_EQ(karstParentCell(r, 6), 10);
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 10, 0)].parent, -1);
 }
 
 TEST(Stack, KarstDepthRingedBodyNoOutlet) {
@@ -2277,9 +2304,9 @@ TEST(Stack, KarstDepthRingedBodyNoOutlet) {
     const KarstResult r = BuildKarst(g);
     EXPECT_EQ(r.bodies, 2);
     EXPECT_NE(r.body[7], r.body[6]); // spans do not overlap: ringed by the other body
-    EXPECT_GT(g.h[7] - r.roofZ[7], 5000); // too deep for a spring
+    EXPECT_GT(g.h[7] - r.nodes[(size_t)karstNodeOfRun(r, 7, 0)].top, 5000); // too deep for a spring
     EXPECT_TRUE(std::find(r.outlets.begin(), r.outlets.end(), 7) == r.outlets.end());
-    EXPECT_EQ(r.parent[7], -1); // unrouted entry: own outlet, zero passage
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 7)].parent, -2); // unrouted entry: own outlet, zero passage
     EXPECT_GE(r.zeroPassageEntries, 1);
     EXPECT_GT(r.inMilli, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
@@ -2298,9 +2325,9 @@ TEST(Stack, KarstDepthOutletSkipsDeepContactForOpenOne) {
     g.area[5] = 600; g.down[5] = 5; // water runs (0,1) -> (1,1): the entry is node 6, which stays a body node
     KarstSettings st; st.openMm = 0; // OPEN only when the roof is exactly at the cap
     const KarstResult r = BuildKarst(g, st);
-    EXPECT_LT(r.roofZ[6], std::min(r.table[6], g.h[6])); // deep contact, not OPEN
+    EXPECT_LT(r.nodes[(size_t)karstNodeOfRun(r, 6, 0)].top, std::min(r.table[6], g.h[6])); // deep contact, not OPEN
     EXPECT_EQ(r.outlets, (std::vector<int>{ 8 })); // the open contact, not the lowest one
-    EXPECT_EQ(r.parent[6], 7);
+    EXPECT_EQ(karstParentCell(r, 6), 7);
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
@@ -2321,7 +2348,7 @@ TEST(Stack, KarstDepthNoOpenContactZeroPassageBalanced) {
     const KarstResult r = BuildKarst(g, st);
     EXPECT_TRUE(r.outlets.empty());
     EXPECT_EQ(r.entries, (std::vector<int>{ 16 }));
-    EXPECT_EQ(r.parent[16], -1); // unrouted entry: own outlet, zero passage
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 16)].parent, -2); // unrouted entry: own outlet, zero passage
     EXPECT_GT(r.inMilli, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
@@ -2342,8 +2369,8 @@ TEST(Stack, KarstDepthCostDivideLastPrefersShallowFault) {
     g.col[13].faultw = 1; g.col[13].fault = 0; // A (3,2): shallow fault node
     g.area[17] = 600; // entry E (2,3)
     const KarstResult r = BuildKarst(g);
-    EXPECT_GE(std::min(r.table[11], g.h[11]) - r.roofZ[11], 3000); // deep enough that divide-last costs more
-    EXPECT_EQ(r.parent[17], 13); // shallow way via A, not the deep fault way via B
+    EXPECT_GE(std::min(r.table[11], g.h[11]) - r.nodes[(size_t)karstNodeOfRun(r, 11, 0)].top, 3000); // deep enough that divide-last costs more
+    EXPECT_EQ(karstParentCell(r, 17), 13); // shallow way via A, not the deep fault way via B
 }
 
 TEST(Stack, KarstDepthHardGapGoesRound) {
@@ -2358,8 +2385,8 @@ TEST(Stack, KarstDepthHardGapGoesRound) {
     g.area[9] = 600; // entry (4,1)
     const KarstResult r = BuildKarst(g);
     EXPECT_LT(r.body[7], 0);
-    EXPECT_TRUE(r.parent[8] == 12 || r.parent[8] == 13); // (3,1) goes round through row 2
-    EXPECT_TRUE(r.parent[9] == 8 || r.parent[9] == 14);
+    EXPECT_TRUE(karstParentCell(r, 8) == 12 || karstParentCell(r, 8) == 13); // (3,1) goes round through row 2
+    EXPECT_TRUE(karstParentCell(r, 9) == 8 || karstParentCell(r, 9) == 14);
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
@@ -2375,9 +2402,9 @@ TEST(Stack, KarstLowerRunsJoinOneBody) {
     g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
     g.col[2].karst = 20000; // sea column
     const KarstResult r = BuildKarst(g);
-    EXPECT_EQ(r.roofZ[0], -1000);
-    EXPECT_EQ(r.spanBot[0], -3000);
-    EXPECT_EQ(r.roofZ[1], -17000);
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 0, 0)].top, -1000);
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 0, 0)].bot, -3000);
+    EXPECT_EQ(r.nodes[(size_t)karstNodeOfRun(r, 1, 0)].top, -17000);
     EXPECT_NE(r.body[0], r.body[1]); // first runs do not overlap
     EXPECT_EQ(r.bodies, 3);          // run0 of each column alone, the two second runs joined
 }
@@ -2397,7 +2424,7 @@ TEST(Stack, KarstScopedMatchesFullSearchOneRun) {
     const KarstResult scoped = BuildKarst(g);
     const KarstResult full = BuildKarst(g, KarstSettings{}, false, true);
     ASSERT_FALSE(scoped.entries.empty());
-    EXPECT_EQ(scoped.parent, full.parent);
+    EXPECT_EQ(scoped.nodes, full.nodes);
     EXPECT_EQ(scoped.flow, full.flow);
     EXPECT_EQ(scoped.passageMm, full.passageMm);
 }
@@ -2426,13 +2453,47 @@ TEST(Stack, KarstScopedDiagonalJoinAfterRefusal) {
     const KarstResult full = BuildKarst(g, st, false, true);
     ASSERT_EQ(scoped.entries, (std::vector<int>{ 2 * 11 + 2 }));
     EXPECT_GE(scoped.refusedOutlets, 1);
-    EXPECT_EQ(scoped.parent[1 * 11 + 7], 1 * 11 + 8);
-    EXPECT_EQ(scoped.parent[1 * 11 + 8], 2 * 11 + 9); // diagonal after the refusal
+    EXPECT_EQ(karstParentCell(scoped, 1 * 11 + 7), 1 * 11 + 8);
+    EXPECT_EQ(karstParentCell(scoped, 1 * 11 + 8), 2 * 11 + 9); // diagonal after the refusal
     EXPECT_GT(scoped.passageMm, 0);
     EXPECT_EQ(scoped.inMilli, scoped.outMilli);
-    EXPECT_EQ(scoped.parent, full.parent);
+    EXPECT_EQ(scoped.nodes, full.nodes);
     EXPECT_EQ(scoped.flow, full.flow);
     EXPECT_EQ(scoped.passageMm, full.passageMm);
+}
+
+TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
+    // Both columns have two runs; the entries use the lower run, joined to each other, draining to the
+    // sea. Per node, each run keeps its own top/bot and parent chain: no per-cell projection can mix
+    // the two runs' roofs or point the cells at each other.
+    KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
+    const size_t n = 3;
+    g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; }
+    g.col[0].bed = 0;     // runs [-3000,-1000], [-100000,-51000]
+    g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
+    g.col[2].karst = 20000; // sea column
+    g.area[0] = 600; g.area[1] = 600;
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries, (std::vector<int>{ 0, 1 }));
+    const int n00 = karstNodeOfRun(r, 0, 0), n01 = karstNodeOfRun(r, 0, 1);
+    const int n10 = karstNodeOfRun(r, 1, 0), n11 = karstNodeOfRun(r, 1, 1);
+    ASSERT_GE(n00, 0); ASSERT_GE(n01, 0); ASSERT_GE(n10, 0); ASSERT_GE(n11, 0);
+    EXPECT_EQ(r.nodes[(size_t)n00].top, -1000);
+    EXPECT_EQ(r.nodes[(size_t)n01].top, -51000);
+    EXPECT_EQ(r.nodes[(size_t)n10].top, -17000);
+    EXPECT_EQ(r.nodes[(size_t)n11].top, -51000);
+    // Every node parent walk terminates at -1 or -2 (strictly lower cost: no cycle, whatever the runs do).
+    for (const auto& nd_ : r.nodes) {
+        int cur = (int)(&nd_ - &r.nodes[0]), guard = 0;
+        while (r.nodes[(size_t)cur].parent >= 0) { ++guard; ASSERT_LT(guard, 10); cur = r.nodes[(size_t)cur].parent; }
+    }
+    // The two entry nodes are distinct and keep their own runs.
+    EXPECT_NE(karstEntryNode(r, 0), karstEntryNode(r, 1));
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 0)].run, 1);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 1)].run, 1);
+    EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
 } // namespace
