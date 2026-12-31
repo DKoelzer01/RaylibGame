@@ -3170,7 +3170,7 @@ TEST(Swe3C, Mine42) {
 // reference's rock extent): the lake here is finite and sinks as the room fills. Room and hole start dry at t = 0.
 // Tall layout, written down before the run, the prototype's (14961) rule: one tall cell from the bed up to 2 cubes under
 // the surface; in the hole's columns it starts 2 cubes above the bed. 2 full cubes at the surface.
-struct StartStats { double splash = -1e9, room[5] = {}, low[5] = {}, cap = 0, msAll = 0, solMs = 0, buildMs = 0; int64_t massErr = 0, capped = 0, subs = 0, sweeps = 0, sweepsMost = 0; size_t rest = 0, most = 0; uint64_t hash = 0; };
+struct StartStats { double splash = -1e9, splashAt = 0, deep = -1e9, deepAt = 0; int sdx = 0, sdy = 0, ddx = 0, ddy = 0; double room[5] = {}, low[5] = {}, cap = 0, msAll = 0, solMs = 0, buildMs = 0; int64_t massErr = 0, capped = 0, subs = 0, sweeps = 0, sweepsMost = 0; size_t rest = 0, most = 0; uint64_t hash = 0; };
 static StartStats RunThreeStart(bool tall, int lakeM, int sx, int sy, JobSystem* js) {
     const int X = 26, Y = 9, kBed = 14, nz = kBed + lakeM + 10;
     CBox c(X, Y, nz);
@@ -3200,7 +3200,16 @@ static StartStats RunThreeStart(bool tall, int lakeM, int sx, int sy, JobSystem*
     for (int s = 0; s < 200; ++s) {
         c.step(25000);
         if (s == 0) r.rest = c.cellsMost;
-        for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) r.splash = std::max(r.splash, c.topM(i, j) - (double)(kBed + lakeM));
+        for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) {
+            const double up = c.topM(i, j) - (double)(kBed + lakeM);
+            if (up > r.splash) r.splash = up, r.splashAt = (s + 1) * 0.025, r.sdx = i - 13 - sx, r.sdy = j - 4 - sy;
+            // second measure, printed only: the highest slot holding at least 0.5 m of water (the game reference leaves films out)
+            for (int k = nz; k-- > 0;) if (c.fillM(i, j, k) >= 0.5) {
+                const double d = k + c.fillM(i, j, k) - (kBed + lakeM);
+                if (d > r.deep) r.deep = d, r.deepAt = (s + 1) * 0.025, r.ddx = i - 13 - sx, r.ddy = j - 4 - sy;
+                break;
+            }
+        }
         if ((s + 1) % 40 == 0) {
             const int q = (s + 1) / 40 - 1;
             double lo = 1e9;
@@ -3220,6 +3229,8 @@ static void printStart(const char* start, bool tall, int lakeM, const char* tag,
                 start, tall ? "tall" : "cubes", lakeM, tag, r.splash, r.room[0], r.room[1], r.room[2], r.room[3], r.room[4], r.cap,
                 r.low[0], r.low[1], r.low[2], r.low[3], r.low[4], (long long)r.massErr, (long long)r.capped, r.rest, r.most, (long long)r.subs,
                 r.msAll / r.subs, r.solMs / r.subs, r.buildMs / r.subs, r.msAll, (double)r.sweeps / r.subs, (long long)r.sweepsMost, (unsigned long long)r.hash);
+    std::printf("[ 3S+ ] start %s %s lake %d %s: splash at %.3f s, column (%d,%d) from the hole; without films under 0.5 m: %.3f at %.3f s, column (%d,%d)\n",
+                start, tall ? "tall" : "cubes", lakeM, tag, r.splashAt, r.sdx, r.sdy, r.deep, r.deepAt, r.ddx, r.ddy);
     std::fflush(stdout);
 }
 TEST(Swe3C, ThreeStarts) {
@@ -3235,8 +3246,12 @@ TEST(Swe3C, ThreeStarts) {
         }
         const StartStats t1 = RunThreeStart(true, 30, s.sx, s.sy, &j1); printStart(s.name, true, 30, "j1", t1);
         const StartStats t16 = RunThreeStart(true, 30, s.sx, s.sy, &j16); printStart(s.name, true, 30, "j16", t16);
-        const StartStats t90 = RunThreeStart(true, 90, s.sx, s.sy, &j4); printStart(s.name, true, 90, "j4", t90);
-        const StartStats c90 = RunThreeStart(false, 90, s.sx, s.sy, &j4); printStart(s.name, false, 90, "j4", c90);
+        const bool no90 = std::getenv("THREE_NO90") != nullptr;
+        StartStats t90 = tl[0];
+        if (!no90) {
+            t90 = RunThreeStart(true, 90, s.sx, s.sy, &j4); printStart(s.name, true, 90, "j4", t90);
+            const StartStats c90 = RunThreeStart(false, 90, s.sx, s.sy, &j4); printStart(s.name, false, 90, "j4", c90);
+        }
         const StartStats& t = tl[0]; const StartStats& c = ref[0];
         double roomGap = 0, lowGap = 0;
         for (int q = 0; q < 5; ++q) { roomGap = std::max(roomGap, std::fabs(t.room[q] - c.room[q])); lowGap = std::max(lowGap, std::fabs(t.low[q] - c.low[q])); }
