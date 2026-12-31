@@ -19,6 +19,8 @@
 
 namespace stack {
 
+struct Field; // frame.h
+
 // The kernel's view of one tile (TILES) or of the whole domain (SOLVE; halo 0 if of World scope).
 struct Tile {
     int64_t i0 = 0, j0 = 0;       // global index of the first core node; node (i, j) lies at (i * cell, j * cell) m
@@ -30,6 +32,7 @@ struct Tile {
     int threads = 1;              // for par(); 1 in a TILES layer
     const int32_t* set = nullptr; // the layer's settings, in declared order
     std::vector<const int32_t*> inputs; // [k][(y + halo) * stride + x + halo], x in [-halo, w + halo)
+    std::vector<const Field*> fields;   // the inputs' own fields, uncut and not resampled (RunLayer sets this)
     std::vector<int32_t*> outputs;      // [k][y * w + x], core only
 
     const int32_t* in(size_t k) const { return inputs[k] + (size_t)halo * stride + halo; } // in(k)[y * stride + x]

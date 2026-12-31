@@ -198,7 +198,7 @@ void RunLayer(const Layer& l, const Config& cfg, const Rect& r, const std::vecto
             const Rect& q = tiles[order[k]];
             Tile t;
             t.i0 = q.i0; t.j0 = q.j0; t.w = q.w; t.h = q.h; t.halo = l.kind == Kind::Solve && l.scope == Scope::World ? 0 : l.halo; t.x0 = cfg.world.x0; t.y0 = cfg.world.y0; t.x1 = cfg.world.x1; t.y1 = cfg.world.y1; t.cell = l.cell;
-            t.stride = q.w + 2 * t.halo; t.seed = cfg.seed; t.set = set.data(); t.threads = l.kind == Kind::Solve ? cfg.threads : 1;
+            t.stride = q.w + 2 * t.halo; t.seed = cfg.seed; t.set = set.data(); t.threads = l.kind == Kind::Solve ? cfg.threads : 1; t.fields = in;
             const double t0 = Now();
             for (size_t f = 0; f < in.size(); ++f) {
                 ib[f].resize((size_t)t.stride * (q.h + 2 * t.halo));
