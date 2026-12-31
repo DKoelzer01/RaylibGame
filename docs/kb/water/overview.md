@@ -4,13 +4,16 @@ title: "Water on one page: generated water, the fluid simulation, drawing, body 
 kind: overview
 area: water
 topics: [fluids, rivers, lakes, frames, threads]
-sources: [src/engine/fluid.h, src/engine/waterfield.h, src/engine/fluidkernel.h, src/engine/frames.h, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, "docs/notes/decisions.md Water (Plan 4)", "#360", "#667"]
+sources: [src/engine/fluid.h, src/engine/waterfield.h, src/engine/fluidkernel.h, src/engine/frames.h, src/engine/fluid.cpp:Fluid::Update, src/engine/fluid.cpp:RunJob, "docs/notes/decisions.md Water (Plan 4)", "#360", "#667", "decisions.md 2026-12-22", "decisions.md 2026-12-24"]
 paths: [src/engine/fluid.h, src/engine/fluid.cpp, src/engine/waterfield.h, src/engine/fluidkernel.h, src/engine/frames.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-22 24aa82a6 kbw-factcheck
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** the S0 hybrid (2D shallow water + 3D voxel cells) replaces the brick water, which stays the default until then (`s0world::kNewWorldS0` is off). Build no new feature on the old water. This card describes today's code.
+Rulings: docs/notes/decisions.md "S0 water becomes the default early" and "S0 is tested without the old water".
+
 The Water area owns two unrelated things: **water** (everything wet) and **Plan 11 body frames** (physics coordinates).
 
 **One water field (#360).** Water anywhere = *generated* water, overridden by *simulated* bricks.

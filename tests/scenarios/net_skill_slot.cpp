@@ -4,6 +4,7 @@
 // duellist and of keen, and he hears them. Slotting with no camp, bed or bench nearby is refused; with a campfire at his
 // feet it goes through: the host slots it, its effect counts in his stat multiplier and the state comes back to him. Two
 // more requests are refused (a passive is no keystone, an unlearnt perk is not learnt) and unslotting takes the effect away.
+// Last, a retraining request (#5648) takes his manual and both ranks, on the host and on his side.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
@@ -164,6 +165,25 @@ SCENARIO("net/skill-slot") {
             return false;
         }
         c.near("effect gone on the host", Host_TestSkillStat(sid, "blade_damage"), 1.0, 1e-6);
+        S.sentAt = -1.0;
+        return true;
+    });
+    s.step("a retraining manual gives the tree back, on the host and on bob", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        const uint32_t sid = S.bob.welcome.session;
+        if (S.sentAt < 0.0) {
+            if (!c.check("a manual into bob's inventory on the host", Host_TestGive(sid, "retraining_manual", 1))) return true;
+            NetClient_SkillSpend(S.bob, std::string(kSkillRetrainPrefix) + "blades");
+            S.sentAt = c.clock;
+            return false;
+        }
+        UpdateAll();
+        c.waitingFor("bob's ranks to go");
+        if (S.bob.skills.ranks.count("duellist") || S.bob.skills.ranks.count("keen")) {
+            if (c.clock - S.sentAt > 10.0) c.fail("the retraining didn't reach bob within 10 s");
+            return false;
+        }
+        c.check("the host's ranks are gone", Host_TestSkillStat(sid, "blade_damage") == 1.0 && !Host_TestGive(sid, "retraining_manual", -1));
         c.eq("sends the transport refused", Net_SendFailures(), 0);
         NetClient_Disconnect(S.bob);
         Skills_Load("resources/data/skills.txt"); // (the real table back for whatever runs after this scenario)

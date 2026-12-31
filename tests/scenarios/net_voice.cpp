@@ -1,5 +1,5 @@
 // net/voice (#3134, part 3): the host relays proximity voice. The game hosts (--host; needs a GameNetworkingSockets build,
-// else one SKIP check passes); bob, carol and dave join in this process. The host moves dave 90 m from bob, then bob sends
+// else the run ends SKIP); bob, carol and dave join in this process. The host moves dave 90 m from bob, then bob sends
 // voice frames: carol (beside him) hears them with bob's session as the speaker, dave (beyond 50 m) and bob hear nothing.
 // Then dave is moved back and hears the next frames.
 #include "scenario.h"
@@ -59,8 +59,8 @@ SCENARIO("net/voice") {
     s.step("three join", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) {
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {

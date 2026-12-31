@@ -1,11 +1,15 @@
 // Tier 2 scenario runner (#870); see scenario.h.
 #include "scenario.h"
+#include "audio.h"
 #include "cliptelemetry.h"
 #include "envflag.h"
 #include "factory.h"
 #include "erosion.h"
 #include "survival.h"
 #include "waterfield.h"
+#include "s0sites.h"
+#include "swe_tier.h"
+#include "s0world.h"
 #include "fluid.h"
 #include "player.h"
 #include "playersession.h"
@@ -22,6 +26,7 @@
 #include "glcaps.h"
 #include "startphases.h"
 #include "picturemetrics.h"
+#include "plots.h"
 #include "scenetarget.h"
 #include "net.h"
 
@@ -78,12 +83,20 @@ std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks) {
     return r;
 }
 
+int ScenarioExitCode(const std::string& verdict, bool skipIsRed) { // (#3435) PASS 0; SKIP 0 unless red; anything else 1
+    if (verdict == "PASS") return 0;
+    if (verdict == "SKIP") return skipIsRed ? 1 : 0;
+    return 1;
+}
+int RunManyExitCode(int passed, int failed, int skippedRed) { // (#3435) red only when nothing passed and a skip was red
+    return (failed > 0 || (passed == 0 && skippedRed > 0)) ? 1 : 0;
+}
 const char* Scenario_NotListeningFailure(bool netAvailable) {
     return netAvailable ? "the host is not listening on a build with GameNetworkingSockets (network init failed, or its port is taken)" : nullptr;
 }
 void Scenario_NotListening(ScenarioCtx& c) {
     if (const char* why = Scenario_NotListeningFailure(Net_Available())) c.fail(why);
-    else c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+    else c.skip("not listening (a build without GameNetworkingSockets)");
 }
 
 // (#2130) A scenario that looks at the screen: it must draw even in a no-render tier. visual/ and light/ judge pictures;
@@ -211,6 +224,7 @@ std::string Quote(const std::string& s) { return s.find_first_of(" \t\"") == std
 // The active run (one scenario per process).
 struct Run {
     bool active = false, finished = false, keep = false, record = true;
+    bool skipIsRed = false; // (#3435) a SKIP that must exit 1 (no GameNetworkingSockets); a software-renderer SKIP stays 0
     bool keepAll = false; // (#2838) --scenario-keep: every frame of a passing run stays (keep alone: only its contact sheet)
     bool noRender = false; // (#2130) this run draws nothing (RAYLIBGAME_SCENARIO_NO_RENDER and a scenario without pictures)
     ScenarioDef def;
@@ -363,6 +377,17 @@ void Finish(const std::string& verdict, const std::string& reason) {
     }
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
+    // (#6588) every scenario that ran S0 water (cap < 0: none did). The peak is one Hybrid's; refusals are all of theirs.
+    if (const int64_t cap = swe::gPrintStats.cap.load(); cap >= 0)
+        for (const std::string& l : { std::string(TextFormat("3D cells, peak %lld (cap %lld)", (long long)swe::gPrintStats.peak.load(), (long long)cap)),
+                                      std::string(TextFormat("edits refused by the cell limit %lld", (long long)swe::gPrintStats.refused.load())),
+                                      std::string(TextFormat("tiles refused by the cell limit %lld tile-ticks", (long long)swe::gPrintStats.tiles.load())),
+                                      std::string(TextFormat("tiles of falls kept in 2D by choice %lld tile-ticks", (long long)swe::gPrintStats.kept.load())),
+                                      std::string(TextFormat("water booked by terrain or roof changes: out %.3f m^3, in %.3f m^3",
+                                                             (double)swe::gPrintStats.outUm.load() * 1e-6, (double)swe::gPrintStats.inUm.load() * 1e-6)) }) {
+            R.notes.push_back(l);
+            printf("scenario: %s\n", l.c_str());
+        }
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
     printf("scenario: %s -> %s%s%s (%zu checks, %d failed, %d shots recorded, not compared; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
            R.checks.size(), failed, NotCompared(R.checks), SimTime() - R.simStart, Wall() - R.wallStart);
@@ -417,11 +442,21 @@ void SetEnv(const std::string& k, const std::string& v) {
 std::vector<std::string> gArgStore;
 std::vector<char*> gArgPtrs;
 
+// (#3186) The record RunMany keeps for a child. No results.json: TIMEOUT or ERROR. A cap-killed child (rc -2) leaves its
+// start-time RUNNING record behind: that one becomes TIMEOUT too. Any other record passes through.
+std::string ChildRecord(const std::string& resultsJson, int rc, double secs, const std::string& name) {
+    const bool running = resultsJson.find("\"verdict\": \"RUNNING\"") != std::string::npos;
+    if (!resultsJson.empty() && !(rc == -2 && running)) return resultsJson;
+    return "{\"schema\": 1, \"scenario\": \"" + JsonEsc(name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
+        (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
+        "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+}
+
 int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, const std::vector<std::string>& pass) {
     const std::string exe = ScenarioProc_Exe();
     std::error_code ec;
     fs::create_directories(outDir, ec);
-    int passed = 0, failed = 0, notCompared = 0;
+    int passed = 0, failed = 0, skipped = 0, skippedRed = 0, notCompared = 0;
     std::string combined = "{\n  \"schema\": 1,\n  \"started\": \"" + NowIso() + "\",\n  \"build\": \"" + JsonEsc(kGameVersion) + "\",\n  \"runs\": [";
     bool first = true;
     for (const ScenarioDef& d : defs) {
@@ -440,25 +475,27 @@ int RunMany(const std::vector<ScenarioDef>& defs, const std::string& outDir, con
         std::string j;
         if (FILE* f = fopen((dir + "/results.json").c_str(), "rb")) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) j.append(b, n); fclose(f); }
         const bool ok = j.find("\"verdict\": \"PASS\"") != std::string::npos;
-        const bool skipped = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
-        if (j.empty()) {
-            // No results: the process died or was ended before the scenario finished (a crash, a hang in loading).
-            j = "{\"schema\": 1, \"scenario\": \"" + JsonEsc(d.name) + "\", \"verdict\": \"" + (rc == -2 ? "TIMEOUT" : "ERROR") + "\", \"reason\": \"" +
-                (rc == -2 ? "the process was ended after " + Num(secs) + " s" : "no results.json (exit code " + std::to_string(rc) + ")") +
-                "\", \"tags\": [], \"checks\": [], \"metrics\": [], \"notes\": [], \"capture\": {\"kept\": false}}";
+        const bool isSkip = j.find("\"verdict\": \"SKIP\"") != std::string::npos;
+        // No results, or still RUNNING after the cap: the process died or was ended before the scenario finished.
+        if (const std::string rec = ChildRecord(j, rc, secs, d.name); rec != j) {
+            j = rec;
+            fs::create_directories(dir, ec);
+            if (FILE* f = fopen((dir + "/results.json").c_str(), "wb")) { fwrite(j.data(), 1, j.size(), f); fclose(f); }
         }
         while (!j.empty() && (j.back() == '\n' || j.back() == ' ')) j.pop_back();
         combined += (first ? "\n" : ",\n") + j;
         first = false;
-        if (ok) passed++; else if (!skipped) failed++;
+        if (ok) passed++;
+        else if (isSkip) { skipped++; if (rc != 0) skippedRed++; }
+        else failed++;
         if (const size_t at = j.find("\"shots_not_compared\": "); at != std::string::npos) notCompared += atoi(j.c_str() + at + 22);
-        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : (skipped ? "SKIP" : "FAIL"), secs);
+        printf("scenario: === %s %s in %.0f s\n", d.name.c_str(), ok ? "PASS" : (isSkip ? "SKIP" : "FAIL"), secs);
     }
-    combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + ",\n  \"shots_not_compared\": " + std::to_string(notCompared) + "\n}\n";
+    combined += "\n  ],\n  \"passed\": " + std::to_string(passed) + ",\n  \"failed\": " + std::to_string(failed) + ",\n  \"skipped\": " + std::to_string(skipped) + ",\n  \"shots_not_compared\": " + std::to_string(notCompared) + "\n}\n";
     const std::string path = outDir + "/results.json";
     if (FILE* f = fopen(path.c_str(), "wb")) { fwrite(combined.data(), 1, combined.size(), f); fclose(f); }
-    printf("scenario: %d passed, %d failed, %d shots recorded, not compared; results %s\n", passed, failed, notCompared, path.c_str());
-    return failed ? 1 : 0;
+    printf("scenario: %d passed, %d failed, %d skipped, %d shots recorded, not compared; results %s\n", passed, failed, skipped, notCompared, path.c_str());
+    return RunManyExitCode(passed, failed, skippedRed);
 }
 
 } // namespace
@@ -515,6 +552,8 @@ void Scenario_PrepareArgs(int& argc, char**& argv) {
     R.def = defs[0];
     if (!R.def.record) R.record = false; // (#871) perf scenarios: no recording
     R.active = true;
+    if (R.def.name.rfind("perf/", 0) != 0) gPlotMeshBudgetMs = kPlotMeshNoBudget; // (#5690) only perf/ measures the budget
+    Audio_SetRayTimeBudget(false); // (#1020) a fixed ray count: a scenario must not depend on the clock
     R.outDir = outDir;
     std::string safe = R.def.name;
     for (char& c : safe) if (c == ':') c = '_';
@@ -578,8 +617,8 @@ static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& v
 }
 
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
-// as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
-// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
+// as is, so a stale save from an earlier run decides the verdicts. Delete the six paths derived from the argument
+// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/ and .s0): the exact path
 // re-derived, no globbing. Then put the shared erosion bake back beside it (the cache Scenario_Setup picks for the
 // scratch save), or each --host run rebakes erosion from scratch; the cache is keyed on its parameters.
 static void ClearHostSave(const std::vector<std::string>& args) {
@@ -592,6 +631,7 @@ static void ClearHostSave(const std::vector<std::string>& args) {
         fs::remove_all(save + ".regions", ec);
         fs::remove_all(save + ".backups", ec);
         fs::remove_all(save + ".players", ec);
+        fs::remove(save + ".s0", ec);
         const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
         if (fs::exists(shared, ec)) fs::copy_file(shared, save + ".erosion", fs::copy_options::overwrite_existing, ec);
         return;
@@ -657,7 +697,9 @@ bool Scenario_Frame(Scene& world) {
     c.T = (double)(SimTick() - R.simStartTick) / (double)kSimHz;
     c.t = (double)(SimTick() - R.stepTick) / (double)kSimHz;
     c.wall = now - R.stepWall;
-    c.clock = c.t - R.stepHeld;
+    // (#5508) stepHeld sums SimTime() differences, so a step held from its start can leave -5e-14 here; scenarios store
+    // c.clock as "sent at" with -1 (tested by < 0) for not yet, and sent their request again each such frame.
+    c.clock = std::max(0.0, c.t - R.stepHeld);
     c.frame = R.frames++;
     c.stepIndex = R.step;
     if (R.spawn.empty() && c.field) { // a moved start changes what a perf run measures: the report compares it
@@ -787,7 +829,7 @@ int Scenario_Shutdown() {
     WriteResults();
     printf("scenario: results %s/results.json%s\n", R.runDir.c_str(), keep ? (", capture kept: " + R.capture).c_str() : "");
     // (#2137) A single-name run checked by hand reads its exit code; RunMany's children are judged by results.json.
-    return (R.verdict == "PASS" || R.verdict == "SKIP") ? 0 : 1;
+    return ScenarioExitCode(R.verdict, R.skipIsRed);
 }
 
 // ---- ScenarioCtx ----
@@ -822,6 +864,11 @@ void ScenarioCtx::metric(const std::string& name, double v, const std::string& u
 }
 void ScenarioCtx::note(const std::string& text) { { std::lock_guard<std::mutex> lock(gWatchMx); R.notes.push_back(text); } printf("scenario: %s\n", text.c_str()); }
 void ScenarioCtx::fail(const std::string& reason) { Finish("FAIL", reason); }
+void ScenarioCtx::skip(const std::string& reason) {
+    for (const auto& k : R.checks) if (!k.pass) { Finish("FAIL", FailedChecksReason(R.checks)); return; }
+    R.skipIsRed = true;
+    Finish("SKIP", reason);
+}
 void ScenarioCtx::waitingFor(const std::string& what) { R.waiting = what; R.wallWait = false; }
 void ScenarioCtx::waitingForWall(const std::string& what) { R.waiting = what + " (wall time)"; R.wallWait = true; }
 void ScenarioCtx::keepCapture(const std::string& reason) { R.keep = true; R.keepReason = reason; }
@@ -886,6 +933,26 @@ uint64_t WaterHash() {
     }
     return h;
 }
+// (#5854) S0's water: per region every visited column and the ledger (savedHash), the window's 2D, 3D and box state
+// (stateHash), its place and tick, and the water outside the sites. ForSave waits for the step in flight first. `um`: the
+// water covered, so a hash of nothing shows.
+uint64_t S0WaterHash(int64_t& um) {
+    uint64_t h = kFnvBasis;
+    um = 0;
+    s0world::ForSave([&](uint64_t, s0sites::Site& site) {
+        const swe::Hybrid* w = site.window();
+        if (!w) return;
+        const uint64_t part[] = { site.savedHash(), w->stateHash(), (uint64_t)site.originX(), (uint64_t)site.originY(),
+                                  (uint64_t)w->tickNo(), (uint64_t)site.totalUm() };
+        h = Fnv(h, part, sizeof part);
+        um += site.totalUm();
+    });
+    if (const s0world::World* world = s0world::Active()) {
+        const int64_t held = world->heldUm();
+        h = Fnv(h, &held, sizeof held);
+    }
+    return h;
+}
 const char* kGoldenFile = "tests/scenarios/golden_hashes.txt";
 // The runner's run folder links only resources/ and assets/ from the checkout (as saves/golden-load, #1940): there the
 // goldens are beside the real resources/.
@@ -916,9 +983,15 @@ bool ScenarioCtx::hashState(const std::string& label, const std::vector<std::str
         if (sub == "factory") h = Factory::StateHash();
         else if (sub == "edits") h = EditsHash(body);
         else if (sub == "water") h = WaterHash();
-        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water)") && all; continue; }
+        else if (sub == "s0water") {
+            int64_t um = 0;
+            h = S0WaterHash(um);
+            note(TextFormat("%s: covers %.3f m^3 of S0 water", name.c_str(), (double)um * 1e-6));
+            if (um <= 0) { all = Record(name, 0.0, "is", "S0 water", false, "no S0 window holds water: nothing to hash") && all; continue; }
+        }
+        else { all = Record(name, 0.0, "is", "a subsystem", false, "unknown subsystem (factory, edits, water, s0water)") && all; continue; }
         char hex[24]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
-        const std::string key = R.def.name + " " + label + " " + sub + " ";
+        const std::string key = (R.def.goldenName.empty() ? R.def.name : R.def.goldenName) + " " + label + " " + sub + " ";
         auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.rfind(key, 0) == 0; });
         const std::string want = it == lines.end() ? std::string() : it->substr(key.size());
         if (want == hex) { Record(name, 1.0, "==", want, true); continue; }
@@ -1172,6 +1245,20 @@ TEST(ScenarioVerdict, FailedChecksAreNamed) {
               "5 of 5 checks failed: a; b; c and 2 more");
     EXPECT_EQ(FailedChecksReason({ check("a", true) }), "0 of 1 checks failed");
 }
+TEST(ScenarioVerdict, SkipExitCodes) {
+    EXPECT_EQ(ScenarioExitCode("PASS", false), 0);
+    EXPECT_EQ(ScenarioExitCode("SKIP", false), 0); // software renderer (#4964)
+    EXPECT_EQ(ScenarioExitCode("SKIP", true), 1);  // no GameNetworkingSockets (#3435)
+    EXPECT_EQ(ScenarioExitCode("FAIL", false), 1);
+    EXPECT_EQ(ScenarioExitCode("TIMEOUT", false), 1);
+    EXPECT_EQ(ScenarioExitCode("ERROR", false), 1);
+}
+TEST(ScenarioVerdict, RunManyExitCodes) {
+    EXPECT_EQ(RunManyExitCode(0, 0, 1), 1); // only a red skip
+    EXPECT_EQ(RunManyExitCode(3, 0, 1), 0); // passes cover a red skip
+    EXPECT_EQ(RunManyExitCode(0, 1, 0), 1);
+    EXPECT_EQ(RunManyExitCode(0, 0, 0), 0); // only software-renderer skips
+}
 TEST(ScenarioVerdict, AHostNotListeningIsASkipOnlyWithoutGns) {
     EXPECT_EQ(Scenario_NotListeningFailure(false), nullptr) << "no GameNetworkingSockets: a skip";
     ASSERT_NE(Scenario_NotListeningFailure(true), nullptr) << "with it: the host failed to start";
@@ -1195,6 +1282,18 @@ TEST(Scenario, ReplaceFileOverwrites) {
     fclose(f);
     EXPECT_STREQ(buf, "new");
     fs::remove_all(dir, ec);
+}
+TEST(ScenarioChild, RecordReplacesRunningAfterCapKill) { // (#3186)
+    const std::string running = "{\n  \"verdict\": \"RUNNING\"\n}\n";
+    const std::string pass = "{\n  \"verdict\": \"PASS\"\n}\n";
+    const std::string cap = ChildRecord(running, -2, 123.0, "magic/burden-shade");
+    EXPECT_NE(cap.find("\"verdict\": \"TIMEOUT\""), std::string::npos);
+    EXPECT_NE(cap.find("ended after 123 s"), std::string::npos);
+    EXPECT_EQ(ChildRecord(pass, -2, 123.0, "caves/sinkhole"), pass);
+    EXPECT_EQ(ChildRecord(running, 3, 5.0, "magic/burden-shade"), running);
+    const std::string err = ChildRecord("", 1, 5.0, "caves/sinkhole");
+    EXPECT_NE(err.find("\"verdict\": \"ERROR\""), std::string::npos);
+    EXPECT_NE(err.find("no results.json (exit code 1)"), std::string::npos);
 }
 // (#4997) An unreachable share falls back to the results folder; the env var and a reachable share are kept.
 TEST(Scenario, BaselineDirFallback) {
@@ -1281,7 +1380,7 @@ TEST(ScenarioRegionHashes, TerrainTableIsSortedByRegionAndEqualForEqualEdits) {
     EXPECT_EQ(TerrainRegionHashes(e), table) << "equal edits, equal table";
 }
 
-// (#4546) ClearHostSave deletes the five paths derived from the argument after --host and may replace .erosion
+// (#4546) ClearHostSave deletes the six paths derived from the argument after --host and may replace .erosion
 // with the shared bake; the planted marker must be gone either way.
 TEST(Scenario, ClearHostSaveRemovesStalePaths) {
     std::error_code ec;
@@ -1293,10 +1392,11 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         fs::create_directories(fs::path(p).parent_path(), ec);
         FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs("stale", f); fclose(f);
     };
-    plant(save); plant(save + ".erosion");
+    plant(save); plant(save + ".erosion"); plant(save + ".s0");
     plant(save + ".regions/r.rgn"); plant(save + ".backups/b.bak"); plant(save + ".players/p.player");
     ClearHostSave({ "--host", save });
     EXPECT_FALSE(fs::exists(save, ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".s0", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".regions", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".backups", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".players", ec)) << ec.message();

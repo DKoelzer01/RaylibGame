@@ -196,6 +196,14 @@ void EnsureSlotsLoaded() { // (#1723) assembly_slots.txt: class | head part | he
 }
 } // namespace
 
+bool Composed_SlotCounts(const std::string& cls, int& head, int& handle, int& binding) {
+    EnsureSlotsLoaded();
+    const auto it = gSlots.find(cls);
+    if (it == gSlots.end()) return false;
+    head = it->second.headCount; handle = it->second.handleCount; binding = it->second.bindingCount;
+    return true;
+}
+
 bool Composed_IsHeadPartOf(const std::string& cls, const std::string& itemId) {
     const ComposedClass* c = Composed_Class(cls);
     return c && !MaterialOf(itemId, HeadPartName(*c)).empty();
@@ -254,7 +262,8 @@ bool Composed_Assemble(const std::string& cls, const AssemblySlots& slots, Inven
         binding = MaterialOf(slots.binding, "binding");
         if (binding.empty()) return fail(AssemblyWhy::WrongPart);
     }
-    Inventory after = inv; after.journal = false; // availability and room first, on a copy (#1449)
+    PackTable scratch;
+    Inventory after = inv.trial(scratch); // availability and room first, on a copy (#1449)
     const int q = after.takeHeadParts(slots.head, d.headCount); // (#1613) forged heads first, plain count 100
     if (q < 0 || !after.removeAmount(slots.handle, d.handleCount) ||
         (!binding.empty() && !after.removeAmount(slots.binding, d.bindingCount))) return fail(AssemblyWhy::NotEnough);

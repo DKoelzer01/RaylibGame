@@ -82,7 +82,13 @@ bool BuildTool_AimingUsable();
 PartType BuildTool_AimedType();    // tests: the part type aimed at (Count: none)
 void BuildTool_TestAim(uint64_t body, uint32_t plot, int part, PartType type); // (#1796 tests) pin the on-foot aim on a placed part until BuildTool_TestAimClear(); scenarios only
 void BuildTool_TestAimClear(); // (#1796 tests) release the pinned aim
+// (#3859 tests) The rift outlines as last updated: arches shown, their unfilled and wrong cells, the hover label, the hint.
+struct RiftOutlineStats { int arches = 0, missing = 0, wrong = 0; std::string hover; bool hint = false;  std::string whole; };
+RiftOutlineStats BuildTool_TestRiftOutlines();
 int BuildTool_TestPartsHudDraws(int& kinds); // (#1796 tests) frames a controller's parts list has drawn; kinds: its part rows in the last
+std::string BuildTool_TestBearingLine(); // (#5711 tests) the bearing readout line last drawn by Machine_DrawHUD (empty: none drawn)
+std::string BuildTool_TestBearingSlowedLine(); // (#5711 tests) the slowed line last drawn under it (empty: none drawn)
+bool BuildTool_TestDrewItemLines(); // (#6478 tests) the common panel drew in:/out: lines on its last draw
 int BuildTool_AutoOrient(int partType, Int3 target); // (#196, #1578) the automatic facing: the part's front toward target
 int BuildTool_AimOrient();        // the aimed placement's orientation (0..23), -1 without an aim (#196 test)
 // The aimed placement for tests (#550/#551): the plot it goes into (null: a new plot at newOrigin, body-local) and its
@@ -96,7 +102,7 @@ void BuildTool_NotePlacedByPlayer(Planetoid& body, const Plot& plot, const Part&
 void BuildTool_LayFoundation(Planetoid& body, Plot& plot, const Part& part);
 // (#1167) Many parts at once (a blueprint): between Begin and End the foundations' terrain edits are gathered and applied in
 // one batch at End (each part's own batch re-dirtied the same chunks again and again: a freeze on a big blueprint).
-void BuildTool_BeginFoundationBatch();
+void BuildTool_BeginFoundationBatch(bool always = false); // always: whatever RAYLIBGAME_BLUEPRINT_BATCH says (#5621)
 void BuildTool_EndFoundationBatch(Planetoid& body);
 void BuildTool_TakeFoundationBatch(std::vector<TerrainEdit>& out); // (#1791) ends the batch, its edits appended to out (the caller folds them)
 // (#1183) Foundations queued by a placement land over the next frames: each frame applies them within budgetMs (0: all
@@ -109,7 +115,7 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part);
 // Set while joined to a server (#330): a place or break is sent as a request instead of applied and paid here. place:
 // `plot` (null: a new plot at newOrigin, body-local) and the part; break: `plot` and partIndex.
 #include <functional>
-using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex)>;
+using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex, Vector3 facing)>; // facing: a new plot's heading (#5128)
 extern BuildToolNetEdit gBuildToolNetEdit;
 // (#1429 PR 3) The wrench on a multiblock controller. Set while joined: asks the server to form it (its verdict comes back as
 // a PlotEdit, which calls BuildTool_NoteFormed). Unset (solo, or a host's own player): the player's own game forms it, and a host tells its clients.

@@ -9,7 +9,7 @@ sources: [src/space/machineact.h, src/engine/netproto.h:kNetMachineActionMax, sr
 paths: [src/space/machineact.h, src/space/machineact.cpp, src/space/hostserver.cpp, src/engine/netproto.h, src/space/netguard.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 e0103111 kb-batch-10
+verified: 2026-12-22 37dbf6d2b coordinator-15-kbp1
 status: draft
 ---
 **Path.** Joined (`MachineAct_Remote()`), UI code calls `gMachineRequest` (src/space/machineact.h), which sends

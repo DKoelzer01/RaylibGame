@@ -11,10 +11,11 @@ supersedes: []
 verified: 2026-12-22 1b75574b kbs1-g1
 status: draft
 ---
-**Who ignites.** Only the authority: `CaveGas_Update` (src/space/cavegas.cpp) sets a methane pocket off in its `Net_IsAuthority()` block - a flame in the pocket (a placed torch or campfire via ScanFlames, or the local player's held torch), plus (#3910) the host checks each joined player's held light itself (Host_ListPlayers, Host_SpellCaster, Hotbar_IsLight). A joined client never calls `SetOff`.
-Limits: `CaveGas_Update` returns early, before the joined players' check, while the host's own player is dead, has no
-nearest body, or that body has no `PlanetField` (an asteroid) and there are no test pockets; placed flames and their
-pockets are only those round the host's player.
+**Who ignites.** Only the authority: `CaveGas_Update` (src/space/cavegas.cpp) sets a methane pocket off in its `Net_IsAuthority()` block - a flame in the pocket (a placed torch or campfire via IgnitePlacedFlames, or the local player's held torch), plus (#3910) the host checks each joined player's held light itself (Host_ListPlayers, Host_SpellCaster, Hotbar_IsLight). A joined client never calls `SetOff`.
+The placed-flame and joined players' checks run first, whatever the host's own player is doing (#5567, #5763): placed
+flames are checked every 0.25 s round every living player, host and joined (plots within 120 m, pockets within 40 m,
+gathered per body). The rest of `CaveGas_Update` (the local held torch, warning, hiss, haze) returns early while the
+local player is dead, has no nearest body, or that body has no `PlanetField` (an asteroid) and there are no test pockets.
 
 **What replicates.** `SetOff` marks the pocket burnt (burntUntil, kBurnTime), records the blast in the host-only history, plays `BlastFx` (Fire and Smoke bursts, the thunder_near sound) and calls `Host_CaveGasBlast` (hostserver.cpp): a NetMsg::CaveGasBlast (#3907) to the joined players on that body within its range constant (the Host_SpellFx pattern). netclient.cpp passes it to `CaveGas_BlastSeen`: the same burn-off, the same fx, the blast counted - but no history entry ("the host keeps it").
 

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <raylib.h>
 
@@ -18,6 +19,20 @@
 #include "plots.h"
 #include "terrainarena.h"
 #include "terrainjournal.h"
+
+// (#4869) What the per-frame passes over Planetoid::drawList read of a chunk, in one flat array parallel to it: the chunks
+// themselves are scattered on the heap, and walking them once per shadow cascade and again for the main pass was mostly
+// cache misses. Rebuilt by syncDrawRecs after the list or its fade / clip state changes (the LOD pass, the fade erase);
+// Chunk::setMesh updates its own record (the arena slot changes there).
+struct DrawRec {
+    Vector3 mid{};        // body-local centre of the node
+    float half = 0.0f;    // half its size
+    Vector3 clip{};       // Chunk::clipLocal
+    int slot = -1;        // arena table slot (-1: nothing in the arena)
+    double fadeT0 = -1.0; // Chunk::fadeT0 / fadeOut
+    bool fadeOut = false, active = true;
+    bool ownMesh = false; // a per-chunk raylib mesh (arena off)
+};
 
 // One octree LOD node of a planetoid's surface. Its mesh is built from the planetoid's density
 // field on a worker thread and only uploaded here.
@@ -50,7 +65,10 @@ public:
     // into each other (lighting.fs). fadeT0 < 0: not fading; fadeOut: this is the one going away.
     double fadeT0 = -1.0;
     bool fadeOut = false;
-    float lodFade(double now) const;   // the arena record's clip.w (0 when not fading)
+    float lodFade(double now) const { return LodFade(fadeT0, fadeOut, now); } // the arena record's clip.w (0 when not fading)
+    static float LodFade(double fadeT0, bool fadeOut, double now);
+    int drawIndex = -1; // its place in the body's drawList / drawRecs as of the last syncDrawRecs (may be stale: checked)
+    DrawRec drawRec() const;
 
     Chunk() : Object("chunk", "chunk", {0, 0, 0}, {0, 0, 0}, WHITE, 1.0f) {}
     virtual ~Chunk();
@@ -62,13 +80,20 @@ public:
     uint64_t waterSeq = 0;
     uint64_t builtEditRev = 0; // (#3679) edit-log revision the drawn ground was built from (0: never)
     int waterHandVerts = 0; // (#3453) vertices of the water mesh flagged as a top surface the height surface draws (a second draw pass when > 0)
-    std::shared_ptr<const ChunkWaterCache> waterCache;
     bool waterDirty = false, waterBusy = false;
     double waterBuiltAt = -1e9;
     double waterDrawnAt = 0.0; // last frame it was in the draw list: undrawn nodes drop their water cache (memory)
     int waterMag = 0;          // the largest fill change marked since its last redraw (coarse levels wait for a bigger one)
     double waterDirtySince = 0.0;
     void uploadWater(const ChunkMeshData& data);
+    // The terrain sample cache a water-only rebuild reads (null: none). Set only through setWaterCache: it keeps the list
+    // of chunks holding one, which the eviction sweep walks (#4867). Main thread only, like the chunks themselves.
+    const std::shared_ptr<const ChunkWaterCache>& waterCache() const { return waterCache_; }
+    void setWaterCache(std::shared_ptr<const ChunkWaterCache> cache);
+    static size_t waterCachedCount() { return waterCached().size(); }
+    // Visits `count` listed chunks below `cursor`, downwards, and drops the cache of each one not drawn for 5 s and with no
+    // water job in flight. Returns the next cursor (0: pass done). A pass starts at waterCachedCount().
+    static size_t sweepWaterCaches(double now, size_t cursor, size_t count);
     bool hasMesh() const { return mesh.vaoId > 0 || arena.valid(); }
     Vector3 clipLocal() const { const Vector3 o = key.origin(); return { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; } // 1e30 stays "no clip"
 
@@ -84,6 +109,9 @@ public:
 
 private:
     void releaseMesh(bool keepWater = false);
+    static std::vector<Chunk*>& waterCached();
+    std::shared_ptr<const ChunkWaterCache> waterCache_;
+    size_t waterCachedAt = 0; // index in waterCached() while waterCache_ is set
     bool visible(const RenderContext& ctx, const Matrix& model) const;
 };
 
@@ -91,6 +119,52 @@ private:
 struct GrassPlotState {
     GrassCellSet cells, solid, full;
     float radius = 0.0f; // grow-only bound over the plot's cells, metres; readers gate reach on it
+};
+
+// A set of node keys for the LOD selection: open addressing, buffers kept between calls (#258/#204: the selection
+// rebuilt six std::unordered_sets of thousands of keys every time the camera moved, a heap allocation per insert;
+// it was ~2 ms a frame flying). A body owns its published selection's sets, so Phase 2 can move them in.
+struct FlatKeySet {
+    std::vector<NodeKey> keys;
+    std::vector<uint8_t> used;
+    size_t mask = 0, n = 0;
+    static size_t Hash(const NodeKey& k) {
+        uint64_t h = (uint64_t)(uint32_t)k.x * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)k.y * 0xC2B2AE3D27D4EB4Full ^
+                     (uint64_t)(uint32_t)k.z * 0x165667B19E3779F9ull ^ (uint64_t)(uint32_t)k.level * 0x27D4EB2F165667C5ull;
+        h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 29;
+        return (size_t)h;
+    }
+    void reset(size_t expected) {
+        size_t cap = 16;
+        while (cap < expected * 2 + 16) cap <<= 1;
+        if (keys.size() != cap) { keys.resize(cap); used.assign(cap, 0); }
+        else std::fill(used.begin(), used.end(), 0);
+        mask = cap - 1; n = 0;
+    }
+    bool insert(const NodeKey& k) { // true if it was not in yet
+        if ((n + 1) * 2 > keys.size()) grow();
+        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
+            if (!used[i]) { used[i] = 1; keys[i] = k; ++n; return true; }
+            if (keys[i] == k) return false;
+        }
+    }
+    size_t count(const NodeKey& k) const {
+        if (keys.empty()) return 0;
+        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
+            if (!used[i]) return 0;
+            if (keys[i] == k) return 1;
+        }
+    }
+    bool empty() const { return n == 0; }
+private:
+    void grow() {
+        std::vector<NodeKey> old;
+        std::vector<uint8_t> oldUsed;
+        old.swap(keys); oldUsed.swap(used);
+        keys.resize(old.size() * 2); used.assign(keys.size(), 0);
+        mask = keys.size() - 1; n = 0;
+        for (size_t i = 0; i < old.size(); ++i) if (oldUsed[i]) insert(old[i]);
+    }
 };
 
 class Planetoid : public Object {
@@ -140,6 +214,8 @@ public:
     std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes;   // built or being built
     std::unordered_map<NodeKey, uint32_t> requestedVersion;      // latest request per node
     std::vector<Chunk*> drawList;                                // what is rendered this frame
+    std::vector<DrawRec> drawRecs;                               // (#4869) drawList's hot fields, same order
+    void syncDrawRecs();
     std::vector<Chunk*> prevDrawList; // #4834: the outgoing drawList, previous LOD selection (LOD pop meter)
     ArenaBody hizBody{};       // #134: the chunk placement the main pass drew with, and in which scene-target frame
     long long hizBodyFrame = -1;
@@ -151,6 +227,37 @@ public:
     double lastFreeSweep = -1e9; // GetTime() of the last pass over every node for frees and cache evictions (#295)
     Vector3 lodCamLocal = { 1e30f, 1e30f, 1e30f };
     double lodSelectedAt = -1e9;     // (#1579) when the LOD was last selected (zoomed re-selections are rate-limited)
+    // (#5302) Split selection, behind RAYLIBGAME_LOD_SPLIT: lodPhase 0 idle, 1 frame 1 done (collect and
+    // request), 2 frame 2 done (keep and draw published). The pending selection lives here, per body.
+    int lodPhase = 0;
+    int lodSplitPhases = 0;          // phase dispatches, for tests
+    std::vector<NodeKey> lodPendDesired;
+    std::vector<NodeKey> lodPendKeep;
+    std::vector<NodeKey> lodPendDrawn;
+    Vector3 lodPendCam = { 1e30f, 1e30f, 1e30f };
+    double lodPendNow = -1e9;
+    const DensityField* lodPendField = nullptr; // body field at frame 1; changed = rebuilt, drop the selection
+    // (#5302) Sets of the last published selection, built once in LodPhase2 (bridges included in
+    // lodKeepSet). Both free sweeps read these instead of rebuilding them every frame.
+    FlatKeySet lodDesiredSet, lodDrawnSet, lodKeepSet;
+    // (#5302) Sliced free sweep: one eighth of the node buckets a frame (lodSweepBucket 0..7),
+    // then frees from the sorted candidate list (lodSweepPos is the read position). A walk
+    // restarts only when the bucket count changes; more than 3 restarts in a row finishes the
+    // walk in one frame.
+    bool lodSweepActive = false;
+    int lodSweepBucket = 0;
+    int lodSweepRestarts = 0;
+    size_t lodSweepBucketCount = 0;
+    std::vector<NodeKey> lodSweepPending; // keys of a bucket slice not yet processed (cap hit)
+    size_t lodSweepPendingPos = 0;        // read position in lodSweepPending
+    struct LodSweepCand { double lastWanted; NodeKey key; long long verts; };
+    std::vector<LodSweepCand> lodSweepCached;
+    size_t lodSweepPos = 0;
+    long long lodSweepVerts = 0;
+    int lodSweepPasses = 0; // complete sliced walks finished (walk + frees)
+    // (#5302) Worst time of each UpdateLod part in ms, since the last reset (a scenario resets
+    // them at flight start to get flight-only worsts; the profile prints only the w-lod whole).
+    double lodMaxPhase1Ms = 0.0, lodMaxKeepDrawMs = 0.0, lodMaxSweepWalkMs = 0.0, lodMaxSweepFreesMs = 0.0;
 
     Planetoid(std::string name, DVec3 worldPos, Vector3 rotation, float scale, unsigned int seed, float radius);
     // Open-world terrain body.

@@ -8,7 +8,7 @@ sources: ["src/space/llm.cpp:EngineModel", "src/space/llm.cpp:LlmEngineResetForT
 paths: [src/space/llm.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-17 d1cae81e lw23-kb-card-1672
+verified: 2026-12-22 46de9de1 fact-check
 status: draft
 ---
-src/space/llm.cpp keeps the engine model state — struct EngineModel, the function-local LlmEngineModel(), g_engineMu, g_lastEngineRunUsedPool — inside the file's main anonymous namespace, which opens right after the includes and closes before the public-API section. A test-only setter that touches any of it cannot be defined next to LlmWeightsBypassForTests at the top of the file: those names are not in scope there. Its definition must come after the namespace closes, because anonymous-namespace members stay visible by name for the rest of the translation unit; the existing LlmEngineResetForTests (#3104) sits exactly there, and to be callable by game scenarios it also lives outside the RAYLIBGAME_UNIT_TESTS guard. Nothing in production calls it.
+src/space/llm.cpp keeps the engine model state — struct EngineModel, the function-local LlmEngineModel(), g_engineMu, g_lastEngineRunUsedPool — inside the file's main anonymous namespace, which opens after the includes and the weights-bypass setter and closes before the public-API section. A test-only setter that touches any of it and is declared in llm.h cannot be defined next to LlmWeightsBypassForTests at the top of the file: those names are not in scope there. Its definition must come after the namespace closes, because anonymous-namespace members stay visible by name for the rest of the translation unit; the existing LlmEngineResetForTests (#3104) sits exactly there, and to be callable by game scenarios it also lives outside the RAYLIBGAME_UNIT_TESTS guard. Nothing in production calls it.

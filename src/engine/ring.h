@@ -31,6 +31,11 @@ class PlotSet;
 struct RenderContext;
 struct BodyDef;
 
+// (#6614) How much air is in front of the far band, by the same rule the stars get
+// (atmosphere.fs: hidden by density * day): the atmosphere's density falloff times the
+// day factor from the sun's height. 1 at the ground at noon, 0 at night and above the air.
+float BandAirVeil(float altitude, float airHeight, float sunUp);
+
 struct RingRock {
     double orbitRadius;   // from the parent's centre, in its equatorial plane
     double height;        // along its axis

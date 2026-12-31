@@ -16,7 +16,7 @@ std::string MagicMachines_SiphonJar(const ManaField& f, Vector3 local) {
     f.nodesNear(dir, 8.0f, nodes);
     const ManaNode* best = nullptr; float bestD = 1e9f;
     for (const ManaNode& n : nodes) {
-        const float d = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f));
+        const float d = Mana_Angle(dir, n.dir);
         if (d < bestD) { bestD = d; best = &n; }
     }
     if (!best) return "jar_none";
@@ -33,7 +33,7 @@ static const ManaNode* MagicMachines_SiphonNodeHelper(const ManaField& f, Vector
     f.nodesNear(dir, 8.0f, out);
     const ManaNode* best = nullptr; float bestD = 1e9f;
     for (const ManaNode& n : out) {
-        const float d = acosf(std::clamp(Vector3DotProduct(dir, n.dir), -1.0f, 1.0f));
+        const float d = Mana_Angle(dir, n.dir);
         if (d < bestD) { bestD = d; best = &n; }
     }
     return best;

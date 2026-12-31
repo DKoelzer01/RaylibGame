@@ -25,9 +25,9 @@ const char* MachineSound_Hum(PartType t) {
         case PartType::Boiler: case PartType::SteamMacerator: case PartType::ForgeHammer: case PartType::AlloySmelter: return "hum_steam";
         // (#5253) steam and rotation age; LV and above; magic and alchemy (the cauldron has its own fire)
         case PartType::Bloomery: case PartType::Cauldron: return "hum_fire";
-        case PartType::SteamEngine: case PartType::SteamLab: case PartType::Bellows: return "hum_steam";
+        case PartType::SteamEngine: case PartType::SteamTurbine: case PartType::SteamLab: case PartType::Bellows: return "hum_steam";
         case PartType::Dynamo: case PartType::Motor: case PartType::LvAssembler: case PartType::Compressor: case PartType::Cutter: case PartType::LvLab: return "hum_lv";
-        case PartType::MvLab: return "hum_mv";
+        case PartType::MvLab: case PartType::Alternator: return "hum_mv";
         case PartType::HvLab: return "hum_hv";
         case PartType::SteamAssembler: return "mech_press";
         case PartType::ManaSiphon: case PartType::ManaDynamo: case PartType::Distillery: case PartType::ManaMixer: case PartType::InfusionCoil:
@@ -38,7 +38,7 @@ const char* MachineSound_Hum(PartType t) {
         case PartType::HvGenerator: case PartType::ArcFurnace: case PartType::Refinery: case PartType::PrecisionAssembler: return "hum_hv";
         case PartType::FusionReactor: case PartType::MassDriver: return "hum_ev";
         // (#1269, #1270) mechanical power: transmission clatter, and each rotation machine and source its own voice
-        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: return "mech_gears";
+        case PartType::Shaft: case PartType::Cogwheel: case PartType::LargeCogwheel: case PartType::Gearbox: case PartType::HandCrank: case PartType::GantryShaft: return "mech_gears";
         case PartType::Millstone: return "mech_millstone";
         case PartType::Saw: return "mech_saw";
         case PartType::Press: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::BoreholeRig: return "mech_press"; // (#2071) the rig's bit strokes as a press (the user confirmed, 2026-11-28)
@@ -50,7 +50,7 @@ const char* MachineSound_Hum(PartType t) {
 }
 
 bool MachineSound_IsTransmission(PartType t) {
-    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank;
+    return t == PartType::Shaft || t == PartType::Cogwheel || t == PartType::LargeCogwheel || t == PartType::Gearbox || t == PartType::HandCrank || t == PartType::GantryShaft;
 }
 
 float MachineSound_RpmPitch(float rpm) {
@@ -203,8 +203,10 @@ namespace {
             auto moving = [&](int run) { const auto it = nearRuns.find(run); if (it != nearRuns.end()) offer(MachineLine::Belt, it->second); };
             if (gNetRole == NetRole::Client) { // a joined client runs no factory: its replica of the host's belts
                 const BeltReplica* rep = gNetClient ? gNetClient->belts.find({ p.netId, plot.id }) : nullptr;
-                if (rep && rep->valid())
+                if (rep && rep->valid()) {
                     for (const BeltLine& bl : rep->lines()) if (!bl.asleep && !bl.items.empty()) moving(bl.id);
+                    for (const TubeLine& tl : rep->tubes()) if (!tl.asleep && !tl.packets.empty()) moving(tl.id); // (#3814)
+                }
             } else {
                 static Factory::BeltPlotView view;
                 if (Factory::BeltItems(p.id, plot.id, view))
@@ -318,7 +320,7 @@ namespace {
                     const float rpm = fabsf(rpmOf(s.part));
                     if (MachineSound_IsTransmission(s.type)) { gearSum = Vector3Add(gearSum, at); ++gearN; gearRpm += rpm; continue; }
                     anyWorking = anyWorking || rpm > 1.0f;
-                    electricWorking = electricWorking || (rpm > 1.0f && (s.type == PartType::Motor || s.type == PartType::Dynamo)); // (#5253) they draw or feed the cables
+                    electricWorking = electricWorking || (rpm > 1.0f && (s.type == PartType::Motor || s.type == PartType::Dynamo || s.type == PartType::Alternator)); // (#5253) they draw or feed the cables
                     live.push_back({ KeyOf(p.id, plot.id, s.part), p.id, plot.id, s.part, s.type, p.toWorldD(DVec3(at)), d, rpm > 1.0f ? 1 : 0, s.hum, MachineSound_RpmPitch(rpm) });
                     continue;
                 }
@@ -524,7 +526,8 @@ TEST(MachineSounds, SteamLvAndMagicMachinesHum) {
         { PartType::MvLab, "hum_mv" }, { PartType::HvLab, "hum_hv" }, { PartType::Cauldron, "hum_fire" },
         { PartType::ManaSiphon, "hum_mana" }, { PartType::ManaDynamo, "hum_mana" }, { PartType::Distillery, "hum_mana" },
         { PartType::ManaMixer, "hum_mana" }, { PartType::InfusionCoil, "hum_mana" },
-        { PartType::TransmutationChamberLv, "hum_mana" }, { PartType::TransmutationChamberMv, "hum_mana" } };
+        { PartType::TransmutationChamberLv, "hum_mana" }, { PartType::TransmutationChamberMv, "hum_mana" },
+        { PartType::SteamTurbine, "hum_steam" }, { PartType::Alternator, "hum_mv" } };
     for (const auto& [type, hum] : table) EXPECT_STREQ(MachineSound_Hum(type), hum) << (int)type;
     EXPECT_EQ(MachineSound_Hum(PartType::TransmutationCircle), nullptr) << "by hand";
     EXPECT_FALSE(MachineSound_IdleHums(PartType::Motor)) << "a still motor is silent";

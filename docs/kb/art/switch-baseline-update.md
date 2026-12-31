@@ -4,7 +4,7 @@ title: "RAYLIBGAME_BASELINE_UPDATE and RAYLIBGAME_BASELINES: the shot baselines 
 kind: switch
 area: art
 topics: [env, scenarios, baselines, shots]
-sources: [src/space/scenario.cpp:CompareShot, src/space/scenario.cpp:Scenario_BaselineDir, "#2461"]
+sources: [src/space/scenario.cpp:CompareShot, src/space/scenario.cpp:Scenario_BaselineDir, "#2461", tests/scenarios/magic_burden_shade.cpp]
 paths: [src/space/scenario.cpp]
 confidence: code-verified
 supersedes: []
@@ -28,3 +28,5 @@ fail (`art.gotcha-shot-tolerance`). A failed comparison writes `<name>_diff.png`
   (`recorded_not_compared` on the check, `shots_not_compared` per run) and in the report. The verdict stays PASS.
 
 Who confirms: nobody (a test switch). Look at the shot before an update and say so in the PR.
+
+**Trap:** the `<results folder>/baselines` fallback does not exist until a first shot is written, and `tests/scenarios/magic_burden_shade.cpp` takes its shot only when `Scenario_BaselineDir()` is already a directory: with no store it notes "no baseline store" and shoots nothing.

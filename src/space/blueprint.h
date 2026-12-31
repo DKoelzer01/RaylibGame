@@ -66,6 +66,7 @@ void Blueprint_SaveGhosts(FILE* f);
 bool Blueprint_LoadGhostLine(const char* tok, FILE* f);
 // Build-mode hooks: B / N keys (true when a key was used), the ghost and the parts list.
 bool Blueprint_Keys(Planetoid* body, Plot* lookingAt);
+bool Blueprint_Fits(const Plot& plot, const Blueprint& bp, Int3 origin);       // (#1017) some part of it can go there
 void Blueprint_DrawGhost(Planetoid& body, const Plot& frame, Int3 origin, bool ok, const DVec3& renderOrigin);
 void Blueprint_DrawHUD();
 
