@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#define CGATE_ORIG_TU
 #define CGate CGateOrig
 #define CGateState CGateStateOrig
 #define CGatePorts CGatePortsOrig
