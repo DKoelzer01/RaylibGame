@@ -1,6 +1,6 @@
 # Plan A3: stored 3D rock on one gorge, one bend, one fall (#2516)
 
-Accepted with conditions by the Planner (board 16138). Set 1 was run and MISSED its overhang line at all three sites. Set 2 (section 7) is worked through in 2D only, comes out under 2 m, and is **not run**. Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
+Accepted with conditions by the Planner (board 16138). Set 1 was run and MISSED its overhang line at all three sites. Set 2 (section 7) is worked through in 2D only, comes out under 2 m, and is **not run**. The wall step (section 8) is worked through in 2D; its 3D trial (section 9) is stopped at the chute, not ported, not run. Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
 
 ## 1. Retreat
 Cells of 0.5 m, whole numbers, 8 rounds of wear, support, fall, carry away. Only side faces in open air wear.
@@ -201,7 +201,7 @@ Rock lost = scree + what the river wore. "River only" gives set 1's 2D depths ag
 - **Why the thick bed fails:** dry weathering alone reaches it. Shale goes back 3.5 m, the sandstone's edge 0.5 m, and under it is a wedge on a 45-degree bank, as in set 1. Nothing of the sandstone breaks; the wall over the river stays a slope with a small nose.
 
 ### Where the all-shale bank's steps come from (2D [E], board 16541 item 1; `rock3d_wall.py ... steps`)
-**The user said yes to a 3D trial of this rule. It is stopped before its page: the steps come from the scree rule, not from the cell size, and the cure tried does not remove them.** The rule and constants above are untouched; the variants below are checks only.
+**The user said yes to a 3D trial of this rule. It was first stopped here (now section 9): the steps come from the scree rule, not from the cell size, and the cure tried does not remove them.** The rule and constants above are untouched; the variants below are checks only.
 
 Wall only; unevenness = the drawn surface against its own mean over 4 m.
 
@@ -228,10 +228,92 @@ Wall only; unevenness = the drawn surface against its own mean over 4 m.
 | Thick bed (missed) | 1.0 m | 1.0 m | 1.5 / 1.5 m |
 | All shale (missed) | none | none | upright in any rock, strict: 3.0 / 3.0 m |
 
-So the three river sections do not hang on how scree is counted; next to none lies there. **Not done:** the chute's 2D sum, the depth with f counted from the old face, the lines of the 3D trial, any C++ of the wall step.
+So the three river sections do not hang on how scree is counted; next to none lies there.
+
+## 9. The 3D trial of the wall step: lines, NOT RUN, NOT PORTED (boards 16541, 16565)
+**Stopped before the C++: the chute misses its line in 2D.** Written before any 3D run of the wall step. The rule and constants are those of section 8. The one difference: **scree reads the true slope**, no new rule or constant. The user's yes covers this trial, not a change of the scree rule.
+
+**Known before the run, to be named in every report**
+- **Miss 1:** the thick hard bed gets a roof of 1.0 m, not 2.
+- **Miss 2:** the all-shale control gets upright walls (3.0 m strict).
+- **Steps:** on soft banks near scree's 700 permille limit an even flight of steps forms. It comes from how far scree looks ahead: 2 / 3 / 4 m ahead give steps 2.0 / 3.5 / 4.0 m apart. The true slope softens them (unevenness 0.27 to 0.16 m on the control) and **does not remove them**.
+
+### The chute in 2D [E] (`rock3d_wall.py ... chute`)
+Export ground of the site, the fall's attack beside the river's as in set 1, true slope, every 5 m to metre 45, then every metre, both banks. The flow's own fall of 16 % along the river is left out.
+
+| Left bank | Roof with 2 m clear, wall only / river only / both | Both, with 1 m clear |
+|---|---|---|
+| The site, metres 0 to 70 | 0 / 0 / **0 m** | 2.0 m at metre 69 alone (1.3 m clear), else 0 |
+| Below its foot, metres 71 to 85, the attack ends at 84 | 0 to 1.0 / 0 to 1.5 / **0 to 1.5 m** (1.5 at metres 72 and 73, 1.0 at 74 to 81) | 1.0 to 1.5 m at metres 71 to 81 |
+
+Right bank: no roof with 2 m clear anywhere.
+
+- **The line (2 m deep, 2 m clear, 10 m long) is missed**, inside the site by everything.
+- **Why:** the shale's top lies 2.7 m over the foot. The water stands 0.7 m and more over the foot at every place down to metre 70, so under the hard bed there are less than 2 m of air, however far the shale goes back. Only below the foot is there room; there the depth stays at 1.0 to 1.5 m.
+- Set 1 in 3D had none with 2 m clear either.
+
+### How much hangs on where f starts (2D [E], both steps, true slope; `... shade`)
+The depth leans on point 7 of section 8: the river's shade f starts anew at the face the wall step leaves.
+
+| Section | f from the weathered face (the rule): roof, clear, upright in hard rock | f from the old face |
+|---|---|---|
+| Gorge 0 right | **3.5 m**, 3.2, 3.0 m | 3.0 m, 2.8, 1.5 m |
+| Gorge 57 left | **3.0 m**, 3.6, 2.5 m | 2.5 m, 2.7, 1.5 m |
+| Bend 15 right | **3.0 m**, 3.4, 2.0 m | 2.0 m, 2.9, 1.5 m |
+| Thick bed (missed) | 1.0 m, 2.0, 1.5 m | the same |
+| All shale (missed) | no roof | no roof |
+| Chute, metres 71 to 85, left, 2 m clear | 1.5 m at most | 1.0 m at most |
+
+So the choice is worth 0.5 to 1.0 m of roof, and the three river sections keep 2 m without it, the bend just. **The upright faces do hang on it:** with f from the old face none reaches 2 m.
+
+### How much ground the steps can touch [M] (`... banks`)
+Share of the bank (over the water, out to 40 m from the river's middle line, every metre, both sides) that is soft rock (under 500) at the surface and slopes at 650 to 800 permille straight out from the river:
+
+| Site | Over the 2 m scree looks ahead | Over 10 m, as the steep-ground rule | Of these, on steep ground, where the wall step works |
+|---|---|---|---|
+| Gorge, left / right / both | 4 / 10 / **7 %** | 2 / 5 / 4 % | 1 / 7 / 4 % |
+| Bend | 8 / 1 / **6 %** | 10 / 2 / 8 % | 2 / 0 / 1 % |
+| Chute | 0 / 0 / **0 %** | 0 / 1 / 1 % | 0 / 0 / 0 % |
+
+These three sites hold little of it. An all-shale valley would hold much more, so a pass here does not clear the rule for such valleys.
+
+### New line: no even stripes, as a number
+**Measure.** Per bank, on sections straight out from the river, one a metre: how far the surface came down, every 0.5 m outwards; on steep ground over flood level, up to 5 m before its upper end, in stretches of 8 m or more with soft rock at the surface. From it its own mean over 4 m is taken away. Then:
+- **uneven** = mean square of what is left (the measure of section 8);
+- **comes back** = its correlation with itself, moved 1.5 to 5 m outwards, all sections of the bank together; the best spacing counts. 1 = perfectly regular, 0 = no spacing stands out.
+
+**Line: missed on a bank where uneven is over 0.15 m AND over 0.20 comes back at one spacing.** Less than 20 m of profile on a bank: "too little to say", never "met".
+- **0.15 m:** cells of 0.5 m alone, rounded any way, give 0.5 / root 12 = 0.14 m. More than that is relief the rule has made.
+- **0.20:** chance gives 0.05, the control without scree 0.06. The control's known steps give 0.91 (old reading) and 0.44 (true slope) for the wall step alone (16 sections near metre 120, the grid in four positions). I first set 0.25; with the river after it the control gives 0.25 at the true slope and slipped through, so I lowered it. The line must catch the steps we know.
+- **Any rock** instead of soft is given beside it, without a limit: beds and roofs make steps there that are real.
+
+**In 2D, both steps, every 5 m of river** (`... stripes`); the 3D run reports the same with the old and the true-slope reading:
+
+| Bank | Old reading: uneven / comes back at | True slope | Soft profile read |
+|---|---|---|---|
+| Gorge right | 0.09 m / 0.40 at 4.0 m | 0.13 m / 0.42 at 4.5 m | 39 m |
+| Chute right | 0.11 m / 0.41 at 4.0 m | **0.146 m** / 0.81 at 3.5 m | 27 m |
+| Gorge left, bend left and right, chute left | too little to say | too little to say | 0 to 8 m |
+| **All-shale control** (metres 100 to 140, left) | 0.29 m / 0.55 at 4.0 m: **MISSED** | 0.24 m / 0.25 at 4.0 m: **MISSED** | 150 m |
+
+- **Only two of the six banks have enough soft wall over flood level to be judged.** Both stay under 0.15 m, the chute's right bank by a hair (0.146; against a bare 0.144 it would miss), but in both one spacing does stand out. So faint stripes are to be expected there.
+- **At these two banks the true slope is no better than the old reading, rather worse.** The softening shown in section 8 holds for the control.
+
+**Stripes in 3D are a missed line:** reported, no tuning of the look-ahead. That would be a question for the user.
+
+### All other lines
+- Section 6 as it stands: gorge 3+ on both banks, bend 1+ and chute 1+ (2 m clear), 2 to 5 m deep; bend ratio 1.4 with its control under 1.1 (section 7, measure 2); one hardness, no discharge, 0 floating, same bytes over threads and tilings, 1.5 MB per km, 20 s per km on a quiet machine, switch off = same bits. Depth by section 7, measure 1.
+- **Faces by the strict measure only** (section 8): every metre of height moves less than 0.58 m, back or forward.
+- **Seam** 0.5 m at most at the rim. **Under the water** unchanged but for rounding (up to 0.10 m in 2D); the run gives how far the drawn water line moves, m, and says whether a picture shows it.
+- **Pictures by day:** the three sites near and from 50 m, before and after side by side, and one view along the valley side in low sun, so that steps would show.
+- One run, no constant changed after it. A fresh review of page and code comes first.
+
+**For the port, open:** "across the river" (section 8, point 1) becomes "straight away from the nearest place on the middle line". On the chute's right bank the first steep ground lies 35 to 106 m off the river below metre 50. Proposed: steep ground counts only if it begins within the river's 40 m (the 2D stripe number already leaves the rest out; the chute's sums do not).
+
+**Pending, Planner:** the chute. No C++ of the wall step exists.
 
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
-- `rock3d_slice.py`: the rule on one cross-section, before a set is run. `rock3d_wall.py`: section 8 on five sections, with pictures.
+- `rock3d_slice.py`: the rule on one cross-section, before a set is run. `rock3d_wall.py`: section 8 on five sections, with pictures; section 9's sums.
 - Done for set 1, waits for the Planner on set 2: offline prototype on the three boxes, no game code; per site CPU ray pictures (before / after / one hardness) and a cross-section, which you judge before any export or preview work.

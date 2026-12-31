@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # (#2516, plan A3, docs/notes/terrain-a3-rock.md section 8) The wall step on cross-sections, 2D only: dry weathering of steep ground
 # with its scree, then the river of set 1, both on rock3d_slice.py's section and with its support code. Standard library only.
-#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures | steps>
+#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures | steps | chute | shade | banks | stripes>
+# chute: the third site, both banks; shade: the depth with f counted from the old face beside it. Both read the true slope.
+# banks: how much soft bank at the three sites lies near scree's rest slope; stripes: the page's number for even stripes, old and true reading.
 import os
 import struct
 import sys
@@ -21,6 +23,10 @@ SITES = (('gorge-0-right', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), 0,
          ('bend-15-right', 'alt.log', 'bends2', (4000, 11050), (3950, 10925), 15, True),
          ('thick-bed-gorge-minus-80-right', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), -80, True),
          ('all-shale-120-left', 'alt3.log', 'fall5', (9275, 1600), (9075, 1550), 120, False))
+CHUTE = ('alt4.log', 'fall6', (16525, 18250), (16525, 18175))
+PLACES = (('gorge', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425)), ('bend', 'alt.log', 'bends2', (4000, 11050), (3950, 10925)), ('chute', *CHUTE))
+UNEVEN, REPEATS, LEAST = .15, .20, 20  # the page's limits: m, mean square; share of the unevenness that comes back at one spacing; m of profile, less says nothing
+LIP, FOOT = (16520, 18250), (16540, 18180)  # both read at the middle of the channel, as in rock3d_test.cpp
 
 
 class Wall(Slice):
@@ -35,14 +41,14 @@ class Wall(Slice):
         for c in range(self.n - ten):
             if self.high[c + ten] - self.high[c] > STEEP:
                 self.steep[c:c + ten + 1] = [True] * (ten + 1)
-        first = self.steep.index(True)
-        self.end = next(c for c in range(first, self.n) if not self.steep[c]) - 1  # its upper end; the first steep ground from the river
+        first = self.steep.index(True) if any(self.steep) else self.mid  # none: no dry weathering
+        self.end = next(c for c in range(first, self.n) if not self.steep[c] or not any(self.steep)) - (1 if any(self.steep) else 0)  # its upper end; the first steep ground from the river
         self.foot = first
         over = max(12000, self.high[self.end] - self.flood + 6000)
         steep, end = self.steep, self.end
         self.later = any(steep[end + 1:])
         super().__init__(gr, rv, metre, right, max(90, (end - self.mid) * cell // 500 + 40), over, cell, shift)
-        self.steep = [s and c <= end for c, s in enumerate(steep[:self.n])]
+        self.steep = [c <= end and steep[c] for c in range(self.n)]
         self.start = [[self.high[c] > self.mm(z) for c in range(self.n)] for z in range(self.nz)]
 
     def one(self):  # all rock 650
@@ -156,7 +162,7 @@ class Wall(Slice):
             out.append([v[min(face, key=lambda f: abs(f - c))] if face else 0 for c in range(self.n)])
         return out
 
-    def go(self, wall, river, rounds=8):
+    def go(self, wall, river, rounds=8, old=False):  # old: f of the river's rounds counted from the ground before the wall step
         self.rock = [r[:] for r in self.start]
         self.full = [r[:] for r in self.start]
         self.scree = [[0] * self.n for _ in range(self.nz)]
@@ -164,7 +170,7 @@ class Wall(Slice):
         self.fell = self.carried = self.broke = self.dryworn = self.riverworn = 0
         self.first = self.phase()
         for step, attack in ((wall, self.dry), (river, lambda c, z: self.attack(c, z, 0) * (self.cell - self.scree[z][c]) // self.cell)):
-            deep = self.depths(self.rock)
+            deep = self.depths(self.start if old else self.rock)
             for _ in range(rounds if step else 0):
                 worn = self.wear(self.rock, self.full, self.lost, deep, attack)
                 for z, c in worn:
@@ -229,6 +235,25 @@ class Wall(Slice):
             z = next((z for z in range(self.nz - 1, 0, -1) if f[z][c] > 0), 0)
             out.append((self.mm(z) + (0 if z >= self.nz - 1 else self.cell * f[z][c] / (f[z][c] - f[z + 1][c]))) / 1000)
         return out
+
+
+class Chute(Wall):  # the fall's own attack beside the river's, as rock3d_bricks.h has it; the larger counts
+    def __init__(self, gr, rv, metre, right, part=10):
+        super().__init__(gr, rv, metre, right, part=part)
+        self.footlevel = int(gr.level(*FOOT) * 1000)
+        self.drop_mm = int(gr.level(*LIP) * 1000) - self.footlevel
+        near = [min(range(len(rv.line)), key=lambda i: (rv.line[i][0] - p[0]) ** 2 + (rv.line[i][1] - p[1]) ** 2) for p in (rv.marks[0], FOOT)]
+        inside = 0 <= metre <= (near[1] - near[0]) * 10 + 14
+        area, _, half, _ = rv.shape(*rv.line[near[0] + metre // 10])
+        self.fallpower = int(area * 1000 * 10 * 5 * .25 * 6.5 / (half * 10)) if inside else 0
+
+    def attack(self, c, z, weighted):
+        v, a = self.mm(z), super().attack(c, z, weighted)
+        up, whole, none = v - self.footlevel, self.drop_mm // 4, self.drop_mm // 2
+        if self.fallpower and v > self.water[c] and 0 < up < none:
+            side = min(1, max(0, (14000 - abs(c - self.mid) * self.cell) / 7000))
+            a = max(a, min(1000, int(self.fallpower * side * min(1, (none - up) / (none - whole)))))
+        return a
 
 
 FONT = dict(zip('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.,:-+/()=', (
@@ -351,10 +376,114 @@ def steps(logs, fields):  # where the all-shale bank's steps come from, wall onl
         sys.stdout.flush()
 
 
+def chute(logs, fields):
+    log, box, a, b = CHUTE
+    gr, rv = Ground(os.path.join(logs, log), box), River(fields, a, b)
+    print('roof depth, m (clear at the lip, m), at 2 m clear | at 1 m | at 0.5 m; faces strict')
+    for metre in (*range(0, 50, 5), *range(50, 86)):  # the site ends at the foot, metre 70
+        for right in (False, True):
+            sl = Chute(gr, rv, metre, right)
+            up = [(sl.mm(z) - sl.footlevel) / 1000 for z in range(sl.nz - 1) for c in range(sl.mid, sl.end + 1)
+                  if sl.start[z][c] and not sl.start[z][c - 1] and sl.hard[z][c] <= 150 and sl.hard[z + 1][c] >= 500 and sl.mm(z) > sl.water[c]]
+            print('metre %d %s: water %+.2f over the foot, shale top at the surface %s over the foot, steep ground %d cells%s' % (
+                metre, 'right' if right else 'left', (sl.level - sl.footlevel) / 1000, ' '.join('%.1f' % v for v in up) or 'none', sum(sl.steep), (', from %.0f m off the middle line' % ((sl.foot - sl.mid) / sl.per) if any(sl.steep) else '') + ('' if sl.fallpower else ', no fall attack')))
+            for what, wall, river in (('wall only', True, False), ('river only', False, True), ('both', True, True)):
+                f = sl.go(wall, river)
+                print('  %-10s %s | upright in hard rock %.1f m; floating %d' % (
+                    what, ' | '.join('%.1f (%.1f)' % measure(sl, f, clear)[:2] for clear in (2, 1, .5)), (sl.upright(f, 'hard', True)[:1] or [(0,)])[0][0], sl.floating()))
+            sys.stdout.flush()
+
+
+def shades(logs, fields):
+    print('both steps, true slope; roof depth, m (clear at the lip, m): f from the weathered face | f from the old face')
+    for name, log, box, a, b, metre, right in SITES:
+        sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right, part=10)
+        print('%s: %s' % (name, ' | '.join('%.1f (%.1f), upright in hard rock %.1f m' % (*measure(sl, f, 1)[:2], (sl.upright(f, 'hard', True)[:1] or [(0,)])[0][0])
+                                           for f in (sl.go(True, True), sl.go(True, True, old=True)))))
+        sys.stdout.flush()
+
+
+def length(rv):  # metres of river between a site's ends, as River::find has them
+    first, last = (min(range(len(rv.line)), key=lambda i: (rv.line[i][0] - p[0]) ** 2 + (rv.line[i][1] - p[1]) ** 2) for p in rv.marks)
+    return (last - first) * 10
+
+
+def banks(logs, fields):  # every metre of river, both banks, every half metre out to 40 m, over the water, by the slope straight out from the river
+    print('soft = hardness under 500 at the surface; slope over the 2 m scree looks ahead | over the 10 m of the steep-ground rule')
+    for name, log, box, a, b in PLACES:
+        gr, rv = Ground(os.path.join(logs, log), box), River(fields, a, b)
+        n = {}
+        for metre in range(0, length(rv) + 1):
+            for right in (False, True):
+                sl = Slice(gr, rv, metre, right, 104, 0)
+                wet = max([c for c in range(sl.mid, sl.mid + 80) if sl.high[c] <= sl.water[c]] or [sl.mid])
+                for c in range(wet + 1, sl.mid + 80):
+                    soft = gr.rock(*sl.at[c], sl.high[c] / 1000 - .05)[1] < 500
+                    two = (sl.high[c + 4] - sl.high[c]) / 2
+                    ten = max((sl.high[e + 20] - sl.high[e]) / 10 for e in range(max(0, c - 20), c + 1))  # the steepest 10 m it lies in
+                    steep = ten * 10 > STEEP
+                    for key, yes in (('all', True), ('soft', soft), ('near', soft and 650 <= two <= 800), ('near10', soft and 650 <= ten <= 800), ('steep', steep), ('softsteep', soft and steep),
+                                     ('nearsteep', soft and steep and 650 <= two <= 800)):
+                        n[key, right] = n.get((key, right), 0) + yes
+        for right in (False, True):
+            t = {k: n[k, right] for k in ('all', 'soft', 'near', 'near10', 'steep', 'softsteep', 'nearsteep')}
+            print('%-6s %-5s: soft %.0f %% of the bank; soft at 650 to 800 permille %.0f %% | %.0f %% of the bank; steep ground %.0f %%, soft steep ground %.0f %%, that at 650 to 800 %.0f %%' % (
+                name, 'right' if right else 'left', *(100 * t[k] / t['all'] for k in ('soft', 'near', 'near10', 'steep', 'softsteep', 'nearsteep'))))
+        t = {k: n[k, False] + n[k, True] for k in ('all', 'near', 'near10', 'nearsteep')}
+        print('%-6s both : soft at 650 to 800 permille %.0f %% | %.0f %% of the bank, %.0f %% of it soft steep ground' % (name, *(100 * t[k] / t['all'] for k in ('near', 'near10', 'nearsteep'))))
+        sys.stdout.flush()
+
+
+def uneven(parts):  # lists of the drop of the surface, one value every half metre out: (mean square against the own mean over 4 m, the spacing of 1.5 to 5 m that comes back most, how much, metres read)
+    rest = [[d[i] - sum(d[i - 4:i + 5]) / 9 for i in range(4, len(d) - 4)] for d in parts if len(d) >= 16]
+    n = sum(map(len, rest))
+    if not n:
+        return 0, 0, 0, 0
+    power = sum(v * v for r in rest for v in r) / n
+    back = [(sum(r[i] * r[i + k] for r in rest for i in range(len(r) - k)) / max(1, sum(max(0, len(r) - k) for r in rest)) / max(power, 1e-9), k / 2) for k in range(3, 11)]
+    return power ** .5, max(back)[1], max(back)[0], sum(len(d) for d in parts if len(d) >= 16) / 2
+
+
+def drops(sl, f, before, soft):  # stretches of steep ground over flood level, 5 m short of its upper end: soft rock at the surface, or any
+    now, out, d = sl.tops(f), [], []
+    for c in range(sl.mid, sl.end - FADE // sl.cell + 1):
+        z = min(sl.nz - 1, max(0, sl.row(sl.high[c]) - 1))
+        if sl.steep[c] and sl.high[c] > sl.flood and (not soft or sl.hard[z][c] < 500):
+            d.append(before[c] - now[c])
+        else:
+            out.append(d)
+            d = []
+    return out + [d]
+
+
+def stripes(logs, fields):
+    print('both steps; limits: MISSED where uneven over %.2f m AND over %.2f of it comes back at one spacing of 1.5 to 5 m' % (UNEVEN, REPEATS))
+    todo = [(name, log, box, a, b, None) for name, log, box, a, b in PLACES] + [('all shale', *SITES[4][1:5], range(100, 141, 5))]
+    for name, log, box, a, b, metres in todo:
+        gr, rv = Ground(os.path.join(logs, log), box), River(fields, a, b)
+        for right in (False,) if metres else (False, True):
+            for reading, part in (('old', 1), ('true slope', 10)):
+                got = {True: [], False: []}
+                for metre in metres or range(0, length(rv) + 1, 5):
+                    sl = Chute(gr, rv, metre, right, part) if name == 'chute' else Wall(gr, rv, metre, right, part=part)
+                    if (sl.foot - sl.mid) * sl.cell > REACH:  # not the river's bank
+                        continue
+                    before, f = sl.tops(sl.go(False, False)), sl.go(True, True)
+                    for soft in got:
+                        got[soft] += drops(sl, f, before, soft)
+                for soft in (True, False):
+                    u, apart, back, read = uneven(got[soft])
+                    print('%-9s %-5s %-10s %-8s: uneven %.3f m, %.2f of it comes back every %.1f m, %.0f m of profile read%s' % (
+                        name, 'right' if right else 'left', reading, 'soft' if soft else 'any rock', u, back, apart, read, ': too little to say' if read < LEAST else '; no limit' if not soft else ': MISSED' if u > UNEVEN and back > REPEATS else ''))
+                sys.stdout.flush()
+
+
 def main():
     logs, fields, folder = sys.argv[1:4]
     if folder == 'steps':
         return steps(logs, fields)
+    if folder in ('chute', 'shade', 'banks', 'stripes'):
+        return {'chute': chute, 'shade': shades, 'banks': banks, 'stripes': stripes}[folder](logs, fields)
     os.makedirs(folder, exist_ok=True)
     for name, log, box, a, b, metre, right in SITES:
         sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right)

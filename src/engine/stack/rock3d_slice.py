@@ -49,7 +49,7 @@ class Slice:
             own = gr.level(px, py)
             self.water.append(max(self.level, -10**9 if own is None else int(own * 1000)))
             col.append((px, py))
-        self.n = len(self.high)
+        self.n, self.at = len(self.high), col
         self.z0 = min(self.high) // cell - 2000 // cell
         self.nz = (self.flood + over) // cell - self.z0
         self.code = [[gr.rock(px, py, self.mm(z) / 1000) for px, py in col] for z in range(self.nz)]
