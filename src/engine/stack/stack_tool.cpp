@@ -1830,20 +1830,21 @@ TEST(Stack, KarstSeaFloorTableNotBelowZero) {
 TEST(Stack, KarstOutletAboveEntryGroundRefusedFarLowKept) {
     // Rule A: entry 39 (h 5900) first takes outlet 48 (level 6000 > 5900); the far sea outlet 1 is
     // kept after the refusal. Search is single-threaded, so a second run is byte-identical.
-    KarstGrid g; g.w = 50; g.d = 1; g.cell = 25;
-    const size_t n = 50;
+    KarstGrid g; g.w = 50; g.d = 3; g.cell = 25;
+    const size_t n = 150;
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
-    g.h[0] = 0; // sea
-    g.h[39] = 5900; g.area[39] = 1000;
-    g.lake[49] = 5000; // lake holder, level 15000
+    const int E = 1 * 50 + 39;
+    g.h[1 * 50 + 0] = 0; // sea
+    g.h[E] = 5900; g.area[E] = 1000;
+    g.lake[1 * 50 + 49] = 5000; // lake holder, level 15000
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
-    EXPECT_EQ(r.entries[0], 39);
-    int root = 39;
+    EXPECT_EQ(r.entries[0], E);
+    int root = E;
     while (r.parent[root] >= 0) root = r.parent[root];
-    EXPECT_EQ(root, 1);
+    EXPECT_EQ(root, 1 * 50 + 1);
     EXPECT_EQ(r.refusedOutlets, 1);
     EXPECT_EQ(r.refusalRounds, 1);
     EXPECT_GT(r.passageMm, 0);
@@ -1854,18 +1855,19 @@ TEST(Stack, KarstOutletAboveEntryGroundRefusedFarLowKept) {
 
 TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
     // Rule A, only outlet is above the entry's ground: refused, entry is its own outlet, zero passage.
-    KarstGrid g; g.w = 50; g.d = 1; g.cell = 25;
-    const size_t n = 50;
+    KarstGrid g; g.w = 50; g.d = 3; g.cell = 25;
+    const size_t n = 150;
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
-    g.col[1].karst = 0; g.col[1].basalt = 20000; // insoluble: sea gets no outlet
-    g.h[0] = 0;
-    g.h[39] = 5900; g.area[39] = 1000;
-    g.lake[49] = 5000;
+    const int E = 1 * 50 + 39;
+    g.col[1 * 50 + 1].karst = 0; g.col[1 * 50 + 1].basalt = 20000; // insoluble: sea gets no outlet
+    g.h[1 * 50 + 0] = 0;
+    g.h[E] = 5900; g.area[E] = 1000;
+    g.lake[1 * 50 + 49] = 5000;
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
-    EXPECT_EQ(r.parent[39], -1);
+    EXPECT_EQ(r.parent[E], -1);
     EXPECT_EQ(r.zeroPassageEntries, 1);
     EXPECT_EQ(r.passageMm, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
@@ -1875,20 +1877,20 @@ TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
 TEST(Stack, KarstOutletAboveTableBelowGroundKept) {
     // Rule A only refuses above the entry's GROUND: outlet 8's level (1000) is above the entry's
     // table (250) but below its ground (10000), so it is kept.
-    KarstGrid g; g.w = 10; g.d = 1; g.cell = 25;
-    const size_t n = 10;
+    KarstGrid g; g.w = 10; g.d = 3; g.cell = 25;
+    const size_t n = 30;
     g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
-    g.col[1].karst = 0; g.col[1].basalt = 20000; // insoluble: sea gets no outlet
-    g.h[0] = 0;
-    g.area[2] = 1000;
-    g.lake[9] = 5000;
+    g.col[1 * 10 + 1].karst = 0; g.col[1 * 10 + 1].basalt = 20000; // insoluble: sea gets no outlet
+    g.h[1 * 10 + 0] = 0;
+    g.area[1 * 10 + 2] = 1000;
+    g.lake[1 * 10 + 9] = 5000;
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
-    int root = 2;
+    int root = 1 * 10 + 2;
     while (r.parent[root] >= 0) root = r.parent[root];
-    EXPECT_EQ(root, 8);
+    EXPECT_EQ(root, 1 * 10 + 8);
     EXPECT_EQ(r.refusedOutlets, 0);
     EXPECT_GT(r.passageMm, 0);
 }
