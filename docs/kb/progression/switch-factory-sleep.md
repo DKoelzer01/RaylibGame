@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:sleepOn, "#1214", "docs/notes/architecture.md"]
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab6 kb-progression3-g1
 status: reviewed
 ---
 `RAYLIBGAME_FACTORY_SLEEP` (read with `getenv` in `src/engine/factory.cpp`, variable `sleepOn`).

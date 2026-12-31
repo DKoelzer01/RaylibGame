@@ -38,3 +38,8 @@ A deliberate change to the noise terrain or the bake input changes a golden: upd
 
 At runtime: the first-batch self-check and `RAYLIBGAME_GPU_VERIFY_ALL=1` (`terrain.gpu-density`). Host against
 client: `tools/test_join.sh` (`terrain.contract-multiplayer`).
+
+**The density golden** (`Voxel.TerrainSamplesMatchOneGoldenOnEveryPlatform`) hashes, with the bake ignored, the
+elevation and `baseDensity` 2 m above and 3 m and 40 m below the ground in 24 directions. `rockFeature` and
+`stoneField` run only near the surface, so a change to them may leave the hash alone or move it through the shallow
+samples. The test prints "terrain probe hash": after a deliberate change copy that value into `kGolden`.

@@ -1,4 +1,5 @@
 #include "ritual.h"
+#include "spellsounds.h"
 
 #include "tome.h"      // Aspects_Find: an "essence_<aspect>" reagent is that aspect's essence
 #include "inventory.h" // itemDB.find: a plain reagent must be a real item
@@ -281,13 +282,16 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
     if (!Ritual_Perform(me, id, site, precision, why)) {
         if (why == "not learned yet") GameUI_Toast("The circle does not know this rite yet");
         if (why == "backlash") GameUI_Toast("The ritual's strain breaks over you");
+        // (#5254) Cued here and on a joined client's answer, not in Ritual_Perform: the host judges joined players' rituals.
+        if (why != "magic is off" && why != "unknown ritual") SpellSounds_Cue("ritual_refuse", Sfx::Error, 0.5f);
         return false;
     }
 
     // 9. Quest count
     QuestBook_Count("arcane_ritual");
 
-    // 10. Toast
+    // 10. Sound and toast
+    SpellSounds_Cue("ritual_start", Sfx::Craft, 0.7f); // (#5254)
     GameUI_Toast(TextFormat("%s complete", Ritual_Find(id)->name.c_str()));
 
     return true;

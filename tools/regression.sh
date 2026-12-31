@@ -50,7 +50,7 @@ fi
 cd "$dir"
 A="--bodies resources/data/bodies_asteroids.txt"
 log="$(mktemp)"
-run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" | tee -a "$log"; echo "--- $(( $(date +%s) - t0 )) s"; }
+run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" | tee -a "$log"; local rc=${PIPESTATUS[0]}; if [ "$rc" -eq 124 ] || [ "$rc" -ge 128 ]; then echo "bench: $* -> FAIL (exit $rc)" | tee -a "$log"; fi; echo "--- $(( $(date +%s) - t0 )) s"; }
 # want TAG: does this run include tests tagged TAG? (with --list: print the line instead, the caller skips the test)
 # (#2694) Shards by cost: the tests of the run are listed (--list, one shard), each costs its seconds from
 # tools/regression_costs.txt (90 s when unlisted), longest first goes to the lightest shard. Without the file, or listing
@@ -257,6 +257,11 @@ multiplayer() {
     if netscript headless tools/test_server_admin.sh; then
         echo "=== tools/test_server_admin.sh" | tee -a "$log"
         EXE="$gexe" bash "$here/tools/test_server_admin.sh" 2>&1 | grep "=== test_server_admin" | sed 's/=== test_server_admin: \([A-Z]*\).*/bench: server admin end to end (#345): -> \1/' | tee -a "$log"
+    fi
+    # A join before a dedicated server's warm-up ends (#2824): "server is starting", a retry, then joined.
+    if netscript headless tools/test_server_starting.sh; then
+        echo "=== tools/test_server_starting.sh" | tee -a "$log"
+        EXE="$gexe" bash "$here/tools/test_server_starting.sh" 2>&1 | grep "=== test_server_starting" | sed 's/=== test_server_starting: \([A-Z]*\).*/bench: join during the server warm-up (#2824): -> \1/' | tee -a "$log"
     fi
     # --join end to end: a host and two clients as separate processes (#341 core); only with a GNS build.
     if netscript headless tools/test_join.sh; then

@@ -50,6 +50,10 @@ namespace {
     std::vector<PendingGive> pendingGives; // deliveries waiting for the factory to take a machine in (#372)
     int frameNo = 0, placedFrame = -100; // test frames; the last Place()
     void FlushGives();
+    // (#5162) What a machine does not take of an insert comes back on a later Factory::Sync. The bench sends its inserts
+    // tagged with the machine (`to`, 1 + its index in sentTo), so those returns reach Returned() and fail the run.
+    std::vector<std::string> sentTo;
+    bool refused = false;
     Planetoid* body = nullptr;
     const PlanetField* field = nullptr;
     Plot* plot = nullptr;
@@ -120,6 +124,7 @@ namespace {
         // (#1723) Composed classes have no per-material recipe any more: the bench assembles them like the window does.
         if (!head.empty() && Composed_Is(item)) {
             for (int made = 0; made < want; ++made) {
+                if (inventory.count(head) == 0 && !Craft(head, 1)) return false; // head first (a forged one is already held)
                 inventory.add("wood_handle", 3);
                 AssemblySlots sl; sl.head = head; sl.handle = "wood_handle"; // binding empty: the class default, the same record the old recipe made
                 InvSlot out; AssemblyWhy why = AssemblyWhy::NotEnough;
@@ -174,13 +179,16 @@ namespace {
     }
     // (#1613) A player holding RMB on the anvil with a smith's hammer of that head in hand (the check and the wear are the
     // game's: BuildTool_StrikeAnvil); the tool held before is held again after. A refusal is said once and retried (the
-    // anvil's view lags a tick behind a new job); a lasting one times the step out.
+    // anvil's view lags a tick behind a new job); a lasting one times the step out. Like the held RMB (buildtool.cpp) a strike
+    // lands at most every 0.45 s: one a frame wore the stone hammer out before the head was finished (#5162).
     bool StrikeWith(const std::string& hammerHead) {
+        static double nextStrike = 0.0;
+        if (GetTime() < nextStrike) return true; // between strikes: the step still collects
         const std::string cls = heldClass, mat = heldMaterial;
         if (!Hold("tool_hammer", hammerHead)) return false;
         const AnvilStrike r = BuildTool_StrikeAnvil(body->id, plot->id, parts["anvil"]);
         if (!cls.empty() && cls != "tool_hammer") Hold(cls, mat);
-        if (r == AnvilStrike::Ok) return true;
+        if (r == AnvilStrike::Ok) { nextStrike = GetTime() + 0.45; return true; }
         static std::set<std::string> said;
         if (said.insert(hammerHead + (r == AnvilStrike::NoHammer ? ":none" : ":weak")).second)
             printf("bench: progression: the anvil refused a %s hammer (%s)\n", hammerHead.c_str(), r == AnvilStrike::NoHammer ? "no hammer" : "too weak");
@@ -306,6 +314,18 @@ namespace {
         placedFrame = frameNo;
         return true;
     }
+    void Send(const std::string& machine, const std::string& item, int count) {
+        if (!inventory.remove(item, count)) return;
+        size_t i = std::find(sentTo.begin(), sentTo.end(), machine) - sentTo.begin();
+        if (i == sentTo.size()) sentTo.push_back(machine);
+        Factory::Insert(body->id, plot->id, parts[machine], item, count, uint32_t(i + 1));
+    }
+    void Returned(uint32_t to, const std::string& item, double amount, float heat) {
+        inventory.addAmount(item, amount, heat, true); // as Sync does with an untagged return
+        if (to == 0 || to > sentTo.size()) return;
+        printf("bench: progression: %s refused %g of %s\n", sentTo[to - 1].c_str(), amount, item.c_str());
+        refused = true;
+    }
     void Give(const std::string& machine, const std::string& item, int count) {
         if (item.rfind("any_", 0) == 0) { // a wildcard: the real items carried, the most plentiful first
             std::vector<std::pair<int, std::string>> have;  // (fuel slots hold one kind: the biggest pile fuels best)
@@ -327,7 +347,7 @@ namespace {
         // refunded to the inventory, and the step then waited on a machine with nothing in it (#372; found by the
         // lighting session). The layout goes over with the next frame's Factory::Sync: deliveries within 3 frames of a Place() wait.
         if (frameNo - placedFrame < 3) { pendingGives.push_back({ machine, item, count }); return; }
-        if (inventory.remove(item, count)) Factory::Insert(body->id, plot->id, parts[machine], item, count);
+        Send(machine, item, count);
     }
     void FlushGives() {
         if (pendingGives.empty() || frameNo - placedFrame < 3) return;
@@ -336,7 +356,7 @@ namespace {
         for (const PendingGive& g : pendingGives) {
             if (frameNo - placedFrame < 3) { again.push_back(g); continue; }
             const int c = std::min(g.count, inventory.count(g.item));
-            if (c > 0 && inventory.remove(g.item, c)) Factory::Insert(body->id, plot->id, parts[g.machine], g.item, c);
+            if (c > 0) Send(g.machine, g.item, c);
         }
         pendingGives.swap(again);
     }
@@ -719,6 +739,8 @@ namespace {
             for (const auto& c : carried) inventory.add(c.first, c.second);
             return true;
         });
+        // (#5290) Research is not scripted for tiers 9-10 (as beyond tier 4 in the full ladder): the gate refused every Place().
+        add("research gate off (not scripted at tiers 9-10)", [] { ResearchGate_SetOn(false); return true; });
         add("place the LV row (centrifuge) and the HV row (arc furnace, precision assembler)", [] {
             if (!Place("generator", PartType::Generator, { 0, 0, 0 }) || !Place("centrifuge", PartType::Centrifuge, { 3, 0, 0 }) || !Cables(-1, 0, 4)) return false;
             if (!Place("hv_generator", PartType::HvGenerator, { 0, 0, 6 }) || !Place("arc_furnace", PartType::ArcFurnace, { 3, 0, 6 }) ||
@@ -919,6 +941,8 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         field = body ? dynamic_cast<const PlanetField*>(body->field.get()) : nullptr;
         if (!field || !body->trees) { printf("bench: --test-progression needs the planet\n"); return -1; }
         inventory.clear();
+        sentTo.clear(); refused = false;
+        gFactoryDeliver = [](uint32_t to, const std::string& item, double amount, float heat, const std::string&, int64_t) { Returned(to, item, amount, heat); };
         QuestBook_SetTier(0);
         Factory::SetSpeed(60);
         home = body->toLocalOf(player.position, world.renderOrigin);
@@ -951,7 +975,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
         if (now > seen) { pt.gathered += now - seen; pt.gatherS += (now - seen) * s; }
         seen = now;
     }
-    if (stepDone) {
+    if (stepDone && !refused) {
         printf("bench: progression: [%5.1f s] %s (quest tier %d; player %.1f min: %d gathered, %d crafts, %d placed)\n", GetTime() - testStart, steps[current].name.c_str(), QuestBook_Tier(),
                pt.seconds() / 60.0, pt.gathered, pt.crafts, pt.places);
         ptByTier[QuestBook_Tier()] = pt; // the cumulative total when this step finished: the last step of a tier wins
@@ -979,7 +1003,7 @@ int Progression_Update(Scene& world, bool fullLadder, bool evLadder) {
                    GetTime() - testStart, QuestBook_Tier(), ok ? "PASS" : "FAIL");
             return ok ? 1 : -1;
         }
-    } else if (GetTime() - stepStart > 120.0 || failed) {
+    } else if (GetTime() - stepStart > 120.0 || failed || refused) {
         printf("bench: progression: FAIL at \"%s\" (logs %d, copper %d/%d ore/ingot, tin %d/%d, iron %d/%d, coal %d, bronze %d, steel %d/%d)\n", steps[current].name.c_str(),
                inventory.count("any_log"), inventory.count("copper_ore"), inventory.count("copper_ingot"), inventory.count("tin_ore"), inventory.count("tin_ingot"),
                inventory.count("iron_ore"), inventory.count("iron_ingot"), inventory.count("coal"), inventory.count("bronze_ingot"), inventory.count("steel_ingot"), inventory.count("steel_plate"));

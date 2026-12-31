@@ -22,16 +22,18 @@ printf 'alpha' > "$tmp/fix/w/a.bin"
 printf 'beta' > "$tmp/fix/w/sub/b.bin"
 printf 'gamma' > "$tmp/fix/w/ad.rba"
 printf 'delta' > "$tmp/fix/w/x.rbm"
+printf 'schema-bytes' > "$tmp/fix/w/schema.txt"
 
 sha_a="$(sha "$tmp/fix/w/a.bin")"
 sha_b="$(sha "$tmp/fix/w/sub/b.bin")"
 sha_ad="$(sha "$tmp/fix/w/ad.rba")"
 sha_x="$(sha "$tmp/fix/w/x.rbm")"
+sha_schema="$(sha "$tmp/fix/w/schema.txt")"
 
 cat > "$tmp/manifest.txt" <<EOF
 # c
 
-schema 1
+schema w/schema.txt $sha_schema
 adapter w/ad.rba $sha_ad
 file w/a.bin $sha_a
 file w/sub/b.bin $sha_b
@@ -147,7 +149,7 @@ fi
 cases=$((cases + 1))
 rm -rf "$tmp/target8"
 mkdir -p "$tmp/target8"
-printf '# c\r\n\r\nschema 1\r\nadapter w/ad.rba %s\r\nfile w/a.bin %s\r\nfile w/sub/b.bin %s\r\n' "$sha_ad" "$sha_a" "$sha_b" > "$tmp/manifest-crlf.txt"
+printf '# c\r\n\r\nschema w/schema.txt %s\r\nadapter w/ad.rba %s\r\nfile w/a.bin %s\r\nfile w/sub/b.bin %s\r\n' "$sha_schema" "$sha_ad" "$sha_a" "$sha_b" > "$tmp/manifest-crlf.txt"
 if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-crlf.txt" "$tmp/target8" > /dev/null 2>&1; then
   if [ "$(cat "$tmp/target8/w/a.bin")" = "alpha" ] && [ "$(cat "$tmp/target8/w/sub/b.bin")" = "beta" ] && [ "$(cat "$tmp/target8/w/ad.rba")" = "gamma" ]; then
     echo "ok   crlf"
@@ -177,7 +179,7 @@ fi
 cases=$((cases + 1))
 cat > "$tmp/manifest-base.txt" <<EOF
 # base case
-schema 1
+schema w/schema.txt $sha_schema
 base w/x.rbm $sha_x
 EOF
 rm -rf "$tmp/target10"
@@ -203,6 +205,26 @@ mkdir -p "$tmp/target10b/w"
 printf 'TAMPERED' > "$tmp/target10b/w/x.rbm"
 if bash "$SCRIPT" --check --base-url "$url" "$tmp/manifest-base.txt" "$tmp/target10b" > /dev/null 2>&1; then
   echo "FAIL base-kind (tampered check passed)"
+  fails=$((fails + 1))
+fi
+
+# Case 11: schema-line (valid schema line skipped, not downloaded; malformed schema line rejected)
+cases=$((cases + 1))
+cat > "$tmp/manifest-schema.txt" <<EOF
+schema w/schema.txt $sha_schema
+file w/a.bin $sha_a
+EOF
+rm -rf "$tmp/target11"
+if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-schema.txt" "$tmp/target11" > /dev/null 2>&1 && [ "$(cat "$tmp/target11/w/a.bin")" = "alpha" ] && [ ! -e "$tmp/target11/w/schema.txt" ]; then
+  printf 'schema 1\n' > "$tmp/manifest-schema-bad.txt"
+  if bash "$SCRIPT" --base-url "$url" "$tmp/manifest-schema-bad.txt" "$tmp/target11" > /dev/null 2>&1; then
+    echo "FAIL schema-line (malformed schema accepted)"
+    fails=$((fails + 1))
+  else
+    echo "ok   schema-line"
+  fi
+else
+  echo "FAIL schema-line (fetch or schema file present)"
   fails=$((fails + 1))
 fi
 

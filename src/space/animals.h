@@ -51,7 +51,9 @@ uint64_t Animals_LockOn();
 bool Animals_LockOnWorld(Scene& world, DVec3& out); // (#1218) the locked creature's centre (world); false without a lock
 int Animals_MeleeHits();
 const struct MeleeState& Animals_Melee();
+void Animals_TestSetHome(int index, Vector3 bodyLocal); // (#3690 tests) where a cave creature goes back to
 void Animals_TestPin(int index, Vector3 bodyLocal, Vector3 faceLocal); // (#1216 tests) a dummy held in place
+bool Animals_TestDrawnCentre(Scene& world, int index, Vector3& render);  // (#1712 tests) its centre where it is drawn this frame
 void Animals_TestFlee(int index, Vector3 fromLocal, float seconds); // (#1850 tests) it flees a threat at a fixed point (not the player)
 void Animals_TestMakeElite(int index, int modifierId); // (#3355 tests) makes animal `index` an elite of that modifier id (0: plain)
 // (#1223) Cave creature spawning: spawned so far, the sites found in the last pass; spawn on the next update; forget the chunks.
@@ -83,6 +85,7 @@ void Animals_TestSetGroup(int index, uint64_t group, bool thrower); // (#1225 te
 int Animals_SquadBusy(uint64_t group); // (#3252 tests) the members of this group in an attack now (a thrower: throw wind-up; else wind-up through cooldown)
 void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creatures hurt by the local player (every parts-th from part; default all): they turn on it and chase
 float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
+float Animals_StuckTime(int index); // (#3692 tests) s it has tried to move without progress (0 out of range; reset past 4 s)
 void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
 int Animals_CaveSpawned();
 int Animals_CaveSites();
@@ -138,7 +141,11 @@ void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
+Vector3 Animals_CentreOf(int index);                           // (#3391) body-local centre; (0,0,0): no such animal
+bool Animals_Resists(int index, const struct DamageEvent& e);  // (#3391) the creature resists a component of the hit
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
+// (#5529) The same hit by `session` (0: the local player): a joined player's kill credits them, not the host's player.
+bool Animals_HitBySession(int index, const struct DamageEvent& e, uint32_t session);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
@@ -193,7 +200,8 @@ inline std::function<int(uint32_t session)> gAnimalSessionLevel; // that player'
 inline std::function<void(uint32_t session, int tier)> gAnimalKillInsight; // (#3666) a joined player's kill: research insight for their team
 inline std::function<std::string(uint32_t session)> gAnimalSessionName; // (#3515) a joined player's name, "" if unknown (a pile's owner)
 // Feed (its food from `inv`) or take its product (into `inv`; the tool must be in `inv`) for a remote player; false with why.
-bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before); // before: the items it may change, as they were
+bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why, std::map<std::string, double>& before, // before: the items it may change, as they were
+                   const std::function<float(const char*)>& stat = nullptr, const char** xpEvent = nullptr); // (#3361) that player's perks; the XP event earned
 struct AnimalNet {
     uint64_t netId = 0; uint8_t species = 0; uint64_t body = 0; // the body's NetId
     Vector3 pos{}; float heading = 0.0f;                         // body-local, radians

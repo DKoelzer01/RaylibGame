@@ -106,16 +106,16 @@ struct AdapterPhaseState {
     TraderTalk talk; Trader_Conversation conv;
 };
 
-static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, AdapterPhaseState& p) {
+// wantAdapter: LlmEngineAdapterStateForTests("trader") after the talk, 1 = adapter loaded, 0 = base only (#5567).
+static void AdapterSettleChecks(ScenarioCtx& c, const char* tag, int wantAdapter, AdapterPhaseState& p) {
     const std::string t = tag, eng = Llm_LastEngineError();
+    const int adapter = LlmEngineAdapterStateForTests("trader");
+    c.check(t + " adapter state", adapter == wantAdapter, "state=" + std::to_string(adapter) + " want=" + std::to_string(wantAdapter));
     const int st = (int)p.talk.state;
-    c.check(t + " settled", st == (int)TraderTalkState::Done || st == (int)TraderTalkState::Failed, "state=" + std::to_string(st) + " reason=\"" + p.talk.reply.reason + "\" engine=\"" + eng + "\"");
-    if (st == (int)TraderTalkState::Failed) {
-        c.check(t + " engine error set", !eng.empty());
-        c.check(t + " reason names engine error", p.talk.reply.reason.find("(engine: " + eng + ")") != std::string::npos);
-        const TraderStockEntry* egg = p.rec.Find("egg");
-        c.check(t + " state unchanged", p.copper == 5000 && p.items["egg"] == 2 && egg && egg->stock == 32 && p.conv.history.empty() && p.conv.round == 0);
-    } else c.check(t + " no fallback", !p.talk.reply.usedFallback);
+    c.check(t + " settled", st == (int)TraderTalkState::Done, "state=" + std::to_string(st) + " reason=\"" + p.talk.reply.reason + "\" engine=\"" + eng + "\"");
+    if (!eng.empty()) c.check(t + " reason names engine error", p.talk.reply.reason.find("(engine: " + eng + ")") != std::string::npos);
+    const TraderStockEntry* egg = p.rec.Find("egg");
+    c.check(t + " nothing moved", p.copper == 5000 && p.items["egg"] == 2 && egg && egg->stock == 32);
 }
 
 SCENARIO("trader/talk-engine-synthetic") {
@@ -175,25 +175,14 @@ SCENARIO("trader/talk-engine-synthetic") {
     });
 
     s.step("engine settled", 30.0, [&](ScenarioCtx& c) {
-        const bool failed = (int)t.state == (int)TraderTalkState::Failed;
-        const bool done = (int)t.state == (int)TraderTalkState::Done;
-        c.check("settled -> Done or Failed", done || failed, "state=" + std::to_string((int)t.state));
+        // (#3087) the talk always ends Done; a synthetic model's words normally fail the checks (reply.reason).
+        c.check("settled -> Done", (int)t.state == (int)TraderTalkState::Done, "state=" + std::to_string((int)t.state));
         const std::string eng = Llm_LastEngineError();
-        if (failed) {
-            c.check("failed -> engine error set", !eng.empty(), "engine error empty");
-            c.check("failed -> reason names engine error", t.reply.reason.find("(engine: " + eng + ")") != std::string::npos, "reason=\"" + t.reply.reason + "\" engine=\"" + eng + "\"");
-            c.check("failed -> copper 5000", copper == 5000, "copper=" + std::to_string(copper));
-            c.check("failed -> egg 2", items["egg"] == 2, "egg=" + std::to_string(items["egg"]));
-            c.check("failed -> egg stock 32", rec.Find("egg") && rec.Find("egg")->stock == 32, rec.Find("egg") ? "stock=" + std::to_string(rec.Find("egg")->stock) : "no egg entry");
-            c.check("failed -> history empty", conv.history.empty(), "history=" + std::to_string(conv.history.size()));
-            c.check("failed -> round 0", conv.round == 0, "round=" + std::to_string(conv.round));
-        }
-        if (done) {
-            c.check("done -> engine error empty", eng.empty(), "engine=\"" + eng + "\"");
-            c.check("done -> no fallback", !t.reply.usedFallback, "usedFallback=true");
-            c.check("done -> history size 1", conv.history.size() == 1, "history=" + std::to_string(conv.history.size()));
-            c.check("done -> round 1", conv.round == 1, "round=" + std::to_string(conv.round));
-        }
+        if (!eng.empty()) c.check("reason names engine error", t.reply.reason.find("(engine: " + eng + ")") != std::string::npos, "reason=\"" + t.reply.reason + "\" engine=\"" + eng + "\"");
+        c.check("done -> a chat reply", t.reply.text.rfind("chat ", 0) == 0, t.reply.text);
+        c.check("done -> nothing moved", copper == 5000 && items["egg"] == 2 && rec.Find("egg") && rec.Find("egg")->stock == 32);
+        const size_t kept = t.reply.reason.empty() ? 1u : 0u; // only a reply that passed is recorded
+        c.check("done -> history", conv.history.size() == kept, "history=" + std::to_string(conv.history.size()));
         for (size_t i = 1; i < partials.size(); ++i)
             c.check("partial chain extends", partials[i].size() >= partials[i - 1].size() && partials[i].compare(0, partials[i - 1].size(), partials[i - 1]) == 0, "i=" + std::to_string(i) + " prev=" + std::to_string(partials[i - 1].size()) + " cur=" + std::to_string(partials[i].size()));
         c.check("partials observed", true, "partials=" + std::to_string(partials.size()) + (partials.size() < 2 ? "; chain check had nothing to compare" : "; chain check compared " + std::to_string(partials.size() - 1) + " pair(s)"));
@@ -216,7 +205,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paLoaded.talk);
         return !Trader_TalkBusy(paLoaded.talk);
     });
-    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", paLoaded); return true; });
+    s.step("adapter loaded settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter loaded", 1, paLoaded); return true; });
 
     s.step("adapter sha wrong fixture", 60.0, [&](ScenarioCtx& c) {
         std::string err;
@@ -232,7 +221,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paSha.talk);
         return !Trader_TalkBusy(paSha.talk);
     });
-    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", paSha); return true; });
+    s.step("adapter sha wrong settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter sha wrong", 0, paSha); return true; });
 
     s.step("adapter missing fixture", 60.0, [&](ScenarioCtx& c) {
         std::string err;
@@ -248,7 +237,7 @@ SCENARIO("trader/talk-engine-synthetic") {
         Trader_TalkPump(paMissing.talk);
         return !Trader_TalkBusy(paMissing.talk);
     });
-    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", paMissing); return true; });
+    s.step("adapter missing settled", 30.0, [&](ScenarioCtx& c) { AdapterSettleChecks(c, "adapter missing", 0, paMissing); return true; });
 
     s.step("model off", 30.0, [&](ScenarioCtx& c) {
 #ifdef _WIN32

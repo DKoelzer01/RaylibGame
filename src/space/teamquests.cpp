@@ -86,6 +86,12 @@ namespace {
     }
 }
 
+static std::string PinDupeName(const std::string& name, int k) { // (#3105) the duplicate suffix, cut at a UTF-8 boundary
+    size_t cut = 44;
+    if (cut < name.size()) while (cut > 0 && ((unsigned char)name[cut] & 0xC0) == 0x80) --cut;
+    return name.substr(0, cut) + "_" + std::to_string(k);
+}
+
 QuestBookState& TeamQuests_Book(int team) {
     auto it = books.find(team);
     if (it != books.end()) return it->second;
@@ -240,6 +246,9 @@ bool TeamQuests_SelfTest() {
         check(TeamQuests_Explored(team) > teamTiles && TeamQuests_Explore(team, "terra", p1, 60000.0f) == 0, "merged: the joiner's explored tiles are the team's");
         TeamQuests_Forget(solo); TeamQuests_Forget(team);
     }
+    check(PinDupeName(std::string(43, 'A') + "\xC3\xA9" + "ZZ", 2) == std::string(43, 'A') + "_2", "dupe cut backs off a 2-byte character straddling byte 44");
+    check(PinDupeName(std::string(42, 'A') + "\xE2\x82\xAC" + "ZZ", 2) == std::string(42, 'A') + "_2", "dupe cut backs off a 3-byte character straddling byte 44");
+    check(PinDupeName("Camp", 2) == "Camp_2" && PinDupeName(std::string(43, 'A') + "\xC3\xA9" + "ZZ", 2).size() <= 48, "dupe suffix keeps short names whole and stays within 48 bytes");
     printf("bench: team quests: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -314,7 +323,7 @@ bool TeamQuests_SetPin(int team, bool add, const std::string& body, Vector3 dir,
     if (!std::isfinite(dir.x) || !std::isfinite(dir.y) || !std::isfinite(dir.z) || Vector3Length(dir) < 0.5f) return false;
     if ((int)list.size() >= kMaxTeamPins) return false;
     std::string unique = name;
-    for (int k = 2; at(unique) != list.end(); ++k) unique = name.substr(0, 44) + "_" + std::to_string(k);
+    for (int k = 2; at(unique) != list.end(); ++k) unique = PinDupeName(name, k);
     list.push_back({ body, unique, Vector3Normalize(dir) });
     return true;
 }

@@ -44,7 +44,14 @@ bool partTiles() { return textureSize(texture0, 0) == ivec2(256, 128); }
 
 out vec4 finalColor;
 
-float h21(vec2 p) { p = mod(p, 289.0); return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. Callers pass whole numbers. manadrift.cpp's H21 is the CPU copy.
+float h21(vec2 p)
+{
+    uvec2 c = uvec2(ivec2(mod(p + 0.5, 289.0)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vn(vec2 p)
 {
     vec2 i = floor(p), f = fract(p);

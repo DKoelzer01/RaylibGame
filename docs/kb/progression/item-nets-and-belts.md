@@ -8,7 +8,7 @@ sources: [src/engine/beltsim.h, src/engine/beltsync.h, src/engine/factory.cpp:St
 paths: [src/engine/beltsim.cpp, src/engine/beltsim.h, src/engine/beltsync.cpp, src/engine/factory.cpp, src/space/belttool.cpp, resources/data/conduits.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 42c3d624 kb-review-set-D
 status: reviewed
 ---
 Two transports exist side by side on staging.
@@ -31,7 +31,7 @@ sub-grid (`Plot::belts`, laid with the belt tool, `src/space/belttool.h`: points
 
 **Multiplayer.** A client replays belts itself: the server sends `BeltSyncSnapshot` and `BeltSyncStep`s
 (`Factory::WatchBelts`, `BeltSnapshot`, `BeltSteps`); `BeltReplica` steps at 20 per second, 4 steps behind
-(`kPlayout`), and `Belt_PlotChecksum` (FNV-1a) detects drift; `BeltClient` asks for a new snapshot at most once per 1.0 s per plot and forgets a
+(`kPlayout`), and `Belt_PlotChecksum` (FNV-1a) detects drift (it covers each line's id, item count and each item's (id, gap), not `asleep`: a test of wake state asserts `asleep` itself); `BeltClient` asks for a new snapshot at most once per 1.0 s per plot and forgets a
 plot after 5.0 s without a message. Test: `Factory.AClientsBeltReplicaMatchesThePlotEveryStep`.
 
 `beltsim.h` still says "no game code calls it yet": stale (`progression.gotcha-stale-header-comments`).

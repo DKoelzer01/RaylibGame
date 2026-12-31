@@ -8,7 +8,7 @@ sources: [src/space/research.h, src/space/researchgate.h, resources/data/researc
 paths: [src/space/research.cpp, src/space/research.h, src/space/researchgate.cpp, src/space/researchgate.h, src/space/researchlabs.cpp, resources/data/research.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 ce0e85ca kb-batch-11
+verified: 2026-12-22 591525d9 kbp2-g4
 status: reviewed
 ---
 **Nodes** (`resources/data/research.txt`, checked by `Research_Validate`):
@@ -21,11 +21,11 @@ are optional and give content, never percentages. A node's packs are its tier's 
 node needs code before data, although tier 8 milestones are allowed.
 
 **Labs.** A lab is a factory machine (steam_lab on a shaft; lv_lab, mv_lab, hv_lab on EU). It runs the team's queued node
-of a tier up to its own: one unit takes one of each pack and `time` seconds; N labs run N units at once (linear). The
+of a tier up to its own: one unit takes one of each pack and the ticks of its `research_t<tier>` recipe (machine_recipes.txt; the node's `time` is only shown in the Research tab); N labs run N units at once (linear). The
 main thread sets the lab's variant (`researchlabs.cpp`: "research_t<tier>", or "research_none" when idle). Finished units come back
-through `gFactoryMade` into `Research_AddUnits`.
+through `Factory::DrainOutputs` into `Research_AddUnits`.
 
-**State.** `ResearchState` (done, queue, progress, insight, milestoneDone, ladderMigrated) is **per team**
+**State.** `ResearchState` (done, queue, progress, insight, milestoneDone, ladderMigrated, boosted) is **per team**
 (`Research_Team`), saved as `team_research <id> ... team_research_end`, sent to late joiners, merged with
 `Research_Merge`. The queue holds at most `kResearchQueueMax` (32) nodes; a joined client changes it with `MsgResearchQueue`.
 
@@ -34,8 +34,8 @@ is done. Hooks: hand recipes (`RecipeBook_Unlocked`), part placement (`BuildTool
 `belttool.cpp`; the host checks a joined player's placement again in `hostserver.cpp`) and machine recipes
 (`ResearchGate_Update`, main thread, every 0.5 s, not on a joined client -> `Factory::SetLockedOutputs`). Creative mode
 and scripted placements are free.
-`RAYLIBGAME_LADDER=0` turns the gate off. With magic on, a node's `tome` page also gates
-(`ResearchGate_TomeBlocksPart`, `ResearchGate_TomeBlocksRecipe`).
+`RAYLIBGAME_LADDER=0` turns the gate off. With magic on, the machines and recipes a tome page lists (tome.txt `unlocks`) are also gated
+(`ResearchGate_TomeBlocksPart`, `ResearchGate_TomeBlocksRecipe`); a node's `tome` field is only shown in the Research tab.
 
 **Milestones** (`tiers.txt` `milestone | deliver / build / find / core ... | text` lines, plus settlement kinds in the
 parser) close tiers 3 to 8 (`kFirstMilestoneTier`, `kLastMilestoneTier`; `kRequiredMilestoneTier` = 7), and other tiers
@@ -50,3 +50,8 @@ gated by research yet"; `recipebook.h` says `RecipeBook_Unlocked` checks the rec
 false since ladder step L6b.
 
 **Do not** keep research per player, or gate only the hand recipe: a locked machine recipe must also be locked in the factory.
+
+Quest counters for machine products hang off `gFactoryMade`: `GameUI_InitPickupFeed` (`gameui.cpp`) sets `gFactoryMade` to
+`QuestBook_NoteMade` (`survival.cpp`; `jar_` and `potion_` items raise `arcane_jar` and `arcane_brew` there), and
+`hostserver.cpp` wraps it to credit the team whose claim covers the plot. Add a counter for a machine product in
+`QuestBook_NoteMade`, not in a second hook.

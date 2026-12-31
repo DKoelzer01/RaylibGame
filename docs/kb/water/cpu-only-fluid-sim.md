@@ -16,8 +16,8 @@ The water step has ONE kernel, the cell passes in `src/engine/fluidkernel.cpp`, 
 (`fluid_step.comp`, `fluid_delta.comp`, the pack/flowpack/groups shaders, `half_rn.glsl`) is deleted (user rulings 12-12
 and 12-19, #4907; code removal in PR #4925). Nothing keeps a second implementation in step: a kernel change is one file,
 and the "two kernels must agree" rules, `divRN`/`packHalfRN` rounding twins, `GpuDelta` mirror deltas and
-`--scenario-parity` (CPU against GPU) no longer exist. The old cards (`water.cpu-gpu-parity`,
-`water.gpu-step-invariants`, `water.gotcha-gpu-mirror-lag`, `water.test-map-gpu-fluid-scenarios`) are superseded by
+`--scenario-parity` (CPU against GPU) no longer exist. The old cards (water.cpu-gpu-parity,
+water.gpu-step-invariants, water.gotcha-gpu-mirror-lag, water.test-map-gpu-fluid-scenarios) are superseded by
 this one; #968 (CPU and GPU diverge on a released reach) lost its meaning with the GPU path.
 
 **Why it matters.** Water is optimised for the CPU so a headless server can run it, and lockstep multiplayer needs

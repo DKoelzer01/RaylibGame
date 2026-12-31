@@ -1,6 +1,7 @@
 #include "rocket.h"
 #include "contraption.h" // (#3839)
 #include "uipalette.h"
+#include "colourcues.h"
 #include "netid.h"
 #include "playerinput.h"
 // The input of the current Rocket_Update (#312): its flight step and camera read it.
@@ -20,6 +21,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "worldtypes.h"
 #include "ring.h"
 #include "factory.h"
+#include "settlementfood.h" // (#3780) hand marks move with a plot
 #include "frames.h"
 #include "researchgate.h"
 #include "deltav.h"
@@ -39,6 +41,12 @@ namespace {
     // #1857 M7: one launch per step, avoid double Launch on Ascent autopilot
     bool LaunchWanted(float throttle, bool ready, float thrust, float mass, float surfaceGravity, bool ascentAutopilot) {
         return ready && (ascentAutopilot || (throttle > 0.0f && throttle * thrust > mass * surfaceGravity));
+    }
+    // #5567: Circularize cutoff periapsis. Never below orbit altitude, so a 45 km
+    // target (45 - 6 = 39 km) cannot switch off under the 40 km orbit line.
+    // The 500 m margin is a guess, not a measured value.
+    double CircularizeCutoff(double autoTarget) {
+        return std::max(autoTarget - 6000.0, kRocketOrbitAltitude + 500.0);
     }
     constexpr double kG0 = 9.80665;
     constexpr double kAirScaleHeight = 4000.0, kAirDensity = 1.2, kAirTop = 35000.0; // the air top; "in orbit" is kRocketOrbitAltitude (40 km, rocket.h, #3693)
@@ -296,6 +304,7 @@ namespace {
         const uint32_t fromPlot = plot->id;
         Plot* placed = body.plots->adopt(std::move(plot));
         Factory::MovePlot(veh->id, fromPlot, body.id, placed->id); // its machines (a cargo chest) come along
+        SettlementFood_MovePlot(veh->netId, fromPlot, body.netId, placed->id); // (#3780)
         for (const Part& p : placed->parts)
             if (p.type != PartType::Count && !placed->cells.count({ p.origin.x, p.origin.y - 1, p.origin.z })) BuildTool_LayFoundation(body, *placed, p);
         padBody = body.id;
@@ -369,7 +378,9 @@ namespace {
         plot->up = { 0, 1, 0 };
         plot->north = { 0, 0, -1 };
         const uint32_t fromPlot = plot->id;
-        Factory::MovePlot(body->id, fromPlot, veh->id, veh->plots->adopt(std::move(plot))->id); // its machines fly along
+        const uint32_t toPlot = veh->plots->adopt(std::move(plot))->id;
+        Factory::MovePlot(body->id, fromPlot, veh->id, toPlot); // its machines fly along
+        SettlementFood_MovePlot(body->netId, fromPlot, veh->netId, toPlot); // (#3780)
         vehicleId = veh->id;
         com = originW + DVec3(Vector3RotateByQuaternion(comLocal, rot));
         vel = body->surfaceVelocity((com - world.renderOrigin).toFloat());
@@ -441,8 +452,9 @@ namespace {
             a.steer = true;
             const float vv = Vector3DotProduct(vin, up);
             const bool nearAp = vv < 25.0f;                       // close to apoapsis (climbing slowly or falling)
-            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < autoTarget - 6000.0) ? 1.0f : 0.0f;
-            if (rp - R >= autoTarget - 6000.0) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
+            const double cutoff = CircularizeCutoff(autoTarget);
+            a.throttle = (nearAp && Vector3DotProduct(Up(), pro) > 0.95f && rp - R < cutoff) ? 1.0f : 0.0f;
+            if (rp - R >= cutoff) { a.throttle = 0.0f; autopilot = RocketAutopilot::Off; }
             break;
         }
         case RocketAutopilot::Deorbit: {
@@ -758,6 +770,11 @@ namespace {
 Scene* gWorld = nullptr;
 void Rocket_Init(Scene* world) { gWorld = world; Load(); }
 bool Rocket_Boarded() { return state != RocketState::None; }
+float Rocket_EngineLevel() {
+    if (state != RocketState::Flying || throttle <= 0.0f) return 0.0f;
+    const Plot* p = VehiclePlot();
+    return p && p->fuel > 0.0f && Rocket_Stats(*p, nullptr).thrust > 0.0f ? throttle : 0.0f; // dry or broken: silent
+}
 float Rocket_Warp() { return state == RocketState::Flying ? kWarps[warpLevel] : 1.0f; }
 bool Rocket_MapView() { return state != RocketState::None && mapView; }
 void Rocket_SetMapView(bool on) { mapView = on; }
@@ -1157,15 +1174,24 @@ static void DrawOrbitMap(Scene& world) {
         DrawText(o->name.c_str(), (int)sp.x + 6, (int)sp.y - 6, 14, LIGHTGRAY);
         if (o->id == plannedTarget) DrawCircleLines((int)sp.x, (int)sp.y, std::max(6.0f, (float)(o->radius * o->scale * s)) + 5.0f, YELLOW);
     }
-    // The orbit (red inside the body: it would hit the ground there).
+    // The orbit (red and dashed inside the body: it would hit the ground there).
     const double th0 = e < 1.0 ? -PI : -acos(-1.0 / e) + 0.02, th1 = e < 1.0 ? PI : acos(-1.0 / e) - 0.02;
     Vector2 prev{};
+    float dashed = 0.0f; // (#1017) px of the impact part so far, for its dashes
     for (int i = 0; i <= 360; ++i) {
         const double th = th0 + (th1 - th0) * i / 360.0;
         const double rr = semiLatus / (1.0 + e * cos(th));
         if (rr <= 0.0 || rr > extent * 4.0) { prev = {}; continue; }
         const Vector2 sp = toScreen(rr * cos(th), rr * sin(th));
-        if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) DrawLineEx(prev, sp, 2.0f, rr < R ? Fade(Ui().bad, 0.8f) : Fade(Ui().good, 0.9f));
+        if (i > 0 && (prev.x != 0.0f || prev.y != 0.0f)) {
+            if (rr >= R) DrawLineEx(prev, sp, 2.0f, Fade(Ui().good, 0.9f));
+            else {
+                const float len = Vector2Distance(prev, sp);
+                for (const UiDash& d : UiCue_Dashes(dashed, len))
+                    DrawLineEx(Vector2Lerp(prev, sp, d.from / len), Vector2Lerp(prev, sp, d.to / len), 2.0f, Fade(Ui().bad, 0.8f));
+                dashed += len;
+            }
+        }
         prev = sp;
     }
     // (#1279) the planned-burn orbit: a second conic in MAGENTA with its own Pe/Ap.
@@ -1336,6 +1362,11 @@ void Rocket_Reset() {
     temperature = maxTemperature = 20.0f;
     overheat = 0.0;
     mapView = false;
+    plannedDvPrograde = 0.0; // (#5516) the planner's burn and target, and the on-foot aim, are the old world's
+    plannedTarget = 0;
+    aimBody = 0;
+    aimPlot = 0;
+    aimCockpit = false;
     flightTime = 0.0;
     peakAltitude = 0.0;
     soundingMarked = false;
@@ -1414,7 +1445,9 @@ bool Rocket_LoadLine(const char* tok, FILE* f) {
 void Rocket_DamagePart(Plot& plot, int part, float amount) {
     if (part < 0 || part >= (int)plot.parts.size() || plot.parts[part].type == PartType::Count) return;
     float& d = plot.damage[part];
+    const float before = d;
     d = std::clamp(d + amount, 0.0f, 1.0f);
+    if (d != before) ++plot.damageVersion;
 }
 
 bool Rocket_UseRepairKit() {
@@ -1437,7 +1470,7 @@ bool Rocket_UseRepairKit() {
             }
         }
     }
-    if (!best || best->damage.empty()) { GameUI_Toast("No damaged rocket within reach"); return false; }
+    if (!best || best->damage.empty()) { GameUI_Toast("No damaged part within reach"); return false; }
     auto worst = best->damage.begin();
     for (auto it = best->damage.begin(); it != best->damage.end(); ++it) if (it->second > worst->second) worst = it;
     if (worst->second <= 0.0f) { GameUI_Toast("Nothing here needs repair"); return false; }
@@ -1445,6 +1478,7 @@ bool Rocket_UseRepairKit() {
     worst->second = std::max(0.0f, worst->second - 0.5f);
     GameUI_Toast(TextFormat("Repaired the %s: %.0f%% damaged", PartName(best->parts[part].type), worst->second * 100.0f));
     if (worst->second <= 0.0f) best->damage.erase(worst);
+    ++best->damageVersion;
     Audio_Play(Sfx::Craft, 0.6f, 0.9f);
     return true;
 }
@@ -1548,6 +1582,7 @@ bool Rocket_Dock() {
     const uint32_t fromPlot = plot->id;
     Plot* placed = st->plots->adopt(std::move(plot));
     Factory::MovePlot(veh->id, fromPlot, st->id, placed->id);
+    SettlementFood_MovePlot(veh->netId, fromPlot, st->netId, placed->id); // (#3780)
     padBody = st->id;
     padPlot = placed->id;
     for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
@@ -1677,6 +1712,20 @@ TEST(RocketReset, ClearsPerFlightState) {
     EXPECT_EQ(lastTouchdown, 0.0f);
 }
 
+TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
+    plannedDvPrograde = 30.0;
+    plannedTarget = 7;
+    aimBody = 3;
+    aimPlot = 4;
+    aimCockpit = true;
+    Rocket_Reset();
+    EXPECT_EQ(plannedDvPrograde, 0.0);
+    EXPECT_EQ(plannedTarget, 0u);
+    EXPECT_EQ(aimBody, 0u);
+    EXPECT_EQ(aimPlot, 0u);
+    EXPECT_FALSE(aimCockpit);
+}
+
 TEST(RocketPad, ScanFindsPadBelowAndMissesFar) {
     auto scan = [](double padX, double padY, bool ownPlot) {
         Planetoid body("padtest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
@@ -1702,6 +1751,11 @@ TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
     terra.kind = BodyKind::Planet; // Terra-like: line = 35 km air top, up-switch 36.75 km
     const double upSwitch = 1.05 * Frames_AltitudeLine(terra);
     EXPECT_GT(kRocketOrbitAltitude, upSwitch + 1000.0) << "orbit threshold must clear the frame up-switch by 1 km (#3693)";
+}
+
+TEST(RocketOrbit, CircularizeCutoffStaysAboveOrbitAltitude) { // (#5567)
+    EXPECT_GT(CircularizeCutoff(45000.0), kRocketOrbitAltitude);
+    EXPECT_EQ(CircularizeCutoff(100000.0), 94000.0);
 }
 
 TEST(RocketSoundingRocket, HookIdMatchesTheTier7Milestone) {

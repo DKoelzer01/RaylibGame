@@ -5,8 +5,8 @@ kind: contract
 area: terrain
 areas: [terrain, saves]
 topics: [contract, saves, cache]
-sources: [src/engine/world.cpp:SaveRegionsFor, src/engine/world.cpp:LoadRegionsFor, src/engine/terraindeltas.h, src/engine/world.cpp:ErosionCachePath, src/engine/world.cpp:SharedBake_Before, src/engine/worldgenparams.cpp, "#1693", "#2371"]
-paths: [src/engine/world.cpp, src/engine/terraindeltas.h, src/engine/erosion.cpp, src/engine/worldgenparams.cpp]
+sources: [src/engine/world.cpp:SaveRegionsFor, src/engine/world.cpp:LoadRegionsFor, src/engine/terraindeltas.h, src/engine/world.cpp:ErosionCachePath, src/engine/world.cpp:SharedBake_Before, src/engine/worldgenparams.cpp, "#1693", "#2371", src/engine/inflate_safe.h:InflateChecked, "#3550"]
+paths: [src/engine/world.cpp, src/engine/terraindeltas.h, src/engine/erosion.cpp, src/engine/worldgenparams.cpp, src/engine/inflate_safe.h]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
@@ -35,3 +35,6 @@ chunks, 16 chunks per region axis). `ReadRegion` (called by `LoadRegionsFor`) sk
 
 Structures underground are box carves stored as ordinary edits (#1468), so they follow the same rules. Unit test:
 `RegionSaves.AClearedRegionStaysClearedAfterSaveAndLoad`.
+
+**Inflating stored or received bytes**: use `InflateChecked` (`src/engine/inflate_safe.h`; bake cache and network sync do),
+never raylib's `DecompressData`, which reads and writes out of bounds on a damaged stream (#3550).

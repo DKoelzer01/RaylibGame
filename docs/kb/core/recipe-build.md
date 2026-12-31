@@ -1,6 +1,6 @@
 ---
 id: core.recipe-build
-title: Recipe: build the game (agent build in build/check)
+title: "Recipe: build the game (agent build in build/check)"
 kind: recipe
 area: core
 topics: [build, cmake, warnings]
@@ -29,7 +29,7 @@ Toolchain: CMake (>= 3.24) with w64devkit's GCC (MinGW Makefiles) on Windows; C+
 6. **Gate every run on the build's exit code** (`core.gotcha-stale-exe`).
 
 Other builds:
-- **No local build needed:** `tools/sandbox.sh` builds your last commit on deweyserver (`core.recipe-sandbox`); hosted
+- **No local build needed:** `tools/sandbox.sh` builds your last commit on devbox (`core.recipe-sandbox`); hosted
   CI builds every PR on Windows and Linux.
 - **Multiplayer transport:** `-DENABLE_GNS=ON` after `tools/build_gns.sh`; without it `src/engine/net.*` are stubs and
   net tests SKIP.

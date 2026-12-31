@@ -4,7 +4,7 @@ title: Which files hold the terrain
 kind: filemap
 area: terrain
 topics: [terrain, files]
-sources: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h, src/engine/rivers.h, src/engine/cavekinds.h, src/engine/terraindeltas.h, src/engine/terraingpu.cpp, src/engine/cubemarch.h, tools/ci/gpu_changes.sh]
+sources: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h, src/engine/rivers.h, src/engine/cavekinds.h, src/engine/terraindeltas.h, src/engine/terraingpu.cpp, src/engine/cubemarch.h, tools/ci/gpu_changes.sh, src/engine/world.cpp:generateWorld]
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.h, src/engine/rivers.h, src/engine/cavekinds.h, src/engine/terraindeltas.h, src/engine/terraingpu.cpp, src/engine/cubemarch.h]
 confidence: code-verified
 supersedes: []
@@ -41,3 +41,6 @@ All under `src/engine/` unless said.
 
 `tools/ci/gpu_changes.sh` lists the files whose change makes CI run the GPU steps; a new terrain source file that
 feeds density belongs in that list.
+
+Production `PlanetField`s are built in one place, the `add` lambda in `generateWorld` (`src/engine/world.cpp`), which
+a save load also runs and which holds the body's `WorldProfile`: apply per-body world-file settings to the field there.

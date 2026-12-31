@@ -450,3 +450,13 @@ macerator       | mana_steel_crushed 3    | mana_steel_ore 2               | 150
 ore_washer      | mana_steel_purified 4   | mana_steel_crushed 3, water 1  | 300 | 8
 centrifuge      | mana_steel_dust 4, iron_dust 1 | mana_steel_purified 4   | 200 | 10
 furnace         | mana_steel_ingot 1      | mana_steel_dust 1              | 100 | 8
+# (#1473, #1734) mixer alloy dusts for the other kiln alloys (brass, solder, electrum), at the kiln rows' yield, as bronze's (GUESS ticks and EU)
+mixer            | brass_dust 4       | copper_dust 3, zinc_dust 1      | 200 | 0
+kiln             | brass_ingot 1      | brass_dust 1                    | 100 | 0
+furnace          | brass_ingot 1      | brass_dust 1                    | 100 | 8
+mixer            | solder_dust 2      | tin_dust 1, lead_dust 1         | 200 | 0
+kiln             | solder_ingot 1     | solder_dust 1                   | 100 | 0
+furnace          | solder_ingot 1     | solder_dust 1                   | 100 | 8
+mixer            | electrum_dust 2    | gold_dust 1, silver_dust 1      | 200 | 0
+kiln             | electrum_ingot 1   | electrum_dust 1                 | 100 | 0
+furnace          | electrum_ingot 1   | electrum_dust 1                 | 100 | 8

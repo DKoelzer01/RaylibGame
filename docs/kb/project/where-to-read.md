@@ -4,7 +4,7 @@ title: Which project document to read for what
 kind: recipe
 area: project
 topics: [onboarding, sources]
-sources: ["docs/project/README.md"]
+sources: ["docs/project/README.md", "#2479"]
 paths: [docs/project/README.md]
 confidence: doc-derived
 supersedes: []
@@ -19,3 +19,5 @@ status: draft
 5. What Dewey ruled: docs/notes/decisions.md; check for a "Superseded by" mark.
 6. What waits on Dewey: docs/project/questions.md; add new questions there, never only in an issue or a handoff.
 7. How code works: the area's knowledge cards and kb_for_paths.
+
+Revertible choices a session took (GUESS values) still go on issue #2479, one comment each; design files under docs/project/design cite it. docs/project/README.md says questions.md replaces #2479's unanswered rows, but questions.md does not mention #2479.
