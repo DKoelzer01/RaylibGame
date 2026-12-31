@@ -60,7 +60,7 @@ std::vector<Group> groups; // scratch, kept for their capacity
 std::vector<Run> runs;
 std::vector<DrawRec> records;
 unsigned recordSsbo = 0;
-constexpr int kInstanceBinding = 25; // art.vs's Instances block (21-24 are the splat buffers')
+constexpr int kInstanceBinding = 25; // art.vs's Instances block (splat_fx's Sparks share 25: both bind before each use)
 constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
 // art.vs: layout(std430, binding = 20, row_major) buffer Joints { mat4 joints[]; }: jointPool (a vector of raylib Matrix) is uploaded whole, so one Matrix must be one mat4 (16 floats, 64 B, no padding).
 static_assert(sizeof(Matrix) == 64 && sizeof(Matrix) == 16 * sizeof(float), "art.vs Joints: Matrix is the mat4 stride");
