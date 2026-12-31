@@ -23,6 +23,7 @@ uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the w
 uniform int s0Sheet;
 // (#6033) 1: the trial's S0 sheets (RAYLIBGAME_FALL_TRIAL): fragUV.y is metres fallen, below 0 metres before the lip.
 uniform int fallTrial;
+uniform int fallDebug; // scratch
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
@@ -125,6 +126,14 @@ void trialMain()
 {
     float white, onset, d, streak, grain, back, shade;
     float alpha = trialSheet(white, onset, d, streak, grain, back, shade);
+    if (fallDebug == 1) { // bands of metres fallen
+        vec3 c = fragUV.y < 0.0 ? vec3(1,0,0) : fragUV.y < 0.25 ? vec3(0,1,0) : fragUV.y < 2.5 ? vec3(0,0,1) : vec3(1,1,0);
+        finalColor = vec4(c, 1.0); return; }
+    if (fallDebug == 2) discard;
+    if (fallDebug == 3) { // columns, the sides' outer 1.2 m darker
+        float side0 = min(fragColor.b, 1.0 - fragColor.b) * mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
+        vec3 c = mod(floor(fragUV.x), 2.0) < 1.0 ? vec3(1,0,1) : vec3(0,1,1);
+        finalColor = vec4(c * (side0 < 1.2 ? 0.5 : 1.0), 1.0); return; }
     // the foot: over its last metres (fragColor.g 1 .. 0) the streams break into dense churned white, gaps and all, which
     // hides what is behind; it does not fade out above the pool
     float side = min(fragColor.b, 1.0 - fragColor.b) * mod(floor(fragColor.a * 255.0 - 127.5), 32.0);

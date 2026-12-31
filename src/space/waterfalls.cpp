@@ -498,6 +498,8 @@ namespace {
         bool vao = false; // (#6033)
         if (trial) {
             BindTrialNoise();
+            const int dbg = fallstrands::gFallDebug.load();
+            SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallDebug"), &dbg, SHADER_UNIFORM_INT);
             const Vector3 up = p->dirToWorld(s0Falls.front().fr.up);
             SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallUp"), &up, SHADER_UNIFORM_VEC3);
             trialVerts.clear();
