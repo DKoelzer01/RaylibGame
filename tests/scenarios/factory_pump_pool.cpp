@@ -112,6 +112,23 @@ bool Rested(ScenarioCtx& c) {
 
 bool Place(ScenarioCtx& c, PartType t, Int3 at) { return BuildTool_Place(*c.body, *S.plot, { t, at, 0, 0 }, false); }
 
+// diag #6256
+void Probe(ScenarioCtx& c) {
+    static int64_t lastTick = -1000000;
+    static int lastStep = -1;
+    const s0world::World* w = s0world::Active();
+    if (!S.s0 || !w || !w->view().now) return;
+    const int64_t tick = (int64_t)w->view().now->tick;
+    if (c.stepIndex == lastStep && tick - lastTick < 200) return;
+    lastStep = c.stepIndex;
+    lastTick = tick;
+    s0spot::Sample s;
+    const bool q = s0world::Query(*c.body, S.intake, s);
+    c.note(TextFormat("PROBE step %d c.t %.1f T %.1f tick %lld idle %d answered %d depth %.3f intakeH %.3f surf %.3f under %d pumpedMl %lld",
+                      c.stepIndex, c.t, c.T, (long long)tick, (int)WorldIdle(), (int)q, q ? s.surfM - s.bedM : -1.0f,
+                      q ? s.heightM : -1.0f, q ? s.surfM : -1.0f, q ? (int)s.underwater : -1, (long long)Waterworks_Stats().pumpedMl));
+}
+
 bool Build(ScenarioCtx& c) {
     const PlanetField& f = *c.field;
     Vector3 pumpDir{}, out{};
@@ -250,6 +267,7 @@ void Run(ScenarioDef& s, bool s0) {
     });
     s.step(s0 ? "the S0 window holds the pond and the pool" : "the world built round the pond", 300.0, [](ScenarioCtx& c) {
         Look(c);
+        Probe(c);
         c.waitingForWall("an idle world and, with S0, a window over both places");
         if (c.t < 3.0 || !WorldIdle()) return false;
         if (!S.s0) return true;
@@ -257,6 +275,8 @@ void Run(ScenarioDef& s, bool s0) {
         s0spot::Sample a, b;
         if (!w || !w->view().now || w->view().now->tick < 40 || !s0world::Query(*c.body, S.intake, a) || !s0world::Query(*c.body, S.poolLow, b))
             return false;
+        c.note(TextFormat("PROBE window ready: c.t %.2f T %.2f tick %lld depth %.3f intakeH %.3f surf %.3f under %d",
+                          c.t, c.T, (long long)w->view().now->tick, a.surfM - a.bedM, a.heightM, a.surfM, (int)a.underwater));
         c.check("S0 owns this planet", s0world::Owns(*c.body));
         c.check("the intake is in S0's water", a.underwater, TextFormat("surface %.2f m, intake %.2f m over the floor", a.surfM, a.heightM));
         c.check("the pool is in the window, and dry", !b.underwater);
@@ -264,20 +284,24 @@ void Run(ScenarioDef& s, bool s0) {
     });
     s.step("priming: the first water through", 200.0, [](ScenarioCtx& c) {
         Look(c);
+        Probe(c);
         return Pumped(c, 0.0, kPrimeM3);
     });
     s.step("settled: the first measure", 90.0, [](ScenarioCtx& c) {
         Look(c);
+        Probe(c);
         if (!Rested(c)) return false;
         S.base = Measure(c);
         return true;
     });
     s.step("pumping into the pool", 300.0, [](ScenarioCtx& c) {
         Look(c);
+        Probe(c);
         return Pumped(c, S.base.pumpedM3, kPumpM3);
     });
     s.step("the pool filled, the pond lost as much", 90.0, [](ScenarioCtx& c) {
         Look(c);
+        Probe(c);
         if (!Rested(c)) return false;
         S.end = Measure(c);
         const Sums &a = S.base, &b = S.end;
