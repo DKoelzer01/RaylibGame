@@ -1775,10 +1775,12 @@ void World::ScanEdited(const Planetoid& body, const std::shared_ptr<const Planet
         std::vector<std::pair<int, int>> blocks(r->dirty.begin(), r->dirty.end());
         r->dirty.clear();
         const size_t count = blocks.size();
+        // (#6562) frame and floorM to the bit as the source has them (FitRegion: the axes of the anchor's up, a whole floor), or
+        // a load samples other beds than the live window has, and the saved motion does not fit
         // the jobs own all they read: the field and this moment's edits (both immutable) and copies of the rest
         auto batch = std::make_shared<EditBatch>(count,
-            [field, edits = body.edits, blocks = std::move(blocks), frame = s0terrain::Frame{ r->anchor.up, r->anchor.east, r->anchor.north },
-             nx = r->cfg.regionNx, ny = r->cfg.regionNy, floorM = r->floorRadius - field->radius, nz = r->cfg.layers](size_t n) {
+            [field, edits = body.edits, blocks = std::move(blocks), frame = s0terrain::FrameAt(r->anchor.up),
+             nx = r->cfg.regionNx, ny = r->cfg.regionNy, floorM = std::round(r->floorRadius - field->radius), nz = r->cfg.layers](size_t n) {
                 const auto [bx, by] = blocks[n];
                 s0terrain::Rect rect;
                 rect.frame = frame;
