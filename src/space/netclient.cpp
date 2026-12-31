@@ -379,7 +379,7 @@ namespace {
                 return;
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
-            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { m.text = TextSafe_Sanitize(m.text, TextKind::Chat); c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
@@ -2081,6 +2081,17 @@ TEST(NetClientWelcome, ASyncIndexThatOvertakesTheWelcomeIsNotLost) {
     EXPECT_TRUE(c.syncHeld.empty());
     EXPECT_EQ(c.syncSnapshot, 7u);
     EXPECT_EQ(c.syncPagesGot, 1);
+}
+// (#326) Received chat is sanitised on receive: invisible/control/bidi characters are stripped, legitimate text is kept.
+TEST(NetClientChat, ReceivedChatIsSanitised) {
+    NetClient c; c.state = NetClient::State::Joined;
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 5, "a\xE2\x80\x8B" "b\x01" "c" }); // (zero-width space + control)
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "abc");
+    deliver(MsgChat{ 0, "The vault door unlocks" });
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "The vault door unlocks");
 }
 #endif
 
