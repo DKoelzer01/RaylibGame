@@ -829,6 +829,58 @@ TEST(S0Terrain, AnUndugRockColumnIsUnchanged) {
     for (int k = 0; k < rect.nz; ++k) EXPECT_EQ(with.rock.solid(1, 1, k), without.rock.solid(1, 1, k)) << k;
 }
 
+// (#6351) Count: at dug spots, how far off is the read top of the untouched ring columns (rock over the scan start)?
+// Measurement only: prints per seed, asserts at least one ring column over 1 m off.
+TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
+    for (const uint32_t seed : { 42u, 7u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
+        auto rockAt = [&](Vector3 d, float elev, float h) {
+            return f.densityNoCaves(Vector3Scale(d, f.radius + elev + h), f.radius + elev + h, elev, nullptr) >= ISO_LEVEL;
+        };
+        std::vector<std::pair<int, int>> spots;
+        for (int j = 0; j < 1500 && spots.size() < 200; ++j)
+            for (int i = 0; i < 1500 && spots.size() < 200; ++i) {
+                const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+                const float elev = f.elevation(d, 0.0f);
+                if (elev < 8.0f || !rockAt(d, elev, 4.5f) || f.terrain3DColumn(d, elev).mask > 0.0f) continue;
+                bool near = false;
+                for (const auto& p : spots) if (std::abs(p.first - i) <= 8 && std::abs(p.second - j) <= 8) near = true;
+                if (!near) spots.push_back({ i, j });
+            }
+        int capped = 0, over1 = 0, over05 = 0;
+        float worst = 0.0f;
+        for (const auto& [i, j] : spots) {
+            const Vector3 d = OffBy(f, base, base.up, (float)i, (float)j);
+            s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
+            const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
+            const float elev = f.elevation(col, 0.0f);
+            const auto deltas = Dug(f, fr, col, 1.0f, elev - 3.0f, elev + 1.0f);
+            s0terrain::Table t;
+            std::string why;
+            if (!s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) continue;
+            for (int dj = 0; dj < 3; ++dj)
+                for (int di = 0; di < 3; ++di) {
+                    if (di == 1 && dj == 1) continue; // the dug column itself
+                    const Vector3 rd = t.columnDir(di, dj, f.radius);
+                    const float re = f.elevation(rd, 0.0f);
+                    if (!rockAt(rd, re, 3.0f)) continue; // not capped: the scan found its ground
+                    ++capped;
+                    float trueTop = re + 3.0f;
+                    while (trueTop < re + 48.0f && rockAt(rd, re, trueTop + 0.25f)) trueTop += 0.25f;
+                    const float readTop = t.floorM + (float)((double)t.naturalUm[(size_t)dj * 4 + di] * 1e-6);
+                    const float diff = trueTop - readTop;
+                    worst = std::max(worst, diff);
+                    if (diff > 1.0f) ++over1;
+                    if (diff > 0.5f) ++over05;
+                }
+        }
+        printf("6351 seed %u: spots %zu, capped ring columns %d, over 1 m %d, over 0.5 m %d, worst %.2f m\n",
+               seed, spots.size(), capped, over1, over05, (double)worst);
+        EXPECT_GE(over1, 1) << "seed " << seed << ": no ring column over 1 m off";
+    }
+}
+
 // (#6353) Where elevation() stands over the surface the mesh interpolates (a step in the ground), a dug column's bed is
 // the floor of the mesh's density and the deltas, not a sill of elevation()'s ground.
 TEST(S0Terrain, DugBedIsTheMeshFloor) {
