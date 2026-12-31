@@ -4489,9 +4489,29 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
     };
     s0world::World w(maker);
     run(w, Player(kMid, 32.0f), 2); // the region is anchored here, so its columns are Over's
+    // (#6588) print only: depth at the cave column and round it, the box, the mass error, every 25 ticks
+    auto watch = [&](const char* label, int ticks) {
+        for (int n = 0; n <= ticks; ++n) {
+            if (n % 25 == 0) {
+                const s0world::View v = w.view();
+                int64_t lo = INT64_MAX, hi = INT64_MIN, sum = 0;
+                for (int j = -8; j <= 8; ++j)
+                    for (int i = -8; i <= 8; ++i) {
+                        const int64_t u = w.site()->waterUm(caveI + i, caveJ + j);
+                        lo = std::min(lo, u); hi = std::max(hi, u); sum += u;
+                    }
+                std::printf("P %s +%d tick %lld depth %lld min %lld max %lld sum17 %lld box %d boxes %d massErr %lld counted %lld\n", label, n,
+                            (long long)w.site()->window()->tickNo(), (long long)w.site()->waterUm(caveI, caveJ), (long long)lo, (long long)hi,
+                            (long long)sum, w.site()->window()->boxAt(caveI - v.originX, caveJ - v.originY), w.site()->window()->boxCount(),
+                            (long long)w.site()->massErrorUm(), (long long)w.site()->countedUm(caveI, caveJ));
+            }
+            if (n < ticks) Lockstep(w, a, Over(caveI, caveJ, 32.0f));
+        }
+    };
     run(w, Over(caveI, caveJ, 32.0f), 200);
     ASSERT_TRUE(inWindow(w));
     const float bed = Bed(w, caveI, caveJ);
+    watch("first", 2000);
     EXPECT_GT(bed, airM + 0.5f) << "the bed is over the cave";
     EXPECT_EQ(w.site()->waterUm(caveI, caveJ), 3000000);
     EXPECT_EQ(w.site()->massErrorUm(), 0);

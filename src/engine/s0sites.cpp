@@ -20,6 +20,7 @@
 #include <thread>
 
 namespace s0sites {
+int gProbe6588 = 0; // (#6588) print only
 namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
@@ -1669,6 +1670,9 @@ swe::ColumnsDone Site::applyEdits(const std::vector<std::array<int, 2>>& cols) {
         int64_t in = 0;
         if (room < under[n]) in = -h->pourAroundUm(x, y, std::min(under[n] - room, std::max<int64_t>(0, counted[q] - room)));
         else if (room > under[n]) in = h->takeUm(x, y, room - under[n]);
+        if (gProbe6588 && (in != 0 || counted[q] != 0))
+            std::printf("P edit %d,%d box %d room %lld under %lld counted %lld in %lld col %lld\n", x, y, h->boxAt(x, y), (long long)room,
+                        (long long)under[n], (long long)counted[q], (long long)in, (long long)h->columnWaterUm(x, y));
         counted[q] += in;
         countedSum += in;
         loadedUm -= in;
@@ -2376,6 +2380,8 @@ void Site::settle(int i, int j) {
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
+    if (gProbe6588 && sim > 0 && f - trueUm[q] > counted[q])
+        std::printf("P down %d,%d box %d sim %lld room %lld counted %lld\n", i, j, h->boxAt(i, j), (long long)sim, (long long)(f - trueUm[q]), (long long)counted[q]);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
     if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
         const int64_t got = h->takeUm(i, j, down);
@@ -2387,7 +2393,12 @@ void Site::settle(int i, int j) {
     // (#6634) and back up: counted water over the floor's room (a floor clamped at the window's top, an earlier cap) is in no
     // solver and on no floor
     if (const int64_t up = std::min(counted[q] - (f - trueUm[q]), cfg.capUm - sim); up > 0) {
+        const int b0 = h->boxAt(i, j);
         const int64_t put = h->pourUm(i, j, up);
+        if (gProbe6588 && (put != up || gProbe6588 > 1))
+            std::printf("P settle %d,%d box %d counted %lld room %lld sim %lld up %lld put %lld bed %lld true %lld cap %lld col %lld\n", i, j, b0,
+                        (long long)counted[q], (long long)(f - trueUm[q]), (long long)sim, (long long)up, (long long)put, (long long)f,
+                        (long long)trueUm[q], (long long)cfg.capUm, (long long)h->columnWaterUm(i, j));
         sim += put;
         counted[q] -= put;
         countedSum -= put;
@@ -9132,7 +9143,32 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         else EXPECT_EQ(counted(s), 0) << "the water round it has room";
         EXPECT_EQ(Squeezed(s).first, 0);
         EXPECT_EQ(s.massErrorUm(), 0);
-        for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+        std::vector<std::array<int, 2>> marked;
+        auto dump = [&marked](const Site& s, const char* label) {
+            const auto& w = *s.window();
+            int64_t sum = 0;
+            int n = 0;
+            for (int j = kLake0; j < kLake1; ++j)
+                for (int i = kLake0; i < kLake1; ++i)
+                    if (s.countedUm(i, j) != 0) { sum += s.countedUm(i, j); ++n; }
+            std::printf("P %s: tick %lld counted %lld in %d columns, boxes %d\n", label, (long long)w.tickNo(), (long long)sum, n, w.boxCount());
+            for (int b = 0; b < w.boxCount(); ++b) {
+                const auto r = w.boxRect(b);
+                std::printf("P   box %d: x [%d, %d) y [%d, %d) grownAt %lld\n", b, r[0], r[2], r[1], r[3], (long long)w.grownAt(b));
+            }
+            for (const auto& [i, j] : marked)
+                std::printf("P   col %d,%d counted %lld water %lld box %d\n", i, j, (long long)s.countedUm(i, j), (long long)s.waterUm(i, j),
+                            w.boxAt(i - s.originX(), j - s.originY()));
+        };
+        dump(s, "start");
+        for (int t = 0; t < 20; ++t) {
+            s.update(32, 32); s.tick();
+            std::printf("P tick %d counted %lld boxes %d\n", t, (long long)counted(s), s.window()->boxCount());
+        }
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i)
+                if (s.countedUm(i, j) != 0) marked.push_back({ i, j });
+        dump(s, "before save");
         EXPECT_EQ(s.totalUm(), total);
         SaveFile file;
         s0sites::SaveSite from(s, 1, 1);
@@ -9144,9 +9180,13 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         l.update(32, 32);
         ASSERT_NE(l.window(), nullptr);
         ASSERT_EQ(l.window()->tickNo(), s.window()->tickNo()) << "the motion was restored";
+        dump(l, "after load");
         for (Site* a : { &s, &l }) { // the loaded one knows what waits as well
             SCOPED_TRACE(a == &l ? "loaded" : "live");
+            gProbe6588 = 1;
             a->setColumns(swe::RockOf::Ground, rock(false));
+            gProbe6588 = 0;
+            dump(*a, "after rock removed");
             EXPECT_EQ(counted(*a), 0);
             EXPECT_EQ(a->totalUm(), total);
             for (int t = 0; t < 100; ++t) {
@@ -9154,6 +9194,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
                 ASSERT_EQ(a->totalUm(), total) << "tick " << t;
                 ASSERT_EQ(a->massErrorUm(), 0) << "tick " << t;
             }
+            dump(*a, "end");
         }
         EXPECT_EQ(l.window()->stateHash(), s.window()->stateHash());
     }
