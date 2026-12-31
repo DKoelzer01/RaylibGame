@@ -17,8 +17,15 @@ void VoiceCapture_Reset();
 struct VoiceDeviceBackend {
     bool (*open)(void** state); // open the device; *state goes to close; false = unavailable
     void (*close)(void* state);
+    int (*deviceCount)(); // optional: number of capture devices, -1 when unavailable
+    const char* (*deviceName)(int index); // optional: name for index, nullptr when unavailable
+    bool (*openIndex)(void** state, int index); // optional: open device by index; -1 = default device
 };
 void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = use the built-in miniaudio backend
+void VoiceDevice_SetSelectedDevice(int index); // -1 = default device
+int VoiceDevice_DeviceCount();
+const char* VoiceDevice_DeviceName(int index);
 bool VoiceDevice_Start(); // open the device (installed backend, else miniaudio); idempotent; false when Opus or the open fails
+bool VoiceDevice_Start(int index); // open the selected capture device by index; -1 = default
 void VoiceDevice_Stop();  // close the device; safe when not started
 #endif
