@@ -2462,6 +2462,25 @@ TEST(Stack, KarstScopedDiagonalJoinAfterRefusal) {
     EXPECT_EQ(scoped.passageMm, full.passageMm);
 }
 
+TEST(Stack, KarstOutletNodeBesideTwoWatersCountedOnce) {
+    // The centre node is the outlet for two separate sea components; without dedupe its flow is
+    // added twice to outMilli.
+    KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
+    const size_t n = 9;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.basalt = 20000; c.karst = 0; c.seq = 0; c.bed = 0; }
+    const int C = 1 * 3 + 1;
+    g.col[C].basalt = 0; g.col[C].karst = 20000;
+    g.h[1 * 3 + 0] = 0; g.h[1 * 3 + 2] = 0; // two sea components, both beside the centre
+    g.area[C] = 600;
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries, (std::vector<int>{ C }));
+    EXPECT_EQ(r.outlets, (std::vector<int>{ C }));
+    EXPECT_EQ(r.inMilli, 600);
+    EXPECT_EQ(r.outMilli, 600);
+}
+
 TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     // Both columns have two runs; the entries use the lower run, joined to each other, draining to the
     // sea. Per node, each run keeps its own top/bot and parent chain: no per-cell projection can mix

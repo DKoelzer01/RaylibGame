@@ -307,6 +307,10 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             if (openNode(nd) && g.h[nodeCell[nd]] - runs[nodeCell[nd]][nodeRun[nd]].top <= s.springMm && (best < 0 || g.h[nodeCell[nd]] < g.h[nodeCell[(size_t)best]])) best = (int)nd;
         if (best >= 0) { outletNodes.push_back((size_t)best); outletIsNode[(size_t)best] = 1; }
     }
+    // One outlet per (body, water) can pick the same node twice; dedupe before the report, the
+    // search seeds and the out sum use it, so its flow is counted once.
+    std::sort(outletNodes.begin(), outletNodes.end());
+    outletNodes.erase(std::unique(outletNodes.begin(), outletNodes.end()), outletNodes.end());
     for (size_t nd : outletNodes) r.outlets.push_back((int)nodeCell[nd]); // per cell, for the report
     std::sort(r.outlets.begin(), r.outlets.end());
     r.outlets.erase(std::unique(r.outlets.begin(), r.outlets.end()), r.outlets.end());
