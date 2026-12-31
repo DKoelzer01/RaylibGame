@@ -10,7 +10,7 @@ import lzma
 import struct
 import sys
 
-HEAD = struct.Struct('<IIQ9i')
+HEAD = struct.Struct('<IIQ9i4x')
 KEYS = (('h', 'i', 4), ('water', 'i', 4), ('bed', 'i', 4), ('seq', 'B', 1), ('massive', 'b', 1))
 
 
