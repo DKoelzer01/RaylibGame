@@ -239,7 +239,7 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     }
     // In water when the body's middle is (static or flowing water).
     inWater = !flyMode && IsUnderwater(world, Vector3Add(feet, Vector3Scale(up, 0.9f)));
-    riverCurrent = inWater ? RiverCurrent(nearest, Vector3Add(feet, Vector3Scale(up, 0.9f))) : Vector3{ 0, 0, 0 }; // a river pushes (#361)
+    riverCurrent = inWater ? RiverCurrentBody(nearest, feet, up, height) : Vector3{ 0, 0, 0 }; // a river pushes (#361, #6647: the band feet..head)
     // "Up" is against the summed gravity. Where gravity is too weak to define it (deep space, the
     // balance point between bodies) it is left alone so the view doesn't spin; in the air it turns
     // at most 2 rad/s. On the ground it follows exactly, so walking around a body stays continuous.
@@ -450,6 +450,7 @@ void Player::look(Vector2 m) {
 }
 
 Vector3 Player::groundVelocity(Scene& world) const {
+    if (flyMode) return { 0, 0, 0 }; // (#5668) the camera drives: velocity is not integrated, and read the planet's spin
     if (fxActive || grounded) return velocity;
     const Vector3 at = (position - world.renderOrigin).toFloat();
     Planetoid* body = nearest ? nearest : NearestPlanetoid(world, at);

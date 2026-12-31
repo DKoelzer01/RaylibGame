@@ -8,6 +8,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include "terrainlayers.h"
+#include "terrainarena.h" // (#5241) TexOriginPeriod / WrapTexOrigin
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -341,16 +342,23 @@ void ChunkBatch::draw(const Mesh& mesh, const Matrix& model) {
     else rlDrawVertexArray(0, mesh.vertexCount);
 }
 
+void ChunkBatch::drawPart(const Mesh& mesh, const Matrix& model, int first, int count) {
+    const int* locs = material.shader.locs;
+    if (locs[SHADER_LOC_MATRIX_MODEL] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MODEL], model);
+    if (locs[SHADER_LOC_MATRIX_MVP] != -1) rlSetUniformMatrix(locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(model, viewProjection));
+    if (rlEnableVertexArray(mesh.vaoId)) rlDrawVertexArray(first, count);
+}
+
 void Chunk::drawChunk(const RenderContext& ctx, const Matrix& m) {
     if (!isActive || !hasMesh() || !ctx.terrainMaterial) return;
     if (!visible(ctx, m)) return;
     // Per-chunk uniforms. Both stay small far from a body's centre: the texturing origin is the
-    // chunk origin wrapped to the texture's repeat (computed in double, so neighbouring chunks still
-    // line up), and the clip bound is relative to the chunk.
+    // chunk origin wrapped to the long period (#5241, computed in double, so neighbouring chunks still
+    // line up; lighting.vs folds it back to the texture repeat for fragTexPos), and the clip bound is
+    // relative to the chunk.
     const Vector3 o = key.origin();
-    const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
-    auto wrap = [period](float v) { return (float)(fmod(fmod((double)v, period) + period, period)); };
-    const Vector3 texOrigin = { wrap(o.x), wrap(o.y), wrap(o.z) };
+    const double period = TexOriginPeriod(ctx.texScale);
+    const Vector3 texOrigin = { (float)WrapTexOrigin(o.x, period), (float)WrapTexOrigin(o.y, period), (float)WrapTexOrigin(o.z, period) };
     const Vector3 clip = { clipMax.x - o.x, clipMax.y - o.y, clipMax.z - o.z }; // 1e30 stays "no clip"
     if (arena.valid()) {
         return; // arena chunks are queued and drawn by their body (Planetoid::draw), never one at a time

@@ -98,7 +98,7 @@
 //   share is: the face's force counts by its open height, water wholly under the bed is not pushed and loses its momentum
 //   into the step, the step's wet side is wall in the friction. (Otherwise as before #5334, same bits.) A port also keeps its own velocity (the 2D side has no momentum on that face), so
 //   inflow from the 2D side accelerates over substeps like a 2D face does, and (a side face with a free surface) is
-//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (#4176 S0: 2D
+//   advected from upwind toward the 2D water's velocity coming at the box plus the box column's shear (none for falling water, #6010) (#4176 S0: 2D
 //   water at rest no longer enters at full speed for free); except through a side face drowned on both sides (2D
 //   surface over the cell top, the cell full), whose velocity is the cell's plus the force both ways, as an interior
 //   face (#4176 S0: the port's memory there pumped the 2D side into the box).
@@ -114,7 +114,9 @@
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
 //   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
 //   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
-//   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
+//   enters the box takes no momentum from the 2D side across the face (the port's own velocity stands in for it),
+//   but (#6647) it takes the outside column's speed along the edge too, the mean of the column's two ordinary faces
+//   on that axis (a face reading 0 because another box stands there is not covered). Not counted in any
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B (the
 //   water arrives at rest).
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.
@@ -123,6 +125,7 @@
 
 #include "swe.h"
 
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -144,6 +147,7 @@ struct Config3 {
     int manningE4 = 300;         // wall friction: Manning n * 1e4 (0.03, as the 2D grid's default; 0 = none). Supported
                                  // water touching a wall (floor, roof, side) slows semi-implicitly with its hydraulic
                                  // radius; free fall and water away from walls feel none.
+    std::shared_ptr<const RiverBed> river; // (#6008) the box's columns' of Config::river, or null: manningE4 everywhere
     int dragPermilleS = 0;       // extra linear drag on supported water, per mille of its velocity per second (0: none;
                                  // free fall is never damped). For tests and A/Bs only; the friction law is manningE4.
     int cflPermille = 450;       // CFL number * 1000
@@ -215,6 +219,11 @@ public:
     int64_t enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9);
     int64_t leaveColumnUm(int i, int j, int64_t mom[2]);
     void setLedger(const Ledger3& l) { led = l; }
+    // (#6368, swe_state.cpp) as Grid::captureState and restoreState: fills, momenta, remainders, the ports' velocities and last
+    // transfers, sources, the CFL cache and the rows' tops, the ledger. The box restored into has the same rock, shares and ports (in the same
+    // order). Not kept: support and heads (made again), which rows sleep, the externals' totals since set-up
+    void captureState(StateOut& w) const;
+    bool restoreState(StateIn& r);
     // supported and headUm of the water as it stands, for a reader before the box's first substep (which computes them again:
     // no state changes). Until one of the two ran, every cell reads as unsupported
     void refreshSupport() { for (int j = 0; j < cfg.ny; ++j) passHeads(j); }
@@ -224,6 +233,9 @@ public:
     void setExternal(int ext, int64_t headUm, int64_t bedUm, int64_t availUm, int64_t velXE9 = 0, int64_t velYE9 = 0);
     // A port on the given face of cell (i, j, k), which must be on the box boundary on that side (k == 0 for Down).
     int addPort(int i, int j, int k, PortDir dir, int ext);
+    // (#5863) The ports and externals made anew, after the rock on the box's sides changed: make adds them (Coupled::autoPorts),
+    // and a port on a face that had one keeps its velocity and last transfer. The cells are left as they are.
+    void remakePorts(const std::function<void()>& make);
     int portCount() const { return (int)ports.size(); }
     int externalCount() const { return (int)exts.size(); }
     int64_t portTransferUm(int port) const { return ports[port].lastIn; } // last substep, + into the box
@@ -304,6 +316,7 @@ private:
     int64_t changeFillUm(int i, int j, int k, int64_t deltaUm); // editFillUm and exchangeTierUm, no ledger
     int32_t shareAt(size_t c) const { return nShares > 0 ? share[c] : 0; }
     int32_t capAt(size_t c) const { return cap - shareAt(c); }
+    uint64_t groundHash() const;             // (#6368) of the solids and shares, always
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces

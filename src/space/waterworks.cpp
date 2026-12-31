@@ -4,6 +4,7 @@
 #include "fluid.h"
 #include "pipetanknet.h"
 #include "plots.h"
+#include "s0world.h"
 #include "world.h"
 #include "worldtypes.h"
 #include "plantedfault.h"
@@ -36,6 +37,9 @@ namespace {
         until = std::max(until, flowClock + hold);
     }
     std::unordered_map<std::string, float> handPumped; // "body/plot/part" -> m^3 pumped by hand since the last pass (#280)
+    // A hand pump's S0 take is answered a step later: its strokes are kept for that many passes until the water is collected.
+    constexpr int kHandWaitPasses = 10;
+    std::unordered_map<std::string, int> handWaits; // passes a hand pump has waited, by HandKey
     std::string HandKey(uint64_t body, uint32_t plot, int part) { return std::to_string(body) + "/" + std::to_string(plot) + "/" + std::to_string(part); }
     inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
     // The sinks one pump reaches, each part once, ascending part index. tank: the lowest cell key of the first network it
@@ -64,29 +68,43 @@ namespace {
     float (*oldTake)(Planetoid&, Vector3, float) = [](Planetoid& body, Vector3 at, float m3) { return Fluid::Take(body, at, m3, kIntakeReachM); };
     void (*oldPour)(Planetoid&, Vector3, float) = [](Planetoid& body, Vector3 at, float m3) { Fluid::Pour(body, at, m3); };
 
-    // (#5768) The pump's intake, up to `units` fill units. S0 water goes straight into the network's tank as ml; the old
-    // water's comes back in `oldUnits`, for the pass to credit. Returns the ml taken.
-    double Intake(Planetoid& body, Vector3 at, int64_t units, NetTank& net, int64_t& oldUnits) {
+    // (#4176) The pump or outlet part, as S0 knows it from pass to pass.
+    uint64_t Who(uint64_t body, uint32_t plot, int part) {
+        return ((body * 0x9E3779B97F4A7C15ull + plot) * 0x9E3779B97F4A7C15ull + (uint64_t)part) | (1ull << 63); // not the bucket's
+    }
+
+    // (#6371) One fill unit and one water unit in 1/255 ml, the measure of a powered pump's remainder.
+    constexpr int64_t kFillHeld = kPipeTankCellUnitMl;
+    static_assert(kPumpUnitHeld == (int64_t)(kWaterPerUnit * factorywater::kUmPerM3) * kPipeTankFillUnitsPerCell);
+
+    // (#5768) The pump's intake, up to `units` fill units. The old water's comes back in `oldUnits`. Returns the ml taken;
+    // the caller credits them. exactUm (#6371): what S0 is asked for, in ml (-1: the fill units').
+    double Intake(Planetoid& body, Vector3 at, int64_t units, int64_t exactUm, NetTank& net, int64_t& oldUnits, uint64_t who, bool& askedS0) {
         oldUnits = 0;
+        askedS0 = false;
         if (units <= 0) return 0.0;
         int64_t carry = net.wantCarry;
-        const int64_t um = factorywater::Take(body, at, kIntakeReachM, factorywater::UmFromUnits(units, carry));
+        const int64_t ask = exactUm >= 0 ? exactUm : factorywater::UmFromUnits(units, carry);
+        const int64_t um = factorywater::Take(body, at, kIntakeReachM, ask, who);
         if (um != factorywater::kNotS0) {
+            askedS0 = true;
             net.wantCarry = carry;
-            net.tank.fluid = 0;
-            net.tank.amount += um;
             return (double)um;
         }
         oldUnits = std::min(units, M3ToUnits(oldTake(body, at, UnitsToM3(units))));
         return oldUnits * kUnitM3 * factorywater::kUmPerM3;
     }
     // (#5768) One outlet's share of a pass. What S0 had no room for goes back into the tank (refusedUm).
-    void Outflow(Planetoid& body, Vector3 at, int64_t units, NetTank& net) {
+    // (#6185) So does all of it where S0 does not answer under "S0 only": the old water refuses every pour there.
+    void Outflow(Planetoid& body, Vector3 at, int64_t units, NetTank& net, uint64_t who) {
         if (units <= 0) return;
         int64_t carry = net.pourCarry;
         const int64_t um = factorywater::UmFromUnits(units, carry);
-        const int64_t added = factorywater::Pour(body, at, um);
-        if (added == factorywater::kNotS0) { oldPour(body, at, UnitsToM3(units)); return; }
+        int64_t added = factorywater::Pour(body, at, um, who);
+        if (added == factorywater::kNotS0) {
+            if (!s0world::Owns(body)) { oldPour(body, at, UnitsToM3(units)); return; }
+            added = 0;
+        }
         net.pourCarry = carry;
         net.tank.fluid = 0;
         net.tank.amount += um - added;
@@ -197,12 +215,16 @@ void Waterworks_Update(Scene& world, float dt) {
                     const int r = Factory::TankRoom(body->id, pl->id, part);
                     if (r >= 100) tankRooms.push_back({ part, r });
                 }
-                if (route.outlets.empty() && tankRooms.empty()) continue; // nowhere to send it: the pump fills up and stops
+                // (#6371) A pump with a remainder that does not ask this pass is no longer "found no water".
+                const auto notAsking = [&] {
+                    if (!byHand && Factory::PumpHeld(body->id, pl->id, pump) > 0) Factory::PumpDrain(body->id, pl->id, pump, 0, 0);
+                };
+                if (route.outlets.empty() && tankRooms.empty()) { notAsking(); continue; } // nowhere to send it: the pump fills up and stops
                 ++stats.networks;
                 const std::vector<int>& outParts = route.outlets;
                 stats.outlets += (int)outParts.size();
-                const int units = byHand ? (int)ceilf(handM3 / kWaterPerUnit) : Factory::PumpWater(body->id, pl->id, pump); // less what earlier drains still have queued
-                if (units <= 0) continue;
+                int units = byHand ? (int)ceilf(handM3 / kWaterPerUnit) : Factory::PumpWater(body->id, pl->id, pump); // less what earlier drains still have queued
+                if (units <= 0) { notAsking(); continue; }
                 // From under the pump; only the units the world actually gave leave the pump (a dry or short
                 // intake keeps the rest).
                 const Vector3 intake = Vector3Subtract(pl->toBody({ (bottom.x + 0.5f) * kCellSize, bottom.y * kCellSize, (bottom.z + 0.5f) * kCellSize }), Vector3Scale(pl->up, 0.7f));
@@ -210,8 +232,13 @@ void Waterworks_Update(Scene& world, float dt) {
                 std::vector<int> rooms; // litres
                 int64_t roomL = 0;
                 for (const auto& [part, room] : tankRooms) { rooms.push_back(room); roomL += room; }
-                int64_t want = M3ToUnits(byHand ? handM3 : units * kWaterPerUnit);
-                if (outParts.empty()) want = std::min(want, PipeTankNet_UnitsForRoom(net.tank, net.residue, roomL)); // no more than they hold
+                // (#6371) A powered pump sends on whole units only and keeps what it has of the next one. Tanks alone: no
+                // more units than they have room for.
+                const int64_t heldWas = byHand ? 0 : Factory::PumpHeld(body->id, pl->id, pump);
+                if (!byHand && outParts.empty()) units = (int)std::min<int64_t>(units, roomL / (int64_t)(kWaterPerUnit * 1000));
+                if (units <= 0) { notAsking(); continue; }
+                int64_t want = byHand ? M3ToUnits(handM3) : (units * kPumpUnitHeld - heldWas + kFillHeld - 1) / kFillHeld;
+                if (byHand && outParts.empty()) want = std::min(want, PipeTankNet_UnitsForRoom(net.tank, net.residue, roomL)); // no more than they hold
                 if (PlantedFault("factory-pump-no-lift")) want = 0; // (#3715) planted fault: the pump's intake takes nothing
                 int64_t got = 0; // old-water fill units
                 // (#5768) Water the outlets refused is still in the tank: take that much less (tanks alone: counted above).
@@ -219,17 +246,47 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (net.refusedUm > 0 && !outParts.empty())
                     held = std::min(want, (net.tank.amount * kPipeTankFillUnitsPerCell + net.residue + net.pourCarry
                                            + kPipeTankCellUnitMl - 1) / kPipeTankCellUnitMl);
-                const double gotUm = held > 0 && held == want ? 0.0 : Intake(*body, intake, want - held, net, got);
-                if (gotUm <= 0.0 && (held == 0 || held < want)) ++stats.dry; // it asked and got nothing
-                if (gotUm <= 0.0 && held == 0) continue;
-                if (gotUm > 0.0) {
-                    const double gotM3 = gotUm / factorywater::kUmPerM3;
-                    if (!byHand) Factory::Drain(body->id, pl->id, pump, "water", std::min(units, (int)ceil(gotM3 / kWaterPerUnit - 1e-4)));
-                    stats.pumped += gotM3;
-                    if (got == 0) stats.pumpedMl += (int64_t)gotUm; // S0's: the pass's ledger counts fill units only
+                int64_t ask = want - held, exactUm = -1; // fill units; ml for S0 (-1: the fill units')
+                if (!byHand) {
+                    // (#6371) The rest of the pump's units; no more than them with what already waits in the tank.
+                    const int64_t need = want == 0 ? 0 : std::max<int64_t>(0, units * kPumpUnitHeld - std::max(heldWas, held * kFillHeld));
+                    ask = (need + kFillHeld - 1) / kFillHeld;
+                    exactUm = (need + kPipeTankFillUnitsPerCell - 1) / kPipeTankFillUnitsPerCell;
+                }
+                bool askedS0 = false;
+                const double gotUm = Intake(*body, intake, ask, exactUm, net, got, Who(body->netId, pl->id, pump), askedS0);
+                if (byHand && askedS0) {
+                    net.tank.fluid = 0;
+                    net.tank.amount += (int64_t)gotUm;
+                }
+                if (byHand) {
+                    const std::string key = HandKey(body->id, pl->id, pump);
+                    if (askedS0 && gotUm <= 0.0 && ++handWaits[key] < kHandWaitPasses) handPumped[key] = handM3;
+                    else handWaits.erase(key);
+                }
+                const bool dry = gotUm <= 0.0 && (held == 0 || (byHand ? held < want : ask > 0));
+                if (dry) ++stats.dry; // it asked and got nothing
+                stats.pumped += std::max(0.0, gotUm) / factorywater::kUmPerM3;
+                bool sent = gotUm > 0.0;
+                if (!byHand) {
+                    // (#6371) Exact: S0 answers in ml, the old water in fill units.
+                    const int64_t total = heldWas + (askedS0 ? (int64_t)std::max(0.0, gotUm) * kPipeTankFillUnitsPerCell : got * kFillHeld);
+                    const int full = (int)(total / kPumpUnitHeld);
+                    if (gotUm > 0.0) Factory::PumpDrain(body->id, pl->id, pump, full, (int)(total - full * kPumpUnitHeld - heldWas));
+                    else if (dry && heldWas > 0) Factory::PumpDry(body->id, pl->id, pump); // it shows "no water"
+                    else notAsking(); // what waits in the pipes covers it
+                    if (gotUm > 0.0) stats.pumpedMl += (int64_t)gotUm;
+                    if (full > 0) {
+                        net.tank.fluid = 0;
+                        net.tank.amount += full * (kPumpUnitHeld / kPipeTankFillUnitsPerCell);
+                    }
+                    got = 0; // the pass has nothing of its own to credit
+                    sent = full > 0;
+                } else if (gotUm > 0.0 && got == 0) stats.pumpedMl += (int64_t)gotUm; // S0's: the pass's ledger counts fill units only
+                if (!sent && held == 0) continue;
+                if (sent)
                     NoteFlow(body->id, pl->id, FlowHold(pl->parts[pump].type, // (#5253)
                         pl->parts[pump].type == PartType::RotaryPump ? Factory::RotationAt(body->id, pl->id, pump).rpm : 0.0f));
-                }
                 net.refusedUm = 0;
                 PipeTankLedger ledger;
                 const PipeTankPass pass = PipeTankNet_RunPass(net.tank, net.residue, got, rooms, (int)outParts.size(), &ledger);
@@ -238,7 +295,7 @@ void Waterworks_Update(Scene& world, float dt) {
                 for (size_t i = 0; i < outParts.size(); ++i) {
                     Plot::Footprint(pl->parts[outParts[i]], fp);
                     const Int3 c = fp.empty() ? pl->parts[outParts[i]].origin : fp[0].first;
-                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net);
+                    Outflow(*body, pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize }), pass.outletUnits[i], net, Who(body->netId, pl->id, outParts[i]));
                 }
             }
         }
@@ -254,7 +311,7 @@ bool Waterworks_Flowing(uint64_t body, uint32_t plot) {
     return it != flowUntil.end() && it->second > flowClock;
 }
 
-void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); }
+void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); handWaits.clear(); }
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
@@ -265,6 +322,10 @@ void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
 // ---- Unit tests (#3564) ----
 #include <gtest/gtest.h>
 #include "unit_helpers.h"
+#include "voxel.h"
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 
 TEST(Waterworks, UnchangedPlotIsNotRescanned) {
     Scene& world = UnitTest::FieldOnlyScene(); // shared static Scene: isolate its objects
@@ -326,16 +387,18 @@ namespace {
         int64_t oldLeft = 0, oldOut = 0;     // old water, in fill units
         int64_t outletRoomUm = INT64_MAX;    // what S0 pours can still add
         bool intakeS0 = true, outletS0 = true; // which side of the window each end is on
+        bool late = false, ready = false;    // late: a take answers 0 first and gives at the next call, as the window does
         bool oneFull = false, haveFull = false; // oneFull: the first outlet poured into has no room
         Vector3 full = { 0, 0, 0 };
     } fake;
-    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want) {
+    int64_t FakeTake(const Planetoid&, Vector3, float, int64_t want, uint64_t) {
         if (!fake.intakeS0) return factorywater::kNotS0;
+        if (fake.late && (fake.ready = !fake.ready)) return 0;
         const int64_t got = std::min(want, fake.s0LeftUm);
         fake.s0LeftUm -= got;
         return got;
     }
-    int64_t FakePour(const Planetoid&, Vector3 at, int64_t um) {
+    int64_t FakePour(const Planetoid&, Vector3 at, int64_t um, uint64_t) {
         if (!fake.outletS0) return factorywater::kNotS0;
         if (fake.oneFull) {
             if (!fake.haveFull) { fake.full = at; fake.haveFull = true; }
@@ -364,14 +427,14 @@ namespace {
         uint64_t body = 0;
         uint32_t plot = 0;
         std::vector<int> pumps;
-        explicit PumpRig(int count) {
+        explicit PumpRig(int count, PartType type = PartType::HandPump) {
             world.objects.clear();
             auto b = std::make_unique<Planetoid>("s0pump", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
             b->plots = std::make_unique<PlotSet>();
             Plot* pl = b->plots->createAt(1, { 0, 40, 0 });
             for (int i = 0; i < count; ++i) {
                 const int x = i * 8;
-                pumps.push_back(pl->place({ PartType::HandPump, { x, 0, 0 }, 0, 0 }));
+                pumps.push_back(pl->place({ type, { x, 0, 0 }, 0, 0 }));
                 pl->place({ PartType::Pipe, { x + 2, 0, 0 }, 0, 0 });
                 pl->place({ PartType::Outlet, { x + 3, 0, 0 }, 0, 0 });
                 pl->place({ PartType::Outlet, { x + 2, 0, 1 }, 0, 0 });
@@ -485,6 +548,419 @@ TEST(Waterworks, S0RefusedPourWaitsAndTakesNoMore) { // (#5768)
     rig.Step();
     EXPECT_GT(fake.s0OutUm, 29'000);
     EXPECT_EQ(Held(), all);
+}
+
+TEST(Waterworks, S0OneHandStrokeIsDeliveredOnce) { // (#4176)
+    PumpRig rig(1);
+    fake.s0LeftUm = 1'000'000;
+    fake.late = true;
+    const int64_t all = Held();
+    Waterworks_HandPump(rig.body, rig.plot, rig.pumps[0], 1.0f);
+    for (int i = 0; i < 4; ++i) {
+        Waterworks_Update(rig.world, 0.5f);
+        ASSERT_EQ(Held(), all) << "pass " << i;
+    }
+    EXPECT_GT(fake.s0OutUm, 29'000);
+    EXPECT_LT(fake.s0OutUm, 31'000);
+}
+
+namespace {
+    // (#6185) The switch "S0 only" for one test.
+    struct S0OnlySwitch {
+        const std::string was = std::getenv("RAYLIBGAME_WATER_S0_ONLY") ? std::getenv("RAYLIBGAME_WATER_S0_ONLY") : "";
+        static void Set(const char* v) {
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+            if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+            else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+        }
+        S0OnlySwitch() { Set("1"); }
+        ~S0OnlySwitch() { Set(was.c_str()); }
+    };
+    // What the pipe networks hold, in 1/255 ml.
+    int64_t InPipes() {
+        int64_t h = 0;
+        for (const auto& [key, n] : netTanks) h += n.tank.amount * 255 + n.residue + n.pourCarry;
+        return h;
+    }
+}
+
+TEST(Waterworks, S0OnlyRefusedOutletKeepsItsWater) { // (#6185)
+    const S0OnlySwitch only;
+    PumpRig rig(1);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    body->field = std::make_shared<PlanetField>(7u, 20.0f, false);
+    ASSERT_TRUE(s0world::Owns(*body));
+    oldTake = rig.savedTake; // the game's own old-water calls, which refuse here
+    oldPour = rig.savedPour;
+    fake.s0LeftUm = 1'000'000;
+    fake.outletS0 = false;
+    const int64_t all = Held();
+    rig.Step();
+    const int64_t left = fake.s0LeftUm;
+    EXPECT_LT(left, 1'000'000);
+    for (int i = 0; i < 5; ++i) {
+        rig.Step();
+        ASSERT_EQ(Held(), all) << "pass " << i;
+    }
+    EXPECT_EQ(fake.s0LeftUm, left) << "a blocked outlet stops the intake";
+    EXPECT_EQ(fake.s0OutUm, 0);
+    fake.intakeS0 = false; // fake side only (the real window books a take past its edge): S0 answers neither end
+    for (int i = 0; i < 3; ++i) rig.Step();
+    EXPECT_EQ(Held(), all);
+    fake.intakeS0 = fake.outletS0 = true;
+    rig.Step();
+    EXPECT_GT(fake.s0OutUm, 29'000) << "tried again, and delivered";
+    EXPECT_EQ(Held(), all);
+}
+
+namespace {
+    constexpr float kWinR = 60000.0f; // the planet and the S0 region's floor
+    constexpr int kWinRegion = 512, kWinMid = kWinRegion / 2;
+    // Ground 5 m over the floor; a lake 2 m deep, its bed at 2 m, over 20 x 20 columns round the region's middle.
+    struct LakeSource : s0sites::ColumnSource {
+        void chunk(int cx, int cy, s0sites::Column* out) const override {
+            for (int j = 0; j < s0sites::kChunk; ++j)
+                for (int i = 0; i < s0sites::kChunk; ++i) {
+                    const int x = cx * s0sites::kChunk + i - kWinMid, y = cy * s0sites::kChunk + j - kWinMid;
+                    const bool lake = x >= -10 && x < 10 && y >= -10 && y < 10;
+                    s0sites::Column c;
+                    c.bedUm = lake ? 2000000 : 5000000;
+                    c.depthUm = lake ? 2000000 : 0;
+                    out[j * s0sites::kChunk + i] = c;
+                }
+        }
+    };
+    s0world::Job LakeRegion(const Planetoid&, const s0world::Anchor&) {
+        return [](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<LakeSource>();
+            r.cfg.regionNx = r.cfg.regionNy = kWinRegion;
+            r.cfg.layers = 16;
+            r.cfg.window = 64;
+            r.cfg.moveAt = 16;
+            r.cfg.swapTicks = 0;
+            r.floorRadius = kWinR;
+            return true;
+        };
+    }
+}
+
+// (#6185) The real S0 window, "S0 only": the player walks so that the outlet, then the whole waterworks, leaves the window,
+// and then a second pump pours out above the window's top layer. The water of every region, anything refused and what the pipes hold never changes.
+TEST(Waterworks, S0OnlyMassIsExactAcrossTheWindowEdge) {
+    const S0OnlySwitch only;
+    Scene& world = UnitTest::FieldOnlyScene();
+    struct Restore { // also after a failed ASSERT
+        Scene& world;
+        decltype(Scene::objects) saved = std::move(world.objects);
+        ~Restore() {
+            s0world::SetMaker({});
+            Waterworks_ResetFlow();
+            handPumped.clear();
+            accum = 0.0;
+            world.objects = std::move(saved);
+        }
+    } restore{ world };
+    world.objects.clear();
+    auto owned = std::make_unique<Planetoid>("s0edge", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, kWinR);
+    Planetoid& body = *owned;
+    body.field = std::make_shared<PlanetField>(42u, kWinR, false);
+    body.plots = std::make_unique<PlotSet>();
+    // over the region's middle (the lake): the anchor's up, which is not exactly the direction asked for
+    const s0world::Anchor a = s0world::AnchorAt({ 0, 1, 0 }, kWinR);
+    Plot* pl = body.plots->createAt(1, Vector3Scale(a.up, kWinR + 4.7f));
+    ASSERT_NE(pl, nullptr);
+    const int pump = pl->place({ PartType::HandPump, { 0, 0, 0 }, 0, 0 });
+    for (int x = 2; x <= 81; ++x) ASSERT_GE(pl->place({ PartType::Pipe, { x, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Outlet, { 82, 0, 0 }, 0, 0 }), 0);
+    // a second pump beside it, its own pipes going up to an outlet above the window's top layer (16 m over the floor)
+    constexpr int kUp = static_cast<int>(16.0f / kCellSize);
+    const int upPump = pl->place({ PartType::HandPump, { 0, 0, 8 }, 0, 0 });
+    ASSERT_GE(upPump, 0);
+    for (int y = 0; y <= kUp; ++y) ASSERT_GE(pl->place({ PartType::Pipe, { 2, y, 8 }, 0, 0 }), 0); // y is up
+    ASSERT_GE(pl->place({ PartType::Outlet, { 3, kUp, 8 }, 0, 0 }), 0);
+    world.objects.push_back(std::move(owned));
+    Waterworks_ResetFlow();
+    accum = 0.0;
+    s0world::SetMaker(LakeRegion);
+
+    // Player places, in metres back from the pump along the pipe (the outlet is 41 m ahead; the window reaches 32 m and answers within 24 m):
+    // -20 between the two, both in the window; 18 behind the pump, only the outlet past the edge; 150, both past it.
+    const Vector3 run = Vector3Normalize(Vector3Subtract(pl->toBody({ 41.0f, 0.0f, 0.0f }), pl->toBody({ 0.0f, 0.0f, 0.0f })));
+    const auto player = [&](float back) {
+        const float e = -back * Vector3DotProduct(run, a.east), n = -back * Vector3DotProduct(run, a.north);
+        const Vector3 d = Vector3Add(Vector3Scale(a.up, kWinR), Vector3Add(Vector3Scale(a.east, e), Vector3Scale(a.north, n)));
+        return Vector3Scale(Vector3Normalize(d), kWinR + 6.0f);
+    };
+    const Vector3 outlet = pl->toBody({ 82.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
+    const auto outletPast = [&] { return s0world::GapAt(body, outlet) == s0world::World::Gap::Beyond; };
+    // Frames at `at` until a window holds the player (the region and its windows are built on jobs), then a few more.
+    const auto frames = [&](Vector3 at) {
+        const auto held = [&] {
+            const s0world::World::Gap gap = s0world::GapAt(body, at);
+            return gap != s0world::World::Gap::NoWindow && gap != s0world::World::Gap::Beyond;
+        };
+        for (int i = 0, after = 0; i < 12000 && after < 6; ++i) { // at most a minute
+            s0world::Frame(&body, at, 0.025);
+            s0world::Wait();
+            if (held()) ++after;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ASSERT_TRUE(held());
+    };
+    // 1/255 ml: what the game would load. Not the save's total, which leaves out the columns equal to the generated water
+    // (#6244): a region's site has the window, the stored columns and those, and beside the sites are the save's list and the pipes.
+    const auto water = [&] {
+        const auto* s = static_cast<const s0world::Saved*>(s0save::gHost.current()); // saving puts held water back first
+        int64_t um = 0;
+        size_t sites = 0;
+        s0world::ForSave([&](uint64_t, s0sites::Site& site) { um += site.savedTotalUm(); ++sites; });
+        if (s) {
+            EXPECT_EQ(sites, s->regions.size()) << "a saved region without a site is not counted";
+            for (const s0world::Saved::Back& b : s->refused) um += b.um;
+        }
+        return um * 255 + InPipes();
+    };
+    // Poured but not in a region yet, 1/255 ml: in the pipes, or in the save's list beside the regions.
+    const auto waiting = [&] {
+        int64_t um = 0;
+        if (const auto* s = static_cast<const s0world::Saved*>(s0save::gHost.current()))
+            for (const s0world::Saved::Back& b : s->refused) um += b.um;
+        return InPipes() + um * 255;
+    };
+    const auto walk = [&](float back, int passes, int worked) {
+        frames(player(back));
+        for (int i = 0; i < passes; ++i) {
+            Waterworks_HandPump(body.id, pl->id, worked, 1.0f);
+            Waterworks_Update(world, 0.5f);
+            frames(player(back));
+        }
+    };
+
+    frames(player(0.0f)); // the region is built round the player's first place: the lake is under the pump
+    frames(player(-20.0f));
+    const int64_t all = water();
+    ASSERT_GT(all, 0);
+    double pumped = Waterworks_Stats().pumped;
+    walk(-20.0f, 8, pump);
+    EXPECT_FALSE(outletPast());
+    EXPECT_EQ(water(), all) << "both ends in the window";
+    EXPECT_LT(InPipes(), 2000 * 255) << "delivered";
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
+    walk(18.0f, 8, pump);
+    EXPECT_TRUE(outletPast());
+    EXPECT_GT(waiting(), 2000 * 255) << "the pour that could not go in is kept";
+    EXPECT_EQ(water(), all) << "the outlet past the edge";
+    walk(150.0f, 8, pump);
+    EXPECT_EQ(water(), all) << "both ends past the edge";
+    pumped = Waterworks_Stats().pumped;
+    walk(-20.0f, 8, pump);
+    EXPECT_FALSE(outletPast());
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
+    EXPECT_EQ(water(), all) << "back";
+    EXPECT_LT(InPipes(), 2000 * 255) << "what waited was delivered";
+    pumped = Waterworks_Stats().pumped;
+    walk(-20.0f, 8, upPump); // a refusal S0 does not book (#6175): only the pipes can keep it
+    EXPECT_EQ(s0world::GapAt(body, pl->toBody({ 3.5f * kCellSize, (kUp + 0.5f) * kCellSize, 8.5f * kCellSize })), s0world::World::Gap::Other);
+    EXPECT_GT(Waterworks_Stats().pumped, pumped);
+    EXPECT_GT(InPipes(), 2000 * 255) << "held in the pipes";
+    EXPECT_EQ(water(), all) << "the outlet above the top layer";
+}
+
+namespace {
+    // (#6371) One powered water pump with `units` water units in its outputs (from a save line: it has no power here), its
+    // pipe and two outlets over the fakes, and the factory's own thread.
+    constexpr int64_t kUnitUm = 500'000, kUm255 = kPipeTankFillUnitsPerCell; // one water unit in ml; 1 ml in 1/255 ml
+    struct PoweredRig : PumpRig {
+        PoweredRig(int units, bool s0) : PumpRig(1, PartType::WaterPump) {
+            fake.intakeS0 = s0;
+            Factory::Reset();
+            Load({ "m " + std::to_string(plot) + " " + std::to_string(pumps[0]) + " -1 0 0 0 0 1 water " + std::to_string(units) });
+        }
+        ~PoweredRig() {
+            Factory::Reset();
+            Factory::WaitTicks(1);
+            Factory::Stop();
+        }
+        void Load(const std::vector<std::string>& lines) {
+            Factory::LoadSaved(body, lines);
+            Tick();
+        }
+        void Power() { // a fuelled generator and a cable against the pump
+            Plot* pl = static_cast<Planetoid*>(world.objects[0].get())->plots->plots[0].get();
+            const int gen = pl->place({ PartType::Generator, { -3, 0, 0 }, 0, 0 });
+            EXPECT_GE(gen, 0);
+            EXPECT_GE(pl->place({ PartType::Cable, { -1, 0, 0 }, 0, 0 }), 0);
+            Tick();
+            Factory::Seed(body, plot, gen, "coal", 64);
+            Tick();
+        }
+        void Tick() {
+            Factory::Sync(world);
+            Factory::WaitTicks(2);
+        }
+        void Pass() {
+            Waterworks_Update(world, 0.5f);
+            Factory::WaitTicks(2);
+        }
+        void Add(int64_t um) { // water comes within reach
+            if (fake.intakeS0) fake.s0LeftUm += um;
+            else fake.oldLeft += M3ToUnits(um * 1e-6);
+        }
+        int64_t Out() const { return fake.s0OutUm * kUm255 + fake.oldOut * kPipeTankCellUnitMl; } // 1/255 ml
+        int64_t Kept() const { return Factory::PumpHeld(body, plot, pumps[0]); }
+        int Units() const { return Factory::PumpWater(body, plot, pumps[0]); }
+        int64_t All() const { return Held() + Kept(); }
+        MachineStatus Status() {
+            Factory::View(body, plot, pumps[0]);
+            Factory::WaitTicks(2);
+            return Factory::View(body, plot, pumps[0]).status;
+        }
+    };
+}
+
+TEST(Waterworks, PoweredPumpBooksAUnitOnlyWhenItIsFull) { // (#6371) 334.8 L, then the rest
+    for (const bool s0 : { true, false }) {
+        PoweredRig rig(1, s0);
+        rig.Power();
+        rig.Add(334'800);
+        const int64_t all = rig.All();
+        rig.Pass();
+        EXPECT_EQ(Waterworks_Stats().outlets, 2);
+        EXPECT_EQ(rig.Units(), 1) << s0 << ": no unit booked for a part of one";
+        EXPECT_EQ(rig.Out(), 0) << s0;
+        EXPECT_NEAR((double)rig.Kept() / kUm255, 334'800.0, 62.0) << s0;
+        EXPECT_EQ(rig.All(), all) << s0;
+        rig.Pass(); // nothing left within reach
+        EXPECT_EQ(rig.Status(), MachineStatus::NoWater) << s0;
+        EXPECT_EQ(rig.Units(), 1) << s0;
+        EXPECT_EQ(rig.All(), all) << s0 << ": neither dropped nor made up";
+        rig.Add(1'000'000);
+        const int64_t more = rig.All();
+        rig.Pass();
+        rig.Pass();
+        EXPECT_EQ(rig.Units(), 0) << s0;
+        EXPECT_NEAR((double)rig.Out() / kUm255, (double)kUnitUm, 62.0) << s0;
+        EXPECT_LT(rig.Kept(), kPipeTankCellUnitMl) << s0 << ": under a fill unit of the old water's";
+        EXPECT_NEAR((double)(fake.s0LeftUm * kUm255 + fake.oldLeft * kPipeTankCellUnitMl) / kUm255, 834'800.0, 125.0) << s0 << ": only the rest was asked for";
+        EXPECT_EQ(rig.All(), more) << s0;
+        EXPECT_NE(rig.Status(), MachineStatus::NoWater) << s0;
+    }
+}
+
+TEST(Waterworks, PoweredPumpGathersManySmallAnswers) { // (#6371)
+    PoweredRig rig(2, true);
+    constexpr int64_t kDrop = 7001;
+    for (int i = 1; i <= 72; ++i) {
+        rig.Add(kDrop);
+        const int64_t all = rig.All();
+        rig.Pass();
+        ASSERT_EQ(rig.All(), all) << "pass " << i;
+        ASSERT_EQ(fake.s0LeftUm, 0) << "pass " << i;
+        ASSERT_EQ(rig.Units(), i < 72 ? 2 : 1) << "pass " << i << ": no unit booked before one is full";
+        ASSERT_EQ(rig.Kept(), i * kDrop % kUnitUm * kUm255) << "pass " << i;
+        ASSERT_EQ(rig.Out(), i < 72 ? 0 : kUnitUm * kUm255) << "pass " << i;
+    }
+}
+
+TEST(Waterworks, PoweredPumpKeepsItsRemainderOverSaveAndLoad) { // (#6371)
+    PoweredRig rig(1, true);
+    rig.Add(200'000);
+    rig.Pass();
+    ASSERT_EQ(rig.Kept(), 200'000 * kUm255);
+    FILE* f = UnitTest::ScratchFile();
+    Factory::Save(f, rig.body);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    ASSERT_EQ(lines.size(), 1u);
+    EXPECT_NE(lines[0].find(" ph " + std::to_string(200'000 * kUm255)), std::string::npos) << lines[0];
+    Factory::Reset();
+    Factory::WaitTicks(1);
+    ASSERT_EQ(rig.Kept(), 0);
+    rig.Load(lines);
+    EXPECT_EQ(rig.Kept(), 200'000 * kUm255);
+    EXPECT_EQ(rig.Units(), 1);
+    rig.Add(1'000'000);
+    rig.Pass();
+    EXPECT_EQ(rig.Units(), 0);
+    EXPECT_EQ(rig.Out(), kUnitUm * kUm255);
+    EXPECT_EQ(fake.s0LeftUm, 700'000) << "300 L taken";
+}
+
+TEST(Waterworks, PoweredPumpRemovedHalfFullBooksItsWaterAsRemoved) { // (#6371)
+    PoweredRig rig(1, true);
+    rig.Add(200'000);
+    rig.Pass();
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    ASSERT_EQ(Factory::PumpHeldRemoved(), 0);
+    ASSERT_TRUE(body->plots->plots[0]->remove(rig.pumps[0]));
+    rig.Tick();
+    EXPECT_EQ(Factory::PumpHeldRemoved(), 200'000 * kUm255);
+    EXPECT_EQ(rig.Kept(), 0);
+    EXPECT_EQ(rig.Out(), 0);
+}
+
+TEST(Waterworks, PoweredPumpWaitsForRoomForAWholeUnit) { // (#6371) a boiler alone
+    for (const int water : { 3700, 3000 }) {
+        PoweredRig rig(1, true);
+        auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+        Plot* pl = body->plots->plots[0].get();
+        for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
+            if (pl->parts[i].type == PartType::Outlet) { ASSERT_TRUE(pl->remove(i)); }
+        const int boiler = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 }); // at the pipe's end
+        ASSERT_GE(boiler, 0);
+        rig.Load({ "m " + std::to_string(rig.plot) + " " + std::to_string(boiler) + " -1 0 0 0 0 0 w " + std::to_string(water) });
+        rig.Add(1'000'000);
+        for (int i = 0; i < 3; ++i) rig.Pass();
+        const bool room = water <= 3500;
+        EXPECT_EQ(fake.s0LeftUm, room ? 500'000 : 1'000'000) << water << " L in the boiler";
+        EXPECT_EQ(rig.Units(), room ? 0 : 1) << water;
+        EXPECT_EQ(rig.Kept(), 0) << water;
+    }
+}
+
+TEST(Waterworks, PoweredPumpWithManyUnitsStillSendsThem) { // (#6371) 17 units pass 2^31 in 1/255 ml
+    for (const auto& [units, s0] : { std::pair{ 17, true }, std::pair{ 17, false }, std::pair{ 5000, true } }) {
+        PoweredRig rig(units, s0);
+        rig.Add(units * kUnitUm);
+        const int64_t all = rig.All();
+        rig.Pass();
+        rig.Pass();
+        EXPECT_EQ(rig.Units(), 0) << units << " " << s0;
+        EXPECT_NEAR((double)rig.Out() / kUm255, (double)(units * kUnitUm), 125.0) << units << " " << s0;
+        EXPECT_EQ(rig.Kept(), 0) << units << " " << s0;
+        EXPECT_EQ(rig.All(), all) << units << " " << s0;
+    }
+}
+
+TEST(Waterworks, PoweredPumpThatStopsAskingNoLongerShowsNoWater) { // (#6371)
+    for (const bool boiler : { false, true }) { // nowhere to send it; a boiler alone with under a unit of room
+        PoweredRig rig(1, true);
+        rig.Add(200'000);
+        rig.Pass();
+        rig.Pass(); // nothing left within reach
+        EXPECT_EQ(rig.Status(), MachineStatus::NoPower) << boiler << ": no power still shows";
+        rig.Power();
+        rig.Pass();
+        ASSERT_EQ(rig.Status(), MachineStatus::NoWater) << boiler;
+        rig.Add(1'000'000);
+        auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+        Plot* pl = body->plots->plots[0].get();
+        for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
+            if (pl->parts[i].type == PartType::Outlet) { ASSERT_TRUE(pl->remove(i)); }
+        if (boiler) {
+            const int part = pl->place({ PartType::Boiler, { 3, 0, 0 }, 0, 0 });
+            ASSERT_GE(part, 0);
+            rig.Load({ "m " + std::to_string(rig.plot) + " " + std::to_string(part) + " -1 0 0 0 0 0 w 3700" });
+        } else rig.Tick();
+        rig.Pass();
+        EXPECT_EQ(fake.s0LeftUm, 1'000'000) << boiler << ": it did not ask";
+        EXPECT_NE(rig.Status(), MachineStatus::NoWater) << boiler;
+        EXPECT_EQ(rig.Kept(), 200'000 * kUm255) << boiler;
+    }
 }
 
 // (#3682) membership: a pump reaches what its pipe networks and its own faces touch; a sink carries nothing further.

@@ -236,6 +236,8 @@ struct NetClient {
     std::map<uint32_t, std::vector<uint8_t>> syncBuf;
     std::map<uint32_t, uint32_t> syncGot;        // bytes received per entry
     std::vector<NetMessage> syncQueue;           // live edits held during the sync
+    class Scene* scene = nullptr;                // (#3839) the world the host's lifted contraption bodies are made in
+    bool keepContraptionLog = false; std::vector<MsgContraption> contraptionLog; // tests
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
@@ -289,8 +291,10 @@ TerrainEdit NetClient_ToEdit(const MsgTerrainEdit& t); // the edit a TerrainEdit
 bool NetClient_ApplyBuilt(class Planetoid& body, const MsgPlotEdit& e);
 // Join sync (#776): a body's plots as bytes (the save's text), and back onto a body (replacing its plots); the server
 // sends the first, a client installs with the second.
-std::vector<uint8_t> Plots_Blob(const class PlotSet& plots);
+std::vector<uint8_t> Plots_Blob(const class PlotSet& plots, uint64_t bodyNetId = 0); // bodyNetId: whose contraption lines (0: by plot id)
 bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
+// (#3839) The host's word about one drive's lifted body, on this world.
+void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
@@ -352,7 +356,7 @@ void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::s
 void NetClient_DropItems(NetClient& c, const std::string& item, int64_t centi, const std::string& data = {}); // (#865) a pile at the feet, made by the server; data (#1446): that one item
 void NetClient_CreativeGive(NetClient& c, const std::string& item, int count);         // (#866) creative items ("" clears the inventory)
 void NetClient_SetGem(NetClient& c, const std::string& item, const std::string& data, const std::string& gem); // (#1219)
-void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data = {}); // (#332; #1446 data)
+void NetClient_MachineAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int action, const std::string& item, int count, int slot, int which, const std::string& data = {}, int centi = 0); // (#332; #1446 data; #1324 centi)
 void NetClient_ForgeAction(NetClient& c, uint64_t bodyNetId, uint32_t plot, int part, int op, int stroke = 0, int x = 0, int y = 0, int dx = 0, int dy = 0); // (#1613) a stroke (op 1), finish (2), Quick forge on / off (3, 4) or a strike (5) at an anvil
 void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_t plant, Vector3 ground, const std::string& seed); // (#335) 1 fell, 2 sow, 3 harvest (#1085: at the body-local ground)
 const char* NetClient_StateName(NetClient::State s);

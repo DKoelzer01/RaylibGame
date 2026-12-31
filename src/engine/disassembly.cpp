@@ -198,6 +198,7 @@ bool Disassembly_Composed(const std::string& cls, const std::string& data, Disas
     int headSlots = 0, handleSlots = 0, bindingSlots = 0;
     const bool slotted = Composed_SlotCounts(cls, headSlots, handleSlots, bindingSlots);
     const bool defaultBinding = mats[2] == ItemData::Get(Composed_MakeData(st.head), "b");
+    const bool isArmour = Composed_Class(cls)->role == "armour";
     const auto costed = headCounts.find(st.head);
     std::string headPart = Composed_Class(cls)->headPart;
     std::replace(headPart.begin(), headPart.end(), ' ', '_');
@@ -217,10 +218,28 @@ bool Disassembly_Composed(const std::string& cls, const std::string& data, Disas
         if (costed != headCounts.end()) {
             if (r == 2 && mats[r] == "iron") continue; // (armour: no default iron fittings back)
             const auto n = costed->second.find(headPart);
-            if (r == 0 && n != costed->second.end()) p.count = n->second;
+            if (r == 0 && !isArmour && n != costed->second.end()) p.count = n->second;
         }
         auto same = std::find_if(out.parts.begin(), out.parts.end(), [&](const DisassemblyPart& q) { return q.item == p.item; });
         if (same != out.parts.end()) same->count += p.count; else out.parts.push_back(p);
+    }
+    if (isArmour) {
+        // (#5658) The part line gave a flat 2 or 3 plate ingots per piece regardless of plate count, which over-returned
+        // on pieces with few pressed plates (a pressed plate costs 1 ingot): cap the plate metal at plateSlots x the
+        // pressed cost, plus one fittings set when the fittings share the plate metal
+        const int plateSlots = cls == "armour_chest" ? 3 : cls == "armour_legs" ? 2 : 1;
+        const auto hc = headCounts.find(mats[0]);
+        if (hc != headCounts.end()) {
+            const auto plate = hc->second.find("plate");
+            if (plate != hc->second.end()) {
+                int cap = plate->second * plateSlots;
+                if (mats[2] == mats[0]) { // fittings share the plate metal: one fittings set
+                    const auto pl = partLines.find(mats[0]);
+                    if (pl != partLines.end() && pl->second.has[2]) cap += pl->second.role[2].count;
+                }
+                for (auto& p : out.parts) if (p.item == mats[0] + "_ingot") p.count = std::min(p.count, cap);
+            }
+        }
     }
     out.tier = ladder - lvLadder;
     // Worn: the durability left, rounded down (a tool one stroke from breaking gives back almost nothing)

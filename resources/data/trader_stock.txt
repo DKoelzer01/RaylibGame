@@ -1,6 +1,6 @@
 # Stand-in trader stock (#3212): prices in copper (integer), qty = units carried.
 # (#5757) "want <id> <price> <qty>": a good he only buys, at most qty in one deal; his purse limits the total.
-# The goods beyond egg and shears, and their prices and counts, are GUESSES.
+# GUESS: the names, prices and counts of bread, rope, torch, salt, wool, hide and feather (egg and shears are older).
 trader Otto
 item egg 120 32
 item shears 180 4

@@ -74,6 +74,7 @@ public:
     void updateSections(uint32_t plotId, uint64_t version, uint64_t serial, const FarFrame& frame, const std::unordered_set<Int3>& tiles, bool full,
                         FarSectionCells&& changed, const std::unordered_set<Int3>& changedTiles, std::unordered_set<Int3>& dirtyOut);
     void dropPlot(uint32_t plotId); // main thread: forget the plot's state and merge result
+    void retireIfUnused(Int3 tile, const std::unordered_set<Int3>& usedTiles); // (#5601) main thread: erase a tile no remaining plot uses, so farUpdate stops re-baking it
     void bakeTile(Int3 tile, FarMeshData& out); // job thread: append every plot's quads that fall in `tile`
     std::atomic<long> cellsMerged{ 0 }; // (#5492) cells greedy-merged so far: tests read it
 private:
@@ -88,8 +89,8 @@ void FarBakeTile(const std::vector<FarQuad>& quads, const FarFrame& frame, Int3 
 constexpr float kFarTileHalfDiagM = kFarTileM * 0.8660254f; // m
 
 // (#3564 B) PlotSet's far passes. The spec puts them beside PlotSet::farUpdate in plots.h; plots.h is not one of this
-// step's editable files, so they are free functions over the set, declared here and defined in plots.cpp. They read the
-// set's cache through PlotSetFarCache (plots.cpp), the same private member farUpdate keeps.
+// step's editable files, so they are free functions over the set, declared here and defined in plots.cpp. They are friends
+// of PlotSet and read the private cache farUpdate keeps.
 class PlotSet;
 class Planetoid;
 struct RenderContext;

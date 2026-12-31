@@ -1,7 +1,7 @@
 // net/rift-travel (#3859): a joined player repairs both ends of the rift gate and travels through it. The game hosts
 // (--host; needs a GameNetworkingSockets build) and one in-process client, "bob", joins and predicts his own player
 // from empty inputs, as a game would. He is put beside one end (the host builds its fallen arch round him), repairs it
-// by RiftRequest, breaks a piece of the repaired arch, repairs the other end, and jumps about 6 km back. Checked: the
+// (filled by the test, then RiftRequest), breaks a piece of the repaired arch, repairs the other end, and jumps about 6 km back. Checked: the
 // relics and blocks are taken once; a repaired arch's piece refunds only itself; after the jump the host's copy and
 // bob's predicted player agree, stand on the ground and are not inside it.
 #include "scenario.h"
@@ -38,7 +38,7 @@ struct State {
     int stage = 0, answers = 0, sent0[kKinds]{};
     double t0 = 0.0, sentAt = -1.0, settledAt = -1.0;
     size_t parts0 = 0;
-    bool skip = false;
+    bool skip = false, filled = false;
 } S;
 
 void Step(ScenarioCtx& c) {
@@ -149,12 +149,18 @@ SCENARIO("net/rift-travel") {
         if (S.skip) return true;
         Step(c);
         NetRiftCode code{};
-        if (S.stage == 0) { // empty-handed
+        if (S.stage == 0) { // the arch not filled, then filled and no relics
             if (!Ask(c, NetRiftOp::Complete, 0, code)) return false;
-            c.check("without the pieces: NeedPieces", code == NetRiftCode::NeedPieces, TextFormat("code %d", (int)code));
-            c.check("and nothing is built", (size_t)ArchPlot(c, 0)->partCount() == S.parts0);
+            if (!S.filled) {
+                c.check("unfilled: Unfilled", code == NetRiftCode::Unfilled, TextFormat("code %d", (int)code));
+                c.check("and nothing is built", (size_t)ArchPlot(c, 0)->partCount() == S.parts0);
+                c.eq("pieces filled", Structures_TestFillRift(*c.body, S.start, 0), 9);
+                S.filled = true;
+                return false;
+            }
+            c.check("without the relics: NeedPieces", code == NetRiftCode::NeedPieces, TextFormat("code %d", (int)code));
             Host_TestGive(Bob(), "ancient_relic", 1); Host_TestGive(Bob(), "relic_shard", 2); Host_TestGive(Bob(), "relic_dust", 4);
-            Host_TestGive(Bob(), "quartz_block", 30); Host_TestGive(Bob(), "amethyst_block", 4);
+            Host_TestGive(Bob(), "quartz_block", 30);
             S.stage = 1;
             return false;
         }
@@ -162,7 +168,7 @@ SCENARIO("net/rift-travel") {
             if (!Ask(c, NetRiftOp::Complete, 0, code)) return false;
             c.check("repaired", code == NetRiftCode::Repaired, TextFormat("code %d", (int)code));
             c.check("the relics of the first end are taken", SpentOf(0) == 1 && SpentOf(1) == 1 && SpentOf(2) == 2, Spent());
-            c.check("blocks are taken", SpentOf(4) > 0 && SpentOf(5) > 0, Spent());
+            c.check("no blocks are taken", SpentOf(4) == 0 && SpentOf(5) == 0, Spent());
             c.check("the arch stands whole", (size_t)ArchPlot(c, 0)->partCount() > S.parts0);
             c.check("bob is told it is repaired", S.bob.riftEnds[{ c.body->netId, 0 }].repaired);
             S.stage = 2;
@@ -223,6 +229,7 @@ SCENARIO("net/rift-travel") {
         if (S.skip) return true;
         Step(c);
         NetRiftCode code{};
+        if (S.sentAt < 0.0) c.eq("pieces filled at the other end", Structures_TestFillRift(*c.body, S.start, 1), 9);
         if (!Ask(c, NetRiftOp::Complete, 1, code)) return false;
         c.check("repaired", code == NetRiftCode::Repaired, TextFormat("code %d", (int)code));
         c.check("the second end takes no ancient relic", SpentOf(0) == 0 && SpentOf(1) == 1 && SpentOf(2) == 2, Spent());

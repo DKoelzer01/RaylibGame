@@ -505,6 +505,20 @@ TEST(ResearchGate, TubeRecipeIsGatedByTheFiltersNode) {
     EXPECT_TRUE(ResearchGate_RecipeAllowed(s, "tube"));
 }
 
+TEST(ResearchGate, TheSteamTurbineNodeGatesSteelPartsTurbineAndAlternator) { // (#5966)
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    GateOn on;
+    ResearchState s;
+    const char* locked[] = { "steel_shaft", "steel_cogwheel", "steel_large_cogwheel", "steel_gearbox", "steam_turbine", "alternator" };
+    for (const char* r : locked) EXPECT_FALSE(ResearchGate_RecipeAllowed(s, r)) << r;
+    EXPECT_FALSE(ResearchGate_PartAllowed(s, PartType::SteamTurbine));
+    EXPECT_FALSE(ResearchGate_PartAllowed(s, PartType::Alternator));
+    EXPECT_TRUE(ResearchGate_PartAllowed(s, PartType::Shaft)) << "wooden shafts stay free";
+    s.done.insert("steam_turbine");
+    for (const char* r : locked) EXPECT_TRUE(ResearchGate_RecipeAllowed(s, r)) << r;
+    EXPECT_TRUE(ResearchGate_PartAllowed(s, PartType::SteamTurbine));
+}
+
 TEST(ResearchGate, TheShippedMilestonesLoadAndValidate) {
     ASSERT_TRUE(ResearchGate_LoadMilestones()) << "resources/data/tiers.txt (tests run from the repo root)";
     EXPECT_EQ(ResearchGate_ValidateMilestones(), "");

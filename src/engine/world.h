@@ -85,6 +85,8 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
+    int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
     long long waterFullBuilds = 0; long long waterCacheBytes = 0; // full builds asked for by water; chunk water caches now
 };
@@ -147,6 +149,7 @@ void WorldFingerprint_Warm(const Scene& world);
 // (WorldFingerprint would hold the main thread for them).
 void WorldFingerprint_ExpectWarm();
 bool WorldFingerprint_Ready();
+void WorldFingerprint_FinishWarm(); // waits for the warm-up worker; main calls it before exit() runs the statics' destructors
 // Drops the whole world (jobs, machines, water, rings, bodies and their GPU meshes): quitting to the main menu (#270).
 void unloadWorld(Scene& world);
 void BeginWorldStreaming();            // for games that add bodies themselves: WorldIdle() waits for them
@@ -177,6 +180,8 @@ inline float gFrameBusyMs = 0.0f;
 inline float gTargetFrameMs = 0.0f;
 inline void SetFrameTarget(int fps, int vsyncHz = 0) { const int hz = fps > 0 ? fps : vsyncHz; gTargetFrameMs = hz > 0 ? 1000.0f / (float)hz : 0.0f; }
 bool WorldIdle();                      // no queued/running jobs and nothing left to upload
+struct WorldIdleWait { int generationActive = 0; int foregroundBuilds = 0; bool foregroundJobsBusy = false; int foregroundResults = 0; int foregroundPendingUploads = 0; };
+WorldIdleWait WorldIdleWaitInfo();     // read-only snapshot of what WorldIdle() waits on
 void World_ClearStreamingQueues();     // #387: drop queued GPU blocks, results and pending uploads (unloadWorld calls it)
 inline bool gJobLog = false;           // --perf-log: the job queue and mix every second (#387)
 // Spawn preload (#294): from now until the ring around the camera is built, ring builds run at full rate (no
@@ -235,9 +240,13 @@ bool TerrainSurfaceDistance(Planetoid& p, Vector3 renderPoint, float& dist, Vect
 Planetoid* NearestPlanetoid(Scene& world, Vector3 renderPoint); // by distance to the surface radius
 // In the sea: below sea level over open ocean and above its floor (a dry cave below sea level is not).
 bool IsUnderwater(Scene& world, Vector3 renderPoint);
+bool IsUnderwaterAt(const Planetoid& body, Vector3 local); // the same of one body, body-local
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
+// (#6647) RiverCurrent for a swimmer or wader: over a 3D box the band feet..feet+heightM, not the column mean.
+// RiverCurrent (the column mean, or the generated river) where S0 has no band to read.
+Vector3 RiverCurrentBody(Planetoid* body, Vector3 renderFeet, Vector3 up, float heightM);
 void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
 // The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so
@@ -256,6 +265,10 @@ void SharedBake_After(const std::string& cache, const std::string& shared, bool 
 // BackupsKept() stay (RAYLIBGAME_BACKUPS=N, default 5, 0 none).
 void BackupSave(const char* prefix = ""); // prefix "pre-v<N>-": the backup taken before an upgrade, never pruned (#1693)
 int BackupsKept();
+// (#6067) Copies `save` with its player records and S0 water (and, asked for, its regions) into <save>.backups/<prefix><time>/.
+// The folder, or "" if any part could not be copied (with regions, the partial folder is then removed). `saveCopied`: the
+// world file itself got there. Prunes nothing; a "pre-" folder is never pruned.
+std::string BackupSaveAt(const std::string& save, const std::string& prefix, bool withRegions, bool* saveCopied = nullptr);
 std::string BackupDir();
 extern bool gSandboxWorld; // --sandbox (#662): the start planet is a flat test plane (set before world generation)
 class JobSystem;
@@ -285,6 +298,12 @@ DVec3 BodyAngularVelocity(Vector3 rotationDeg, Vector3 spinDegPerS);
 // (#1183) the game's work to finish before a save (queued blueprint foundations); nullptr: none
 inline void (*gBeforeSaveWorld)() = nullptr;
 bool SaveWorld(Scene& world);          // saves/world.sav
+// (#6244) The F5 save and the autosave, which nothing needs on disk at return: saved at once, unless an S0 step is in
+// flight; then on the first frame it has landed, after kSaveWaitFrames at the latest. Any other SaveWorld, a load, an unload
+// or another save path does it at once. `done` gets the result; requests made while one is pending share its save.
+void RequestSaveWorld(Scene& world, void (*done)(bool ok));
+void RequestedSave_Frame(); // once a frame, before s0world::Frame
+void FlushRequestedSave();  // saves now if one is still asked for
 // Game-specific save data. The load hook must read everything up to and including "end_extras".
 extern std::function<void(FILE*)> saveExtrasHook;
 extern std::function<void(FILE*)> loadExtrasHook;

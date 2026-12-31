@@ -27,14 +27,25 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   `origin/ladder` or an open PR into them reserves it for another issue. Check 18 (#3893) checks the front matter of the `docs/kb` cards a PR adds or changes against its base: an error; existing cards are not scanned. It also decides whether the builds run: a PR touching only Markdown, `docs/`, root images or `.claude/`
   skips them. Every push builds: the run of a docs-only push may have replaced queued runs for code merges.
 - **Windows build + unit tests (w64devkit)**: w64devkit 2.0.0 (GCC 14.2, the shipping toolchain, SHA-256 pinned),
-  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then `game_tests.exe` from the repo root. On
-  pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout with
-  Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the step
-  ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
+  MinGW Makefiles, `-DENABLE_GNS=ON`, targets `game` and `game_tests`, then a `log.txt` crash-entry check; the job
+  uploads `game_tests.exe` (artifact `game-tests-exe-windows`, 3 days) and runs no unit tests itself. Job limit 100 min.
+  On pushes to `staging` and manual runs also `tools/ci/zip_smoke.sh` (#5746): the exe in the playtest zip's layout
+  with Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the
+  step ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
   layout (no world, save or clean exit).
-- **Linux build + unit tests (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
-  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `game_tests` and `tools/test_server.sh` on the null GL.
-  The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
+- **Windows unit tests 1/5 .. 5/5** (#5961, #6660): after a successful build job, five jobs on their own VMs run its
+  `game_tests.exe` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1 to 4 name their suites, part 5 is
+  every other test, and each job first checks that the five listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-windows-1` / `-2` / `-3` / `-4` / `-5` (3 days). Part 4 also runs the known failing tests (report only).
+- **Linux build (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
+  backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `tools/test_server.sh` on the null GL, and stages the game
+  for the scenario shards. The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).
+- **Linux unit tests 1/4 .. 4/4** (#5961): after a successful build job, four jobs on their own VMs run its
+  `game_tests` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1, 2 and 3 name their suites, part 4 is
+  every other test, and each job first checks that the four listed counts add up to the whole list). Job limit
+  30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
+  `game-tests-xml-linux-1` / `-2` / `-3` / `-4` (3 days). Part 4 also runs the known failing tests (report only).
 - **Null-GL scenarios 1/8 .. 8/8** (#1960): the sandbox-world scenarios that pass without a GPU
   (`tools/ci/nogl_scenarios.sh`: world `sandbox`, minus the perf/visual/light/fx/local tags and
   `tools/ci/nogl_exclude.txt`), in 8 parallel shards with the Linux job's game (the `nogl-bin` artifact, kept 3 days; a
@@ -44,8 +55,8 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   "(nogl only)" (#2469: one list; the format and 7-day expiry are static check 8's, and the runner ignores those lines): a
   shard fails only on a failure that no such line matches, and its summary
   marks each one "known (#N)" or NEW.
-- **Windows is off pull requests into `staging`**: such a PR run skips the Windows job; PRs into `develop` / `main`
-  keep it. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
+- **Windows is off pull requests into `staging`**: such a PR run skips the Windows build and unit test jobs; PRs
+  into `develop` / `main` keep them. It runs on every push to `staging` / `develop` (a running push run finishes: only a newer PR run cancels an
   older one) and nightly at 04:17 UTC on `staging` (check name `CI ok (nightly)`, not a full green). A PR that touches
   platform code gets a manual Windows run before `ready`: `gh workflow run pr-checks.yml -r <branch>`. A red push or nightly run shows
   as a failed run in Actions and on the commit; it blocks no PR.
@@ -114,7 +125,7 @@ The runner has no LAN access: the server package reaches the Pterodactyl server 
 `tools/ci/deweyserver-update-server.sh` (see `docs/ci-deweyserver.md`).
 
 Three jobs, each after the one before (#1028), each on any free runner: `package` (build, `game_tests`, the server
-tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two steps of 45 min each (#1367: fluid, frames and factory; then the rest), `test_server.sh` / `test_join.sh`,
+tarball as an artifact) on label `cpu`, `linux-cpu` (the headless scenarios in two parts at the same time in full and batch runs in one 120-min step (#1367, #1768: fluid, frames and factory; the rest), `test_server.sh` / `test_join.sh`,
 whose host and client logs go into the `selfhosted-test-results` artifact) on label `cpu`, and `regression` (below; weekly on Thursday or on
 request) on label `cpu`. The `linux-gpu` job (terrain bit-exact check; GPU fluid is not run, #3987) and the `perf` job (a dispatch with `perf=true` only, #3568) run on label `gpu`.
 **GPU steps only when needed (#1392):** on a push, `tools/ci/gpu_changes.sh` diffs the push against its base;
@@ -211,7 +222,7 @@ branch's workflow; `-f regression_sets="multiplayer planet"` is the default, in 
 **The nightly trigger.** A `schedule` fires only from the default branch's copy of the workflow. The default branch is
 `staging` (since 2026-11-29, #2329), so the `cron` in this file fires once a night; `main` has a copy too, which stays
 silent (keep exactly one nightly run). On Thursdays (UTC) the nightly's plan job skips the run, the sanitizer
-included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. If the schedule ever stops, the nightly can be started from outside:
+included: the weekly run (`0 5 * * 4`) starts at the same time and covers it. The sanitizer job runs as two matrix shards (0 and 1, fail-fast off, 90 minutes each) sharing the suite via GTEST_TOTAL_SHARDS/GTEST_SHARD_INDEX, with the child-process re-run only on shard 0. If the schedule ever stops, the nightly can be started from outside:
 a dispatch (`gh workflow run selfhosted.yml -r staging -f regression=headless`, or the REST call
 `POST /repos/DKoelzer01/RaylibGame/actions/workflows/selfhosted.yml/dispatches` with
 `{"ref":"staging","inputs":{"regression":"headless"}}`) needs a token with "Actions: write" on this repository.

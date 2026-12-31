@@ -78,6 +78,7 @@ bool ItemWord(const TraderRecord& trader, const std::string& w) {
     for (const TraderStockEntry& e : trader.stock) {
         const Words name = Split(e.item);
         if (!name.empty() && (w == name.back() || w == name.back() + "s" || w + "s" == name.back())) return true;
+        if (!name.empty() && name.back() == "bread" && (w == "loaf" || w == "loaves")) return true;
         if (name.size() > 1 && w == name.front()) return true;
     }
     return false;
@@ -215,8 +216,7 @@ std::string Template(const TraderRecord& trader, const std::string& clause, cons
     if (!price) price = ScopePrice(trader, Split(context), &item);
     // Small() words stop at ninety-nine gold.
     if (!price || price >= 1000000) return "We can talk price over the goods.";
-    std::replace(item.begin(), item.end(), '_', ' ');
-    return "For " + item + ", " + Amount(price) + " each.";
+    return Trader_PriceSentence(item, price);
 }
 
 Words Clauses(const std::string& speech) {
@@ -228,6 +228,25 @@ Words Clauses(const std::string& speech) {
     return out;
 }
 }  // namespace
+
+std::string Trader_PriceSentence(std::string item, int64_t copper) {
+    std::replace(item.begin(), item.end(), '_', ' ');
+    // Pluralise only the last word: uncountables and words already ending in 's' stay as they are.
+    const size_t last = item.rfind(' ');
+    const size_t start = last == std::string::npos ? 0 : last + 1;
+    std::string word = item.substr(start);
+    if (word != "bread" && word != "salt" && word != "wool" && word.back() != 's') {
+        const bool endsChSh = word.size() >= 2 &&
+            (word.compare(word.size() - 2, 2, "ch") == 0 || word.compare(word.size() - 2, 2, "sh") == 0);
+        if (endsChSh || word.back() == 'x' || word.back() == 'z')
+            word += "es";
+        else
+            word += "s";
+    }
+    item = (last == std::string::npos ? std::string() : item.substr(0, last + 1)) + word;
+    if (!item.empty()) item[0] = (char)std::toupper((unsigned char)item[0]);
+    return item + ", " + Amount(copper) + " each.";
+}
 
 bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, const std::string& context,
                          int64_t dealQty) {
@@ -376,6 +395,17 @@ TEST(TraderPrice, AgreeingAndHarmlessClausesPass) {
     EXPECT_TRUE(Trader_ClauseAgrees(r, "Two silver forty for both.", "eggs", 2));
 }
 
+TEST(TraderPrice, LoafCountsAsBread) {
+    TraderRecord r;
+    r.name = "Otto";
+    r.stock = {{"bread", 30, 10}};
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Will you take three loaves?", ""));
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Will you take one loaf?", ""));
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Three loaves for ninety copper.", ""));
+    EXPECT_FALSE(Trader_ClauseAgrees(r, "Three loaves for fifty copper.", ""));
+    EXPECT_FALSE(Trader_ClauseAgrees(r, "Loaves, fifty copper each.", ""));
+}
+
 TEST(TraderPrice, DisagreeingClausesFail) {
     const TraderRecord r = PriceRec();
     for (const char* c : {"Eggs are one silver each.", "Eggs, twelve.", "Eggs for fifty copper.",
@@ -427,13 +457,18 @@ TEST(TraderPrice, OrdinaryLinesMostlyPass) {
     EXPECT_LE(replaced, 10);
 }
 
+TEST(TraderPrice, PriceSentenceForTheTalkPrompt) {
+    EXPECT_EQ(Trader_PriceSentence("bread", 30), "Bread, thirty copper each.");
+    EXPECT_EQ(Trader_PriceSentence("egg", 150), "Eggs, one silver fifty each.");
+}
+
 TEST(TraderPrice, TemplateNamesCopperUnlessSilverPrecedes) {
     TraderRecord r = PriceRec();
     for (const auto& [price, words] : {std::pair<int64_t, const char*>{10005, "one gold five copper"},
              {205, "two silver five"}, {5, "five copper"}, {10205, "one gold two silver five"}}) {
         r.stock = {{"egg", price, 1}};
         const std::string out = Trader_CheckSpeech(r, "An egg for nine.", "", 0);
-        EXPECT_EQ(out, std::string("For egg, ") + words + " each.");
+        EXPECT_EQ(out, std::string("Eggs, ") + words + " each.");
         EXPECT_TRUE(Trader_ClauseAgrees(r, out, "")) << out;
     }
 }
@@ -443,10 +478,10 @@ TEST(TraderPrice, ReplacesOnlyTheBadClauseWithATemplateThatAgrees) {
     const long long before = Trader_PriceStats().replaced;
     int replaced = 0;
     const std::string out = Trader_CheckSpeech(r, "Fine eggs.|Ninety copper each.", "", 2, &replaced);
-    EXPECT_EQ(out, "Fine eggs.|For egg, one silver twenty each.");
+    EXPECT_EQ(out, "Fine eggs.|Eggs, one silver twenty each.");
     EXPECT_EQ(replaced, 1);
     EXPECT_EQ(Trader_PriceStats().replaced, before + 1);
-    EXPECT_TRUE(Trader_ClauseAgrees(r, "For egg, one silver twenty each.", ""));
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Eggs, one silver twenty each.", ""));
     EXPECT_EQ(Trader_CheckSpeech(r, "Yours for nine.", "", 0), "We can talk price over the goods.");
     TraderRecord dear = r;
     dear.stock = {{"egg", 99999, 1}};

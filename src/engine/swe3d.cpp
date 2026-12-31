@@ -3,6 +3,7 @@
 #include "swe_div.h"
 
 #include "jobsystem.h"
+#include "profiler.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -351,6 +352,28 @@ int Cells::addPort(int i, int j, int k, PortDir dir, int ext) {
     return *slot;
 }
 
+void Cells::remakePorts(const std::function<void()>& make) {
+    const std::vector<Port> was = std::move(ports);
+    ports.clear();
+    exts.clear();
+    nPartBeds = 0;
+    for (auto* t : { &portW, &portE, &portS, &portN, &portD }) std::fill(t->begin(), t->end(), -1);
+    for (int j = 0; j < cfg.ny; ++j) {
+        rowPorts[j].clear();
+        rowExts[j].clear();
+        rowAll[j] = 1;
+        wakeRow(j);
+    }
+    make();
+    for (const Port& o : was) {
+        const int axis = AxisOf(o.dir);
+        const int q = portAt(axis, o.i + (o.dir == PortDir::East ? 1 : 0), o.j + (o.dir == PortDir::North ? 1 : 0), o.k);
+        if (q < 0 || ports[q].dir != o.dir) continue;
+        ports[q].u = o.u;
+        ports[q].lastIn = o.lastIn;
+    }
+}
+
 // ---- Reads ----
 
 int64_t Cells::velE9(int i, int j, int k, int axis) const {
@@ -499,12 +522,12 @@ void Cells::substep(int64_t dtUs) {
         if (on) proc.push_back(j);
     }
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
-    forRows([this](int j) { passHeads(j); });
-    forRows([this](int j) { passFaces(j); });
+    { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
+    { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
     serialExternalLimits();
-    forRows([this](int j) { passImpulse(j); });
-    forRows([this](int j) { passLimit(j); });
-    forRows([this](int j) { passCells(j); });
+    { PROFILE_SCOPE("swe3d: passImpulse"); forRows([this](int j) { passImpulse(j); }); }
+    { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
+    { PROFILE_SCOPE("swe3d: passCells"); forRows([this](int j) { passCells(j); }); }
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
@@ -714,9 +737,17 @@ void Cells::passFaces(int j) {
             // own circulation, not 2D water accelerated from rest). Without it the memory gathered the face force with
             // no advection, so 2D water at rest entered at full speed with no Bernoulli cost: a loop in at the surface,
             // out below (its momentum handed to 2D) gained energy every turn (scene G's corner slab ran at 4 m/s).
+            // Falling water in the cell has no shear: it is this port's own inflow, so v_ref ran ahead of the port's speed
+            // and a fall over the box's edge sped up without end (SweSeam.FallAtTheBoxEdgeKeepsItsSpeed).
+            // (#6010) Where the 2D water comes at the box, at u2, the shear counts up to u2 either way: a linear profile with
+            // no return flow holds 0 to 2 u2. More is no water of the column's, but again this port's own inflow: at the test
+            // spot the surface water at a seam in mid-lake (u2 near 0) went from 4 m/s to the 40 m/s cap in 90 s. With no
+            // shear at all a river over a pit's box stood 0.18 m higher upstream (S0Sites.ADigInAChannelHoldsNoWaterUp).
+            // Where the 2D water leaves, the shear is the box's own (scene E's pool: out below, back in at the surface).
             const i128 L = (i128)std::llabs(pt.u) * dt, D = (i128)cap * 1000000000;
-            int64_t vRef = (int64_t)s * e.vel[a];
-            if (fcell > 0) {
+            const int64_t u2 = (int64_t)s * e.vel[a];
+            int64_t vRef = u2;
+            if (fcell > 0 && sup[ci]) {
                 const size_t lay = (size_t)cfg.nx * cfg.ny, c0 = ci - (size_t)k * lay;
                 i128 sp = 0; int64_t sf = 0;
                 for (int kk = k0; kk < k1; ++kk) {
@@ -724,7 +755,10 @@ void Cells::passFaces(int j) {
                     if (sol[q] || f[q] <= 0) continue;
                     sp += p[a][q]; sf += f[q];
                 }
-                if (sf > 0) vRef += (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                if (sf > 0) {
+                    const int64_t shear = (int64_t)s * (p[a][ci] / fcell - (int64_t)(sp / sf));
+                    vRef += u2 > 0 ? Clamp64(shear, -u2, u2) : shear;
+                }
             }
             cIn = (int64_t)DivI128((i128)cIn * D + L * vRef, D + L);
         }
@@ -834,7 +868,15 @@ void Cells::serialExternalLimits() {
 void Cells::passImpulse(int j) {
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t dt = curDtUs, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
-    const int64_t kFric = 981ll * cfg.manningE4 * cfg.manningE4;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
+    // (#6008) n * 1e4 for a cell's water: a river's bed counts by the depth of the water over the cell's floor (RiverBed)
+    auto manning = [&](int i, int k) -> int64_t {
+        const int64_t own = cfg.manningE4;
+        const size_t q = (size_t)j * nx + i;
+        if (!cfg.river || own <= 0 || cfg.river->nE4[q] <= own) return own;
+        int64_t h = 0;
+        for (int z = k; z < nz && !sol[idx(i, j, z)] && f[idx(i, j, z)] > 0 && sup[idx(i, j, z)]; ++z) h += f[idx(i, j, z)];
+        return RiverBed::MixE4(cfg.river->nE4[q], cfg.river->over(q, own), cfg.river->levelUm[q] - floorUm(k) - shareAt(idx(i, j, k)), h);
+    };
     // Is the face of cell (i, jj, k) on side dir (-1 behind, +1 ahead) along axis a a wall: a solid neighbour, or the
     // box boundary without a port?
     auto wall = [&](int a, int i, int jj, int k, int dir) {
@@ -903,7 +945,7 @@ void Cells::passImpulse(int j) {
             // 2D law (R = depth); a full 1 m pipe cell walled on four sides R = 0.25 m. Water away from walls and free
             // fall feel none. ds = g dt n^2 |v| / R^(4/3) * 1e9; |v| is the old speed (um/s, max over the axes).
             int64_t ds = 0;
-            if (kFric > 0 && sup[c]) {
+            if (cfg.manningE4 > 0 && sup[c]) {
                 int64_t aw = 0;                                          // wetted wall area, um over the footprint
                 aw += wall(2, i, j, k, -1) ? cap : 0;
                 aw += fc >= cc && wall(2, i, j, k, +1) ? cap : 0;
@@ -911,6 +953,7 @@ void Cells::passImpulse(int j) {
                 int64_t sp = 0;
                 for (int a = 0; a < 3; ++a) sp = std::max<int64_t>(sp, (p[a][c] < 0 ? -p[a][c] : p[a][c]) / fc / 1000);
                 if (aw > 0 && sp > 0) {
+                    const int64_t n = manning(i, k), kFric = 981 * n * n;   // g n^2 * 1e10 (g 981e-2, n^2 * 1e8)
                     const int64_t r = std::max<int64_t>(1, (int64_t)DivI128((i128)wet * cap, aw)); // hydraulic radius, um
                     ds = (int64_t)DivI128((i128)kFric * dt * sp, (i128)r * CbrtE4(r) * 1000);
                 }
@@ -962,6 +1005,8 @@ void Cells::passLimit(int j) {
             const External& e = exts[pt.ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (a < 2)                                        // (#6647) side ports only: the entering water also
+                m[1 - a] = (int64_t)T * e.vel[1 - a];         // takes the outside column's speed along the edge
             return;
         }
         int64_t want = fOut[g], have = f[g];
@@ -1222,8 +1267,12 @@ void Coupled::substepBox(int64_t dtUs) {
         // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
         const int64_t d = g.depthUm(i2, j2);
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
-        const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
-        const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+        int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        // (#6647) the speed along the edge too, from the column's two ordinary faces on that axis (a face that is
+        // 0 because another box stands there is not covered)
+        if (i2 < ox || i2 >= ox + c.nx()) vy = (vel(g.qyE9(i2, j2)) + vel(g.qyE9(i2, j2 + 1))) / 2;
+        if (j2 < oy || j2 >= oy + c.ny()) vx = (vel(g.qxE9(i2, j2)) + vel(g.qxE9(i2 + 1, j2))) / 2;
         c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
@@ -1352,6 +1401,29 @@ TEST(Swe3LakeAtRest, CavesBitExact) {
         std::printf("[ swe3 ] lake at rest, level %.2f m: %d capped cells held, hash %016llx\n", level * 1e-6, capped,
                     (unsigned long long)h0);
     }
+}
+
+// (#6640) Probe only: the five passes of one Cells::substep are separate profiler zones, and timing changes no water.
+TEST(Swe3LakeAtRest, PassZonesSplitTheSubstep) {
+    auto make = [&](bool timed) {
+        Cells c(C3(24, 20, 16));
+        CaveTerrain(c, 11, 1, 4, 15, 5);
+        c.fillToLevelUm(9500000);
+        Profiler_Enable(timed);
+        if (timed) Profiler_Reset();
+        for (int n = 0; n < 20; ++n) c.substep(10000);
+        // Zones sit in the ring until a frame drains them, and queries report -1 once off: drain first, stay on.
+        if (timed) PROFILE_FRAME(); else Profiler_Enable(false);
+        return c.stateHash();
+    };
+    const uint64_t plain = make(false), timed = make(true);
+    EXPECT_EQ(plain, timed);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passHeads"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passFaces"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passImpulse"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passLimit"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passCells"), 0.0);
+    Profiler_Enable(false);
 }
 
 // The pop gate: a level that is not a multiple of the slot stiffness (capped cells get a rounded overfill), 2 s of
@@ -2620,6 +2692,84 @@ TEST(SweSeam, WaterfallIntoPool) {
     EXPECT_EQ(sc.s.massErrorUm(), 0);
     EXPECT_EQ(sc.s.seamErrorUm(), 0);
     EXPECT_GT(sc.g.ledger().seam, 0);
+}
+
+// A 2D stream (0.4 m^2/s) pours over a ledge at the box's west side into a pool 8 m below: no water runs faster than the
+// drop from the stream's energy level to the pool's bed gives.
+TEST(SweSeam, FallAtTheBoxEdgeKeepsItsSpeed) {
+    Config c2 = Cfg2(18, 4, 1000);
+    c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 20000;
+    SeamScene sc(6, 0, c2, C3(6, 4, 12));
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 6; ++i) sc.g.setBedUm(i, j, 9000000);
+        for (int i = 12; i < 18; ++i) sc.g.setBedUm(i, j, 1000000);
+        for (int i = 0; i < 6; ++i) sc.c.setFillUm(i, j, 0, sc.c.capUm());   // the pool, up to the sill east of it
+        sc.g.setSourceMm3s(0, j, 400000000);
+    }
+    BlockOut(sc.g, 6, 0, 6, 4);
+    sc.s.autoPorts(true, false);
+    double fastest = 0, stream = 0;
+    for (int n = 0; n < 120 * 40; ++n) {
+        sc.s.step(25000);
+        if (n < 60 * 40) continue;                    // the stream's front over the dry ledge is past
+        for (int k = 0; k < 12; ++k)
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 6; ++i) {
+                    if (sc.c.fillUm(i, j, k) < 10000) continue;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double v = sc.c.velE9(i, j, k, a) * 1e-9; v2 += v * v; }
+                    fastest = std::max(fastest, std::sqrt(v2));
+                }
+        for (int i = 1; i < 6; ++i)
+            if (const double d = sc.g.depthUm(i, 1) * 1e-6; d > 0.01) {
+                const double u = sc.g.speedMmS(i, 1) * 1e-3;
+                stream = std::max(stream, 9.0 + d + u * u / (2 * kGd));   // its energy level over the pool's bed, m
+            }
+    }
+    const double most = std::sqrt(2 * kGd * stream);
+    std::printf("[ swe3 ] fall at the box's edge, 60-120 s: fastest %.2f m/s, at most %.2f from an energy level of %.2f m\n", fastest, most, stream);
+    EXPECT_GT(fastest, 8.0) << "the stream falls";
+    EXPECT_LT(fastest, most);
+    EXPECT_EQ(sc.s.massErrorUm(), 0);
+    EXPECT_EQ(sc.s.seamErrorUm(), 0);
+}
+
+// (#6010) A 3D box in the middle of a deep lake, no walls near: a 5 cm bump on the box's west columns sends a
+// wave across the box and out the east seam into still 2D water (u2 near 0). Before the shear clamp in the
+// port inflow (passFaces), the surface cell at the east edge fed on its own inflow and ran from 4 m/s to the
+// 40 m/s cap in 90 s. After the clamp, 120 s of waves must stay slow, with the box open, wet and mass-exact.
+TEST(SweSeam, MidLakeBoxDoesNotBlowUp) {
+    SeamScene sc(15, 10, Cfg2(40, 30, 1000), C3(10, 10, 8));
+    BlockOut(sc.g, 15, 10, 10, 10);
+    sc.s.autoPorts(true, false);
+    sc.g.fillToLevelUm(5200000);
+    sc.c.fillToLevelUm(5200000);
+    for (int j = 0; j < 10; ++j)
+        for (int i = 0; i < 4; ++i) sc.c.setFillUm(i, j, 5, sc.c.fillUm(i, j, 5) + 50000);
+    int wet = 0;
+    for (int k = 0; k < 8; ++k)
+        for (int j = 0; j < 10; ++j)
+            for (int i = 0; i < 10; ++i) wet += sc.c.fillUm(i, j, k) > 0 ? 1 : 0;
+    double fastest = 0;
+    int64_t worst = 0;
+    for (int n = 0; n < 120 * 40; ++n) {
+        sc.s.step(25000);
+        worst = std::max<int64_t>(worst, std::llabs(sc.s.massErrorUm()));
+        worst = std::max<int64_t>(worst, std::llabs(sc.s.seamErrorUm()));
+        for (int k = 0; k < 8; ++k)
+            for (int j = 0; j < 10; ++j)
+                for (int i = 0; i < 10; ++i)
+                    if (sc.c.fillUm(i, j, k) > 10000) fastest = std::max(fastest, Speed3(sc.c, i, j, k));
+    }
+    std::printf("[ swe3 ] mid-lake box, 120 s: fastest wet cell %.3f m/s, %d wet cells, %d ports, worst ledger error %lld um\n",
+                fastest, wet, sc.c.portCount(), (long long)worst);
+    EXPECT_GT(wet, 100) << "the box is wet";
+    EXPECT_GT(sc.c.portCount(), 0) << "the box is open to the lake";
+    EXPECT_GT(fastest, 0.05) << "the bump actually moved water";
+    EXPECT_LT(fastest, 2.0) << "no speed blow-up at the seam";
+    EXPECT_EQ(worst, 0);
+    EXPECT_EQ(sc.s.massErrorUm(), 0);
+    EXPECT_EQ(sc.s.seamErrorUm(), 0);
 }
 
 // Momentum across the seam: a dam break inside the box (4 m of water in its west half) surges east out through the

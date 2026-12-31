@@ -1,4 +1,4 @@
-// world/s0-wiring (#5655 step 3): with RAYLIBGAME_WATER_S0=1 the game loop builds the S0 spot, steps it, and the game's
+// world/s0-wiring (#5655 step 3): with RAYLIBGAME_WATER_S0_SPOT=1 the game loop builds the S0 spot, steps it, and the game's
 // own queries (IsUnderwater: swimming, breath; RiverCurrent) answer from it, one water level. Field queries and the sim
 // only: the player is not moved there and no chunks are needed.
 #include "scenario.h"
@@ -14,7 +14,7 @@
 SCENARIO("world/s0-wiring") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" } };
     s.timeout = 600.0;
     s.record = false;
     s.step("5 s of S0", 200.0, [](ScenarioCtx& c) {

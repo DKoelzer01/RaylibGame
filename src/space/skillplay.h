@@ -48,13 +48,18 @@ void SkillPlay_ApplyShotPerks(const SkillState& s, const std::string& launcherIt
 CritStats SkillPlay_CritStatsOf(const SkillState& s, const std::string& item, bool ranged, CritStats base);
 // (#3433) a shot as it leaves: vel *= ranged "speed" stat; critChance, critBonus add the "crit_chance" and "crit_dmg" stats minus 1; recoverBonus += stat "recover" - 1.
 void SkillPlay_ApplyShotLaunch(const SkillState& s, const std::string& launcherItem, ProjSpawn& out);
-struct SkillXpEvent { std::string event; double n = 0.0; };
+struct SkillXpEvent { std::string event; double n = 0.0; int element = -1; }; // element: a spell hit's DamageType, -1 none
 constexpr double kFightHits = 5.0; // GUESS: typical hits to kill; a whole fight pays SkillPlay_MeleeXp x this (in event n)
 constexpr double kHitShare = 0.6;  // the share of the fight paid by hits; the kill pays 1 - this
 // (#3433) (#3477) The XP events of one landed hit, in order: melee (ranged=false) pays "hit_<Skills_WeaponSkill(item)>", ranged "hit_<Skills_RangedSkill(item)>"; both pay "kill_<same skill>" too when killed.
 // n = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite) x kFightHits x kHitShare for a hit, x kFightHits x (1 - kHitShare) for the kill.
 // dealt = the health the hit took (after resistances), healthBefore = the creature's health before it; dealt < 0 means unknown = the whole creature. paid = the hit share already paid for this creature (0..kHitShare), updated; nullptr = no cap. Empty when the item trains no skill.
 std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt = -1.0f, float healthBefore = -1.0f, double* paid = nullptr);
+// (#3675) The XP events of one landed spell hit: "hit_arcane", then "kill_arcane" when killed, split and capped as SkillPlay_HitEvents
+// (kFightHits, kHitShare, `paid`), with the damage's element on each. No gear tier: a spell is never "outgrown" (GUESS).
+std::vector<SkillXpEvent> SkillPlay_SpellHitEvents(DamageType element, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid);
+// (#3675) The local player's spell on creature `creature` (its index): Animals_HitEvent, and the Arcane XP for what it took.
+void SkillPlay_SpellHitCreature(int creature, const DamageEvent& e);
 // (#3433) (#3477) A landed ranged hit pays the launcher's skill: event "hit_<skill>", and "kill_<skill>" too when killed.
 // n = SkillPlay_MeleeXp(shotDamage, targetMaxHealth, speciesId, elite) - the species' real tier (Creature_Tier) and the elite flag, the same formula as melee -
 // x kFightHits x kHitShare for a hit, x kFightHits x (1 - kHitShare) for the kill; nothing when the item trains no skill.

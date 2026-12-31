@@ -44,7 +44,7 @@
 #  19. The workflow's numbers (tools/ci/check_rule_numbers.sh, #4510): protocol.md, sessions.md, the requester checklist,
 #      the allowlist and CLAUDE.md must state the numbers in docs/rules/limits.json; a mismatch is an error, a reworded
 #      sentence the check no longer finds is a warning. Always runs (well under a second).
-#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  20. Weights-pack shell self-tests (tools/ci/test_bundle_llm_pack.sh, tools/ci/test_fetch_weights.sh, tools/ci/test_build_pack.sh, #3213): the pack-bundling cmake validation and the weights fetch script's tests; STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
 #  21. Every line of tools/ci/known_gtest_failures.txt is "Suite.Test | #<issue> | [<owner>, until <YYYY-MM-DD>] <why>" with a
 #      parseable date (#5092): else an error; a date in the past is a warning. The filter script's own tests
 #      (tools/ci/gtest_filter.tests.sh) run too; STATIC_SKIP_SELFTESTS gates them like checks 13-16.
@@ -52,8 +52,15 @@
 #      them like checks 13-16. An error.
 #  23. The Linux Configure and Build commands of pr-checks.yml match ccache-warm.yml's (tools/ci/ccache_drift_check.sh,
 #      #5649): else an error (PR builds would miss the warmed ccache).
+#  24. The sanitizer split's own tests (tools/ci/sanitizer_run.tests.sh, tools/ci/sanitizer_workflow.tests.sh, #3589);
+#      STATIC_SKIP_SELFTESTS gates them like checks 13-16. An error.
+#  25. Every non-comment line of tools/ci/known_failures.txt points at an OPEN issue (tools/ci/known_open_issues.sh,
+#      #4793), except lines with a `baseline` bracket tag; a closed issue is an error only when the diff touches
+#      the file, else a warning. gh missing/
+#      unauthenticated or KNOWN_OPEN_ISSUES=0 skips with a note; its own tests run too, STATIC_SKIP_SELFTESTS-gated
+#      like checks 13-16.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 and 23). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 and 25). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -347,7 +354,8 @@ errors=$((errors + sim_hits))
 sum ""; sum "**Integer simulation files** ($(tr -d '\r' < "$SIMLIST" | grep -vc '^#\|^[[:space:]]*$') listed): $sim_hits float/libm use(s)"
 
 # ---- 8. (#2122) every known-failure line names its owner and an expiry, at most 7 days ahead ----
-# The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design). A line past its date is a
+# The note starts "[<owner>, until <YYYY-MM-DD>]" (or "until never": a baseline by design); extra bracket
+# tags after the date (e.g. ", baseline", #4793) are allowed. A line past its date is a
 # warning (its owner fixes it or renews it, at most 7 days ahead); a missing or malformed tag, or a date further out, is an
 # error. KNOWN_TODAY=<YYYY-MM-DD> overrides today (tests).
 # (#2469) The null-GL shards' lines (#2123) are in the same file, tagged "(nogl only)".
@@ -359,10 +367,10 @@ if [ -f "$KF" ]; then
         /^[[:space:]]*(#|$)/ { next }
         {
             note = $3; sub(/^[[:space:]]+/, "", note)
-            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)\]/) {
+            if (NF < 3 || note !~ /^\[(L&G|Water|UI\/UX|Progression|Space|Art|Tools|Coordinator), until ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|never)(,[^]]*)?\]/) {
                 printf "::error file=%s,line=%d::known failure line without \"[<owner>, until <YYYY-MM-DD>]\" at the start of its note (owners: L&G, Water, UI/UX, Progression, Space, Art, Tools, Coordinator; #2122)\n", kf, NR; bad++; next
             }
-            d = note; sub(/^\[[^,]*, until /, "", d); sub(/\].*/, "", d)
+            d = note; sub(/^\[[^,]*, until /, "", d); sub(/,.*/, "", d); sub(/\].*/, "", d)
             o = note; sub(/^\[/, "", o); sub(/,.*/, "", o)
             if (d == "never") { never++; next }
             if (d > latest) { printf "::error file=%s,line=%d::known failure expiry %s is more than 7 days ahead (latest %s, #2122)\n", kf, NR, d, latest; bad++; next }
@@ -566,7 +574,19 @@ if [ "$fw_rc" -ne 0 ]; then
     printf '%s\n' "$fw_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_weights.sh::fetch test /'
     errors=$((errors + 1))
 fi
-sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" | grep -c '^FAIL') failed"
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then fo_out="ok (skipped)"; fo_rc=0; else
+fo_out=$("$BASH" tools/ci/test_fetch_opus.sh 2>&1); fo_rc=$?
+fi
+if [ "$fo_rc" -ne 0 ]; then
+    printf '%s\n' "$fo_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_fetch_opus.sh::opus fetch test /'
+    errors=$((errors + 1))
+fi
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then bp_out="ok (skipped)"; bp_rc=0; else bp_out=$("$BASH" tools/ci/test_build_pack.sh 2>&1); bp_rc=$?; fi
+if [ "$bp_rc" -ne 0 ]; then
+    printf '%s\n' "$bp_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/test_build_pack.sh::build-pack test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**weights-pack self-tests (check 20):** bundle $(printf '%s\n' "$wp_out" | grep -c '^ok') ok, fetch $(printf '%s\n' "$fw_out" | grep -c '^ok') ok, opus $(printf '%s\n' "$fo_out" | grep -c '^ok') ok, build-pack $(printf '%s\n' "$bp_out" | grep -c '^ok') ok, $(printf '%s\n' "$wp_out" "$fw_out" "$fo_out" "$bp_out" | grep -c '^FAIL') failed"
 
 # ---- 21. (#5092) known gtest failures: "Suite.Test | #<issue> | [<owner>, until <date>] <why>", a parseable date ----
 # A past date is a warning (fix the test, drop the line or renew it), a malformed line an error. KNOWN_TODAY=<YYYY-MM-DD> overrides today.
@@ -614,6 +634,37 @@ if [ -f tools/ci/ccache_drift_check.sh ]; then # absent in the throwaway repos o
     printf '%s\n' "$cd_out" | grep -E '^(::|    )'
     [ "$cd_rc" -ne 0 ] && errors=$((errors + 1))
     sum ""; sum "**ccache build commands (check 23):** $(printf '%s\n' "$cd_out" | grep '^ccache_drift:' | sed 's/^ccache_drift: //')"
+fi
+
+# ---- 24. (#3589) the sanitizer split's own tests ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sr_out="ok (skipped)"; sr_rc=0; sw_out="ok (skipped)"; sw_rc=0; else
+sr_out=$("$BASH" tools/ci/sanitizer_run.tests.sh 2>&1); sr_rc=$?
+sw_out=$("$BASH" tools/ci/sanitizer_workflow.tests.sh 2>&1); sw_rc=$?
+fi
+if [ "$sr_rc" -ne 0 ]; then
+    printf '%s\n' "$sr_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/sanitizer_run.sh::sanitizer run test /'
+    errors=$((errors + 1))
+fi
+if [ "$sw_rc" -ne 0 ]; then
+    printf '%s\n' "$sw_out" | grep '^FAIL' | sed 's/^/::error file=.github\/workflows\/selfhosted.yml::sanitizer workflow test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**sanitizer tests (check 24):** run: $(printf '%s\n' "$sr_out" | grep -c '^ok') ok, $(printf '%s\n' "$sr_out" | grep -c '^FAIL') failed; workflow: $(printf '%s\n' "$sw_out" | grep -c '^FAIL') failed"
+
+# ---- 25. (#4793) known failures point at open issues ----
+# A closed issue is an error only when this diff touches known_failures.txt; without a base it is a warning.
+ko_touched=0
+if [ -n "$BASE" ] && git diff --name-only "$BASE" -- tools/ci/known_failures.txt 2>/dev/null | grep -q .; then ko_touched=1; fi
+ko_out=$("$BASH" tools/ci/known_open_issues.sh tools/ci/known_failures.txt "$ko_touched" 2>&1); ko_rc=$?
+printf '%s\n' "$ko_out" | grep -E '^::' || true
+sum ""; sum "**Known failure issues (check 25):** $(printf '%s\n' "$ko_out" | grep '^known_open_issues:' | sed 's/^known_open_issues: //')"
+[ "$ko_rc" -ne 0 ] && errors=$((errors + 1))
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then ko_t_out="ok (skipped)"; ko_t_rc=0; else
+ko_t_out=$("$BASH" tools/ci/known_open_issues.tests.sh 2>&1); ko_t_rc=$?
+fi
+if [ "$ko_t_rc" -ne 0 ]; then
+    printf '%s\n' "$ko_t_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/known_open_issues.sh::known open issues test /'
+    errors=$((errors + 1))
 fi
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi

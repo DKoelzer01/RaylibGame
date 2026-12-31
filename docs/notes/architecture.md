@@ -95,7 +95,7 @@ Subsystem notes moved out of CLAUDE.md (#1478). Read the entries for the code yo
   changes (SOI), it is carried with the body and mode it was recorded in; skipping that carry left it a frame of orbital
   motion behind (3 m hops at the moon).
 - Factory (#997): machines sleep when idle (`RAYLIBGAME_FACTORY_SLEEP=0` = off), distant factories run as a summary
-  sim (`RAYLIBGAME_FACTORY_SUMMARY=0` = off), worker threads <= 4 and <= half the cores (`RAYLIBGAME_FACTORY_WORKERS`).
+  sim (`RAYLIBGAME_FACTORY_SUMMARY=0` = off), worker threads <= 4 and <= half the cores (`RAYLIBGAME_FACTORY_WORKERS`). `RAYLIBGAME_FACTORY_TIMERS=1` logs tick phases, slow ticks and layout apply times (#4876).
 - Multiblocks in the factory (#1429 PR 4): controllers and hatches are factory machines. `Factory::Sync` sends each formed
   structure (`Multiblock_Members`: its hatches, its tier from `volts`) in the layout; a formed or unformed list resends it
   (it changes no part version). `MbStep` runs a structure's jobs (parallel recipes): inputs claimed and output room

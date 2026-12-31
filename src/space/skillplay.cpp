@@ -1,4 +1,5 @@
 #include "skillplay.h"
+#include "animals.h" // (#3675) the spell hit
 #include "../engine/factory.h"
 #include "combat.h"
 #include "projectiles.h" // (#3433) ProjSpawn: the shot the launcher's speed, crit and recover perks change
@@ -153,21 +154,48 @@ void SkillPlay_ApplyKeystoneHit(const SkillState& s, const std::string& heldItem
     }
 }
 
+namespace {
+    // (#3477) One hit's events for `skill`, in a fight worth `fight` in all (SkillPlay_MeleeXp x kFightHits).
+    std::vector<SkillXpEvent> FightEvents(const std::string& skill, double fight, float targetMaxHealth, bool killed, float dealt, float healthBefore, double* paid, int element) {
+        std::vector<SkillXpEvent> out;
+        double frac = 1.0;
+        if (dealt >= 0.0f && healthBefore >= 0.0f && targetMaxHealth > 0.0f) frac = std::clamp((double)std::min(dealt, healthBefore) / targetMaxHealth, 0.0, 1.0); // overkill does not count
+        double share = frac * kHitShare;
+        if (paid) { share = std::min(share, std::max(0.0, kHitShare - *paid)); *paid += share; } // a healer cannot be farmed past the hit share
+        if (share > 0.0) out.push_back({ "hit_" + skill, fight * share, element });
+        if (killed) out.push_back({ "kill_" + skill, fight * (1.0 - kHitShare), element }); // melee too now
+        return out;
+    }
+}
+
 // (#3433) (#3477) The XP events of one landed hit, in order: melee and ranged both pay the hit; both pay the kill too when it took
 // the last health. A whole fight pays SkillPlay_MeleeXp x kFightHits: kHitShare of it in hits (the hit's damage share of the
 // creature's max health, capped by `paid` across the fight's hits), the rest in the kill. Nothing when the item trains no skill.
 std::vector<SkillXpEvent> SkillPlay_HitEvents(bool ranged, const std::string& item, float damage, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
-    std::vector<SkillXpEvent> out;
     const std::string skill = ranged ? Skills_RangedSkill(item) : Skills_WeaponSkill(item);
-    if (skill.empty()) return out;
+    if (skill.empty()) return {};
     const double fight = SkillPlay_MeleeXp(damage, targetMaxHealth, speciesId, elite) * kFightHits; // (#3355) melee and ranged share the XP formula
-    double frac = 1.0;
-    if (dealt >= 0.0f && healthBefore >= 0.0f && targetMaxHealth > 0.0f) frac = std::clamp((double)std::min(dealt, healthBefore) / targetMaxHealth, 0.0, 1.0); // overkill does not count
-    double share = frac * kHitShare;
-    if (paid) { share = std::min(share, std::max(0.0, kHitShare - *paid)); *paid += share; } // a healer cannot be farmed past the hit share
-    if (share > 0.0) out.push_back({ "hit_" + skill, fight * share });
-    if (killed) out.push_back({ "kill_" + skill, fight * (1.0 - kHitShare) }); // melee too now
-    return out;
+    return FightEvents(skill, fight, targetMaxHealth, killed, dealt, healthBefore, paid, -1);
+}
+
+std::vector<SkillXpEvent> SkillPlay_SpellHitEvents(DamageType element, float targetMaxHealth, bool killed, const std::string& speciesId, bool elite, float dealt, float healthBefore, double* paid) {
+    const double fight = SkillPlay_MeleeXp(0.0f, targetMaxHealth, speciesId, elite) * kFightHits; // damage 0: the lowest gear tier, so no penalty
+    return FightEvents("arcane", fight, targetMaxHealth, killed, dealt, healthBefore, paid, (int)element);
+}
+
+void SkillPlay_SpellHitCreature(int creature, const DamageEvent& e) {
+    // (#3355) read before the hit: after a kill the creature is gone.
+    const std::string speciesId = Animals_SpeciesOf(creature).first;
+    const bool elite = Animals_EliteOf(creature) != 0;
+    const float hpBefore = Animals_HealthOf(creature);
+    double paid = Animals_XpPaidOf(creature);
+    float maxHp = 0.0f, walk = 0.0f, run = 0.0f;
+    Animals_SpeciesStats(speciesId, maxHp, walk, run);
+    float dealt = 0.0f;
+    const bool fell = Animals_HitEvent(creature, e, &dealt);
+    for (const SkillXpEvent& ev : SkillPlay_SpellHitEvents(e.type, maxHp, fell, speciesId, elite, dealt, hpBefore, &paid))
+        if (gSkillEvent) gSkillEvent(ev.event.c_str(), ev.n, Vector3{});
+    if (!fell) Animals_SetXpPaid(creature, paid);
 }
 
 void SkillPlay_MeleeHitXp(const std::string& heldItem, float baseDamage, float targetMaxHealth, const std::string& speciesId, bool elite, bool killed, float dealt, float healthBefore, double* paid) {
@@ -277,6 +305,23 @@ struct SkillEventRecorder {
     }
     ~SkillEventRecorder() { gSkillEvent = old; }
 };
+}
+
+TEST(SkillPlaySpell, HitAndKillPayArcaneAndKeepTheElement) { // (#3675)
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_EQ(Skills_Find("arcane")->group, "combat");
+    double paid = 0.0;
+    const std::vector<SkillXpEvent> ev = SkillPlay_SpellHitEvents(DamageType::Heat, 40.0f, true, "", false, 40.0f, 40.0f, &paid);
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0].event, "hit_arcane");
+    EXPECT_EQ(ev[1].event, "kill_arcane");
+    EXPECT_NEAR(ev[0].n + ev[1].n, SkillPlay_MeleeXp(9.0f, 40.0f) * kFightHits, 1e-9) << "a whole fight pays what a sword's does";
+    EXPECT_EQ(ev[0].element, (int)DamageType::Heat);
+    EXPECT_EQ(ev[1].element, (int)DamageType::Heat);
+    SkillState s;
+    for (const SkillXpEvent& e : ev) Skills_Event(s, e.event, e.n);
+    EXPECT_GT(s.xp["arcane"], 0.0);
+    EXPECT_TRUE(SkillPlay_SpellHitEvents(DamageType::Cold, 40.0f, false, "", false, 20.0f, 40.0f, &paid).empty()) << "a healed creature pays no hit twice";
 }
 
 TEST(SkillPlayRanged, HitPaysTheLaunchersSkill) {

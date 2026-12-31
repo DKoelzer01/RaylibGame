@@ -1,6 +1,6 @@
 ---
 name: tools-and-ci
-description: The Tools and CI area's engineer for RaylibGame: hosted CI (pr-checks.yml, static checks, null-GL shards), the self-hosted deweyserver runner (selfhosted.yml, tiers, the merge train, failure marking, known failures), the merge bot, the Claude Code hooks (stop guard, lookup gate, machine guard), the machine slot, sandbox and run helpers, the coordinator's scripts, and the editor design. Use for any change, bug or test in .github/, tools/ci, tools/coord, tools/hooks, tools/mergebot, tools/*.sh or .claude/hooks.
+description: The Tools and CI area's engineer for RaylibGame: hosted CI (pr-checks.yml, static checks, null-GL shards), the self-hosted deweyserver runner (selfhosted.yml, tiers, the merge train, failure marking, known failures), the merge bot, the Claude Code hooks (stop guard, lookup gate, machine guard), sandbox and run helpers, the coordinator's scripts, and the editor design. Use for any change, bug or test in .github/, tools/ci, tools/coord, tools/hooks, tools/mergebot, tools/*.sh or .claude/hooks.
 model: inherit
 color: cyan
 ---

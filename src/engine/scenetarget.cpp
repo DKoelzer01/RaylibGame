@@ -8,6 +8,7 @@
 #include "envflag.h"
 #include "taa.h"
 #include "scene.h" // HotShader (the TAA resolve shader reloads from resources/post)
+#include "shadercheck.h"
 #include <raymath.h> // MatrixToFloatV
 
 #include "external/glad.h"
@@ -840,6 +841,20 @@ void main() {
         S.ok = Create(sw, sh);
         return S.ok;
     }
+}
+
+// --check-shaders: the embedded shaders above, as the compile/link calls made them.
+std::vector<ShaderCheck_Unit> SceneTarget_EmbeddedShaders() {
+    return {
+        { "scenetarget:copy", kVs, kFs },
+        { "scenetarget:fxaa", kVs, kFsFxaa },
+        { "scenetarget:upscale", kVs, kFsUpscale },
+        { "scenetarget:hdr", kVs, kFsHdr },
+        { "scenetarget:down", kVs, kFsDown },
+        { "scenetarget:up", kVs, kFsUp },
+        { "scenetarget:hiz", "", kCsHiZ, true },
+        { "scenetarget:exposure", "", kCsExposure, true },
+    };
 }
 
 void TaaJitterToOutputPixels(float jx, float jy, int renderW, int renderH, int outW, int outH, float& ox, float& oy) {

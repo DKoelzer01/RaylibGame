@@ -33,6 +33,7 @@ void VoiceRuntime_SetPositionFn(VoicePosFn fn); // playerId -> world position; f
 void VoiceRuntime_Update(float dt, Vector3 listenerPos);
 void VoiceRuntime_OnPacket(int playerId, unsigned int seq, const unsigned char* bytes, int len);
 void VoiceRuntime_DropPlayer(int playerId); // frees the source and the buffered audio now (mute)
+void VoiceRuntime_SetPlayerGain(int playerId, float gain); // 0..1; back to 1 when the slot is freed
 // Tests: Init without the codec, with a fake PCM API and decoder.
 void VoiceRuntime_InitForTest(const VoiceRuntimePcmApi& api, VoiceDecodeFn decode);
 int VoiceRuntime_SourceOf(int playerId); // -1: none (tests / debug)

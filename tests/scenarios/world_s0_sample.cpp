@@ -36,6 +36,8 @@ int Differ(const s0terrain::Table& part, const s0terrain::Table& whole) {
             const size_t q = (size_t)j * part.nx + i, w = (size_t)wj * whole.nx + wi;
             bool same = part.bedUm[q] == whole.bedUm[w] && part.riverUm[q] == whole.riverUm[w] && part.lakeUm[q] == whole.lakeUm[w];
             for (int k = 0; same && k < part.nz; ++k) same = part.rock.solid(i, j, k) == whole.rock.solid(wi, wj, k);
+            const s0terrain::RiverColumn &a = part.river[q], &b = whole.river[w];
+            same = same && a.east == b.east && a.north == b.north && a.widthM == b.widthM && a.depthM == b.depthM && a.slope == b.slope;
             differ += !same;
         }
     return differ;
@@ -68,6 +70,41 @@ int64_t Run(const s0terrain::Table& t, int ticks) {
     h.evaluate();
     for (int k = 0; k < ticks; ++k) h.tick();
     return h.massErrorUm();
+}
+
+// Columns whose river facts are not RiverNetwork::nearest's (natural water, within the half width, no lake water).
+// facts: how many columns have them.
+int FactsOff(const RiverNetwork& net, const s0terrain::Table& t, float radius, int& facts) {
+    const RiverNetwork::NaturalScope natural;
+    int off = 0;
+    facts = 0;
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) {
+            const Vector3 d = t.columnDir(i, j, radius);
+            float level, outside;
+            const bool lake = net.lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin;
+            const RiverNetwork::Hit hit = net.nearest(d, 60.0f);
+            const bool in = !lake && hit.found && hit.dist <= hit.halfWidth;
+            const s0terrain::RiverColumn& rc = t.river[(size_t)j * t.nx + i];
+            facts += rc.widthM > 0.0f;
+            if (!in) { off += rc.widthM != 0.0f || rc.depthM != 0.0f || rc.slope != 0.0f || rc.east != 0.0f || rc.north != 0.0f; continue; }
+            off += rc.widthM != 2.0f * hit.halfWidth || rc.depthM != hit.depth || rc.slope != hit.slope
+                   || rc.east != Vector3DotProduct(hit.down, t.east) || rc.north != Vector3DotProduct(hit.down, t.north);
+        }
+    return off;
+}
+
+// FNV-1a over everything of the table's ground and water: a change that must leave it alone prints the same number.
+std::string GroundHash(const s0terrain::Table& t) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* p, size_t n) { for (size_t i = 0; i < n; ++i) { h ^= ((const unsigned char*)p)[i]; h *= 1099511628211ull; } };
+    auto all = [&](const auto& v) { if (!v.empty()) mix(v.data(), v.size() * sizeof v[0]); };
+    mix(&t.nx, sizeof t.nx); mix(&t.ny, sizeof t.ny); mix(&t.nz, sizeof t.nz); mix(&t.floorM, sizeof t.floorM);
+    all(t.rock.rock); all(t.bedUm); all(t.groundUm); all(t.riverUm); all(t.lakeUm); all(t.sourceMm3s);
+    for (int j = 0; j < t.ny; ++j)
+        for (int i = 0; i < t.nx; ++i) { const int64_t bed = t.rock.bedUm(i, j); mix(&bed, sizeof bed); }
+    mix(&t.filledColumns, sizeof t.filledColumns); mix(&t.walledColumns, sizeof t.walledColumns);
+    return std::to_string(h);
 }
 
 } // namespace
@@ -103,6 +140,13 @@ SCENARIO("world/s0-sample") {
         }
         c.check("the river flows in and out", in >= 1 && out >= 1 && river.dischargeMm3s > 0, std::to_string(in) + " in, " + std::to_string(out) + " out");
         c.check("no hole under the bed", HolesUnderBed(river) == 0);
+        c.note("ground hash, river 128x128: " + GroundHash(river));
+        {
+            int facts = 0;
+            const int off = FactsOff(*net, river, R, facts);
+            c.metric("river columns with facts", (float)facts);
+            c.check("river facts match the network", facts > 0 && off == 0, std::to_string(off) + " off, " + std::to_string(facts) + " with facts");
+        }
         c.metric("discharge (m^3/s)", (float)((double)river.dischargeMm3s * 1e-9));
         c.metric("walled edge columns", (float)river.walledColumns);
         c.check("river: the rock stands at the bed", BedsOff(river) == 0, std::to_string(BedsOff(river)));
@@ -154,7 +198,21 @@ SCENARIO("world/s0-sample") {
             const TerrainEdit pit{ Vector3Scale(river.columnDir(i, 20, R), R + BedM(river, i, 20)), 3.0f, -1.0f, true };
             b.apply(pit, f);
             s0terrain::Table edited;
-            if (c.check("the edited rectangle samples", sample(spot, 128, b.finish().get(), edited), why)) {
+            const auto edits = b.finish();
+            if (c.check("the edited rectangle samples", sample(spot, 128, edits.get(), edited), why)) {
+                s0terrain::Rect r = s0terrain::Centred(spot, 128, 128);
+                r.countVoids = true;
+                // the rows on the caller alone: the same table as on the pool (SampleGround: AddRivers walls edge columns)
+                s0terrain::Table one, many;
+                const bool ok = s0terrain::SampleGround(f, edits.get(), r, one, &why, nullptr, 1)
+                                && s0terrain::SampleGround(f, edits.get(), r, many, &why);
+                int cells = 0;
+                for (int k = 0; ok && one.nz == many.nz && k < one.nz; ++k)
+                    for (int y = 0; y < one.ny; ++y)
+                        for (int x = 0; x < one.nx; ++x) cells += one.rock.solid(x, y, k) != many.rock.solid(x, y, k);
+                c.check("one thread gives the same table", ok && one.floorM == many.floorM && one.nz == many.nz && cells == 0
+                        && one.bedUm == many.bedUm && one.riverUm == many.riverUm && one.lakeUm == many.lakeUm
+                        && one.filledColumns == many.filledColumns, std::to_string(cells) + " cells differ");
                 const float roofBed = BedM(edited, i, j), pitBed = BedM(edited, i, 20), was = BedM(river, i, 20);
                 const int lid = edited.rock.lidK(i, j);
                 c.check("a built roof is not the bed", fabsf(roofBed - bed) <= 1.0f && lid < edited.nz, "bed " + std::to_string(roofBed - bed) + " m, lid layer " + std::to_string(lid));
@@ -287,6 +345,28 @@ SCENARIO("world/s0-sample") {
             const double t2 = GetTime(); // wall-clock: a metric
             s0terrain::SampleGround(f, nullptr, east, one, &why);
             c.metric("one 64x64 chunk fill (ms)", (float)(1000.0 * (GetTime() - t2)), "ms"); // wall-clock: a metric
+            c.note("ground hash, chunk 64x64: " + GroundHash(one));
+            {
+                // What the facts add to that chunk: the second lakeAt and nearest() on its source columns, on one thread.
+                const RiverNetwork::NaturalScope natural;
+                std::vector<Vector3> wetDirs;
+                for (int j = 0; j < one.ny; ++j)
+                    for (int i = 0; i < one.nx; ++i)
+                        if (f.waterSourceAt(one.columnDir(i, j, R)).kind) wetDirs.push_back(one.columnDir(i, j, R));
+                float sum = 0.0f;
+                const double t4 = GetTime(); // wall-clock: a metric
+                for (const Vector3& d : wetDirs) {
+                    float level, outside;
+                    if (net->lakeAt(d, level, outside) && outside < RiverNetwork::kLakeMargin) continue;
+                    sum += net->nearest(d, 60.0f).halfWidth;
+                }
+                const double ms = 1000.0 * (GetTime() - t4); // wall-clock: a metric
+                c.metric("river facts, one thread (ms)", (float)ms, "ms");
+                c.note("river facts queried on " + std::to_string(wetDirs.size()) + " of 4096 columns (half widths sum " + std::to_string(sum) + ")");
+                int facts = 0;
+                const int off = FactsOff(*net, one, R, facts);
+                c.check("chunk facts match the network", off == 0, std::to_string(off) + " off, " + std::to_string(facts) + " with facts");
+            }
             TerrainDeltasBuilder db{ TerrainDeltas{} };
             TerrainEdit dent{ Vector3Scale(one.columnDir(32, 32, R), R + BedM(one, 32, 32)), 3.0f, -1.0f, true };
             db.apply(dent, f);
@@ -330,6 +410,7 @@ SCENARIO("world/s0-sample") {
                 for (int32_t v : lake.lakeUm) wet += v > 0;
                 c.metric("lake columns of 4096", (float)wet);
                 c.check("the lake is filled", wet > 0);
+                c.note("ground hash, lake 64x64: " + GroundHash(lake));
                 c.check("lake: no hole under the bed", HolesUnderBed(lake) == 0);
                 const int64_t e = Run(lake, 100);
                 c.check("lake: exact mass", e == 0, std::to_string(e));

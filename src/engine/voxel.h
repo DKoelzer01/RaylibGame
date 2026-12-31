@@ -9,6 +9,7 @@
 #include <random>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <mutex>
 #include <atomic>
 #include <cstdlib>
@@ -99,9 +100,17 @@ inline bool gSpawnPond = false;
 inline bool gErosionPrototype = true; // erosion-baked terrain by default (user 2026-11-15, #362); RAYLIBGAME_EROSION=0: the old noise terrain
 // The 3D surface band (cliffs, overhangs: terrain3D). Off while the erosion bake is being tested (user, 2026-11-13: keep
 // it out of the erosion comparisons); RAYLIBGAME_3D=1 turns it back on.
-inline bool gTerrain3D = true;
+inline bool gTerrain3D = false;
 inline bool gGullies = true; // erosion-filter gullies on the baked height (#357); RAYLIBGAME_GULLIES=0 for A/B
 inline bool gCliffFaces = true; // one face per steep resistant layer (#588, Plan 9 step 5); RAYLIBGAME_CLIFF_FACES=0 for A/B
+// (#3678) cliffFace also reads the bake's cliff-band field.
+// Off until the user has seen pictures: RAYLIBGAME_CLIFF_FIELD=1 (=0 also skips the bake's pass, #2527).
+inline bool gCliffField = false;
+// The switch changes the ground, so host and client must match: a host with it on adds this line to the Welcome's
+// worldgen text (WorldGenParams_FromText skips it).
+constexpr const char* kCliffFieldJoinLine = "cliffField 1\n";
+// What a joining player reads when the host's text and this game's switch differ; "" when they agree.
+std::string CliffField_JoinRefusal(const std::string& worldgen, bool on);
 inline bool gTerrainAO = true; // per-vertex ambient occlusion in chunk meshing (#132); RAYLIBGAME_AO=0 for A/B
 inline bool gSkyProbes = true; // sky light under overhangs from short rays (#369); RAYLIBGAME_SKY_PROBES=0 for A/B
 // (#4881) Water and part meshing probes Minimal's sun flags only once Minimal has been asked for (RAYLIBGAME_SHADOWS_MINIMAL=1
@@ -229,6 +238,9 @@ public:
     float minElevation, maxElevation; // the surface stays inside [radius + min, radius + max]
     WorldGenParams gen;           // the world's generation parameters (#504): defaults = the terrain as before
     uint32_t caveEpoch = 0;       // #1055: unique per field and land (renewed by setGenParams / setSandbox): part of the cave cells' key
+    // (#5842) The key of every cache of this field's land kept outside it (never 0). Not the field's address: the next
+    // world's field can land on a freed one's, and read its entries.
+    uint64_t cacheVer() const { return (uint64_t)caveEpoch * 2u + (caveBaked() ? 1u : 0u); }
     bool caveBaked() const;       // #1055: whether the erosion bake is visible here (part of the cave cells' key)
     uint64_t erosionHash() const; // #1882: the bake's hash (PlanetErosion::hash), 0 without a bake (worldgen/metrics)
     float strataHeightScale() const; // #587: metres per simulation height (PlanetErosion::heightScale), 1.0 without a bake (strata walks at final heights)
@@ -269,6 +281,9 @@ public:
     // (#2524) The bake's own ground under a river's levels: the baked height with the biomes' regional shift, without the
     // gullies, the cliff faces, the 2.5 m detail noise and the dunes. The network's levels are held under it.
     float riverBakeGround(Vector3 dir) const;
+    // (#6436) The ground's curve over a height from the bake: heights over the knee (maxElevation - 265 m) are squeezed into
+    // the 200 m above it. land() and every water level read from the bake go through this.
+    float squeezeHeight(float h) const;
     // The generated water's level for the chunk water lattice (#609): waterElevation, plus a narrow stream's level out to
     // about half a lattice step beside it where the ground stands over the water (the terrain hides it there), so a
     // lattice of nodes 4 samples apart does not miss a stream narrower than its spacing.
@@ -438,6 +453,19 @@ public:
     float rockFeature(Vector3 p, float d, float surface, float footprint) const;
     // (#4835) Stone size classes near the surface: metres inside the nearest stone (< 0 outside).
     float stoneField(Vector3 p, float d, float surface, float footprint) const;
+    // (#5829) Tors, boulders and stones keep clear of building footprints, which the game layer knows. The hook: metres
+    // along the ground from dir to the nearest footprint's edge (<= 0 inside it; >= 1e8: none). It looks at every footprint
+    // within `reach` m. Called from the mesh workers: thread-safe and a pure function of (this field, dir).
+    using ClearHook = std::function<float(const PlanetField&, Vector3 dir, float reach)>;
+    ClearHook clearHook; // copied from the default at construction, as oreHook
+    static void SetDefaultClearHook(ClearHook h);
+    float rockClearance(Vector3 dir, float reach = 0.0f) const; // 1e9 without a hook or inside a RawRocks scope
+    // Whether clearing rock can change a sample of this block (the GPU port has no footprints: such a block goes to the CPU).
+    bool blockRocksCleared(Vector3 origin, float stride, int S, float footprint, const std::vector<float>& heights) const;
+    static inline thread_local int tRawRocks = 0;
+    // This thread sees the rock scatter without clearings while one lives (the spawn search, cave mouths, the clearings'
+    // own site search, GPU comparisons).
+    struct RawRocks { RawRocks() { ++tRawRocks; } ~RawRocks() { --tRawRocks; } };
     // 3D terrain: metres the surface is raised (+) or carved (-) here by the 3D noise band (0 outside it).
     struct Column3D { float mask = 0.0f, f = 0.0f, wet = 0.0f, river = 0.0f; }; // river (#1438): riverChannel, 1 in a river channel and its bank, fading to 0; // the 3D band's per-column strength (Plan 5 C). (The cliff lip over a column went with the terraces, #543.) // wet (#971): caveWetColumn, the cave roofs' keeper
     // With the height-map elevation and 3D-band column at p already known (gridSurface, from the chunk's block grid):
@@ -447,8 +475,8 @@ public:
     // (#971) 0..1: a wet lowland (swamp, or a river's floodplain), where cave roofs never collapse into trenches (#549's mouths
     // stay closed). Once per height-map grid node (cached with the column) and for single samples in a mouth region only.
     float caveWetColumn(Vector3 dir, float elev) const;
-    // (#1438) 1 in a river's channel and 3 m beyond its edge, fading to 0 by 15 m: the density's detail noise and rock features
-    // fade out there, so they don't refill the channel over its water (rivers seen as dry sand).
+    // (#1438) 1 in a river's channel and 3 m beyond its edge, fading to 0 by 15 m: the density's detail noise, rock features
+    // and stones (#6097) fade out there, so they don't refill the channel over its water (rivers seen as dry sand).
     float riverChannel(Vector3 dir) const;
     // (#615 step 1) All the caves in one place: metres from p to the nearest cave wall (< 0 inside a cave; 1e9 where no cave
     // reaches). densityNear carves where it is under its meshing reach; terrain.glsl's caveDistance is the same, bit-exact.
@@ -538,12 +566,19 @@ public:
     static bool LakeRiver();
     static void SetLakeRiver(bool on);
     float testBakeInputHeight(Vector3 dir, float footprint) const { tBakeInput = true; const float h = land(dir, footprint).h; tBakeInput = false; return h; } // (#1905 tests) the erosion bake's input
+    const PlanetErosion* testErosion() const { return erosion(); } // (#2516 tests) the bake, for its hash and key
     float testRiverRockCut() const { return riverParams().rockCut; } // (#3678 step 1 tests) the built network's setting
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
     // (#5655) The same without the caves, rubble and floating islands: the ground S0 sees (s0terrain::Sample).
     float densityNoCaves(Vector3 p, float d, float elev, const Column3D* col) const { return densityNear(p, d, radius + elev, 0.0f, col, false); }
+    // (#6353) The same on the surface and columns the mesh is made from (pointSurface), for S0's dug columns.
+    float densityOnMesh(Vector3 p, float d, bool caves) const {
+        float surface; Column3D col;
+        const float fp = pointSurface(p, surface, col);
+        return densityNear(p, d, surface, fp, &col, caves);
+    }
 private:
     std::shared_ptr<RiverState> riverState;
     unsigned int riverSeed = 0;
@@ -551,11 +586,18 @@ private:
     std::vector<int> moonOreKinds; // (#1276) bodyResources resolved to ores.txt kinds; rebuilt by setBodyResources
     float densityNear(Vector3 p, float d, float surface, float footprint, const Column3D* col = nullptr, bool caves = true) const; // after the height map
     struct Land { float h, c, mountain, valley, valleyWeight, detail, stream, ridge; float relief = 0.0f; }; // relief: what the gullies and cliff faces added to the bake (#547: rivers keep to the bake's own floor)
-    Land land(Vector3 dir, float footprint) const;     // the height map before rivers and ponds
+    Land land(Vector3 dir, float footprint) const; // the height map before rivers and ponds
     struct Pond { bool exists; Vector3 dir; float r, level, depth; float shore[16]; float reach; }; // shore: radii (m) at 16 diamond-angle directions (#2526); reach: the largest
     Pond pondOfCell(int cx, int cy, int cz) const;       // deterministic per cell (cached per thread)
     // A bake pond through the terrain's rules (#360): reason 0 kept, 1 by a lake or river, 2 level too low, 3 bowl depth.
     Pond bakePond(int index, int& reason) const;
+    // The same against a given network (the open-water pass asks while rivers() is still building it, #6398).
+    Pond stillPondOn(const RiverNetwork* net, int index, int& reason) const;
+    const std::unordered_map<uint64_t, int>& pondCells() const; // pond cell -> the bake pond that holds it
+    // elevation() on the given network. allPonds: the ponds near dir (pondOfCell); else onlyPond decides: that pond
+    // alone, or none (#6398: pondOfCell needs the finished network).
+    float elevationOn(const RiverNetwork* netAll, const DevRiver* dev, Vector3 dir, float footprint, bool coarseRivers, bool allPonds, const Pond* onlyPond) const;
+    float pondLevel(int index) const; // (#6436) bake pond's level, squeezed as the ground is
     Pond stillPond(int index, int& reason) const; // the #2526 rule: shore fitted once on the bake's ground
     float pondShore(const Pond& p, Vector3 dir) const; // the pond's shore radius (m) toward dir (#2526)
     float riverWeight(const Land& l) const;

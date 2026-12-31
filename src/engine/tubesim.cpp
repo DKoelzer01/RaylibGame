@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <queue>
 
 namespace {
 const int64_t kInf = ((int64_t)1 << 60);
@@ -16,25 +17,21 @@ bool Passable(const std::vector<TubeLine>& lines, int node, int item) {
 std::vector<int64_t> Distances(const std::vector<TubeLine>& lines, int start, int item) {
     const int n = (int)lines.size();
     std::vector<int64_t> dist(n, kInf);
-    std::vector<bool> visited(n, false);
     if (start < 0 || start >= n) return dist;
     dist[start] = 0;
-    for (int step = 0; step < n; ++step) {
-        int best = -1;
-        int64_t bestDist = kInf;
-        for (int i = 0; i < n; ++i) {
-            if (!visited[i] && dist[i] < bestDist) {
-                best = i;
-                bestDist = dist[i];
-            }
-        }
-        if (best < 0) break;
-        visited[best] = true;
-        for (const TubeOut& out : lines[best].outs) {
+    // (#3814) A heap, not a scan of every line: a client replays these searches (out.pos <= length, so no step is negative).
+    typedef std::pair<int64_t, int> At;
+    std::priority_queue<At, std::vector<At>, std::greater<At>> open;
+    open.push({ 0, start });
+    while (!open.empty()) {
+        const auto [d, i] = open.top();
+        open.pop();
+        if (d > dist[i]) continue;
+        for (const TubeOut& out : lines[i].outs) {
             const int next = out.line;
             if (!Passable(lines, next, item)) continue;
-            const int64_t alt = dist[best] + lines[next].length - out.pos;
-            if (alt < dist[next]) dist[next] = alt;
+            const int64_t alt = d + lines[next].length - out.pos;
+            if (alt < dist[next]) { dist[next] = alt; open.push({ alt, next }); }
         }
     }
     return dist;

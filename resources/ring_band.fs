@@ -14,10 +14,17 @@ uniform vec4 ringCentre;   // render-space centre, inner radius of the drawn ban
 uniform float outerRadius;
 uniform vec2 coreRadii;    // the rock band
 uniform float seed;
+uniform float airVeil;     // (#6614) 0..1, CPU-side BandAirVeil
 
 out vec4 finalColor;
 
-float hash(float x) { return fract(sin(x * 127.1 + seed * 311.7) * 43758.5453); }
+// (#6038) An integer hash, the same on every GPU. x and seed are whole numbers.
+float hash(float x)
+{
+    uint h = uint(int(floor(x))) * 73856093u ^ uint(int(seed)) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(float x) { return mix(hash(floor(x)), hash(floor(x) + 1.0), smoothstep(0.0, 1.0, fract(x))); }
 
 void main()
@@ -40,6 +47,8 @@ void main()
     vec3 v = (fragPosition - viewPos) / max(dist, 1.0);
     float grazing = 1.0 / max(abs(v.y), 0.08);
     float alpha = clamp(density * 0.22 * grazing, 0.0, 0.9) * fade;
+    // (#6614) The star rule: fade by the air in front of it (density * day, as airVeil).
+    alpha *= 1.0 - 0.9 * airVeil;
     if (alpha < 0.003) discard;
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {

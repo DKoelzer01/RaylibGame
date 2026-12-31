@@ -47,6 +47,8 @@ static thread_local JobTag tNextTag = JobTag::Other;
 void JobSystem::tagNext(JobTag t) { tNextTag = t; }
 static thread_local bool tBackgroundJob = false; // set per job by workerLoop
 bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
+JobSystem::BackgroundScope::BackgroundScope() : was(tBackgroundJob) { tBackgroundJob = true; }
+JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
@@ -252,6 +254,14 @@ TEST(JobSystem, CpuThreadsCapsWorkerCount) {
 #endif
 }
 
+TEST(CpuThreads, ReadsACgroupCpuQuota) { // (#2824)
+    EXPECT_EQ(CpuQuotaCpus("600000 100000\n"), 6);
+    EXPECT_EQ(CpuQuotaCpus("150000 100000"), 2) << "a part of a CPU rounds up";
+    EXPECT_EQ(CpuQuotaCpus("50000 100000"), 1);
+    EXPECT_EQ(CpuQuotaCpus("max 100000"), 0) << "no limit";
+    EXPECT_EQ(CpuQuotaCpus(""), 0) << "no cgroup file";
+}
+
 // (#4089 follow-up) The play loading budget scale is pure: pin the values main.cpp multiplies into
 // the 20 s / 90 s budgets.
 TEST(LoadBudgetScale, ScalesWithTheCpuCap) {
@@ -272,6 +282,28 @@ TEST(LoadBudgetScale, KeepsTheRingBudgetAfterTheRingCompletes) {
     EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, true, 16), 90.0);
     EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 4), 40.0); // a spawn or teleport with no ring
     EXPECT_DOUBLE_EQ(PlayLoadBudgetS(false, false, 16), 20.0);
+}
+
+// (#3123) RAYLIBGAME_CPU_AFFINITY expands in input order, preserving duplicates and unsorted input.
+TEST(CpuAffinity, ParsesRangesAndCommas) {
+    std::vector<int> out;
+    EXPECT_TRUE(ParseCpuList("0-3", &out));
+    EXPECT_EQ(out, (std::vector<int>{0, 1, 2, 3}));
+    EXPECT_TRUE(ParseCpuList("0,2,4,6", &out));
+    EXPECT_EQ(out, (std::vector<int>{0, 2, 4, 6}));
+    EXPECT_TRUE(ParseCpuList("2-2", &out));
+    EXPECT_EQ(out, (std::vector<int>{2}));
+    EXPECT_TRUE(ParseCpuList("1,3-4,7", &out));
+    EXPECT_EQ(out, (std::vector<int>{1, 3, 4, 7}));
+}
+
+// (#3123) Bad affinity text leaves the caller's previous list untouched.
+TEST(CpuAffinity, RejectsBadInput) {
+    for (const char* bad : {"", "0,,1", ",0", "0,", "3-1", "a", "1-", "-2", "1-2-3", "0 1", "2147483648", "1024", "0-2000000000", "0,5000", "2147483647"}) {
+        std::vector<int> out{9};
+        EXPECT_FALSE(ParseCpuList(bad, &out)) << bad;
+        EXPECT_EQ(out, (std::vector<int>{9})) << bad;
+    }
 }
 
 // (#4089) cap-4 regression guard: the pool RAYLIBGAME_CPU_THREADS=4 makes is 3 workers and the

@@ -1,5 +1,5 @@
 // world/s0-spot (#5655 step 2): the S0 water test spot's terrain side, on the seed 42 home planet with
-// RAYLIBGAME_WATER_S0=1: the fall is there, no cave within 5 m of the box, no shaft or roof in it, the lake at its foot is about 10 m
+// RAYLIBGAME_WATER_S0_SPOT=1: the fall is there, no cave within 5 m of the box, no shaft or roof in it, the lake at its foot is about 10 m
 // deep and closed but for its outlet, a walkable shore leads round it, and swe::Hybrid takes the table and keeps its mass.
 // Field queries and the sim only: no chunks needed.
 // Two long parts run only when asked for: S0_SOAK_MIN=<sim minutes> ticks the lake with its fall that long (mass exact,
@@ -85,7 +85,7 @@ uint64_t SpotHash(const s0terrain::Spot& sp) {
 SCENARIO("world/s0-spot") {
     s.tags = { "world", "water", "terrain" };
     s.world = ScenarioWorld::Planet;
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0_SPOT", "1" } };
     const char* soakEnv = getenv("S0_SOAK_MIN");
     const double soakMin = soakEnv ? atof(soakEnv) : 0.0;
     const bool look = getenv("S0_LOOK") != nullptr;

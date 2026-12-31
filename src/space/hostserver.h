@@ -31,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct ConduitRun;
 struct TerrainEdit;
 struct Part;
 struct NetMessage;
@@ -64,6 +65,8 @@ struct CacheGear;
 std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener);
 void Host_CacheDeliver(const std::vector<CacheGear>& shares);
 bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+// (#3675) A joined player's spell on a creature: Host_HitCreature, and the Arcane XP goes to their SkillState.
+void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e);
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
 // the hit, their shot perks and the XP events of the hit.
 void Host_RemoteShotHit(uint32_t session, int creature, const DamageEvent& e, const std::string& launcher, float shotDamage);
@@ -117,6 +120,7 @@ bool Host_SaveOnShutdown(Scene& world);               // before the scene goes a
 void Host_Stop();                                     // tells every client the server closed
 bool Host_Listening();
 void Host_BroadcastTubeFilter(const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter); // (#1695) a host's own player set it
+void Host_BroadcastBelt(const Planetoid& body, const Plot& plot, const ConduitRun& run, bool removed); // (#5877) a host's own player laid or took up a belt or tube
 int Host_Joins();                                     // joins accepted so far
 int Host_Autosaves();                                 // autosaves written so far
 int Host_OnlinePlayers();                             // sessions connected now
@@ -212,6 +216,7 @@ void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits); // not hosting: lef
 void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits);
 void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot); // newPlot: its NewPlot first
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
+void Host_AnnounceRiftRepaired(const Planetoid& body, int end, const DVec3& at); // (#3859) joined players within 150 m of `at` (body-local) see and hear it
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);
 bool Host_SetCreative(const std::string& name, bool on); // (#823) /gamemode: an online player's game mode (false: not online)

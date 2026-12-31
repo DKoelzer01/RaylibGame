@@ -9,6 +9,9 @@
 // "a grand" / "a quarter" are prices only in price talk. Limit: a number word in no list, outside "<item> ... each.",
 // passes. Every doubt about a read amount fails.
 
+// Code's own price line, "For bread, thirty copper each." (#3087). copper in 1..999999.
+std::string Trader_PriceSentence(std::string item, int64_t copper);
+
 // True when every price in `clause` agrees with the rule price. `context` is earlier text that may name the item;
 // dealQty > 0 lets "both" / "total" amounts be dealQty * price.
 bool Trader_ClauseAgrees(const TraderRecord& trader, const std::string& clause, const std::string& context,

@@ -103,9 +103,10 @@ SCENARIO("world/rift-gate-view") {
         if (!asked) {
             asked = true;
             if (S.built <= 4) { // the posts' stumps: the whole arch (13) has nothing to repair
-                for (const char* item : { "ancient_relic", "relic_shard", "relic_dust", "quartz_block", "amethyst_block" })
+                for (const char* item : { "ancient_relic", "relic_shard", "relic_dust" })
                     inventory.add(item, 64);
-                c.check("repaired", Structures_RepairRift(c.world, *c.body, *c.field, S.start, 0, inventory) == RiftRepairResult::Repaired);
+                Structures_TestFillRift(*c.body, S.start, 0);
+                c.check("repaired", Structures_RepairRift(*c.body, *c.field, S.start, 0, inventory) == RiftRepairResult::Repaired);
             }
         }
         if (c.t < 7.0 || Structures_JobsPending() > 0) return false;

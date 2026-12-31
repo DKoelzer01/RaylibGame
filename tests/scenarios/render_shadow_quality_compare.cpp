@@ -220,6 +220,7 @@ SCENARIO("render/shadow-quality-compare") {
             return Vector3Scale(Vector3Normalize(Vector3Add(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ax, x)), Vector3Scale(ay, y))), r0 + h);
         };
         S.far = { Pt(0, 0, 25.0f), Pt(250, 0, 0.0f), S.home }; // 25 m up looking out: near and far ground both in frame
+        S.cave = S.caveWet = S.far; // a view not found stays off the planet's centre (#6166: the zero vector)
         // The widest cave passage 15-80 m down near the start.
         std::vector<PlanetField::CaveSpan> spans;
         const Vector3 under = Vector3Scale(S.home, r0 - 50.0f);
@@ -236,6 +237,7 @@ SCENARIO("render/shadow-quality-compare") {
             S.cave = { m, Vector3Subtract(S.caveWater, Vector3Scale(Vector3Normalize(m), r)), Vector3Normalize(m) };
         }
         c.check("a cave passage near the start", S.haveCave);
+        S.caveWet = S.cave; // FindCaveWater moves it to the water; with none found (S0 takes no pour yet) it stays here
         const float x = 14.0f, h = f.elevation(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))));
         BuildRoom(c, Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.home, r0), Vector3Scale(ay, x))), f.radius + h));
         // A 3 x 3 m shaft, 10 m down, 14 m the other way.

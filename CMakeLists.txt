@@ -321,6 +321,8 @@ if(RAYLIBGAME_LLM_TOOLS)
         endif()
         set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${GAME_OUTPUT_DIR}")
     endforeach()
+    target_include_directories(llmrun PRIVATE src/space)
+    target_sources(llmrun PRIVATE src/space/trader_deal.cpp src/space/trader_price.cpp src/space/trader_reader.cpp src/space/trader_rel.cpp src/space/trader_talk.cpp)
 endif()
 
 # ---------------------------------------------------------------------------------------------
