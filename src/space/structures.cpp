@@ -1930,6 +1930,33 @@ int BuildSite(Scene* world, Planetoid& body, const PlanetField& pf, uint64_t til
     const int planned = (int)job.parts.size();
     jobs.push_back(std::move(job));
     if (force) { RunJob(body, jobs.back(), 1e9); jobs.pop_back(); } // tests (forced sites): all at once
+    if (force && getenv("RAYLIBGAME_FOOT_DEBUG")) {
+        auto dens = [&](float x, float y, float z) { return body.densityAt(plot->toBody({ x * kCellSize, y * kCellSize, z * kCellSize })); };
+        std::map<std::pair<int, int>, int> low; // column -> lowest part cell at or under the floor row (floor parts too)
+        std::map<std::pair<int, int>, int> footN; std::map<std::pair<int, int>, bool> hasFloor, atDy;
+        for (const Part& p : plot->parts) { Footprint(p, fp); for (const auto& c : fp) {
+            const std::pair<int,int> col{ c.first.x, c.first.z };
+            if (c.first.y > dy) continue;
+            if (c.first.y == dy && !IsSiteFloorPart(p)) atDy[col] = true;
+            if (IsSiteFloorPart(p)) hasFloor[col] = true; else if (c.first.y < dy) footN[col]++;
+            auto it = low.find(col); if (it == low.end() || c.first.y < it->second) low[col] = c.first.y; } }
+        int nf = 0, buried = 0, exposed = 0;
+        for (const auto& [col, n] : footN) for (int d = 1; d <= n; ++d) {
+            ++nf; const float x = col.first + 0.5f, y = dy - d + 0.5f, z = col.second + 0.5f;
+            if (dens(x, y, z) >= ISO_LEVEL) ++buried;
+            static const int k4[4][2] = { {1,0},{-1,0},{0,1},{0,-1} };
+            for (const auto& k : k4) if (plot->partAt({ col.first + k[0], dy - d, col.second + k[1] }) < 0 && dens(x + k[0], y, z + k[1]) < ISO_LEVEL) { ++exposed; break; }
+        }
+        int hist[2][4] = {}; // gap under the lowest part: <5cm, <25cm, <50cm, more; [0] wall columns, [1] floor only
+        for (const auto& [col, y] : low) {
+            float gap = 0.0f;
+            while (gap < 16.0f && dens(col.first + 0.5f, y - (gap + 0.025f) / kCellSize, col.second + 0.5f) < ISO_LEVEL) gap += 0.05f;
+            const int b = gap < 0.05f ? 0 : gap <= 0.25f ? 1 : gap <= 0.5f ? 2 : 3;
+            ++hist[atDy.count(col) ? 0 : 1][b];
+        }
+        printf("footdbg %s: footing cells %d (buried %d, side-exposed %d), footed columns %d; gap under wall columns [<5cm %d, <=25 %d, <=50 %d, more %d], floor-only [%d %d %d %d]\n",
+               S.name.c_str(), nf, buried, exposed, (int)footN.size(), hist[0][0], hist[0][1], hist[0][2], hist[0][3], hist[1][0], hist[1][1], hist[1][2], hist[1][3]);
+    }
     lastClearRadius = SiteClearRadius(S, biome, site);
     if (body.trees) body.trees->addClearing(ground, lastClearRadius);
     // (#164) The giant: a planted record (saved and sent to clients like a sapling; the clearing leaves it). Refused where
