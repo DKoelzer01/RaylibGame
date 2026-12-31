@@ -199,7 +199,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
             Profile wall{};
             if (ground && footZ < edgeZ) wall = Sample(s, *d, faceAt, footZ - kProfileStepM, lipZ, *ground);
             const auto depthAt = [&](int a) { return (edgeZ - footZ) * std::pow((float)a / kArc, 1.5f); };
-            const float speed = std::max(kLipMps, d->lipSpeed);
+            const float speed = std::max(TrialOn() ? kTrialLipMps : kLipMps, d->lipSpeed) /* (#6033) */;
             float lean = 0;
             for (int a = 1; a <= kArc; ++a) {
                 const float fall = depthAt(a), t = edgeZ > footZ ? fall / (edgeZ - footZ) : 1.0f;

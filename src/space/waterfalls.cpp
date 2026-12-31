@@ -520,7 +520,11 @@ namespace {
                 rlEnableShader(shader.shader.id);
                 rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
                 rlEnableVertexArray(trialVao);
+                // the trial's sheet writes depth where it is drawn (its gaps are discarded): the frame's contact shadows are
+                // worked out from the depth afterwards, and else those of the lip's ground behind were painted over it
+                rlEnableDepthMask();
                 rlDrawVertexArray((int)at, (int)(fall.end - at));
+                rlDisableDepthMask();
                 rlDisableVertexArray();
                 rlBegin(RL_TRIANGLES);
                 at = fall.end;
