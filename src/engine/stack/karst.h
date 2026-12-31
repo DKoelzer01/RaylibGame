@@ -57,7 +57,7 @@ struct KarstResult {
     std::vector<char> chamber, fault, underPressure; // chamber cause or neighbour; fault zone; roof below the cap
 };
 
-inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = KarstSettings{}, bool reverseBodies = false) {
+inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = KarstSettings{}, bool reverseBodies = false, bool fullSearch = false) { // fullSearch: re-run the whole search after every refusal (test only; default is the scoped re-search)
     KarstResult r;
     const int w = g.w, hgt = g.d;
     if (w <= 0 || hgt <= 0) return r;
@@ -99,26 +99,44 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     std::vector<char> soluble(n);
     for (size_t c = 0; c < n; ++c) { soluble[c] = solubleAtTable(c); if (soluble[c]) ++r.solubleNodes; }
 
-    // Roof: first soluble metre at or below the water-table cap, scanned down in 1 m steps; the span is
-    // the contiguous soluble run around it, so bodies join only where their spans overlap.
+    // Runs: a node is (column, run). Every contiguous soluble run in the scan depth (1 m steps from the
+    // cap down) is a node, top first; the first run is the roof/span the per-cell result reports.
+    struct Run { int32_t top, bot; };
+    std::vector<std::vector<Run>> runs(n);
+    std::vector<int32_t> capArr(n);
+    for (size_t c = 0; c < n; ++c) {
+        int32_t cap = (r.table[c] >= kUnreached) ? g.h[c] : r.table[c];
+        capArr[c] = std::min(cap, g.h[c]); // never above the bed
+        const int32_t floorZ = capArr[c] - s.deepBelowMm;
+        bool inRun = false; int32_t runTop = 0;
+        for (int32_t z = capArr[c]; z >= floorZ; z -= 1000) {
+            if (RockSoluble(g.col[c], z) >= 500) { if (!inRun) { inRun = true; runTop = z; } }
+            else if (inRun) { inRun = false; runs[c].push_back({ runTop, z + 1000 }); }
+        }
+        if (inRun) runs[c].push_back({ runTop, floorZ }); // run reaches the scan floor
+    }
+    // Node ids are ordered by (column, run), so a lower id is the lower (column, run) tie-break.
+    std::vector<int> nodeOffset(n + 1, 0);
+    for (size_t c = 0; c < n; ++c) nodeOffset[c + 1] = nodeOffset[c] + (int)runs[c].size();
+    const int totalNodes = nodeOffset[n];
+    std::vector<size_t> nodeCell(totalNodes); std::vector<int> nodeRun(totalNodes);
+    for (size_t c = 0; c < n; ++c) for (int ri = 0; ri < (int)runs[c].size(); ++ri) { nodeCell[nodeOffset[c] + ri] = c; nodeRun[nodeOffset[c] + ri] = ri; }
+    auto nodeId = [&](size_t c, int ri) { return nodeOffset[c] + ri; };
+    // Entry run: the run holding the cap, else the first run below it.
+    std::vector<int> entryRun(n, -1);
+    for (size_t c = 0; c < n; ++c) for (int ri = 0; ri < (int)runs[c].size(); ++ri)
+        if (runs[c][ri].bot <= capArr[c] && capArr[c] <= runs[c][ri].top) { entryRun[c] = ri; break; }
+    for (size_t c = 0; c < n; ++c) if (entryRun[c] < 0) for (int ri = 0; ri < (int)runs[c].size(); ++ri)
+        if (runs[c][ri].top < capArr[c]) { entryRun[c] = ri; break; }
     r.roofZ.assign(n, -1); r.spanBot.assign(n, -1);
     std::vector<char> hasRoof(n, 0); // roofs can be negative heights, so -1 in roofZ is not a safe "found" test
     for (size_t c = 0; c < n; ++c) {
-        int32_t cap = (r.table[c] >= kUnreached) ? g.h[c] : r.table[c];
-        cap = std::min(cap, g.h[c]); // never above the bed
-        const int32_t floorZ = cap - s.deepBelowMm;
-        int32_t roof = 0; bool found = false;
-        for (int32_t z = cap; z >= floorZ; z -= 1000)
-            if (RockSoluble(g.col[c], z) >= 500) { roof = z; found = true; break; }
-        if (!found) continue;
+        if (runs[c].empty()) continue;
         hasRoof[c] = 1;
-        // roof is the first soluble metre from the cap down, so nothing soluble lies above it: the span top is the roof.
-        int32_t bot = roof;
-        while (bot - 1000 >= floorZ && RockSoluble(g.col[c], bot - 1000) >= 500) bot -= 1000;
-        r.roofZ[c] = roof; r.spanBot[c] = bot;
+        r.roofZ[c] = runs[c][0].top; r.spanBot[c] = runs[c][0].bot;
         ++r.passableNodes;
-        if (roof < cap) ++r.underPressureNodes; // roof below the cap: the passage is under pressure
-        if (r.passableNodes == 1 || roof < r.deepestRoofZ) r.deepestRoofZ = roof;
+        if (r.roofZ[c] < capArr[c]) ++r.underPressureNodes; // roof below the cap: the passage is under pressure
+        if (r.passableNodes == 1 || r.roofZ[c] < r.deepestRoofZ) r.deepestRoofZ = r.roofZ[c];
     }
 
     // Entries by one walk down the streams (rivers25.down, (dy+1)*3+dx+1 or -1; dx = down%3-1, dy = down/3-1,
@@ -181,27 +199,36 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     for (size_t c = 0; c < n; ++c) if (receiver(c) < 0) r.leftMilli += left[c];
     std::sort(r.entries.begin(), r.entries.end());
 
-    // Bodies: 4-connected nodes with a roof (bodyNode = hasRoof && !holder), joined only where
-    // their spans overlap. Scanned in index order (reverseBodies scans from the end; the result
-    // must be the same either way).
-    auto bodyNode = [&](size_t c) { return hasRoof[c] && !holder[c]; };
-    r.body.assign(n, -1);
-    for (int si = 0; si < (int)n; ++si) {
-        const size_t startCell = reverseBodies ? n - 1 - (size_t)si : (size_t)si;
-        if (!bodyNode(startCell) || r.body[startCell] >= 0) continue;
-        std::queue<size_t> q; q.push(startCell); r.body[startCell] = r.bodies;
+    // Bodies: 4-connected nodes (runs in non-holder columns), joined only where their runs overlap
+    // in height. Runs of the same column never join directly. Scanned in (column, run) order
+    // (reverseBodies scans from the end; the result must be the same either way).
+    auto runsOverlap = [&](size_t a, size_t b) {
+        const Run& ra = runs[nodeCell[a]][nodeRun[a]]; const Run& rb = runs[nodeCell[b]][nodeRun[b]];
+        return ra.bot <= rb.top && rb.bot <= ra.top;
+    };
+    std::vector<int32_t> nodeBody(totalNodes, -1);
+    for (int si = 0; si < totalNodes; ++si) {
+        const size_t startNode = reverseBodies ? (size_t)totalNodes - 1 - (size_t)si : (size_t)si;
+        if (holder[nodeCell[startNode]] || nodeBody[startNode] >= 0) continue;
+        std::queue<size_t> q; q.push(startNode); nodeBody[startNode] = r.bodies;
         while (!q.empty()) {
-            const size_t c = q.front(); q.pop();
+            const size_t nd = q.front(); q.pop();
+            const size_t c = nodeCell[nd];
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
             for (const auto [dx, dy] : { std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1} }) {
                 const int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
                 const size_t t = idx(nx, ny);
-                if (bodyNode(t) && r.body[t] < 0 && r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c]) { r.body[t] = r.bodies; q.push(t); }
+                for (int ri = 0; ri < (int)runs[t].size(); ++ri) {
+                    const size_t m = nodeId(t, ri);
+                    if (!holder[t] && nodeBody[m] < 0 && runsOverlap(nd, m)) { nodeBody[m] = r.bodies; q.push(m); }
+                }
             }
         }
         ++r.bodies;
     }
+    r.body.assign(n, -1); // per cell: the body of its first run
+    for (size_t c = 0; c < n; ++c) if (!runs[c].empty()) r.body[c] = nodeBody[nodeOffset[c]];
 
     // Base-level water components (sea, lake, big river), 8-connected. One outlet per body per such
     // component it touches: the lowest-h body node adjacent to it. No contact: lowest edge node.
@@ -221,13 +248,28 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             }
         }
     }
-    // Collect each body's nodes once, in index order, so the outlet scans below go over the body's own
-    // nodes only (not all n per body). Index order preserves the first-lowest tie-breaks.
+    // Collect each body's nodes once, in (column, run) order, so the outlet scans below go over the
+    // body's own nodes only. Order preserves the first-lowest tie-breaks.
     std::vector<std::vector<size_t>> bodyNodes(r.bodies);
-    for (size_t c = 0; c < n; ++c) if (r.body[c] >= 0) bodyNodes[(size_t)r.body[c]].push_back(c);
+    for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (nodeBody[nd] >= 0) bodyNodes[(size_t)nodeBody[nd]].push_back(nd);
+    std::vector<char> outletIsNode(totalNodes, 0);
+    std::vector<size_t> outletNodes;
+    auto capOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
+    auto openNode = [&](size_t nd) { return capArr[nodeCell[nd]] - runs[nodeCell[nd]][nodeRun[nd]].top <= s.openMm; }; // per run
+    auto adjacentTo = [&](size_t c, int wid) {
+        const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            if (!dx && !dy) continue;
+            const int nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+            if (waterId[idx(nx, ny)] == wid) return true;
+        }
+        return false;
+    };
     for (int b = 0; b < r.bodies; ++b) {
         std::vector<int> touched;
-        for (size_t c : bodyNodes[(size_t)b]) {
+        for (size_t nd : bodyNodes[(size_t)b]) {
+            const size_t c = nodeCell[nd];
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
             for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
                 if (!dx && !dy) continue;
@@ -238,158 +280,188 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             }
         }
         std::sort(touched.begin(), touched.end());
-        // OPEN: the roof is close enough to the cap that water can reach the surface there.
-        auto capOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
-        auto openNode = [&](size_t c) { return hasRoof[c] && capOf(c) - r.roofZ[c] <= s.openMm; };
-        auto adjacentTo = [&](size_t c, int wid) {
-            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
-            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
-                if (!dx && !dy) continue;
-                const int nx = x + dx, ny = y + dy;
-                if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
-                if (waterId[idx(nx, ny)] == wid) return true;
-            }
-            return false;
-        };
         int found = 0;
         for (int wid : touched) { // lowest-h OPEN node beside that water; no open node = no outlet there
             int best = -1;
-            for (size_t c : bodyNodes[(size_t)b])
-                if (openNode(c) && adjacentTo(c, wid) && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
-            if (best >= 0) { r.outlets.push_back(best); ++found; }
+            for (size_t nd : bodyNodes[(size_t)b])
+                if (openNode(nd) && adjacentTo(nodeCell[nd], wid) && (best < 0 || g.h[nodeCell[nd]] < g.h[nodeCell[(size_t)best]])) best = (int)nd;
+            if (best >= 0) { outletNodes.push_back((size_t)best); outletIsNode[(size_t)best] = 1; ++found; }
         }
         if (found > 0) continue;
         // No water outlet: pass 0 edge of the box; then pass 1 spring for every body without a
-        // water outlet and without an edge node: the lowest-h OPEN node with the roof within
+        // water outlet and without an edge node: the lowest-h OPEN node with its run's roof within
         // springMm of the ground. Otherwise the body has no outlet.
         int best = -1;
-        for (size_t c : bodyNodes[(size_t)b]) {
+        for (size_t nd : bodyNodes[(size_t)b]) {
+            const size_t c = nodeCell[nd];
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
-            if ((x == 0 || y == 0 || x == w - 1 || y == hgt - 1) && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
+            if ((x == 0 || y == 0 || x == w - 1 || y == hgt - 1) && (best < 0 || g.h[c] < g.h[nodeCell[(size_t)best]])) best = (int)nd;
         }
-        if (best >= 0) { r.outlets.push_back(best); continue; }
-        for (size_t c : bodyNodes[(size_t)b])
-            if (openNode(c) && g.h[c] - r.roofZ[c] <= s.springMm && (best < 0 || g.h[c] < g.h[best])) best = (int)c;
-        if (best >= 0) r.outlets.push_back(best);
+        if (best >= 0) { outletNodes.push_back((size_t)best); outletIsNode[(size_t)best] = 1; continue; }
+        for (size_t nd : bodyNodes[(size_t)b])
+            if (openNode(nd) && g.h[nodeCell[nd]] - runs[nodeCell[nd]][nodeRun[nd]].top <= s.springMm && (best < 0 || g.h[nodeCell[nd]] < g.h[nodeCell[(size_t)best]])) best = (int)nd;
+        if (best >= 0) { outletNodes.push_back((size_t)best); outletIsNode[(size_t)best] = 1; }
     }
+    for (size_t nd : outletNodes) r.outlets.push_back((int)nodeCell[nd]); // per cell, for the report
     std::sort(r.outlets.begin(), r.outlets.end());
     r.outlets.erase(std::unique(r.outlets.begin(), r.outlets.end()), r.outlets.end());
 
-    // Dijkstra from the outlets, whole numbers, ties by index. Cost = length * factor of the target:
-    // solubility at the roof, fault zone, and factorRise where the table rises toward the outlet.
-    // Diagonal steps may not cut a holder's corner. Banned outlets are not seeds; rule A re-runs
-    // this with more banned outlets until no entry drains to an outlet above its ground.
-    std::vector<int64_t> cost(n);
-    std::vector<size_t> order;
-    // Rule A re-runs only the search-connected components of refused outlets; everything
-    // outside the scope keeps its cost and parent, byte for byte.
+    // Dijkstra over (column, run) nodes from the outlet nodes, whole numbers, ties by (column, run).
+    // Cost = length * factor of the target run: solubility at its roof, fault zone, and factorRise
+    // where the table rises toward the outlet. Diagonal steps may not cut a holder's corner. Banned
+    // outlets are not seeds; rule A re-runs this with more banned outlets until no entry drains to
+    // an outlet above its ground.
+    std::vector<int64_t> nodeCost(totalNodes);
+    std::vector<int32_t> nodeParent(totalNodes, -2);
+    auto edgeOk = [&](size_t a, size_t b, int dx, int dy) { // a -> b: runs overlap, diagonal corner not a holder
+        if (!runsOverlap(a, b)) return false;
+        const size_t c = nodeCell[a];
+        return !(dx && dy && (holder[idx((int)(c % (size_t)w) + dx, (int)(c / (size_t)w))] || holder[idx((int)(c % (size_t)w), (int)(c / (size_t)w) + dy)]));
+    };
     auto dijkstra = [&](const std::vector<char>& banned, const std::vector<size_t>& seeds, const std::vector<char>& inScope) {
-        std::priority_queue<std::pair<int64_t, size_t>, std::vector<std::pair<int64_t, size_t>>, std::greater<>> pq2;
-        for (const size_t o : seeds) if (!banned[o]) { r.parent[o] = -1; cost[o] = 0; pq2.push({0, o}); }
+        using Item = std::tuple<int64_t, size_t, int>; // (cost, column, run)
+        std::priority_queue<Item, std::vector<Item>, std::greater<>> pq2;
+        for (const size_t o : seeds) if (!banned[o]) { nodeParent[o] = -1; nodeCost[o] = 0; pq2.emplace(0, nodeCell[o], nodeRun[o]); }
         while (!pq2.empty()) {
-            const auto [cv, c] = pq2.top(); pq2.pop();
-            if (cv != cost[c]) continue;
+            const auto [cv, c, ri] = pq2.top(); pq2.pop();
+            const size_t nd = nodeId(c, ri);
+            if (cv != nodeCost[nd]) continue;
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
             for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
                 if (!dx && !dy) continue;
                 const int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
                 const size_t t = idx(nx, ny);
-                if (!inScope[t]) continue;
-                if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue; // spans must overlap to pass between nodes
-                if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
-                int factor;
-                if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
-                    const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
-                    factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
-                } else { const int32_t sol = RockSoluble(g.col[t], r.roofZ[t]);
-                       factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
-                if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
-                const int32_t capT = (r.table[t] < kUnreached ? std::min(r.table[t], g.h[t]) : g.h[t]);
-                const int32_t depthM = (capT - r.roofZ[t]) / 1000; // whole metres the roof lies below the cap
-                // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
-                const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
-                if (nc < cost[t]) { cost[t] = nc; r.parent[t] = (int32_t)c; pq2.push({nc, t}); }
+                for (int rj = 0; rj < (int)runs[t].size(); ++rj) {
+                    const size_t m = nodeId(t, rj);
+                    if (!inScope[m] || !edgeOk(nd, m, dx, dy)) continue;
+                    const int32_t roofT = runs[t][rj].top;
+                    int factor;
+                    if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
+                        const int32_t sol = RockSoluble(g.col[t], roofT);
+                        factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
+                    } else { const int32_t sol = RockSoluble(g.col[t], roofT);
+                           factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
+                    if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
+                    const int32_t depthM = (capArr[t] - roofT) / 1000; // whole metres the run's roof lies below the cap
+                    // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
+                    const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
+                    if (nc < nodeCost[m]) { nodeCost[m] = nc; nodeParent[m] = (int32_t)nd; pq2.emplace(nc, t, rj); }
+                }
             }
         }
     };
     auto runSearchAll = [&](const std::vector<char>& banned) {
-        r.parent.assign(n, -2);
-        cost.assign(n, std::numeric_limits<int64_t>::max());
-        std::vector<char> inScope(n, 0);
-        for (size_t c = 0; c < n; ++c) inScope[c] = r.body[c] >= 0;
-        std::vector<size_t> seeds;
-        for (const int o : r.outlets) seeds.push_back((size_t)o);
-        dijkstra(banned, seeds, inScope);
+        nodeParent.assign(totalNodes, -2);
+        nodeCost.assign(totalNodes, std::numeric_limits<int64_t>::max());
+        std::vector<char> inScope(totalNodes, 0);
+        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) inScope[nd] = nodeBody[nd] >= 0;
+        dijkstra(banned, outletNodes, inScope);
     };
-    // Re-search only the search-connected component(s) of the given outlets: the search walks
+    // Re-search only the search-connected component(s) of the given outlet nodes: the search walks
     // diagonally (bodies are only 4-connected), so a refusal can reach a neighbouring body.
     // Connectivity uses the search's own edge test, so the scope is exactly what a full
     // re-search could reach from those outlets.
-    auto runSearchScope = [&](const std::vector<char>& banned, const std::vector<int>& roots) {
-        std::vector<char> inScope(n, 0);
+    auto runSearchScope = [&](const std::vector<char>& banned, const std::vector<size_t>& roots) {
+        std::vector<char> inScope(totalNodes, 0);
         std::queue<size_t> q;
-        for (const int root : roots) if (r.body[(size_t)root] >= 0 && !inScope[(size_t)root]) { inScope[(size_t)root] = 1; q.push((size_t)root); }
+        for (const size_t root : roots) if (nodeBody[root] >= 0 && !inScope[root]) { inScope[root] = 1; q.push(root); }
         while (!q.empty()) {
-            const size_t c = q.front(); q.pop();
+            const size_t nd = q.front(); q.pop();
+            const size_t c = nodeCell[nd];
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
             for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
                 if (!dx && !dy) continue;
                 const int nx = x + dx, ny = y + dy;
                 if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
                 const size_t t = idx(nx, ny);
-                if (inScope[t] || r.body[t] < 0) continue;
-                if (!(r.roofZ[c] >= r.spanBot[t] && r.roofZ[t] >= r.spanBot[c])) continue;
-                if (dx && dy && (holder[idx(x + dx, y)] || holder[idx(x, y + dy)])) continue;
-                inScope[t] = 1; q.push(t);
+                for (int rj = 0; rj < (int)runs[t].size(); ++rj) {
+                    const size_t m = nodeId(t, rj);
+                    if (inScope[m] || nodeBody[m] < 0 || !edgeOk(nd, m, dx, dy)) continue;
+                    inScope[m] = 1; q.push(m);
+                }
             }
         }
-        for (size_t c = 0; c < n; ++c) if (inScope[c]) { r.parent[c] = -2; cost[c] = std::numeric_limits<int64_t>::max(); }
+        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (inScope[nd]) { nodeParent[nd] = -2; nodeCost[nd] = std::numeric_limits<int64_t>::max(); }
         std::vector<size_t> seeds;
-        for (const int o : r.outlets) if (inScope[(size_t)o]) seeds.push_back((size_t)o);
+        for (const size_t o : outletNodes) if (inScope[o]) seeds.push_back(o);
         dijkstra(banned, seeds, inScope);
-    };
-    // Parents have strictly lower cost, so cost order is a valid parent-before-child order.
-    auto rebuildOrder = [&]() {
-        order.clear();
-        for (size_t c = 0; c < n; ++c) if (r.parent[c] != -2) order.push_back(c);
-        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cost[a] < cost[b] || (cost[a] == cost[b] && a < b); });
     };
     auto levelOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
     auto isEdge = [&](size_t c) { const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w); return x == 0 || y == 0 || x == w - 1 || y == hgt - 1; };
-    std::vector<char> outletIs(n, 0);
-    for (const int o : r.outlets) outletIs[(size_t)o] = 1;
-    std::vector<char> banned(n, 0);
+    auto entryNode = [&](int e) { return runs[(size_t)e].empty() ? (size_t)-1 : nodeId((size_t)e, entryRun[(size_t)e]); };
+    std::vector<char> banned(totalNodes, 0);
     runSearchAll(banned);
     for (;;) {
         // Rule A: an entry with flow whose outlet's level is above the entry's ground cannot be real
         // (an open system spills at the entry first). Per round, per body, refuse only the HIGHEST
-        // such outlet (tie: lower index); search again. Edge outlets are never refused.
-        std::vector<int> refuse;
+        // such outlet (tie: lower (column, run)); search again. Edge outlets are never refused.
+        std::vector<size_t> refuse;
         for (int b = 0; b < r.bodies; ++b) {
-            int bestOutlet = -1; int32_t bestLevel = 0;
+            int32_t bestOutlet = -1; int32_t bestLevel = 0;
             for (const int e : r.entries) {
-                if (headFlow[(size_t)e] <= 0 || r.body[(size_t)e] != b) continue;
-                int root = e;
-                while (r.parent[(size_t)root] >= 0) root = r.parent[(size_t)root];
-                if (!outletIs[(size_t)root] || banned[(size_t)root] || isEdge((size_t)root)) continue;
-                if (levelOf((size_t)root) > g.h[(size_t)e] && (bestOutlet < 0 || levelOf((size_t)root) > bestLevel || (levelOf((size_t)root) == bestLevel && root < bestOutlet))) { bestOutlet = root; bestLevel = levelOf((size_t)root); }
+                if (headFlow[(size_t)e] <= 0 || entryRun[(size_t)e] < 0 || nodeBody[entryNode(e)] != b) continue;
+                int32_t root = (int32_t)entryNode(e);
+                while (nodeParent[(size_t)root] >= 0) root = nodeParent[(size_t)root];
+                if (nodeParent[(size_t)root] != -1 || !outletIsNode[(size_t)root] || banned[(size_t)root] || isEdge(nodeCell[(size_t)root])) continue;
+                if (levelOf(nodeCell[(size_t)root]) > g.h[(size_t)e] && (bestOutlet < 0 || levelOf(nodeCell[(size_t)root]) > bestLevel || (levelOf(nodeCell[(size_t)root]) == bestLevel && root < bestOutlet))) { bestOutlet = root; bestLevel = levelOf(nodeCell[(size_t)root]); }
             }
-            if (bestOutlet >= 0) refuse.push_back(bestOutlet);
+            if (bestOutlet >= 0) refuse.push_back((size_t)bestOutlet);
         }
         if (refuse.empty()) break;
         ++r.refusalRounds;
-        for (const int o : refuse) { banned[(size_t)o] = 1; ++r.refusedOutlets; }
-        runSearchScope(banned, refuse); // only the components with a refusal; the rest keep their result
+        for (const size_t o : refuse) { banned[o] = 1; ++r.refusedOutlets; }
+        if (fullSearch) runSearchAll(banned); else runSearchScope(banned, refuse); // only the components with a refusal; the rest keep their result
     }
-    rebuildOrder();
     for (const int e : r.entries) {
-        if (headFlow[(size_t)e] <= 0) continue;
-        int root = e;
-        while (r.parent[(size_t)root] >= 0) root = r.parent[(size_t)root];
-        if (outletIs[(size_t)root] && isEdge((size_t)root) && levelOf((size_t)root) > g.h[(size_t)e]) ++r.edgeAboveGround;
+        if (headFlow[(size_t)e] <= 0 || entryRun[(size_t)e] < 0) continue;
+        int32_t root = (int32_t)entryNode(e);
+        while (nodeParent[(size_t)root] >= 0) root = nodeParent[(size_t)root];
+        if (nodeParent[(size_t)root] == -1 && outletIsNode[(size_t)root] && isEdge(nodeCell[(size_t)root]) && levelOf(nodeCell[(size_t)root]) > g.h[(size_t)e]) ++r.edgeAboveGround;
     }
 
+    // Flow over nodes: entries add their chain's sunk water to their entry run, each node passes
+    // its flow to its parent. Passage length counts only edges that carry flow.
+    std::vector<int64_t> nodeFlow(totalNodes, 0);
+    std::vector<int64_t> directFlow(n, 0); // entries with no run at all: water exits at themselves
+    for (const int e : r.entries) {
+        r.inMilli += headFlow[e];
+        if (entryRun[(size_t)e] >= 0) nodeFlow[entryNode(e)] += headFlow[e]; else directFlow[(size_t)e] += headFlow[e];
+    }
+    std::vector<size_t> order;
+    for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (nodeParent[nd] != -2) order.push_back(nd);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return nodeCost[a] < nodeCost[b] || (nodeCost[a] == nodeCost[b] && a < b); }); // parents have strictly lower cost
+    std::vector<int64_t> nodePathMm(totalNodes, 0);
+    for (const size_t nd : order) { // parents come before children, so nodePathMm[parent] is ready
+        if (nodeParent[nd] < 0) continue;
+        const size_t p = (size_t)nodeParent[nd];
+        nodePathMm[nd] = nodePathMm[p] + (int64_t)distM((int)(nodeCell[nd] % (size_t)w) - (int)(nodeCell[p] % (size_t)w), (int)(nodeCell[nd] / (size_t)w) - (int)(nodeCell[p] / (size_t)w)) * 1000;
+    }
+    for (size_t i = order.size(); i-- > 0;) { // children before parents, so flow is ready to pass up
+        const size_t nd = order[i];
+        if (nodeParent[nd] >= 0) nodeFlow[(size_t)nodeParent[nd]] += nodeFlow[nd];
+    }
+    for (const size_t nd : order) if (nodeParent[nd] >= 0 && nodeFlow[nd] > 0) {
+        const size_t p = (size_t)nodeParent[nd];
+        r.passageMm += (int64_t)distM((int)(nodeCell[nd] % (size_t)w) - (int)(nodeCell[p] % (size_t)w), (int)(nodeCell[nd] / (size_t)w) - (int)(nodeCell[p] / (size_t)w)) * 1000;
+        r.longestMm = std::max(r.longestMm, nodePathMm[nd]);
+    }
+    if (r.passageMm < r.longestMm) printf("karst: fault: passage %lld mm shorter than longest passage %lld mm\n", (long long)r.passageMm, (long long)r.longestMm);
+    for (const size_t o : outletNodes) r.outMilli += nodeFlow[o];
+    // Project back to per cell: flow is the sum over the column's runs; parent is the parent cell of
+    // the run carrying the most flow (tie: lowest run), -2 when no run was reached.
+    r.parent.assign(n, -2);
+    r.flow.assign(n, 0);
+    for (size_t c = 0; c < n; ++c) {
+        r.flow[c] = directFlow[c];
+        int bestRun = -1;
+        for (int ri = 0; ri < (int)runs[c].size(); ++ri) {
+            const size_t nd = nodeId(c, ri);
+            r.flow[c] += nodeFlow[nd];
+            if (nodeParent[nd] != -2 && (bestRun < 0 || nodeFlow[nd] > nodeFlow[nodeId(c, bestRun)])) bestRun = ri;
+        }
+        if (bestRun >= 0) r.parent[c] = nodeParent[nodeId(c, bestRun)] < 0 ? -1 : (int32_t)nodeCell[(size_t)nodeParent[nodeId(c, bestRun)]];
+    }
     // No-z sink entries: candidate sinks with no soluble roof are their own outlet (zero passage);
     // not body nodes, so no neighbour can parent into them, and they are not Dijkstra seeds.
     std::vector<int> noZEntries;
@@ -397,33 +469,10 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         if (e >= 0 && (size_t)e < n && candidate[(size_t)e] && !hasRoof[(size_t)e]) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
     // Any other entry the search never reached (its body has no outlet): own outlet, zero passage, counted in and out.
     for (const int e : r.entries)
-        if (e >= 0 && (size_t)e < n && r.parent[(size_t)e] == -2) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
-
-    for (const int e : r.entries) if (e >= 0 && (size_t)e < r.parent.size() && r.parent[(size_t)e] == -1) ++r.zeroPassageEntries;
-
-    // Flow: entries add their chain's sunk water, each node passes its flow to its parent.
-    // Passage length counts only edges that carry flow.
-    r.flow.assign(n, 0);
-    for (const int e : r.entries) { r.flow[e] += headFlow[e]; r.inMilli += headFlow[e]; }
-    std::vector<int64_t> pathMm(n, 0);
-    for (const size_t c : order) { // parents come before children, so pathMm[parent] is ready
-        if (r.parent[c] < 0) continue;
-        const size_t p = (size_t)r.parent[c];
-        pathMm[c] = pathMm[p] + (int64_t)distM((int)(c % (size_t)w) - (int)(p % (size_t)w), (int)(c / (size_t)w) - (int)(p / (size_t)w)) * 1000;
-    }
-    for (size_t i = order.size(); i-- > 0;) { // children before parents, so flow is ready to pass up
-        const size_t c = order[i];
-        if (r.parent[c] >= 0) r.flow[(size_t)r.parent[c]] += r.flow[c];
-    }
-    // Passage and longest only after flow has passed up: before that only entries carry flow.
-    for (const size_t c : order) if (r.parent[c] >= 0 && r.flow[c] > 0) {
-        const size_t p = (size_t)r.parent[c];
-        r.passageMm += (int64_t)distM((int)(c % (size_t)w) - (int)(p % (size_t)w), (int)(c / (size_t)w) - (int)(p / (size_t)w)) * 1000;
-        r.longestMm = std::max(r.longestMm, pathMm[c]);
-    }
-    if (r.passageMm < r.longestMm) printf("karst: fault: passage %lld mm shorter than longest passage %lld mm\n", (long long)r.passageMm, (long long)r.longestMm);
-    for (const int o : r.outlets) r.outMilli += r.flow[o];
+        if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] == -2) { r.parent[(size_t)e] = -1; noZEntries.push_back(e); }
     for (const int e : noZEntries) r.outMilli += r.flow[(size_t)e]; // no-z entries exit at themselves, after flow has passed up
+    for (const int e : r.entries) if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] == -1) ++r.zeroPassageEntries;
+    for (const int e : r.entries) if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] < 0) ++r.zeroPassageEntries;
 
     // Sizes: integer square root of the flow, then the span cap wins over the 2000 mm minimum.
     // The passage occupies [floorZ, roofZ]; the no-z placeholder [cap - 2 m, cap] is exempt.
