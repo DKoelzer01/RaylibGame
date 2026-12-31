@@ -18,6 +18,12 @@ extern std::string gBakedPreviewPath; // empty: no preview world (set before wor
 extern std::string gBakedPreviewAt;   // the file's place a new game starts at (--preview-at)
 extern bool gBakedPreviewNoTrees;     // --preview-no-trees: bushes and stones stay, trees are left out
 
+// Rock detail up to 0.5 m on marked rock faces (stack/rock_detail.h), worked out per chunk block. Default OFF; on by
+// RAYLIBGAME_ROCK_DETAIL=1. Only chunk blocks have it so far: solid() (collision, digging, probes) stays the plain ground.
+#define RAYLIBGAME_ROCK_DETAIL_HOOK 1
+extern bool gBakedPreviewRockDetail;
+extern int gBakedPreviewRockBroken; // permille; the file stores no fault fields yet, so 0 except in measurements
+
 class BakedPreview {
 public:
     static std::shared_ptr<const BakedPreview> Load(const std::string& path, std::string& error);
@@ -29,6 +35,9 @@ public:
 
     float ground(Vector3 dir, float radius) const;          // m over sea level
     float solid(Vector3 p, float radius) const;             // m inside the ground (< 0: air), with cavities and the passage
+    // solid() for a whole S^3 block (x fastest, origin + i * stride), with the rock detail; above radius + top + 4 the
+    // value is radius + top - d, as the field's. Returns the samples the detail was worked out for.
+    int solidBlock(Vector3 origin, float stride, int S, float footprint, float radius, float top, float* out) const;
     bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
     bool waterNear(Vector3 dir, float radius, float extent) const;
     int rock(Vector3 dir, float radius, float z) const;     // game RockType at height z
@@ -51,6 +60,8 @@ private:
         std::vector<int8_t> massive;
     };
     float heightAt(double x, double y) const;
+    float cut(double x, double y, float z, float v) const; // the cavities and the passage's bricks, into v
+    bool rockMarked(const Grid& g, int i, int j) const;    // a dry, steep node on hard rock
     void bricksAt(double x, double y, double z, float& air, float& solid) const; // m, > 0 inside
     float heightIn(const Grid& g, double x, double y) const;
     const Grid& finest(double x, double y) const;

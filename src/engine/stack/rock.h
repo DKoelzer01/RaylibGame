@@ -48,25 +48,24 @@ inline int32_t Broken(const Column& c, int32_t hard) {
     return d >= 225 ? hard : std::max(120, hard - hard * (std::min(c.faultw, 1000) * std::min(150, 225 - d) / 150) / 1000 * 65 / 100);
 }
 
+int MemberTh(int a, int w, int cyc, int k, int scale);
+
 // The sediment of every sequence, metre by metre over 8 cycles, with running sums of hardness.
 struct Sequences {
+    static constexpr int kSeqTable[4][5] = { { 40, 13, 9, 9, 8 }, { 27, 16, 16, 9, 12 }, { 9, 15, 40, 8, 8 }, { 7, 4, 4, 5, 60 } };
     static constexpr int STEPS = 64, CYCLE = 80, CYCLES = 8, TALL = CYCLE * CYCLES;
+    static void SeqMix(int s, int& a, int& w) { const int at = s * 3 * 256 / (STEPS - 1); a = std::min(2, at / 256); w = at - a * 256; }
     uint8_t type[STEPS][TALL];
     int16_t hard[STEPS][TALL];
     int32_t sum[STEPS][TALL + 1];
     Sequences() {
         // bottom to top, m, rockseq's table; sequences in the order of their place on the `seq` field
-        static const int table[4][5] = { { 40, 13, 9, 9, 8 }, { 27, 16, 16, 9, 12 }, { 9, 15, 40, 8, 8 }, { 7, 4, 4, 5, 60 } }; // deep, coastal, redbed, carbonate
         static const uint8_t slot[5] = { kShale, kShale, kSandstone, kShale, kLimestone };
         for (int s = 0; s < STEPS; ++s) {
-            const int at = s * 3 * 256 / (STEPS - 1), a = std::min(2, at / 256), w = at - a * 256; // between table[a] and [a+1]
+            int a, w; SeqMix(s, a, w); // between table[a] and [a+1]
             for (int cyc = 0; cyc < CYCLES; ++cyc) {
                 int th[5], total = 0;
-                for (int k = 0; k < 5; ++k) { // skewed per cycle: most thinner than the table, now and then twice it
-                    const int u = (int)(Hash32(0x5ED5ull + cyc * 8 + k) >> 22); // 0..1023
-                    th[k] = (table[a][k] * (256 - w) + table[a + 1][k] * w) * (461 + (int)(((int64_t)u * u * u * 2253) >> 30)) >> 8;
-                    total += th[k];
-                }
+                for (int k = 0; k < 5; ++k) { th[k] = MemberTh(a, w, cyc, k, 1); total += th[k]; }
                 int y = 0, run = 0;
                 for (int k = 0; k < 5; ++k) {
                     run += th[k];
@@ -88,6 +87,13 @@ struct Sequences {
     }
 };
 inline const Sequences& Beds() { static const Sequences s; return s; }
+
+// Member thickness, skewed per cycle: a share, only meaningful divided by the
+// cycle's total (as in Sequences). scale is the unit: MemberTh(a, w, cyc, k, scale).
+inline int MemberTh(int a, int w, int cyc, int k, int scale) {
+    const int u = (int)(Hash32(0x5ED5ull + cyc * 8 + k) >> 22);
+    return ((Sequences::kSeqTable[a][k] * (256 - w) + Sequences::kSeqTable[a + 1][k] * w) * scale * (461 + ((int64_t)u * u * u * 2253 >> 30))) >> 8;
+}
 
 // THE EDGE OF A PROVINCE (board 12168). The fields have 400 m cells, so where one crosses its threshold is a smooth line,
 // near enough straight for a kilometre; with the hardness jumping there from one node to the next it stood in the ground as a

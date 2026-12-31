@@ -1,14 +1,19 @@
 #include "bakedpreview.h"
+#include "stack/rock_detail.h"
 #include "utils/logger.h"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 
 std::string gBakedPreviewPath;
 std::string gBakedPreviewAt = "valley";
 bool gBakedPreviewNoTrees = false;
+bool gBakedPreviewRockDetail = getenv("RAYLIBGAME_ROCK_DETAIL") && getenv("RAYLIBGAME_ROCK_DETAIL")[0] == '1';
+int gBakedPreviewRockBroken = 0;
 
 namespace {
 constexpr float kSeaFloor = -40.0f; // beyond the baked land
@@ -151,6 +156,10 @@ float BakedPreview::solid(Vector3 p, float radius) const {
     const float z = d - radius;
     float v = heightAt(x, y) - z;
     if (v < -4.0f) return v;
+    return cut(x, y, z, v);
+}
+
+float BakedPreview::cut(double x, double y, float z, float v) const {
     // layer 7's cavities: each column's signed distance into [lo, hi), blended between the four columns round the point
     const Grid& fine = grids.back();
     const double fx = (x - fine.g.x0) / fine.g.cell, fy = (y - fine.g.y0) / fine.g.cell;
@@ -194,6 +203,114 @@ void BakedPreview::bricksAt(double x, double y, double z, float& air, float& sol
         solid += share * (last ? last->solid[at] : -127);
     }
     air /= 16.0f; solid /= 16.0f;
+}
+
+// The mask of layers_detail.h (slope over 0.7 over 3 nodes, on a hard bed), worked out from the file: it stores none.
+bool BakedPreview::rockMarked(const Grid& g, int i, int j) const {
+    const int w = g.g.w;
+    if (i < 3 || j < 3 || i >= w - 3 || j >= g.g.h - 3) return false;
+    const size_t c = (size_t)j * w + i;
+    const int32_t h = g.h[c];
+    if (h <= 0 || g.water[c] != bakedfile::kNoLevel) return false;
+    const int64_t fx = std::max({ 0, h - g.h[c - 3], h - g.h[c + 3] });
+    const int64_t fy = std::max({ 0, h - g.h[c - 3 * (size_t)w], h - g.h[c + 3 * (size_t)w] });
+    const int64_t need = (int64_t)700 * 3 * g.g.cell;
+    if (fx * fx + fy * fy <= need * need) return false;
+    if (g.massive[c] >= 0) return true;
+    const int64_t tall = (int64_t)stack::Sequences::TALL * 1000, at = (int64_t)h - g.bed[c];
+    const int s = std::min<int>(g.seq[c], stack::Sequences::STEPS - 1);
+    return stack::Beds().hard[s][(at - stack::FloorDiv(at, tall) * tall) / 1000] > stack::WEAK_HARD;
+}
+
+int BakedPreview::solidBlock(Vector3 o, float stride, int S, float fp, float radius, float top, float* out) const {
+    constexpr int kAmplitude = 500; // mm (the frozen rule)
+    const int lod = (int)std::lround(std::clamp(2.0f - fp, 0.0f, 1.0f) * 1000.0f);
+    struct Sample { int at, type, step, br, weight, fade; int64_t x, y, z, bed; double sx, sy; float height; };
+    std::vector<Sample> band;
+    // A node's weight is 1000 if it and its 8 neighbours are marked, else 0: looked up once per node and block.
+    struct Window { const Grid* g = nullptr; int i0 = 0, j0 = 0; int8_t mark[32][32]; } win;
+    auto node = [&](const Grid& g, int i, int j) {
+        if (win.g != &g) { win.g = &g; win.i0 = i - 16; win.j0 = j - 16; std::memset(win.mark, -1, sizeof win.mark); }
+        auto work = [&] {
+            for (int v = -1; v <= 1; ++v)
+                for (int u = -1; u <= 1; ++u)
+                    if (!rockMarked(g, i + u, j + v)) return 0;
+            return 1;
+        };
+        const int a = i - win.i0, b = j - win.j0;
+        if (a < 0 || b < 0 || a >= 32 || b >= 32) return work();
+        if (win.mark[b][a] < 0) win.mark[b][a] = (int8_t)work();
+        return (int)win.mark[b][a];
+    };
+    int at = 0;
+    for (int kz = 0; kz < S; ++kz)
+        for (int ky = 0; ky < S; ++ky)
+            for (int kx = 0; kx < S; ++kx, ++at) {
+                const Vector3 p = { o.x + kx * stride, o.y + ky * stride, o.z + kz * stride };
+                const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+                if (d > radius + top + 4.0f) { out[at] = radius + top - d; continue; }
+                if (d < 1.0f) { out[at] = radius; continue; }
+                double x, y;
+                toStack({ p.x / d, p.y / d, p.z / d }, radius, x, y);
+                const float z = d - radius;
+                const float h = heightAt(x, y);
+                const float v = h - z;
+                out[at] = v;
+                if (v < -4.0f) continue;
+                if (lod > 0 && std::fabs(v) < 2.0f) {
+                    const Grid& g = finest(x, y);
+                    const double fx = (x - g.g.x0) / g.g.cell, fy = (y - g.g.y0) / g.g.cell;
+                    if (fx >= 0 && fy >= 0 && fx < g.g.w - 1 && fy < g.g.h - 1) {
+                        const int i = (int)fx, j = (int)fy;
+                        const double tx = fx - i, ty = fy - j;
+                        const double w = (node(g, i, j) * (1 - tx) + node(g, i + 1, j) * tx) * (1 - ty)
+                                       + (node(g, i, j + 1) * (1 - tx) + node(g, i + 1, j + 1) * tx) * ty;
+                        const int weight = (int)std::lround(w * lod);
+                        if (weight > 0) {
+                            const size_t c = (size_t)j * g.g.w + i, near = (size_t)std::lround(fy) * g.g.w + std::lround(fx);
+                            const int64_t bed = (int64_t)std::llround((g.bed[c] * (1 - tx) + g.bed[c + 1] * tx) * (1 - ty)
+                                + (g.bed[c + g.g.w] * (1 - tx) + g.bed[c + g.g.w + 1] * tx) * ty);
+                            band.push_back({ at, g.massive[near] < 0 ? -1 : g.massive[near] - 1, // (the file's: the game's RockType, the stack's + 1)
+                                std::min<int>(g.seq[near], stack::Sequences::STEPS - 1), gBakedPreviewRockBroken, weight,
+                                stack::FadePermille(std::llround(v * 1000.0)), std::llround(x * 1000.0), std::llround(y * 1000.0),
+                                std::llround((double)z * 1000.0), bed, x, y, z });
+                            continue; // cut() after the detail
+                        }
+                    }
+                }
+                out[at] = cut(x, y, z, v);
+            }
+    if (band.empty()) return 0;
+    // One block for the evaluator: the box of the massive samples, and the box of the bedded ones (their z over the bed).
+    struct Box {
+        int64_t lo[3] = { INT64_MAX, INT64_MAX, INT64_MAX }, hi[3] = { INT64_MIN, INT64_MIN, INT64_MIN };
+        void add(int64_t x, int64_t y, int64_t z) {
+            const int64_t p[3] = { x, y, z };
+            for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], p[k]); hi[k] = std::max(hi[k], p[k]); }
+        }
+    } massive, beds;
+    int type = -1;
+    bool big = false, small = false;
+    for (const Sample& s : band) {
+        if (s.type < 0) { beds.add(s.x, s.y, s.z - s.bed); continue; }
+        massive.add(s.x, s.y, s.z); type = s.type; big = big || s.br < 1000; small = small || s.br > 0;
+    }
+    auto ev = std::make_unique<stack::Detail2Block>();
+    if (type >= 0) ev->begin(massive.lo[0], massive.hi[0], massive.lo[1], massive.hi[1], massive.lo[2], massive.hi[2], type, big, small);
+    if (beds.lo[0] <= beds.hi[0]) ev->beds43.fill(beds.lo[0], beds.hi[0], beds.lo[1], beds.hi[1], beds.lo[2] * 3, beds.hi[2] * 3, 6000, 43, 1000);
+    for (const Sample& s : band) {
+        int detail;
+        if (s.type < 0) {
+            const int64_t z = s.z - s.bed;
+            detail = ev->beds(s.step, s.x, s.y, z, ev->shift(s.x, s.y));
+        } else {
+            if (s.type != ev->type) { ev->type = s.type; for (auto& size : ev->s) { size.z0 = 1; size.z1 = 0; } }
+            detail = ev->massive(s.x, s.y, s.z, s.br);
+        }
+        const float v = out[s.at] + stack::DetailOffset(kAmplitude, detail, s.weight, s.fade) * 0.001f;
+        out[s.at] = cut(s.sx, s.sy, s.height, v);
+    }
+    return (int)band.size();
 }
 
 // Between the four nodes round the point, over those that hold water.

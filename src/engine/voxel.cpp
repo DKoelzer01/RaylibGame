@@ -3892,6 +3892,11 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
 }
 
 void PlanetField::baseDensityBlock(Vector3 o, float stride, int S, float fp, float* out) const {
+    if (preview && gBakedPreviewRockDetail && fp < 2.0f) { // #2516: the rock detail takes the block as one (off: per sample, as before)
+        preview->solidBlock(o, stride, S, fp, radius, maxElevation, out);
+        for (size_t i = 0, n = (size_t)S * S * S; i < n; ++i) out[i] = ISO_LEVEL + DENSITY_GRADIENT * out[i];
+        return;
+    }
     BlockGrid g;
     if (!prepareBlock(o, stride, S, fp, g)) { DensityField::baseDensityBlock(o, stride, S, fp, out); return; }
     sampleBlock(o, stride, S, fp, g, out);
