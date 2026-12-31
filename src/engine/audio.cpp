@@ -1,5 +1,6 @@
 #include "audio.h"
 
+#include "audiohrtf.h"
 #include "audioraybudget.h"
 #include "headless.h"
 #include "utils/logger.h"
@@ -72,6 +73,9 @@ namespace {
         float block[AudioBlockFifo::kBlock], left[AudioBlockFifo::kBlock], right[AudioBlockFifo::kBlock];
         std::atomic<float> dir[3] = { 0.0f, 0.0f, -1.0f };
         std::atomic<float> blend{ 0.0f };
+        std::atomic<float> pan{ 0.5f };        // own panner: 1 = left, 0 = right, 0.5 = centre
+        std::atomic<float> hrtfWeight{ 0.0f }; // 0 = own panner only, 1 = HRTF only, between = crossfade
+        float dryL[AudioBlockFifo::kBlock], dryR[AudioBlockFifo::kBlock]; // audio thread: own-panner version
         std::atomic<float> air[3] = { 1.0f, 1.0f, 1.0f };
         std::atomic<float> send{ 0.0f };    // (#1294) how much of the dry sound goes to the reverb
         uint64_t sendCursor = 0;            // audio thread: where its next block lands in the send ring
@@ -90,6 +94,8 @@ namespace {
     constexpr float kOcclusionGlide = 10.0f;    // 1/s: no click when a wall gets in the way
     // (#1020) Our own occlusion, when Steam Audio does not simulate: this frame's rays.
     AudioRayBudget occlusionBudget([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); });
+    HrtfPick hrtfPick;             // only the nearest positional voices get HRTF; the rest use our own panner
+    double lastPickTime = 0.0;     // last UpdateVoices time the pick was fed (0: first update)
     static_assert(SteamAudio::kMaxVoices == AudioMixer::kVoices, "one Steam Audio source per voice");
     bool steam = false;                 // Steam Audio loaded: every voice is stereo and goes through its effects
     std::atomic<bool> debugLR{ false }; // (#1724) the voices sum their output energy (Audio_DebugLR)
@@ -188,12 +194,26 @@ namespace {
             if (s > 0.0f) sendRing.add(d.sendCursor, d.block, n, s);
         }
         const float blend = d.blend.load(std::memory_order_relaxed);
-        if (d.fx && blend > 0.0f) {
+        const float w = d.hrtfWeight.load(std::memory_order_relaxed);
+        bool hrtfRan = false;
+        if (d.fx && blend > 0.0f && w > 0.0f) {
             SteamAudio::Params p;
             for (int k = 0; k < 3; ++k) { p.dir[k] = d.dir[k].load(std::memory_order_relaxed); p.air[k] = d.air[k].load(std::memory_order_relaxed); }
             p.spatialBlend = blend;
             SteamAudio::Process(d.fx, d.block, d.left, d.right, p);
-        } else {
+            hrtfRan = true;
+        }
+        if (w < 1.0f) { // the mixer's own panner, crossfaded against the HRTF by the pick's weight
+            float gl, gr;
+            HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
+            for (int i = 0; i < n; ++i) { d.dryL[i] = d.block[i] * gl; d.dryR[i] = d.block[i] * gr; }
+            if (!hrtfRan) {
+                memcpy(d.left, d.dryL, sizeof d.left);
+                memcpy(d.right, d.dryR, sizeof d.right);
+            } else {
+                for (int i = 0; i < n; ++i) { d.left[i] = w * d.left[i] + (1.0f - w) * d.dryL[i]; d.right[i] = w * d.right[i] + (1.0f - w) * d.dryR[i]; }
+            }
+        } else if (!hrtfRan) {
             memcpy(d.left, d.block, sizeof d.left);
             memcpy(d.right, d.block, sizeof d.right);
         }
@@ -233,6 +253,8 @@ namespace {
         q.done.store(false);
         q.alpha.store(1.0f);
         q.blend.store(0.0f);
+        q.pan.store(0.5f);
+        q.hrtfWeight.store(0.0f);
         q.send.store(0.0f);
         q.sendCursor = 0;
         q.fifo.clear();
@@ -526,6 +548,8 @@ namespace {
         q.done.store(false);
         q.alpha.store(1.0f);
         q.blend.store(0.0f);
+        q.pan.store(0.5f);
+        q.hrtfWeight.store(0.0f);
         q.send.store(0.0f);
         q.sendCursor = 0; // (behind the reader: its first block resyncs it)
         q.fifo.clear();
@@ -661,7 +685,19 @@ namespace {
         return true;
     }
 
-    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
+    // The mixer's own spatialisation for a voice: no HRTF, so the panner (and behind model) apply.
+    AudioSpatial OwnSpatial(int v) {
+        const VoiceState& s = vs[v];
+        if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter); e && e->positional) {
+            AudioListener l = listener; l.hrtf = false;
+            return Audio_Spatialize(l, e->pos, s.att);
+        }
+        if (!s.positional) return Audio_Spatialize2D(listener);
+        AudioListener l = listener; l.hrtf = false;
+        return Audio_Spatialize(l, Audio_AnchorPos(s.anchor, s.pos), s.att);
+    }
+
+    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch, const AudioSpatial& own, float hrtfW) {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
         float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
@@ -680,7 +716,7 @@ namespace {
         gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
             if (Moved(gain, s.gain, 1e-4f)) SetAudioStreamVolume(voiceStream[v], gain);
-            if (Moved(sp.pan, s.pan, 1e-3f)) SetAudioStreamPan(voiceStream[v], sp.pan);
+            if (!steam && Moved(sp.pan, s.pan, 1e-3f)) SetAudioStreamPan(voiceStream[v], sp.pan); // with Steam Audio the callback pans
             if (Moved(pitch, s.pitch, 1e-4f)) SetAudioStreamPitch(voiceStream[v], pitch);
             if (Moved(alpha, s.alpha, 1e-4f)) dsp[v].alpha.store(alpha, std::memory_order_relaxed);
             if (steam) { // (#1292) the direction, how much is spatialised, air absorption by distance
@@ -690,6 +726,8 @@ namespace {
                 q.dir[1].store(sp.dir.y, std::memory_order_relaxed);
                 q.dir[2].store(sp.dir.z, std::memory_order_relaxed);
                 q.blend.store(placed ? sp.blend : 0.0f, std::memory_order_relaxed);
+                q.pan.store(own.pan, std::memory_order_relaxed);
+                q.hrtfWeight.store(hrtfW, std::memory_order_relaxed);
                 float air[3];
                 AudioAirAbsorption(placed ? sp.distance : 0.0f, kAirScale, air);
                 for (int k = 0; k < 3; ++k) q.air[k].store(air[k], std::memory_order_relaxed);
@@ -701,6 +739,10 @@ namespace {
         }
     }
 
+    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
+        ApplyVoice(v, gainIn, sp, pitch, OwnSpatial(v), hrtfPick.weight(v));
+    }
+
     AudioSpatial VoiceSpatial(int v) {
         const VoiceState& s = vs[v];
         if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter)) return e->spatial;
@@ -710,11 +752,23 @@ namespace {
     // Audio_Update's voices: the due rays, then every voice's gain, pan and pitch.
     void UpdateVoices(double now) {
         CastDueOcclusionRays(now);
+        if (steam) {
+            float dist[AudioMixer::kVoices];
+            bool want[AudioMixer::kVoices];
+            for (int v = 0; v < AudioMixer::kVoices; ++v) {
+                const bool positional = vs[v].positional || (vs[v].emitter >= 0 && emitters.get(vs[v].emitter) && emitters.get(vs[v].emitter)->positional);
+                want[v] = mixer.voice(v).active && positional;
+                dist[v] = want[v] ? VoiceSpatial(v).distance : 0.0f;
+            }
+            const float dt = lastPickTime ? (float)std::min(0.1, std::max(0.0, now - lastPickTime)) : 0.016f;
+            hrtfPick.Update(dist, want, AudioMixer::kVoices, dt);
+            lastPickTime = now;
+        }
         for (int v = 0; v < AudioMixer::kVoices; ++v) {
             if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
             float pitch = mixer.voice(v).pitch;
             if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
-            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
+            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch, OwnSpatial(v), hrtfPick.weight(v));
             // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
             if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
                 if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
@@ -736,7 +790,7 @@ namespace {
         vs[v].emitter = -1;
         vs[v].positional = pos != nullptr;
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
-        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch);
+        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch, OwnSpatial(v), hrtfPick.weight(v));
         Subtitles_OnSound(d.name, pos, listener); // (#1244)
     }
 
