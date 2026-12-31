@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "diag5439.h" // (#5439 diag only)
 #include "s0world.h"
 #include "animclock.h"
 #include "artdraw.h"
@@ -865,6 +866,7 @@ void Scene::drawScene(int gamestate) {
         EndTextureMode();
     };
     if (!gShadowsMinimal) {
+    Diag5439::SceneShadowBegin();
     PROFILE_SCOPE("Shadow pass");
     const CascadeClip farClip = CascadeClipFor(shadowFarDistance); // #4840: the far cascade owns 2 km of light distance
     rlSetClipPlanes(farClip.clipNear, farClip.clipFar);
@@ -893,6 +895,7 @@ void Scene::drawScene(int gamestate) {
     // submission, and that idle time read as ~0.7 ms of "sky" (factory-scale). Its own name keeps it off the next pass.
     GpuTimer_Mark("kick-idle");
     rlSetClipPlanes(defaultNear, defaultFar);
+    Diag5439::SceneShadowEnd();
     } else wideFrame = 0; // (#4881) Minimal: no cascades; back on, the wide map is redrawn at once
 
     // --- Per-frame lighting uniforms ---
