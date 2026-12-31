@@ -2964,6 +2964,7 @@ namespace {
         if (!PlayerId_Valid(h.uuid)) { Refuse(conn, NetReject::Malformed, "no player id"); return; }
         if (NameClaimedByOther(h.name, h.uuid)) { Refuse(conn, NetReject::NameTaken, h.name + " belongs to another player on this server"); return; }
         for (Session& x : sessions) if (x.uuid == h.uuid) s = &x;
+        if (s && s->online && s->conn != conn && peers.count(s->conn) && !Net_IsConnected(s->conn)) Drop(s->conn, NetBye::Quit); // (#5822) its old connection is dead but the gone/silent sweep has not run yet: drop the stale session first, then join normally
         if (s && s->online) { Refuse(conn, NetReject::NameTaken, h.name + " is already playing"); return; }
         const int online = (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& x) { return x.online; });
         if (online >= maxPlayers) { Refuse(conn, NetReject::Full, TextFormat("%d players", maxPlayers)); return; }
