@@ -24,7 +24,7 @@ using stack::Sequences;
 // A straight river along x with a bank of 35 degrees (or `slope` permille) on either side; the shale top `over` mm over the water at 100 m.
 struct Made {
     Ground gr; River rv; Set s; Rect all{ 0, 0, 0, 0 };
-    // tall: mm over the bed where the bank ends in a plain; shelf: a flat step 5 m over the water, m wide, before the bank goes on
+    // tall: mm over the bed where the bank ends in a plain; shelf: a flat step 4.5 m over the water (too low a rise to be steep ground), m wide, before the bank goes on
     explicit Made(int64_t over, int64_t area = 70000, int slope = 700, int tall = 1000000, int shelf = 0) {
         gr.g = { 0, 0, 2, 141, 141 };
         const size_t n = 141 * 141; gr.h.resize(n); gr.water.assign(n, bakedfile::kNoLevel); gr.bed.resize(n); gr.seq.assign(n, 0); gr.massive.assign(n, -1);
@@ -35,7 +35,7 @@ struct Made {
         }
         for (int j = 0; j < 141; ++j) for (int i = 0; i < 141; ++i) {
             const size_t k = (size_t)j * 141 + i; const int d = std::abs(j * 2 - 140);
-            const int rise = std::max(0, d - 9) * slope; gr.h[k] = 98000 + std::min(tall, shelf ? std::max(std::min(rise, 7000), rise - shelf * slope) : rise); if (gr.h[k] < 100000) gr.water[k] = 100000;
+            const int rise = std::max(0, d - 9) * slope; gr.h[k] = 98000 + std::min(tall, shelf ? std::max(std::min(rise, 6500), rise - shelf * slope) : rise); if (gr.h[k] < 100000) gr.water[k] = 100000;
             gr.bed[k] = 100000 + (int32_t)over - top * 1000; gr.seq[k] = (uint8_t)std::max(0, seq);
         }
         for (int k = 0; k <= 200; ++k) { Place p; p.p = { 40000 + k * 1000, 140000 }; p.ux = 1024; p.area = area; p.fall = 6000; p.half = 120; p.depth = 1200; p.level = 100000; rv.line.push_back(p); }
@@ -119,9 +119,9 @@ TEST(Rock3dWall, OffIsSetOne) { // the bytes of the code before the wall step wa
 TEST(Rock3dWall, SteepGroundIsThePages) { // over 690 permille on 10 m, begun within 40 m
     auto bank = [](const Made& m, int within = REACH * 1000) { return SteepBank([&](int64_t X, int64_t Y) -> int64_t { return m.gr.height(X, Y); }, m.rv.line[100].p, 0, 1000, m.s.bank, within); };
     const Bank b = bank(Made(9000, 0, 700, 16000)); // rises 700 permille from 9 m to 16 m over the bed: ends 22.9 m further on
-    EXPECT_NEAR(b.first, 18, 1); EXPECT_NEAR(b.end, 64, 2);
+    EXPECT_NEAR(b.first, 19, 1); EXPECT_NEAR(b.end, 64, 2);
     EXPECT_EQ(bank(Made(9000, 0, 680, 16000)).first, -1);
-    const Made off(9000, 0, 700, 16000, 40); EXPECT_LT(bank(off).end, 2 * REACH); EXPECT_EQ(bank(off).first, -1); // 7 m of rise, then the shelf, the wall begins past 40 m
+    const Made off(9000, 0, 700, 16000, 40); EXPECT_LT(bank(off).end, 2 * REACH); EXPECT_EQ(bank(off).first, -1); // 6.5 m of rise, then the shelf, the wall begins past 40 m
     EXPECT_GT(bank(off, OUTER * 1000).first, 2 * REACH);
 }
 
@@ -151,7 +151,7 @@ TEST(Rock3dWall, DeeperRoofsUnderAHardBedAndNoneInOneRock) {
 
 TEST(Rock3dWall, SameBytesInAnyTilesAndThreads) {
     for (int shelf : { 0, 12 }) {
-        Made m(3500, 70000, 1000, 18000, shelf); m.s = Walled(); const std::vector<uint8_t> a = Bytes(m.build().bricks); EXPECT_GT(a.size(), 10000u);
+        Made m(3500, 70000, 1000, 18000, shelf); m.s = Walled(); const Built whole = m.build(); const std::vector<uint8_t> a = Bytes(whole.bricks); EXPECT_GT(a.size(), 10000u); if (shelf) EXPECT_GT(whole.n.lying, 200); // scree that stays is in it
         EXPECT_EQ(a, Bytes(m.build(8, 128).bricks)); EXPECT_EQ(a, Bytes(m.build(3, 128, 0, true).bricks)); EXPECT_EQ(a, Bytes(m.build(8, 96, 32).bricks));
     }
 }
