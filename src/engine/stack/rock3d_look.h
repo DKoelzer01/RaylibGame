@@ -4,9 +4,11 @@
 // (#2516, plan A3) OFFLINE PROTOTYPE: what the stored bricks of rock3d_bricks.h come to. Measures of the pass lines and CPU ray
 // pictures, read from the ground plus the bricks alone, never from the wear's own cells. Nothing here is stored, so floats are fine.
 //
-// An overhang: columns 4-connected under rock with at least `clear` m of open air between floor (or water) and roof, wherever the
-// roof stands. Its depth: the straight way from its innermost column to the nearest one beside the open sky. Its length: metres of river line
-// beside its part of 2 m depth or more. Clear height at the lip: over the columns beside the open sky.
+// An overhang: columns 4-connected under one rock roof, with any open air between floor (or water) and roof (two neighbours need 0.25 m
+// of it in common). Lip: its columns beside the open sky. Its depth, as the page words it: the roof's reach, the straight way from the
+// innermost column to the nearest lip column, counted only where that lip column has `clear` m of open air. Its length: metres of river
+// line beside its part of 2 m depth or more. `cut`: the measure set 1 was first reported with; it drops every column with less than
+// `clear` m, so it loses the inner end of a wedge.
 #include <cmath>
 #include <functional>
 #include <set>
@@ -15,7 +17,7 @@
 
 namespace stack::rock3d {
 
-struct Roof { int side = 0; double from = 0, to = 0; int length = 0; double depth = 0, least = 0, middle = 0, most = 0, over = 0; uint8_t rock = 0; int64_t X = 0, Y = 0; size_t columns = 0; };
+struct Roof { int side = 0; double from = 0, to = 0; int length = 0; double depth = 0, least = 0, middle = 0, most = 0, over = 0, there = 0; uint8_t rock = 0; int64_t X = 0, Y = 0; size_t columns = 0; };
 
 class Look {
 public:
@@ -69,7 +71,7 @@ public:
         return pieces;
     }
 
-    std::vector<Roof> overhangs(double clear) const {
+    std::vector<Roof> overhangs(double clear, bool cut = false) const {
         struct Gap { int x, y; double lo, hi; int64_t top; bool lip = false; int part = -1; };
         std::vector<Gap> gaps; std::vector<std::vector<int>> of((size_t)nx * ny);
         auto edge = [&](int64_t X, int64_t Y, int64_t Z) { const int a = dist(X, Y, Z), b = dist(X, Y, Z + 1); return (Z + (double)a / (a - b)) * 0.5; }; // where the surface runs between two samples, m
@@ -82,7 +84,7 @@ public:
                 if (!r && !air) { air = true; floor = edge(X, Y, z - 1); }
                 else if (r && air) {
                     air = false; const double hi = edge(X, Y, z - 1), lo = std::max(floor, rv.line[k].level / 1000.0);
-                    if (hi - lo >= clear) { of[(size_t)y * nx + x].push_back((int)gaps.size()); gaps.push_back({ x, y, lo, hi, z - 1 }); }
+                    if (cut ? hi - lo >= clear : hi > lo) { of[(size_t)y * nx + x].push_back((int)gaps.size()); gaps.push_back({ x, y, lo, hi, z - 1 }); }
                 }
             }
         }
@@ -103,13 +105,15 @@ public:
             for (int a : p) if (gaps[a].lip) lip.push_back(gaps[a].hi - gaps[a].lo);
             if (lip.empty()) continue; // a closed hollow
             for (int a : p) {
-                Gap& c = gaps[a]; const int m = near[(size_t)c.y * nx + c.x]; double d = 1e9;
-                for (int b : p) if (gaps[b].lip) d = std::min(d, std::hypot(gaps[b].x - c.x, gaps[b].y - c.y) * 0.5 + 0.5);
-                if (d > r.depth) { r.depth = d; r.X = all.x0 + c.x; r.Y = all.y0 + c.y; r.over = c.hi - rv.line[m].level / 1000.0; }
+                Gap& c = gaps[a]; const int m = near[(size_t)c.y * nx + c.x]; double d = 1e9, open = 0;
+                for (int b : p) if (gaps[b].lip) { const double e = std::hypot(gaps[b].x - c.x, gaps[b].y - c.y) * 0.5 + 0.5, u = gaps[b].hi - gaps[b].lo; if (e < d || (e == d && u > open)) { d = e; open = u; } }
+                if (open < clear) d = 0; // the way in is too low
+                if (d > r.depth) { r.there = open; r.depth = d; r.X = all.x0 + c.x; r.Y = all.y0 + c.y; r.over = c.hi - rv.line[m].level / 1000.0; }
                 if (d >= 2) deep.insert(m);
                 r.from = std::min<double>(r.from, m - rv.first); r.to = std::max<double>(r.to, m - rv.first);
                 ++sides[right(all.x0 + c.x, all.y0 + c.y, m)]; ++rocks[code(all.x0 + c.x, all.y0 + c.y, c.top + 1)];
             }
+            if (r.depth <= 0) continue; // no lip column is high enough
             std::sort(lip.begin(), lip.end()); r.least = lip.front(); r.middle = lip[lip.size() / 2]; r.most = lip.back(); r.length = (int)deep.size();
             r.side = sides[1] > sides[0]; for (const auto& [c, m] : rocks) if (!r.rock || m > rocks[r.rock]) r.rock = c;
             out.push_back(r);
@@ -126,17 +130,28 @@ public:
         return (z + (double)a / (a - b)) * 0.5;
     }
     // Metres of river line whose bank on that side has a face steeper than 60 degrees and at least 2 m high (over water); [1]: right
-    std::array<int, 2> steep(double* steepest = nullptr, double* tallest = nullptr) const {
+    // `edges`, per bank: metres whose steep face stands in shale alone, from the water to 1 m over its top edge; and those of them whose top
+    // edge lies within 0.5 m of the flood's level (the flood drew the edge, not the rock)
+    std::array<int, 2> steep(double* steepest = nullptr, double* tallest = nullptr, std::array<std::array<int, 2>, 2>* edges = nullptr) const {
         std::array<int, 2> out{};
         std::vector<double> tops(high.size()); for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) tops[(size_t)y * nx + x] = near[(size_t)y * nx + x] >= 0 ? top(all.x0 + x, all.y0 + y) : high[(size_t)y * nx + x] / 1000.0;
         auto H = [&](double x, double y) { const int64_t i = (int64_t)std::floor(x * 2), j = (int64_t)std::floor(y * 2); const double u = x * 2 - i, v = y * 2 - j; return (tops[col(i, j)] * (1 - u) + tops[col(i + 1, j)] * u) * (1 - v) + (tops[col(i, j + 1)] * (1 - u) + tops[col(i + 1, j + 1)] * u) * v; };
         for (int k = rv.first; k <= rv.last; ++k) for (int side = 0; side < 2; ++side) {
-            const Place& t = rv.line[k]; const double wx = (side ? t.uy : -t.uy) / 1024.0, wy = (side ? -t.ux : t.ux) / 1024.0, w = t.level / 1000.0; bool any = false;
+            const Place& t = rv.line[k]; const double wx = (side ? t.uy : -t.uy) / 1024.0, wy = (side ? -t.ux : t.ux) / 1024.0, w = t.level / 1000.0; bool any = false, shale = false, drawn = false;
             for (double q = 0; q < 40; q += 0.1) {
                 const double x = t.p.x / 1000.0 + wx * q, y = t.p.y / 1000.0 + wy * q, a = std::max(w, H(x, y)), rise = H(x + wx * 1.1547, y + wy * 1.1547) - a;
                 if (steepest) *steepest = std::max(*steepest, std::atan(rise / 1.1547) * 57.29578);
                 if (rise >= 2) { any = true; if (tallest) *tallest = std::max(*tallest, H(x + wx * 1.5, y + wy * 1.5) - a); }
+                if (rise < 2 || !edges || drawn) continue;
+                auto at2 = [&](double e) { return H(t.p.x / 1000.0 + wx * e, t.p.y / 1000.0 + wy * e); };
+                double e = q; for (double u = q; u < q + 1.1547; u += 0.05) if (at2(u + 0.1) - at2(u) > at2(e + 0.1) - at2(e)) e = u; // the steepest part of it
+                while (e < q + 20 && at2(e + 0.5) - at2(e) >= 0.866) e += 0.02;
+                while (e < q + 20 && at2(e + 0.02) - at2(e) >= 0.02 * 1.732) e += 0.02;
+                const double edge = at2(e); bool soft = true;
+                for (int64_t Z = FloorDiv(t.level, CELL) + 1; Z * 0.5 <= edge + 1 && soft; ++Z) soft = codeAt(k, side, e + 0.25, Z) == SHALE;
+                if (soft) { shale = true; drawn = std::abs(edge - t.flood(s) / 1000.0) <= 0.5; }
             }
+            if (edges) { (*edges)[(size_t)side][0] += shale; (*edges)[(size_t)side][1] += drawn; }
             out[(size_t)side] += any;
         }
         return out;
@@ -280,7 +295,7 @@ inline Pic Section(const Look& l, int k, double side, double below, double above
     Pic p((int)(2 * side * PX), (int)((below + above) * PX));
     for (int y = 0; y < p.h; ++y) for (int x = 0; x < p.w; ++x) {
         const double q = (x + .5) / PX - side, z = w + above - (y + .5) / PX; const int64_t X = (int64_t)std::lround((t.p.x / 1000.0 + wx * q) * 2), Y = (int64_t)std::lround((t.p.y / 1000.0 + wy * q) * 2), Z = (int64_t)std::lround(z * 2);
-        const bool now = l.rock(X, Y, Z), then = l.high[l.col(X, Y)] > z * 1000; bool block = false; const uint8_t c = now || then ? l.code(X, Y, Z, &block) : 0; const int32_t level = l.gr.level((int64_t)X * CELL, (int64_t)Y * CELL);
+        const bool now = l.rock(X, Y, Z), then = Quant(std::clamp<int64_t>(l.high[l.col(X, Y)] - Z * CELL, -CELL, CELL)) > 0; bool block = false; const uint8_t c = now || then ? l.code(X, Y, Z, &block) : 0; const int32_t level = l.gr.level((int64_t)X * CELL, (int64_t)Y * CELL);
         V3 v{ 236, 240, 244 };
         if (now) { v = { (double)kColour[c][0], (double)kColour[c][1], (double)kColour[c][2] }; if (block) v = v * 0.7 + V3{ 70, 20, 0 }; }
         else if (level != bakedfile::kNoLevel && z * 1000 <= level) v = { 120, 170, 210 };

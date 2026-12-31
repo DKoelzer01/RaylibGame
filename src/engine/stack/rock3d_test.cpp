@@ -1,8 +1,8 @@
 #ifdef RAYLIBGAME_UNIT_TESTS
 // (#2516, plan A3, docs/notes/terrain-a3-rock.md) The offline prototype of stored 3D rock: its tests, and the run on one site:
-//   RAYLIBGAME_ROCK3D=b|run RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
+//   RAYLIBGAME_ROCK3D=b|run|measure RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
 //   --out> RAYLIBGAME_ROCK3D_OUT=<folder> game_tests --gtest_filter=Rock3d.Site
-// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks.
+// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
@@ -64,8 +64,10 @@ std::string Cut(const Look& l, int64_t X, int64_t y0, int64_t y1, int64_t z0, in
 TEST(Rock3d, ShaleGoesBackUnderAHardBed) {
     const Made m(3500, 70000, 1400); const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b);
     SCOPED_TRACE(Cut(l, 280, 285, 325, 198, 216) + TextFormat("worn %d fell %d carried %d lying %d", (int)b.n.worn, (int)b.n.fell, (int)b.n.carried, (int)b.n.lying));
-    double deepest = 0; for (const Roof& r : l.overhangs(1)) deepest = std::max(deepest, r.depth);
+    double deepest = 0; for (const Roof& r : l.overhangs(1, true)) deepest = std::max(deepest, r.depth);
     EXPECT_GT(deepest, 2); EXPECT_LT(deepest, 6);
+    double reach = 0; for (const Roof& r : l.overhangs(1)) reach = std::max(reach, r.depth);
+    EXPECT_GE(reach, deepest); EXPECT_LT(reach, 6); // the page's measure keeps the inner end of a wedge
     EXPECT_EQ(l.floating(), 0);
     EXPECT_EQ(b.n.fell - b.n.again, b.n.lying + b.n.carried);
     Made one(3500, 70000, 1400); one.gr.oneRock = true; const Built c = one.build(); const Look k(one.gr, one.rv, one.s, one.all, c);
@@ -83,6 +85,12 @@ TEST(Rock3d, OneFaceOfShaleAtTheCapGoesFourMetres) {
 TEST(Rock3d, SameBytesInAnyTilesAndThreads) {
     const Made m(2500); const std::vector<uint8_t> a = Bytes(m.build().bricks);
     EXPECT_EQ(a, Bytes(m.build(8, 128).bricks)); EXPECT_EQ(a, Bytes(m.build(3, 128, 0, true).bricks)); EXPECT_EQ(a, Bytes(m.build(8, 96, 32).bricks));
+}
+
+TEST(Rock3d, CutHatchesOnlyWhatWent) { // and before any wear nothing went
+    const Made m(2500); const Built none, b = m.build(); const Look before(m.gr, m.rv, m.s, m.all, none), after(m.gr, m.rv, m.s, m.all, b);
+    auto hatch = [](const Pic& p) { int n = 0; for (size_t k = 0; k < p.rgb.size(); k += 3) n += p.rgb[k] == 250 && p.rgb[k + 1] == 214 && p.rgb[k + 2] == 208; return n; };
+    EXPECT_EQ(hatch(Section(before, 100, 32, 4, 14)), 0); EXPECT_GT(hatch(Section(after, 100, 32, 4, 14)), 100);
 }
 
 TEST(Rock3d, NoSeamBesideABrick) { // where a neighbour has no brick, a brick's outer samples are the ground's own
@@ -137,23 +145,28 @@ TEST(Rock3d, Site) {
     printf("R3 %s cells: worn %lld, fell %lld in %lld pieces (%lld of them again), lying %lld, carried off %lld; fell - again = lying + carried: %s\n", site->name, (long long)b.n.worn, (long long)b.n.fell, (long long)b.n.pieces, (long long)b.n.again, (long long)b.n.lying, (long long)b.n.carried, b.n.fell - b.n.again == b.n.lying + b.n.carried ? "yes" : "NO");
 
     const Built none; const Look before(gr, rv, s, all, none), after(gr, rv, s, all, b);
-    auto meets = [&](const Look& l) { std::array<int, 2> n{}; for (const Roof& r : l.overhangs(clear)) if (r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10)) ++n[(size_t)r.side]; return n; };
+    auto meets = [&](const Look& l, bool cut = false) { std::array<int, 2> n{}; for (const Roof& r : l.overhangs(clear, cut)) if (r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10)) ++n[(size_t)r.side]; return n; };
     double st = 0, tall = 0; const auto s0 = before.steep(&st, &tall);
     printf("R3 %s steep bank (> 60 degrees, >= 2 m) BEFORE: left %d right %d of %d m each; steepest over that width %.0f degrees\n", site->name, s0[0], s0[1], m + 1, st);
     int64_t was = 0;
     for (int r = 1; r <= s.rounds; ++r) {
-        const Built q = r == s.rounds ? b : Build(gr, rv, s, all, r); const Look l(gr, rv, s, all, q); const auto n = meets(l); const auto e = l.steep(); double deep = 0;
+        const Built q = r == s.rounds ? b : Build(gr, rv, s, all, r); const Look l(gr, rv, s, all, q); const auto n = meets(l); const auto e = l.steep(), n0 = meets(l, true); double deep = 0, deep0 = 0;
         for (const Roof& o : l.overhangs(clear)) deep = std::max(deep, o.depth);
-        printf("R3 %s round %d: overhangs that meet the line left %d right %d, deepest %.1f m; steep bank left %d right %d m; worn in it %lld cells\n", site->name, r, n[0], n[1], deep, e[0], e[1], (long long)(q.n.worn - was)); was = q.n.worn;
+        for (const Roof& o : l.overhangs(clear, true)) deep0 = std::max(deep0, o.depth);
+        printf("R3 %s round %d: overhangs that meet the line left %d right %d, deepest %.1f m (set 1's first measure: left %d right %d, %.1f m); steep bank left %d right %d m; worn in it %lld cells\n", site->name, r, n[0], n[1], deep, n0[0], n0[1], deep0, e[0], e[1], (long long)(q.n.worn - was)); was = q.n.worn;
     }
     st = tall = 0; const auto s1 = after.steep(&st, &tall);
     printf("R3 %s steep bank AFTER: left %d right %d m; tallest face %.1f m\n", site->name, s1[0], s1[1], tall);
+    std::array<std::array<int, 2>, 2> edges{}; after.steep(nullptr, nullptr, &edges);
+    printf("R3 %s steep bank in shale alone: left %d right %d m; its top edge within 0.5 m of flood level: left %d right %d m = %.0f %% of all steep bank\n", site->name, edges[0][0], edges[1][0], edges[0][1], edges[1][1], 100.0 * (edges[0][1] + edges[1][1]) / std::max(1, s1[0] + s1[1]));
+    for (const Roof& r : after.overhangs(clear, true)) if (r.depth >= 1) printf("R3 %s set 1's first measure: overhang %s, river metre %.0f-%.0f: depth %.1f m\n", site->name, Side(r.side), r.from, r.to, r.depth);
     double deepReal = 0; const std::vector<Roof> roofs = after.overhangs(clear); int shown = 0;
     for (const Roof& r : roofs) if (r.depth >= 1 && shown++ < 14)
-        printf("R3 %s overhang %s, river metre %.0f-%.0f: depth %.1f m, %d m long where 2 m deep, clear at the lip least %.1f middle %.1f most %.1f m, roof %s %.1f m over water, %zu columns%s\n", site->name, Side(r.side), r.from, r.to, r.depth, r.length, r.least, r.middle, r.most, kCodeName[r.rock], r.over, r.columns, r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10) ? " MEETS" : "");
+        printf("R3 %s overhang %s, river metre %.0f-%.0f: depth %.1f m, %d m long where 2 m deep, clear at the lip %.1f m where it is deepest, least %.1f middle %.1f most %.1f m, roof %s %.1f m over water, %zu columns%s\n", site->name, Side(r.side), r.from, r.to, r.depth, r.length, r.there, r.least, r.middle, r.most, kCodeName[r.rock], r.over, r.columns, r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10) ? " MEETS" : "");
     printf("R3 %s overhangs with %.0f m clear: %zu in all, %d of them under 1 m deep\n", site->name, clear, roofs.size(), (int)std::count_if(roofs.begin(), roofs.end(), [](const Roof& r) { return r.depth < 1; }));
     const std::vector<Roof> loose = after.overhangs(0.5); for (const Roof& r : loose) deepReal = std::max(deepReal, r.depth);
-    printf("R3 %s with 0.5 m clear: %zu overhangs, deepest %.1f m\n", site->name, loose.size(), deepReal);
+    double loose0 = 0; for (const Roof& r : after.overhangs(0.5, true)) loose0 = std::max(loose0, r.depth);
+    printf("R3 %s with 0.5 m clear: %zu overhangs, deepest %.1f m (set 1's first measure: %.1f m)\n", site->name, loose.size(), deepReal, loose0);
     printf("R3 %s floating pieces in the stored samples: after %lld, before %lld\n", site->name, (long long)after.floating(), (long long)before.floating());
     for (int side = 0; side < 2; ++side) { // is it an even groove?
         double a = 0, a2 = 0; int n = 0; std::string row;
@@ -195,7 +208,7 @@ TEST(Rock3d, Site) {
     const std::vector<uint8_t> raw = Bytes(b.bricks); const uint64_t h = Hash(raw);
     const struct { const char* what; int threads, tile, shift; bool back; } ways[] = { { "one tile, 8 threads", 8, 0, 0, false }, { "64 m, 1 thread", 1, 128, 0, false }, { "64 m, 8 threads, backwards", 8, 128, 0, true }, { "48 m by 16, 8 threads", 8, 96, 32, false }, { "48 m by 16, 1 thread, backwards", 1, 96, 32, true } };
     printf("R3 %s bytes: one tile, 1 thread %016llx\n", site->name, (unsigned long long)h);
-    for (const auto& w : ways) { const uint64_t k = Hash(Bytes(Build(gr, rv, s, all, s.rounds, w.threads, w.tile, w.shift, w.back).bricks)); printf("R3 %s bytes: %s %016llx %s\n", site->name, w.what, (unsigned long long)k, k == h ? "same" : "DIFFERENT"); EXPECT_EQ(k, h); }
+    if (mode != "measure") for (const auto& w : ways) { const uint64_t k = Hash(Bytes(Build(gr, rv, s, all, s.rounds, w.threads, w.tile, w.shift, w.back).bricks)); printf("R3 %s bytes: %s %016llx %s\n", site->name, w.what, (unsigned long long)k, k == h ? "same" : "DIFFERENT"); EXPECT_EQ(k, h); }
 
     std::vector<Brick3> own; int blocks = 0; for (const Brick3& q : b.bricks) { const int k = after.near[after.col(q.x * 8 + 4, q.y * 8 + 4)]; if (k >= rv.first && k <= rv.last) { own.push_back(q); blocks += q.blocks(); } }
     std::vector<uint8_t> pack = Bytes(own); int size = 0; unsigned char* z = CompressData(pack.data(), (int)pack.size(), &size); MemFree(z);
@@ -204,7 +217,8 @@ TEST(Rock3d, Site) {
     if (FILE* o = fopen((out + "/" + name + ".bricks").c_str(), "wb")) { fwrite(pack.data(), 1, pack.size(), o); fclose(o); }
 
     // The camera: at the deepest overhang that meets the line, else at the largest, else the middle; chosen on the after state, the same for all.
-    const Roof* best = nullptr; for (const std::vector<Roof>* v : { &roofs, &loose }) for (const Roof& r : *v) if (!best || (v == &roofs && r.length > best->length)) best = &r;
+    const Roof* best = nullptr; const std::vector<Roof> cam = after.overhangs(clear, true), cam2 = after.overhangs(0.5, true); // set 1's first measure, so the pictures of every set show one place
+    for (const std::vector<Roof>* v : { &cam, &cam2 }) for (const Roof& r : *v) if (!best || (v == &cam && r.length > best->length)) best = &r;
     int k = (rv.first + rv.last) / 2, side = 1; if (best) { k = std::max(rv.first, after.near[after.col(best->X, best->Y)]); side = best->side; }
     const Place& p = rv.line[k]; const V3 u{ p.ux / 1024.0, p.uy / 1024.0, 0 }, n{ (side ? 1 : -1) * u[1], (side ? -1 : 1) * u[0], 0 }, mid{ p.p.x / 1000.0, p.p.y / 1000.0, p.level / 1000.0 };
     double edge = 0; while (edge < 38 && before.top(std::lround((mid + n * edge)[0] * 2), std::lround((mid + n * edge)[1] * 2)) < p.level / 1000.0 + 1.5) edge += 0.25;
