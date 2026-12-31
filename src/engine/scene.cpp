@@ -12,6 +12,7 @@
 #include "ores.h"
 #include "particles.h"
 #include "plots.h"
+#include "terrainarena.h" // (#5718) FarTexFactor
 #include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
@@ -415,6 +416,7 @@ void Scene::applyLightingShader() {
     locAmbient    = GetShaderLocation(s, "ambient");
     locShadowRes  = GetShaderLocation(s, "shadowMapResolution");
     locTexScale   = GetShaderLocation(s, "texScale");
+    locTexFarFactor = GetShaderLocation(s, "texFarFactor"); // (#5718)
     locPalette    = GetShaderLocation(s, "palette");
     locFogColor   = GetShaderLocation(s, "fogColor");
     locFogDensity = GetShaderLocation(s, "fogDensity");
@@ -926,6 +928,8 @@ void Scene::drawScene(int gamestate) {
         }
     }
     SetShaderValue(s, locTexScale, &texScale, SHADER_UNIFORM_FLOAT);
+    { const float farFactor = (float)FarTexFactor(texScale); // (#5718) whole repeats over the wrap period
+      SetShaderValue(s, locTexFarFactor, &farFactor, SHADER_UNIFORM_FLOAT); }
     SetShaderValue(s, locPalette, &materialPalette, SHADER_UNIFORM_INT);
     // Atmosphere: by day near a planet the air hazes distant terrain toward the horizon sky colour and
     // lights shadows a little (sky ambient); both fade with altitude and at night. Under the sea the
