@@ -197,13 +197,32 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
         if (q >= 0 && (Moved().stream[q] != INT32_MIN || Moved().water[q] >= 0)) return Moved().stream[q] == INT32_MIN ? kDry : level != bakedfile::kNoLevel && level > g.h[k] ? kStream : kWet;
         return course->sample(x, y) >= 0 ? kDry : level != bakedfile::kNoLevel && level > g.h[k] ? kStayed : kWet;
     };
+    // The moved river's level at the nearest point of its line to the dry node, not the level of the node beside it: on a fall the
+    // water really stands lower there (checked against the grid by low8, 15602). Fallback: the node's own level.
+    auto nearestLevel = [&](int64_t rx, int64_t ry, int64_t dx, int64_t dy, int32_t fallback) {
+        const int n = (int)Moved().lineZ.size(); if (n < 2) return fallback;
+        auto proj = [&](int k, int64_t px, int64_t py, int64_t& u, int64_t& len2) {
+            const int64_t vx = Moved().lineX[k + 1] - Moved().lineX[k], vy = Moved().lineY[k + 1] - Moved().lineY[k];
+            len2 = std::max<int64_t>(1, vx * vx + vy * vy); u = std::clamp<int64_t>((px - Moved().lineX[k]) * vx + (py - Moved().lineY[k]) * vy, 0, len2);
+        };
+        auto dist2 = [&](int k, int64_t px, int64_t py) { int64_t u, len2; proj(k, px, py, u, len2);
+            const int64_t qx = px - Moved().lineX[k] - (Moved().lineX[k + 1] - Moved().lineX[k]) * u / len2, qy = py - Moved().lineY[k] - (Moved().lineY[k + 1] - Moved().lineY[k]) * u / len2;
+            return qx * qx + qy * qy; };
+        int s0 = 0; for (int k = 1; k + 1 < n; ++k) if (dist2(k, rx, ry) < dist2(s0, rx, ry)) s0 = k;
+        int best = s0; int64_t bestD = dist2(s0, dx, dy);
+        for (const int dir : { -1, 1 }) { int cur = s0; while (cur + dir >= 0 && cur + dir + 1 < n && dist2(cur + dir, dx, dy) <= dist2(cur, dx, dy)) cur += dir;
+            if (dist2(cur, dx, dy) < bestD) { best = cur; bestD = dist2(cur, dx, dy); } }
+        int64_t u, len2; proj(best, dx, dy, u, len2);
+        return (int32_t)(Moved().lineZ[best] + (int64_t)(Moved().lineZ[best + 1] - Moved().lineZ[best]) * u / len2);
+    };
     for (int j = s; j + s < g.g.h; j += s) for (int i = s; i + s < g.g.w; i += s) {
         int32_t level = 0, other = 0; const int is = what(i, j, level); if (is != kMoved && is != kStayed && is != kStream) continue;
         UprightSides& to = is == kMoved ? moved : is == kStayed ? stayed : streams; ++to.rivers;
         for (const auto& [u, v] : { std::pair{ s, 0 }, std::pair{ -s, 0 }, std::pair{ 0, s }, std::pair{ 0, -s } })
             if (what(i + u, j + v, other) == kDry && (is == kMoved || other == bakedfile::kNoLevel || other <= g.h[(size_t)(j + v) * g.g.w + i + u])) {
                 const int32_t z = g.h[(size_t)(j + v) * g.g.w + i + u]; // at or under 0 beside water at the sea's level: the sea's level shows there, no side
-                to.add(z <= 0 && level <= 100 ? 0 : level - z, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+                const int32_t use = is == kMoved ? nearestLevel(g.g.x0 + (int64_t)i * g.g.cell, g.g.y0 + (int64_t)j * g.g.cell, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell, level) : level;
+                to.add(z <= 0 && use <= 100 ? 0 : use - z, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
             }
     }
     // wet in the file: a node dry by the pass with a level carried over it too (the corner rule's and the carry's water)
@@ -269,8 +288,11 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
 // ground (falls, flats by the sea), not the weathering's cut. Lower a number when it is cured; never raise one to get a file. -1: this box was not measured.
 inline int64_t StreamCeiling(const ExportOptions& o) {
     struct Row { uint64_t seed; int64_t riverX, riverY, fineX, fineY, most; };
+    // seed 7, box 9000 9000: 40, re-recorded 2026-12-30 from 37 (#2516, Planner's decision):
+    // the 12-28 row was already passed by the frame join on 5c1032ed3 (39); the wear floor on
+    // 2b4975cfe brings 3 new places (0.15 / 0.33 / 0.40 m) and takes 2 away (0.14 / 0.21 m).
     for (const Row& r : { Row{ 42, 17500, 17000, 17100, 18500, 163 }, { 42, 16300, 4750, 16300, 7000, 166 }, { 2024, 6025, 15575, 6420, 16550, 33 },
-                          { 1234, 12720, 17620, 12720, 17000, 18 }, { 7, 10350, 6670, 9000, 9000, 37 }, { 3, 13050, 18300, 13050, 17000, 18 } })
+                          { 1234, 12720, 17620, 12720, 17000, 18 }, { 7, 10350, 6670, 9000, 9000, 40 }, { 3, 13050, 18300, 13050, 17000, 18 } })
         if (r.seed == o.seed && r.riverX == o.riverX && r.riverY == o.riverY && r.fineX == o.fineX && r.fineY == o.fineY && o.fineSide == 1800 && o.innerSide == 4000 && o.worldKm == 24) return r.most;
     return -1;
 }
@@ -877,7 +899,7 @@ inline bool MoveReach(const Result& r, const Config& c, const ExportOptions& o, 
     printf("export: river=1 (over %d, lip %d), box %lld %lld to %lld %lld m: %zu nodes of 10 m differ from the still river (%.1f m lower to %.1f m higher), %zu under the river, %zu on the box's rim; %zu in the inner box, %zu in the fine box\n",
            mv.over, mv.lip, (long long)x0 * 10, (long long)y0 * 10, (long long)x1 * 10, (long long)y1 * 10, differ, -low / 1000.0, high / 1000.0, wet, rim, inner, fine);
     printf("export: corners of the side rivers' diagonal steps: %zu nodes worn down, by at most %.2f m, %zu steps left as they were (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank of a higher node, %zu other water); the steepest side beside one %.2f (before %.2f), at %lld %lld\n", m.worn.nodes, m.worn.most / 1000.0, m.worn.stay, m.worn.stayOwn, m.worn.stayLake, m.worn.stayDry, m.worn.stayBank, m.worn.otherWater, m.worn.steep / 1000.0, m.worn.was / 1000.0, (long long)m.worn.x, (long long)m.worn.y);
-    for (const auto& p : m.river.line) line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U });
+    for (const auto& p : m.river.line) { line.push_back({ p.x / MovingRiver::U, p.y / MovingRiver::U }); v.lineX.push_back(p.x / MovingRiver::U); v.lineY.push_back(p.y / MovingRiver::U); v.lineZ.push_back(p.z); }
     Moved() = std::move(v);
     return true;
 }

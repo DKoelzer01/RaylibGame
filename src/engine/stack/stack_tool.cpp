@@ -702,6 +702,125 @@ TEST(Stack, ChannelBankNeverUnderTheWaterInADrySpell) {
     EXPECT_GE(m.h[found], m.nearZ[found] + 200) << "a left bed in a dry spell was built under the water";
 }
 
+// The strip wear's floor: ground that stood over the river's level is not worn under it in one update, and ground already under it
+// is not worn further (nor raised).
+TEST(Stack, StripWearNeverTakesDryGroundUnderTheRiverLevel) {
+    MovingRiver m; m.s.steps = 400; m.seed = 7; m.threads = 1;
+    m.place(0, 0, 41, 41);
+    m.line = { { 200 * MovingRiver::U, 0, 10000, 1000, 193 * 64, 2000 * 64 }, { 200 * MovingRiver::U, 400 * MovingRiver::U, 2000, 1000, 193 * 64, 2000 * 64 } };
+    m.draw(); m.mask.assign(m.h.size(), 1);
+    size_t dry = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c)
+        if (!m.wet(c) && m.beside(c)) { dry = c; break; }
+    ASSERT_NE(dry, SIZE_MAX) << "no dry cell beside a wet one";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] + 5000, m.nearZ[dry] - 1000), (int64_t)m.nearZ[dry]) << "wear took ground that stood over the level under it";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] + 5000, m.nearZ[dry] + 2000), (int64_t)m.nearZ[dry] + 2000) << "wear above the level is untouched";
+    EXPECT_EQ(m.floorBeside(dry, m.nearZ[dry] - 3000, m.nearZ[dry] - 4000), (int64_t)m.nearZ[dry] - 3000) << "ground already under the level was worn further";
+    size_t wet = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c) if (m.wet(c)) { wet = c; break; }
+    ASSERT_NE(wet, SIZE_MAX) << "no wet cell";
+    EXPECT_EQ(m.floorBeside(wet, m.h[wet], m.h[wet] - 1000), (int64_t)m.h[wet] - 1000) << "a wet cell is not floored";
+    size_t far = SIZE_MAX;
+    for (size_t c = 0; c < m.h.size(); ++c) if (!m.wet(c) && !m.beside(c) && m.nearD[c] != INT32_MAX) { far = c; break; }
+    if (far != SIZE_MAX) EXPECT_EQ(m.floorBeside(far, m.nearZ[far] + 5000, m.nearZ[far] - 1000), (int64_t)m.nearZ[far] - 1000) << "a cell with no wet neighbour is not floored";
+}
+
+// The cut's floor (fine_erosion.h): after one step of the joined pass, a dry cell beside the river that the cut took down hard
+// (over 2 m) is not under the lower of where it started and the river's level there.
+TEST(Stack, CutNeverTakesDryGroundBesideTheRiverUnderTheRiverLevel) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000; // the fall box of #2516: the cut takes metres there in one step
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    FineSettings s; s.river = 1; s.box = 1800; s.steps = 1; s.sweeps = 0; s.closing = 0; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0; // only turn() and the cut change ground, so a failure is the cut's
+    s.atX = mv.atX; s.atY = mv.atY;
+    FineErosion m; m.s = s;
+    FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+    ASSERT_TRUE(m.load(from, c));
+    m.run();
+    const MovingRiver& v = m.river;
+    int checked = 0; int64_t worst = 0;
+    for (size_t lc = 0; lc < v.h.size(); ++lc) {
+        if (v.wet(lc) || !v.beside(lc)) continue;
+        const int64_t gx = v.i0 - m.i0 + (int64_t)(lc % (size_t)v.W), gy = v.j0 - m.j0 + (int64_t)(lc / (size_t)v.W);
+        if (gx < 0 || gy < 0 || gx >= m.W || gy >= m.D) continue;
+        const size_t g = (size_t)gy * (size_t)m.W + (size_t)gx;
+        if (m.first[g] - m.h[g] <= 2000) continue; // only the hard cuts: the strip and the sweeps take less, and are floored too
+        ++checked;
+        // The cut floors against the drawing of its own step; the river is redrawn after it, so a cell can sit a few cm under the
+        // redrawn nearZ. Without the floor the same cells go metres under.
+        worst = std::max(worst, std::min<int64_t>(m.first[g], v.nearZ[lc]) - m.h[g]);
+    }
+    EXPECT_GT(checked, 0) << "no dry beside cell took a hard cut in one step";
+    EXPECT_LT(worst, 100) << "worst hard-cut dry beside cell is " << worst << " mm under min(first, nearZ)";
+}
+
+// The quick sweeps and the plain sweeps are the same whole numbers, z and lo both: the floor that lifts a dry beside cell
+// back after a quick sweep must give its loose ground back, as the plain path does.
+TEST(Stack, QuickSweepsFloorKeepsLooseGround) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    auto runOnce = [&](int plainSweeps) -> FineErosion {
+        FineSettings s; s.river = 1; s.box = 1800; s.steps = 1; s.sweeps = 180; s.closing = 0; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0; s.plainSweeps = plainSweeps;
+        s.atX = mv.atX; s.atY = mv.atY;
+        FineErosion m; m.s = s;
+        FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+        if (!m.load(from, c)) return FineErosion{};
+        m.run();
+        return m;
+    };
+    FineErosion quick = runOnce(0), plain = runOnce(1);
+    ASSERT_GT(quick.h.size(), 0u) << "quick run did not load";
+    ASSERT_GT(plain.h.size(), 0u) << "plain run did not load";
+    auto anyQuick = [](const FineErosion& m) { for (const auto& u : m.units) if (u.quickSweeps) return true; return false; };
+    EXPECT_TRUE(anyQuick(quick)) << "the quick run did not take the quick path";
+    EXPECT_FALSE(anyQuick(plain)) << "the plain run took the quick path";
+    ASSERT_EQ(quick.h.size(), plain.h.size());
+    int32_t zDiff = 0, loDiff = 0;
+    for (size_t i = 0; i < quick.h.size(); ++i) { zDiff = std::max<int32_t>(zDiff, std::abs(quick.h[i] - plain.h[i])); loDiff = std::max<int32_t>(loDiff, std::abs(quick.sed[i] - plain.sed[i])); }
+    EXPECT_EQ(zDiff, 0) << "quick and plain sweeps differ in z by " << zDiff << " mm";
+    EXPECT_EQ(loDiff, 0) << "quick and plain sweeps differ in lo by " << loDiff << " mm";
+}
+
+// One scene through the pass with the strip, the sweeps and the closing sweeps all on: no dry beside cell ends lower than
+// min(its height at the start, the river's level) by more than the redraw's drift, as the wear floor promises.
+TEST(Stack, WearFloorsHoldThroughStripSweepsAndClosing) {
+    Config c = Small(256, 4, Order::Forward);
+    c.world = { 0, 0, 24000, 24000 }; c.area = c.world; c.seed = 7;
+    const Result r = stack::Run(ThinStack(), c);
+    ASSERT_TRUE(r.ok) << r.error;
+    MovingSettings mv; mv.steps = 24; mv.box = 1800; mv.atX = 10350; mv.atY = 7000;
+    MovingRiver find; find.s = mv; ASSERT_TRUE(find.find(r));
+    FineSettings s; s.river = 1; s.box = 1800; s.steps = 4; s.sweeps = 180; s.closing = 8; s.outlet = 0; s.corner = 0; s.bed = 0; s.check = 0;
+    s.atX = mv.atX; s.atY = mv.atY;
+    FineErosion m; m.s = s;
+    FineInputs from = FineInputs::Of(r, c); from.move = &mv;
+    ASSERT_TRUE(m.load(from, c));
+    m.run();
+    bool anyQuick = false; for (const auto& u : m.units) anyQuick = anyQuick || u.quickSweeps;
+    EXPECT_TRUE(anyQuick) << "the scene did not take the quick path";
+    const MovingRiver& v = m.river;
+    int checked = 0, worn = 0; int64_t worst = 0;
+    for (size_t lc = 0; lc < v.h.size(); ++lc) {
+        if (v.wet(lc) || !v.beside(lc)) continue;
+        const int64_t gx = v.i0 - m.i0 + (int64_t)(lc % (size_t)v.W), gy = v.j0 - m.j0 + (int64_t)(lc / (size_t)v.W);
+        if (gx < 0 || gy < 0 || gx >= m.W || gy >= m.D) continue;
+        const size_t g = (size_t)gy * (size_t)m.W + (size_t)gx;
+        ++checked;
+        if (m.first[g] - m.h[g] > 100) ++worn;
+        worst = std::max(worst, std::min<int64_t>(m.first[g], v.nearZ[lc]) - m.h[g]);
+    }
+    EXPECT_GT(checked, 0) << "no dry beside cells in the scene";
+    EXPECT_GT(worn, 0) << "no dry beside cell was worn in the scene";
+    EXPECT_LT(worst, 100) << "worst dry beside cell is " << worst << " mm under min(first, nearZ)";
+}
+
 // The export's upright-water check on made-up ground: a hollow under 0 m is no sea, and steps between wet nodes are counted on their own.
 TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
@@ -747,6 +866,28 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     EXPECT_EQ(ownStep.sides, 0u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 3u); EXPECT_EQ(otherWater.most, 6000);
 }
 
+// The moved-river side check uses the level at the nearest point of the river's line, not the beside node's level: on a fall the
+// water really stands lower at the dry node (let go), beside a flat reach a wall still refuses.
+TEST(Stack, MovedSideCheckUsesNearestPointOnAFall) {
+    constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
+    Result r; Field course; course.cell = 10; course.w = course.h = 41; course.v.assign(41 * 41, 1000); r.fields["course10.water"] = course;
+    struct Empty { ~Empty() { Moved() = {}; } } empty;
+    OutGrid g;
+    auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; };
+    auto scene = [&] {
+        Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1);
+        g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
+        Moved().level[10 * 41 + 10] = 10000; g.h[at(11, 10)] = 8900; // dry node 10 m east of the moved node
+        g.h[at(9, 10)] = g.h[at(10, 9)] = g.h[at(10, 11)] = 9900; // the other neighbours: no side over 100 mm
+    };
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    auto count = [&] { moved = stayed = streams = {}; steps = falls = ownStep = oldStep = otherWater = {}; CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater); };
+    scene(); Moved().lineX = { 100, 120 }; Moved().lineY = { 100, 100 }; Moved().lineZ = { 10000, 8000 }; count(); // 2 m fall over 20 m: nearest level 9000 at the dry node
+    EXPECT_EQ(moved.bad, 0u) << "dry ground at a fall was refused though the water stands 100 mm over it"; EXPECT_EQ(moved.sides, 4u);
+    scene(); Moved().lineX = { 100, 300 }; Moved().lineY = { 100, 100 }; Moved().lineZ = { 10000, 10000 }; count(); // flat: nearest level is the node's 10000
+    EXPECT_EQ(moved.bad, 1u) << "a wall of water beside dry ground on a flat reach was let go"; EXPECT_EQ(moved.most, 1100);
+}
+
 // The corner rule after the last sweep: at every diagonal step of the reach's side rivers the lower node beside it lies no higher than the upper of the
 // step's two beds, or is a side river's own node, or stays (under a lake, or lower dry ground beside it: `stay`, few); no other node of the window has another height or loose depth than without the rule.
 TEST(Stack, SideRiversRunOverTheirCorners) {
@@ -769,8 +910,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
     for (size_t g = 0; g < with.h.size(); ++g) if (with.h[g] != without.h[g] || with.sed[g] != without.sed[g]) { ++differ; elsewhere += !beside[g] || !dry[g] || with.label[g] != with.mine_; higher += with.h[g] > without.h[g]; }
     printf("corners: %zu diagonal steps of side rivers, %zu shut without the rule, %zu with it (%zu stay: %zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water); %zu nodes differ, %zu of them elsewhere; steepest side %.2f, before %.2f\n", steps, was, shut, with.worn.stay, with.worn.stayOwn, with.worn.stayLake, with.worn.stayDry, with.worn.stayBank, with.worn.otherWater, differ, elsewhere, with.worn.steep / 1000.0, with.worn.was / 1000.0);
     EXPECT_EQ(with.worn.nodes, differ); EXPECT_GT(was, 20u); EXPECT_LE(shut, with.worn.stay); EXPECT_EQ(with.worn.stay, with.worn.stayOwn + with.worn.stayLake + with.worn.stayDry + with.worn.stayBank + with.worn.otherWater); EXPECT_EQ(elsewhere, 0u); EXPECT_EQ(higher, 0u);
-    // the frame merge changes the ground (2024: stay 23->31; 42: 32->24)
-    EXPECT_EQ(with.worn.stay, 31u); EXPECT_EQ(with.worn.stayOwn, 3u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 25u); EXPECT_EQ(with.worn.stayBank, 3u); EXPECT_EQ(with.worn.otherWater, 0u);
+    // the frame merge changes the ground (2024: stay 23->31; 42: 32->24); the wear floor holds beside ground higher (2024: stay 31->30; 42: worn 206->204)
+    EXPECT_EQ(with.worn.stay, 30u); EXPECT_EQ(with.worn.stayOwn, 3u); EXPECT_EQ(with.worn.stayLake, 0u); EXPECT_EQ(with.worn.stayDry, 24u); EXPECT_EQ(with.worn.stayBank, 3u); EXPECT_EQ(with.worn.otherWater, 0u);
     { // seed 42, where the other-water condition (board 15028) shuts corners: without it otherWater stays 0 and these counts move
         Config c42; c42.world = { 0, 0, 24000, 24000 }; c42.area = c42.world; c42.threads = 4; c42.seed = 42;
         const Result r42 = stack::Run(list, c42); ASSERT_TRUE(r42.ok) << r42.error;
@@ -779,8 +920,8 @@ TEST(Stack, SideRiversRunOverTheirCorners) {
         ASSERT_TRUE(w42.load(in42, c42)); w42.run();
         printf("corners seed 42: %zu worn, %zu stay (%zu own/wet node, %zu lake, %zu dry ground beside, %zu low bank, %zu other water)\n", w42.worn.nodes, w42.worn.stay, w42.worn.stayOwn, w42.worn.stayLake, w42.worn.stayDry, w42.worn.stayBank, w42.worn.otherWater);
         EXPECT_EQ(w42.worn.stay, w42.worn.stayOwn + w42.worn.stayLake + w42.worn.stayDry + w42.worn.stayBank + w42.worn.otherWater);
-        EXPECT_EQ(w42.worn.nodes, 206u); EXPECT_EQ(w42.worn.stay, 24u); EXPECT_EQ(w42.worn.stayOwn, 1u); EXPECT_EQ(w42.worn.stayLake, 11u);
-        EXPECT_EQ(w42.worn.stayDry, 10u); EXPECT_EQ(w42.worn.stayBank, 1u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
+        EXPECT_EQ(w42.worn.nodes, 204u); EXPECT_EQ(w42.worn.stay, 24u); EXPECT_EQ(w42.worn.stayOwn, 1u); EXPECT_EQ(w42.worn.stayLake, 11u);
+        EXPECT_EQ(w42.worn.stayDry, 11u); EXPECT_EQ(w42.worn.stayBank, 0u); EXPECT_EQ(w42.worn.otherWater, 1u) << "the other-water condition shut no corner";
     }
 }
 
