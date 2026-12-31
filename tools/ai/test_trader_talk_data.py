@@ -526,9 +526,9 @@ class Data(unittest.TestCase):
         self.assertNotIn("offer or accept say yes", system)
         self.assertIn("accept says yes and closes the deal", system)
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
-        self.assertIn("offer states willingness and asks whether the customer agrees at the decided price", system)
-        self.assertIn("when the trader sells, whether they want the goods", system)
-        self.assertIn("when the trader buys, whether they will part with them", system)
+        self.assertIn("offer shows willingness and asks whether the customer agrees at the decided price, in the direction the side gives", system)
+        self.assertNotIn("when the trader sells, whether they want the goods", system)
+        self.assertNotIn("when the trader buys, whether they will part with them", system)
         self.assertIn("without saying the deal is done or the goods are handed over", system)
         self.assertIn("talk answers the line", system)
         self.assertIn("never agrees to or closes a deal", system)
@@ -539,7 +539,7 @@ class Data(unittest.TestCase):
         def sys_for(decided):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
         always = "Never use the words coin, copper, silver, gold, each, per, and no number words."
-        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what the customer said. When you sell, ask whether they want the goods; when you buy, whether they will part with them. Do not write 'Would you like' or 'Will you hand'."
+        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what the customer said. In the direction the side gives: a selling trader asks about agreement to take the goods, a buying trader asks about agreement to part with them."
         counter_refuse = "Do not say take, deal, yes or agreed."
         for decided in ("offer bread x1 @5 sell", "counter bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
             self.assertIn(always, sys_for(decided))
@@ -746,12 +746,37 @@ class Data(unittest.TestCase):
         def sys_for(decided):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
         offer = sys_for("offer bread x1 @5 sell")
-        self.assertIn("Do not write 'Would you like' or 'Will you hand'.", offer)
+        self.assertNotIn("Would you like", offer)
+        self.assertNotIn("Will you hand", offer)
         self.assertNotIn("Do you want", offer)
         self.assertIn("make that plain and ask for more", sys_for("counter bread x1 @5 sell"))
-        self.assertIn("Do not write 'That price is too low'.", sys_for("counter bread x1 @5 sell"))
+        self.assertNotIn("That price is too low", sys_for("counter bread x1 @5 sell"))
         self.assertIn("make that plain and ask them to lower it", sys_for("counter wool x1 @5 buy"))
-        self.assertIn("Do not write 'That asking'.", sys_for("counter wool x1 @5 buy"))
+        self.assertNotIn("That asking", sys_for("counter wool x1 @5 buy"))
+
+    def test_reply_messages_offer_counter_reason(self):
+        def sys_for(decided, case=None):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
+        banned = ["'Would you like'", "'Will you hand'", "'That price is too low'", "'That asking'",
+                  "Would you like", "Will you hand", "That price is too low", "That asking"]
+        for decided in ("offer bread x1 @5 sell", "offer bread x1 @5 buy",
+                        "counter bread x1 @5 sell", "counter bread x1 @5 buy"):
+            text = sys_for(decided)
+            for phrase in banned:
+                self.assertNotIn(phrase, text)
+            self.assertEqual(len(re.findall(r"Lean on only this one reason, from what the prompt says: (\w+)\.", text)), 1)
+        reasons = set()
+        for i in range(40):
+            cid = f"c{i}"
+            text = sys_for("offer bread x1 @5 sell", case={"id": cid})
+            m = re.search(r"Lean on only this one reason, from what the prompt says: (\w+)\.", text)
+            self.assertIsNotNone(m)
+            reasons.add(m.group(1))
+            again = sys_for("offer bread x1 @5 sell", case={"id": cid})
+            self.assertEqual(re.search(r"Lean on only this one reason, from what the prompt says: (\w+)\.", again).group(1), m.group(1))
+        self.assertEqual(reasons, {"stock", "need", "price", "mood"})
+        for decided in ("accept bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
+            self.assertNotIn("Lean on only this one reason", sys_for(decided))
 
     def test_unallowed_goods(self):
         def held(say, d="decided: talk\nthem: «hi»", history=(), system="s"):
