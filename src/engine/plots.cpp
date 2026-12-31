@@ -1541,6 +1541,7 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
         for (const Int3& k : p->dirtyKeys)
             jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
     }
+    if (Diag5439::armed) printf("diag5439 meshDirty call: jobs=%zu active=%d\n", jobs.size(), (int)Diag5439::active);
     if (jobs.empty()) { Diag5439::MeshCollectEnd(); Diag5439::MeshEraseBegin(); Diag5439::MeshEnd(); return; }
     PROFILE_SCOPE("plot remesh");
     std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
