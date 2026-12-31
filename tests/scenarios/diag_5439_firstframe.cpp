@@ -23,9 +23,8 @@ SCENARIO("diag/5439-firstframe") {
     s.world = ScenarioWorld::Sandbox;
     s.record = false;
     s.timeout = 180.0;
-    s.step("place 13 plots, arm the diag", 60.0, [](ScenarioCtx& c) {
-        if (c.T < 1.0 || !WorldIdle()) return false;
-        const int perPlot = getenv("RAYLIBGAME_DIAG_5439_HALF") && getenv("RAYLIBGAME_DIAG_5439_HALF")[0] == '1' ? 200 : 400;
+    auto placeBatch = [](ScenarioCtx& c, int basePi, bool noMachines) -> bool {
+        const int perPlot = noMachines ? 0 : (getenv("RAYLIBGAME_DIAG_5439_HALF") && getenv("RAYLIBGAME_DIAG_5439_HALF")[0] == '1' ? 200 : 400);
         const int groupsPerPlot = perPlot / 4;
         const Vector3 dir = c.spawnDirLocal();
         const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, dir));
@@ -33,7 +32,8 @@ SCENARIO("diag/5439-firstframe") {
         if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
         placed = 0; plotsMade = 0;
         for (int pi = 0; pi < 13; ++pi) {
-            const float ex = ((pi % 4) - 1.5f) * 80.0f, nz = ((pi / 4) - 1.5f) * 80.0f;
+            const int idx = basePi + pi;
+            const float ex = ((idx % 4) - 1.5f) * 80.0f, nz = ((idx / 4) - 1.5f) * 80.0f;
             const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(dir, c.field->radius),
                 Vector3Add(Vector3Scale(east, ex), Vector3Scale(north, nz))));
             Plot* plot = c.body->plots->plotFor(Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f), 0.0f, true);
@@ -57,13 +57,29 @@ SCENARIO("diag/5439-firstframe") {
         gPlotMeshBudgetMs = kPlotMeshBudgetMs; // (#5439 budgeted run: play's 12 ms, set here, not by renaming to perf/)
         Diag5439::Arm(); // after placement returns: frames are recorded until no dirty key is left
         return true;
+    };
+    const bool noMachines = getenv("RAYLIBGAME_DIAG_5439_NOMACHINES") && getenv("RAYLIBGAME_DIAG_5439_NOMACHINES")[0] == '1';
+    const bool second = getenv("RAYLIBGAME_DIAG_5439_SECOND") && getenv("RAYLIBGAME_DIAG_5439_SECOND")[0] == '1';
+    s.step("place 13 plots, arm the diag", 60.0, [placeBatch, noMachines](ScenarioCtx& c) {
+        if (c.T < 1.0 || !WorldIdle()) return false;
+        return placeBatch(c, 0, noMachines);
     });
     s.step("timed frame printed, layouts applied", 60.0, [](ScenarioCtx& c) {
         if (!Diag5439::done) return false;
-        bool valid = false;
-        for (int i = 0; i < 10 && !valid; ++i) { valid = Factory::View(body0, plot0, firstPart).valid; if (!valid) Factory::WaitTicks(2); }
         c.metric("diag frames", (double)Diag5439::frames.size(), "");
-        c.check("first layout reached the sim thread", valid);
+        if (firstPart >= 0) {
+            bool valid = false;
+            for (int i = 0; i < 10 && !valid; ++i) { valid = Factory::View(body0, plot0, firstPart).valid; if (!valid) Factory::WaitTicks(2); }
+            c.check("first layout reached the sim thread", valid);
+        }
         return true;
     });
+    if (second) {
+        int idleSteps = 0;
+        s.step("idle ~200 frames, then place a second batch", 120.0, [placeBatch, &idleSteps](ScenarioCtx& c) {
+            if (++idleSteps < 200) return false;
+            return placeBatch(c, 13, false);
+        });
+        s.step("second batch timed", 60.0, [](ScenarioCtx& c) { return Diag5439::done; });
+    }
 }

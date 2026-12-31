@@ -1532,6 +1532,7 @@ void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
 }
 
 void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
+    Diag5439::MeshBegin();
     struct Job { float d2; Plot* plot; Int3 key; };
     std::vector<Job> jobs;
     for (auto& p : plots) {
@@ -1540,9 +1541,10 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
         for (const Int3& k : p->dirtyKeys)
             jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
     }
-    if (jobs.empty()) return;
+    if (jobs.empty()) { Diag5439::MeshCollectEnd(); Diag5439::MeshEraseBegin(); Diag5439::MeshEnd(); return; }
     PROFILE_SCOPE("plot remesh");
     std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+    Diag5439::MeshCollectEnd();
     const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
     const auto t0 = std::chrono::steady_clock::now();
     std::unordered_set<Plot*> built;
@@ -1550,14 +1552,16 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
         Plot::Section& s = j.plot->sections[j.key];
         const auto diagSection0 = std::chrono::steady_clock::now();
         j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
-        if (Diag5439::armed) Diag5439::longestBuildSectionMs = std::max(Diag5439::longestBuildSectionMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagSection0).count());
+        if (Diag5439::armed) { const double secMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagSection0).count(); Diag5439::longestBuildSectionMs = std::max(Diag5439::longestBuildSectionMs, secMs); Diag5439::MeshBuildAdd(secMs); }
         built.insert(j.plot);
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
     }
+    Diag5439::MeshEraseBegin();
     for (Plot* p : built) {
         std::vector<Int3>& d = p->dirtyKeys;
         d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
     }
+    Diag5439::MeshEnd();
 }
 
 // (#3405) One finished section: its near mesh and its far LOD mesh (the same section downsampled).

@@ -19,6 +19,8 @@ struct Frame {
     int steps = 0;
     double frame = 0, weather = 0, sync = 0, factoryRest = 0, fluids = 0, restStep = 0, draw = 0, rest = 0;
     double farUpdate = 0, plotDraw = 0;
+    double meshCollect = 0, meshBuild = 0, meshErase = 0, meshTotal = 0; // meshDirty split
+    double drawHead = 0, drawChildren = 0, drawFarSphere = 0, drawSetup = 0, drawFarTiles = 0, drawTerrain = 0; // rest of Planetoid::draw
     std::vector<double> syncPerStep;
 };
 inline std::vector<Frame> frames;
@@ -51,6 +53,24 @@ inline void FarBegin() { if (active) farMark = std::chrono::steady_clock::now();
 inline void FarEnd() { if (active) cur.farUpdate += msSince(farMark); }
 inline void PlotDrawBegin() { if (active) partsMark = std::chrono::steady_clock::now(); }
 inline void PlotDrawEnd() { if (active) cur.plotDraw += msSince(partsMark); }
+// meshDirty split (plots.cpp): collect+sort, buildSection summed, erase.
+inline void MeshBegin() { if (active) { farMark = std::chrono::steady_clock::now(); cur.meshCollect = cur.meshBuild = cur.meshErase = cur.meshTotal = 0; } }
+inline void MeshCollectEnd() { if (active) { cur.meshCollect += msSince(farMark); farMark = std::chrono::steady_clock::now(); } }
+inline void MeshBuildAdd(double ms) { if (active) cur.meshBuild += ms; }
+inline void MeshEraseBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void MeshEnd() { if (active) { cur.meshErase += msSince(farMark); cur.meshTotal = cur.meshCollect + cur.meshBuild + cur.meshErase; } }
+// Rest of Planetoid::draw (world.cpp), each bracket its own segment.
+inline void DrawHeadEnd() { if (active) cur.drawHead += msSince(farMark); }
+inline void DrawChildrenBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void DrawChildrenEnd() { if (active) cur.drawChildren += msSince(farMark); }
+inline void DrawFarSphereBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void DrawFarSphereEnd() { if (active) cur.drawFarSphere += msSince(farMark); }
+inline void DrawSetupBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void DrawSetupEnd() { if (active) cur.drawSetup += msSince(farMark); }
+inline void DrawFarTilesBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void DrawFarTilesEnd() { if (active) cur.drawFarTiles += msSince(farMark); }
+inline void DrawTerrainBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
+inline void DrawTerrainEnd() { if (active) cur.drawTerrain += msSince(farMark); }
 inline void DrawBegin() { if (active) mark = std::chrono::steady_clock::now(); }
 inline void DrawEnd() {
     if (!active) return;
@@ -71,6 +91,9 @@ inline void PrintSummary() {
            frames.size(), total, first.frame, first.steps, first.weather, first.sync, first.factoryRest, first.fluids, first.restStep, first.draw, first.farUpdate, first.plotDraw, first.rest);
     printf("diag5439: worst frame #%zu %.2f ms (steps %d): weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f), rest %.2f\n",
            &*worst - &frames[0] + 1, worst->frame, worst->steps, worst->weather, worst->sync, worst->factoryRest, worst->fluids, worst->restStep, worst->draw, worst->farUpdate, worst->plotDraw, worst->rest);
+    printf("diag5439: first frame draw split: head %.2f, children %.2f, farSphere %.2f, setup %.2f, farUpdate %.2f, meshDirty %.2f (collect %.2f, buildSection %.2f, erase %.2f), Plot::draw %.2f, farTiles %.2f, terrain %.2f, unaccounted %.2f\n",
+           first.drawHead, first.drawChildren, first.drawFarSphere, first.drawSetup, first.farUpdate, first.meshTotal, first.meshCollect, first.meshBuild, first.meshErase, first.plotDraw, first.drawFarTiles, first.drawTerrain,
+           first.draw - (first.drawHead + first.drawChildren + first.drawFarSphere + first.drawSetup + first.farUpdate + first.meshTotal + first.plotDraw + first.drawFarTiles + first.drawTerrain));
     printf("diag5439: sums over all frames: weather %.2f, Sync %.2f, factory-rest %.2f, fluids %.2f, rest-of-step %.2f, draw %.2f (farUpdate %.2f, Plot::draw %.2f)\n",
            w, s, fr, fl, rs, d, fu, pd);
     printf("diag5439: longest single buildSection %.2f ms; Sync inner sums: layout/scan %.2f, body-other %.2f, tail %.2f\n",

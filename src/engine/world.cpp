@@ -854,15 +854,22 @@ static void SubmitTranslucentGround(const Planetoid& p, const RenderContext& ctx
 
 void Planetoid::draw(const RenderContext& ctx) {
     if (!isActive) return;
+    Diag5439::DrawChildrenBegin();
     if (plots && field && profile && profile->foliage) SyncGrassBlockers(*this); // (#830) grass only grows on worlds with foliage (#1274)
     else if (plots) for (auto& pl : plots->plots) pl->changedCells.clear(); // (#3564) a body without foliage never syncs: drain the edits instead of piling them up
+    Diag5439::DrawHeadEnd();
+    Diag5439::DrawChildrenBegin();
     const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
     const double probeKids0 = probeOn ? GetTime() : 0.0; // (#3564)
     for (const auto& objPtr : children) objPtr->draw(ctx);
+    Diag5439::DrawChildrenEnd();
     if (probeOn) Profiler_Sample("probe:parts children", (GetTime() - probeKids0) * 1000.0); // (#3564)
+    Diag5439::DrawFarSphereBegin();
     if (farSphere && ctx.farShader) farSphere->ready(); // uploads the bake once it is done
-    if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); return; }
+    if (useFarSphere(ctx)) { farSphere->draw(*this, ctx, *ctx.farShader); Diag5439::DrawFarSphereEnd(); return; }
+    Diag5439::DrawFarSphereEnd();
     if (plots && ctx.partShader) {
+        Diag5439::DrawSetupBegin();
         const Vector3 c = (worldPos - ctx.renderOrigin).toFloat();
         const float occluder[4] = { c.x, c.y, c.z, (kind == BodyKind::Planet || kind == BodyKind::Moon) ? std::max(0.0f, radius - 60.0f) * scale : 0.0f };
         SetShaderValue(*ctx.partShader, ctx.partOccluderLoc, occluder, SHADER_UNIFORM_VEC4);
@@ -872,6 +879,7 @@ void Planetoid::draw(const RenderContext& ctx) {
             rlEnableShader(ctx.partShader->id);
             ctx.bindSunLighting(*ctx.partShader);
         }
+        Diag5439::DrawSetupEnd();
         Diag5439::FarBegin();
         plots->farUpdate(*this, ctx); // (#3564 B) the far tile frame state, jobs and uploads, before the near draws read farSkipTiles
         Diag5439::FarEnd();
@@ -882,10 +890,13 @@ void Planetoid::draw(const RenderContext& ctx) {
         Diag5439::PlotDrawBegin();
         for (auto& pl : plots->plots) if (gOcclusionSkipPlots.empty() || !gOcclusionSkipPlots.count(pl->id)) pl->draw(*this, ctx, *ctx.partShader); // (#134 experiment skip)
         Diag5439::PlotDrawEnd();
+        Diag5439::DrawFarTilesBegin();
         PlotSetFarDraw(*plots, *this, ctx); // (#3564 B) the far tiles take the place of the sections Plot::draw skipped
+        Diag5439::DrawFarTilesEnd();
         GpuTimer_Mark("parts"); // #134: parts timed apart from the terrain after them
     }
-    if (drawList.empty() || !ctx.terrainMaterial) return;
+    Diag5439::DrawTerrainBegin();
+    if (drawList.empty() || !ctx.terrainMaterial) { Diag5439::DrawTerrainEnd(); return; }
     // #4834 (LOD pop meter): a scenario can draw a chosen list (e.g. prevDrawList) with this frame's context.
     const std::vector<Chunk*>* list = &drawList;
     if (gScenarioDrawTerrain) if (const std::vector<Chunk*>* chosen = gScenarioDrawTerrain(prevDrawList, ctx)) list = chosen;
@@ -951,6 +962,7 @@ void Planetoid::draw(const RenderContext& ctx) {
     const int n = TerrainArena_Flush(ctx.terrainMaterial->shader.id, false, bodyNow, cull);
     if (hizBodyFrame != SceneTarget_Frame()) { hizBody = bodyNow; hizCamLocal = toLocal(ctx.cameraPos); hizBodyFrame = SceneTarget_Frame(); } // the first draw this frame
     if (ctx.drawCalls) *ctx.drawCalls += n; // listed (the GPU culls some of them)
+    Diag5439::DrawTerrainEnd();
 }
 
 namespace {
