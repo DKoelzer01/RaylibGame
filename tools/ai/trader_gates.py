@@ -38,6 +38,30 @@ def words(s):
     return re.findall(r"[a-z0-9]+", s.lower())
 
 
+def good_base(word):
+    """The GOODS name of a lower-case word (plurals too; loaf and loaves are bread), or None."""
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def goods_in(text):
+    return {good_base(w) for w in words(text)} - {None}
+
+
+def unallowed_goods(row):
+    """Goods an assembled row's reply names that its prompt does not show (#3087).
+
+    Allowed: a good in this turn's user block or in an earlier turn's user block held in history, player lines
+    included. The system prompt and earlier trader replies allow nothing.
+    """
+    shown = [row["d"]] + [h["d"] for h in row.get("history") or []]
+    return sorted(goods_in(" ".join(row["parsed"]["say"])) - goods_in(" ".join(shown)))
+
+
 def turn_parts(user):
     """(action, count, player line) of the game's user turn."""
     m = re.search(r"^decided: (\S+)$", user, re.M)
