@@ -39,7 +39,7 @@ bool ReadGrid(const std::string& path, int want, Fine& out) {
     return ok;
 }
 
-struct Place { const char* name; bool massive; double x, y, slope; };
+struct Place { const char* name; bool massive; double x, y, slope; int broken = 0; };
 
 // Dry faces inside a grid, past its outer fade and outside `skip` (the finer grid), steepest first.
 std::vector<Place> Faces(const Fine& fine, bool massive, const Fine* skip) {
@@ -96,7 +96,8 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     field.foliageSeed = seed ^ 0x7aee5u;
 
     // The export holds no `broken` value, so the three massive places are three different faces; with the rock detail on
-    // their `broken` is set by hand (quiet 0, mixed 500, broken 1000, the three cases of the evaluator).
+    // their `broken` is set by hand (quiet 0, mixed 500, broken 1000, the three cases of the evaluator). The game passes 0
+    // everywhere, so mixed and broken run twice: "forced" and "game (0)".
     // The 2 m box of the seed 42 export has no massive rock, so they lie on the 5 m grid; "bedded5" shows what that changes.
     std::vector<Place> places;
     auto pick = [&](const char* name, bool massive, const Fine& grid, const Fine* skip) {
@@ -110,6 +111,12 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     };
     pick("quiet", true, mid, &fine); pick("mixed", true, mid, &fine); pick("broken", true, mid, &fine);
     pick("bedded", false, fine, nullptr); pick("bedded5", false, mid, &fine);
+    ASSERT_EQ(places.size(), 5u);
+    Place mixed = places[1], broken = places[2];
+    places[1].name = "mixed forced"; places[1].broken = 500; mixed.name = "mixed game (0)";
+    places[2].name = "broken forced"; places[2].broken = 1000; broken.name = "broken game (0)";
+    places.insert(places.begin() + 3, broken);
+    places.insert(places.begin() + 2, mixed);
 
     bool detail = false;
 #ifdef RAYLIBGAME_ROCK_DETAIL_HOOK
@@ -117,10 +124,9 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
 #endif
     const TerrainDeltas deltas;
     printf("chunkbench: file %s, seed 42, %d runs, rock detail %s, load at start %.1f\n", path, runs, detail ? "ON" : "off", Load());
-    for (size_t n = 0; n < places.size(); ++n) {
-        const Place& p = places[n];
+    for (const Place& p : places) {
 #ifdef RAYLIBGAME_ROCK_DETAIL_HOOK
-        gBakedPreviewRockBroken = n == 1 ? 500 : n == 2 ? 1000 : 0;
+        gBakedPreviewRockBroken = p.broken;
 #endif
         const Vector3 dir = baked->toDir(p.x, p.y, field.radius);
         const float ground = field.radius + baked->ground(dir, field.radius);
@@ -186,10 +192,10 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
             meshed += mesh[k]; marked += rock[k];
             printf("cb,%s,%d,%d,%d,%d,%d,%d,%.4f\n", p.name, key.x, key.y, key.z, (int)mesh[k], (int)rock[k], (int)surface, Median(ms[k]));
         }
-        printf("chunkbench: %-7s at %.0f %.0f slope %.2f massive %d | near chunks %zu, with mesh %zu, with rock detail %zu | hash %016llx | load %.1f\n",
+        printf("chunkbench: %-15s at %.0f %.0f slope %.2f massive %d | near chunks %zu, with mesh %zu, with rock detail %zu | hash %016llx | load %.1f\n",
                p.name, p.x, p.y, p.slope, (int)p.massive, keys.size(), meshed, marked, (unsigned long long)hash, Load());
         if (detail)
-            printf("chunkbench: %-7s sky probe past the block: %zu of %zu points read differently on plain ground, at %zu of %zu vertices\n",
+            printf("chunkbench: %-15s sky probe past the block: %zu of %zu points read differently on plain ground, at %zu of %zu vertices\n",
                    p.name, differ, probes, probeVertices, vertices);
     }
     EXPECT_EQ(baked->generatorCallCount(), 0u);
