@@ -224,8 +224,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                     for (int u = -1; u <= 1; ++u)
                         if (const auto it = pond.find({ ci + u, cj + v }); it != pond.end() && it->second > level) { level = it->second; gid = pondGid[{ ci + u, cj + v }]; }
                 if (level != bakedfile::kNoLevel && level > z) {
-                    if (pondFill) { pondLevelAt[k] = level; pondGroup[k] = gid; pondWater[k] = 1; }
-                    else { o.water[k] = level; continue; }
+                    pondLevelAt[k] = level; pondGroup[k] = gid; pondWater[k] = 1; // tracked in both modes for the pond-grid table
+                    if (!pondFill) { o.water[k] = level; continue; }
                 }
             }
             if (still) { const int32_t level = still->sample(x, y); if (level > z && still->at(x / still->cell, y / still->cell) > 0) o.water[k] = std::max(o.water[k], level); }
@@ -308,6 +308,76 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 const int64_t x = x0 + (int64_t)i * cell, y = y0 + (int64_t)j * cell;
                 if (o.water[k] == bakedfile::kNoLevel && o.h[k] > 0 && area.sample(x, y) < 1000 && creek->sample(x, y) < 0) o.water[k] = o.h[k] + 150;
             }
+    const char* pv = getenv("RAYLIBGAME_POND_GRID");
+    const bool pondGrid = pv && pv[0] == '1';
+    if (pondGrid) { // print-only: reads the final grid, never mutates it
+        if (!pondFill) // OFF mode: riverWater as in pass 2, read-only (course/Moved only), for the table
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const size_t k = (size_t)j * n + i;
+                    const int64_t x = x0 + (int64_t)i * cell, y = y0 + (int64_t)j * cell;
+                    const int64_t q = Moved().find(FloorDiv(x + 5, 10), FloorDiv(y + 5, 10));
+                    riverWater[k] = ((course && course->sample(x, y) < 0)
+                        || (q >= 0 && (Moved().level[q] != INT32_MIN || Moved().stream[q] != INT32_MIN))) ? 1 : 0;
+                }
+        auto wet = [&](size_t k) { return o.water[k] != bakedfile::kNoLevel && o.water[k] > o.h[k]; };
+        int64_t dry100 = 0, dry500 = 0, dry1000 = 0, dry2000 = 0, dry5000 = 0, rv500 = 0, rv1000 = 0, rv2000 = 0;
+        int64_t pondNodes = 0, driedNodes = 0;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const size_t k = (size_t)j * n + i;
+                if (!pondWater[k]) continue;
+                ++pondNodes;
+                if (!wet(k) && pondLevelAt[k] > o.h[k]) ++driedNodes;
+                if (!wet(k)) continue;
+                for (const auto& [di, dj] : { std::pair{ 1, 0 }, std::pair{ -1, 0 }, std::pair{ 0, 1 }, std::pair{ 0, -1 } }) {
+                    const int ni = i + di, nj = j + dj;
+                    if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+                    const size_t m = (size_t)nj * n + ni;
+                    if (wet(m)) {
+                        if (riverWater[m]) {
+                            const int64_t d = std::llabs((int64_t)o.water[k] - o.water[m]);
+                            if (d > 500) ++rv500; if (d > 1000) ++rv1000; if (d > 2000) ++rv2000;
+                        }
+                    } else if (o.h[m] < o.water[k]) { // dry neighbour under the pond level
+                        const int64_t d = (int64_t)o.water[k] - o.h[m]; // mm
+                        if (d > 100) ++dry100; if (d > 500) ++dry500; if (d > 1000) ++dry1000; if (d > 2000) ++dry2000; if (d > 5000) ++dry5000;
+                    }
+                }
+            }
+        std::map<int32_t, int64_t> groupPondNodes, groupDried, groupWet;
+        for (size_t k = 0; k < N; ++k)
+            if (pondWater[k]) {
+                ++groupPondNodes[pondGroup[k]];
+                if (wet(k)) ++groupWet[pondGroup[k]];
+                else if (pondLevelAt[k] > o.h[k]) ++groupDried[pondGroup[k]];
+            }
+        int64_t eligible = 0, big = 0, edgeCut = 0, vanished = 0;
+        for (const auto& [gid, count] : groupCount) {
+            const bool cut = groupCut.count(gid) && groupCut[gid];
+            const bool border = PondGroupTouchesBorder(pondWater, pondGroup, gid, n);
+            if (cut || border) ++edgeCut;
+            else if (count >= Lakes::kNodes) ++big;
+            else {
+                ++eligible;
+                if (groupPondNodes[gid] && !groupWet[gid]) ++vanished;
+            }
+        }
+        printf("pond grid: cell=%d x0=%lld y0=%lld side=%lld pondFill=%s\n", cell, (long long)x0, (long long)y0, (long long)side, pondFill ? "on" : "off");
+        printf("pond grid: dry sides >100mm=%lld >500mm=%lld >1000mm=%lld >2000mm=%lld >5000mm=%lld\n", (long long)dry100, (long long)dry500, (long long)dry1000, (long long)dry2000, (long long)dry5000);
+        printf("pond grid: pond-vs-river sides >500mm=%lld >1000mm=%lld >2000mm=%lld\n", (long long)rv500, (long long)rv1000, (long long)rv2000);
+        printf("pond grid: eligible=%lld big-lake=%lld edge-cut=%lld pond-water nodes=%lld dried nodes=%lld vanished groups=%lld\n", (long long)eligible, (long long)big, (long long)edgeCut, (long long)pondNodes, (long long)driedNodes, (long long)vanished);
+        for (const auto& [gid, count] : groupCount) {
+            if (count >= Lakes::kNodes || (groupCut.count(gid) && groupCut[gid]) || PondGroupTouchesBorder(pondWater, pondGroup, gid, n)) continue;
+            // median pond level: the pond map's level for this group (25 m nodes share it per group construction, recompute median of pondLevelAt over its pond-water nodes)
+            std::vector<int32_t> levels;
+            for (size_t k = 0; k < N; ++k)
+                if (pondWater[k] && pondGroup[k] == gid && pondLevelAt[k] != bakedfile::kNoLevel) levels.push_back(pondLevelAt[k]);
+            std::sort(levels.begin(), levels.end());
+            const int32_t median = levels.empty() ? bakedfile::kNoLevel : levels[levels.size() / 2];
+            printf("pond grid: gid=%d count25m=%lld median=%d pond-water nodes=%lld dried=%lld\n", gid, (long long)count, median, (long long)groupPondNodes[gid], (long long)groupDried[gid]);
+        }
+    }
     return o;
 }
 
