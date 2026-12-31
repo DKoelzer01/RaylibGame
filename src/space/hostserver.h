@@ -231,6 +231,8 @@ double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silenc
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestRespawn(Scene& world, uint32_t session); // (#5538 tests) a remote player respawns, as after a death
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+void Host_TestSetPing(int ms);                                                   // (#3685 tests) every remote's ping for the parry hold; -1: measured
+bool Host_TestParryPress(uint32_t session);                                      // (#3685 tests) a remote player's parry tap, now
 bool Host_TestKill(uint32_t session);                                           // (tests) a remote player dies, as its survival step marks it; false: no such player or dead
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player

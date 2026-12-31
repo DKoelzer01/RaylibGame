@@ -1831,13 +1831,15 @@ namespace {
         }
     }
     uint32_t ConnOf(uint32_t session); // (below)
-    // (#3685) The parry-window widening a remote defender gets: from its connection's measured ping (ms, round trip,
+    // (#3685) How long a remote defender's parryable hit is held: from its connection's measured ping (ms, round trip,
     // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
-    float Host_ParryWidenFor(uint32_t session) {
+    int testPingMs = -1; // (#3685 tests) Host_TestSetPing
+    float Host_ParryHoldFor(uint32_t session) {
+        if (testPingMs >= 0) return Combat_ParryHoldSec(testPingMs);
         const uint32_t c = ConnOf(session);
         NetQueueStatus q;
         if (!c || !Net_QueueStatus(c, q)) return 0.0f;
-        return Combat_ParryWidenSec(q.pingMs);
+        return Combat_ParryHoldSec(q.pingMs);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
@@ -2038,6 +2040,76 @@ namespace {
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
     }
+    // (#337) The server's copy of a remote player takes a hit (seenAt: Combat_DamageFor's); its client gets the hit's feel.
+    RemoteHit ApplyRemoteHit(uint32_t session, const DamageEvent& e, double seenAt, const StrikeDefence* atStrike = nullptr) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        Player& pl = rit->second.player;
+        const Vector3 pushBefore = pl.pendingPush;
+        const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, seenAt, atStrike); // (#337; #3433: the remote's perks)
+        const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
+        RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
+        if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
+        for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
+        const uint32_t conn = ConnOf(session);
+        if (!conn || !pl.nearest) return rh;
+        MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
+        m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
+        m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+        SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
+        ++animalBites;
+        return rh;
+    }
+    // (#3685) A remote's parryable hits wait here until their defender saw them (strike + Host_ParryHoldFor), so a press
+    // on time on its screen counts. The source is kept body-local: the planet turns meanwhile.
+    struct HeldHit { uint32_t session; DamageEvent e; uint64_t body; DVec3 local; double due; StrikeDefence atStrike; };
+    std::vector<HeldHit> heldHits;
+    // (#2643) A player not stepped this frame lags the turning planet: judge the facing from the anchored feet.
+    void AnchorFeet(Remote& r, const Planetoid* b) {
+        uint64_t body = 0; Vector3 feet{}; double scale = 1.0;
+        if (b && RemoteLocal(r, body, feet, scale) && body == b->netId) r.player.position = b->toWorldD(DVec3(feet));
+    }
+    void HoldRemoteHit(uint32_t session, const DamageEvent& e, const Planetoid* b, double due) {
+        StrikeDefence atStrike;
+        if (auto rit = remotes.find(session); rit != remotes.end()) {
+            const DVec3 keep = rit->second.player.position;
+            AnchorFeet(rit->second, b);
+            atStrike = Combat_DefenceNow(rit->second.survival, rit->second.player, e);
+            rit->second.player.position = keep;
+        }
+        heldHits.push_back({ session, e, b ? b->netId : 0, b ? b->toLocalD(e.source) : DVec3{}, due, atStrike });
+    }
+    // Those due by `now`; dropping != 0: all of that session's at once (it is leaving: no dodging a blow by disconnecting).
+    // A dead defender's are dropped. A creature that died or despawned since still landed its blow; only its own side is skipped.
+    void ResolveHeldHits(double now, uint32_t dropping = 0) {
+        for (size_t i = 0; i < heldHits.size();) {
+            if (dropping ? heldHits[i].session != dropping : heldHits[i].due > now + 1e-9) { ++i; continue; }
+            HeldHit h = heldHits[i];
+            heldHits.erase(heldHits.begin() + i);
+            auto rit = remotes.find(h.session);
+            if (rit == remotes.end() || rit->second.survival.dead) continue;
+            Player& pl = rit->second.player;
+            const DVec3 keep = pl.position;
+            if (h.body) {
+                const Planetoid* b = Planetoid::findNet(h.body);
+                if (!b) continue; // that body is gone
+                h.e.source = b->toWorldD(h.local);
+                AnchorFeet(rit->second, b);
+            }
+            const RemoteHit rh = ApplyRemoteHit(h.session, h.e, h.due, &h.atStrike);
+            pl.position = keep;
+            if (h.e.creatureStrike) Animals_NoteRemoteStrike(h.e.sourceId, rh, h.e.amount);
+        }
+    }
+    // A creature's strike at a joined player: judged now, or held for its parry (the outcome then not known yet).
+    RemoteHit RemoteStrike(uint32_t session, const DamageEvent& e) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        const float hold = Combat4_On() && e.parryable && e.hasSource && e.kind != DamageKind::Other ? Host_ParryHoldFor(session) : 0.0f;
+        if (hold <= 0.0f) return ApplyRemoteHit(session, e, -1.0);
+        HoldRemoteHit(session, e, rit->second.player.nearest, SimTime() + hold);
+        return RemoteHit{}; // (#3685) not known yet
+    }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -2094,25 +2166,7 @@ namespace {
                 else { DamageEvent e; e.amount = 10.0f; Animals_HitEvent(i, e); if (Animals_FindNet(net) < 0) { fell = true; printf("host: creature: fell (bites on players %d)\n", animalBites); } else printf("host: creature: health %.0f\n", Animals_HealthOf(i)); }
             }
         }
-        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) -> RemoteHit {
-            auto rit = remotes.find(session);
-            if (rit == remotes.end()) return RemoteHit{};
-            Player& pl = rit->second.player;
-            const Vector3 pushBefore = pl.pendingPush;
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
-            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
-            RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
-            if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
-            for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
-            const uint32_t conn = ConnOf(session);
-            if (!conn || !pl.nearest) return rh;
-            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
-            m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
-            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
-            ++animalBites;
-            return rh;
-        };
+        if (!gAnimalDamageRemote) gAnimalDamageRemote = RemoteStrike;
         if (!gAnimalMissRemote) gAnimalMissRemote = [](uint32_t session, uint64_t creature, const DVec3& source) { // (#3907) hitFx 4: a caption only
             auto rit = remotes.find(session);
             const uint32_t conn = ConnOf(session);
@@ -2484,6 +2538,7 @@ namespace {
         if (wasJoined && offline) {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
+            ResolveHeldHits(SimTime(), session); // (#3685)
             SaveRecord(session); remotes.erase(session);
             for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
                 if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
@@ -4836,6 +4891,7 @@ void Host_Update(Scene& world) {
     for (uint32_t c : silent) Drop(c, NetBye::TimedOut);
     GpuTimer_CpuMark("host: receive, handshakes"); // (#348)
     StepRemotes(world);
+    ResolveHeldHits(SimTime()); // (#3685) after the inputs: a press that just arrived counts
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player
     StepSyncs(world);
     StepBakes(); // (#998)
@@ -4933,6 +4989,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    heldHits.clear(); testPingMs = -1; // (#3685)
     machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
     machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
     chestViewSent.clear(); claimInside.clear();
@@ -5154,6 +5211,13 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
     return true;
 }
+void Host_TestSetPing(int ms) { testPingMs = ms; }
+bool Host_TestParryPress(uint32_t session) { // (#3685 tests) a parry tap now, as Combat_BlockStepFor notes one
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.survival.parryStartedAt = SimTime(); it->second.survival.parryLanded = false;
+    return true;
+}
 bool Host_TestKill(uint32_t session) {
     auto it = remotes.find(session);
     if (it == remotes.end() || it->second.survival.dead) return false;
@@ -5262,7 +5326,7 @@ int Host_InstanceCount(uint32_t session, const std::string& item) {
 }
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
-    sessions.clear(); remotes.clear();
+    sessions.clear(); remotes.clear(); heldHits.clear();
     return true;
 }
 
@@ -5844,6 +5908,110 @@ TEST(HostDefence, RemoteParryPaysXp) {
     remotes.erase(id);
 }
 
+// (#3685) A held hit is judged when due, against the press that arrived meanwhile; a dead defender's is dropped.
+TEST(HostDefence, HeldHitWaitsForTheDefender) {
+    if (!Combat4_On()) return;
+    const uint32_t id = 78;
+    Remote& r = remotes[id];
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now);
+    EXPECT_EQ(heldHits.size(), 1u) << "not due";
+    r.survival.parryStartedAt = now + 0.05; // after the strike
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_EQ(r.survival.parries, 1);
+    const float health = r.survival.health;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    r.survival.dead = true;
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_FLOAT_EQ(r.survival.health, health);
+    r.survival.dead = false; r.survival.parryStartedAt = -1e9;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now, id); // leaving: it lands at once
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_LT(r.survival.health, health);
+    remotes.erase(id);
+}
+
+// (#3685) A held hit takes a dodge or a block from the strike or from the judging time (Planner, board 16480).
+TEST(HostDefence, HeldHitKeepsEarlyDodgeAndBlock) {
+    if (!Combat4_On()) return;
+    enum class Def { None, Dodge, Block };
+    enum class When { Early, Late };
+    const uint32_t id = 79;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    // One strike at `rtt`; Early: the defence is up at the strike and over after it; Late: it starts after the strike.
+    struct Out { RemoteHit atStrike; float lost, spent; };
+    auto run = [&](int rtt, Def def, When when) {
+        remotes.erase(id);
+        Remote& r = remotes[id];
+        r.player.position = DVec3{ 0, 0, 0 }; r.player.up = Vector3{ 0, 1, 0 }; r.player.forward = Vector3{ 0, 0, 1 };
+        auto set = [&](bool on) {
+            if (def == Def::Dodge) r.survival.dodgeInvuln = on ? DefenseTune::kDodgeInvuln : 0.0f;
+            if (def == Def::Block) r.survival.blocking = on;
+        };
+        const float health = r.survival.health, stamina = r.survival.stamina;
+        Host_TestSetPing(rtt);
+        set(when == When::Early);
+        Out o; o.atStrike = RemoteStrike(id, e);
+        if (rtt > 0) {
+            EXPECT_EQ(heldHits.size(), 1u) << "held";
+            set(when == When::Late);
+            ResolveHeldHits(SimTime() + Combat_ParryHoldSec(rtt));
+        }
+        EXPECT_TRUE(heldHits.empty());
+        o.lost = health - r.survival.health; o.spent = stamina - r.survival.stamina;
+        return o;
+    };
+    for (int rtt : { 150, 200 }) {
+        const Out none = run(rtt, Def::None, When::Early);
+        EXPECT_GT(none.lost, 0.0f) << "neither: the full hit";
+        EXPECT_FLOAT_EQ(none.spent, 0.0f);
+        const Out atOnce = run(0, Def::Block, When::Early);
+        for (When when : { When::Early, When::Late }) {
+            EXPECT_FLOAT_EQ(run(rtt, Def::Dodge, when).lost, 0.0f) << "dodge, rtt " << rtt << " late " << (when == When::Late);
+            const Out block = run(rtt, Def::Block, when);
+            EXPECT_FLOAT_EQ(block.lost, atOnce.lost) << "block, rtt " << rtt << " late " << (when == When::Late);
+            EXPECT_FLOAT_EQ(block.spent, atOnce.spent) << "charged once";
+            EXPECT_LT(block.lost, none.lost);
+        }
+    }
+    // RTT 0: judged at the strike, nothing held; a defence raised after it does nothing.
+    const Out early = run(0, Def::Dodge, When::Early), late = run(0, Def::Dodge, When::Late);
+    EXPECT_TRUE(early.atStrike.known); EXPECT_TRUE(early.atStrike.dodged);
+    EXPECT_TRUE(late.atStrike.known); EXPECT_FALSE(late.atStrike.dodged);
+    EXPECT_TRUE(run(0, Def::Block, When::Early).atStrike.blocked);
+    EXPECT_FALSE(run(0, Def::Block, When::Late).atStrike.blocked);
+    Host_TestSetPing(-1);
+    remotes.erase(id);
+}
+
+// (#3685) Held hits: parry, then dodge, then block; blocking and facing come from one moment.
+TEST(HostDefence, HeldHitOrderAndOneMoment) {
+    if (!Combat4_On()) return;
+    SurvivalState sv; Player p;
+    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    StrikeDefence both; both.dodging = true; both.guarding = true; both.shieldStops = 0.75f;
+    sv.parryStartedAt = now - 0.05;
+    const DamageResult parried = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(parried.parried); EXPECT_FALSE(parried.dodged); EXPECT_FALSE(parried.blocked);
+    sv.parryStartedAt = -1e9; sv.parryLanded = false;
+    const DamageResult dodged = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(dodged.dodged); EXPECT_FALSE(dodged.blocked);
+    EXPECT_FLOAT_EQ(sv.stamina, 100.0f) << "a dodged hit charges no block";
+    // At the strike: blocking, facing away. At judging: facing it, block down.
+    sv.blocking = true; p.forward = Vector3{ 0, 0, -1 };
+    const StrikeDefence away = Combat_DefenceNow(sv, p, e);
+    EXPECT_FALSE(away.guarding);
+    sv.blocking = false; p.forward = Vector3{ 0, 0, 1 };
+    EXPECT_FALSE(Combat_DamageFor(sv, p, e, nullptr, now, &away).blocked);
+}
+
 TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
     DamageEvent heat; heat.type = DamageType::Heat;
     EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
@@ -5882,12 +6050,12 @@ TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
     remotes.erase(id);
 }
 
-TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
-    // (#3685) No session: no connection, no widening.
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
+TEST(HostDefence, ParryHoldIsZeroWithoutAKnownPing) {
+    // (#3685) No session: no connection, no hold.
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(0xF3685u), 0.0f) << "no such session";
     // A session with a connection but no transport (unit tests never init GameNetworkingSockets): ping unknown, 0.
     const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(id), 0.0f) << "connection, unknown ping";
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(id), 0.0f) << "connection, unknown ping";
     sessions.pop_back();
 }
 
