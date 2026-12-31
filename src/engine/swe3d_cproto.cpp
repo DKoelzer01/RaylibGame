@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 #endif
 #include <algorithm>
+#include <iterator>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -385,7 +386,9 @@ public:
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
             std::optional<d6504::Time> tp; tp.emplace(d6504::pVmax);
-            for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c]));
+            if (!sparse && U.size() != n) everything(U);
+            if (sparse && all) everything(U);
+            for (size_t i = lower(U, st[2]); i < U.size(); ++i) { const size_t c = U[i]; for (int a = 0; a < 3; ++a) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c])); }
             int64_t lim = maxSubUs;
             if (v > 0) lim = std::min<int64_t>(lim, (int64_t)(cfl * maxSubUs / 25000.0 * dx / v * 1e6)); // halved dt halves this too
             lim = std::max<int64_t>(lim, 100);
@@ -487,6 +490,59 @@ private:
     }
     double G = 0, tau = 0;                   // speed per um of head, transfer (um) per speed
 
+    // (#6504 used cells, bookkeeping only) The passes walk the entries P instead of the whole arrays. An entry with no water
+    // within two cells and no port there computes the same values every substep, so it is left alone once it has them.
+    // Walked: the entries near water now (U) and those near water before. all: one whole pass (new, terrain or state changed).
+public:
+    bool sparse = false, all = true;
+    std::vector<uint32_t> P, U, thin, ghostList; // ascending; thin: cells with under 1 mm of room (always walked); ghostList: the ports' cells
+    std::function<void()> grew;              // P has taken new entries, before they are written to
+    std::vector<uint64_t> bits;
+    void mark(size_t c) { bits[c >> 6] |= uint64_t(1) << (c & 63); }
+    void near2(size_t c) {
+        const ptrdiff_t s[3] = { 1, (ptrdiff_t)st[1], (ptrdiff_t)st[2] };
+        auto put = [&](ptrdiff_t o) { const ptrdiff_t e = (ptrdiff_t)c + o; if (e >= 0 && e < (ptrdiff_t)n) mark((size_t)e); };
+        put(0);
+        for (int a = 0; a < 3; ++a) { put(s[a]); put(-s[a]); put(2 * s[a]); put(-2 * s[a]); for (int d = a + 1; d < 3; ++d) { put(s[a] + s[d]); put(s[a] - s[d]); put(-s[a] + s[d]); put(-s[a] - s[d]); } }
+    }
+    void collect(std::vector<uint32_t>& out) { // the marked entries, ascending; the marks are cleared
+        out.clear();
+        for (size_t w = 0; w < bits.size(); ++w)
+            for (uint64_t v = bits[w]; v; v &= v - 1) out.push_back((uint32_t)(w * 64 + (size_t)__builtin_ctzll(v)));
+        std::fill(bits.begin(), bits.end(), 0);
+    }
+    void everything(std::vector<uint32_t>& out) { out.resize(n); for (size_t c = 0; c < n; ++c) out[c] = (uint32_t)c; }
+    void nearNow(const std::vector<uint32_t>& cand) { // marks what is near water, a port or a thin cell
+        bits.resize((n + 63) / 64, 0);
+        for (uint32_t c : cand) if (f[c] != 0) near2(c);
+        for (uint32_t c : thin) near2(c);
+        for (uint32_t c : ghostList) near2(c);
+    }
+private:
+    void plan() {
+        if (!sparse) { if (P.size() != n) { everything(P); U = P; } return; }
+        std::vector<uint32_t> now;
+        if (all) { nearNow((everything(P), P)); collect(U); }
+        else {
+            nearNow(U); collect(now);
+            P.clear(); std::set_union(now.begin(), now.end(), U.begin(), U.end(), std::back_inserter(P));
+            U.swap(now);
+        }
+        all = false;
+        if (grew) grew();
+    }
+    size_t lower(const std::vector<uint32_t>& v, size_t c) const { return (size_t)(std::lower_bound(v.begin(), v.end(), c) - v.begin()); }
+    // the entries of P in [lo, hi), ascending
+    template <class F> void walk(size_t lo, size_t hi, F&& fn) { for (size_t i = lower(P, lo), e = lower(P, hi); i < e; ++i) fn((size_t)P[i]); }
+    template <class F> void parWalk(size_t lo, size_t hi, F&& fn) {
+        const size_t from = lower(P, lo), m = lower(P, hi) - from;
+        par(m, [&](size_t a, size_t b, int) { for (size_t i = from + a; i < from + b; ++i) fn((size_t)P[i]); });
+    }
+    bool interior(size_t c, int& i, int& j, int& k) const {
+        i = (int)(c % st[1]) - 1; j = (int)(c % st[2] / st[1]) - 1; k = (int)(c / st[2]) - 1;
+        return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz;
+    }
+    std::vector<double> vsT[3];              // the transfers pass's new speeds, before they replace us
     template <class F> void par(size_t m, F&& fn) {
         const int parts = js && m > 256 ? (int)js->threadCount() + 1 : 1;
         if (parts == 1) { fn((size_t)0, m, 0); return; }
@@ -664,7 +720,8 @@ private:
     // The decisions against what the solve found; the number that changed (or would)
     int decide(bool apply) {
         int changed = 0;
-        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) {
+        for (size_t pi = lower(P, 2 * st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
+            const size_t t = P[pi];
             const size_t b = t - st[2];
             if (shut(2, t) || (!on_[t] && !on_[b])) continue;
             const double pb = pTop(b), pt = lvl[t] ? 0 : Y[t];
@@ -694,7 +751,7 @@ public:
 private:
     void seeOpened(double dt) {
         opened = Opened();
-        for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (gate[t] == 2) {
+        for (size_t pi = lower(P, 2 * st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) if (const size_t t = P[pi]; gate[t] == 2) {
             const double pb = pTop(t - st[2]) * 1e-6, v = faceS(2, t);
             ++opened.faces; opened.share = shr[t]; opened.p = std::max(opened.p, pb); opened.v = v; opened.extra += kGr * pb * v * dt * (1 - shr[t]);
         }
@@ -833,11 +890,17 @@ private:
     int solveFixed() {
         fx = FixedStats();
         std::optional<d6504::Time> tp; tp.emplace(d6504::pInit);
-        lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
-        for (int a = 0; a < 3; ++a) s0[a].assign(n, 0);
+        if (lvl.size() != n) {
+            lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
+            for (int a = 0; a < 3; ++a) s0[a].assign(n, 0);
+        } else for (const uint32_t c : P) {
+            lvl[c] = dec[c] = gate[c] = on_[c] = 0; Y[c] = off[c] = 0; fad[c] = shr[c] = 1;
+            for (int a = 0; a < 3; ++a) s0[a][c] = 0;
+        }
         for (int l = 0; l < 2; ++l) for (size_t c : list[l]) on_[c] = 1;
         tp.emplace(d6504::pLevel);
-        for (size_t c = st[2]; c < n - st[2]; ++c) {
+        for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
+            const size_t c = P[pi];
             if (sol[c]) continue;
             const size_t t = c + st[2]; const double have = sh[c] + fc[c];
             bool level = sup[c] && (sol[t] || f[t] == 0 || pc[t]);
@@ -854,7 +917,7 @@ private:
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
             tp.emplace(d6504::pFace);
-            par(n - 2 * st[2], [&](size_t lo, size_t hi, int) { for (size_t c = lo + st[2]; c < hi + st[2]; ++c) for (int a = 0; a < 3; ++a) faceBase(a, c); });
+            parWalk(st[2], n - st[2], [&](size_t c) { for (int a = 0; a < 3; ++a) faceBase(a, c); });
             tp.reset();
             double omega = 1, worst = 0; int s = 0;
             std::vector<double> Y0; long double F0 = 0;
@@ -944,8 +1007,8 @@ private:
         std::fflush(stdout);
     }
     void below6551(const char* stage) {
-        for (size_t c = st[2]; c < n - st[2]; ++c)
-            if (!sol[c] && f[c] < 0 && said6551 < 40) {
+        for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi)
+            if (const size_t c = P[pi]; !sol[c] && f[c] < 0 && said6551 < 40) {
                 ++said6551;
                 std::printf("D6551F below zero %s: call %d sub %lld cell %d,%d,%d f %lld um sup %d pc %d ghost %d\n", stage, call6551, (long long)subs + 1,
                             (int)(c % st[1]) - 1, (int)(c % st[2] / st[1]) - 1, (int)(c / st[2]) - 1, (long long)f[c], sup.empty() ? -1 : sup[c], pc.empty() ? -1 : pc[c], gh.empty() ? 0 : gh[c]);
@@ -957,7 +1020,9 @@ public:
         rejected = kKept;
         const int64_t cappedBefore = capped;
         ++call6551;
-        std::optional<d6504::Time> tp; tp.emplace(d6504::pBelow);
+        std::optional<d6504::Time> tp; tp.emplace(d6504::pList);
+        plan();
+        tp.emplace(d6504::pBelow);
         below6551("at the substep's start");
         const double M = 1e-6;
         std::shared_ptr<CBox> pre;
@@ -965,7 +1030,8 @@ public:
         G = kGr * dt / dx * M; tau = dt / dx * cap;
         if (led) { bookStart(); for (int a = 0; a < 3; ++a) uPrev[a] = u[a]; }
         tp.emplace(d6504::pSup);
-        for (size_t c = st[2]; c < n - st[2]; ++c) {
+        for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
+            const size_t c = P[pi];
             if (sol[c]) continue;
             const size_t b = c - st[2];
             sup[c] = sol[b] || (sup[b] && f[b] >= 0.95 * cc[b]);
@@ -982,8 +1048,7 @@ public:
         tp.emplace(d6504::pBelow);
         below6551("after portsIn");
         tp.emplace(d6504::pKap);
-        par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
-            for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
+        parWalk(st[2], n - st[2], [&](size_t c) {
                 for (int a = 0; a < 3; ++a) {
                     const size_t b = c - st[a];
                     double& v = us[a][c];
@@ -1018,9 +1083,10 @@ public:
         });
         tp.emplace(d6504::pList);
         list[0].clear(); list[1].clear();
-        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            const size_t c = at(i, j, k), t = c + st[2];
-            if (sol[c]) continue;
+        for (const uint32_t pc_ : P) {
+            const size_t c = pc_, t = c + st[2];
+            int i, j, k;
+            if (!interior(c, i, j, k) || sol[c]) continue;
             D[c] = sol[t] || f[t] == 0 || pc[t] ? 0 : std::max(0.0, cap * pull(t) / kap[2][t] - fc[t]);
             const bool full = f[c] >= cc[c] - 1000;
             if (only.empty() || only[c]) q[c] = full ? std::max(q[c], cap) : sh[c] + (double)f[c];
@@ -1076,13 +1142,13 @@ public:
 
         if (led) for (int a = 0; a < 3; ++a) us0[a] = us[a];
         tp.emplace(d6504::pCopy);
-        std::vector<double> vs[3]; for (int a = 0; a < 3; ++a) vs[a] = us[a];
+        for (int a = 0; a < 3; ++a) vsT[a].resize(n);
+        std::vector<double>* vs = vsT;
         std::vector<std::pair<size_t, double>> bares;                       // their transfers, read before any us is overwritten
-        if (fixedSys) for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) { double z; bares.push_back({ t, faceT(2, t, z) }); }
+        if (fixedSys) walk(2 * st[2], n - st[2], [&](size_t t) { if (bareFace(t)) { double z; bares.push_back({ t, faceT(2, t, z) }); } });
         tp.emplace(d6504::pTrans);
         std::atomic<bool> wild{ false };     // (#6504) guard: a speed or a transfer that is NaN, inf or past any cell's content
-        par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
-            for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
+        parWalk(st[2], n - st[2], [&](size_t c) {
                 for (int a = 0; a < 3; ++a) {
                     const size_t b = c - st[a];
                     double v = 0, t = 0, x1, x2;
@@ -1101,7 +1167,7 @@ public:
                 }
         });
         if (wild) { rejected = kRange; lastSweeps = s; ++subs; ++tally().rejects; return; }
-        for (int a = 0; a < 3; ++a) us[a].swap(vs[a]);
+        walk(st[2], n - st[2], [&](size_t c) { for (int a = 0; a < 3; ++a) us[a][c] = vs[a][c]; });
         tp.emplace(d6504::pHeads);
         for (const auto& bf : bares) if (bf.second <= 0) us[2][bf.first] = us[2][bf.first - st[2]];
         if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure
@@ -1111,7 +1177,8 @@ public:
         }
         tp.emplace(d6504::pLimit);
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
-        for (size_t c = st[2]; c < n - st[2]; ++c) {
+        for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
+            const size_t c = P[pi];
             if (sol[c]) continue;
             int64_t out = 0;
             for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
@@ -1138,7 +1205,7 @@ tp.emplace(d6504::pBelow);
         tp.emplace(d6504::pBelow);
         below6551("after movePieces");
         tp.emplace(d6504::pOver);
-        if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
+        if (fixedSys) walk(st[2], n - st[2], [&](size_t c) { if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]); });
         if (led) bookEnd();
     }
 
@@ -1146,9 +1213,10 @@ private:
     // After advect: f holds the new fills (a piece: its own water plus what came in), us and T the substep's face speeds and transfers.
     void movePieces(double dt) {
         struct Piece { size_t from, to; int64_t um; double v[3], s[3]; };
-        std::vector<Piece> all;
+        std::vector<Piece> moved;
         std::vector<std::pair<size_t, int64_t>> in;                        // (step 2a) pieces already bound for a part cell
-        for (size_t c = st[2]; c < n - st[2]; ++c) {
+        for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
+            const size_t c = P[pi];
             if (!pc[c]) continue;
             Piece p{ c, c, f[c], {}, {} };
             int64_t was = f[c];
@@ -1173,12 +1241,21 @@ private:
                         p.to = to; p.s[a] -= ahead ? 1 : -1;
                     }
             if (p.to != c && sh[p.to] > 0) in.push_back({ p.to, p.um });
-            all.push_back(p);
+            moved.push_back(p);
         }
-        if (all.empty()) return;
-        for (const Piece& p : all) { f[p.from] -= p.um; own[p.from] = 0; for (int a = 0; a < 3; ++a) tr[a][p.from] = 0; }
+        if (moved.empty()) return;
+        if (sparse) { // where pieces went: walked from here on
+            std::vector<uint32_t> add, both;
+            bits.resize((n + 63) / 64, 0);
+            for (const Piece& p : moved) { near2(p.from); near2(p.to); }
+            collect(add);
+            std::set_union(P.begin(), P.end(), add.begin(), add.end(), std::back_inserter(both)); P.swap(both); both.clear();
+            std::set_union(U.begin(), U.end(), add.begin(), add.end(), std::back_inserter(both)); U.swap(both);
+            if (grew) grew();
+        }
+        for (const Piece& p : moved) { f[p.from] -= p.um; own[p.from] = 0; for (int a = 0; a < 3; ++a) tr[a][p.from] = 0; }
         std::vector<size_t> to;
-        for (const Piece& p : all) {
+        for (const Piece& p : moved) {
             if (mp[p.to] == 0) to.push_back(p.to);
             mp[p.to] += p.um;
             for (int a = 0; a < 3; ++a) { mv[a][p.to] += (double)p.um * p.v[a]; ms[a][p.to] += (double)p.um * p.s[a]; }
@@ -1199,7 +1276,7 @@ private:
             else if (in > 0) u[a][c] = (mv[a][b] + mv[a][c] + (m - in) * u[a][c]) / m;
         };
         std::vector<std::pair<int, size_t>> faces;
-        for (const Piece& p : all) for (int a = 0; a < 3; ++a) for (size_t e : { p.from, p.to }) { faces.push_back({ a, e }); faces.push_back({ a, e + st[a] }); }
+        for (const Piece& p : moved) for (int a = 0; a < 3; ++a) for (size_t e : { p.from, p.to }) { faces.push_back({ a, e }); faces.push_back({ a, e + st[a] }); }
         std::sort(faces.begin(), faces.end());
         faces.erase(std::unique(faces.begin(), faces.end()), faces.end());    // each face once
         for (auto& fa : faces) face(fa.first, fa.second);
@@ -1217,13 +1294,13 @@ private:
         const size_t lo0 = st[2], m = n - 2 * st[2];
         std::vector<double>& nf = fc;                                  // remade at the next substep
         std::optional<d6504::Time> tp; tp.emplace(d6504::pNewF);
-        par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
+        (void)m;
+        parWalk(lo0, n - lo0, [&](size_t c) { nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
-            for (size_t c = lo0; c < n - lo0; ++c)
-                if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
+            for (size_t pi = lower(P, lo0), pe = lower(P, n - lo0); pi < pe; ++pi)
+                if (const size_t c = P[pi]; !sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
         tp.emplace(d6504::pCarry);
-        par(m, [&](size_t lo, size_t hi, int) {
-            for (size_t c = lo + lo0; c < hi + lo0; ++c)
+        parWalk(lo0, n - lo0, [&](size_t c) {
                 for (int a = 0; a < 3; ++a) {
                     if (shut(a, c)) { C[a][c] = 0; continue; }
                     double in = 0, out = 0;
@@ -1235,8 +1312,7 @@ private:
                     C[a][c] = mass > 0 ? std::min(1.0, std::max(in, out) / mass) : 1;
                 }
         });
-        par(m, [&](size_t lo, size_t hi, int) {
-            for (size_t c = lo + lo0; c < hi + lo0; ++c)
+        parWalk(lo0, n - lo0, [&](size_t c) {
                 for (int a = 0; a < 3; ++a) {
                     const double mass = (nf[c] + nf[c - st[a]]) / 2;
                     if (shut(a, c) || mass <= 0) { u[a][c] = 0; continue; }
@@ -1257,8 +1333,8 @@ private:
                 }
         });
         if (led) bookStep(nf);
-        for (size_t c = lo0; c < n - lo0; ++c)
-            if (!sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
+        for (size_t pi = lower(P, lo0), pe = lower(P, n - lo0); pi < pe; ++pi)
+            if (const size_t c = P[pi]; !sol[c]) { f[c] = (int64_t)nf[c]; overMost = std::max(overMost, nf[c] - cc[c]); }
     }
 };
 
