@@ -1416,7 +1416,9 @@ void Scene::drawScene(int gamestate) {
             if (drawPassExtra) drawPassExtra(ctx, true);  // ring rocks (instances)
             rlDisableBackfaceCulling();
             BeginWaterStencil();
+            Diag5439::SceneWaterBegin();
             for (const auto& obj : objects) if (obj && !isFar(obj.get())) obj->drawTransparent(ctx);
+            Diag5439::SceneWaterEnd();
             EndWaterStencil();
             rlEnableBackfaceCulling();
             EndMode3D();
@@ -1566,7 +1568,9 @@ void Scene::drawScene(int gamestate) {
         {
             rlDisableBackfaceCulling();
             BeginWaterStencil();
+            Diag5439::SceneWaterBegin();
             for (const auto& obj : objects) if (obj && !isFar(obj.get())) obj->drawTransparent(ctx);
+            Diag5439::SceneWaterEnd();
             EndWaterStencil();
             rlEnableBackfaceCulling();
         }
