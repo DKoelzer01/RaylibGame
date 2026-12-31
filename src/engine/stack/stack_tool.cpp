@@ -754,6 +754,32 @@ TEST(Stack, DetailMaskSteepHardOnly) {
     EXPECT_EQ(soft[2 * 5 + 0], 0);
 }
 
+// (#2516 sea floor) A wet sea-floor cell seeds the water table at h + lake, which can lie below sea level
+// (0 mm); the seed must be clamped to 0, so a land cell beside it rises from 0, not from below sea level.
+TEST(Stack, UnderSeaFloorSeedNeverBelowSeaLevel) {
+    const int H = 1, S = 5, W = 3;
+    std::vector<int32_t> h((size_t)S * S), area((size_t)S * S, 0), lake((size_t)S * S, 0), col((size_t)S * S, 0);
+    for (int j = 0; j < S; ++j)
+        for (int i = 0; i < S; ++i) {
+            const size_t c = (size_t)j * S + i;
+            h[c] = (i >= H + 1) ? 10000 : -5000; // land at x >= 1 (core), sea floor at x == 0
+            lake[c] = (i <= H) ? 3000 : 0;       // 3 m of water over the floor at -5 m: h + lake = -2000
+        }
+    std::vector<int32_t> outs[4];
+    for (int q = 0; q < 4; ++q) outs[q].assign((size_t)W * W, -1);
+    std::vector<const int32_t*> inputs{ h.data(), area.data(), lake.data() };
+    for (int k = 0; k < kColumnFields; ++k) inputs.push_back(col.data());
+    int32_t set[4] = { 500, 40, 5, 60 }; // wet, rise, rise_sol, deep_m
+    Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 25; t.stride = S; t.set = set; t.inputs = inputs;
+    t.outputs = { outs[0].data(), outs[1].data(), outs[2].data(), outs[3].data() };
+    Under(t);
+    // Land core cell (1,1): one Jacobi step from the sea-floor seed, rise = 25 * 40 = 1000 mm.
+    // Seed clamped to 0 gives table 1000; the unclamped seed -2000 would give -1000.
+    EXPECT_EQ(outs[0][1 * W + 1], 1000);
+    // The sea core cell itself (0,0): its table must be 0, not h + lake = -2000.
+    EXPECT_EQ(outs[0][0], 0);
+}
+
 // (#2516, board 15411) A slope of 0.9 on a hard bed is marked along x and at 45 degrees; 0.6 at 45 degrees is not.
 // The fall is per axis, so the diagonal is measured by its true fall, not by 0.71 of it on each axis.
 TEST(Stack, DetailMaskDiagonalSlope) {
