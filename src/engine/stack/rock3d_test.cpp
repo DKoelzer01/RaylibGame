@@ -2,7 +2,10 @@
 // (#2516, plan A3, docs/notes/terrain-a3-rock.md) The offline prototype of stored 3D rock: its tests, and the run on one site:
 //   RAYLIBGAME_ROCK3D=b|run|measure RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
 //   --out> RAYLIBGAME_ROCK3D_OUT=<folder> game_tests --gtest_filter=Rock3d.Site
-// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings.
+// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings. bytes: only them.
+// RAYLIBGAME_ROCK3D_WALL=1: with the wall step (page, sections 8 and 9), else set 1. ground: b, and how much steep ground there is, no wear.
+// section, with RAYLIBGAME_ROCK3D_METRE and _BANK=left|right: the wall step on the bricks round ONE section (6 m of river either way, one
+// bank), beside rock3d_wall.py's section mode; not the site.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
@@ -10,7 +13,7 @@
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
-#include "rock3d_look.h"
+#include "rock3d_wall.h"
 
 namespace {
 
@@ -21,7 +24,8 @@ using stack::Sequences;
 // A straight river along x with a bank of 35 degrees (or `slope` permille) on either side; the shale top `over` mm over the water at 100 m.
 struct Made {
     Ground gr; River rv; Set s; Rect all{ 0, 0, 0, 0 };
-    explicit Made(int64_t over, int64_t area = 70000, int slope = 700) {
+    // tall: mm over the bed where the bank ends in a plain; shelf: a flat step 5 m over the water, m wide, before the bank goes on
+    explicit Made(int64_t over, int64_t area = 70000, int slope = 700, int tall = 1000000, int shelf = 0) {
         gr.g = { 0, 0, 2, 141, 141 };
         const size_t n = 141 * 141; gr.h.resize(n); gr.water.assign(n, bakedfile::kNoLevel); gr.bed.resize(n); gr.seq.assign(n, 0); gr.massive.assign(n, -1);
         int seq = -1, top = 0; // a sequence with 6 m of shale under 4 m of hard sandstone
@@ -31,7 +35,7 @@ struct Made {
         }
         for (int j = 0; j < 141; ++j) for (int i = 0; i < 141; ++i) {
             const size_t k = (size_t)j * 141 + i; const int d = std::abs(j * 2 - 140);
-            gr.h[k] = 98000 + std::max(0, d - 9) * slope; if (gr.h[k] < 100000) gr.water[k] = 100000;
+            const int rise = std::max(0, d - 9) * slope; gr.h[k] = 98000 + std::min(tall, shelf ? std::max(std::min(rise, 7000), rise - shelf * slope) : rise); if (gr.h[k] < 100000) gr.water[k] = 100000;
             gr.bed[k] = 100000 + (int32_t)over - top * 1000; gr.seq[k] = (uint8_t)std::max(0, seq);
         }
         for (int k = 0; k <= 200; ++k) { Place p; p.p = { 40000 + k * 1000, 140000 }; p.ux = 1024; p.area = area; p.fall = 6000; p.half = 120; p.depth = 1200; p.level = 100000; rv.line.push_back(p); }
@@ -102,14 +106,101 @@ TEST(Rock3d, NoSeamBesideABrick) { // where a neighbour has no brick, a brick's 
     EXPECT_EQ(wrong, 0);
 }
 
+uint64_t Hash(const std::vector<uint8_t>& b) { uint64_t h = 1469598103934665603ull; for (uint8_t v : b) h = (h ^ v) * 1099511628211ull; return h; }
+double Deepest(const Look& l, double clear) { double d = 0; for (const Roof& r : l.overhangs(clear)) d = std::max(d, r.depth); return d; }
+bool Adds(const Counts& n) { return n.dry + n.fell - n.again == n.lying + n.carried; } // scree: nothing lost, nothing made
+Set Walled() { Set s; s.wall = 8; return s; }
+
+TEST(Rock3dWall, OffIsSetOne) { // the bytes of the code before the wall step was in it (9aa9beece)
+    EXPECT_EQ(Set{}.wall, 0);
+    EXPECT_EQ(Hash(Bytes(Made(2500).build().bricks)), 0xd1c5d3b85732cdebull); EXPECT_EQ(Hash(Bytes(Made(3500, 70000, 1400).build().bricks)), 0x101679277ef31320ull); EXPECT_EQ(Hash(Bytes(Made(9000).build().bricks)), 0x137424b3998a3851ull);
+}
+
+TEST(Rock3dWall, SteepGroundIsThePages) { // over 690 permille on 10 m, begun within 40 m
+    auto bank = [](const Made& m, int within = REACH * 1000) { return SteepBank([&](int64_t X, int64_t Y) -> int64_t { return m.gr.height(X, Y); }, m.rv.line[100].p, 0, 1000, m.s.bank, within); };
+    const Bank b = bank(Made(9000, 0, 700, 16000)); // rises 700 permille from 9 m to 16 m over the bed: ends 22.9 m further on
+    EXPECT_NEAR(b.first, 18, 1); EXPECT_NEAR(b.end, 64, 2);
+    EXPECT_EQ(bank(Made(9000, 0, 680, 16000)).first, -1);
+    const Made off(9000, 0, 700, 16000, 40); EXPECT_LT(bank(off).end, 2 * REACH); EXPECT_EQ(bank(off).first, -1); // 7 m of rise, then the shelf, the wall begins past 40 m
+    EXPECT_GT(bank(off, OUTER * 1000).first, 2 * REACH);
+}
+
+TEST(Rock3dWall, ShaleWeathersBackAsThePageReckons) { // 3.75 m in 8 rounds, with no discharge at all
+    Made m(20000, 0, 1000, 16000); m.s = Walled(); const Built none, b = m.build(); const Look before(m.gr, m.rv, m.s, m.all, none), l(m.gr, m.rv, m.s, m.all, b); const WallLook wl(before, l);
+    for (int side = 0; side < 2; ++side) { const auto w = wl.way(100, side); double sum = 0; for (int64_t Z = 203; Z <= 210; ++Z) sum += (WallLook::first(l, w, Z, 160) - WallLook::first(before, w, Z, 160)) / 2; EXPECT_NEAR(sum / 8, 3.75, 0.5) << side; }
+    EXPECT_GT(b.n.dry, 1000); EXPECT_TRUE(Adds(b.n)); EXPECT_EQ(l.floating(), 0);
+    const auto e = wl.edges(); EXPECT_LE(e.seam, 0.5); EXPECT_LE(e.bed, 0.13);
+    Made river(20000, 70000, 1000, 16000); river.s = Walled(); EXPECT_EQ(Bytes(Build(river.gr, river.rv, river.s, river.all, 0).bricks), Bytes(b.bricks));
+}
+
+TEST(Rock3dWall, NoSteepGroundNoWallStep) { Made m(20000, 0, 680, 16000); m.s = Walled(); const Built b = m.build(); EXPECT_TRUE(b.bricks.empty()); EXPECT_EQ(b.n.worn, 0); }
+
+TEST(Rock3dWall, ScreeLiesOnAShelfAndAddsUp) {
+    Made m(20000, 0, 1000, 22000, 12); m.s = Walled(); const Built none, b = m.build(); const Look before(m.gr, m.rv, m.s, m.all, none), l(m.gr, m.rv, m.s, m.all, b);
+    EXPECT_GT(b.n.lying, 200) << "carried " << b.n.carried; EXPECT_TRUE(Adds(b.n)); EXPECT_EQ(l.floating(), 0);
+    double most = 0; for (int64_t y = 320; y < 340; ++y) most = std::max(most, WallLook::surface(l, 280, y) - WallLook::surface(before, 280, y)); // the shelf's inner end came up
+    EXPECT_GT(most, 0.5);
+}
+
+TEST(Rock3dWall, DeeperRoofsUnderAHardBedAndNoneInOneRock) {
+    Made m(3500, 70000, 1000, 14000), set1(3500, 70000, 1000, 14000); m.s = Walled();
+    const Built b = m.build(), a = set1.build(); const Look l(m.gr, m.rv, m.s, m.all, b), k(set1.gr, set1.rv, set1.s, set1.all, a);
+    EXPECT_GE(Deepest(l, 1), 2); EXPECT_GT(Deepest(l, 1), Deepest(k, 1)); EXPECT_LE(Deepest(l, 1), 6); EXPECT_EQ(l.floating(), 0); EXPECT_TRUE(Adds(b.n));
+    m.gr.oneRock = true; const Built c = m.build(); EXPECT_LE(Deepest(Look(m.gr, m.rv, m.s, m.all, c), 0.5), 1.5);
+}
+
+TEST(Rock3dWall, SameBytesInAnyTilesAndThreads) {
+    for (int shelf : { 0, 12 }) {
+        Made m(3500, 70000, 1000, 18000, shelf); m.s = Walled(); const std::vector<uint8_t> a = Bytes(m.build().bricks); EXPECT_GT(a.size(), 10000u);
+        EXPECT_EQ(a, Bytes(m.build(8, 128).bricks)); EXPECT_EQ(a, Bytes(m.build(3, 128, 0, true).bricks)); EXPECT_EQ(a, Bytes(m.build(8, 96, 32).bricks));
+    }
+}
+
+TEST(Rock3dWall, StripeNumberAndStrictFaces) {
+    auto wave = [](double high, double apart) { std::vector<double> d; for (int i = 0; i < 80; ++i) d.push_back(3 + high * std::sin(i * 0.5 / apart * 6.2831853)); return std::vector<std::vector<double>>{ d }; };
+    const Even a = Stripes(wave(0.4, 2)); EXPECT_STREQ(a.says, "MISSED"); EXPECT_NEAR(std::fmod(a.apart, 2), 0, 0.01); EXPECT_GT(a.back, 0.9);
+    EXPECT_STREQ(Stripes(wave(0.17, 2)).says, "near, look at the picture"); EXPECT_STREQ(Stripes(wave(0.05, 2)).says, "met");
+    EXPECT_STREQ(Stripes({ std::vector<double>(30, 3.0) }).says, "too little to say"); EXPECT_STREQ(Stripes({ std::vector<double>(60, 3.0) }).says, "met");
+    for (int slope : { 700, 1400, 2500 }) { const Made m(9000, 0, slope, 12000); const Built none; const Look l(m.gr, m.rv, m.s, m.all, none); EXPECT_EQ(WallLook::upright(l, WallLook(l, l).way(100, 1), false).high >= 2, slope == 2500) << slope; }
+}
+
 const char* Env(const char* n) { const char* v = getenv(n); return v ? v : ""; }
 const SiteSpec kSites[] = { // chain nodes of rivers25 whose nearest places are the page's ends
     { "gorge", { 8500, 13350 }, { 8450, 13425 }, false, {}, {} },
     { "bend", { 4000, 11050 }, { 3950, 10925 }, false, {}, {} },
     { "chute", { 16525, 18250 }, { 16525, 18175 }, true, { 16520, 18250 }, { 16540, 18180 } },
 };
+
+// The wall step on the bricks round one section, one bank, for the comparison with rock3d_wall.py's: 6 m of river either way (more than
+// the widest a bed may stand out, 5.3 m, so the unworn sides hold nothing up at the section), 10 m past the steep ground's end.
+void OneSection(const Ground& gr, const River& whole, Set s, int metre, int side, const std::string& out) {
+    s.runout = 6; River rv = whole; rv.first = rv.last = whole.first + metre;
+    const Built none; Rect wide{ 0, 0, 8, 8 }; const Look bare(gr, rv, s, wide, none); const WallLook::Way w = WallLook(bare, bare).way(rv.first, side);
+    const int end = w.bank.first >= 0 ? w.bank.end : 2 * REACH;
+    auto box = [&](double from, double to, int pad) { // half metres along the way out
+        const double ax = w.x + w.wx * from, bx = w.x + w.wx * to, ay = w.y + w.wy * from, by = w.y + w.wy * to; auto low = [](double v) { return stack::FloorDiv((int64_t)std::floor(v), 8) * 8; };
+        return Rect{ low(std::min(ax, bx) - pad), low(std::min(ay, by) - pad), low(std::max(ax, bx) + pad) + 8, low(std::max(ay, by) + pad) + 8 };
+    };
+    const Rect core = box(8, end + 20, 12); wide = box(-80, end + 40, 60);
+    const Built dry = Build(gr, rv, s, core, 0), both = Build(gr, rv, s, core, s.rounds);
+    const Look before(gr, rv, s, wide, none), a(gr, rv, s, wide, dry), b(gr, rv, s, wide, both);
+    printf("R3 section metre %d %s: water %.2f flood %.2f, attack %lld mm; steep ground %.1f to %.1f m from the middle line; computed: %lld x %lld columns of 0.5 m, 12 m of river, one bank; NOT the site\n", metre, side ? "right" : "left", w.t->level / 1000.0, w.t->flood(s) / 1000.0, (long long)w.t->attack(s, side), w.bank.first / 2.0, w.bank.end / 2.0, (long long)(core.x1 - core.x0 + 32), (long long)(core.y1 - core.y0 + 32));
+    for (const auto& [l, q, what] : { std::tuple{ &a, &dry, "wall only" }, std::tuple{ &b, &both, "both" } }) {
+        Roof deep; for (const Roof& r : l->overhangs(1)) if (r.depth > deep.depth) deep = r;
+        Roof wider; for (const Roof& r : l->overhangs(1, false, rv.first - 2, rv.first + 2)) if (r.depth > wider.depth) wider = r;
+        printf("R3 section %s: roof %.1f m (clear %.1f), over 5 m of river %.1f m (%.1f) | upright in hard rock %.1f, any %.1f m; worn %lld (dry %lld), broke %lld, scree lying %lld, carried %lld cells; longest way %.1f m; floating %lld\n", what, deep.depth, deep.there, wider.depth, wider.there,
+               WallLook::upright(*l, w, true).high, WallLook::upright(*l, w, false).high, (long long)q->n.worn, (long long)q->n.dry, (long long)(q->n.fell - q->n.again), (long long)q->n.lying, (long long)q->n.carried, q->n.way / 1000.0, (long long)l->floating());
+    }
+    for (int64_t Z = stack::FloorDiv(w.t->level, CELL) + 1; Z * CELL <= (int64_t)(WallLook::ground(before, w, end) * 1000); ++Z)
+        printf("R3 section z %.1f: %.2f %.2f %.2f\n", Z / 2.0, WallLook::first(before, w, Z, 160) / 2, WallLook::first(a, w, Z, 160) / 2, WallLook::first(b, w, Z, 160) / 2);
+    if (out.empty()) return;
+    for (const auto& [l, what] : { std::pair{ &before, "before" }, std::pair{ &a, "wall" }, std::pair{ &b, "both" } }) {
+        Pic c = Section(*l, rv.first, 34, 3, 18);
+        c.caption({ TextFormat("ONE SECTION, METRE %d, LOOKING DOWNSTREAM: %s. ONLY THE %s BANK IS WORKED OUT", metre, what, side ? "RIGHT" : "LEFT"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
+        stack::WritePng(out + "/section-" + what + ".png", c.w, c.h, c.rgb);
+    }
+}
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-uint64_t Hash(const std::vector<uint8_t>& b) { uint64_t h = 1469598103934665603ull; for (uint8_t v : b) h = (h ^ v) * 1099511628211ull; return h; }
 const char* Side(int s) { return s ? "right" : "left"; }
 
 TEST(Rock3d, Site) {
@@ -117,10 +208,10 @@ TEST(Rock3d, Site) {
     if (mode.empty()) GTEST_SKIP() << "a study: RAYLIBGAME_ROCK3D=b|run";
     const SiteSpec* site = nullptr; for (const SiteSpec& q : kSites) if (name == q.name) site = &q;
     ASSERT_NE(site, nullptr);
-    Ground gr; Fields f; River rv; const Set s;
+    Ground gr; Fields f; River rv; Set s; const bool wall = mode == "section" || std::string(Env("RAYLIBGAME_ROCK3D_WALL")) == "1"; if (wall) s.wall = 8;
     ASSERT_TRUE(gr.load(Env("RAYLIBGAME_ROCK3D_EXPORT"))); ASSERT_TRUE(f.load(Env("RAYLIBGAME_ROCK3D_FIELDS")));
     ASSERT_TRUE(rv.find(f, gr, *site, s)) << rv.error;
-    printf("R3 %s: constant set 1; flood = 10 x bankfull, chosen, not measured\n", site->name);
+    printf("R3 %s: constant set 1%s; flood = 10 x bankfull, chosen, not measured\n", site->name, wall ? " with the wall step, 8 rounds of 886 mm before the river's" : "");
     for (int k = rv.first; k <= rv.last; k += 10) {
         const Place& p = rv.line[k];
         printf("R3 %s place %3d at %lld %lld area %.1f km2 fall %.1f permille width %.1f m water %.2f flood +%.2f rate %+.2f B left %.2f right %.2f attack left %lld right %lld mm%s\n", site->name, k - rv.first, (long long)p.p.x / 1000, (long long)p.p.y / 1000,
@@ -128,28 +219,38 @@ TEST(Rock3d, Site) {
     }
     if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, (rv.footLevel + rv.drop) / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
     if (mode == "b") return;
+    if (mode == "ground") {
+        for (int past : { 0, s.runout }) { const Steep g = SteepGround(gr, rv, s, rv.first - past, rv.last + past); printf("R3 %s steep ground beside %d m of river: %.0f m2 worked, ends %.1f m from the middle line at most; %.0f m2 left out, it begins past 40 m (%.1f to %.1f m)\n", site->name, rv.last - rv.first + 2 * past, g.kept, g.end, g.left, g.left ? g.nearest : 0, g.furthest); }
+        return;
+    }
+    if (mode == "section") { OneSection(gr, rv, s, atoi(Env("RAYLIBGAME_ROCK3D_METRE")), std::string(Env("RAYLIBGAME_ROCK3D_BANK")) == "right", out); return; }
 
     const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend"; const double clear = isFall ? 2 : 1;
     int64_t x0 = INT64_MAX, y0 = x0, x1 = INT64_MIN, y1 = x1;
-    for (int k = std::max(0, rv.first - RUNOUT); k <= std::min((int)rv.line.size() - 1, rv.last + RUNOUT); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
+    for (int k = std::max(0, rv.first - s.runout); k <= std::min((int)rv.line.size() - 1, rv.last + s.runout); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
     auto low = [](int64_t v) { return stack::FloorDiv(v / CELL, 8) * 8; };
     const Rect all{ low(x0 - 72000), low(y0 - 72000), low(x1 + 76000), low(y1 + 76000) };
+
+    const struct { const char* what; int threads, tile, shift; bool back; } ways[] = { { "one tile, 8 threads", 8, 0, 0, false }, { "64 m, 1 thread", 1, 128, 0, false }, { "64 m, 8 threads, backwards", 8, 128, 0, true }, { "48 m by 16, 8 threads", 8, 96, 32, false }, { "48 m by 16, 1 thread, backwards", 1, 96, 32, true } };
+    auto bytes = [&](uint64_t h) { for (const auto& w : ways) { const uint64_t k = Hash(Bytes(Build(gr, rv, s, all, s.rounds, w.threads, w.tile, w.shift, w.back).bricks)); printf("R3 %s bytes: %s %016llx %s\n", site->name, w.what, (unsigned long long)k, k == h ? "same" : "DIFFERENT"); EXPECT_EQ(k, h); } };
+    if (mode == "bytes") { const uint64_t h = Hash(Bytes(Build(gr, rv, s, all, s.rounds).bricks)); printf("R3 %s bytes: one tile, 1 thread %016llx\n", site->name, (unsigned long long)h); bytes(h); return; }
 
     double t0 = Now(); const Built b = Build(gr, rv, s, all, s.rounds); const double took = Now() - t0;
     long peak = 0;
 #ifndef _WIN32
     rusage ru; getrusage(RUSAGE_SELF, &ru); peak = ru.ru_maxrss / 1024;
 #endif
-    const double workKm = (m + 2 * RUNOUT) / 1000.0;
+    const double workKm = (m + 2 * s.runout) / 1000.0;
     printf("R3 %s run: %.2f s on one thread for %.0f m worked = %.1f s per km (line 20); arrays %.0f MB, process peak %ld MB (line 500)\n", site->name, took, workKm * 1000, took / workKm, b.bytes / 1048576.0, peak);
-    printf("R3 %s cells: worn %lld, fell %lld in %lld pieces (%lld of them again), lying %lld, carried off %lld; fell - again = lying + carried: %s\n", site->name, (long long)b.n.worn, (long long)b.n.fell, (long long)b.n.pieces, (long long)b.n.again, (long long)b.n.lying, (long long)b.n.carried, b.n.fell - b.n.again == b.n.lying + b.n.carried ? "yes" : "NO");
+    if (wall) printf("R3 %s cells: worn %lld, %lld of them dry; broke %lld; scree lying %lld, carried off %lld; dry + broke = lying + carried: %s; scree's longest way %.1f m (the tiles' halo is 76 m)\n", site->name, (long long)b.n.worn, (long long)b.n.dry, (long long)(b.n.fell - b.n.again), (long long)b.n.lying, (long long)b.n.carried, b.n.dry + b.n.fell - b.n.again == b.n.lying + b.n.carried ? "yes" : "NO", b.n.way / 1000.0);
+    else printf("R3 %s cells: worn %lld, fell %lld in %lld pieces (%lld of them again), lying %lld, carried off %lld; fell - again = lying + carried: %s\n", site->name, (long long)b.n.worn, (long long)b.n.fell, (long long)b.n.pieces, (long long)b.n.again, (long long)b.n.lying, (long long)b.n.carried, b.n.fell - b.n.again == b.n.lying + b.n.carried ? "yes" : "NO");
 
     const Built none; const Look before(gr, rv, s, all, none), after(gr, rv, s, all, b);
     auto meets = [&](const Look& l, bool cut = false) { std::array<int, 2> n{}; for (const Roof& r : l.overhangs(clear, cut)) if (r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10)) ++n[(size_t)r.side]; return n; };
     double st = 0, tall = 0; const auto s0 = before.steep(&st, &tall);
     printf("R3 %s steep bank (> 60 degrees, >= 2 m) BEFORE: left %d right %d of %d m each; steepest over that width %.0f degrees\n", site->name, s0[0], s0[1], m + 1, st);
     int64_t was = 0;
-    for (int r = 1; r <= s.rounds; ++r) {
+    for (int r = wall ? 0 : 1; r <= s.rounds; ++r) { // round 0: the wall step alone
         const Built q = r == s.rounds ? b : Build(gr, rv, s, all, r); const Look l(gr, rv, s, all, q); const auto n = meets(l); const auto e = l.steep(), n0 = meets(l, true); double deep = 0, deep0 = 0;
         for (const Roof& o : l.overhangs(clear)) deep = std::max(deep, o.depth);
         for (const Roof& o : l.overhangs(clear, true)) deep0 = std::max(deep0, o.depth);
@@ -160,6 +261,10 @@ TEST(Rock3d, Site) {
     std::array<std::array<int, 2>, 2> edges{}; after.steep(nullptr, nullptr, &edges);
     printf("R3 %s steep bank in shale alone: left %d right %d m; its top edge within 0.5 m of flood level: left %d right %d m = %.0f %% of all steep bank\n", site->name, edges[0][0], edges[1][0], edges[0][1], edges[1][1], 100.0 * (edges[0][1] + edges[1][1]) / std::max(1, s1[0] + s1[1]));
     for (const Roof& r : after.overhangs(clear, true)) if (r.depth >= 1) printf("R3 %s set 1's first measure: overhang %s, river metre %.0f-%.0f: depth %.1f m\n", site->name, Side(r.side), r.from, r.to, r.depth);
+    if (wall) {
+        WallLook(before, after).tell(site->name);
+        if (isFall) for (const Roof& r : after.overhangs(clear, false, rv.last + 1, rv.last + 15)) if (r.depth >= 0.5) printf("R3 %s BELOW THE FOOT, outside the line: overhang %s, river metre %.0f-%.0f: depth %.1f m, clear at the lip %.1f m\n", site->name, Side(r.side), r.from, r.to, r.depth, r.there);
+    }
     double deepReal = 0; const std::vector<Roof> roofs = after.overhangs(clear); int shown = 0;
     for (const Roof& r : roofs) if (r.depth >= 1 && shown++ < 14)
         printf("R3 %s overhang %s, river metre %.0f-%.0f: depth %.1f m, %d m long where 2 m deep, clear at the lip %.1f m where it is deepest, least %.1f middle %.1f most %.1f m, roof %s %.1f m over water, %zu columns%s\n", site->name, Side(r.side), r.from, r.to, r.depth, r.length, r.there, r.least, r.middle, r.most, kCodeName[r.rock], r.over, r.columns, r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10) ? " MEETS" : "");
@@ -195,6 +300,11 @@ TEST(Rock3d, Site) {
         const auto x = ratio(after, whole), y = ratio(level, whole);
         printf("R3 bend measure: %s\n", whole ? "second, added after the first run (stops where the first rock ended)" : "first, as fixed before the run");
         printf("R3 bend |rate| >= 1/3: outer %.2f m (%.0f places), inner %.2f m (%.0f places), ratio %.2f (line 1.4)\n", x[0], x[1], x[2], x[3], x[4]);
+        if (wall) { // the wall step takes from both banks before the river does; the river's own part is what is left without it
+            const Built dryOnly = Build(gr, rv, s, all, 0); const Look start(gr, rv, s, all, dryOnly); const auto z = ratio(start, whole);
+            auto part = [&](const std::array<double, 5>& a) { return a[2] > z[2] ? (a[0] - z[0]) / (a[2] - z[2]) : 0; };
+            printf("R3 bend the wall step alone: outer %.2f m, inner %.2f m; the river's own part: ratio %.2f, with rate = 0 %.2f\n", z[0], z[2], part(x), part(y));
+        }
         printf("R3 bend control, rate = 0, same places: outer %.2f m (%.0f), inner %.2f m (%.0f), ratio %.2f (line: under 1.1)\n", y[0], y[1], y[2], y[3], y[4]);
         }
     }
@@ -203,12 +313,13 @@ TEST(Rock3d, Site) {
     for (const Roof& r : one.overhangs(0.5)) deepOne = std::max(deepOne, r.depth);
     printf("R3 %s one hardness (650): deepest %.1f m against min(1.5, half of %.1f): %s; steep bank left %d right %d m; worn %lld\n", site->name, deepOne, deepReal, deepOne <= std::min(1.5, deepReal / 2) ? "ok" : "FAILS", one.steep()[0], one.steep()[1], (long long)c.n.worn);
     River dry = rv; for (Place& p : dry.line) p.area = 0;
-    const Built d = Build(gr, dry, s, all, s.rounds); printf("R3 %s no discharge: %zu bricks, %lld cells (line 0)\n", site->name, d.bricks.size(), (long long)(d.n.worn + d.n.fell));
+    const Built d = Build(gr, dry, s, all, s.rounds);
+    if (wall) { const bool same = Bytes(d.bricks) == Bytes(Build(gr, rv, s, all, 0).bricks); printf("R3 %s no discharge: the river's rounds change %s after the wall step (which has no discharge in it)\n", site->name, same ? "nothing" : "SOMETHING"); EXPECT_TRUE(same); }
+    else printf("R3 %s no discharge: %zu bricks, %lld cells (line 0)\n", site->name, d.bricks.size(), (long long)(d.n.worn + d.n.fell));
 
     const std::vector<uint8_t> raw = Bytes(b.bricks); const uint64_t h = Hash(raw);
-    const struct { const char* what; int threads, tile, shift; bool back; } ways[] = { { "one tile, 8 threads", 8, 0, 0, false }, { "64 m, 1 thread", 1, 128, 0, false }, { "64 m, 8 threads, backwards", 8, 128, 0, true }, { "48 m by 16, 8 threads", 8, 96, 32, false }, { "48 m by 16, 1 thread, backwards", 1, 96, 32, true } };
     printf("R3 %s bytes: one tile, 1 thread %016llx\n", site->name, (unsigned long long)h);
-    if (mode != "measure") for (const auto& w : ways) { const uint64_t k = Hash(Bytes(Build(gr, rv, s, all, s.rounds, w.threads, w.tile, w.shift, w.back).bricks)); printf("R3 %s bytes: %s %016llx %s\n", site->name, w.what, (unsigned long long)k, k == h ? "same" : "DIFFERENT"); EXPECT_EQ(k, h); }
+    if (mode != "measure") bytes(h);
 
     std::vector<Brick3> own; int blocks = 0; for (const Brick3& q : b.bricks) { const int k = after.near[after.col(q.x * 8 + 4, q.y * 8 + 4)]; if (k >= rv.first && k <= rv.last) { own.push_back(q); blocks += q.blocks(); } }
     std::vector<uint8_t> pack = Bytes(own); int size = 0; unsigned char* z = CompressData(pack.data(), (int)pack.size(), &size); MemFree(z);
@@ -234,7 +345,7 @@ TEST(Rock3d, Site) {
     printf("R3 %s camera %.1f %.1f %.1f to %.1f %.1f %.1f: river metre %d, %s bank, sees %d of 90 points (before + after)", site->name, eye.at[0], eye.at[1], eye.at[2], to[0], to[1], to[2], k - rv.first, Side(side), most);
     for (int q = 0; q < 3; ++q) { const Rays r(*looks[q], light, foot); printf(", %s: rock at %.1f m, in rock %s", names[q], r.hit(eye.at, Unit(eye.to - eye.at), 100), r.rock(eye.at) > 0 ? "YES" : "no"); }
     printf("\n");
-    const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", "AFTER: SET 1, 8 ROUNDS", "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
+    const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", wall ? "AFTER: WALL STEP, THEN THE RIVER" : "AFTER: SET 1, 8 ROUNDS", wall ? "CONTROL: ALL ROCK 650 HARD, WALL STEP AND RIVER" : "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
     std::vector<Pic> views, cuts;
     for (int q = 0; q < 3; ++q) {
         const Rays r(*looks[q], light, foot); Pic a = r.shoot(eye, 1280, 760, 8);
@@ -243,6 +354,24 @@ TEST(Rock3d, Site) {
         Pic c2 = Section(*looks[q], k, 32, 4, 14);
         c2.caption({ TextFormat("%s, CUT AT RIVER METRE %d, LOOKING DOWNSTREAM, RIGHT BANK AT THE RIGHT: %s", site->name, k - rv.first, q == 0 ? "BEFORE" : q == 1 ? "AFTER" : "ONE HARDNESS"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD. PINK HATCH: ROCK THAT WENT", "GREY-BLUE SHALE, TAN SANDSTONE, PALE LIMESTONE. FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
         stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb); cuts.push_back(c2);
+    }
+    std::vector<Pic> wide, valley;
+    if (wall) { // the same place from 50 m, and along the valley side in low sun from over the river, so that steps would show
+        Eye far50; int seen50 = -1;
+        for (double a = -45; a <= 45; a += 5) for (double up = 2; up <= 14; up += 3) {
+            const double f = std::sqrt(2500 - a * a); V3 e = to + n * -f + u * a; e[2] = std::max(p.level / 1000.0, after.top(std::lround(e[0] * 2), std::lround(e[1] * 2))) + up;
+            int seen = 0; const Rays r(after, light, foot); for (double x = -16; x <= 16; x += 4) for (double y = 0; y <= 8; y += 2) { const V3 v = to + u * x + V3{ 0, 0, y - 1 } - e; const double g = std::sqrt(Dot(v, v)), t = r.hit(e, Unit(v), g + 8); seen += t < 0 || t > g - 6; }
+            if (seen > seen50) { seen50 = seen; far50 = { e, to + V3{ 0, 0, 3 }, 45 }; }
+        }
+        const Place &a = rv.line[std::max(0, rv.first - 12)], &z = rv.line[std::min(rv.last, k + 25)]; const double h = side ? 1 : -1;
+        Eye side50; side50.at = { a.p.x / 1000.0, a.p.y / 1000.0, a.level / 1000.0 + 9 }; side50.to = { z.p.x / 1000.0 + h * z.uy / 1024.0 * (edge + 8), z.p.y / 1000.0 - h * z.ux / 1024.0 * (edge + 8), z.level / 1000.0 + 7 };
+        const V3 low = n * -1.0 + u * 0.3 + V3{ 0, 0, 0.22 };
+        for (int q = 0; q < 2; ++q) {
+            Pic w = Rays(*looks[q], light, foot).shoot(far50, 1280, 760, 8);
+            w.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("RIVER METRE %d, %s BANK, FROM 50 M. SOIL AND BED STRIPES ARE PAINT", k - rv.first, Side(side)), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" }); wide.push_back(w);
+            Pic v = Rays(*looks[q], low, foot).shoot(side50, 1280, 760, 8);
+            v.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("ALONG THE %s VALLEY SIDE, LOW SUN FROM OVER THE RIVER. SOIL AND BED STRIPES ARE PAINT", Side(side)), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" }); valley.push_back(v);
+        }
     }
     std::vector<Pic> along, cuts2; // down the river from over its middle, and a cut at the other bank's furthest ledge
     const Place &from = rv.line[std::max(0, rv.first - 12)], &ahead = rv.line[rv.first + m / 2]; const int k2 = other[1 - side];
@@ -256,7 +385,7 @@ TEST(Rock3d, Site) {
         c2.caption({ TextFormat("%s, CUT AT RIVER METRE %d, LOOKING DOWNSTREAM, RIGHT BANK AT THE RIGHT: %s", site->name, k2 - rv.first, q ? "AFTER" : "BEFORE"), "LINES 1 M UP, 5 M ACROSS. BLUE: WATER. RED DASHES: FLOOD. PINK HATCH: ROCK THAT WENT", "GREY-BLUE SHALE, TAN SANDSTONE, PALE LIMESTONE. FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" });
         cuts2.push_back(c2);
     }
-    for (const auto& [v, kind] : { std::pair{ &views, "" }, std::pair{ &cuts, "-cut" }, std::pair{ &along, "-along" }, std::pair{ &cuts2, "-cut2" } }) { // before and after side by side, same scale
+    for (const auto& [v, kind] : { std::pair{ &views, "" }, std::pair{ &cuts, "-cut" }, std::pair{ &along, "-along" }, std::pair{ &cuts2, "-cut2" }, std::pair{ &wide, "-50m" }, std::pair{ &valley, "-side" } }) { // before and after side by side, same scale
         if (v->size() < 2) continue;
         const Pic &a = (*v)[0], &c2 = (*v)[1]; Pic j(a.w * 2 + 8, a.h);
         for (int y = 0; y < a.h; ++y) { std::copy_n(&a.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[(size_t)y * j.w * 3]); std::copy_n(&c2.rgb[(size_t)y * a.w * 3], a.w * 3, &j.rgb[((size_t)y * j.w + a.w + 8) * 3]); }

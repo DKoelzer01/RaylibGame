@@ -10,14 +10,21 @@
 // wear; a river site's attack goes 40 m from the middle line at most and starts 30 m above the site and ends 30 m below it; at the
 // fall the river's own attack holds too and the larger of the two counts; a block is in the channel when it comes to rest under
 // the flood's level; the thickness of a bed is what still stands of it over that place, so a roof's thin end carries less far.
+//
+// The wall step (page, section 8; Set::wall rounds of it, 0 = off, then nothing here differs from set 1): dry weathering of the steep
+// ground beside the river, before the river's rounds. rock3d_wall.py is the same rule on one section. Read for 3D: "across the river" is
+// straight away from the nearest place on the middle line; the steep ground is the first stretch on that way and begins within 40 m;
+// scree is cell by cell and looks the eight ways blocks look. With it on, all rock that breaks is scree, in the river's rounds too
+// (point 5), so there are no joint blocks; scree cells are held as BLOCK cells. Scree has no limit on its way, so tiles agree only
+// while that way stays well under their halo: Counts::way says how far it went.
 #include <atomic>
 #include <map>
+#include <set>
 #include <thread>
 #include "rock3d_river.h"
 
 namespace stack::rock3d {
 
-constexpr int RUNOUT = 30, REACH = 40; // m
 constexpr uint8_t BLOCK = 0x80;        // a cell of a fallen block; the low bits are its rock
 
 struct Brick3 { // version 3: one 4-bit distance per sample (1/16 m, > 0 rock, -8..7), and the rock of block samples
@@ -27,7 +34,7 @@ struct Brick3 { // version 3: one 4-bit distance per sample (1/16 m, > 0 rock, -
     bool blocks() const { return std::any_of(rock.begin(), rock.end(), [](uint8_t v) { return v != 0; }); }
     bool operator==(const Brick3& o) const { return x == o.x && y == o.y && z == o.z && dist == o.dist && rock == o.rock; }
 };
-struct Counts { int64_t worn = 0, fell = 0, lying = 0, carried = 0, again = 0, pieces = 0, loose = 0; }; // cells; `loose`: pieces in the air at the end
+struct Counts { int64_t worn = 0, fell = 0, lying = 0, carried = 0, again = 0, pieces = 0, loose = 0, dry = 0, way = 0; }; // cells; `loose`: pieces in the air at the end; `dry`: worn by the wall step; `way`: scree's longest, mm
 struct Built { std::vector<Brick3> bricks; Counts n; int64_t bytes = 0; };
 struct Rect { int64_t x0, y0, x1, y1; }; // cells, [x0, x1)
 
@@ -51,12 +58,16 @@ public:
     void run(int rounds, Built& out) {
         if (!columns()) return;
         fill();
-        for (int r = 0; r < rounds; ++r) { wear(); fall(); }
+        if (s.wall) {
+            dryStep = true; for (int r = 0; r < s.wall; ++r) { wear(); lay(bits); calm(); }
+            dryStep = false; steps([&](size_t c, int z) { const uint8_t k = cell[(size_t)z * area + c]; return k && !(k & BLOCK); }); // the river's shade counts from the face the wall step leaves
+            for (int r = 0; r < rounds; ++r) { wear(); calm(); }
+        } else for (int r = 0; r < rounds; ++r) { wear(); fall(); }
         store(out);
     }
 
 private:
-    struct Column { int32_t attack = 0, fallAttack = 0, water = INT32_MAX, flood = INT32_MIN, stays = 0; bool cascade = false; };
+    struct Column { int32_t attack = 0, fallAttack = 0, water = INT32_MAX, flood = INT32_MIN, stays = 0, dry = 0, clears = INT32_MIN; bool cascade = false; }; // clears: what comes to rest up to here the river carries off (wall step)
     const Ground& gr; const River& rv; const Set& s; const Rect in; Rect at{};
     int nx = 0, ny = 0, nz = 0; size_t area = 0; int64_t z0 = 0; // z0: height of level 0, cells
     std::vector<int32_t> high; std::vector<Column> col;
@@ -65,6 +76,8 @@ private:
     std::vector<uint8_t> touched; std::vector<int32_t> list; // columns that changed
     int lo = 0, hi = 0; // levels the attack reaches
     Counts n;
+    struct Loose { size_t c; uint8_t rock; bool operator<(const Loose& o) const { return c < o.c; } };
+    bool dryStep = false; std::vector<Loose> bits; std::set<size_t> scree; // the wall step's: what a round took, what lies
 
     size_t id(int x, int y, int z) const { return (size_t)z * area + (size_t)y * nx + x; }
     int64_t mm(int z) const { return (z0 + z) * CELL; }
@@ -82,19 +95,25 @@ private:
 
     bool columns() {
         high.resize(area); col.assign(area, {});
-        const int from = std::max(0, rv.first - RUNOUT), to = std::min((int)rv.line.size() - 1, rv.last + RUNOUT);
+        const int from = std::max(0, rv.first - s.runout), to = std::min((int)rv.line.size() - 1, rv.last + s.runout);
+        const int64_t reach = (int64_t)REACH * REACH * 1000000, look = s.wall ? (int64_t)OUTER * OUTER * 1000000 : reach;
+        for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) high[(size_t)y * nx + x] = gr.height(at.x0 + x, at.y0 + y);
         int64_t least = INT64_MAX, most = INT64_MIN; bool any = false;
         for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
             const size_t c = (size_t)y * nx + x; const int64_t X = at.x0 + x, Y = at.y0 + y; const Spot p{ X * CELL, Y * CELL };
-            high[c] = gr.height(X, Y); least = std::min<int64_t>(least, high[c]);
-            int64_t best = (int64_t)REACH * REACH * 1000000 + 1; int k = -1;
+            least = std::min<int64_t>(least, high[c]);
+            int64_t best = look + 1; int k = -1;
             for (int q = 0; q < (int)rv.line.size(); ++q) { const Spot& l = rv.line[q].p; const int64_t d = (l.x - p.x) * (l.x - p.x) + (l.y - p.y) * (l.y - p.y); if (d < best) { best = d; k = q; } }
+            Column& o = col[c];
+            if (s.wall && k >= 0 && best <= reach) o.clears = (int32_t)rv.line[k].flood(s);
             if (k < from || k > to) continue;
-            const Place& t = rv.line[k]; Column& o = col[c];
-            const bool right = t.ux * (p.y - t.p.y) - t.uy * (p.x - t.p.x) < 0;
-            o.attack = (int32_t)t.attack(s, right);
+            const Place& t = rv.line[k];
             const int32_t own = gr.level(p.x, p.y); // nothing goes from under the stored level
-            o.water = (int32_t)std::max<int64_t>(t.level, own == bakedfile::kNoLevel ? INT32_MIN : own); o.flood = (int32_t)t.flood(s);
+            o.water = (int32_t)std::max<int64_t>(t.level, own == bakedfile::kNoLevel ? INT32_MIN : own);
+            if (s.wall && (o.dry = dryAt(t.p, p, best))) { any = true; most = std::max<int64_t>(most, high[c] + 2 * CELL); }
+            if (best > reach) continue;
+            const bool right = t.ux * (p.y - t.p.y) - t.uy * (p.x - t.p.x) < 0;
+            o.attack = (int32_t)t.attack(s, right); o.flood = (int32_t)t.flood(s);
             o.stays = (int32_t)(t.depth * 3981 / 1000 * t.fall / 1000 / s.shields); o.cascade = t.fall >= s.cascade;
             if (rv.foot >= 0 && k >= rv.lip && k <= rv.foot + s.fallNone / 1000) {
                 const int64_t d = (int64_t)Isqrt((uint64_t)best), side = d <= s.fallWhole ? 1024 : d >= s.fallNone ? 0 : (s.fallNone - d) * 1024 / (s.fallNone - s.fallWhole);
@@ -105,22 +124,34 @@ private:
         }
         if (!any) return false;
         z0 = FloorDiv(least, CELL) - 4; hi = (int)(FloorDiv(most, CELL) - z0) + 1; lo = hi;
-        for (const Column& c : col) if (c.attack || c.fallAttack) lo = std::min(lo, std::max(1, (int)(FloorDiv(c.water, CELL) - z0)));
+        for (const Column& c : col) if (c.attack || c.fallAttack || c.dry) lo = std::min(lo, std::max(1, (int)(FloorDiv(c.water, CELL) - z0)));
         return true;
+    }
+
+    // The wall step's attack on the air side column p, whose nearest place on the middle line is q
+    int32_t dryAt(const Spot& q, const Spot& p, int64_t square) const {
+        auto h = [&](int64_t X, int64_t Y) -> int64_t { return X >= at.x0 && X < at.x1 && Y >= at.y0 && Y < at.y1 ? high[(size_t)((Y - at.y0) * nx + X - at.x0)] : gr.height(X, Y); };
+        const Bank b = SteepBank(h, q, p.x - q.x, p.y - q.y, s.bank); const int c = (int)(((int64_t)Isqrt((uint64_t)square) + CELL / 2) / CELL);
+        return b.first < 0 || c < b.first || c >= b.end ? 0 : (int32_t)((int64_t)s.dry * std::min(s.fade, (b.end - c) * CELL) / s.fade);
+    }
+
+    // Steps through side faces to the nearest cell that is not `solid`, at one height; back comes the highest ground so near to one, level.
+    template <class S> int64_t steps(const S& solid) {
+        deep.assign((size_t)(hi - lo + 1) * area, 0); int64_t top = 0; constexpr int FAR = 24;
+        for (int z = lo; z <= hi; ++z) {
+            uint8_t* d = &deep[(size_t)(z - lo) * area];
+            for (size_t c = 0; c < area; ++c) d[c] = solid(c, z) ? FAR : 0;
+            for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) { uint8_t& v = d[(size_t)y * nx + x]; if (x) v = std::min<uint8_t>(v, (&v)[-1] + 1); if (y) v = std::min<uint8_t>(v, *(&v - nx) + 1); }
+            for (int y = ny; y-- > 0;) for (int x = nx; x-- > 0;) { uint8_t& v = d[(size_t)y * nx + x]; if (x + 1 < nx) v = std::min<uint8_t>(v, (&v)[1] + 1); if (y + 1 < ny) v = std::min<uint8_t>(v, *(&v + nx) + 1); }
+            for (size_t c = 0; c < area; ++c) if (d[c] < FAR) top = std::max<int64_t>(top, g0[c]);
+        }
+        return top;
     }
 
     void fill() {
         g0.resize(area);
         for (size_t c = 0; c < area; ++c) g0[c] = (int32_t)(FloorDiv(high[c] - 1, CELL) - z0) + 1; // solid while its point lies under the ground
-        // steps through side faces to the starting air, at one height
-        deep.assign((size_t)(hi - lo + 1) * area, 0); int64_t top = 0; constexpr int FAR = 24;
-        for (int z = lo; z <= hi; ++z) {
-            uint8_t* d = &deep[(size_t)(z - lo) * area];
-            for (size_t c = 0; c < area; ++c) d[c] = g0[c] > z ? FAR : 0;
-            for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) { uint8_t& v = d[(size_t)y * nx + x]; if (x) v = std::min<uint8_t>(v, (&v)[-1] + 1); if (y) v = std::min<uint8_t>(v, *(&v - nx) + 1); }
-            for (int y = ny; y-- > 0;) for (int x = nx; x-- > 0;) { uint8_t& v = d[(size_t)y * nx + x]; if (x + 1 < nx) v = std::min<uint8_t>(v, (&v)[1] + 1); if (y + 1 < ny) v = std::min<uint8_t>(v, *(&v + nx) + 1); }
-            for (size_t c = 0; c < area; ++c) if (d[c] < FAR) top = std::max<int64_t>(top, g0[c]);
-        }
+        const int64_t top = steps([&](size_t c, int z) { return g0[c] > z; }); // to the starting air
         nz = (int)std::max<int64_t>(top, hi) + 3;
         cell.assign(area * nz, 0); lost.assign(area * nz, 0); touched.assign(area, 0);
         for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
@@ -138,9 +169,9 @@ private:
         std::vector<Offer> now, next; std::vector<size_t> done, gone;
         for (int z = lo; z <= hi; ++z) for (int y = 1; y + 1 < ny; ++y) for (int x = 1; x + 1 < nx; ++x) {
             const size_t c2 = (size_t)y * nx + x, c = (size_t)z * area + c2;
-            if (!col[c2].attack && !col[c2].fallAttack) continue;
+            if (dryStep ? !col[c2].dry : !col[c2].attack && !col[c2].fallAttack) continue;
             if (cell[c]) continue; // from the air's side: its column says how hard the water works
-            const int32_t a = attackAt(col[c2], z);
+            const int32_t a = !dryStep ? attackAt(col[c2], z) : mm(z) > col[c2].water ? col[c2].dry : 0;
             if (a) for (int d = 0; d < 4; ++d) { const size_t o = c - (ptrdiff_t)dy[d] * nx - dx[d]; if (cell[o] && !(cell[o] & BLOCK)) now.push_back({ o, a, (int8_t)d }); }
         }
         while (!now.empty()) {
@@ -163,11 +194,13 @@ private:
             }
             std::sort(done.begin(), done.end()); now.swap(next);
         }
+        bits.clear(); if (dryStep) { for (size_t c : gone) bits.push_back({ c, cell[c] }); n.dry += (int64_t)gone.size(); }
         for (size_t c : gone) { cell[c] = 0; lost[c] = 0; touch(c % area); ++n.worn; }
     }
 
     int32_t span(size_t c) const { // how far this cell may stand out: the root of 7 m x (hardness / 650)^2 x the bed's thickness, mm
         int t = 1; const uint8_t k = cell[c];
+        if (s.wall && k & BLOCK) return 0; // scree holds nothing over air
         for (size_t q = c + area; q < cell.size() && cell[q] == k && t < s.thickest; q += area) ++t;
         for (size_t q = c; q >= area && cell[q - area] == k && t < s.thickest; q -= area) ++t;
         const int64_t h = kHard[k & 15];
@@ -259,6 +292,56 @@ private:
                 if (!stays) { n.carried += m; continue; }
             }
             for (const Bit& b : p.b) { const int z = b.z + o.z; if (z < nz) { cell[id(b.x + o.x, b.y + o.y, z)] = p.rock | BLOCK; touch((size_t)(b.y + o.y) * nx + b.x + o.x); } }
+        }
+    }
+
+    // ---- the wall step's scree ----
+    // Where a loose cell comes to rest from `c`: it drops, then goes the steepest way while that falls more than `steep` over the next four cells.
+    size_t settle(size_t c, int64_t& way) const {
+        static constexpr int ex[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, ey[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+        auto drop = [&](size_t q) { while (q >= area && !cell[q - area]) q -= area; return q; };
+        c = drop(c); way = 0;
+        for (;;) {
+            size_t best = c; int64_t steepest = s.steep, went = 0; const int x0 = (int)(c % area % nx), y0 = (int)(c % area / nx);
+            for (int d = 0; d < 8; ++d) {
+                size_t q = c; int k = 0;
+                for (; k < 4; ++k) {
+                    const int x = x0 + ex[d] * (k + 1), y = y0 + ey[d] * (k + 1);
+                    if (x < 0 || y < 0 || x >= nx || y >= ny || cell[q + ey[d] * (ptrdiff_t)nx + ex[d]]) break;
+                    q = drop(q + ey[d] * (ptrdiff_t)nx + ex[d]);
+                }
+                const int64_t run = ex[d] && ey[d] ? 2828 : 2000, slope = ((int64_t)(c / area) - (int64_t)(q / area)) * CELL * 1000 / run;
+                if (k == 4 && slope > steepest) { steepest = slope; best = q; went = run; }
+            }
+            if (!went) return c;
+            c = best; way += went;
+        }
+    }
+    void lay(std::vector<Loose>& b) { // lowest first; at rest under flood level within the river's reach: carried off
+        std::sort(b.begin(), b.end());
+        for (const Loose& l : b) {
+            int64_t way; const size_t c = settle(l.c, way), c2 = c % area; n.way = std::max(n.way, way);
+            if (mm((int)(c / area)) <= col[c2].clears) { ++n.carried; continue; }
+            cell[c] = (l.rock & 15) | BLOCK; scree.insert(c); touch(c2);
+        }
+        b.clear();
+    }
+    void calm() { // support and scree until nothing moves; every move goes down, so it ends
+        for (;;) {
+            const std::vector<size_t> f = unheld(); std::vector<Loose> b;
+            for (size_t c : f) {
+                ++n.fell; if (cell[c] & BLOCK) { ++n.again; scree.erase(c); }
+                b.push_back({ c, cell[c] }); cell[c] = 0; lost[c] = 0;
+            }
+            lay(b); bool moved = false;
+            for (auto it = scree.begin(); it != scree.end();) { // the top cell of every pile, once more
+                const size_t c = *it; const uint8_t rock = cell[c]; int64_t way;
+                if (cell[c + area] & BLOCK) { ++it; continue; }
+                cell[c] = 0;
+                if (settle(c, way) == c) { cell[c] = rock; ++it; continue; }
+                scree.erase(it); touch(c % area); moved = true; b.push_back({ c, rock }); lay(b); it = scree.upper_bound(c);
+            }
+            if (f.empty() && !moved) return;
         }
     }
 

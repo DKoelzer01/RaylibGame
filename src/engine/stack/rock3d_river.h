@@ -36,6 +36,12 @@ struct Set {
     int cascade = 30000;    // mm per km
     int steep = 700;        // permille
     int slide = 24000;      // mm
+    int runout = 30;        // m of river worked above and below the site
+    // The wall step (page, section 8), off by default: then every bit is set 1's
+    int wall = 0;           // rounds of dry weathering before the river's: 8, or 0 = no wall step
+    int dry = 886;          // mm a round, before the weakness
+    int bank = 6900;        // mm over 10 m: steeper is steep ground
+    int fade = 5000;        // mm before the steep ground's upper end
 };
 
 // Rock codes: 0 air, 1..6 the stack's rocks + 1 (the file's numbers), 7 and 8 the weak sandstone and limestone members.
@@ -147,6 +153,24 @@ struct Place { // every metre of the river's middle line
         return std::min<int64_t>(s.cap, p * factor(s, right) / 1024);
     }
 };
+
+// Steep ground on one straight way out from a place of the middle line, towards (dx, dy), mm: the first stretch in which every point lies
+// between two points 10 m apart, the outer one more than `steep` higher, and that begins within `within` mm. In half metres out; -1: none.
+struct Bank { int first = -1, end = -1; };
+constexpr int REACH = 40, OUTER = 120; // m from the middle line: the river's reach; as far as steep ground is looked for
+template <class H> int32_t HeightAt(const H& h, int64_t xmm, int64_t ymm) { // h(X, Y): the ground at half metres; between them straight
+    const int64_t X = FloorDiv(xmm, CELL), Y = FloorDiv(ymm, CELL), s = xmm - X * CELL, t = ymm - Y * CELL;
+    return (int32_t)FloorDiv((h(X, Y) * (CELL - s) + h(X + 1, Y) * s) * (CELL - t) + (h(X, Y + 1) * (CELL - s) + h(X + 1, Y + 1) * s) * t, (int64_t)CELL * CELL);
+}
+template <class H> Bank SteepBank(const H& h, const Spot& p, int64_t dx, int64_t dy, int steep, int within = REACH * 1000) {
+    constexpr int TEN = 10000 / CELL, FAR = OUTER * 1000 / CELL;
+    const int64_t d = std::max<int64_t>(1, (int64_t)Isqrt((uint64_t)(dx * dx + dy * dy)));
+    std::array<int32_t, FAR + 1> v; int have = 0; Bank b;
+    auto at = [&](int c) { for (; have <= c; ++have) v[(size_t)have] = HeightAt(h, p.x + dx * have * CELL / d, p.y + dy * have * CELL / d); return v[(size_t)c]; };
+    for (int c = 0; c + TEN <= FAR && (b.first < 0 ? c * CELL <= within : c <= b.end + 1); ++c)
+        if (at(c + TEN) - at(c) > steep) { if (b.first < 0) b.first = c; b.end = c + TEN; }
+    return b;
+}
 
 struct SiteSpec { const char* name; Spot from, to; bool fall; Spot lip, foot; }; // m: chain nodes of rivers25
 

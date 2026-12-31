@@ -71,13 +71,14 @@ public:
         return pieces;
     }
 
-    std::vector<Roof> overhangs(double clear, bool cut = false) const {
+    std::vector<Roof> overhangs(double clear, bool cut = false, int from = -1, int to = -1) const { // places from..to of the line: the site's own unless given
+        if (from < 0) { from = rv.first; to = rv.last; }
         struct Gap { int x, y; double lo, hi; int64_t top; bool lip = false; int part = -1; };
         std::vector<Gap> gaps; std::vector<std::vector<int>> of((size_t)nx * ny);
         auto edge = [&](int64_t X, int64_t Y, int64_t Z) { const int a = dist(X, Y, Z), b = dist(X, Y, Z + 1); return (Z + (double)a / (a - b)) * 0.5; }; // where the surface runs between two samples, m
         for (int y = 1; y + 1 < ny; ++y) for (int x = 1; x + 1 < nx; ++x) {
             const int k = near[(size_t)y * nx + x];
-            if (k < rv.first || k > rv.last || !has[(size_t)(y / 8) * (nx / 8) + x / 8]) continue;
+            if (k < from || k > to || k < 0 || !has[(size_t)(y / 8) * (nx / 8) + x / 8]) continue;
             const int64_t X = all.x0 + x, Y = all.y0 + y; double floor = 0; bool air = false;
             for (int64_t z = zl; z < zh; ++z) {
                 const bool r = rock(X, Y, z);
