@@ -18,16 +18,17 @@
 namespace {
 struct Fine { bakedfile::Grid g{}; std::vector<int32_t> h, water; std::vector<int8_t> massive; };
 
-// The finest grid of the file (the last one), for picking places.
-bool ReadFine(const std::string& path, Fine& out) {
+// Grid `want` of the file (coarsest first), for picking places.
+bool ReadGrid(const std::string& path, int want, Fine& out) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
     bakedfile::Header head;
     bool ok = fread(&head, sizeof head, 1, f) == 1 && fseek(f, (long)head.seqSteps * head.seqTall, SEEK_CUR) == 0;
-    for (int k = 0; ok && k < head.grids; ++k) {
+    ok = ok && want < head.grids;
+    for (int k = 0; ok && k <= want; ++k) {
         ok = fread(&out.g, sizeof out.g, 1, f) == 1;
         const size_t n = ok ? (size_t)out.g.w * out.g.h : 0;
-        if (k + 1 < head.grids) { ok = ok && fseek(f, (long)(n * 14), SEEK_CUR) == 0; continue; }
+        if (k < want) { ok = ok && fseek(f, (long)(n * 14), SEEK_CUR) == 0; continue; }
         out.h.resize(n); out.water.resize(n); out.massive.resize(n);
         ok = ok && fread(out.h.data(), 4, n, f) == n && fread(out.water.data(), 4, n, f) == n
              && fseek(f, (long)(n * 5), SEEK_CUR) == 0 && fread(out.massive.data(), 1, n, f) == n; // (bed, seq skipped)
@@ -38,19 +39,22 @@ bool ReadFine(const std::string& path, Fine& out) {
 
 struct Place { const char* name; bool massive; double x, y, slope; };
 
-// Dry faces inside the fine grid, steepest first.
-std::vector<Place> Faces(const Fine& fine, bool massive) {
+// Dry faces inside a grid, past its outer fade and outside `skip` (the finer grid), steepest first.
+std::vector<Place> Faces(const Fine& fine, bool massive, const Fine* skip) {
     std::vector<Place> out;
     const int w = fine.g.w, margin = 40;
     for (int j = margin; j < fine.g.h - margin; j += 2)
         for (int i = margin; i < w - margin; i += 2) {
             const size_t k = (size_t)j * w + i;
             if ((fine.massive[k] >= 0) != massive || fine.water[k] != bakedfile::kNoLevel) continue;
+            const double x = fine.g.x0 + (double)i * fine.g.cell, y = fine.g.y0 + (double)j * fine.g.cell;
+            if (skip && x > skip->g.x0 - 50 && y > skip->g.y0 - 50 && x < skip->g.x0 + (double)(skip->g.w - 1) * skip->g.cell + 50
+                && y < skip->g.y0 + (double)(skip->g.h - 1) * skip->g.cell + 50) continue;
             const double gx = (fine.h[k + 2] - fine.h[k - 2]) * 0.001 / (4.0 * fine.g.cell);
             const double gy = (fine.h[k + 2 * w] - fine.h[k - 2 * w]) * 0.001 / (4.0 * fine.g.cell);
             const double slope = std::hypot(gx, gy);
             if (slope < 0.8 || slope > 2.0) continue; // a rock face, not a single broken node
-            out.push_back({ "", massive, fine.g.x0 + (double)i * fine.g.cell, fine.g.y0 + (double)j * fine.g.cell, slope });
+            out.push_back({ "", massive, x, y, slope });
         }
     std::stable_sort(out.begin(), out.end(), [](const Place& a, const Place& b) { return a.slope > b.slope; });
     return out;
@@ -77,8 +81,8 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     std::string error;
     auto baked = BakedPreview::Load(path, error);
     ASSERT_TRUE(baked) << error;
-    Fine fine;
-    ASSERT_TRUE(ReadFine(path, fine));
+    Fine mid, fine; // the 5 m grid and the 2 m box (the walkable land)
+    ASSERT_TRUE(ReadGrid(path, 1, mid) && ReadGrid(path, 2, fine));
     const unsigned seed = 2571218620u; // terra's seed for --seed 42
     PlanetField field(seed, 60000.0f, false);
     field.setPreview(baked);
@@ -86,9 +90,10 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     field.foliageSeed = seed ^ 0x7aee5u;
 
     // The export holds no `broken` value, so the three massive places are three different faces, not measured grades.
+    // The 2 m box of the seed 42 export has no massive rock, so they lie on the 5 m grid; "bedded5" shows what that changes.
     std::vector<Place> places;
-    auto pick = [&](const char* name, bool massive) {
-        for (Place p : Faces(fine, massive)) {
+    auto pick = [&](const char* name, bool massive, const Fine& grid, const Fine* skip) {
+        for (Place p : Faces(grid, massive, skip)) {
             bool apart = true;
             for (const Place& o : places) apart = apart && std::hypot(o.x - p.x, o.y - p.y) > 150.0;
             if (!apart) continue;
@@ -96,10 +101,11 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
         }
         ADD_FAILURE() << "no face for " << name;
     };
-    pick("quiet", true); pick("mixed", true); pick("broken", true); pick("bedded", false);
+    pick("quiet", true, mid, &fine); pick("mixed", true, mid, &fine); pick("broken", true, mid, &fine);
+    pick("bedded", false, fine, nullptr); pick("bedded5", false, mid, &fine);
 
     // 16217's added time per 36^3 (block evaluator, band fill), by place name.
-    const double added[] = { 3.64, 6.82, 3.95, 1.72 };
+    const double added[] = { 3.64, 6.82, 3.95, 1.72, 1.72 };
     const TerrainDeltas deltas;
     printf("chunkbench: file %s, seed 42, %d runs, load at start %.1f\n", path, runs, Load());
     for (size_t n = 0; n < places.size(); ++n) {
