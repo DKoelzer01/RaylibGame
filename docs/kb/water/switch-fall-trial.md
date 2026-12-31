@@ -8,7 +8,7 @@ sources: [src/engine/fallstrands.h:TrialOn, src/space/waterfalls.cpp:BakeTrialTi
 paths: [src/space/waterfalls.cpp, resources/waterfall.fs, resources/waterfall.vs, src/engine/fallstrands.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-31 1e203b143 coordinator-17
+verified: 2026-12-31 bcb7e640b coordinator-17
 status: draft
 ---
 **Name:** `RAYLIBGAME_FALL_TRIAL`, read once by `fallstrands::TrialOn()`. **Default: off**; only a value starting with `1`
