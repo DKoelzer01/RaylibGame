@@ -9,6 +9,9 @@
 #include "fluid.h"
 #include "player.h"
 #include "plots.h"
+#include "s0terrain.h"
+#include "terraindeltas.h"
+#include "voxel.h"
 #include "s0world.h"
 #include "terraintool.h"
 #include "waterfield.h"
@@ -18,6 +21,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -127,6 +131,101 @@ void Probe(ScenarioCtx& c) {
     c.note(TextFormat("PROBE step %d c.t %.1f T %.1f tick %lld idle %d answered %d depth %.3f intakeH %.3f surf %.3f under %d pumpedMl %lld",
                       c.stepIndex, c.t, c.T, (long long)tick, (int)WorldIdle(), (int)q, q ? s.surfM - s.bedM : -1.0f,
                       q ? s.heightM : -1.0f, q ? s.surfM : -1.0f, q ? (int)s.underwater : -1, (long long)Waterworks_Stats().pumpedMl));
+}
+
+// diag #6256: the S0 column bed against the ground round the intake. All heights m over the region's floor.
+void BedProbe(ScenarioCtx& c) {
+    s0world::Wait();
+    const s0world::World& w = *s0world::Active();
+    const s0world::View v = w.view();
+    const s0sites::Site* site = w.site();
+    if (!v.now || !site || !site->window()) { c.note("BED no window/site"); return; }
+    const PlanetField& f = *c.field;
+    const TerrainDeltas* deltas = c.body->edits.get();
+    const double fr = v.floorRadius, R = v.anchor.radius;
+    const float FR = f.radius;
+    const float up = Vector3DotProduct(S.intake, v.anchor.up);
+    const double x = Vector3DotProduct(S.intake, v.anchor.east) / up * R + 0.5 * v.regionNx;
+    const double y = Vector3DotProduct(S.intake, v.anchor.north) / up * R + 0.5 * v.regionNy;
+    const int ci = (int)x, cj = (int)y;
+    const double ih = std::sqrt((double)S.intake.x * S.intake.x + (double)S.intake.y * S.intake.y + (double)S.intake.z * S.intake.z) - fr;
+    c.note(TextFormat("BED intake column (%d,%d) at frac %.3f %.3f, intake h %.4f (float %.4f), floorRadius %.3f fieldR %.1f", ci, cj,
+                      x - ci, y - cj, ih, Vector3Length(S.intake) - v.floorRadius, fr, (double)FR));
+
+    s0terrain::Rect rect;
+    rect.frame = s0terrain::FrameAt(v.anchor.up);
+    rect.i0 = ci - 1 - v.regionNx / 2;
+    rect.j0 = cj - 1 - v.regionNy / 2;
+    rect.nx = rect.ny = 4;
+    rect.floorM = std::round(v.floorRadius - FR);
+    rect.nz = v.layers;
+    s0terrain::Table t;
+    std::string why;
+    const bool sampled = s0terrain::SampleGround(f, deltas, rect, t, &why, nullptr, 1);
+
+    auto point = [&](const std::string name, Vector3 d, double px, double py) {
+        const float elev = f.elevation(d, 0.0f);
+        const double gen = (double)FR + elev - fr;
+        PlanetField::Column3D c3 = f.terrain3DColumn(d, elev);
+        c3.river = f.riverChannel(d);
+        auto top = [&](auto solid) {
+            double hi = gen + 6.0;
+            if (solid(hi)) return -999.0;
+            double lo = hi;
+            while (lo > gen - 12.0 && !solid(lo)) { hi = lo; lo -= 0.05; }
+            for (int k = 0; k < 14; ++k) { const double m = 0.5 * (lo + hi); (solid(m) ? lo : hi) = m; }
+            return lo;
+        };
+        auto at = [&](double h) { return Vector3Scale(d, (float)(fr + h)); };
+        const double s0d = top([&](double h) { return f.densityNoCaves(at(h), (float)(fr + h), elev, &c3) >= ISO_LEVEL; });
+        const double col = top([&](double h) { return c.body->densityAt(at(h)) >= ISO_LEVEL; });
+        // the drawn mesh: its 0.25 m lattice of densityOnMesh, trilinear, plus the edits
+        const double lat = top([&](double h) {
+            const Vector3 p = at(h);
+            const double g[3] = { p.x / (double)kVoxelSize, p.y / (double)kVoxelSize, p.z / (double)kVoxelSize };
+            double sum = 0;
+            for (int n = 0; n < 8; ++n) {
+                Vector3 q;
+                double wgt = 1;
+                float* qc[3] = { &q.x, &q.y, &q.z };
+                for (int a = 0; a < 3; ++a) {
+                    const double b = std::floor(g[a]), tt = g[a] - b;
+                    const int bit = (n >> a) & 1;
+                    *qc[a] = (float)((b + bit) * kVoxelSize);
+                    wgt *= bit ? tt : 1.0 - tt;
+                }
+                sum += wgt * f.densityOnMesh(q, Vector3Length(q), true);
+            }
+            return sum + (deltas ? deltas->sample(p) : 0.0f) >= ISO_LEVEL;
+        });
+        const int i = (int)std::floor(px), j = (int)std::floor(py);
+        const PlanetField::WaterSource ws = f.waterSourceAt(d);
+        const float old = Fluid::SurfaceAbove(*c.body, at(ih), 5.0f);
+        c.note(TextFormat("BED %s gen %.3f s0density %.3f collision %.3f meshLattice %.3f oldGenWater kind %d surf %.3f oldSimAboveIntakeH %.3f",
+                          name.c_str(), gen, s0d, col, lat, (int)ws.kind, ws.kind ? (double)FR + ws.level - fr : -999.0, (double)old));
+        (void)i; (void)j;
+    };
+    for (int dj = -1; dj <= 1; ++dj)
+        for (int di = -1; di <= 1; ++di) {
+            const int i = ci + di, j = cj + dj, wi = i - v.originX, wj = j - v.originY;
+            const s0snap::Column& col = v.now->at(wi, wj);
+            const size_t q = (size_t)(dj + 1) * 4 + (di + 1);
+            c.note(TextFormat("BED column (%d,%d) d(%d,%d): snapBed %.4f solverBed %.4f siteGround %.4f sourceBed %.4f sourceTopNatural %.4f counted %.4f under %.4f waterDepth %.4f surf %.4f",
+                              i, j, di, dj, col.bedM, (double)site->window()->bedUm(wi, wj) * 1e-6, (double)site->groundUm(i, j) * 1e-6,
+                              sampled ? (double)t.bedUm[q] * 1e-6 : -999.0, sampled ? (double)t.naturalUm[q] * 1e-6 : -999.0,
+                              (double)site->countedUm(i, j) * 1e-6, (double)site->underUm(i, j) * 1e-6, col.depthM, col.surfM));
+            const double px = i + 0.5, py = j + 0.5;
+            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(v.anchor.up, (float)R),
+                Vector3Add(Vector3Scale(v.anchor.east, (float)(px - 0.5 * v.regionNx)), Vector3Scale(v.anchor.north, (float)(py - 0.5 * v.regionNy)))));
+            point(TextFormat("middle d(%d,%d)", di, dj), d, px, py);
+        }
+    point("INTAKE", Vector3Normalize(S.intake), x, y);
+    for (int k = 0; k < 4; ++k) {
+        const double px = ci + (k & 1), py = cj + (k >> 1);
+        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(v.anchor.up, (float)R),
+            Vector3Add(Vector3Scale(v.anchor.east, (float)(px - 0.5 * v.regionNx)), Vector3Scale(v.anchor.north, (float)(py - 0.5 * v.regionNy)))));
+        point(TextFormat("corner (+%d,+%d)", k & 1, k >> 1), d, px, py);
+    }
 }
 
 bool Build(ScenarioCtx& c) {
@@ -277,6 +376,7 @@ void Run(ScenarioDef& s, bool s0) {
             return false;
         c.note(TextFormat("PROBE window ready: c.t %.2f T %.2f tick %lld depth %.3f intakeH %.3f surf %.3f under %d",
                           c.t, c.T, (long long)w->view().now->tick, a.surfM - a.bedM, a.heightM, a.surfM, (int)a.underwater));
+        BedProbe(c);
         c.check("S0 owns this planet", s0world::Owns(*c.body));
         c.check("the intake is in S0's water", a.underwater, TextFormat("surface %.2f m, intake %.2f m over the floor", a.surfM, a.heightM));
         c.check("the pool is in the window, and dry", !b.underwater);
