@@ -191,6 +191,13 @@ TEST(NetGuardCast, ArmourOpIsClientSentAndBurstLimited) {
     EXPECT_EQ(why2, "a message kind clients don't send");
 }
 
+TEST(NetGuardCast, LeyGridIsHostToClientOnly) { // (#6727) LimitOf's default {0,0}: a client-sent LeyGrid is dropped
+    EXPECT_EQ((int)NetMsg::LeyGrid, 107);
+    NetGuard g; std::string why;
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::LeyGrid, 17, true, 0.0, why), GuardVerdict::Drop);
+    EXPECT_EQ(why, "a message kind clients don't send");
+}
+
 TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_LE((int)NetMsg::Count, kGuardKinds - 8);
     EXPECT_EQ((int)NetMsg::SkillSlot, 65);
