@@ -182,8 +182,10 @@ inline int64_t SnapBedUm(int64_t bedUm, int64_t cellUm) {
     return 2 * openUm < least ? bedUm + openUm : bedUm + openUm - least;
 }
 
+extern int gProbe6588; // (#6588) print only
 class Cells {
 public:
+    void probe6588(const char* tag, int x0, int y0, int ci, int cj, bool column) const;
     explicit Cells(const Config3& cfg);
     void setJobs(JobSystem* js) { jobs = js; }
 

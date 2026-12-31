@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 
 namespace swe {
 
@@ -219,6 +220,56 @@ int64_t Cells::editFillUm(int i, int j, int k, int64_t deltaUm) {
     const int64_t moved = changeFillUm(i, j, k, deltaUm);
     led.edits += moved;
     return moved;
+}
+
+int gProbe6588 = 0;
+void Cells::probe6588(const char* tag, int x0, int y0, int ci, int cj, bool column) const {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    int nOver = 0, nT = 0; int64_t over = 0, mT = 0, mA[3] = {0, 0, 0}, mP = 0; int oi = -1, oj = -1, ok = -1, ti = -1, tj = -1, tk = -1, ta = -1;
+    int at[3][3] = {{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}};
+    auto mag = [](int64_t v) { return v < 0 ? -v : v; };
+    for (int k = 0; k < nz; ++k) for (int j = 0; j <= ny; ++j) for (int i = 0; i <= nx; ++i) {
+        if (i < nx && j < ny && !solid(i, j, k)) {
+            const int64_t e = (int64_t)fillUm(i, j, k) - openUm(i, j, k);
+            if (e > 0) { ++nOver; if (e > over) { over = e; oi = i; oj = j; ok = k; } }
+        }
+        auto face = [&](int a, int64_t T, int64_t A) {
+            if (T != 0) { ++nT; if (mag(T) > mT) { mT = mag(T); ta = a; ti = i; tj = j; tk = k; } }
+            if (mag(A) > mA[a]) { mA[a] = mag(A); at[a][0] = i; at[a][1] = j; at[a][2] = k; }
+        };
+        if (j < ny) face(0, tx[fxi(i, j, k)], ax[fxi(i, j, k)]);
+        if (i < nx) face(1, ty[fyi(i, j, k)], ay[fyi(i, j, k)]);
+        if (i < nx && j < ny) face(2, tz[fzi(i, j, k)], az[fzi(i, j, k)]);
+    }
+    for (const Port& q : ports) mP = std::max(mP, mag(q.u));
+    std::printf("Q %s box@%d,%d n %lld overfilled %d max %lld at %d,%d,%d | faces moving %d max %lld axis %d at %d,%d,%d | portUmax %lld | amax x %lld@%d,%d,%d y %lld@%d,%d,%d z %lld@%d,%d,%d\n",
+                tag, x0, y0, (long long)nSub, nOver, (long long)over, x0 + oi, y0 + oj, ok, nT, (long long)mT, ta, x0 + ti, y0 + tj, tk, (long long)mP,
+                (long long)mA[0], x0 + at[0][0], y0 + at[0][1], at[0][2], (long long)mA[1], x0 + at[1][0], y0 + at[1][1], at[1][2],
+                (long long)mA[2], x0 + at[2][0], y0 + at[2][1], at[2][2]);
+    auto cell = [&](int i, int j, int k) {
+        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) { std::printf("Q   cell %d,%d,%d outside\n", x0 + i, y0 + j, k); return; }
+        const size_t c = idx(i, j, k);
+        std::printf("Q   cell %d,%d,%d sol %d fill %d open %d sup %d H %lld p %lld %lld %lld aW %d aE %d aS %d aN %d aD %d aU %d T %d %d %d %d %d %d\n",
+                    x0 + i, y0 + j, k, (int)sol[c], f[c], openUm(i, j, k), (int)sup[c], (long long)H[c], (long long)p[0][c], (long long)p[1][c], (long long)p[2][c],
+                    (int)ax[fxi(i, j, k)], (int)ax[fxi(i + 1, j, k)], (int)ay[fyi(i, j, k)], (int)ay[fyi(i, j + 1, k)], (int)az[fzi(i, j, k)], (int)az[fzi(i, j, k + 1)],
+                    tx[fxi(i, j, k)], tx[fxi(i + 1, j, k)], ty[fyi(i, j, k)], ty[fyi(i, j + 1, k)], tz[fzi(i, j, k)], tz[fzi(i, j, k + 1)]);
+    };
+    if (nT > 0 && gProbe6588 == 2) { // the first moving face: the cells on both sides
+        cell(ti - (ta == 0), tj - (ta == 1), tk - (ta == 2)); cell(ti, tj, tk);
+        for (const Port& q : ports)
+            if (q.i == std::min(ti, nx - 1) && q.j == std::min(tj, ny - 1) && q.k == tk)
+                std::printf("Q   port %d,%d,%d dir %d u %lld ext head %lld bed %lld avail %lld\n", x0 + q.i, y0 + q.j, q.k, (int)q.dir, (long long)q.u,
+                            (long long)exts[q.ext].head, (long long)exts[q.ext].bed, (long long)exts[q.ext].avail);
+    }
+    if (column && ci >= 0 && cj >= 0 && ci < nx && cj < ny) {
+        int64_t col = 0, vm[3] = {0, 0, 0};
+        for (int k = 0; k < nz; ++k) if (!solid(ci, cj, k)) {
+            col += fillUm(ci, cj, k);
+            for (int a = 0; a < 3; ++a) vm[a] = std::max(vm[a], mag(velE9(ci, cj, k, a)));
+        }
+        std::printf("Q   column %d,%d water %lld vmax E9 %lld %lld %lld\n", x0 + ci, y0 + cj, (long long)col, (long long)vm[0], (long long)vm[1], (long long)vm[2]);
+        for (int k = 32; k < nz; ++k) cell(ci, cj, k);
+    }
 }
 
 int64_t Cells::enterColumnUm(int i, int j, int k0, int k1, int64_t depthUm, int64_t uE9, int64_t vE9, bool above) {

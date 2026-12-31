@@ -6,6 +6,7 @@
 #include "utils/logger.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -1765,6 +1766,19 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 // the open run from the bed: up to the lid (or nz); above a lid: overfill
                 g.exchangeSeamUm(i, j, -nc->enterColumnUm(ci, cj, kb2[(size_t)j * nx + i], kl2[(size_t)j * nx + i], h, u, v,
                                                                stacked.erase((size_t)j * nx + i) > 0));
+                if (gProbe6588) {
+                    const int k0 = kb2[(size_t)j * nx + i], k1 = kl2[(size_t)j * nx + i];
+                    int64_t run = 0, inRun = 0; int last = -1, nOver = 0;
+                    for (int k = k0; k < k1; ++k) if (!nc->solid(ci, cj, k)) run += nc->openUm(ci, cj, k);
+                    for (int k = 0; k < nc->nz(); ++k) if (!nc->solid(ci, cj, k)) {
+                        inRun += nc->fillUm(ci, cj, k);
+                        if (nc->fillUm(ci, cj, k) > 0) last = k;
+                        nOver += nc->fillUm(ci, cj, k) > nc->openUm(ci, cj, k);
+                    }
+                    std::printf("E tick %lld col %d,%d box@%d,%d depth %lld k0 %d k1 %d openRun %lld topCell %d put %d open %d columnAfter %lld overCells %d u %lld v %lld\n",
+                                (long long)tickN, i, j, r.x0, r.y0, (long long)h, k0, k1, (long long)run, last, last < 0 ? 0 : nc->fillUm(ci, cj, last),
+                                last < 0 ? 0 : nc->openUm(ci, cj, last), (long long)inRun, nOver, (long long)u, (long long)v);
+                }
                 g.setBedUm(i, j, kBlockedBedUm);
                 g.setFaceVelE9(0, i, j, 0); g.setFaceVelE9(0, i + 1, j, 0);
                 g.setFaceVelE9(1, i, j, 0); g.setFaceVelE9(1, i, j + 1, 0);
@@ -1960,6 +1974,7 @@ void Hybrid::tick() {
     };
     { PROFILE_SCOPE("swe: tick substeps");
     if (!boxes.empty()) {
+        if (gProbe6588 && tickN <= 2) for (const Box& b : boxes) b.c->probe6588("before-substeps", b.r.x0, b.r.y0, 20 - b.r.x0, 20 - b.r.y0, tickN == 0);
         int64_t rem = 25000;
         while (rem > 0) {                                      // as Coupled::step over every box, checking the ledgers per substep
             int64_t lim = g.config().maxSubstepUs;
@@ -1971,6 +1986,13 @@ void Hybrid::tick() {
             for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
             for (Box& b : boxes) b.s->substepBox(dt);
+            if (gProbe6588 && tickN <= 17) {
+                static int nq = 0;
+                gProbe6588 = nq++ < 4 ? 2 : 1;
+                char tag[64]; std::snprintf(tag, sizeof tag, "sub tick %lld dt %lld", (long long)tickN, (long long)dt);
+                int gv = 0; for (int j = 0; j < 64; ++j) for (int i = 0; i < 64; ++i) if (boxAt(i, j) < 0) gv = std::max(gv, std::max(std::abs(g.velXMmS(i, j)), std::abs(g.velYMmS(i, j))));
+                if (nq <= 40) { std::printf("Q gridVmax %d mm/s\n", gv); for (const Box& b : boxes) b.c->probe6588(tag, b.r.x0, b.r.y0, 20 - b.r.x0, 20 - b.r.y0, false); }
+            }
             rem -= dt;
             check();
         }
@@ -1980,6 +2002,10 @@ void Hybrid::tick() {
     }
     }
     ++tickN;
+    if (gProbe6588 && tickN <= 18) {
+        std::printf("Q end tick %lld boxes %d col20 water %lld box %d depth2D %d\n", (long long)tickN - 1, boxCount(), (long long)columnWaterUm(20, 20), boxAt(20, 20), g.depthUm(20, 20));
+        for (const Box& b : boxes) b.c->probe6588("tickend", b.r.x0, b.r.y0, 20 - b.r.x0, 20 - b.r.y0, boxAt(20, 20) >= 0);
+    }
     { PROFILE_SCOPE("swe: tick evaluate"); evaluate(); }
     check();
 }

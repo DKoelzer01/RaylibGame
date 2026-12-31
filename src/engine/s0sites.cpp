@@ -9130,6 +9130,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
             return cols;
         };
         const auto src = std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); });
+        swe::gProbe6588 = all ? 0 : 1;
         Site s(LidCfg(), src);
         s.setColumns(swe::RockOf::Ground, rock(true)); // before the first window
         s.update(32, 32);
@@ -9193,6 +9194,8 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
             for (int i = kLake0; i < kLake1; ++i)
                 if (s.countedUm(i, j) != 0) marked.push_back({ i, j });
         dump(s, "before save");
+        swe::gProbe6588 = 0;
+        std::printf("Q origin %d %d\n", s.originX(), s.originY());
         s0sites::gProbe6588 = 0;
         EXPECT_EQ(s.totalUm(), total);
         SaveFile file;
