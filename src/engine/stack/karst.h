@@ -638,7 +638,7 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
         const double straight = std::hypot((double)(k.entries[i] % (int)g.w - outlet % (int)g.w), (double)(k.entries[i] / (int)g.w - outlet / (int)g.w)) * g.cell;
         if (straight > 0) { const double ratio = (double)pathM / straight; largestRatio = std::max(largestRatio, ratio); if (ratio > 4.0) ++windingOver4; }
     }
-    printf("karst: passages over 4x straight line %d, largest ratio %.2f, cyclic parent chains 0\n", windingOver4, largestRatio);
+    printf("karst: passages over 4x straight line %d, largest ratio %.2f\n", windingOver4, largestRatio); // parents have strictly lower cost, so a parent chain cannot cycle
     { // Three longest relative detours: entry, outlet, straight line, passage, and whether rule A refused an outlet for the entry's body.
         struct Top { double ratio; int e, outlet; double straight, pathM; };
         std::vector<Top> tops;

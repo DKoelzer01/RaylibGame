@@ -2492,7 +2492,9 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     g.col[0].bed = 0;     // runs [-3000,-1000], [-100000,-51000]
     g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
     g.col[2].karst = 20000; // sea column
+    g.area[0] = 600; g.area[1] = 600;
     const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries, (std::vector<int>{ 0, 1 }));
     const int n00 = karstNodeOfRun(r, 0, 0), n01 = karstNodeOfRun(r, 0, 1);
     const int n10 = karstNodeOfRun(r, 1, 0), n11 = karstNodeOfRun(r, 1, 1);
     ASSERT_GE(n00, 0); ASSERT_GE(n01, 0); ASSERT_GE(n10, 0); ASSERT_GE(n11, 0);
@@ -2508,6 +2510,30 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
         size_t cur = i; int guard = 0;
         while (r.nodes[cur].parent >= 0) { ++guard; ASSERT_LT(guard, 10); cur = (size_t)r.nodes[cur].parent; }
     }
+    // The two entry nodes are distinct and keep their own runs.
+    EXPECT_NE(karstEntryNode(r, 0), karstEntryNode(r, 1));
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 0)].run, 1);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 1)].run, 1);
+    EXPECT_EQ(r.inMilli, r.outMilli);
+}
+
+TEST(Stack, KarstUnreachedEntryInColumnWithFlowingRunCountsOnlyOwnWater) {
+    // Centre entry: entry run unreached (parent -2), the other run carries a neighbour entry's
+    // water. outMilli must add only this entry's headFlow, not r.flow[centre] (all runs summed).
+    KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
+    const size_t n = 9;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = 0; }
+    g.h[5] = 0; g.col[5].karst = 20000; // sea at (2,1)
+    g.area[4] = 600; g.area[1] = 600; // entries: centre (1,1) and (1,0)
+    const KarstResult r = BuildKarst(g);
+    EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 4) != r.entries.end());
+    EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 1) != r.entries.end());
+    ASSERT_GE(karstEntryNode(r, 4), 0);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 4)].parent, -2); // entry run unreached
+    EXPECT_GT(r.flow[4], 600); // another run of the column carries flow too
+    EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
 } // namespace
