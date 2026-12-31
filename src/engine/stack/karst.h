@@ -447,7 +447,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         r.longestMm = std::max(r.longestMm, nodePathMm[nd]);
     }
     if (r.passageMm < r.longestMm) printf("karst: fault: passage %lld mm shorter than longest passage %lld mm\n", (long long)r.passageMm, (long long)r.longestMm);
-    for (const size_t o : outletNodes) r.outMilli += nodeFlow[o];
+    for (const size_t o : outletNodes) if (!banned[o]) r.outMilli += nodeFlow[o]; // refused outlets are not exits, even on the final path
     // Project back to per cell: flow is the sum over the column's runs; parent is the parent cell of
     // the run carrying the most flow (tie: lowest run), -2 when no run was reached.
     r.parent.assign(n, -2);
