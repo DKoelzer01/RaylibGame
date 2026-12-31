@@ -424,7 +424,11 @@ namespace {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
                 c.roster.clear();
-                for (const auto& e : ro.players) c.roster[e.session] = e.name;
+                c.rosterPublicIds.clear();
+                for (const auto& e : ro.players) {
+                    c.roster[e.session] = e.name;
+                    if (!e.publicId.empty()) c.rosterPublicIds[e.session] = e.publicId;
+                }
                 // Gone: forget their states and loadout (a reconnect starts them fresh).
                 for (auto it = c.others.begin(); it != c.others.end();) it = c.roster.count(it->first) ? std::next(it) : c.others.erase(it);
                 for (auto it = c.loadouts.begin(); it != c.loadouts.end();) it = c.roster.count(it->first) ? std::next(it) : c.loadouts.erase(it);
