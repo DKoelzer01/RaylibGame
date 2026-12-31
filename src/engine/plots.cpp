@@ -1765,6 +1765,9 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         }
     } buildTimer;
     ++Plot_Stats().sectionBuilds;
+    const bool bsDiag = Diag5439::active; // (#6693 diag only)
+    const auto bsT0 = std::chrono::steady_clock::now();
+    double bsSky = 0, bsSplit = 0, bsUpload = 0; long bsProbes = 0, bsHits = 0;
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
     if (s.glass.vaoId) UnloadMesh(s.glass);
     s.mesh = Mesh{};
@@ -1784,6 +1787,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     std::vector<unsigned char> col;
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
     SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
+    const auto bsLoop0 = std::chrono::steady_clock::now(); // (#6693 diag only)
     for (const Int3& c : sectionCells) {
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
@@ -1854,7 +1858,12 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const std::array<int, 6> key = { (int)lroundf(p.x * 8.0f), (int)lroundf(p.y * 8.0f), (int)lroundf(p.z * 8.0f),
                                              (int)lroundf(n.x * 64.0f), (int)lroundf(n.y * 64.0f), (int)lroundf(n.z * 64.0f) };
             auto it = vertexSky.find(key);
-            return it != vertexSky.end() ? it->second : (vertexSky[key] = faceSky(p, n));
+            if (it != vertexSky.end()) { if (bsDiag) ++bsHits; return it->second; }
+            if (bsDiag) ++bsProbes;
+            const auto p0 = std::chrono::steady_clock::now();
+            const float v = faceSky(p, n);
+            if (bsDiag) bsSky += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+            return vertexSky[key] = v;
         };
         auto solidCell = [&](Vector3 q) {
             return skyCells.blocks({ (int)floorf(q.x), (int)floorf(q.y), (int)floorf(q.z) });
@@ -1967,7 +1976,8 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
         if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
-    if (pos.empty()) return;
+    const double bsLoopMs = bsDiag ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bsLoop0).count() - bsSky : 0; // (#6693)
+    if (pos.empty()) { if (bsDiag) Diag5439::BsAdd(bsSky, bsLoopMs, 0, 0, 0, 1, (long)sectionCells.size(), 0, bsProbes, bsHits); return; }
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
         if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
@@ -1984,7 +1994,13 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         GpuMemTag gm672_("parts"); // VRAM accounting (#302)
         UploadMesh(&m, false);
     };
-    if (glassRanges.empty()) { upload(s.mesh, pos, nrm, col, sky); return; }
+    if (glassRanges.empty()) {
+        const auto u0 = std::chrono::steady_clock::now();
+        upload(s.mesh, pos, nrm, col, sky);
+        if (bsDiag) { bsUpload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count(); Diag5439::BsAdd(bsSky, bsLoopMs, 0, bsUpload, 0, 1, (long)sectionCells.size(), (long)(pos.size() / 9), bsProbes, bsHits); }
+        return;
+    }
+    const auto sp0 = std::chrono::steady_clock::now(); // (#6693 diag only)
     std::vector<float> op, on, os, gp, gn, gs;
     std::vector<unsigned char> oc, gc;
     size_t next = 0, r = 0;
@@ -2000,8 +2016,11 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         if (inGlass) ++r;
         next = end;
     }
+    if (bsDiag) bsSplit = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sp0).count();
+    const auto u0 = std::chrono::steady_clock::now();
     upload(s.mesh, op, on, oc, os);
     upload(s.glass, gp, gn, gc, gs);
+    if (bsDiag) { bsUpload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count(); Diag5439::BsAdd(bsSky, bsLoopMs, bsSplit, bsUpload, 0, 1, (long)sectionCells.size(), (long)(pos.size() / 9), bsProbes, bsHits); }
 }
 
 Plot::~Plot() {

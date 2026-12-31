@@ -15434,7 +15434,7 @@ int main(int argc, char** argv)
                     a.name = "you";
                     gAvatars.push_back(a);
                 }
-                { const double d0 = GetTime(); world.drawScene(gameState); if (benchMeasuring) benchDrawMs += (GetTime() - d0) * 1000.0; }
+                Diag5439::DrawSceneBegin(); { const double d0 = GetTime(); world.drawScene(gameState); if (benchMeasuring) benchDrawMs += (GetTime() - d0) * 1000.0; } Diag5439::DrawSceneEnd();
                 ClipTelemetry_Frame(world, SimTime(), GetFrameTime()); // (#1442) the camera that drew this frame, in solid?
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
@@ -15630,6 +15630,7 @@ int main(int argc, char** argv)
             static int perfSaves = 0;
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
+        Diag5439::DrawPostEnd();
         EndDrawing();
         Diag5439::DrawEnd();
         if (Diag5439::armed && !Diag5439::done && Diag5439::frameLimit < 0) { // (#5439 diag only) summary once no plot has a dirty key left

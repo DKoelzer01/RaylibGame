@@ -23,6 +23,9 @@ struct Frame {
     double farUpdate = 0, plotDraw = 0;
     double meshCollect = 0, meshBuild = 0, meshErase = 0, meshTotal = 0; // meshDirty split
     double drawHead = 0, drawChildren = 0, drawFarSphere = 0, drawSetup = 0, drawFarTiles = 0, drawTerrain = 0; // rest of Planetoid::draw
+    double drawScene = 0, drawPost = 0; // (#6693) world.drawScene vs everything after it to EndDrawing
+    double bsSky = 0, bsLoop = 0, bsSplit = 0, bsUpload = 0, bsOther = 0; // (#6693) buildSection phases
+    long bsSections = 0, bsCells = 0, bsTris = 0, bsProbes = 0, bsHits = 0; // (#6693) buildSection counts
     std::vector<double> syncPerStep;
 };
 inline std::vector<Frame> frames;
@@ -75,6 +78,14 @@ inline void DrawFarTilesEnd() { if (active) cur.drawFarTiles += msSince(farMark)
 inline void DrawTerrainBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
 inline void DrawTerrainEnd() { if (active) cur.drawTerrain += msSince(farMark); }
 inline void PrintSummary(); // defined below
+inline void DrawSceneBegin() { if (active) mark = std::chrono::steady_clock::now(); }
+inline void DrawSceneEnd() { if (active) { cur.drawScene += msSince(mark); mark = std::chrono::steady_clock::now(); } }
+inline void DrawPostEnd() { if (active) cur.drawPost += msSince(mark); }
+inline void BsAdd(double sky, double loop, double split, double upload, double other, long sections, long cells, long tris, long probes, long hits) {
+    if (!active) return;
+    cur.bsSky += sky; cur.bsLoop += loop; cur.bsSplit += split; cur.bsUpload += upload; cur.bsOther += other;
+    cur.bsSections += sections; cur.bsCells += cells; cur.bsTris += tris; cur.bsProbes += probes; cur.bsHits += hits;
+}
 inline void DrawBegin() { if (active) mark = std::chrono::steady_clock::now(); }
 inline void DrawEnd() {
     if (!active) return;
@@ -114,6 +125,10 @@ inline void PrintSummary() {
            w, s, fr, fl, rs, d, fu, pd);
     printf("diag5439: longest single buildSection %.2f ms; Sync inner sums: layout/scan %.2f, body-other %.2f, tail %.2f\n",
            longestBuildSectionMs, syncLayoutMs, syncBodyOtherMs, syncTailMs);
+    printf("diag5439 [%s]: worst frame drawScene %.2f, post-drawScene %.2f; buildSection phases: sky probes %.2f, loop(excl. sky) %.2f, glass split %.2f, upload %.2f, other %.2f (sum %.2f vs meshBuild %.2f); sections %ld, cells %ld, triangles %ld, probes %ld (cache hits %ld)\n",
+           runLabel, worst->drawScene, worst->drawPost, worst->bsSky, worst->bsLoop, worst->bsSplit, worst->bsUpload, worst->bsOther,
+           worst->bsSky + worst->bsLoop + worst->bsSplit + worst->bsUpload + worst->bsOther, worst->meshBuild,
+           worst->bsSections, worst->bsCells, worst->bsTris, worst->bsProbes, worst->bsHits);
     armed = false; done = true;
 }
 } // namespace Diag5439
