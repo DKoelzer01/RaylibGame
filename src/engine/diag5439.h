@@ -30,7 +30,7 @@ struct Frame {
 };
 inline std::vector<Frame> frames;
 inline Frame cur;
-inline std::chrono::steady_clock::time_point frameStart, stepStart, mark, farMark, partsMark;
+inline std::chrono::steady_clock::time_point frameStart, stepStart, mark, farMark, partsMark, sceneMark;
 // Sync inner parts (accumulated over the whole run).
 inline double syncLayoutMs = 0, syncBodyOtherMs = 0, syncTailMs = 0;
 
@@ -78,9 +78,9 @@ inline void DrawFarTilesEnd() { if (active) cur.drawFarTiles += msSince(farMark)
 inline void DrawTerrainBegin() { if (active) farMark = std::chrono::steady_clock::now(); }
 inline void DrawTerrainEnd() { if (active) cur.drawTerrain += msSince(farMark); }
 inline void PrintSummary(); // defined below
-inline void DrawSceneBegin() { if (active) mark = std::chrono::steady_clock::now(); }
-inline void DrawSceneEnd() { if (active) { cur.drawScene += msSince(mark); mark = std::chrono::steady_clock::now(); } }
-inline void DrawPostEnd() { if (active) cur.drawPost += msSince(mark); }
+inline void DrawSceneBegin() { if (active) sceneMark = std::chrono::steady_clock::now(); }
+inline void DrawSceneEnd() { if (active) { cur.drawScene += msSince(sceneMark); sceneMark = std::chrono::steady_clock::now(); } }
+inline void DrawPostEnd() { if (active) cur.drawPost += msSince(sceneMark); }
 inline void BsAdd(double sky, double loop, double split, double upload, double other, long sections, long cells, long tris, long probes, long hits) {
     if (!active) return;
     cur.bsSky += sky; cur.bsLoop += loop; cur.bsSplit += split; cur.bsUpload += upload; cur.bsOther += other;
