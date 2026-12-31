@@ -104,19 +104,21 @@ Depth = roof reach; clear height at the lip. The river lines ask only 1 m, for t
 - Unchanged: K, flood, f, B, rounds, support, joints, cap, blocks. The chute gets no g; its own height fade stays.
 
 **Measures from set 2 on**
-1. Depth = roof reach: from the innermost column under the roof straight to the nearest column beside the open sky; it counts if that lip column has the asked clear height (2 m chute, 1 m river). Columns further in may be lower. Set 1 is measured again this way ("measured again after the result"); it stays missed.
+1. Depth = roof reach: from the innermost column under the roof straight to the nearest column beside the open sky; it counts if that lip column has the asked clear height (2 m chute, 1 m river). Columns further in may be lower. Set 1 is measured again this way ("measured again after the result"); it stays missed: deepest 2.0 m in the gorge (1 roof of 3+), 1.6 m at the bend, none at the chute [M].
 2. Bend: the retreat is read up to where the first rock ended at the start (set 1's second measure). Line 1.4, control with `rate` = 0 under 1.1, as before. In set 1 this line counts as failed.
-3. New, no limit yet: the share of steep-bank length whose top edge lies within 0.5 m of flood level with no hard bed above (shale alone from the water to 1 m over the edge), set 1 against set 2.
+3. New, no limit yet: the share of steep-bank length whose top edge lies within 0.5 m of flood level with no hard bed above (shale alone from the water to 1 m over the edge), set 1 against set 2. Set 1: 1 m of the bend's 80 m, gorge and chute 0 [M]. **The window misses the wall it is meant for:** in set 1 its edge lies mostly 0.7 to 1.8 m over flood level, where the old slope meets the wall.
 4. All other lines of section 6 stand, 2 m included. Pictures: the same set, and the bend at 50 m.
 
 ### The rule on three cross-sections, 2D [E]
 `rock3d_slice.py`: attack, wear, support and fall of the prototype on one section of the export's ground, read with measure 1 at 1 m clear. The river's direction is left out. Steps are 0.5 m.
 
-| Section | K x P x B, mm | Set 1 in 2D | **Set 2 expected** | Shale went back at the water / under the roof, set 1 | Set 2 |
+| Section | K x P x B, mm | Set 1 in 3D [M] / in 2D | **Set 2 expected** | Shale went back at the water / under the roof, set 1 | Set 2 |
 |---|---|---|---|---|---|
-| Gorge, metre 0, right | 576 | 1.5 m | **1.0 m** | 3.0 / 2.5 m | 4.0 / 1.5 m |
-| Gorge, metre 57, left | 727 | 1.5 m | **0.5 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
-| Bend, metre 15, right | 813 | 2.0 m | **1.0 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
+| Gorge, metre 0, right | 576 | 2.0 / 1.5 m | **1.0 m** | 3.0 / 2.5 m | 4.0 / 1.5 m |
+| Gorge, metre 57, left | 727 | 1.6 / 1.5 m | **0.5 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
+| Bend, metre 15, right | 813 | 1.6 / 2.0 m | **1.0 m** | 3.5 / 3.0 m | 4.0 / 2.0 m |
+
+2D and 3D differ by up to 0.5 m either way; with that added all three still stay under 2 m.
 
 **All three are under 2 m, and all are shallower than set 1. Stop: set 2 is not run.** Why:
 - The hard bed lies at 3.5 to 4.3 m over the water, close to flood level (3.8 to 5.2 m). There g is 0.4 to 0.55, so the shale right under the roof wears less than before. That shale decides the roof's depth.
