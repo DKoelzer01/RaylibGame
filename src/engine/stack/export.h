@@ -14,6 +14,7 @@
 #include <cstring>
 #include <map>
 #include <queue>
+#include <set>
 #include <tuple>
 #include "../bakedpreview_format.h"
 #include "tool.h"
@@ -53,12 +54,13 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
     auto at = [&](int i, int j) -> size_t { return (size_t)j * (size_t)n + (size_t)i; };
     // Bounding box of each pond group's pond-water nodes.
     std::map<int32_t, std::array<int, 4>> boxes;
+    std::set<int32_t> boxSeen; // a box at (0,0) is all zeros, so "seen" cannot be told from the box itself
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
             const size_t k = at(i, j);
             if (k >= pondWater.size() || !pondWater[k] || k >= pondGroup.size()) continue;
             auto& b = boxes[pondGroup[k]];
-            if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) b = { i, j, i, j };
+            if (!boxSeen.count(pondGroup[k])) { boxSeen.insert(pondGroup[k]); b = { i, j, i, j }; }
             else { b[0] = std::min(b[0], i); b[1] = std::min(b[1], j); b[2] = std::max(b[2], i); b[3] = std::max(b[3], j); }
         }
     // River components (4-neighbours) ringed entirely by one pond group have no outlet.

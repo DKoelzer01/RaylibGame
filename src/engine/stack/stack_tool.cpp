@@ -2658,5 +2658,16 @@ TEST(Stack, PondFillBorderPredicate) {
     EXPECT_FALSE(PondGroupTouchesBorder(pondWater, pondGroup, 9, 5));
 }
 
+TEST(Stack, PondFillOriginCorner) {
+    // A group whose first node is (0,0) must keep that extent: the low ground
+    // between the two pond nodes spills both at 900, not INT32_MAX for (0,0).
+    PondFillFixture f(5);
+    f.pond(0, 0, 0, 500, 2000); f.pond(2, 0, 0, 500, 2000);
+    f.ground(1, 0, 900);
+    const auto r = f.fill();
+    EXPECT_EQ(r[f.at(0, 0)], 900);
+    EXPECT_EQ(r[f.at(2, 0)], 900);
+}
+
 } // namespace
 #endif
