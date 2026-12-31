@@ -95,6 +95,7 @@ void RotationSources_Edited(uint64_t body, Vector3 local, float radius, bool gro
 // (#6429) The held readings of a body as factory save lines ("w <plot> <part> ..."), and one read back (the words after <part>).
 std::vector<std::string> RotationSources_SaveLines(uint64_t body);
 void RotationSources_LoadLine(uint64_t body, uint32_t plot, int part, const std::vector<std::string>& words);
+void RotationSources_LoadNearLine(uint64_t body, uint32_t plot, int part, const std::vector<std::string>& words);
 // Tests: every windmill sees this wind speed (m/s) instead of Wind_At (on = false: back to the real wind).
 void RotationSources_SetWindOverride(bool on, float speed = 0.0f);
 

@@ -78,6 +78,7 @@ bool ItemWord(const TraderRecord& trader, const std::string& w) {
     for (const TraderStockEntry& e : trader.stock) {
         const Words name = Split(e.item);
         if (!name.empty() && (w == name.back() || w == name.back() + "s" || w + "s" == name.back())) return true;
+        if (!name.empty() && name.back() == "bread" && (w == "loaf" || w == "loaves")) return true;
         if (name.size() > 1 && w == name.front()) return true;
     }
     return false;
@@ -392,6 +393,17 @@ TEST(TraderPrice, AgreeingAndHarmlessClausesPass) {
         EXPECT_TRUE(Trader_ClauseAgrees(r, c, "")) << c;
     EXPECT_TRUE(Trader_ClauseAgrees(r, "One silver twenty each.", "how much for eggs"));
     EXPECT_TRUE(Trader_ClauseAgrees(r, "Two silver forty for both.", "eggs", 2));
+}
+
+TEST(TraderPrice, LoafCountsAsBread) {
+    TraderRecord r;
+    r.name = "Otto";
+    r.stock = {{"bread", 30, 10}};
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Will you take three loaves?", ""));
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Will you take one loaf?", ""));
+    EXPECT_TRUE(Trader_ClauseAgrees(r, "Three loaves for ninety copper.", ""));
+    EXPECT_FALSE(Trader_ClauseAgrees(r, "Three loaves for fifty copper.", ""));
+    EXPECT_FALSE(Trader_ClauseAgrees(r, "Loaves, fifty copper each.", ""));
 }
 
 TEST(TraderPrice, DisagreeingClausesFail) {

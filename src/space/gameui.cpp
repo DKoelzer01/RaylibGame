@@ -224,6 +224,16 @@ void GameUI_Toast(const char* text) {
     if (!settings.showToasts) return; // (#575) the Interface tab's toggle hides toasts; a suppressed toast does not count
     toast = text; toastUntil = GetTime() + 2.5; ++toastCount;
 }
+Rectangle ToastReserveRectFor(float W, float H, float ax, float ay, int fs, float textW) { // (#6513) pure: half the screen wide, or the text when wider
+    const float width = std::max(W * 0.5f, textW);
+    return { ax * W - width * 0.5f, ay * H, width, (float)fs };
+}
+Rectangle GameUI_ToastReserveRect() { // (#6513) one line high at the toast's anchor, centred, half the screen wide; the real text, when up and wider
+    if (!settings.showToasts) return {};
+    const int fs = (int)(20 * GameUI_HudScale());
+    const float textW = (!toast.empty() && GetTime() < toastUntil) ? (float)MeasureText(toast.c_str(), fs) : 0.0f;
+    return ToastReserveRectFor((float)GetScreenWidth(), (float)GetScreenHeight(), settings.hudPos[kHudToasts][0], settings.hudPos[kHudToasts][1], fs, textW);
+}
 bool GameUI_ToastReady() { return settings.showToasts && GetTime() >= toastUntil; }
 void GameUI_TestExpireToast() { toastUntil = 0.0; }
 int GameUI_TestToastCount() { return toastCount; } // (#4024) tests: GameUI_Toast calls since process start

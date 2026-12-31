@@ -61,7 +61,7 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 // One column of a 3D box: its supported water (the snapshot's Column) and, with cells, its cells and falling stretches.
 // (#6427) The supported water of the cells under splitK is a cellar's: into `under`, not the column.
 void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s0snap::Column& col,
-               s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air, int splitK, s0snap::CellarColumn* under) {
+               s0snap::Cell* cells, int stride, std::vector<s0snap::Air>& air, int splitK, s0snap::CellarColumn* under, int lidK) {
     float depth = 0, mx = 0, my = 0, surf = NAN;
     float depthU = 0, mxU = 0, myU = 0, surfU = NAN; // the cellar's
     bool open = false; // the stretch of falling water being built is the last of air
@@ -93,6 +93,7 @@ void BoxColumn(const swe::Cells& c, int ci, int cj, int i, int j, float cellM, s
             mx += e.fillM * e.velX;
             my += e.fillM * e.velY;
             surf = floor + e.fillM;
+            if (k < lidK) col.lowSurfM = surf;
         } else if (!cells) {
             continue;
         } else if (open) {
@@ -281,9 +282,16 @@ void FillSnapshot(const swe::Hybrid& w, int nz, s0snap::Snapshot& s, bool detail
             }
             s0snap::Box3& box = s.box[(size_t)b];
             const int ci = i - box.x0, cj = j - box.y0;
+            const int lidK = w.terrain().lidK(i, j); // (#6561) the open cells over the first roof
+            if (!cellared)
+                for (int k = lidK; k < w.terrain().nz; ++k)
+                    if (!w.terrain().solid(i, j, k)) {
+                        col.roofTopM = (float)k * s.cellM;
+                        break;
+                    }
             BoxColumn(*w.cells(b), ci, cj, i, j, s.cellM, col,
                       detail ? &box.cells[(size_t)cj * box.nx + ci] : nullptr, box.nx * box.ny, s.air,
-                      cellared ? (int)(w.bedUm(i, j) / cellUm) : 0, cellared ? &under : nullptr);
+                      cellared ? (int)(w.bedUm(i, j) / cellUm) : 0, cellared ? &under : nullptr, lidK);
             if (cellared) s.cellar.push_back(under);
         }
     if (detail) ListDrops(&g, s, band, originX, originY);
@@ -385,7 +393,10 @@ swe::ColumnsDone Spot::SetColumns(swe::RockOf what, const std::vector<swe::Colum
         }
         all.push_back(edits.column(c.i, c.j, ground.spans(c.i, c.j)));
     }
-    return h->setColumns(all);
+    const int64_t bookedWas = h->massLedger().edits; // (#6588) print only
+    const swe::ColumnsDone done = h->setColumns(all);
+    swe::gPrintStats.booked(h->massLedger().edits - bookedWas);
+    return done;
 }
 
 bool Spot::PointAt(Vector3 local, int64_t& xUm, int64_t& yUm, int64_t& zUm) const {
@@ -436,6 +447,17 @@ bool Spot::At(Vector3 local, Sample& out) const {
     out.heightM = z;
     out.underwater = c.depthM > 0 && z < out.surfM && z >= c.bedM;
     if (out.underwater) out.velocity = Vector3Add(Vector3Scale(in.east, c.velX), Vector3Scale(in.north, c.velY));
+    return true;
+}
+
+bool Spot::BodyCurrent(Vector3 localSample, Vector3 localFeet, Vector3 localHead, Sample& out) const {
+    if (!At(localSample, out)) return false;
+    if (!out.underwater) return true; // dry or over the surface: the column mean (zero) stands
+    float x, y, dummy, fz, hx, hy, hz;
+    if (!Place(localSample, x, y, dummy) || !Place(localFeet, dummy, dummy, fz) || !Place(localHead, hx, hy, hz)) return true;
+    float vx, vy;
+    if (snap.BodyBandVelocity((int)x, (int)y, fz, hz, vx, vy)) // the band feet..head, in the sample's column
+        out.velocity = Vector3Add(Vector3Scale(in.east, vx), Vector3Scale(in.north, vy));
     return true;
 }
 
@@ -570,6 +592,10 @@ const Spot* Active() { return gSpot.get(); }
 
 bool Query(const Planetoid& body, Vector3 local, Sample& out) {
     return gSpot && body.id == gBody && gSpot->At(local, out);
+}
+
+bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, Sample& out) {
+    return gSpot && body.id == gBody && gSpot->BodyCurrent(localSample, localFeet, localHead, out);
 }
 
 int64_t Take(const Planetoid& body, Vector3 local, float reachM, int64_t wantUm) {
@@ -744,6 +770,71 @@ TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     EXPECT_FALSE(spot.At(Over(60, 24, 2.0f), s)); // outside the box
     EXPECT_FALSE(spot.At(Over(10, 24, -1.0f), s)); // under its floor
     EXPECT_EQ(spot.water().massErrorUm(), 0);
+}
+
+// (#6647) BodyCurrent is asked at feet + 0.9 m, as RiverCurrent was: feet 0.3 m under the bed (the drawn ground
+// sloping under the column's flat bed) still take the sample's answer, not "dry". No box here, so the velocity is
+// At's column mean exactly, for feet under the bed, on the bed and swimming.
+TEST(S0Spot, BodyCurrentAsksAtTheSampleNotTheFeet) {
+    s0spot::Spot spot(TestInputs());
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    s0spot::Sample s, q;
+    for (const float feetZ : { 1.2f, 1.5f, 2.0f }) { // bed 1.5, surface 3.0: under the bed, on it, wading
+        ASSERT_TRUE(spot.BodyCurrent(Over(10, 24, feetZ + 0.9f), Over(10, 24, feetZ), Over(10, 24, feetZ + 1.7f), s));
+        ASSERT_TRUE(spot.At(Over(10, 24, feetZ + 0.9f), q));
+        EXPECT_TRUE(s.underwater) << "feet " << feetZ;
+        EXPECT_FLOAT_EQ(s.velocity.x, q.velocity.x);
+        EXPECT_FLOAT_EQ(s.velocity.y, q.velocity.y);
+        EXPECT_FLOAT_EQ(s.velocity.z, q.velocity.z);
+    }
+    ASSERT_TRUE(spot.BodyCurrent(Over(10, 24, 3.1f), Over(10, 24, 2.2f), Over(10, 24, 3.9f), s)); // sample over the surface
+    EXPECT_FALSE(s.underwater);
+    EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+}
+
+// (#6647) In a box column the band feet..head, not the column mean: a roof over the flowing channel promotes its
+// tile to 3D cells, and a body in the fast top layer takes the top water, not the mean over the whole column.
+TEST(S0Spot, BodyCurrentInABoxColumnTakesTheBandNotTheColumnMean) {
+    s0spot::Inputs in = TestInputs();
+    for (int j = 16; j < 32; ++j) // bed falls 2.0 m to 1.0 m eastward, surface stays 3.0 m: the lake flows
+        for (int i = 4; i < 20; ++i) {
+            in.bedUm[(size_t)j * 48 + i] = (int64_t)((2.0f - (float)(i - 4) / 15.0f) * 1e6f);
+            in.lakeUm[(size_t)j * 48 + i] = (int64_t)((3.0f - 2.0f + (float)(i - 4) / 15.0f) * 1e6f);
+        }
+    for (int j = 16; j < 32; ++j) { // spillway: the lake drains east, so it flows
+        in.bedUm[(size_t)j * 48 + 20] = 1000000;
+        in.lakeUm[(size_t)j * 48 + 20] = 1000000;
+    }
+    for (int j = 16; j < 32; ++j)
+        for (int i = 4; i < 20; ++i) in.rock.set(i, j, 3, true); // lid at 3 m over the lake: G1 promotion to 3D cells
+    s0spot::Spot spot(std::move(in));
+    for (int t = 0; t < 400; ++t) spot.Tick();
+    const s0snap::Snapshot& snap = spot.snapshot();
+    bool found = false;
+    for (int j = 16; j < 32 && !found; ++j)
+        for (int i = 4; i < 20 && !found; ++i) {
+            const s0snap::Column& c = snap.at(i, j);
+            if (c.box < 0 || c.depthM < 1.0f) continue; // no box, or one layer only: no band to read
+            const s0snap::Box3& b = snap.box[(size_t)c.box];
+            float lo = 1e9f, hi = -1e9f;
+            for (int k = 0; k < b.nz; ++k) {
+                const s0snap::Cell& e = b.at(i, j, k);
+                if (!(e.flags & s0snap::kCellSupported) || e.fillM <= 0) continue;
+                lo = std::min(lo, e.velX); hi = std::max(hi, e.velX);
+            }
+            if (hi - lo < 0.05f) continue; // layers alike: the band and the mean agree, nothing to distinguish
+            const float feet = c.bedM + c.depthM - 1.0f; // head near the surface, feet in the slow bottom layer
+            s0spot::Sample s, q;
+            ASSERT_TRUE(spot.BodyCurrent(Over(i, j, feet + 0.9f), Over(i, j, feet), Over(i, j, feet + 1.7f), s)) << i << "," << j;
+            ASSERT_TRUE(spot.At(Over(i, j, feet + 0.9f), q));
+            EXPECT_TRUE(s.underwater);
+            EXPECT_NE(s.velocity.x, q.velocity.x) << "band must differ from the column mean at " << i << "," << j;
+            float vx, vy;
+            ASSERT_TRUE(snap.BodyBandVelocity(i, j, feet, feet + 1.7f, vx, vy));
+            EXPECT_NEAR(s.velocity.x, vx, 1e-5f);
+            found = true;
+        }
+    ASSERT_TRUE(found) << "no box column with unlike layers in the roofed channel";
 }
 
 // (#5854) In a still pool on 3D cells (a roof at 3 m over the lake's 3 m surface promotes its tile to a box),

@@ -253,8 +253,10 @@ int64_t Hybrid::setBoxColumn(Box& b, int i, int j, const RockRuns& r, bool& edge
         c.setSolid(ci, cj, k, s);
         moved = true;
     }
+    const size_t q0 = (size_t)j * g.nx() + i;
+    const int32_t roof = roofShareUm(q0);                // (#6568)
     for (int k = 0; k < c.nz(); ++k) {
-        const int32_t share = k == kb ? r.share : 0;
+        const int32_t share = k == kb ? r.share : roof && k == kb2[q0] ? roof : 0;
         if (c.solid(ci, cj, k) || c.shareUm(ci, cj, k) == share) continue;
         const int64_t had = c.fillUm(ci, cj, k), v[3] = { c.velE9(ci, cj, k, 0), c.velE9(ci, cj, k, 1), c.velE9(ci, cj, k, 2) };
         c.editFillUm(ci, cj, k, -had);
@@ -634,6 +636,7 @@ ColumnsDone Hybrid::setColumns(const std::vector<ColumnRock>& cols) {
         if (touches || um > 0) mask.receiveEvent(tickN, x0, y0, x1, y1, 0);
     }
     done.changed = (int)want.size();
+    done.lostUm += takeRockLostUm();
     return done;
 }
 

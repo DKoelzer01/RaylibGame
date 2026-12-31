@@ -611,7 +611,7 @@ void World::Poll() {
             const std::string aside = s0save::KeepAside(s0save::PathFor(WorldSavePath()));
             LOG_ERROR("World", "S0 water: %s: the saved water of a region (%lld um) is NOT loaded, it fills as new; %s %s\n",
                       sameGen ? "it does not fit" : "the terrain or water generator changed since this save", (long long)from->um,
-                      aside.empty() ? "no copy could be made, the next save drops it" : "the file with it is kept as", aside.c_str());
+                      aside.empty() ? "no copy could be made, the next save keeps it aside by rename" : "the file with it is kept as", aside.c_str());
             sim->site = std::make_unique<s0sites::Site>(c, p->region.source, jobs);
         }
         const auto it = std::find_if(kept.regions.begin(), kept.regions.end(), [&](const Stored& s) {
@@ -1044,11 +1044,15 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
             out.surfM = water > 0 ? std::min(floor + water, ceil) : NAN;
             out.heightM = p.z;
             out.underwater = p.z >= floor && p.z < out.surfM; // the cellar's water has no current
+            out.cellar = true;
             return true;
         }
     }
     // over the roof only what is higher than the bed counts
     out.surfM = c.depthM > 0 && (!roofed || c.surfM > c.bedM) ? c.surfM : counted > 0 ? bed + counted : NAN;
+    // (#6561) under a roof that is no cellar's (the cavity is open somewhere): the water on the roof is not this room's
+    if (p.z < c.roofTopM && std::isfinite(c.roofTopM))
+        out.surfM = std::isfinite(c.lowSurfM) ? c.lowSurfM : counted > 0 ? bed + counted : NAN;
     if (const s0snap::CutColumn* cut = s.water.cutAt(i, j); cut && !cut->wet(p.x - std::floor(p.x), p.y - std::floor(p.y), c.surfM))
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
     out.bedM = bed;
@@ -1057,6 +1061,29 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
     if (out.underwater && p.z >= c.bedM)
         out.velocity = Vector3Add(Vector3Scale(r->anchor.east, c.velX), Vector3Scale(r->anchor.north, c.velY));
+    return true;
+}
+
+// (#6647, 15336) The band only when the sample is at the column's bed or above: below it, Query gives no current
+// (counted water under the bed), and the head reaching over the bed must not give that water the band's speed.
+bool BandAboveBed(const s0snap::Snapshot& snap, int i, int j, float sampleZ) {
+    return sampleZ >= snap.at(i, j).bedM;
+}
+
+bool World::BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out) const {
+    if (!Query(body, localSample, out)) return false;
+    if (!out.underwater) return true; // dry or over the surface: the column mean (zero) stands
+    Point p, f, h;
+    const Own* r = At(body, localSample, p);
+    if (!r || !Place(*r, localFeet, f) || !Place(*r, localHead, h)) return true;
+    const Shot& s = *r->shot();
+    const int i = (int)p.x - s.ox, j = (int)p.y - s.oy;
+    if (i < 0 || i >= s.water.nx || j < 0 || j >= s.water.ny) return true;
+    if (out.cellar) return true; // a cellar answered: its water has no current (Query's flag, not the bed: under > 0 lowers it too)
+    if (!BandAboveBed(s.water, i, j, p.z)) return true; // sample below the bed: Query's zero stands
+    float vx, vy;
+    if (s.water.BodyBandVelocity(i, j, f.z, h.z, vx, vy)) // the band feet..head, in the sample's column
+        out.velocity = Vector3Add(Vector3Scale(r->anchor.east, vx), Vector3Scale(r->anchor.north, vy));
     return true;
 }
 
@@ -1938,7 +1965,12 @@ void SaveLoaded() {
     uint64_t serial = 0;
     const s0save::Result res = s0save::Load(path, *gLoaded, &serial);
     if (res == s0save::Result::Ok) { s0save::CheckSerial(path, serial); return; } // (#6244) older water is kept
-    if (res != s0save::Result::NoFile) LOG_ERROR("World", "%s: the S0 water was refused, it fills as new\n", path.c_str());
+    if (res != s0save::Result::NoFile) {
+        // (#6303) the next save has new water in its place: the file as it is now stays beside it
+        const std::string aside = s0save::KeepAside(path);
+        LOG_ERROR("World", "%s: the S0 water was refused, it fills as new; %s %s\n", path.c_str(),
+                  aside.empty() ? "no copy could be made, the next save keeps it aside by rename" : "the file with it is kept as", aside.c_str());
+    }
     gLoaded.reset();
 }
 void SaveUnloaded() {
@@ -2120,6 +2152,10 @@ bool NoWindow(const Planetoid& body, Vector3 local) {
 
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) {
     return s0spot::Query(body, local, out) || (gWorld && gWorld->Query(body, local, out));
+}
+
+bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out) {
+    return s0spot::BodyCurrent(body, localSample, localFeet, localHead, out) || (gWorld && gWorld->BodyCurrent(body, localSample, localFeet, localHead, out));
 }
 
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out) {
@@ -2392,6 +2428,38 @@ TEST(S0World, TheGameQueriesAnswerFromTheWindow) {
     EXPECT_EQ(w.Pour(a, Over(kMid + 100, kMid, 3.0f), 1000, 1), s0spot::kNotS0);
     EXPECT_EQ(w.Scoop(a, Over(kMid + 100, kMid, 3.0f), 1.5f, 1000, 1), s0spot::kNotS0);
     EXPECT_EQ(w.Tip(a, Over(kMid + 100, kMid, 3.0f), 1000, 1), s0spot::kNotS0);
+}
+
+// (#6647) World::BodyCurrent is asked at feet + 0.9 m: feet 0.3 m under the lake's bed (2 m, surface 4 m) still
+// take the sample's answer, and without a box the velocity is Query's column mean exactly.
+TEST(S0World, BodyCurrentAsksAtTheSampleNotTheFeet) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_NE(w.view().now, nullptr);
+    s0spot::Sample s, q;
+    for (const float feetZ : { 1.7f, 2.0f, 3.0f }) { // bed 2 m, surface 4 m
+        ASSERT_TRUE(w.BodyCurrent(a, Over(kMid, kMid, feetZ + 0.9f), Over(kMid, kMid, feetZ), Over(kMid, kMid, feetZ + 1.7f), s));
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, feetZ + 0.9f), q));
+        EXPECT_TRUE(s.underwater) << "feet " << feetZ;
+        EXPECT_FLOAT_EQ(s.velocity.x, q.velocity.x);
+        EXPECT_FLOAT_EQ(s.velocity.y, q.velocity.y);
+        EXPECT_FLOAT_EQ(s.velocity.z, q.velocity.z);
+    }
+    ASSERT_TRUE(w.BodyCurrent(a, Over(kMid, kMid, 4.5f), Over(kMid, kMid, 3.6f), Over(kMid, kMid, 5.3f), s)); // sample over the surface
+    EXPECT_FALSE(s.underwater);
+    EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+}
+
+TEST(S0World, BandOnlyWhenTheSampleIsAtTheBedOrAbove) { // (#6647, 15336) counted water below the column's bed has no current in Query; the band must not give it one
+    s0snap::Snapshot s;
+    s.nx = s.ny = 1;
+    s.col.resize(1);
+    s.col[0].bedM = 2.0f;
+    EXPECT_FALSE(s0world::BandAboveBed(s, 0, 0, 1.5f)) << "sample in counted water below the bed: Query's zero stands";
+    EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.0f));
+    EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.5f));
 }
 
 TEST(S0World, ATakeArrivesOneStepLaterAndAPourIsExact) {
@@ -2824,6 +2892,76 @@ TEST(S0World, ACellarUnderALakeTakesAPour) {
     run(home, 100);
     EXPECT_EQ(inRoom(), 2 * m3) << "loaded";
     EXPECT_EQ(w->site()->massErrorUm(), 0);
+}
+
+// (#6551) A sealed room under a tunnel that runs on to a shaft, under a 30 m lake, so the window's floor stands above the tunnel's
+// roof: a pour into the room opens a 3D box. The lake stays on the floor its column stands on, not squeezed into the tunnel under
+// it; no water made or lost; nothing more of it goes to the count
+TEST(S0World, ABoxOverACellarUnderARaisedFloorKeepsTheLakeOnIt) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid;
+    auto ground = [](int, int) {
+        Column c;
+        c.bedUm = 12000000;
+        c.depthUm = 30000000;
+        return c;
+    };
+    std::vector<swe::ColumnRock> rooms;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rooms.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 }, { 10000000, 12000000 } } });
+    std::vector<swe::ColumnRock> rock = rooms; // and the tunnel at 8-10 m out to the shaft
+    for (int i = ci + 2; i <= ci + 3; ++i) rock.push_back({ i, cj, { { 0, 8000000 }, { 10000000, 12000000 } } });
+    rock.push_back({ ci + 4, cj, { { 0, 8000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    s0world::World w(MakerOf(ground, nullptr, 80));
+    const Vector3 home = Player(kMid, 17.0f);
+    for (int t = 0; t < 4; t += 4) Lockstep(w, a, home, 0.1);
+    w.SetColumns(a, swe::RockOf::Ground, rock);
+    for (int k = 0; k < 2; ++k) Lockstep(w, a, home, 0.1);
+    const s0sites::Site& s = *w.site();
+    auto everyColumn = [&](auto&& fn) { // of the window
+        for (int y = 0; s.loaded(s.originX(), s.originY() + y); ++y)
+            for (int x = 0; s.loaded(s.originX() + x, s.originY()); ++x) fn(x, y, s.originX() + x, s.originY() + y);
+    };
+    std::vector<int64_t> counted; // the floor's own share, before the pour
+    int64_t before = 0;
+    everyColumn([&](int x, int y, int i, int j) {
+        counted.push_back(s.countedUm(i, j));
+        before += s.window()->columnWaterUm(x, y) + counted.back() + s.cellarUm(i, j);
+    });
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3);
+    for (int step = 0; step < 50; ++step) { // 5 s, no source
+        SCOPED_TRACE(testing::Message() << "step " << step);
+        Lockstep(w, a, home, 0.1);
+        int64_t inRoom = 0, maxOver = 0;
+        for (const swe::ColumnRock& c : rooms) {
+            const int x = c.i - s.originX(), y = c.j - s.originY(), b = s.window()->boxAt(x, y);
+            ASSERT_GE(b, 0);
+            const swe::Cells& cc = *s.window()->cells(b);
+            const int bi = x - s.window()->boxX(b), bj = y - s.window()->boxY(b);
+            for (int k = 0; k < cc.nz(); ++k)
+                if (!cc.solid(bi, bj, k)) maxOver = std::max<int64_t>(maxOver, (int64_t)cc.fillUm(bi, bj, k) - cc.openUm(bi, bj, k));
+            inRoom += s.cellarUm(c.i, c.j);
+            int64_t onBed = 0; // the layers from the column's bed up, over the tunnel's roof
+            for (int k = (int)(s.window()->bedUm(x, y) / 1000000); k < cc.nz(); ++k)
+                if (!cc.solid(bi, bj, k)) onBed += cc.fillUm(bi, bj, k);
+            EXPECT_GE(onBed, 22000000) << "the lake on column " << c.i << ", " << c.j;
+        }
+        int64_t total = 0, grown = 0;
+        size_t q = 0;
+        everyColumn([&](int x, int y, int i, int j) {
+            grown = std::max(grown, s.countedUm(i, j) - counted[q++]);
+            total += s.window()->columnWaterUm(x, y) + s.countedUm(i, j) + s.cellarUm(i, j);
+        });
+        EXPECT_EQ(grown, 0) << "a column's counted water grew";
+        if (step < 10) { EXPECT_EQ(total, before + 9 * m3) << "the entry and the first second"; } // later the edge exchange with the store outside adds up to 0.56 m3
+        EXPECT_LE(maxOver, 500000) << "a cell holds far more than it can";
+        EXPECT_EQ(inRoom, 9 * m3);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        if (HasFailure()) break;
+    }
+    EXPECT_FALSE(s.depthAlarmed());
 }
 
 // (#6427) the published snapshot keeps a cellar's water apart from the water on its roof (what is drawn)
@@ -4762,6 +4900,108 @@ TEST(S0World, ARegionSavedWithAnotherGeneratorFillsAsNew) {
     SetWorldSavePath(before.c_str());
 }
 
+// (#6303) A whole file that does not load is kept aside, so the next save's new water does not drop it.
+TEST(S0World, WholeDamagedFileIsKeptAsideOnLoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    namespace fs = std::filesystem;
+    const std::string before = WorldSavePath(), world = (fs::temp_directory_path() / "s0world-whole-damaged.sav").string();
+    const std::string path = s0save::PathFor(world), aside = path + ".refused-1";
+    SetWorldSavePath(world.c_str());
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    s0world::Saved out;
+    w.Save(out);
+    ASSERT_TRUE(s0save::Save(path, out));
+    std::vector<unsigned char> snapshot;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        snapshot.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(snapshot.data(), 1, snapshot.size(), f), snapshot.size());
+        std::fclose(f);
+    }
+    ASSERT_FALSE(snapshot.empty());
+    snapshot[snapshot.size() / 2] ^= 0x40; // one middle byte, as the game would find it
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        ASSERT_EQ(std::fwrite(snapshot.data(), 1, snapshot.size(), f), snapshot.size());
+        std::fclose(f);
+    }
+    s0save::AfterWorldLoad(1);
+    s0world::Saved next, loaded;
+    w.Save(next);
+    ASSERT_TRUE(s0save::Save(path, next));
+    ASSERT_EQ(s0save::Load(path, loaded), s0save::Result::Ok);
+    ASSERT_EQ(s0save::Load(aside, loaded), s0save::Result::Damaged);
+    std::vector<unsigned char> kept;
+    if (FILE* f = std::fopen(aside.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        kept.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(kept.data(), 1, kept.size(), f), kept.size());
+        std::fclose(f);
+    }
+    EXPECT_EQ(kept, snapshot); // the refused file, byte for byte
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    SetWorldSavePath(before.c_str());
+}
+
+// (#6303) A whole file of another version is kept aside, so the next save's new water does not drop it.
+TEST(S0World, WholeMismatchFileIsKeptAsideOnLoad) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    namespace fs = std::filesystem;
+    const std::string before = WorldSavePath(), world = (fs::temp_directory_path() / "s0world-whole-mismatch.sav").string();
+    const std::string path = s0save::PathFor(world), aside = path + ".refused-1";
+    SetWorldSavePath(world.c_str());
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    s0world::World w(MakerOf(Lake));
+    w.Step(a, Player(kMid), 0.0);
+    s0world::Saved out;
+    w.Save(out);
+    ASSERT_TRUE(s0save::Save(path, out));
+    std::vector<unsigned char> bytes;
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        bytes.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(bytes.data(), 1, bytes.size(), f), bytes.size());
+        std::fclose(f);
+    }
+    ASSERT_GT(bytes.size(), 56u);
+    uint32_t version = 99;
+    std::memcpy(bytes.data() + 4, &version, sizeof(version));
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < 40; ++i) h = (h ^ bytes[i]) * 0x100000001b3ull;
+    for (size_t i = 48; i < 56; ++i) h = (h ^ bytes[i]) * 0x100000001b3ull; // the serial, after sum
+    for (size_t i = 56; i < bytes.size(); ++i) h = (h ^ bytes[i]) * 0x100000001b3ull;
+    std::memcpy(bytes.data() + 40, &h, sizeof(h));
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        ASSERT_EQ(std::fwrite(bytes.data(), 1, bytes.size(), f), bytes.size());
+        std::fclose(f);
+    }
+    s0world::Saved fresh;
+    ASSERT_EQ(s0save::Load(path, fresh), s0save::Result::Mismatch);
+    s0save::AfterWorldLoad(1);
+    s0world::Saved next, loaded;
+    w.Save(next);
+    ASSERT_TRUE(s0save::Save(path, next));
+    ASSERT_EQ(s0save::Load(path, loaded), s0save::Result::Ok);
+    ASSERT_EQ(s0save::Load(aside, loaded), s0save::Result::Mismatch);
+    std::vector<unsigned char> kept;
+    if (FILE* f = std::fopen(aside.c_str(), "rb")) {
+        std::fseek(f, 0, SEEK_END);
+        kept.resize((size_t)std::ftell(f));
+        std::fseek(f, 0, SEEK_SET);
+        ASSERT_EQ(std::fread(kept.data(), 1, kept.size(), f), kept.size());
+        std::fclose(f);
+    }
+    EXPECT_EQ(kept, bytes); // the refused file, byte for byte
+    for (const std::string& f : { path, aside }) fs::remove(f);
+    SetWorldSavePath(before.c_str());
+}
+
 // (#4176) "S0 only" springs: 0.06 m^3/s exactly into S0's ledger, full at the old head, paused outside the window, the same
 // water on a second run; without the switch none.
 TEST(S0World, ASpringRunsAtTheOldRateWhileTheWindowHoldsIt) {
@@ -5592,6 +5832,11 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     const int64_t total = kept();
     // with no window over it nothing is drawn, neither the cellar's water nor the lake's through the roof
     run(away, 100);
+    // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+    for (int k = 0; k < 4000 && w->site()->loaded(ci, cj); ++k) {
+        Lockstep(*w, a, away, 0.1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(w->site()->loaded(ci, cj));
     for (int n = 0; n < 8; ++n) {
         EXPECT_EQ(w->Take(a, inside, 5.0f, m3, 7), 0);
@@ -5627,6 +5872,10 @@ TEST(S0World, ACellarEmptiedByTakesSavesVersion6) {
     run(home, 8);
     ASSERT_EQ(inRoom(), 0);
     run(away, (int)s0world::kExpireTicks + 100);
+    for (int k = 0; k < 4000 && w->site()->loaded(ci, cj); ++k) {
+        Lockstep(*w, a, away, 0.1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(w->site()->loaded(ci, cj));
     EXPECT_EQ(inRoom(), m3) << "away";
     run(home, 100);
@@ -5692,6 +5941,11 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     W()->SetColumns(a, swe::RockOf::Ground, rock);
     run(home, 8);
     run(away, 100);
+    // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+    for (int k = 0; k < 4000 && W()->site()->loaded(ci, cj); ++k) {
+        run(away, 4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     ASSERT_FALSE(W()->site()->loaded(ci, cj));
     // the cellar's water goes in while no window holds it, as water a pump gives back
     ASSERT_EQ(const_cast<s0sites::Site*>(W()->site())->pourHeightUm(ci, cj, 4500000, m3), m3);
@@ -5704,6 +5958,54 @@ TEST(S0World, AFarCellarUnderAnOpenTunnelIsStillTheRoom) {
     EXPECT_FALSE(IsUnderwaterAt(a, at(8.5f))) << "far, in the tunnel";
     s0world::Reset();
     s0world::SetMaker(nullptr);
+}
+
+// (#6561) A hole that opens a wet cellar away from the water on its roof: the roof's water does not put the room under it
+TEST(S0World, ARoofsWaterDoesNotPutTheOpenRoomUnderIt) {
+    const OnlyEnv only;
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    const int ci = kMid + 4, cj = kMid, shaft = ci + 4;
+    // flat ground at 13 m, a pit down to 10 m over the room
+    auto pit = [ci, cj](int i, int j) { return i >= ci - 1 && i <= ci + 1 && j >= cj - 1 && j <= cj + 1; };
+    auto ground = [pit](int i, int j) {
+        Column c;
+        c.bedUm = pit(i, j) ? 10000000 : 13000000;
+        return c;
+    };
+    // a room at 4-6 m under the pit, a passage to where the hole is dug
+    std::vector<swe::ColumnRock> rock;
+    for (int i = ci - 1; i <= ci + 1; ++i)
+        for (int j = cj - 1; j <= cj + 1; ++j) rock.push_back({ i, j, { { 0, 4000000 }, { 6000000, 10000000 } } });
+    for (int i = ci + 2; i < shaft; ++i) rock.push_back({ i, cj, { { 0, 4000000 }, { 6000000, 13000000 } } });
+    rock.push_back({ shaft, cj, { { 0, 4000000 }, { 6000000, 13000000 } } });
+    const int64_t m3 = s0spot::kUmPerM3;
+    s0world::World w(MakerOf(ground));
+    const Vector3 home = Player(kMid, 15.0f);
+    auto run = [&](int ticks) {
+        for (int t = 0; t < ticks; t += 4) Lockstep(w, a, home, 0.1);
+    };
+    run(4);
+    w.SetColumns(a, swe::RockOf::Ground, rock);
+    run(8);
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 4.5f), 9 * m3, 1), 9 * m3); // about 0.7 m over the 12 columns
+    run(400);
+    ASSERT_EQ(w.Pour(a, Over(ci, cj, 10.2f), 4 * m3, 1), 4 * m3); // under half a metre in the pit
+    run(200);
+    w.SetColumns(a, swe::RockOf::Ground, { { shaft, cj, { { 0, 4000000 } } } });
+    run(200);
+    auto under = [&](float z) {
+        s0spot::Sample s;
+        return w.Query(a, Over(ci, cj, z), s) && s.underwater;
+    };
+    EXPECT_TRUE(under(4.2f)) << "in the room's water";
+    EXPECT_TRUE(under(10.2f)) << "in the pit's water";
+    EXPECT_FALSE(under(5.5f)) << "the air in the room";
+    EXPECT_FALSE(under(9.0f)) << "inside the roof";
+    s0spot::Sample s;
+    ASSERT_TRUE(w.Query(a, Over(ci, cj, 5.5f), s));
+    EXPECT_NEAR(s.surfM, 4.75f, 0.1f) << "the room's own level";
+    EXPECT_FALSE(under(11.5f)) << "over the pit's water";
 }
 
 // (#6427) a height sees its own layer: the cellar's water, the dry gap over it, the water on the roof and the air above, by
@@ -5752,7 +6054,13 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             ASSERT_TRUE(W()->Query(a, at(4.5f), s)) << "in the cellar";
             EXPECT_EQ(s.underwater, wet);
             EXPECT_NEAR(s.bedM, 4.0f, 0.01f);
-            if (wet) { EXPECT_NEAR(s.surfM, 5.0f, tolM); }
+            EXPECT_TRUE(s.cellar) << "the answer at 4.5 m comes from the cellar, wet or dry";
+            if (wet) {
+                EXPECT_NEAR(s.surfM, 5.0f, tolM);
+                s0spot::Sample b;
+                ASSERT_TRUE(W()->BodyCurrent(a, at(4.5f), at(4.1f), at(5.8f), b));
+                EXPECT_FLOAT_EQ(Vector3Length(b.velocity), 0.0f) << "cellar water has no current";
+            }
             else { EXPECT_TRUE(std::isnan(s.surfM)); }
             EXPECT_EQ(IsUnderwaterAt(a, at(4.5f)), wet);
             ASSERT_TRUE(W()->Query(a, at(5.6f), s)) << "the gap over it";
@@ -5764,6 +6072,7 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
             EXPECT_EQ(section.dischargeM3s, 0.0f);
             if (!W()->Query(a, at(9.0f), s)) { EXPECT_FALSE(lake) << "on the roof"; }
             else {
+                EXPECT_FALSE(s.cellar) << "on the roof the answer is the column's, not the cellar's";
                 EXPECT_EQ(s.underwater, lake);
                 EXPECT_NEAR(s.bedM, 8.0f, 0.01f);
                 if (lake) { EXPECT_NEAR(s.surfM, 11.0f, 0.2f); }
@@ -5793,6 +6102,11 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
         layers("at rest", true);
         // far from any window
         run(away, 100);
+        // Wait() waits for generated columns, not a Site window build (submitted in the background): poll for the move, still failing if it never comes.
+        for (int k = 0; k < 4000 && W()->site()->loaded(ci, cj); ++k) {
+            run(away, 4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         ASSERT_FALSE(W()->site()->loaded(ci, cj));
         float surf = 0, bed = 0;
         ASSERT_TRUE(W()->FarLevel(a, at(4.5f), surf, bed));
@@ -5805,6 +6119,12 @@ TEST(S0World, ACellarAnswersQueriesByHeight) {
         EXPECT_EQ(IsUnderwaterAt(a, at(9.0f)), lake) << "far, on the roof";
         // back again: no box, the water held by the column
         run(home, 100);
+        // as away: the return build is background too, and layers() queries the home window
+        for (int k = 0; k < 4000 && !W()->site()->loaded(ci, cj); ++k) {
+            run(home, 4);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(W()->site()->loaded(ci, cj)) << "the home window never came back";
         layers("back", true);
         s0world::Reset();
         s0world::SetMaker(nullptr);

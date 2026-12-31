@@ -1030,6 +1030,8 @@ void Cells::passLimit(int j) {
             const External& e = exts[pt.ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (a < 2)                                        // (#6647) side ports only: the entering water also
+                m[1 - a] = (int64_t)T * e.vel[1 - a];         // takes the outside column's speed along the edge
             return;
         }
         int64_t want = fOut[g], have = f[g];
@@ -1290,8 +1292,12 @@ void Coupled::substepBox(int64_t dtUs) {
         // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
         const int64_t d = g.depthUm(i2, j2);
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
-        const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
-        const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+        int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        // (#6647) the speed along the edge too, from the column's two ordinary faces on that axis (a face that is
+        // 0 because another box stands there is not covered)
+        if (i2 < ox || i2 >= ox + c.nx()) vy = (vel(g.qyE9(i2, j2)) + vel(g.qyE9(i2, j2 + 1))) / 2;
+        if (j2 < oy || j2 >= oy + c.ny()) vx = (vel(g.qxE9(i2, j2)) + vel(g.qxE9(i2 + 1, j2))) / 2;
         c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);

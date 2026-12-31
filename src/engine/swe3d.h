@@ -114,7 +114,9 @@
 // - Momentum: water that leaves the box carries its horizontal momentum (T * v) into its column, as a speed-up of the
 //   column's open faces (Grid::addSeamMomentum, mixed in: a face takes T * (v - u), the column already holding the
 //   arrived water at its own u), so a surge or a fall with sideways speed pushes the pool. Water that
-//   enters the box takes no momentum from the 2D side (the port's own velocity stands in for it). Not counted in any
+//   enters the box takes no momentum from the 2D side across the face (the port's own velocity stands in for it),
+//   but (#6647) it takes the outside column's speed along the edge too, the mean of the column's two ordinary faces
+//   on that axis (a face reading 0 because another box stands there is not covered). Not counted in any
 //   ledger: mass stays exact, momentum is not book-kept across the seam. Config3::seamMomentum = false for an A/B (the
 //   water arrives at rest).
 // - Requires the same cell size on both sides, and the 2D bed under a Down port below the box floor.

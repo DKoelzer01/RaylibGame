@@ -1,5 +1,5 @@
 // determinism/state-hash-s0-t<N> (#5854): determinism/state-hash's water part on S0 and a planet world. A pit is carved
-// beside the player and 10 m^3 poured over it and over the natural ground; S0's water and the terrain edits are hashed
+// beside the start and 10 m^3 poured over it and over the natural ground; S0's water and the terrain edits are hashed
 // against goldens while the water runs and again later. The three scenarios differ only in the job pool's size (1, 4, 16
 // workers) and all three check the same golden lines ("determinism/state-hash-s0" in golden_hashes.txt): any run or thread
 // count that differs fails.
@@ -7,12 +7,13 @@
 // frame waits for its step, so each tick number is seen. "S0 only": the old water is off.
 // (#5854) The goldens are compared on seed 42 only. On other seeds a single run compares no hashes (it only prints
 // HASHLINEs): tools/state_hash_s0_compare.py runs the three and fails if they differ.
+// (#6576) The pit and the pours go to places fixed by the seed, never by where the player is: that position moves by a float
+// step with the sim time, which counts the loading. A loading screen that ended on its timeout fails the run before any hash.
 // RAYLIBGAME_STATE_HASH_BREAK=1 pours 1 ml more in the last pour: on seed 42 the S0 water hashes must then fail; on another
 // seed the driver's comparison must, with it set for one of the three (--break N).
 #include "scenario.h"
 #include "envflag.h"
 #include "jobsystem.h"
-#include "player.h"
 #include "s0_water_helper.h"
 #include "s0sites.h"
 #include "s0world.h"
@@ -83,6 +84,9 @@ void HashNow(ScenarioCtx& c, const char* label) {
 
 bool Run(ScenarioCtx& c, unsigned threads) {
     gFixedFrameTime = 1.0f / 60.0f;
+    if (Scenario_LoadTimeouts() > 0)
+        return !c.check("no loading screen ended on its timeout (the world was not ready)", false,
+                        TextFormat("%d ended on its timeout: no hash", Scenario_LoadTimeouts()));
     const int64_t tick = Tick();
     c.waitingForWall(TextFormat("S0 window tick %lld of %lld", (long long)tick, (long long)S.next));
     if (tick < 0 || tick < S.next) return false;
@@ -95,10 +99,10 @@ bool Run(ScenarioCtx& c, unsigned threads) {
         S.originX = site.originX();
         S.originY = site.originY();
         S.R = c.field->radius;
-        const s0world::View v = s0world::Active()->view();
-        const Vector3 home = Vector3Normalize(c.body->toLocalOf(player.position, c.world.renderOrigin));
+        const Vector3 home = c.spawnDirLocal(); // (#6576) from the seed alone
+        const s0world::Anchor axes = s0world::AnchorAt(Vector3Scale(home, S.R), S.R);
         auto beside = [&](float east, float north) {
-            return Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(v.anchor.east, east / S.R), Vector3Scale(v.anchor.north, north / S.R))));
+            return Vector3Normalize(Vector3Add(home, Vector3Add(Vector3Scale(axes.east, east / S.R), Vector3Scale(axes.north, north / S.R))));
         };
         S.pit = beside(8.0f, 0.0f);
         S.open = beside(0.0f, 8.0f);
@@ -130,7 +134,8 @@ void Define(ScenarioDef& s, unsigned threads) {
     s.tags = { "water", "determinism", "local" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) } };
+    // (#6576) One worker builds the spawn's world in about 290 s on the build server (-O1), past the scenarios' usual 120 s.
+    s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" }, { "RAYLIBGAME_JOB_THREADS", std::to_string(threads) }, { "RAYLIBGAME_LOAD_TIMEOUT_S", "900" } };
     s.timeout = 600.0;
     s.step("dig and pour at fixed window ticks; hash S0's water and the edits twice", 500.0, [threads](ScenarioCtx& c) {
         if (c.frame == 0) S = State{};

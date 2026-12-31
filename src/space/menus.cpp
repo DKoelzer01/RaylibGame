@@ -188,19 +188,34 @@ namespace {
     }
     bool SaveRename(const std::string& from, const std::string& to) {
         std::error_code ec;
+        std::vector<std::pair<fs::path, fs::path>> done;
         for (const fs::path& p : SaveParts(from)) {
             const std::string f = p.filename().string();
-            fs::rename(p, fs::path("saves") / (to + f.substr(from.size())), ec);
-            if (ec) return false;
+            const fs::path dest = fs::path("saves") / (to + f.substr(from.size()));
+            fs::rename(p, dest, ec);
+            if (ec) {
+                std::error_code ec2;
+                for (auto it = done.rbegin(); it != done.rend(); ++it) fs::rename(it->second, it->first, ec2);
+                return false;
+            }
+            done.emplace_back(p, dest);
         }
         return true;
     }
     bool SaveCopy(const std::string& from, const std::string& to) {
         std::error_code ec;
+        std::vector<fs::path> created;
         for (const fs::path& p : SaveParts(from)) {
             const std::string f = p.filename().string();
-            fs::copy(p, fs::path("saves") / (to + f.substr(from.size())), fs::copy_options::recursive, ec);
-            if (ec) return false;
+            const fs::path dest = fs::path("saves") / (to + f.substr(from.size()));
+            std::error_code ec2;
+            const bool existed = fs::exists(dest, ec2);
+            if (!existed) created.push_back(dest);
+            fs::copy(p, dest, fs::copy_options::recursive, ec);
+            if (ec) {
+                for (const fs::path& d : created) fs::remove_all(d, ec2);
+                return false;
+            }
         }
         return true;
     }
@@ -221,6 +236,24 @@ namespace {
         check(!SaveNameOk("zz_test") && !SaveNameOk("bad/name") && !SaveNameOk("bench") && SaveNameOk("zz_test2"), "names: taken, bad characters and bench refused");
         check(SaveCopy("zz_test", "zz_test2") && fs::exists("saves/zz_test2.sav.regions/b1_0_0_0.rgn", ec) && fs::exists("saves/zz_test2.sav.erosion", ec), "copy takes all three");
         check(SaveRename("zz_test2", "zz_test3") && SaveParts("zz_test2").empty() && SaveParts("zz_test3").size() == 3, "rename moves all three");
+        { FILE* f = fopen("saves/zz_test.sav.s0", "w"); if (f) { fputs("s0", f); fclose(f); } }
+        auto blockLast = [&](bool forCopy) {
+            const auto parts = SaveParts("zz_test");
+            const fs::path target = fs::path("saves") / ("zz_test4" + parts.back().filename().string().substr(std::string("zz_test").size()));
+            if (forCopy || fs::is_directory(parts.back(), ec)) {
+                FILE* f = fopen(target.string().c_str(), "w"); if (f) { fputs("block", f); fclose(f); }
+            } else {
+                fs::create_directories(target, ec);
+            }
+            return target;
+        };
+        check(SaveParts("zz_test").size() == 4, "with .s0 a save is four parts");
+        blockLast(true);
+        check(!SaveCopy("zz_test", "zz_test4") && SaveParts("zz_test").size() == 4 && SaveParts("zz_test4").size() == 1, "failed copy leaves the original complete and no half copy");
+        SaveDelete("zz_test4");
+        blockLast(false);
+        check(!SaveRename("zz_test", "zz_test4") && SaveParts("zz_test").size() == 4 && SaveParts("zz_test4").size() == 1, "failed rename leaves the original complete and no half copy");
+        SaveDelete("zz_test4");
         check(SaveDelete("zz_test3") && SaveDelete("zz_test") && SaveParts("zz_test").empty(), "delete removes all of it");
         printf("bench: saves (#279): copy, rename, delete of a save with regions and bake -> %s\n", ok ? "PASS" : "FAIL");
         return ok;

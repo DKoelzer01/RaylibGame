@@ -27,9 +27,15 @@ if bash "$BUILD_PACK" "$model" "$licence_dir" "$pack" >/dev/null 2>&1 \
   && cmp -s "$licence_dir/LICENSE" "$pack/LICENSE" \
   && cmp -s "$licence_dir/NOTICE" "$pack/NOTICE" \
   && cmp -s "$licence_dir/PROVENANCE.txt" "$pack/PROVENANCE.txt" \
-  && [ "$(wc -l < "$pack/manifest.txt")" -eq 1 ] \
+  && [ "$(wc -l < "$pack/manifest.txt")" -eq 4 ] \
   && grep -Eq '^base base-model-q4\.rbm [0-9a-f]{64}$' "$pack/manifest.txt" \
-  && [ "$(awk '{print $3}' "$pack/manifest.txt")" = "$(sha256sum "$pack/base-model-q4.rbm" | awk '{print $1}')" ]; then
+  && [ "$(awk 'NR==1 {print $3}' "$pack/manifest.txt")" = "$(sha256sum "$pack/base-model-q4.rbm" | awk '{print $1}')" ] \
+  && grep -Eq '^file LICENSE [0-9a-f]{64}$' "$pack/manifest.txt" \
+  && grep -Eq '^file NOTICE [0-9a-f]{64}$' "$pack/manifest.txt" \
+  && grep -Eq '^file PROVENANCE\.txt [0-9a-f]{64}$' "$pack/manifest.txt" \
+  && [ "$(awk 'NR==2 {print $3}' "$pack/manifest.txt")" = "$(sha256sum "$pack/LICENSE" | awk '{print $1}')" ] \
+  && [ "$(awk 'NR==3 {print $3}' "$pack/manifest.txt")" = "$(sha256sum "$pack/NOTICE" | awk '{print $1}')" ] \
+  && [ "$(awk 'NR==4 {print $3}' "$pack/manifest.txt")" = "$(sha256sum "$pack/PROVENANCE.txt" | awk '{print $1}')" ]; then
   echo "ok   good-run"
 else
   echo "FAIL good-run"
@@ -116,7 +122,7 @@ cases=$((cases + 1))
 pack_bs_path="$tmp/pack\dir"
 if bash "$BUILD_PACK" "$model" "$licence_dir" "$pack_bs_path" >/dev/null 2>&1 \
   && [ -f "$pack_bs_path/manifest.txt" ] \
-  && [ "$(awk '{print $3}' "$pack_bs_path/manifest.txt")" = "$(sha256sum < "$pack_bs_path/base-model-q4.rbm" | awk '{print $1}')" ] \
+  && [ "$(awk 'NR==1 {print $3}' "$pack_bs_path/manifest.txt")" = "$(sha256sum < "$pack_bs_path/base-model-q4.rbm" | awk '{print $1}')" ] \
   && grep -Eq '^base base-model-q4\.rbm [0-9a-f]{64}$' "$pack_bs_path/manifest.txt"; then
   echo "ok   backslash-pack-path"
 else
