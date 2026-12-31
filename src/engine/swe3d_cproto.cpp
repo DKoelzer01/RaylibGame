@@ -384,11 +384,13 @@ public:
         if (d6504::diagOn()) { D6504T_(seefilms); seeFilms(us_); }
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
+            std::optional<d6504::Time> tp; tp.emplace(d6504::pVmax);
             for (int a = 0; a < 3; ++a) for (size_t c = st[2]; c < n; ++c) if (std::max(f[c], f[c - st[a]]) >= 1000) v = std::max(v, std::fabs(u[a][c]));
             int64_t lim = maxSubUs;
             if (v > 0) lim = std::min<int64_t>(lim, (int64_t)(cfl * maxSubUs / 25000.0 * dx / v * 1e6)); // halved dt halves this too
             lim = std::max<int64_t>(lim, 100);
             const int64_t parts = (rem + lim - 1) / lim, d = (rem + parts - 1) / parts;
+            tp.reset();
             const auto t0 = std::chrono::steady_clock::now();
             { D6504T_(psub); substep(d * 1e-6); }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -830,9 +832,11 @@ private:
     }
     int solveFixed() {
         fx = FixedStats();
+        std::optional<d6504::Time> tp; tp.emplace(d6504::pInit);
         lvl.assign(n, 0); dec.assign(n, 0); gate.assign(n, 0); on_.assign(n, 0); Y.assign(n, 0); off.assign(n, 0); fad.assign(n, 1); shr.assign(n, 1);
         for (int a = 0; a < 3; ++a) s0[a].assign(n, 0);
         for (int l = 0; l < 2; ++l) for (size_t c : list[l]) on_[c] = 1;
+        tp.emplace(d6504::pLevel);
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t t = c + st[2]; const double have = sh[c] + fc[c];
@@ -849,7 +853,9 @@ private:
         const double rho = std::cos(3.14159265358979 / (2 * nz + 1)), rho2 = rho * rho;
         int all = 0; bool bad = false;
         for (int round = 0; round < 3; ++round) {
+            tp.emplace(d6504::pFace);
             par(n - 2 * st[2], [&](size_t lo, size_t hi, int) { for (size_t c = lo + st[2]; c < hi + st[2]; ++c) for (int a = 0; a < 3; ++a) faceBase(a, c); });
+            tp.reset();
             double omega = 1, worst = 0; int s = 0;
             std::vector<double> Y0; long double F0 = 0;
             if (sysDump) { Y0 = Y; F0 = minimised(); }
@@ -951,13 +957,14 @@ public:
         rejected = kKept;
         const int64_t cappedBefore = capped;
         ++call6551;
+        std::optional<d6504::Time> tp; tp.emplace(d6504::pBelow);
         below6551("at the substep's start");
         const double M = 1e-6;
         std::shared_ptr<CBox> pre;
         if (keepDumps) { auto had = std::move(dumps); dumps.clear(); pre = std::make_shared<CBox>(*this); dumps = std::move(had); pre->keepDumps = 0; pre->each = nullptr; }
         G = kGr * dt / dx * M; tau = dt / dx * cap;
         if (led) { bookStart(); for (int a = 0; a < 3; ++a) uPrev[a] = u[a]; }
-        // momentum with the last transfers is already in us/u (advect at the end); now support, friction, face weights
+        tp.emplace(d6504::pSup);
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
             const size_t b = c - st[2];
@@ -970,8 +977,11 @@ public:
             if (pc[c] && !own[c]) for (int a = 0; a < 3; ++a) pv[a][c] = (u[a][c] + u[a][c + st[a]]) / 2;
             own[c] = pc[c];
         }
+        tp.emplace(d6504::pClamp);
         if (portsIn) portsIn();
+        tp.emplace(d6504::pBelow);
         below6551("after portsIn");
+        tp.emplace(d6504::pKap);
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
                 for (int a = 0; a < 3; ++a) {
@@ -1006,6 +1016,7 @@ public:
                     }
                 }
         });
+        tp.emplace(d6504::pList);
         list[0].clear(); list[1].clear();
         for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
             const size_t c = at(i, j, k), t = c + st[2];
@@ -1025,11 +1036,13 @@ public:
         int s = 0;
         std::vector<double> X0, q0;
         if (keepWorst) X0 = X, q0 = q;
+        tp.reset();
         if (fixedSys) {
             D6504T_(solvefix);
             s = solveFixed();
             if (forceFail) ++capped;
             if (guard >= 2 && capped != cappedBefore) { rejected = kUnconverged; lastSweeps = s; ++subs; ++tally().rejects; return; }
+            tp.emplace(d6504::pOpened);
             seeOpened(dt);
         }
         for (; !fixedSys && s < maxSweeps;) {
@@ -1062,10 +1075,11 @@ public:
         lastSweeps = s; ++subs; sweepsAll += s; sweepsMost = std::max(sweepsMost, s);
 
         if (led) for (int a = 0; a < 3; ++a) us0[a] = us[a];
-        // the faces' speeds and whole-um transfers; a cell never gives more than it holds
+        tp.emplace(d6504::pCopy);
         std::vector<double> vs[3]; for (int a = 0; a < 3; ++a) vs[a] = us[a];
         std::vector<std::pair<size_t, double>> bares;                       // their transfers, read before any us is overwritten
         if (fixedSys) for (size_t t = 2 * st[2]; t < n - st[2]; ++t) if (bareFace(t)) { double z; bares.push_back({ t, faceT(2, t, z) }); }
+        tp.emplace(d6504::pTrans);
         std::atomic<bool> wild{ false };     // (#6504) guard: a speed or a transfer that is NaN, inf or past any cell's content
         par(n - 2 * st[2], [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + st[2]; c < hi + st[2]; ++c)
@@ -1088,12 +1102,14 @@ public:
         });
         if (wild) { rejected = kRange; lastSweeps = s; ++subs; ++tally().rejects; return; }
         for (int a = 0; a < 3; ++a) us[a].swap(vs[a]);
+        tp.emplace(d6504::pHeads);
         for (const auto& bf : bares) if (bf.second <= 0) us[2][bf.first] = us[2][bf.first - st[2]];
         if (fixedSys) for (int l = 0; l < 2; ++l) for (size_t c : list[l]) {     // the head, as before: level, or cap + pressure
             double in = (double)f[c], z; if (lvl[c]) { q[c] = Y[c]; continue; }
             for (int a = 0; a < 3; ++a) in += (shut(a, c) ? 0 : faceT(a, c, z)) - (shut(a, c + st[a]) ? 0 : faceT(a, c + st[a], z));
             q[c] = Y[c] > 0 ? cap + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
+        tp.emplace(d6504::pLimit);
         if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t c = st[2]; c < n - st[2]; ++c) {
             if (sol[c]) continue;
@@ -1107,14 +1123,21 @@ public:
                 if (T[a][c + st[a]] > 0) { T[a][c + st[a]] = T[a][c + st[a]] * f[c] / out; rem[a][c + st[a]] = 0; }
             }
         }
+tp.emplace(d6504::pBelow);
         below6551("after the limit loop");
+        tp.emplace(d6504::pAcc);
         if (portsOut) portsOut();
+        tp.reset();
         if (atFaces) atFaces();
         { D6504T_(advect); advect(); }
         if (rejected) { ++tally().rejects; return; }
+        tp.emplace(d6504::pBelow);
         below6551("after advect");
-        { D6504T_(advect); movePieces(dt); }
+        tp.emplace(d6504::pPieces);
+        movePieces(dt);
+        tp.emplace(d6504::pBelow);
         below6551("after movePieces");
+        tp.emplace(d6504::pOver);
         if (fixedSys) for (size_t c = st[2]; c < n - st[2]; ++c) if (!sol[c]) tally().over = std::max(tally().over, (double)f[c] - cc[c]);
         if (led) bookEnd();
     }
@@ -1193,10 +1216,12 @@ private:
         auto newF = [&](size_t c) { double s = (double)f[c]; for (int a = 0; a < 3; ++a) s += (double)(T[a][c] - T[a][c + st[a]]); return s; };
         const size_t lo0 = st[2], m = n - 2 * st[2];
         std::vector<double>& nf = fc;                                  // remade at the next substep
+        std::optional<d6504::Time> tp; tp.emplace(d6504::pNewF);
         par(m, [&](size_t lo, size_t hi, int) { for (size_t c = lo + lo0; c < hi + lo0; ++c) nf[c] = sol[c] ? 0 : newF(c); });
         if (guard) // before the cast to int64: a fill the game's int32 cannot hold, below zero or not a number
             for (size_t c = lo0; c < n - lo0; ++c)
                 if (!sol[c] && (gh.empty() || !gh[c]) && !(nf[c] >= 0 && nf[c] <= (double)INT32_MAX)) { rejected = kRange; return; }
+        tp.emplace(d6504::pCarry);
         par(m, [&](size_t lo, size_t hi, int) {
             for (size_t c = lo + lo0; c < hi + lo0; ++c)
                 for (int a = 0; a < 3; ++a) {

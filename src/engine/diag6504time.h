@@ -13,7 +13,9 @@ inline bool diagOn() { static const bool on = [] { const char* e = std::getenv("
 
 #define D6504_SLOTS(X) X(tick) X(update) X(spring) X(site) X(src) X(htick) X(limits) X(grid2d) X(box) X(cin) X(cstep) X(seefilms) \
     X(psub) X(each) X(solvefix) X(fill) X(solve) X(decide) X(advect) X(cout) X(check) X(eval) X(probe) X(capregion) X(rebuild) \
-    X(settle) X(exits) X(capscan) X(edge)
+    X(settle) X(exits) X(capscan) X(edge) \
+    X(pKeep) X(pIn) X(pPortsSet) X(pVmax) X(pBelow) X(pSup) X(pClamp) X(pKap) X(pList) X(pInit) X(pLevel) X(pFace) X(pOpened) X(pCopy) X(pTrans) X(pHeads) \
+    X(pLimit) X(pAcc) X(pNewF) X(pCarry) X(pPieces) X(pOver) X(pNet) X(pOut) X(pRows)
 enum Slot {
 #define D6504_E(n) n,
     D6504_SLOTS(D6504_E)

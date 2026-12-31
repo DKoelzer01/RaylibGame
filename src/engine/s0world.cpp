@@ -292,6 +292,14 @@ struct World::Sim {
         { D6504T_(site); did = site->tick(); } // none while overdue
         if (did) {
             t6504.print((long long)site->window()->tickNo());
+            if (std::getenv("D6504_HASH")) { // every tick's whole saved state (the solver's arrays with it), outside the timed part
+                std::vector<uint8_t> st_;
+                site->window()->captureState(st_);
+                uint64_t x = 1469598103934665603ull;
+                for (const uint8_t v : st_) x = (x ^ v) * 1099511628211ull;
+                std::printf("D6504U tick %lld bytes %zu state %016llx window %016llx massErr %lld total %lld\n", (long long)site->window()->tickNo(), st_.size(),
+                            (unsigned long long)x, (unsigned long long)site->window()->stateHashFull(), (long long)site->massErrorUm(), (long long)site->totalUm());
+            }
             // (#6504 step 0) outside the timed tick
             std::printf("D6504Q tick %lld cells %lld boxes %d massErr %lld unconverged %lld rejected %lld\n", (long long)site->window()->tickNo(), (long long)site->window()->cells3(),
                         site->window()->boxCount(), (long long)site->massErrorUm(), (long long)swe::gCGate.unconverged.load(), (long long)swe::gCGate.rejected.load());

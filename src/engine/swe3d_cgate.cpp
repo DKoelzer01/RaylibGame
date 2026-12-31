@@ -74,13 +74,14 @@ struct CGatePorts { // what of CBox the seam needs
 struct CGateState { CGatePorts p; };
 
 namespace {
-std::shared_ptr<CGateState> Make(const Config3& c) { return std::shared_ptr<CGateState>(new CGateState{ CGatePorts(c.nx, c.ny, c.nz, c.cellMm) }); }
+std::shared_ptr<CGateState> Make(const Config3& c) { std::printf("D6504B box %d x %d x %d, %d array entries\n", c.nx, c.ny, c.nz, (c.nx + 2) * (c.ny + 2) * (c.nz + 2)); return std::shared_ptr<CGateState>(new CGateState{ CGatePorts(c.nx, c.ny, c.nz, c.cellMm) }); }
 }
 
 void CGate::substep(Cells& c, int64_t dtUs) {
     if (!c.gate) c.gate = Make(c.cfg);
     std::optional<d6504::Time> t6504;
     t6504.emplace(d6504::cin);
+    std::optional<d6504::Time> tp;
     CGatePorts& P = c.gate->p;
     CBox& b = P.b;
     const int nx = c.cfg.nx, ny = c.cfg.ny, nz = c.cfg.nz;
@@ -89,7 +90,9 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     c.curDtUs = dtUs; // applySources reads it
     b.guard = GuardMode();
     b.forceFail = gCGate.force == 1;
+    tp.emplace(d6504::pKeep);
     if (b.guard) P.keep(); // before anything below writes q or u
+    tp.emplace(d6504::pIn);
     // 1. rock, shares and water as the game has them; the padding shut
     for (size_t q = 0; q < b.n; ++q) {
         if (b.gh[q]) { b.gh[q] = 0; b.f[q] = 0; b.sup[q] = 0; }
@@ -107,6 +110,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         const size_t q = b.at(i, j, k), t = q + P.st(2);
         if (!b.sol[q] && b.q[q] == 0) b.q[q] = b.f[q] < b.cc[q] ? b.sh[q] + (double)b.f[q] : b.cap + (b.sol[t] ? 0 : b.q[t]);
     }
+    tp.emplace(d6504::pPortsSet);
     // 2. the ports: a cell beyond the face, its head the 2D column's surface as it was before this substep
     P.gs.clear();
     for (int n = 0; n < (int)c.ports.size(); ++n) {
@@ -136,6 +140,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         b.u[a][face] = in * (double)pt.u * 1e-9;
         P.gs.push_back({ g, face, a, in, n, f, sup });
     }
+    tp.emplace(d6504::pIn);
     // 3. what someone else did to a cell's velocity since the last substep (a pour, a column entering, a new box) goes to its faces
     auto delta = [&](int a, int i, int j, int k) {
         const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
@@ -149,6 +154,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             const double d = (delta(a, i, j, k) + delta(a, bi, bj, bk)) / 2;
             if (d != 0) b.u[a][b.at(i, j, k)] += d;
         }
+    tp.emplace(d6504::pPortsSet);
     // 4. step, the ports put back before and limited after each of the prototype's own substeps
     P.left.assign(c.exts.size(), 0); P.in.assign(c.ports.size(), 0); P.out.assign(c.ports.size(), 0);
     for (int a = 0; a < 2; ++a) P.mom[a].assign(c.exts.size(), 0);
@@ -233,6 +239,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     }
     b.solMs = b.buildMs = 0; b.solCells = 0;
     const int64_t subs0 = gTick.substeps;
+    tp.reset();
     t6504.reset();
     { D6504T_(cstep); b.step(dtUs); }
     t6504.emplace(d6504::cout);
@@ -246,6 +253,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     gTick.leftUm = std::max(gTick.leftUm, (int64_t)b.cappedLeft);
     // (#6504, board 14421 p.2) a failed or overfilling solve leaves mass and state as they were: nothing is cut or clamped
     int why = b.rejected;
+    tp.emplace(d6504::pNet);
     if (!why && b.guard) { // the second nets, on what is about to be written back: range, overfill, mass (exact)
         __int128 had = 0, has = 0, ports = 0;
         for (const int64_t v : P.in) ports += v;
@@ -286,6 +294,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         std::printf("D6504R tick %lld box (%d,%d): accepted again after %lld rejected in a row\n", (long long)gCGate.atTick, gCGate.atX, gCGate.atY, (long long)P.inRow);
         P.inRow = 0;
     }
+    tp.emplace(d6504::pOut);
     // 5. back into the game's cells
     double speed = 0;
     for (int j = 0; j < ny; ++j) c.rowTop[j] = 0;
@@ -328,6 +337,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         c.led.ports += pt.lastIn;
     }
     for (size_t e = 0; e < c.exts.size(); ++e) for (int a = 0; a < 2; ++a) c.exts[e].mOut[a] = P.mom[a][e];
+    tp.emplace(d6504::pRows);
     // 7. every row changed and stays awake; the window's substep from the fastest wet face
     for (int j = 0; j < ny; ++j) {
         c.dirtyRow(j);
