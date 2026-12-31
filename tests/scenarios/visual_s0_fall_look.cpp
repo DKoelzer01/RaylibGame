@@ -95,7 +95,7 @@ Vector3 Standing(ScenarioCtx& c, float d, float s) {
 V3 View(ScenarioCtx& c, const std::string& n) {
     if (n == "near" || n == "d50") {
         const bool near = n == "near";
-        const V3 v{ Standing(c, near ? 8.0f : 49.5f, near ? 2.0f : 7.0f), At(c, 0.0f, 0.0f, -0.5f * gF.drop) };
+        const V3 v{ Standing(c, near ? 11.5f : 49.5f, near ? 2.5f : 7.0f), At(c, 0.0f, 0.0f, -0.5f * gF.drop) };
         static bool said[2]{};
         if (!said[near]) c.note(TextFormat("%s: eye %.1f m from the fall's middle, %.1f m over the pool", n.c_str(), Vector3Distance(v.eye, v.target),
                                            Vector3Length(v.eye) - (c.field->radius + gF.top - gF.drop)));
