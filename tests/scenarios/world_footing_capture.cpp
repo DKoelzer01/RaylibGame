@@ -31,12 +31,11 @@ SCENARIO("world/footing-capture") {
     s.step("a frame at each", 500.0, [](ScenarioCtx& c) {
         if (gAt >= 2) return true;
         foliageEnabled = false;
-        const Vector3 up = Vector3Normalize(gTarget[gAt]);
-        c.camera(gEye[gAt], gTarget[gAt], up);
-        if (gT < 0.0) { gT = c.T; return false; }
-        if (c.T - gT < 6.0 || !WorldIdle()) return false;
+        if (gT < 0.0) { c.camera(gEye[gAt], gTarget[gAt], Vector3Normalize(gTarget[gAt])); gT = c.wall; return false; }
+        // fixed wall wait: the world may never report idle here (fluids)
+        if (c.wall - gT < 90.0) { c.waitingForWall("meshes at the camera"); return false; }
         c.grab(TextFormat("footing-%d", gAt));
-        ++gAt;
+        if (++gAt == 2) c.check("two frames", true);
         gT = -1.0;
         return false;
     });
