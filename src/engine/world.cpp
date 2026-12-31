@@ -756,11 +756,18 @@ static void SyncGrassBlockers(Planetoid& p) {
         return;
     }
     PROFILE_SCOPE("grass blockers");
+    auto diagNow = [] { return std::chrono::steady_clock::now(); }; // (#6693 diag only)
+    auto diagT = diagNow();
+    auto diagBuild = [&](const Plot& pl, GrassPlotState& st) {
+        const auto t = diagNow();
+        GrassBuildBase(pl, st);
+        if (Diag5439::active) { Diag5439::cur.grBase += Diag5439::msSince(t); ++Diag5439::cur.grBases; }
+    };
     // (#3564) apply: O(changed) per edit, not O(plot)
     for (const auto& pl : p.plots->plots) {
         if (pl->changedCells.empty()) continue;
         GrassPlotState& st = p.grassStates[pl->id];
-        if (!st.cells.base && !st.solid.base && !st.full.base) GrassBuildBase(*pl, st); // first edit after a load
+        if (!st.cells.base && !st.solid.base && !st.full.base) diagBuild(*pl, st); // first edit after a load
         GrassBlocker_Stats().grassBlockerCells += (long)pl->changedCells.size(); // (#3564) cells applied, not the whole plot
         for (const Int3 c : pl->changedCells) {
             const auto it = pl->cells.find(c); // the CURRENT cells map and parts: O(1)
@@ -772,6 +779,8 @@ static void SyncGrassBlockers(Planetoid& p) {
         // (#3564) at most one fold per plot per sync, after every changed cell is applied
         if ((int)st.cells.delta.size() >= GrassCompactLimit(st)) { ++gGrassCompacts; st.cells.compact(); st.solid.compact(); st.full.compact(); }
     }
+    if (Diag5439::active) Diag5439::cur.grApply += Diag5439::msSince(diagT);
+    diagT = diagNow();
     // (#3564) publish: shared immutable bases, copied deltas
     ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) one snapshot publish (the cells it applied are counted above)
     auto snap = std::make_shared<GrassBlockers>();
@@ -781,14 +790,19 @@ static void SyncGrassBlockers(Planetoid& p) {
             && (!it->second.cells.delta.empty() || !it->second.solid.delta.empty() || !it->second.full.delta.empty()))
             { it->second.cells.compact(); it->second.solid.compact(); it->second.full.compact(); } // (#3564)
         if (pl->cells.empty()) continue; // as the old loop did (line 603)
-        if (it == p.grassStates.end()) { GrassPlotState st; GrassBuildBase(*pl, st); it = p.grassStates.emplace(pl->id, std::move(st)).first; }
+        if (it == p.grassStates.end()) { GrassPlotState st; diagBuild(*pl, st); it = p.grassStates.emplace(pl->id, std::move(st)).first; }
+        if (Diag5439::active) { ++Diag5439::cur.grPlots; Diag5439::cur.grDelta += (long)(it->second.cells.delta.size() + it->second.solid.delta.size() + it->second.full.delta.size()); }
         GrassBlockPlot g;
         g.origin = pl->origin; g.east = pl->east; g.up = pl->up; g.north = pl->north;
         g.cells = it->second.cells; g.solid = it->second.solid; g.full = it->second.full; // (#908) solid: roofs shade the ground
         g.radius = it->second.radius; // grow-only bound
         snap->push_back(std::move(g));
     }
+    if (Diag5439::active) Diag5439::cur.grPublish += Diag5439::msSince(diagT);
+    diagT = diagNow();
     Grass_SetBlockers(static_cast<const DensityField*>(p.field.get()), snap);
+    if (Diag5439::active) Diag5439::cur.grSet += Diag5439::msSince(diagT);
+    diagT = diagNow();
     for (const auto& pl : p.plots->plots) {
         if (pl->changedCells.empty()) continue;
         Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
@@ -800,6 +814,7 @@ static void SyncGrassBlockers(Planetoid& p) {
         ++GrassBlocker_Stats().grassBlockerRemeshes; // (#3564) one remesh per changed plot
         RequestRemesh(p, Vector3Scale(Vector3Add(lo, hi), 0.5f), 0.5f * Vector3Distance(lo, hi) + kCellSize + 8.0f, 1.0f); // (#908) +8 m: the ground under a roof (its sky)
     }
+    if (Diag5439::active) Diag5439::cur.grRemesh += Diag5439::msSince(diagT);
 }
 
 // (#2581) Translucent ground (a spell's mana field, ChunkMeshData::trans*): one translucent-queue item per node that has

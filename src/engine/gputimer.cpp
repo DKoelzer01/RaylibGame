@@ -1,4 +1,5 @@
 #include "gputimer.h"
+#include "diag5439.h" // (#6693 diag only)
 
 #include <rlgl.h>
 #include <chrono>
@@ -127,6 +128,7 @@ static void CpuMarkOnly(const char* name);
 static const bool gFine = [] { const char* e = getenv("RAYLIBGAME_GPU_FINE"); return e && e[0] && e[0] != '0'; }();
 static void GpuSegment(const char* name);
 void GpuTimer_Mark(const char* name) {
+    Diag5439::Lap(name); // (#6693 diag only)
     if (!enabled || cur < 0 || !open) return;
     if (slots[cur].used >= kMarks) return;
     CpuMarkOnly(name);
@@ -178,6 +180,7 @@ void GpuTimer_CpuFrameStart(bool reportSlow) {
 }
 
 void GpuTimer_CpuMark(const char* name) {
+    Diag5439::Lap(name); // (#6693 diag only)
     CpuMarkOnly(name);
     if (gFine) GpuSegment(name);
 }

@@ -6,9 +6,18 @@
 #pragma once
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
+#include <x86intrin.h>
 
 namespace Diag5439 {
+inline const bool kFine = getenv("RAYLIBGAME_DIAG_6693_FINE") != nullptr; // (#6693) per-call rdtsc timers in buildSection
+inline const bool kDiff = getenv("RAYLIBGAME_DIAG_6693_DIFF") != nullptr; // (#6693) triangle diff per section (spoils timings)
+// (#6693) buildSection buckets
+enum { bSetup, bCellSky, bRays, bAo, bSunShut, bVertex, bFaces, bSort, bUpload, bTeardown, bN };
+inline const char* kBucket[bN] = { "setup(free old,sky cache)", "cell sky", "sky rays", "corner AO", "sun-shut march", "vertex light lookup/avg", "faces clip/cull/emit", "glass sort/copy", "fill mesh buffers", "teardown(free temporaries)" };
 inline bool armed = false;   // placement done, recording frames
 inline bool active = false;  // inside a recorded frame (from first sim step to EndDrawing)
 inline bool done = false;    // summary printed, all dirty keys clear
@@ -32,6 +41,10 @@ struct Frame {
     double bsSky = 0, bsLoop = 0, bsSplit = 0, bsUpload = 0, bsOther = 0; // (#6693) buildSection phases
     long bsSections = 0, bsCells = 0, bsTris = 0, bsProbes = 0, bsHits = 0; // (#6693) buildSection counts
     std::vector<double> syncPerStep;
+    std::vector<std::pair<const char*, double>> laps; // (#6693) CPU time between GPU/CPU marks across the whole draw
+    double grApply = 0, grBase = 0, grPublish = 0, grSet = 0, grRemesh = 0; long grPlots = 0, grDelta = 0, grBases = 0;
+    double bs[bN] = {};
+    std::vector<std::string> secs;
 };
 inline std::vector<Frame> frames;
 inline Frame cur;
@@ -94,16 +107,26 @@ inline void SceneTailEnd() { if (active) cur.sceneTail += msSince(sceneMark2); }
 inline void SceneWaterBegin() { if (active) sceneMark2 = std::chrono::steady_clock::now(); }
 inline void SceneWaterEnd() { if (active) cur.sceneWater += msSince(sceneMark2); }
 inline void DrawSceneBegin() { if (active) sceneMark = std::chrono::steady_clock::now(); }
-inline void DrawSceneEnd() { if (active) { cur.drawScene += msSince(sceneMark); sceneMark = std::chrono::steady_clock::now(); } }
-inline void DrawPostEnd() { if (active) cur.drawPost += msSince(sceneMark); }
+inline std::chrono::steady_clock::time_point lapMark;
+inline void Lap(const char* name) {
+    if (!active) return;
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - lapMark).count();
+    lapMark = now;
+    for (auto& l : cur.laps) if (std::strcmp(l.first, name) == 0) { l.second += ms; return; }
+    cur.laps.push_back({ name, ms });
+}
+inline void DrawSceneEnd() { if (active) { Lap("(end of drawScene)"); cur.drawScene += msSince(sceneMark); sceneMark = std::chrono::steady_clock::now(); } }
+inline void DrawPostEnd() { if (active) { Lap("(post drawScene)"); cur.drawPost += msSince(sceneMark); } }
 inline void BsAdd(double sky, double loop, double split, double upload, double other, long sections, long cells, long tris, long probes, long hits) {
     if (!active) return;
     cur.bsSky += sky; cur.bsLoop += loop; cur.bsSplit += split; cur.bsUpload += upload; cur.bsOther += other;
     cur.bsSections += sections; cur.bsCells += cells; cur.bsTris += tris; cur.bsProbes += probes; cur.bsHits += hits;
 }
-inline void DrawBegin() { if (active) mark = std::chrono::steady_clock::now(); }
+inline void DrawBegin() { if (active) lapMark = mark = std::chrono::steady_clock::now(); }
 inline void DrawEnd() {
     if (!active) return;
+    Lap("(EndDrawing)");
     cur.draw = msSince(mark);
     cur.frame = msSince(frameStart);
     cur.rest = cur.frame - (cur.weather + cur.sync + cur.factoryRest + cur.fluids + cur.restStep) - cur.draw;
@@ -144,6 +167,16 @@ inline void PrintSummary() {
            runLabel, worst->drawScene, worst->sceneShadow, worst->sceneObjects, worst->sceneFoliage, worst->sceneTail, worst->sceneWater, worst->drawPost, worst->bsSky, worst->bsLoop, worst->bsSplit, worst->bsUpload, worst->bsOther,
            worst->bsSky + worst->bsLoop + worst->bsSplit + worst->bsUpload + worst->bsOther, worst->meshBuild,
            worst->bsSections, worst->bsCells, worst->bsTris, worst->bsProbes, worst->bsHits);
+    printf("diag6693 [%s]: worst frame %.2f draw %.2f; grass: apply %.2f (of it base build %.2f, %ld plots), publish %.2f, setBlockers %.2f, requestRemesh %.2f; plots published %ld, delta entries copied %ld\n",
+           runLabel, worst->frame, worst->draw, worst->grApply, worst->grBase, worst->grBases, worst->grPublish, worst->grSet, worst->grRemesh, worst->grPlots, worst->grDelta);
+    double bsSum = 0; for (int i = 0; i < bN; ++i) bsSum += worst->bs[i];
+    printf("diag6693 [%s]: buildSection %.2f = ", runLabel, worst->meshBuild);
+    for (int i = 0; i < bN; ++i) printf("%s %.2f; ", kBucket[i], worst->bs[i]);
+    printf("sum %.2f (fine=%d diff=%d)\n", bsSum, (int)kFine, (int)kDiff);
+    for (const auto& l : worst->secs) printf("diag6693 [%s]: %s\n", runLabel, l.c_str());
+    printf("diag6693 [%s]: draw laps (name = the mark ending the segment):", runLabel);
+    for (const auto& l : worst->laps) printf(" | %s %.2f", l.first, l.second);
+    printf("\n");
     armed = false; done = true;
 }
 } // namespace Diag5439

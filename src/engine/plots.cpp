@@ -1766,8 +1766,25 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     } buildTimer;
     ++Plot_Stats().sectionBuilds;
     const bool bsDiag = Diag5439::active; // (#6693 diag only)
-    const auto bsT0 = std::chrono::steady_clock::now();
     double bsSky = 0, bsSplit = 0, bsUpload = 0; long bsProbes = 0, bsHits = 0;
+    // (#6693 diag only) declared first, so destroyed after every temporary of this build: its dtor sees the teardown.
+    struct BsScope {
+        bool on;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        unsigned long long c0 = __rdtsc(), bodyEnd = 0;
+        unsigned long long tk[Diag5439::bN] = {};
+        ~BsScope() {
+            if (!on) return;
+            const unsigned long long c1 = __rdtsc();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const double f = c1 > c0 ? ms / (double)(c1 - c0) : 0.0;
+            if (bodyEnd) tk[Diag5439::bTeardown] = c1 - bodyEnd;
+            for (int i = 0; i < Diag5439::bN; ++i) Diag5439::cur.bs[i] += (double)tk[i] * f;
+        }
+    } bsc{ bsDiag };
+    const bool fine = bsDiag && Diag5439::kFine;
+    // Fine timers: inner buckets are subtracted from their parents below, so the buckets do not overlap.
+    auto tick = [fine]() -> unsigned long long { return fine ? __rdtsc() : 0ULL; };
     if (s.mesh.vaoId) UnloadMesh(s.mesh);
     if (s.glass.vaoId) UnloadMesh(s.glass);
     s.mesh = Mesh{};
@@ -1788,7 +1805,12 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     const Int3 lo = { key.x * kSectionCells, key.y * kSectionCells, key.z * kSectionCells };
     SectionSkyCells skyCells{ *this, { lo.x - SectionSkyCells::kReach, lo.y - SectionSkyCells::kReach, lo.z - SectionSkyCells::kReach } };
     const auto bsLoop0 = std::chrono::steady_clock::now(); // (#6693 diag only)
+    const unsigned long long cLoop0 = __rdtsc();
+    bsc.tk[Diag5439::bSetup] = cLoop0 - bsc.c0;
+    unsigned long long tVertex = 0; // whole pushSkyVerts, inner buckets included
+    unsigned long long tAoOut = 0;  // AO calls outside pushSkyVerts (the fan rotate)
     for (const Int3& c : sectionCells) {
+        const unsigned long long cs0 = tick();
         // Sky exposure of the cell (1 open, 0 buried ~10 m+): the terrain's own rule (materialSky's depth below
         // the original surface), from the cell centre. Parts underground took the full sky ambient (#216).
         float cellSky = 1.0f;
@@ -1797,6 +1819,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const float len = Vector3Length(centre);
             if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), cellSky);
         }
+        bsc.tk[Diag5439::bCellSky] += tick() - cs0;
         // Under a roof (#369): five rays from each face through the plot's own cells (up, and four tilted 45 degrees,
         // 0.5-12 m); building blocks stop them, glass and small parts let light by. The open share (the up ray counts
         // double) dims a room's walls and floor, black a few metres from a window or a door.
@@ -1861,7 +1884,9 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             if (it != vertexSky.end()) { if (bsDiag) ++bsHits; return it->second; }
             if (bsDiag) ++bsProbes;
             const auto p0 = std::chrono::steady_clock::now();
+            const unsigned long long r0 = tick();
             const float v = faceSky(p, n);
+            bsc.tk[Diag5439::bRays] += tick() - r0;
             if (bsDiag) bsSky += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
             return vertexSky[key] = v;
         };
@@ -1890,7 +1915,9 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
             const bool axis = !turn && fabsf(fabsf(n.x) + fabsf(n.y) + fabsf(n.z) - 1.0f) < 1e-3f; // an axis-aligned face on the grid
             const Vector3 t1 = fabsf(n.x) > 0.5f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 t2 = Vector3CrossProduct(n, t1);
+            const unsigned long long v0 = tick();
             const float sunY = sunPack(faceMid, n); // (#4881)
+            bsc.tk[Diag5439::bSunShut] += tick() - v0;
             for (size_t v = emitted; v < pos.size() / 3; ++v) {
                 const Vector3 vp = { lo.x + pos[3 * v] / kCellSize, lo.y + pos[3 * v + 1] / kCellSize, lo.z + pos[3 * v + 2] / kCellSize }; // (pos is in metres; the probes work in cells)
                 float fs = 0.0f;
@@ -1906,10 +1933,13 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                         }
                 }
                 fs = k > 0 ? fs / k : probeAt(faceMid, n);
+                const unsigned long long a0 = tick();
                 if (!turn) fs *= cornerAo(vp, faceMid, n); // (#933)
+                bsc.tk[Diag5439::bAo] += tick() - a0;
                 sky.push_back(1.0f - fs); sky.push_back(sunY);
             }
             emitted = pos.size() / 3;
+            tVertex += tick() - v0;
         };
         auto polyCentre = [](const std::vector<Vector3>& poly) { Vector3 m{}; for (const Vector3& v : poly) m = Vector3Add(m, v); return Vector3Scale(m, 1.0f / (float)poly.size()); };
         const Vector3 cellLo = { (float)c.x, (float)c.y, (float)c.z };
@@ -1946,7 +1976,9 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
                     // (#933) A quad's fan runs along the 0-2 diagonal; when the other pair of corners is the less occluded one,
                     // start the fan one corner on so the diagonal joins those (else the AO spreads into a wedge over the quad).
                     float ao[4];
+                    const unsigned long long a1 = tick();
                     for (int k = 0; k < 4; ++k) ao[k] = cornerAo(Vector3Add(cellLo, poly[k]), faceMid, kFaceN[f]);
+                    tAoOut += tick() - a1;
                     if (ao[1] + ao[3] > ao[0] + ao[2]) std::rotate(poly.begin(), poly.begin() + 1, poly.end());
                 }
                 EmitPoly(poly, fn, base, fc, pos, nrm, col);
@@ -1977,7 +2009,40 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
     const double bsLoopMs = bsDiag ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bsLoop0).count() - bsSky : 0; // (#6693)
-    if (pos.empty()) { if (bsDiag) Diag5439::BsAdd(bsSky, bsLoopMs, 0, 0, 0, 1, (long)sectionCells.size(), 0, bsProbes, bsHits); return; }
+    {
+        const unsigned long long loop = __rdtsc() - cLoop0;
+        // tVertex holds rays, sun-shut and vertex AO; what is left of the loop outside it is the faces.
+        const unsigned long long inner = bsc.tk[Diag5439::bRays] + bsc.tk[Diag5439::bSunShut] + bsc.tk[Diag5439::bAo];
+        if (fine) {
+            bsc.tk[Diag5439::bVertex] = tVertex > inner ? tVertex - inner : 0;
+            bsc.tk[Diag5439::bAo] += tAoOut;
+            bsc.tk[Diag5439::bFaces] = loop - tVertex - tAoOut - bsc.tk[Diag5439::bCellSky];
+        } else bsc.tk[Diag5439::bFaces] = loop; // coarse run: the whole cell loop in one bucket
+    }
+    if (bsDiag) { // one line per section built in a recorded frame
+        std::unordered_set<int> partIds;
+        for (const Int3& c : sectionCells) partIds.insert((int)cells.at(c).part);
+        std::string line = TextFormat("section %d,%d,%d: cells %zu, parts %zu, triangles %zu", key.x, key.y, key.z, sectionCells.size(), partIds.size(), pos.size() / 9);
+        if (Diag5439::kDiff) {
+            static std::map<const Section*, std::pair<std::vector<std::string>, std::vector<std::string>>> last;
+            std::vector<std::string> geo, full;
+            for (size_t t = 0; t < pos.size() / 9; ++t) {
+                std::string g((const char*)&pos[t * 9], 9 * sizeof(float));
+                std::string a = g;
+                a.append((const char*)&col[t * 12], 12);
+                a.append((const char*)&sky[t * 6], 6 * sizeof(float));
+                geo.push_back(g); full.push_back(a);
+            }
+            std::sort(geo.begin(), geo.end()); std::sort(full.begin(), full.end());
+            auto& prev = last[&s];
+            auto minus = [](const std::vector<std::string>& a, const std::vector<std::string>& b) { std::vector<std::string> o; std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(o)); return o.size(); };
+            line += TextFormat(", before %zu; geometry +%zu -%zu; with light/colour +%zu -%zu", prev.first.size(), minus(geo, prev.first), minus(prev.first, geo), minus(full, prev.second), minus(prev.second, full));
+            prev = { std::move(geo), std::move(full) };
+        }
+        Diag5439::cur.secs.push_back(line);
+    } else if (Diag5439::kDiff) Diag5439::cur.secs.clear();
+    const unsigned long long cUp0 = __rdtsc();
+    if (pos.empty()) { if (bsDiag) Diag5439::BsAdd(bsSky, bsLoopMs, 0, 0, 0, 1, (long)sectionCells.size(), 0, bsProbes, bsHits); bsc.bodyEnd = __rdtsc(); return; }
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
         if (p.empty() || !IsWindowReady()) return; // no window (a unit test): nothing to upload to
@@ -1998,6 +2063,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         const auto u0 = std::chrono::steady_clock::now();
         upload(s.mesh, pos, nrm, col, sky);
         if (bsDiag) { bsUpload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count(); Diag5439::BsAdd(bsSky, bsLoopMs, 0, bsUpload, 0, 1, (long)sectionCells.size(), (long)(pos.size() / 9), bsProbes, bsHits); }
+        bsc.bodyEnd = __rdtsc(); bsc.tk[Diag5439::bUpload] = bsc.bodyEnd - cUp0;
         return;
     }
     const auto sp0 = std::chrono::steady_clock::now(); // (#6693 diag only)
@@ -2018,8 +2084,11 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     }
     if (bsDiag) bsSplit = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sp0).count();
     const auto u0 = std::chrono::steady_clock::now();
+    const unsigned long long cUp1 = __rdtsc();
+    bsc.tk[Diag5439::bSort] = cUp1 - cUp0;
     upload(s.mesh, op, on, oc, os);
     upload(s.glass, gp, gn, gc, gs);
+    bsc.bodyEnd = __rdtsc(); bsc.tk[Diag5439::bUpload] = bsc.bodyEnd - cUp1;
     if (bsDiag) { bsUpload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count(); Diag5439::BsAdd(bsSky, bsLoopMs, bsSplit, bsUpload, 0, 1, (long)sectionCells.size(), (long)(pos.size() / 9), bsProbes, bsHits); }
 }
 
