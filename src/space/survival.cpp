@@ -1,7 +1,7 @@
 #include "survival.h"
 #include "../engine/factory.h"
 #include "uipalette.h"
-#include "uicues.h"
+#include "colourcues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test

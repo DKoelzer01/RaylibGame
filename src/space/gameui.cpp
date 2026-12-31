@@ -34,7 +34,7 @@
 #include "world.h"
 #include "ship.h"
 #include "uipalette.h"
-#include "uicues.h"
+#include "colourcues.h"
 
 #include "imgui.h"
 #include <string>

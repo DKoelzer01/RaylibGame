@@ -1,7 +1,7 @@
 #include "textsafe.h"
 #include "fluid.h"
 #include "uipalette.h"
-#include "uicues.h"
+#include "colourcues.h"
 #include "playerinput.h"
 #include "navigation.h"
 #include "mapfeatures.h"

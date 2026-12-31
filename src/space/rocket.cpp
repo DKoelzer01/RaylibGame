@@ -1,7 +1,7 @@
 #include "rocket.h"
 #include "contraption.h" // (#3839)
 #include "uipalette.h"
-#include "uicues.h"
+#include "colourcues.h"
 #include "netid.h"
 #include "playerinput.h"
 // The input of the current Rocket_Update (#312): its flight step and camera read it.

@@ -1,5 +1,5 @@
-#ifndef UICUES_H
-#define UICUES_H
+#ifndef COLOURCUES_H
+#define COLOURCUES_H
 
 #include <raylib.h>
 #include <array>
