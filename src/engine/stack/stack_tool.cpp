@@ -3760,6 +3760,7 @@ TEST(Stack, CarryWetStopsAtDryBank) {
     f.level(1, 2, 2000); f.ground(1, 2, 1000);
     f.ground(2, 2, 2500); f.ground(3, 2, 1000); f.ground(4, 2, 1000);
     f.run(true);
+    EXPECT_EQ(f.water[f.at(2, 2)], 2000);
     EXPECT_EQ(f.water[f.at(3, 2)], bakedfile::kNoLevel);
     EXPECT_EQ(f.water[f.at(4, 2)], bakedfile::kNoLevel);
 }
@@ -3787,10 +3788,11 @@ TEST(Stack, CarryWetWithoutBank) {
 }
 
 TEST(Stack, CarryWetShoreKeepsLevel) {
-    // The first dry node beside wet water still takes the level (the shore needs it).
+    // The first dry node beside wet water still takes the level (the shore needs it),
+    // even with its ground above the level.
     CarryFixture f(5);
     f.level(2, 2, 2000); f.ground(2, 2, 1000);
-    f.ground(3, 2, 1000);
+    f.ground(3, 2, 2500);
     f.run(true);
     EXPECT_EQ(f.water[f.at(3, 2)], 2000);
 }
