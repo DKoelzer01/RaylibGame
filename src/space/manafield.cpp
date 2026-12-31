@@ -238,7 +238,7 @@ ManaSample ManaField::density(Vector3 dir, const ManaEnv& env) const {
     nodesNear(dir, 3.0f * kNodeReach, nodes);
     float nodeGlow = 0.0f;
     for (const ManaNode& node : nodes) {
-        const float d = acosf(std::clamp(Vector3DotProduct(dir, node.dir), -1.0f, 1.0f)) * p.radius;
+        const float d = Mana_Angle(dir, node.dir) * p.radius;
         const float w = 1.5f * node.strength * expf(-(d / kNodeReach) * (d / kNodeReach));
         if (node.kind >= 0 && Mana_Kind(node.kind).slice) add(node.kind, w);
         add(kBase[node.a], 0.5f * w);

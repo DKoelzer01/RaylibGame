@@ -1,6 +1,6 @@
 """Tests for the merge bot's train and ancestor evidence (#2297). Run: python3 -m unittest tools/mergebot/test_mergebot.py
 (from the repo root; no network: `req` and `gql` are replaced)."""
-import os, sys, unittest
+import os, sys, tempfile, unittest
 
 os.environ.setdefault("GITHUB_MERGE_TOKEN", "test")
 sys.path.insert(0, os.path.dirname(os.path.abspath(globals().get("__file__", "."))))
@@ -189,6 +189,68 @@ class Train(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
 
+class StepTimeout(unittest.TestCase):
+    """(#5452) a step ended by its time limit is reported with what never ran, not as a likely flake."""
+    LIMIT = " -> FAIL: did not finish, its step's timeout ended it"
+    KILLED = ["step: scenarios-1.log" + LIMIT + " (ran 87 of 108 planned; 2 left RUNNING - killed mid-run by the step timeout; the rest never ran)",
+              "step: scenarios-2.log" + LIMIT + " (ran 40 of 197 planned; the rest never ran)"]
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN_REVERT = False, False
+        self.posted = []
+        self.saved = mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code
+        mb.board_post = lambda s, b, to="dewey": self.posted.append(b)
+        mb.ci_known_ok = lambda rid, base=None, pr=None: (False, [])
+        mb.pr_touches_code = lambda n: False
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        mb.board_post, mb.glob.glob, mb.ci_known_ok, mb.pr_touches_code = self.saved
+        self.dir.cleanup()
+
+    def judge(self, lines, green="green"):
+        """The notice for a red batch of two PRs without src/ changes whose saved fail_lines.txt holds `lines`."""
+        path = os.path.join(self.dir.name, "fail_lines.txt")
+        with open(path, "wb") as f:
+            f.write(b"".join(x if isinstance(x, bytes) else x.encode() + b"\n" for x in lines))
+        mb.glob.glob = lambda pattern: [path if pattern.endswith("fail_lines.txt") else self.dir.name]
+        commits = [{"sha": "m1", "parents": [{"sha": "green"}], "commit": {"message": "Merge pull request #11 from a/b"}},
+                   {"sha": "tip", "parents": [{"sha": "m1"}], "commit": {"message": "Merge pull request #12 from a/c"}}]
+        install(Fake([(("GET", "/compare/"), {"commits": commits})]))
+        mb.judge_batch("staging", run(2, "tip", conclusion="failure"), {"green": green} if green else {}, {"posted": []})
+        return self.posted[0]
+
+    def test_a_killed_step_reports_what_never_ran(self):
+        body = self.judge(self.KILLED)
+        self.assertIn("Timed out: scenarios-1.log: ran 87 of 108, 21 never ran; scenarios-2.log: ran 40 of 197, 157 never ran.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_killed_step_without_a_plan_says_the_count_is_unknown(self):
+        body = self.judge(["step: scenarios-pose.log" + self.LIMIT])
+        self.assertIn("Timed out: scenarios-pose.log: count of scenarios that never ran unknown.", body)
+        self.assertNotIn("flake", body)
+
+    def test_a_flake_is_still_called_a_flake(self):
+        body = self.judge(["scenario: audio/directions -> FAIL: still RUNNING when the job ended (hung: its step timed out or was cancelled)"])
+        self.assertIn("a flake is likelier", body)
+        self.assertNotIn("Timed out", body)
+
+    def test_a_normal_failure_with_a_split_character_has_no_timeout_note(self):
+        body = self.judge(["scenario: a/b -> FAIL: expected 1", b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertNotIn("Timed out", body)
+
+    def test_a_split_character_does_not_stop_the_real_ci_known_ok(self):
+        mb.ci_known_ok = self.saved[2]
+        for name, data in (("meta.json", b"{}"), ("known_failures.txt", b"# cut \xe2\x80\n")):
+            with open(os.path.join(self.dir.name, name), "wb") as f:
+                f.write(data)
+        body = self.judge([b"scenario: c/d -> FAIL: cut \xe2\x80\n"])
+        self.assertIn("is red with a new failure", body)
+
+    def test_no_green_baseline_still_reports_the_timeout(self):
+        self.assertIn("157 never ran", self.judge(self.KILLED, green=None))
+
+
 class EvidenceGuard(unittest.TestCase):
     """(#2542) auto-merge on a runner-evidence PR is turned off while its runner run is queued or running."""
     def guard(self, runs, labels=("ready", "runner-evidence")):
@@ -222,6 +284,150 @@ class EvidenceGuard(unittest.TestCase):
         f, pr = self.guard([run(1, "h", status="queued", conclusion=None)], labels=("ready",))
         self.assertEqual(f.calls, [])
         self.assertIsNotNone(pr["auto_merge"])
+
+
+class ManualCi(unittest.TestCase):
+    """(#5559) "CI ok (manual)" is not GitHub's required check: the bot holds the merge while it is red."""
+
+    def cycle(self, checks, auto_merge=None, labels=("ready",), refuse=False, head="h"):
+        """One cycle over one PR at `head`; commit h has these check runs (name, conclusion, started_at)."""
+        mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
+        self.posted = []
+        mb.board_post = lambda s, b, to="dewey": self.posted.append(s)
+        cr = [{"name": n, "conclusion": c, "status": "completed", "started_at": t} for n, c, t in checks]
+
+        def named(path, body):
+            want = path.split("check_name=")[1].split("&")[0]
+            want = want.replace("%20", " ").replace("%28", "(").replace("%29", ")")
+            return {"check_runs": [c for c in cr if c["name"] == want and "/commits/h/" in path]}
+
+        def unnamed(path, body):
+            return {"check_runs": cr if "/commits/h/" in path else []}
+
+        pr ={"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": False, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": head, "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "check_name="), named),
+                  (("GET", "/check-runs"), unnamed),(("GET", "/pulls/7"), {}),
+                  (("PUT", "/pulls/7/merge"), {}), (("GET", "/actions/workflows/selfhosted.yml/runs"), {"workflow_runs": []})])
+        install(f)
+        if refuse:  # GitHub refuses auto-merge when the required checks already passed
+            def gql(query, variables):
+                f.calls.append(("GQL", query[:40], variables))
+                raise RuntimeError("Pull request is in clean status")
+            mb.gql = gql
+        mb.cycle("MERGE", {"posted": [], "retargeted": []})
+        return f
+
+    GREEN = ("CI ok", "success", "1")
+    RED_MANUAL = ("CI ok (manual)", "failure", "2")
+
+    def test_red_manual_holds_a_green_pr(self):
+        for refuse in (False, True):
+            f = self.cycle([self.GREEN, self.RED_MANUAL], refuse=refuse)
+            self.assertEqual(f.made("GQL", "mutation") + f.made("PUT", "/merge"), [])
+            self.assertEqual(len(self.posted), 1)
+
+    def test_red_manual_turns_auto_merge_off(self):
+        f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"})
+        self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)  # (Fake.gql keeps 40 characters)
+
+    def test_red_manual_with_auto_merge_off_sends_no_mutation(self):
+        for auto_merge in ({}, None):
+            f = self.cycle([self.RED_MANUAL], auto_merge=auto_merge)
+            self.assertEqual(f.made("GQL", "mutation") + f.made("PUT", "/merge"), [])  # no disable, enable or merge
+
+    def test_a_pr_without_ready_is_left_alone(self):
+        f = self.cycle([self.RED_MANUAL], auto_merge={"merge_method": "MERGE"}, labels=())
+        self.assertEqual(f.made("GQL", "disablePullRequest") + f.made("GET", "check_name="), [])
+
+    def test_green_manual_without_a_pr_run_does_not_merge(self):
+        f = self.cycle([("CI ok (manual)", "success", "2")], refuse=True)
+        self.assertEqual(f.made("PUT", "/merge"), [])
+
+    def test_no_manual_run_merges_as_before(self):
+        f = self.cycle([self.GREEN], refuse=True)
+        self.assertEqual(len(f.made("PUT", "/pulls/7/merge")), 1)
+        self.assertEqual(self.posted, [])
+
+    def test_a_newer_green_manual_run_clears_the_red_one(self):
+        # GitHub lists the newest first
+        f = self.cycle([self.GREEN, ("CI ok (manual)", "success", "3"), self.RED_MANUAL])
+        self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)  # the enable mutation
+
+    def test_a_new_head_without_a_manual_run_is_not_held(self):
+        f = self.cycle([self.GREEN, self.RED_MANUAL], head="h2")
+        self.assertEqual(len(f.made("GQL", "PullRequestMergeMeth")), 1)
+        self.assertEqual(self.posted, [])
+
+
+class ReadyRemoved(unittest.TestCase):
+    """(#5983) removing `ready` turns off the auto-merge the bot turned on, and only that one."""
+    ON = {"merge_method": "MERGE"}
+
+    def setUp(self):
+        mb.DRY, mb.TRAIN, mb.BOARD_DB = False, False, "/nonexistent"
+
+    def cycle(self, state, auto_merge=None, labels=(), draft=False, fail=False):
+        pr = {"number": 7, "node_id": "N7", "title": "t", "html_url": "u", "draft": draft, "auto_merge": auto_merge,
+              "base": {"ref": "staging"}, "head": {"sha": "h", "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        f = Fake([(("GET", "/pulls?state=open"), [pr]), (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/7"), {})])
+        install(f)
+        if fail:
+            def gql(query, variables):
+                f.calls.append(("GQL", query[:40], variables))
+                raise RuntimeError("boom")
+            mb.gql = gql
+        mb.cycle("MERGE", state)
+        return f
+
+    @staticmethod
+    def state(*mine):
+        return {"posted": [], "retargeted": [], "automerged": list(mine)}
+
+    def test_turns_off_what_the_bot_turned_on(self):
+        state = {"posted": [], "retargeted": []}
+        self.cycle(state, labels=("ready",))
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual([c[2] for c in f.made("GQL", "disablePullRequest")], [{"id": "N7"}])
+        self.assertEqual(len(f.calls), 2)  # the list and the mutation
+        self.assertEqual(state["automerged"], [])
+
+    def test_leaves_what_a_person_turned_on(self):
+        for labels in ((), ("ready",)):
+            state = self.state()
+            f = self.cycle(state, auto_merge=self.ON, labels=labels)
+            self.assertEqual(f.made("GQL", "mutation"), [])
+            self.assertEqual(state["automerged"], [])
+
+    def test_keeps_it_while_ready_is_set(self):
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON, labels=("ready",))
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
+
+    def test_forgets_a_pr_whose_auto_merge_is_already_off(self):
+        state = self.state(7)
+        self.cycle(state)
+        self.assertEqual(state["automerged"], [])
+        f = self.cycle(state, auto_merge=self.ON)  # turned on again by hand
+        self.assertEqual(f.made("GQL", "mutation"), [])
+
+    def test_a_failed_disable_is_tried_again(self):
+        state = self.state(7)
+        self.cycle(state, auto_merge=self.ON, fail=True)
+        self.assertEqual(state["automerged"], [7])
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(len(f.made("GQL", "disablePullRequest")), 1)
+
+    def test_dry_run_sends_nothing_and_keeps_the_record(self):
+        mb.DRY = True
+        self.addCleanup(setattr, mb, "DRY", False)
+        state = self.state(7)
+        f = self.cycle(state, auto_merge=self.ON)
+        self.assertEqual(f.made("GQL", "mutation"), [])
+        self.assertEqual(state["automerged"], [7])
 
 
 class LabelMerged(unittest.TestCase):
@@ -278,6 +484,45 @@ class LabelMerged(unittest.TestCase):
         install(f)
         mb.label_merged({}, self.NOW)
         self.assertEqual(self.labelled(f), [])
+
+
+class Paging(unittest.TestCase):
+    """(#5323) the pulls lists are read past their first page."""
+    def setUp(self):
+        mb.DRY, mb.TRAIN = False, False
+        mb.BOARD_DB = "/nonexistent"
+
+    @staticmethod
+    def page(path):
+        return int(path.split("&page=")[1]) if "&page=" in path else 1
+
+    def test_a_ready_pr_on_page_2_of_the_open_list_is_handled_once(self):
+        def pr(n, labels=()):
+            return {"number": n, "node_id": "N%d" % n, "title": "t", "draft": False, "base": {"ref": "staging"},
+                    "head": {"sha": "s%d" % n, "ref": "b"}, "labels": [{"name": x} for x in labels]}
+        first = [pr(n) for n in range(300, 201, -1)] + [pr(201, ["ready"])]  # 100 entries
+        pages = {1: first, 2: [first[-1], pr(150), pr(149, ["ready"])]}  # 201 again: the list moved
+        f = Fake([(("GET", "/pulls?state=open"), lambda p, b: pages[self.page(p)]),
+                  (("GET", "/check-runs"), {"check_runs": []}),
+                  (("GET", "/pulls/"), {"mergeable_state": "clean"})])
+        install(f)
+        mb.cycle("MERGE", {"posted": [], "retargeted": []})
+        self.assertEqual([c[2]["id"] for c in f.calls if c[0] == "GQL"], ["N201", "N149"])
+        self.assertEqual(len(f.made("GET", "/pulls?state=open")), 2)
+
+    def test_the_closed_list_is_paged_until_2_days_back(self):
+        def pr(n, updated="2025-12-02T02:00:00Z", merged=None, body=""):
+            return {"number": n, "title": "t", "body": body, "merged_at": merged, "updated_at": updated}
+        pages = {1: [pr(n) for n in range(100, 130)],  # 30 closed without a merge
+                 2: [pr(n) for n in range(130, 158)] + [pr(158, merged="2025-12-02T01:00:00Z", body="Completes #5"),
+                                                         pr(159, updated="2025-11-20T01:00:00Z")]}
+        f = Fake([(("GET", "/pulls?state=closed"), lambda p, b: pages[self.page(p)] if "base=staging" in p else []),
+                  (("GET", "/issues/5"), {"state": "open", "labels": []}),
+                  (("POST", "/labels"), None)])
+        install(f)
+        mb.label_merged({}, LabelMerged.NOW)
+        self.assertEqual(len(f.made("POST", "/issues/5/labels")), 1)
+        self.assertEqual(len(f.made("GET", "base=staging")), 2)  # no page 3: page 2 ends 2 days back
 
 
 class PcStopRerun(unittest.TestCase):
@@ -427,6 +672,93 @@ class LaneOwner(unittest.TestCase):
             mb.DRY, mb.log = saved_dry, saved_log
         self.assertEqual(len(lines), 1)
         self.assertIn("coordinator-2", lines[0])
+
+
+class PushRed(unittest.TestCase):
+    def setUp(self):
+        self._saved = (mb.board_post, mb.task_lanes_for, mb.DRY)
+        mb.DRY = False
+        self.posted = []
+        mb.board_post = lambda s, b, to="dewey": self.posted.append((to, s, b))
+        mb.task_lanes_for = lambda n: []
+
+    def tearDown(self):
+        mb.board_post, mb.task_lanes_for, mb.DRY = self._saved
+
+    def fake(self, runs, jobs=None, prs=(), pr=None):
+        rules = [(("GET", "/actions/workflows/pr-checks.yml/runs"), {"workflow_runs": runs})]
+        if jobs is not None:
+            rules.append((("GET", "/actions/runs/"), {"jobs": jobs}))
+        if prs:
+            _commits, _parent = [], "green"
+            for _i, _n in enumerate(prs):
+                _sha = "red" if _i == len(prs) - 1 else "m%d" % _i
+                _commits.append({"sha": _sha, "parents": [{"sha": _parent}],
+                                 "commit": {"message": "Merge pull request #%s from x/y" % _n}})
+                _parent = _sha
+            rules.append((("GET", "/compare/"), {"commits": _commits}))
+ 
+        if pr is not None:
+            rules.append((("GET", "/pulls/"), pr))
+        return Fake(rules)
+
+    def test_failure_posts_once_to_lane_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        jobs = [{"name": "Windows", "conclusion": "failure"}, {"name": "static", "conclusion": "timed_out"},
+                {"name": "CI ok", "conclusion": "success"}]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs, prs=[11], pr=pr)
+        install(f)
+        st = {"posted": []}
+        mb.push_red(st)
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+        self.assertIn("Windows, static", self.posted[0][1])
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_cancelled_newest_skipped_older_red_posts(self):
+        runs = [run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z"),
+                run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11], pr=pr)
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["coordinator-2", "planner"])
+
+    def test_only_cancelled_does_nothing(self):
+        f = self.fake([run(3, "new", status="completed", conclusion="cancelled", created="2026-11-29T03:00:00Z")])
+        install(f)
+        st = {"posted": ["pushred:staging:Windows"]}
+        mb.push_red(st)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(st["posted"], ["pushred:staging:Windows"])
+
+    def test_success_clears_signature(self):
+        f = self.fake([run(1, "green", conclusion="success")])
+        install(f)
+        st = {"posted": ["pushred:staging:Windows", "other"]}
+        mb.push_red(st)
+        self.assertEqual(st["pushred"], {"green": "green"})
+        self.assertEqual(st["posted"], ["other"])
+        f2 = self.fake([run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z")],
+                       jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11],
+                       pr={"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"})
+        install(f2)
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+
+    def test_multiple_prs_go_to_dewey_and_planner(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        f = self.fake(runs, jobs=[{"name": "Windows", "conclusion": "failure"}], prs=[11, 12], pr=pr)
+        install(f)
+        mb.push_red({"posted": []})
+        self.assertEqual([p[0] for p in self.posted], ["dewey", "planner"])
+        self.assertIn("#11", self.posted[0][2])
+        self.assertIn("#12", self.posted[0][2])
 
 
 if __name__ == "__main__":

@@ -15,6 +15,10 @@ foreach ($c in @(@('src/x.cpp', 'src'), @('tests/scenarios/a.cpp', 'tests'), @('
 foreach ($k in 'failed-twice', 'visual-loop', 'big-refactor', 'protocol-save', 'server-down', 'one-line', 'hook-tests', 'merge-join') { Check "kw $k" (Test-EditGuardException $k) $true }
 Check 'kw because-i-want' (Test-EditGuardException 'because-i-want') $false
 Check 'kw empty' (Test-EditGuardException '') $false
+Check 'claude-only one second before' (Test-EditGuardException 'claude-only' 1798131599) $true
+Check 'claude-only at end' (Test-EditGuardException 'claude-only' 1798131600) $false
+Check 'claude-only after' (Test-EditGuardException 'claude-only' 1798131601) $false
+Check 'no marker before end' (Test-EditGuardException '' 1798131599) $false
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("edit-guard-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $root = Join-Path $tmp 'repo'; $loose = Join-Path $tmp 'loose'; $other = Join-Path $tmp 'other'

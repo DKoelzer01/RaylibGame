@@ -8,11 +8,12 @@ sources: [src/engine/factory.cpp:AdvanceSummary, src/engine/factory.cpp:CapOf, "
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 coordinator-15
 status: reviewed
 ---
 A far plot in Summary mode makes at most what the same plot would make stepped tick by tick, and not much less. It
-rounds down, and each recipe is capped by the crafts counted while measuring (`CapOf`, saved as `cap` and `ecap`).
+rounds down, and each machine's recipe is capped at its crafts per 60 s: the higher of the measuring window's and, after 30 s or
+more near, the last 30-60 s near (`CapOf`, `SetNear`, `UpdateMode`; saved as `cap`, a generator's EU cap as `ecap`).
 
 **Guards:** `Factory.TheSummaryNeverMakesMoreThanTheFullSimAndNotMuchLess`,
 `Factory.TheSummaryNeverMakesMoreThanTheFullSimWithLongCrafts`, `Factory.LeavingNearAtAnyTimeKeepsTheNearCaps`,

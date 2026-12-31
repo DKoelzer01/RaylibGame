@@ -84,9 +84,12 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
    - Hooks: `Cache_Open` (a `CacheGear` out-param: the opener's id and combat level in, the copies out; the callers add them as
      instances after their inventory deltas) and `Kill` (animals.cpp) with its server path through `CreditKill`. Gear that
      doesn't fit is dropped at the player. Joined players need no protocol change: their inventory journal sends the instances.
-   - Per player today: a cache opens once per world, so the OPENER gets the roll (seeded by their id); a creature's gear goes to
-     the player who lands the killing blow (or a pile for a creature-on-creature kill). Gear for every contributor and a chest
-     that each player can open once (per-player opened state) are not built; filed as follow-ups.
+   - Per player (#3421): a cache still opens once per world (shared non-gear loot goes to the opener). On opening, every
+     living player within 24 m (`kCacheShareRadius`, GUESS) rolls their own gear, seeded by their id at their combat level,
+     with the opener's team tier; the host delivers it (full bag: at their feet). A creature keeps the damage each player
+     dealt (runtime only, host side, never saved; an effect's damage counts for the last hitter). On death the killing
+     blow's player rolls as before, and every other player who dealt at least 10% of the species' health
+     (`kGearContribShare`, GUESS) rolls their own. A creature felled by another creature gives those rolls too.
    - Ownership (#3474): an animal remembers its last hitter (`hitSession`, or `hitLocal` for the host's own player). A death by
      burn, bleed or poison goes through `KillBy`: a joined hitter's drops and gear reach `gAnimalKillCredit` (the host's
      `CreditKill`, rolled at that player's combat level), as a swing's do. A Volatile blast carries the volatile's hitter, so
@@ -130,6 +133,11 @@ and random affixes, are salvaged, reforged and socketed. Gear stays tier-gated, 
 6. DONE in the slice-6 PR (#3356): `crit_chance` and `crit_dmg` are live rows (weapon and ranged kinds; the ranges were already in the table, all GUESS). One roll per hit where the hit event is built (`Crit_Roll`, combat.cpp: the local melee sweep, the host's `Weapon_HitEvent`, `ShotDamage`), from a shared LCG reseeded by `Animals_Reset` (`Crit_Seed`), so a server's crits repeat for a world and hit sequence; a 0% weapon never advances it. A crit multiplies `amount` and `extraAmount` by x1.5 + `crit_dmg` (GUESS base), sets `DamageEvent::crit` and leaves poise alone; knives and daggers have a base 5% chance (`kKnifeBaseCrit`, GUESS) on top of the affix. The floating numbers draw a crit bold and large from that flag; a heavy hit is not drawn differently (it never was). A joined client predicts its own number without the crit: the server rolls it (typed numbers over the net: #3391).
 7. Later: uniques and sets.
 7. Later: uniques and sets.
+
+## Built: spell focus affixes (#3675)
+Wand, staff and scepter are gear kind `focus`. An inscribed copy takes a bench affix (`focus_delay` or `focus_recharge`,
+shorter waits between casts and after the last slot) like any plain item; the book stays on the copy. A plain (never
+inscribed) focus has no record and is not offered. No sockets, no loot drops yet. All numbers GUESS.
 
 ## Open questions
 - Affix numbers: tune after a combat sim against creature tiers and the 1.5-tier curve.

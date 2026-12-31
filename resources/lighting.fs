@@ -6,13 +6,15 @@ in vec2 fragTexCoord2;   // chunks: material weights 6-7 (grass, snow)
 in vec4 fragColor;
 in vec3 fragNormal;     // world space
 in vec3 fragTexPos;     // body-aligned, wrapped to the texture repeat (texturing)
+in vec3 fragTexPosFar;  // (#5718) unfolded position for the coarse layer (whole repeats over the wrap period)
 in vec3 fragLocalNormal;
 in vec3 fragChunkPos;   // chunk-local (overlap clipping)
 centroid in float fragSky;       // 1 = open to the sky, 0 = buried (caves, deep pits); centroid: #402
 centroid in float fragOcclusion; // short-range ambient occlusion (#132): 0 open .. 1 enclosed
+centroid in float fragUnder;     // (#4881) 1: over 2 m under the original surface or a built roof
 in vec2 fragCanopy;     // planets: forest canopy cover and latitude (painted in beyond the real trees)
 flat in float fragClimate; // the packed climate, per triangle (#254: interpolated, it striped the biome tints)
-in float fragOreKind;   // planets: which ore, (1 + kind) / 256 (0 none)
+flat in float fragOreKind; // planets: which ore, (1 + kind) / 256 (0 none); flat: decoded as an integer (#5242)
 // (#1466) The ore table (ores.txt, Ores_ShaderTable): each kind's mineral colour and pattern (0-5, the ore block below).
 const int kOres = 64;   // ores.h kOresMax
 uniform vec3 oreColour[kOres];
@@ -41,7 +43,8 @@ flat in float fragLodFade;   // #243: 0 none; (0, 1) fading in; (-1, 0) fading o
 flat in uint fragMatIds;       // #480 (arena): the triangle's three material ids, 8 bits each (fragColor.xyz: their barycentrics)
 uniform mat4 matModel;          // body-local -> world (DrawMesh, or the arena flush: all chunks of a body share the rotation)
 uniform float texScale;            // world units -> texture repeats
-uniform float time;                // s (the game clock mod 3600; #1591: the lava crust's pulse)
+uniform float texFarFactor;        // (#5718) tpFar's scale: whole repeats over the long wrap period
+uniform float time;                // s (the game clock mod kSinClockPeriod; #1591: the lava crust's pulse)
 uniform int arenaDraw;             // 1: a terrain arena multi-draw (lighting.vs; #480: the triangle's palette slots)
 
 #define MAX_LIGHTS          4
@@ -217,7 +220,14 @@ vec3 biomeTint(int material, float temp, float moist)
 }
 
 // Smooth value noise in [0, 1] (macro variation of the terrain colour).
-float hash3(vec3 p) { p = mod(p, 289.0); return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); } // mod: sin() of huge arguments bands
+// (#6038) An integer hash, the same on every GPU. Callers pass whole numbers; + 0.5 keeps mod's rounding off the cell edges.
+float hash3(vec3 p)
+{
+    uvec3 c = uvec3(ivec3(mod(p + 0.5, 289.0)));
+    uint h = c.x * 73856093u ^ c.y * 19349663u ^ c.z * 83492791u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float vnoise(vec3 p)
 {
     vec3 i = floor(p), f = fract(p);
@@ -258,7 +268,7 @@ void main()
     // (#1610 item 4) Past farCheapFrom (m; 0 off; the Low/Medium presets set 150, #1924): one fetch per material (the
     // dominant axis) and one blend-noise octave.
     bool cheapFar = farCheapFrom > 0.0 && length(viewPos - fragPosition) > farCheapFrom;
-    Triplanar tpFar = makeTriplanar(fragTexPos * 0.21 + vec3(17.3, 5.1, 9.7), localNormal);
+    Triplanar tpFar = makeTriplanar(fragTexPosFar * texFarFactor + vec3(17.3, 5.1, 9.7), localNormal);
 
     // The base rock / roughness maps feed the asteroid and fantasy palettes; the planet palette takes
     // its colours from the texture layers instead, so it skips these six fetches.
@@ -467,7 +477,7 @@ void main()
             vec3 crowns = cl ? mix(mix(temperate, dry, smoothstep(0.5, 0.25, cm) * smoothstep(12.0, 22.0, ct)), cold, smoothstep(8.0, 0.0, ct)) : temperate;
             vec2 crown = floor(fragTexPos.xz / 5.0); // ~5 m dapple, like the prism crowns
             if (cl) crowns = biomeClimate(crowns, temperate) * biomeLeaf(biomeIdOf(fragClimate)); // #2032: as the trees
-            crowns *= 0.75 + 0.5 * fract(sin(dot(crown, vec2(12.9898, 78.233))) * 43758.5453);
+            crowns *= 0.75 + 0.5 * hash3(vec3(crown, 7.0));
             albedo = mix(albedo, crowns * (farForest > 0.5 ? 0.32 : 0.5), c); // crowns in their own shade read darker than open grass
             r = mix(r, 0.95, c);
         }
@@ -512,6 +522,9 @@ void main()
             // the occluding rock lies beyond the shadow map), and the planet itself (the night side,
             // at any distance): no sun if the ray toward it enters the occluder sphere, or starts inside.
             shadow = shadowFactor(fragPosition, geomNormal, l) * fragSky;
+            // (#4881) Minimal: cave mouths (sky <= ~0.6) and whatever is under a built roof or the original surface (caves,
+            // pits, shafts, however open: fragUnder) stay dark. Corner occlusion does not gate the sun.
+            shadow *= sunGate(fragSky, 0.55, 0.85) * sunGate(1.0 - fragUnder, 0.0, 1.0);
             if (sunOccluder.w > 0.0) {
                 vec3 oc = fragPosition - sunOccluder.xyz;
                 float b = dot(oc, l), c = dot(oc, oc) - sunOccluder.w * sunOccluder.w;

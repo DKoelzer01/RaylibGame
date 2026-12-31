@@ -427,6 +427,13 @@ void Cockpit(Canvas& cv, C3 c) {
     cv.paint(Poly({ { 32, 18 }, { 42, 38 }, { 22, 38 } }), Lin({ 0.3f, 0.6f, 0.9f }), 1.0f);
     cv.shine(29, 28, 2, 4, 0.6f);
 }
+void LaunchPadIcon(Canvas& cv, C3 c) { // (#4326) a flat slab seen from above: hazard rim, flame plate
+    cv.paint(Poly({ { 6, 34 }, { 32, 48 }, { 32, 56 }, { 6, 42 } }), Flat(c * 0.75f), 1.2f);
+    cv.paint(Poly({ { 32, 48 }, { 58, 34 }, { 58, 42 }, { 32, 56 } }), Flat(c * 0.55f), 1.2f);
+    cv.paint(Poly({ { 6, 34 }, { 32, 20 }, { 58, 34 }, { 32, 48 } }), Flat(kGold), 1.2f);
+    cv.paint(Poly({ { 12, 34 }, { 32, 23.5f }, { 52, 34 }, { 32, 44.5f } }), Lin(c * 1.1f), 0.6f);
+    cv.paint(Ellipse(32, 34, 8, 4.5f), Flat(kDark), 0.6f);
+}
 void Capsule3(Canvas& cv, C3 c) {
     cv.paint(Poly({ { 22, 12 }, { 42, 12 }, { 54, 50 }, { 10, 50 } }), Round(c, 26, 26, 30));
     cv.paint(Box(32, 52, 22, 4, 2), Lin(kDark * 1.5f));
@@ -574,6 +581,14 @@ void Conveyor(Canvas& cv, C3 c) {
     cv.paint(Box(32, 36, 26, 9, 8), Lin(c));
     for (int i = 0; i < 4; ++i) cv.paint(Circle(13.0f + i * 12.7f, 36, 3.5f), Flat(kSteel), 0.6f);
     Symbol(cv, Sym::Arrow, 32, 18, 8, { 0.95f, 0.8f, 0.2f });
+}
+// (#1695) The item "tube": a horizontal tube segment, darker end collars, the gold item packet inside.
+void ItemTube(Canvas& cv, C3 c) {
+    cv.paint(Capsule(12, 32, 52, 32, 9), Round(c, 32, 32, 12));
+    cv.paint(Box(12, 32, 2.5f, 11), Lin(c * 0.75f));
+    cv.paint(Box(52, 32, 2.5f, 11), Lin(c * 0.75f));
+    cv.paint(Box(32, 32, 5, 4, 1), Flat(kGold)); // the item packet inside the tube
+    cv.shine(20, 26, 3, 1.6f, 0.5f);
 }
 void Pipe(Canvas& cv, C3 c, bool outlet) {
     cv.paint(Union(Capsule(8, 22, 40, 22, 7), Capsule(40, 22, 40, 50, 7)), Round(c, 30, 20, 30));
@@ -735,8 +750,10 @@ void PaintItem(Canvas& cv, const ItemDef& d, bool inscribed = false) {
     if (id == "feather") { Feather(cv, c); return; }
     if (id == "cloth") { Cloth(cv, c); return; }
     if (id == "vacuum_tube") { Tube(cv, c); return; }
+    if (id == "tube") { ItemTube(cv, c); return; }
     if (id == "conveyor") { Conveyor(cv, c); return; }
     if (id == "pipe" || id == "water_outlet") { Pipe(cv, c, id == "water_outlet"); return; }
+    if (id == "launch_pad") { LaunchPadIcon(cv, c); return; } // (#4326)
     if (id == "rocket_engine") { RocketEngine(cv, c); return; }
     if (id == "fuel_tank") { Tank(cv, c); return; }
     if (id == "cockpit") { Cockpit(cv, c); return; }
@@ -877,3 +894,16 @@ bool ItemIcons_SaveSheet(const char* path) {
     UnloadImage(sheet);
     return ok;
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(ItemIcons, TubeItemPaintsATubeIconNotALump) {
+    ItemDef tube; tube.id = "tube"; tube.color = { 150, 150, 160, 255 };
+    ItemDef other; other.id = "zz_not_an_item"; other.color = { 150, 150, 160, 255 };
+    Canvas a, b;
+    PaintItem(a, tube);
+    PaintItem(b, other);
+    EXPECT_NE(a.px, b.px) << "the tube item must not fall through to the Lump fallback";
+}
+#endif

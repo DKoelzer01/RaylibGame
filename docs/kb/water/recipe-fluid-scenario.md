@@ -30,11 +30,12 @@ Model to copy: `tests/scenarios/fluid_lava_spread.cpp` (about 50 lines). A new f
    `GetLedger()`. `WaterAt` / `FluidAt` are the published, gameplay view. For volume accounting set
    `RAYLIBGAME_FLUID_NOEVAP=1` in `s.env`, or drying eats the films.
 7. **Assert with margins:** `c.near(what, value, want, tol)`, `c.gt`, `c.lt`; `c.metric` and `c.note` for readouts.
-   Put the measured values in a comment beside the limits (seed, GPU or CPU).
+   Put the measured values in a comment beside the limits (seed, env switches).
 8. **Show it:** `c.camera(eye, target, up)` on what is tested, outside the terrain.
-9. **Twins:** a `-cpu` variant with `s.env = { { "FLUID_CPU", "1" } }` when the kernel is what is tested.
+9. **Twins:** the `-cpu` variants are named variants of the same CPU scenario (`FLUID_CPU` is gone with the GPU
+   sim, #4907); add one only when the variant differs in build arguments, not in env.
 10. **Timing checks** (`timingLt`) are judged on this PC only; the runner sets `RAYLIBGAME_TIMING_GATES=0`.
 
 Do not: turn lockstep off unless the test is about play-mode behaviour (then tag it `local`: it cannot run on the
-runner or be a parity scenario); assert an exact volume with lava beside water
-(`water.gotcha-crust-lava-wall-clock`); add a `--test-*` flag (new tests are scenarios).
+runner (parity scenarios are gone, #4907); assert an exact volume with lava beside water
+(`fluid/lava-water` asserts loose bounds); add a `--test-*` flag (new tests are scenarios).

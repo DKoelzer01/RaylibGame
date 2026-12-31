@@ -304,7 +304,22 @@ TEST(VoicePlaybackSource, RestartedStreamIsAccepted) {
     EXPECT_FLOAT_EQ(1.0f, g_sink.first); // delivered, not dropped
 }
 
+TEST(VoicePlaybackSourceHeader, DeclaresPlaybackSource) {
+    EXPECT_EQ(8, kVoiceMaxPlayers);
+    EXPECT_FLOAT_EQ(0.02f, kVoiceFrameSeconds);
+    VoicePlaybackSource src;
+    EXPECT_NE(nullptr, (const void*)&src);
+}
+
+// The shared source outlives each test: empty it so results do not depend on test order.
+void ResetShared() {
+    for (int id = 0; id < kVoiceMaxPlayers; ++id) VoicePlayback_ResetPlayer(id);
+    VoicePlayback_SetDecoder(nullptr);
+    VoicePlayback_SetSink(nullptr);
+}
+
 TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
+    ResetShared();
     g_sink = SinkRec{};
     VoicePlayback_SetDecoder(FakeDecode);
     VoicePlayback_SetSink(FakeSink);
@@ -313,6 +328,7 @@ TEST(VoicePlaybackSource, FreeApiUsesSharedSource) {
     VoicePlayback_Update(kVoiceFrameSeconds, DVec3{}, FakePos);
     EXPECT_EQ(1, g_sink.count);
     EXPECT_EQ(2, g_sink.playerId);
+    ResetShared();
 }
 
 } // namespace

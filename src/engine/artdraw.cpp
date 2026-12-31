@@ -5,6 +5,7 @@
 #include "glcaps.h"
 #include "gpumem.h"
 #include "instancebatch.h"
+#include "profiler.h"
 #include "scene.h"
 
 #include "external/glad.h"
@@ -12,6 +13,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <unordered_map>
 #include <vector>
 
@@ -31,6 +33,7 @@ struct Inst {
     std::shared_ptr<const art::ArtModel> model;
     Matrix toRender;
     ArtTint tint;
+    float sunShut = 0.0f;          // (#4881) Scene_SunShutAt, lit pass
     int globalBase = -1;           // posed: its node globals in globalPool; -1: the rest pose's (GpuModel::restGlobals)
     std::vector<int> skinBase;     // per skin, its first joint matrix in jointPool
 };
@@ -46,6 +49,18 @@ struct Batch {
     void release() { clear(); if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; } }
 };
 Batch queued, now;
+// (#4846) Instanced drawing. Instances of one model with one tint share a draw per node primitive (the depth pass reads no
+// tint: one model, one draw). What differs between them goes in art.vs's Instances block, read at instBase + gl_InstanceID.
+struct DrawRec { Matrix model; int jointBase; float sunShut; int pad[2]; };
+static_assert(sizeof(DrawRec) == 80, "art.vs Instances: std430 stride");
+static_assert(sizeof(ArtTint) == 84, "ArtTint is compared by memcmp: no padding");
+struct Group { const Inst* first; GpuModel* g; std::vector<const Inst*> members; };
+struct Run { int group, mesh, base, count; bool mirrored; };
+std::vector<Group> groups; // scratch, kept for their capacity
+std::vector<Run> runs;
+std::vector<DrawRec> records;
+unsigned recordSsbo = 0;
+constexpr int kInstanceBinding = 25; // art.vs's Instances block (splat_fx's Sparks share 25: both bind before each use)
 constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
 // art.vs: layout(std430, binding = 20, row_major) buffer Joints { mat4 joints[]; }: jointPool (a vector of raylib Matrix) is uploaded whole, so one Matrix must be one mat4 (16 floats, 64 B, no padding).
 static_assert(sizeof(Matrix) == 64 && sizeof(Matrix) == 16 * sizeof(float), "art.vs Joints: Matrix is the mat4 stride");
@@ -155,15 +170,58 @@ void BindTexture(int unit, unsigned id) {
     glBindTexture(GL_TEXTURE_2D, id);
 }
 
+// The culled instances of `b` into `groups`, and each group's node transforms into `records` with one `runs` entry per
+// draw (mirrored transforms apart: they flip the front face). Returns the instances drawn.
+int BuildRuns(Batch& b, const Frustum& f, bool withMaterial) {
+    size_t used = 0;
+    int drawn = 0;
+    for (const Inst& in : b.insts) {
+        GpuModel* g = Gpu(in.model);
+        if (!Visible(f, *g, in.toRender)) continue;
+        ++drawn;
+        size_t k = 0;
+        while (k < used && !(groups[k].g == g && (!withMaterial || std::memcmp(&groups[k].first->tint, &in.tint, sizeof(ArtTint)) == 0))) ++k;
+        if (k == used) {
+            if (used == groups.size()) groups.emplace_back();
+            groups[used].first = &in; groups[used].g = g; groups[used].members.clear();
+            ++used;
+        }
+        groups[k].members.push_back(&in);
+    }
+    runs.clear(); records.clear();
+    for (size_t k = 0; k < used; ++k) {
+        const Group& gr = groups[k];
+        const art::ArtModel& m = *gr.first->model;
+        for (size_t ni = 0; ni < m.nodes.size(); ++ni) {
+            const art::Node& node = m.nodes[ni];
+            if (node.mesh < 0) continue;
+            for (const bool mirrored : { false, true }) {
+                const int base = (int)records.size();
+                for (const Inst* in : gr.members) {
+                    // A skinned mesh ignores its node's transform (glTF): its joints place it. Other meshes follow their
+                    // node, posed when the instance is (a sword on a hand bone).
+                    const bool skinned = node.skin >= 0 && node.skin < (int)in->skinBase.size();
+                    const Matrix* globals = in->globalBase >= 0 ? &b.globalPool[in->globalBase] : gr.g->restGlobals.data();
+                    const Matrix model = node.skin >= 0 ? in->toRender : MatrixMultiply(globals[ni], in->toRender);
+                    if ((Det3(model) < 0.0f) != mirrored) continue;
+                    records.push_back({ model, skinned ? in->skinBase[node.skin] : -1, in->sunShut, {} });
+                }
+                if ((int)records.size() > base) runs.push_back({ (int)k, node.mesh, base, (int)records.size() - base, mirrored });
+            }
+        }
+    }
+    return drawn;
+}
+
 // Every instance of `b` with `sh` (lit or depth). withMaterial: the material's uniforms and textures. flatLight >= 0: the
 // viewmodel's flat light factor instead of the world lighting (art.fs).
 int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, float flatLight = -1.0f) {
     const Frustum f = Frustum::fromViewProj(viewProj);
-    const int locModel = GetShaderLocation(sh, "matModel");
+    const int locInstBase = GetShaderLocation(sh, "instBase");
     rlSetUniformMatrix(GetShaderLocation(sh, "matViewProj"), viewProj);
     const int locBase = GetShaderLocation(sh, "baseColor"), locEmissive = GetShaderLocation(sh, "emissive");
     const int locMR = GetShaderLocation(sh, "metalRough"), locMaps = GetShaderLocation(sh, "maps");
-    const int locCutoff = GetShaderLocation(sh, "alphaCutoff"), locJointBase = GetShaderLocation(sh, "jointBase");
+    const int locCutoff = GetShaderLocation(sh, "alphaCutoff");
     { const int loc = GetShaderLocation(sh, "flatLight"); if (loc >= 0) glUniform1f(loc, flatLight); } // uniforms persist: set every call
     if (!b.jointsUploaded && !b.jointPool.empty()) {
         if (!b.jointSsbo) glGenBuffers(1, &b.jointSsbo);
@@ -179,63 +237,64 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
         for (int k = 0; k < 4; ++k) { const int loc = GetShaderLocation(sh, names[k]); if (loc >= 0) glUniform1i(loc, units[k]); }
     }
     const art::Material plain;
-    int drawn = 0;
-    for (const Inst& in : b.insts) {
-        GpuModel& g = *Gpu(in.model);
-        if (!Visible(f, g, in.toRender)) continue;
-        ++drawn;
+    const int drawn = BuildRuns(b, f, withMaterial);
+    int primDraws = 0;
+    if (!records.empty()) {
+        if (!recordSsbo) glGenBuffers(1, &recordSsbo);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, recordSsbo);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(records.size() * sizeof(DrawRec)), records.data(), GL_STREAM_DRAW);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kInstanceBinding, recordSsbo);
+    }
+    for (const Run& run : runs) {
+        const GpuModel& g = *groups[run.group].g;
+        const Inst& in = *groups[run.group].first; // the group's model and tint
         const art::ArtModel& m = *in.model;
-        for (size_t ni = 0; ni < m.nodes.size(); ++ni) {
-            const art::Node& node = m.nodes[ni];
-            if (node.mesh < 0) continue;
-            // A skinned mesh ignores its node's transform (glTF): its joints place it. Other meshes follow their node, posed
-            // when the instance is (a sword on a hand bone).
-            const bool skinned = node.skin >= 0 && node.skin < (int)in.skinBase.size();
-            const Matrix* globals = in.globalBase >= 0 ? &b.globalPool[in.globalBase] : g.restGlobals.data();
-            const Matrix model = node.skin >= 0 ? in.toRender : MatrixMultiply(globals[ni], in.toRender);
-            rlSetUniformMatrix(locModel, model);
-            glUniform1i(locJointBase, skinned ? in.skinBase[node.skin] : -1);
-            const bool mirrored = Det3(model) < 0.0f;
-            for (const GpuPrim& p : g.meshes[node.mesh]) {
-                const art::Material& mat = p.material >= 0 && p.material < (int)m.materials.size() ? m.materials[p.material] : plain;
-                auto tex = [&](int image) { return image >= 0 && image < (int)g.textures.size() ? g.textures[image] : 0u; };
-                const unsigned tb = tex(mat.baseColorImage), tn = tex(mat.normalImage), tm = tex(mat.metalRoughImage), te = tex(mat.emissiveImage);
-                const float cutoff = mat.alpha == art::Material::Alpha::Opaque ? -1.0f : mat.alphaCutoff; // Blend draws as Mask for now
-                glUniform1f(locCutoff, cutoff);
-                if (const float* t = in.tint.rgbFor(p.material))
-                    glUniform4f(locBase, mat.baseColor[0] * t[0], mat.baseColor[1] * t[1], mat.baseColor[2] * t[2], mat.baseColor[3]);
-                else
-                    glUniform4fv(locBase, 1, mat.baseColor);
-                if (tb) BindTexture(kUnitBase, tb);
-                if (withMaterial) {
-                    const float* ec = p.material >= 0 && p.material == in.tint.glowMaterial ? in.tint.glowRgb : mat.emissive; // (#2773)
-                    const float es = mat.emissiveStrength * in.tint.emissive;
-                    const float em[3] = { ec[0] * es, ec[1] * es, ec[2] * es };
-                    glUniform3fv(locEmissive, 1, em);
-                    glUniform2f(locMR, mat.metallic, mat.roughness);
-                    glUniform4f(locMaps, tb ? 1.0f : 0.0f, tn ? 1.0f : 0.0f, tm ? 1.0f : 0.0f, te ? 1.0f : 0.0f);
-                    if (tn) BindTexture(kUnitNormal, tn);
-                    if (tm) BindTexture(kUnitMetalRough, tm);
-                    if (te) BindTexture(kUnitEmissive, te);
-                } else {
-                    glUniform4f(locMaps, tb ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-                }
-                if (mat.doubleSided) glDisable(GL_CULL_FACE);
-                else { glEnable(GL_CULL_FACE); glFrontFace(mirrored ? GL_CW : GL_CCW); }
-                glBindVertexArray(p.vao);
-                glDrawElements(GL_TRIANGLES, p.indexCount, GL_UNSIGNED_INT, nullptr);
+        glUniform1i(locInstBase, run.base);
+        for (const GpuPrim& p : g.meshes[run.mesh]) {
+            const art::Material& mat = p.material >= 0 && p.material < (int)m.materials.size() ? m.materials[p.material] : plain;
+            auto tex = [&](int image) { return image >= 0 && image < (int)g.textures.size() ? g.textures[image] : 0u; };
+            const unsigned tb = tex(mat.baseColorImage), tn = tex(mat.normalImage), tm = tex(mat.metalRoughImage), te = tex(mat.emissiveImage);
+            const float cutoff = mat.alpha == art::Material::Alpha::Opaque ? -1.0f : mat.alphaCutoff; // Blend draws as Mask for now
+            glUniform1f(locCutoff, cutoff);
+            if (const float* t = in.tint.rgbFor(p.material))
+                glUniform4f(locBase, mat.baseColor[0] * t[0], mat.baseColor[1] * t[1], mat.baseColor[2] * t[2], mat.baseColor[3]);
+            else
+                glUniform4fv(locBase, 1, mat.baseColor);
+            if (tb) BindTexture(kUnitBase, tb);
+            if (withMaterial) {
+                const float* ec = p.material >= 0 && p.material == in.tint.glowMaterial ? in.tint.glowRgb : mat.emissive; // (#2773)
+                const float es = mat.emissiveStrength * in.tint.emissive;
+                const float em[3] = { ec[0] * es, ec[1] * es, ec[2] * es };
+                glUniform3fv(locEmissive, 1, em);
+                glUniform2f(locMR, mat.metallic, mat.roughness);
+                glUniform4f(locMaps, tb ? 1.0f : 0.0f, tn ? 1.0f : 0.0f, tm ? 1.0f : 0.0f, te ? 1.0f : 0.0f);
+                if (tn) BindTexture(kUnitNormal, tn);
+                if (tm) BindTexture(kUnitMetalRough, tm);
+                if (te) BindTexture(kUnitEmissive, te);
+            } else {
+                glUniform4f(locMaps, tb ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
             }
+            if (mat.doubleSided) glDisable(GL_CULL_FACE);
+            else { glEnable(GL_CULL_FACE); glFrontFace(run.mirrored ? GL_CW : GL_CCW); }
+            glBindVertexArray(p.vao);
+            glDrawElementsInstanced(GL_TRIANGLES, p.indexCount, GL_UNSIGNED_INT, nullptr, run.count);
+            ++primDraws;
         }
     }
     glBindVertexArray(0);
     glFrontFace(GL_CCW);
     glEnable(GL_CULL_FACE);
     glActiveTexture(GL_TEXTURE0);
+    // (#4846) per call: the lit flush, each depth cascade, or the viewmodel
+    Profiler_Counter(withMaterial ? "art lit instances" : "art depth instances", drawn);
+    Profiler_Counter(withMaterial ? "art lit prim draws" : "art depth prim draws", primDraws);
     return drawn;
 }
 
 void Add(Batch& b, const std::shared_ptr<const art::ArtModel>& model, const Matrix& toRender, const ArtTint& tint, const art::Pose* pose) {
     Inst in{ model, toRender, tint };
+    in.sunShut = Scene_SunShutAt({ toRender.m12, toRender.m13, toRender.m14 }); // (#4881)
     const art::ArtModel& m = *model;
     if (pose && pose->local.size() != m.nodes.size()) pose = nullptr; // a pose from before a reload: the rest pose
     if (pose || !m.skins.empty()) {
@@ -263,6 +322,7 @@ void ArtDraw_DrawDepth(const Matrix& viewProj) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (depth.shader.id == 0) return;
+    PROFILE_SCOPE("artdraw:depth"); // (#4846)
     rlDrawRenderBatchActive();
     rlEnableShader(depth.shader.id);
     DrawAll(queued, depth.shader, viewProj, false);
@@ -277,6 +337,7 @@ void ArtDraw_Flush(Scene& world) {
     if (queued.insts.empty()) return;
     LoadShaders();
     if (lit.shader.id == 0) { queued.insts.clear(); return; }
+    PROFILE_SCOPE("artdraw:lit"); // (#4846)
     rlDrawRenderBatchActive();
     const Matrix viewProj = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     InstanceBatch_BindLighting(world, lit.shader);
@@ -311,6 +372,8 @@ void ArtDraw_Unload() {
     for (auto& kv : cache) Release(kv.second);
     cache.clear();
     queued.release(); now.release();
+    if (recordSsbo) { glDeleteBuffers(1, &recordSsbo); recordSsbo = 0; }
+    groups.clear(); runs.clear(); records.clear();
     lit.unload(); depth.unload();
     shadersLoaded = false;
 }

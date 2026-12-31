@@ -31,7 +31,14 @@ $script:StopAnnouncing = @(
 # session, #2911): saying so is the one wait that may end the turn.
 $script:StopWaitOk = '(?i)\b(woken session|its done-message|done-message)\b[^.\r\n]*\b(resum|wake)'
 
+# (#5315) A wake-up schedule as the last line: nothing but a time after the colon, so "Next run: add ready" is still announced work.
+$script:StopTime = '(?:in ~?\d+ ?(?:s|m|h|mins?|minutes?|hours?)|(?:at )?(?:(?:(?:\d{4}-)?\d\d-\d\d|today|tomorrow|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*) )?~?\d{1,2}:\d\d(?: ?(?:Z|UTC|CST|CDT))?)'
+$script:StopScheduleLine = '^[\s>*_#-]*next (?:check|wake(?:-?up)?|run)[*_]*\s*:[*_\s]*' + $script:StopTime + '[\s.*_]*$'
+
 function Test-StopAnnounce([string]$text) {
+    if (-not $text) { return '' }
+    $lines = @($text.TrimEnd() -split "`n")
+    if ($lines[-1] -match $script:StopScheduleLine) { $text = ($lines | Select-Object -SkipLast 1) -join "`n" }
     if (-not $text) { return '' }
     # Quoted words are not announcements (a report quoting the hook's own phrases): drop code blocks, code spans and "quotes".
     # ...except a message that is itself one quoted announcement (the whole line in quotes, #2911).

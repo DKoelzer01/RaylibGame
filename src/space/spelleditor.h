@@ -67,6 +67,9 @@ bool SpellEditor_Connect(SpellGraph& g, int from, int pin, int to);
 bool SpellEditor_SetParam(SpellGraph& g, int node, int value);   // clamped to the token's range
 // Nodes without a position (x < 0) get one: the root at (1, 4), the others in columns by their distance from the root.
 void SpellEditor_Layout(SpellGraph& g);
+// (#3698) Ready-made spells the editor can load into a draft; all fit a wand. The first needs no tome page.
+struct SpellTemplate { const char* name; const char* program; };
+const std::vector<SpellTemplate>& SpellEditor_Templates();
 // A slot's program as a graph to edit: parsed and laid out; "" or unreadable text: the root alone.
 SpellGraph SpellEditor_FromProgram(const std::string& program);
 // What Inscribe sends: the canonical text; "" for the root alone (an empty slot).
@@ -97,7 +100,8 @@ std::string SpellEditor_StepLine(const SpellPlan& p, int step, float costFactor 
 struct CastRow { int depth; std::string text; int graphNode; };   // graphNode: the graph node a click centres on; -1: a trigger row
 std::vector<CastRow> SpellEditor_CastTree(const SpellPlan& p, int step);
 // "Parts 5/10, casts 2/12, depth 1/2, delay 0.35 s, wait 1.2 s" (the longer of delay and recharge, #3695); plan nullptr (errors): casts and depth show "-".
-std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus);
+// delayScale, rechargeScale: the copy's focus affixes (#3675), rounded as the cast rounds them.
+std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus, float delayScale = 1.0f, float rechargeScale = 1.0f);
 // The HUD line beside the mana bar: "2 Touch Burn" (slot shown from 1), the tokens for its icons, the pips.
 struct SpellHudLine { std::string text; int carrier = -1, effect = -1; int steps = 0, next = 0; };
 SpellHudLine SpellEditor_HudLine(int slot, const SpellPlan* plan, int deckPos);

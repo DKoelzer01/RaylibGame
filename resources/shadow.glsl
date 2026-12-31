@@ -10,12 +10,15 @@ uniform sampler2DShadow shadowMap;      // far cascade
 uniform sampler2DShadow shadowMapNear;  // near cascade
 uniform mat4 lightSpaceMatrix;
 uniform mat4 lightSpaceNear;
-uniform int shadowMapResolution;        // 0: shadows off
+uniform int shadowMapResolution;        // 0: shadows off; -1: Minimal (#4881)
 uniform vec2 shadowTexel;               // metres per texel: near, far
-uniform float shadowDepthRange;         // metres the light's depth spans
+uniform vec2 shadowDepthRange;        // depth range per cascade: x near, y far (#4840)
 // Low-sun tint (#276): 1 - the sun light's colour (warm and dim near the horizon); unset = 0 = white sun.
 uniform vec3 sunFade;
 vec3 sunTint() { return vec3(1.0) - clamp(sunFade, 0.0, 1.0); }
+
+// (#4881) Minimal has no sun maps: what is roofed or buried loses the sun by its sky share instead (no-op otherwise).
+float sunGate(float open, float lo, float hi) { return shadowMapResolution < 0 ? smoothstep(lo, hi, open) : 1.0; }
 
 float shadowPcf(sampler2DShadow map, vec3 q, int taps)
 {
@@ -27,14 +30,14 @@ float shadowPcf(sampler2DShadow map, vec3 q, int taps)
 
 // One cascade at p (already offset along the normal by the caller), depth bias in metres.
 // edge: 1 well inside the box, falling to 0 at its border (0 also beyond its depth range).
-float shadowCascade(sampler2DShadow map, mat4 m, vec3 p, float biasM, int taps, out float edge)
+float shadowCascade(sampler2DShadow map, mat4 m, vec3 p, float biasM, float depthRange, int taps, out float edge)
 {
     vec4 ls = m * vec4(p, 1.0);
     vec3 q = ls.xyz / ls.w * 0.5 + 0.5;
     vec2 d = min(q.xy, 1.0 - q.xy);
     edge = clamp((min(d.x, d.y) - 0.01) / 0.07, 0.0, 1.0);
     if (edge <= 0.0 || q.z > 1.0) { edge = 0.0; return 1.0; }
-    q.z -= biasM / shadowDepthRange;
+    q.z -= biasM / depthRange;
     return shadowPcf(map, q, taps);
 }
 
@@ -43,9 +46,9 @@ float sunShadowCascades(vec3 pNear, vec3 pFar, float biasNear, float biasFar, in
 {
     if (shadowMapResolution <= 0) return 1.0;
     float eNear, eFar;
-    float sNear = shadowCascade(shadowMapNear, lightSpaceNear, pNear, biasNear, taps, eNear);
+    float sNear = shadowCascade(shadowMapNear, lightSpaceNear, pNear, biasNear, shadowDepthRange.x, taps, eNear);
     if (eNear >= 1.0) return sNear;
-    float sFar = mix(1.0, shadowCascade(shadowMap, lightSpaceMatrix, pFar, biasFar, taps, eFar), eFar);
+    float sFar = mix(1.0, shadowCascade(shadowMap, lightSpaceMatrix, pFar, biasFar, shadowDepthRange.y, taps, eFar), eFar);
     return mix(sFar, sNear, eNear);
 }
 

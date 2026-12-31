@@ -1,10 +1,11 @@
 #!/bin/bash
 # busybox (w64devkit on PATH) is not bash: re-run under Git's bash (#1477)
 if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe" "/c/Program Files/Git/bin/bash.exe" "/usr/bin/bash"; do [ -x "$b" ] && exec "$b" "$0" "$@"; done; echo "needs bash" >&2; exit 2; fi
-# (#1871) Which merge broke a scenario: a binary search over the first-parent commits in <good>..<bad> (on staging these
-# are the PR merges), each one built and run in the deweyserver build sandbox (~/rg-sandbox/rb.sh takes a commit as well
-# as a branch). Nothing runs on this PC and the work tree is not touched. For the batched staging run: its summary names
-# the commit range it covers; give the last green batch as <good> and the red one as <bad>.
+# (#1871, #5172) Which merge broke a scenario: a binary search over the first-parent commits in <good>..<bad> (on staging these
+# are the PR merges), each one built and run in the build sandbox: the local $HOME/rg-sandbox/rb.sh when it exists and is
+# executable, otherwise over ssh on devbox; rb.sh takes a commit as well as a branch. Nothing runs on this PC unless the
+# sandbox is local; the work tree is not touched. For the batched staging run: its summary names the commit range it covers;
+# give the last green batch as <good> and the red one as <bad>.
 #
 #   tools/ci/bisect_scenario.sh <scenario> <good> <bad> [extra game args]
 #   tools/ci/bisect_scenario.sh fluid/flow-meter 1a2b3c4d 5e6f7a8b
@@ -14,7 +15,7 @@ if [ -z "${BASH_VERSINFO:-}" ]; then for b in "C:/Program Files/Git/bin/bash.exe
 # cache, so a range of N merges takes about log2(N) of them. Commits must be pushed (GitHub serves a commit by its id).
 set -u
 dry=0; [ "${1:-}" = --dry ] && { dry=1; shift; }
-[ $# -ge 3 ] || { sed -n '4,13p' "$0"; exit 2; }
+[ $# -ge 3 ] || { sed -n '4,15p' "$0"; exit 2; }
 scen="$1" goodName="$2" badName="$3"
 good=$(git rev-parse --verify "$2^{commit}") && bad=$(git rev-parse --verify "$3^{commit}") || exit 2
 shift 3; extra="$*"
@@ -35,8 +36,12 @@ run() {
         $BISECT_FAKE "$1" > "$log.$2" 2>&1; rc=$?
     else
         local q="export RAYLIBGAME_SHADER_CACHE=/cache/shaders; \$GAME --scenario '$scen' --scenario-no-record $extra"
-        q=${q//\'/\'\\\'\'}
-        "$ssh" deweyserver "~/rg-sandbox/rb.sh '$1' -- '$q'" > "$log.$2" 2>&1; rc=$?
+        if [ -x "$HOME/rg-sandbox/rb.sh" ]; then # the local sandbox takes the command as arguments, no ssh quoting (#5172)
+            "$HOME/rg-sandbox/rb.sh" "$1" -- "$q" > "$log.$2" 2>&1; rc=$?
+        else
+            q=${q//\'/\'\\\'\'}
+            "$ssh" devbox "~/rg-sandbox/rb.sh '$1' -- '$q'" > "$log.$2" 2>&1; rc=$?
+        fi
     fi
     local step="$log.$2" verdict=1
     cat "$step" >> "$log"

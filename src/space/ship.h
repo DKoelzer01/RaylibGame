@@ -48,6 +48,7 @@ struct Ship {
 
     void parkNear(Scene& world, Vector3 renderPoint, Vector3 surfaceUp); // place on the ground
     bool thrusting = false;               // W held in the last update (the engine glow)
+    float engineLevel = 0.0f;             // (#5257) thrust in the last update, 0 off .. 1 boost (the engine sound)
     void update(Scene& world, const PlayerInput& in, float dt);
     void applyChaseCamera(Scene& world) const;
     void draw(const Scene& world) const;   // inside BeginMode3D

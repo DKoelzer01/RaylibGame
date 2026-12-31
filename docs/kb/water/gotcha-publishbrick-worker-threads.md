@@ -1,6 +1,6 @@
 ---
 id: water.gotcha-publishbrick-worker-threads
-title: publishBrick runs on worker threads: collect output, print after the parallel block
+title: "publishBrick runs on worker threads: collect output, print after the parallel block"
 kind: gotcha
 area: water
 topics: [fluids, jobs, diagnostics, publish]
@@ -8,12 +8,12 @@ sources: [src/engine/fluid.cpp:publishBrick, src/engine/fluid.cpp:PubOut, src/en
 paths: [src/engine/fluid.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 da2dbf0b
+verified: 2026-12-22 031bbbcc kb-factcheck-water5-3893
 status: draft
 ---
-Symptom: per-brick publish diagnostics arrive interleaved, garbled, or lose lines. Cause: the CPU publish pass runs
-`publishBrick` on worker threads through `ParallelParts(WorldJobs(), parts, ...)` (src/engine/fluid.cpp), `parts` shares
-up to `hardware_concurrency()`, then merges the `PubOut` results sequentially. A worker printing to stdout races the
+Symptom: per-brick publish diagnostics arrive interleaved or out of brick order. Cause: the CPU publish pass runs
+`publishBrick` through `ParallelParts(WorldJobs(), parts, ...)` (src/engine/fluid.cpp), on pool workers and the calling
+thread, `parts` shares up to `CpuThreads()`, then merges the `PubOut` results sequentially. A worker printing to stdout races the
 others on the stream.
 
 Do: inside the lambda write into that brick's own `PubOut` buffer (as `PubOut::diag` does, filled by

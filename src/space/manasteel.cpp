@@ -14,7 +14,9 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -30,9 +32,10 @@ namespace {
 
     struct State {
         std::mutex mu;
-        std::unique_ptr<ManaField> field;
+        // (#5842) One per set of inputs, never dropped (other threads hold pointers): a later world in this process
+        // has its own seed and settings, not the first one's.
+        std::map<std::tuple<unsigned int, float, bool, bool>, std::unique_ptr<ManaField>> fields;
         std::atomic<int> kind{ -2 }; // mana_steel's row in ores.txt (-2: not looked up yet)
-        unsigned int seed = 0;
     };
 
     uint32_t Mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -62,14 +65,14 @@ namespace {
         const ManaField* field;
         {
             std::lock_guard<std::mutex> lock(st.mu);
-            if (!st.field) {
+            auto& slot = st.fields[{ pf.terrainSeed(), pf.radius, pf.gen.volcanoes, pf.gen.karst }];
+            if (!slot) {
                 if (!Magic_Enabled()) { st.kind.store(-1); return -1; }
                 ManaFieldParams mp; // (no climate: it only decides a node's kind, never where it is)
                 mp.seed = pf.terrainSeed(); mp.radius = pf.radius; mp.volcanoes = pf.gen.volcanoes; mp.karst = pf.gen.karst;
-                st.field = std::make_unique<ManaField>(mp);
-                st.seed = mp.seed;
+                slot = std::make_unique<ManaField>(mp);
             }
-            field = st.field.get();
+            field = slot.get();
         }
         // (#1802) never destroyed, as the deposit cache in voxel.cpp
         thread_local NodeCache* cacheP = nullptr;
@@ -87,10 +90,10 @@ namespace {
         for (const ManaNode& n : cache.nodes) {
             const float side = Vector3Distance(dir, n.dir) * pf.radius; // (the chord: close enough at these ranges)
             if (side >= kPocketRadius) continue;
-            const float centre = kMinCentreDepth + kCentreDepthSpan * Unit(Mix(n.id, st.seed, 1u, 0x4308u));
+            const float centre = kMinCentreDepth + kCentreDepthSpan * Unit(Mix(n.id, seed, 1u, 0x4308u));
             const float e = sqrtf((side / kPocketRadius) * (side / kPocketRadius) + ((depth - centre) / kPocketHalfDepth) * ((depth - centre) / kPocketHalfDepth));
             if (e >= 1.0f) continue;
-            const uint32_t h = Mix((uint32_t)(int)floorf(p.x / kCell), (uint32_t)(int)floorf(p.y / kCell), (uint32_t)(int)floorf(p.z / kCell), n.id ^ st.seed);
+            const uint32_t h = Mix((uint32_t)(int)floorf(p.x / kCell), (uint32_t)(int)floorf(p.y / kCell), (uint32_t)(int)floorf(p.z / kCell), n.id ^ seed);
             if (Unit(h) < kPeakChance * (1.0f - e)) return kind;
         }
         return -1;

@@ -27,6 +27,7 @@ const std::string& FocusBooks_Get(uint32_t book, int slot);   // "" for an empty
 bool FocusBooks_Set(uint32_t book, int slot, const std::string& canonical);
 // A client mirror: creates the book with that id when it is missing (the server's ids are the truth) and sets the slot.
 bool FocusBooks_Mirror(uint32_t book, int slot, const std::string& canonical);
+void FocusBooks_Remove(uint32_t book);                        // frees a book no item has named; its id is not reused
 void FocusBooks_Clear();
 int FocusBooks_Count();
 // (#2922) One sweep: a book in referenced has its misses cleared; any other book gains a miss, and one that reaches kFocusBookGraceSweeps is erased (its id appended to *dropped when given). Returns how many were dropped.
@@ -48,6 +49,9 @@ bool FocusBooks_LoadLine(const char* tok, FILE* f);
 // The item record of an inscribed focus ("b=<base 36>", at most 9 characters) and back; book 0: a plain copy, no record.
 uint32_t Focus_BookId(const std::string& record);             // 0 when the record is not a book
 std::string Focus_Record(uint32_t book);
+class Inventory;
+// (#3675) The cell holding the copy of `item` inscribed with `book`, whatever gear keys its record carries; -1 when none.
+int Focus_FindCell(const Inventory& inv, const std::string& item, uint32_t book);
 // The program a focus casts from `slot`: the book's, or for a plain wand (book 0) the starter in slot 0. "" is an empty slot.
 std::string Focus_Program(const FocusType& f, uint32_t book, int slot);
 

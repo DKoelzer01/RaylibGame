@@ -6,3 +6,7 @@
 #include <functional>
 #include <raylib.h>
 long CrackHoles(const Color* px, int w, int h, int step, long* skyOut, const std::function<bool(int, int)>& rayToSky = {});
+
+// (#5165) The picture is one flat colour: all but 1 pixel in 1000 (or fewer) within 4 levels of the first one (RGB). A 3D
+// view that was not drawn reads back like this; so does no picture at all (n = 0).
+bool FlatPicture(const Color* px, long n);

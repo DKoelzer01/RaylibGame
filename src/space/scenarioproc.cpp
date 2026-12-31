@@ -2,6 +2,8 @@
 // Kept apart from scenario.cpp: windows.h and raylib.h clash (CloseWindow, Rectangle, ...).
 #include <string>
 #include <cstdlib>
+#include <thread>
+#include <chrono>
 
 // (#3186) timeout(1) sends SIGTERM at the cap; a child that ignores it holds the CI step past its cap.
 // -k gives the child this many seconds to exit before timeout(1) sends SIGKILL.
@@ -42,6 +44,17 @@ std::string ScenarioProc_Exe() {
     return buf;
 }
 int ScenarioProc_Pid() { return (int)GetCurrentProcessId(); }
+// (#2433) Busy cores on the machine over the next 200 ms (Windows has no load average); -1 when unknown.
+double ScenarioProc_HostLoad() {
+    auto ticks = [](const FILETIME& f) { return (double)(((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime); };
+    FILETIME i0, k0, u0, i1, k1, u1;
+    if (!GetSystemTimes(&i0, &k0, &u0)) return -1.0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    if (!GetSystemTimes(&i1, &k1, &u1)) return -1.0;
+    const double all = (ticks(k1) - ticks(k0)) + (ticks(u1) - ticks(u0)); // kernel time includes idle
+    if (all <= 0.0) return -1.0;
+    return (1.0 - (ticks(i1) - ticks(i0)) / all) * (double)std::thread::hardware_concurrency();
+}
 #else
 #include <unistd.h>
 #include <climits>
@@ -58,6 +71,11 @@ std::string ScenarioProc_Exe() {
     return n > 0 ? std::string(buf, (size_t)n) : std::string("./game");
 }
 int ScenarioProc_Pid() { return (int)getpid(); }
+// (#2433) The 1-minute load average: what else ran on the machine before this run; -1 when unknown.
+double ScenarioProc_HostLoad() {
+    double l[1];
+    return getloadavg(l, 1) == 1 ? l[0] : -1.0;
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -75,5 +93,9 @@ TEST(ScenarioProc, ClassifyExitTreatsTermAndKillAsTimeout) {
     EXPECT_EQ(ScenarioProc_ClassifyExit(137), -2);
     EXPECT_EQ(ScenarioProc_ClassifyExit(0), 0);
     EXPECT_EQ(ScenarioProc_ClassifyExit(1), 1);
+}
+
+TEST(ScenarioProc, HostLoadIsKnownHere) { // (#2433) results.json "stamp": {"host_load": ...}
+    EXPECT_GE(ScenarioProc_HostLoad(), 0.0);
 }
 #endif

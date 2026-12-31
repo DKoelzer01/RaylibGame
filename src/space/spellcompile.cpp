@@ -441,6 +441,18 @@ std::string SpellError_Text(SpellError e) {
     return std::string(SpellError_Name(e)) + ": " + kErrorReasons[(int)e];
 }
 
+std::string Spell_ErrorLine(const std::vector<SpellIssue>& issues) {
+    for (const SpellIssue& i : issues)
+        if (!i.warning) return i.text.empty() ? SpellError_Text(i.code) : std::string(SpellError_Name(i.code)) + ": " + i.text;
+    return std::string();
+}
+
+SpellIssue Spell_ParseIssue(const std::string& parseError) {
+    for (int e = (int)SpellError::BadFormat; e <= (int)SpellError::NoUse; ++e)
+        if (parseError == SpellError_Name((SpellError)e)) return { (SpellError)e, -1, -1, false, "" };
+    return { SpellError::BadFormat, -1, -1, false, "This spell is from another version of the game." };   // UnknownVersion
+}
+
 bool Spell_Compile(const CompileInput& in, SpellPlan& out, std::vector<SpellIssue>& issues) {
     issues.clear();
     if (!in.graph || !in.focus) return false;
@@ -878,6 +890,21 @@ TEST(SpellCompile, EveryCodeHasNamedText) {
         EXPECT_EQ(t.compare(0, p.size(), p), 0);
         EXPECT_GT(t.size(), p.size());
     }
+}
+
+TEST(SpellCompile, ErrorLineNamesTheFirstErrorAndSkipsWarnings) {
+    std::vector<SpellIssue> issues = { { SpellError::Unreachable, 1, -1, true, "Not connected to Cast." } };
+    EXPECT_EQ(Spell_ErrorLine(issues), "");
+    issues.push_back({ SpellError::NoEffect, 1, -1, false, "Touch carries no effect." });
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: Touch carries no effect.");
+    issues[1].text.clear();
+    EXPECT_EQ(Spell_ErrorLine(issues), "NoEffect: A carrier carries no effect.");
+}
+
+TEST(SpellCompile, ParseErrorsAreNamedOnce) {
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("BadFormat") }), "BadFormat: This spell can't be read.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownToken") }), "UnknownToken: Unknown part.");
+    EXPECT_EQ(Spell_ErrorLine({ Spell_ParseIssue("UnknownVersion") }), "BadFormat: This spell is from another version of the game.");
 }
 
 TEST(SpellCompile, VoidAndRotEffectsCountAsBurden) {

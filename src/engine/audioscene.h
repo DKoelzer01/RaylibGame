@@ -30,10 +30,17 @@ struct AudioEnclosure {
     float hitFraction = 0.0f;     // rays that hit something (1: a closed cave or room; ~0.5: open ground)
     float meanDistance = 0.0f;    // their mean length (m)
     float absorption[3] = { 0, 0, 0 }; // the hit surfaces' mean absorption per band
+    float elongation = 1.0f;      // the hit points' length over width (about 1: a room; 2 and more: a long narrow bore)
 };
 // Reverb from it: decay times per band (RT60, s; Eyring's formula with the mean hit distance as the mean free path and
 // escaping rays counted as absorbed) and a wet level 0..1 (little in the open, most in a closed cave).
 void AudioReverbFromEnclosure(const AudioEnclosure& e, float rt60[3], float& wet);
+
+// (#1020) The DIY path's fixed reverb presets, picked from an enclosure by its open sky and shape.
+enum class AudioReverbPreset : uint8_t { Open, Cave, Tunnel, Count };
+struct AudioReverbParams { float rt60[3]; float wet; }; // decay times per band (RT60, s) and wet level 0..1
+const AudioReverbParams& AudioReverbParamsOf(AudioReverbPreset p);
+AudioReverbPreset AudioReverbPresetFromEnclosure(const AudioEnclosure& e);
 
 struct AudioScene {
     struct Body {
@@ -54,6 +61,9 @@ struct AudioScene {
     // listenerAt: where the listener is now (audio space), if it moved since the snapshot (default: `listener`).
     float closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat = nullptr, const Vector3* listenerAt = nullptr) const;
     bool anyHit(Vector3 o, Vector3 dir, float tMin, float tMax, const Vector3* listenerAt = nullptr) const { return closestHit(o, dir, tMin, tMax, nullptr, listenerAt) >= 0.0f; }
+    // (#1020) Is there ground or a part a few metres straight over `at` (audio space)? A few point samples, no ray: a
+    // guess, a thin roof or an overhang farther up can be missed.
+    bool underCover(Vector3 at) const;
     // (#1294) `rays` evenly spread directions from `at` (audio space; the listener), up to maxDistance metres.
     AudioEnclosure enclosure(Vector3 at, int rays = 64, float maxDistance = 60.0f) const;
 

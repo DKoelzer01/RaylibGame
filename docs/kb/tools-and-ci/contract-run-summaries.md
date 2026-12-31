@@ -16,7 +16,8 @@ status: reviewed
 `$RUNNER_WORKSPACE/ci-persist/summaries/<run id>/<job>/` with
 - `meta.json`: keys `run`, `attempt`, `job`, `branch`, `sha`, `event`, `saved`. No tier and no conclusion.
 - `known_failures.txt`: the list as that run saw it.
-- `scenarios.tsv`: five tab-separated columns: name, verdict, wall seconds, started, reason (cut at 300 characters).
+- `scenarios.tsv`: six tab-separated columns: name, verdict, wall seconds, started, reason (cut at 300 characters), host load
+  (`stamp.host_load` of `results.json`; empty when null or missing).
   One row per scenario `results.json`; a combined list-run file is skipped.
 - `fail_lines.txt`: the `-> FAIL` and `=== ` lines of the run's logs (cut at 400 characters), plus synthetic lines:
   `scenario: X -> FAIL: still RUNNING...` and `step: <log> -> FAIL: did not finish, its step's timeout ended it ...`

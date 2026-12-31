@@ -1,0 +1,11 @@
+# (#5854) The report-only S0 water list (tools/ci/s0_report.sh), run with RAYLIBGAME_WATER_S0=1 until the default flip.
+# A line is "scenario NAME" or "gtest FILTER" (one gtest pattern); comment (#) and blank lines are skipped.
+scenario world/s0-spot
+scenario world/s0-wiring
+gtest S0Save.*
+gtest S0Sites.*
+gtest S0Snapshot.*
+gtest S0Spot.*
+gtest S0Terrain.*
+gtest FactoryWater.*
+gtest Voxel.S0*

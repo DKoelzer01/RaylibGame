@@ -16,9 +16,9 @@ struct MaskCacheEntry { CellShape key; MicroMask mask; };
 // The cache is read from any thread and written by the first caller of each shape, so it takes a lock.
 std::mutex& CacheMutex() { static std::mutex m; return m; }
 
-// Exact float equality of the shape's values that decide the mask: full, planes, and n and d for i < planes.
+// Exact float equality of the shape's values that decide the mask: full, unioned, planes, and n and d for i < planes.
 bool SameShape(const CellShape& a, const CellShape& b) {
-    if (a.full != b.full || a.planes != b.planes) return false;
+    if (a.full != b.full || a.unioned != b.unioned || a.planes != b.planes) return false;
     for (int i = 0; i < a.planes; ++i) {
         if (a.n[i].x != b.n[i].x || a.n[i].y != b.n[i].y || a.n[i].z != b.n[i].z || a.d[i] != b.d[i]) return false;
     }
@@ -40,9 +40,11 @@ const MicroMask& MicroShapeMask(const CellShape& s) {
             uint16_t row = 0;
             for (int x = 0; x < 16; ++x) {
                 const Vector3 p = { (x + 0.5f) / 16.0f, (y + 0.5f) / 16.0f, (z + 0.5f) / 16.0f };
-                bool solid = true; // full: the whole cube; else the cube cut by the planes
-                for (int i = 0; i < s.planes && solid && !s.full; ++i)
-                    solid = s.n[i].x * p.x + s.n[i].y * p.y + s.n[i].z * p.z <= s.d[i];
+                auto inside = [&](int i) { return s.n[i].x * p.x + s.n[i].y * p.y + s.n[i].z * p.z <= s.d[i]; };
+                const bool any = s.unioned && s.planes >= 2; // (#3727) the union of the half-spaces, not their intersection
+                bool solid = s.full || !any; // full: the whole cube; else the cube cut by the planes
+                for (int i = 0; i < s.planes && !s.full; ++i)
+                    solid = any ? (solid || inside(i)) : (solid && inside(i));
                 if (solid) row |= (uint16_t)(1u << x);
             }
             mask.rows[y][z] = row;
@@ -366,6 +368,14 @@ TEST(MicroShape, PaneMiddleOnly) {
     const int bits = BitCount(m);
     EXPECT_GT(bits, 0);
     EXPECT_LT(bits, 2048) << "a pane is thinner than half the cell";
+}
+
+// (#3727) The valley roof's mask is the union of its wedges, and its own cache entry: the same planes intersected are empty.
+TEST(MicroShape, ValleyRoofIsTheUnionOfItsWedges) {
+    CellShape s = ShapeOf(PartType::ValleyRoof, 0);
+    EXPECT_EQ(BitCount(MicroShapeMask(s)), 1152);
+    s.unioned = false;
+    EXPECT_EQ(BitCount(MicroShapeMask(s)), 0);
 }
 
 // ---- (#3405) Plot::microApply / microBlocks ----
@@ -901,6 +911,28 @@ TEST(MicroSky, RoofDarkens) {
     EXPECT_EQ(p.microProbeCount, 2) << "the far column is out of reach";
     ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
     EXPECT_EQ(p.microProbeCount, 2) << "and leaves the cache untouched";
+}
+
+// (#4881) Minimal's sun gate shuts a cell with a block straight up, not one beside a wall (which only dims its sky share).
+TEST(MicroSky, SunShutUnderARoofNotBesideAWall) {
+    gSkyProbes = true;
+    struct Restore { bool was = gSunShutFlags; ~Restore() { gSunShutFlags = was; } } restore;
+    gSunShutFlags = true;
+    Plot p;
+    ASSERT_TRUE(p.microApply(MicroEdit{ { 32, 0, 32 }, { 33, 1, 33 } }).ok); // one bit of cell (2,0,2)
+    for (int y = 0; y < 6; ++y)
+        for (int z = 0; z < 5; ++z) ASSERT_GE(p.place(Part{ PartType::Cube, { 3, y, z }, 0, 0 }), 0);
+    MicroSectionInput in;
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_LT((in.sky[{ 2, 0, 2 }]), 1.0f) << "the wall hides part of the sky";
+    EXPECT_EQ(in.sunShut.count({ 2, 0, 2 }), 0u) << "but not the sun";
+    ASSERT_GE(p.place(Part{ PartType::Cube, { 2, 4, 2 }, 0, 0 }), 0);
+    ASSERT_TRUE(p.microSnapshot({ 0, 0, 0 }, nullptr, in));
+    EXPECT_EQ(in.sunShut.count({ 2, 0, 2 }), 1u);
+    MicroSectionMesh mesh;
+    MicroSection_Mesh(in, mesh);
+    ASSERT_FALSE(mesh.sky.empty());
+    EXPECT_FLOAT_EQ(mesh.sky[1], mesh.sky[0] + 2.0f) << "the sun's texcoord carries the flag";
 }
 
 // (#3405 M14) collideCells meets the micro bits: a sphere rests on a 2-bit sill, passes beside a rod whose face is out of

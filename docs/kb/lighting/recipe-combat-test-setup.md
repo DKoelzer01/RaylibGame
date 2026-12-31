@@ -146,3 +146,13 @@ last arguments `airborneOrDodged`, `fromFront`) applies the slotted perks to a
 `ability_def`, `legacy_skill`, `legacy_perk` lines) from an in-memory string; tests
 pass `R"(...)"` raw strings. `Skills_Load(path)` (src/space/skills.cpp:Skills_Load)
 reads the same format from a file and delegates to `Skills_LoadText`.
+
+## Recipe: dropping a stack at the feet (Combat_Drop)
+
+`Combat_Drop(PlayerSession&, const InvSlot&)` (src/space/combat.cpp:Combat_Drop) returns
+false for an empty stack or no `player.nearest`. With the default
+`gNetRole == NetRole::Offline` it calls `Combat_DropFor` at the body-local feet (a client
+sends a request instead). A drop within `kDropMerge` (1 m) of an unarmed dropped pile of
+the same owner joins it. Setup: a stack `Planetoid` (as in the src/space/cavegas.cpp unit
+tests), `player.nearest = &body`, `player.position`. Check with `Combat_DroppedPiles()`
+and `Combat_TakePileNear(body name, local, radius, out)`; clean up with `Combat_Reset()`.

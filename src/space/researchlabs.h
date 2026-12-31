@@ -7,6 +7,13 @@
 
 class Scene;
 
+#include <raylib.h>
+#include <string>
+
 int ResearchLabs_Update(Scene& world, double now, bool force = false); // units counted this call
 int ResearchLabs_UnitsCounted();                                         // (tests) since the reset
 void ResearchLabs_Reset();
+
+// (#3666) Activity insight for the local player's team (a kill, a magic study); nothing on a joined client.
+void ResearchInsight_Local(double units);
+int ResearchLabs_OwnerTeam(const std::string& body, Vector3 local, int fallback); // the team whose claim covers the point (Claims_At), else `fallback` (unclaimed land: the host's own team)

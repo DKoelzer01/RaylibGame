@@ -6,7 +6,7 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 
 - `AudioPcmRing` (src/engine/audiopcmsource.h, PR #4246): SPSC lock-free ring, mono float 44100 Hz, capacity 16384 (~0.37 s); Push from the producer, Pop zero-fills + counts underruns on the audio thread.
 - `Audio_PcmSource*` (src/engine/audio.h, PR #4293, #3206): Create/Push/SetPosition/Stop/Destroy; positional playback rides `ApplyVoice`/`Audio_Spatialize` (Steam Audio HRTF #1020, occlusion #1293).
-- `AudioBus` (src/engine/audiomixer.h): Master..UI + Count; `busVolume[7]` (src/space/menus.h) round-trips settings.txt; menus.cpp loops bound by `AudioBus::Count` and has a static_assert on the array size - a new bus needs the array bumped in the same change or the build fails.
+- `AudioBus` (src/engine/audiomixer.h): Master..Voice + Count; `busVolume[8]` (src/space/menus.h) round-trips settings.txt; menus.cpp loops bound by `AudioBus::Count` and has a static_assert on the array size - a new bus needs the array bumped in the same change or the build fails.
 - No capture: raylib 5.5 (CMakeLists.txt fetch) is playback-only. Audio callbacks run on miniaudio's thread (docs/kb/ui-ux/audio.md): atomics only, never world state.
 
 ## Capture (microphone)
@@ -51,7 +51,7 @@ State: design, no code. Area: Audio (coordinator-19). Tracking: #3134 (proximity
 ## Build parts (4, disjoint files)
 
 1. Audio - capture/encode/Voice bus: vendor third_party/opus, CMakeLists.txt, src/engine/voicechat.h (whole API + send/recv callbacks), src/engine/voicecapture.cpp, src/engine/audiomixer.h, src/space/menus.h (busVolume[8], voice fields). Tests: PTT gate, frame timing, device-list parse, settings round-trip.
-2. Audio - receive/playback (bases on 1): src/engine/voiceplay.cpp: decode, jitter buffer, resample, ring feed, PcmSource lifecycle, mute filter. Tests: jitter ordering/drop, resample, talk lifecycle.
+2. Audio - receive/playback (bases on 1): src/engine/voiceplayback.cpp: decode, jitter buffer, resample, ring feed, PcmSource lifecycle, mute filter. Tests: jitter ordering/drop, resample, talk lifecycle.
 3. Multiplayer - transport (coordinator-16; bases on 1's header): src/engine/netproto.h/.cpp, src/space/netguard.h/.cpp, src/space/hostserver.cpp, src/space/netclient.cpp, tools/ci/protocol_reservations.txt. Bump = reviewer manual edit.
 4. UI - settings/tools (coordinator-18; bases on 1-3): src/space/menus.cpp rows (enable, device, meter, PTT key, incoming volume), roster mute/block, HUD speaking indicator.
 

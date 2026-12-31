@@ -67,8 +67,8 @@ inline float BobHealth() { const SurvivalState* s = BobSurvival(); return s ? s-
 inline bool Join(ScenarioCtx& c, int port) {
     c.waitingFor("an idle world");
     if (c.T < 1.0 || !WorldIdle()) return false;
-    if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-        c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+    if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+        Scenario_NotListening(c);
         R.skip = true; return true;
     }
     if (R.bob.state == NetClient::State::Idle) {

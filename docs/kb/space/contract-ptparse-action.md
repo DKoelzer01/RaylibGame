@@ -4,11 +4,11 @@ title: PtParse_Action splits an AI-playtester line into verb, a, b, n
 kind: contract
 area: space
 topics: [playtester, parsing]
-sources: ["src/space/ptparse.cpp:PtParse_Action", "#3097"]
+sources: ["src/space/ptparse.cpp:PtParse_Action", "src/space/ptaction.cpp", "#3097"]
 paths: [src/space/ptparse.cpp, src/space/ptparse.h, src/space/ptaction.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-10 92d03199 kb-review
+verified: 2026-12-22 1b75574b kbs1-g1
 status: draft
 ---
 `PtParse_Action(line, PtAction& out, err)` (src/space/ptparse.cpp) trims, strips a leading "ACT:", lowercases (except a `note`), checks the verb is known
@@ -19,4 +19,4 @@ status: draft
 - goto/gather/mine/craft/equip/place/eat/take/read need `a`; insert/use need `a` and `b`. Errors: unknown_verb, missing_arg, empty.
 
 Consequences: "insert campfire any_log fuel 2" gives b="any_log fuel" (the consumer strips a trailing "fuel" itself); "use anvil pick X" gives
-b="pick X" (first word the action, rest the item). (Rules from the proposals, checked against the function name, not re-read line by line: unverified.)
+b="pick X" (first word the action, rest the item).

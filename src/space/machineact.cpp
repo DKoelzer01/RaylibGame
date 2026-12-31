@@ -2,6 +2,7 @@
 #include "factory.h"
 #include "inventory.h"
 #include "playersession.h"
+#include "settlementfood.h" // (#3780) settlers leave a hand-fed millstone alone
 #include <raylib.h>
 #include <algorithm>
 #include <vector>
@@ -13,31 +14,37 @@ void MachineAct_Insert(uint64_t body, uint32_t plot, int part, const std::string
     if (!data.empty()) { // (#1446 2b) one item with its record (never fuel)
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 1, item, 0, data); return; }
         Factory::Insert(body, plot, part, item, 1, 0, 0, data);
+        SettlementFood_HandInsert(body, plot, part); // (#3780) (a client's goes through the host)
         return;
     }
     if (count <= 0 && centi <= 0) return;
     if (gMachineRequest) {
-        inventory.addAmount(item, count); // back: the server takes it from the inventory it keeps, and its delta from ours
-        gMachineRequest(body, plot, part, fuel ? 3 : 1, item, count, 0, 0);
+        inventory.addAmount(item, count + centi / 100.0); // back: the server takes it from the inventory it keeps, and its delta from ours
+        if (centi > 0 && gMachineInsertFraction) gMachineInsertFraction(body, plot, part, 1, item, count, 0, centi); // (#1324)
+        else gMachineRequest(body, plot, part, fuel ? 3 : 1, item, count, 0, 0);
         return;
     }
-    if (fuel) Factory::InsertFuel(body, plot, part, item, count);
-    else Factory::Insert(body, plot, part, item, count, 0, centi, {}, fresh);
+    if (fuel) { Factory::InsertFuel(body, plot, part, item, count); return; }
+    Factory::Insert(body, plot, part, item, count, 0, centi, {}, fresh);
+    SettlementFood_HandInsert(body, plot, part);
 }
 
 void MachineAct_InsertSlot(uint64_t body, uint32_t plot, int part, const std::string& item, int count, int slot, int centi, const std::string& data, int64_t fresh) {
     if (!data.empty()) { // (#1446 2b) one item with its record into that chest slot
         if (gMachineRequest) { inventory.addInstance(item, data); if (gMachineInsertData) gMachineInsertData(body, plot, part, 8, item, slot, data); return; }
         Factory::InsertSlot(body, plot, part, item, 1, slot, 0, 0, data);
+        SettlementFood_HandInsert(body, plot, part);
         return;
     }
     if (count <= 0 && centi <= 0) return;
     if (gMachineRequest) {
-        inventory.addAmount(item, count); // back, as Insert: the server takes it from the inventory it keeps
-        gMachineRequest(body, plot, part, 8, item, count, slot, 0);
+        inventory.addAmount(item, count + centi / 100.0); // back, as Insert: the server takes it from the inventory it keeps
+        if (centi > 0 && gMachineInsertFraction) gMachineInsertFraction(body, plot, part, 8, item, count, slot, centi); // (#1324)
+        else gMachineRequest(body, plot, part, 8, item, count, slot, 0);
         return;
     }
     Factory::InsertSlot(body, plot, part, item, count, slot, 0, centi, {}, fresh);
+    SettlementFood_HandInsert(body, plot, part);
 }
 
 void MachineAct_Take(uint64_t body, uint32_t plot, int part, const std::string& item, int count) {
@@ -105,7 +112,11 @@ void MachineAct_TakeSlot(uint64_t body, uint32_t plot, int part, int slot, int w
             const auto& slots = which == 1 ? v.outSlots : v.inSlots;
             const std::pair<std::string, int> s = which == 2 ? v.fuelSlot : (slot >= 0 && slot < (int)slots.size() ? slots[slot] : std::pair<std::string, int>{});
             const int n = cursorCount > 0 ? std::min(cursorCount, s.second) : s.second;
-            if (s.first.empty() || n <= 0) return;
+            if (s.first.empty()) return;
+            if (n <= 0) { // (#1324) only a fraction in the slot: it goes to the inventory, as a local take's
+                if (which == 0 && slot >= 0 && slot < (int)v.inCenti.size() && v.inCenti[slot] > 0) gMachineRequest(body, plot, part, 5, std::string(), 0, slot, which);
+                return;
+            }
             const std::vector<std::string>& datas = which == 1 ? v.outData : v.inData;
             const std::string data = which != 2 && slot >= 0 && slot < (int)datas.size() ? datas[slot] : std::string();
             if (!data.empty()) cursorTakes.push_back({ s.first, 1, inventory.countInstances(s.first), GetTime() + 3.0, data }); // (#1730)

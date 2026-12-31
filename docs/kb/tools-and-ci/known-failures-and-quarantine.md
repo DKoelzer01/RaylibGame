@@ -4,8 +4,8 @@ title: known_failures.txt and the quarantine list - formats, expiry, who reads t
 kind: subsystem
 area: tools-and-ci
 topics: [ci, known-failures, quarantine, flaky]
-sources: [docs/notes/incidents.md, "#1491", tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, tools/ci/static_checks.sh, tools/ci/nogl_exclude.txt, "#1479", "#2123", "#2328", "#2469"]
-paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, tools/ci/nogl_exclude.txt]
+sources: [docs/notes/incidents.md, "#1491", tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, tools/ci/static_checks.sh, tools/ci/nogl_exclude.txt, "#1479", "#2123", "#2328", "#2469", tools/ci/sanitizer_run.sh, "kb proposal #1909"]
+paths: [tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt, tools/ci/known_list.sh, tools/ci/quarantine_list.sh, tools/ci/nogl_exclude.txt, tools/ci/sanitizer_run.sh]
 confidence: code-verified
 supersedes: [tools-and-ci.invariant-no-pipe-in-known-pattern]
 verified: 2026-12-04 b86e3ffe Tools and CI
@@ -39,6 +39,10 @@ runner still runs them.
 **Who reads the known list:** `mark_failures.sh` and `nogl_scenarios.sh` through `known_list.sh` (checkout plus
 `origin/staging`); the merge bot (the run's saved copy plus the base branch's current file,
 `tools/mergebot/mergebot.py:ci_known_ok`); the MCP `ci_summary`.
+
+Also reading `known_failures.txt`: `tools/ci/sanitizer_run.sh` (skips the lines whose pattern is a bare gtest `Suite.Name`).
+
+**The bracket tag** (checked 2026-12-22 f2a87f10): of the scripts in `tools/`, static check 8 is the one that parses `[<owner>, until <date>]`; `mark_failures.sh`, `mergebot.py` and `sanitizer_run.sh` match with the pattern column only, and `known_list.sh` looks only for the `(nogl only)` suffix. A new field inside the brackets fails check 8 until its regex is changed. How the MCP `ci_summary` reads the note is not visible from the repo.
 
 **Which file for what:** a flake goes to quarantine, not to `known_failures.txt`; a tracked real failure or a
 by-design baseline goes to `known_failures.txt` with its issue; a scenario that needs the GPU path goes to

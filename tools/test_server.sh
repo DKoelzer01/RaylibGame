@@ -1,7 +1,7 @@
 #!/bin/bash
 # Dedicated server (#326): --server with a config file, console commands on stdin, a log file, "stop" with a final save.
 # A sandbox world (up in seconds). EXE (default build/check/bin/game.exe; no network needed: listening may be unavailable).
-# Prints "=== test_server: PASS|FAIL" and exits 0 on PASS. Capped at 3 minutes.
+# Prints "=== test_server: PASS|FAIL" and exits 0 on PASS. Capped at 3 minutes a server run.
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
 exe="${EXE:-$here/build/check/bin/game.exe}"
@@ -49,5 +49,23 @@ need "^ban mallory griefing" "$tmp/world/admin.txt" "admin.txt next to the save 
 need "console: whitelist on" "$tmp/world/audit.log" "audit log (#345)"
 [ -f "$tmp/world/world.sav" ] && echo "  ok: save on disk" || { echo "  MISSING: save on disk"; ok=0; }
 [ $rc -eq 0 ] && echo "  ok: exit code 0" || { echo "  MISSING: exit code 0 (got $rc)"; ok=0; }
+# (#6380) The same save with the new water (S0): a server switches it to the old water, with a backup, before it hosts.
+# Without a backup it does not host, and the save stays as it was.
+sav="$tmp/world/world.sav"
+serve() { echo stop | timeout 180 "$exe" --server "$win/server.cfg" --sandbox > "$1" 2>&1; }
+s0() { sed -i 's/^end_extras/water_s0 1\nend_extras/' "$sav"; grep -q "^water_s0 1" "$sav"; }
+s0 || { echo "  MISSING: could not give the save the new water"; ok=0; }
+rm -rf "$sav.backups"
+serve "$tmp/s0.txt"
+need "host: .*world.sav now uses the old water.*backup: .*pre-oldwater-" "$tmp/s0.txt" "an S0 save is switched, the log names the backup (#6380)"
+grep -q "^water_s0 1" "$sav" && { echo "  MISSING: the hosted save is on the old water"; ok=0; } || echo "  ok: the hosted save is on the old water"
+grep -qs "^water_s0 1" "$sav".backups/pre-oldwater-*/world.sav && echo "  ok: the backup has the new water" || { echo "  MISSING: the backup has the new water"; ok=0; }
+s0
+rm -rf "$sav.backups"; echo "a file where the backup folder goes" > "$sav.backups"
+cp "$sav" "$tmp/before.sav"
+serve "$tmp/nobackup.txt"; rc=$?
+need "host: Not hosting" "$tmp/nobackup.txt" "no backup: the server says why it does not host (#6380)"
+[ $rc -ne 0 ] && ! grep -q "server: ready" "$tmp/nobackup.txt" && echo "  ok: no backup: not hosted" || { echo "  MISSING: no backup: not hosted (exit $rc)"; ok=0; }
+cmp -s "$sav" "$tmp/before.sav" && echo "  ok: no backup: the save is unchanged" || { echo "  MISSING: no backup: the save is unchanged"; ok=0; }
 echo "=== test_server: $([ $ok -eq 1 ] && echo PASS || echo FAIL) ($tmp)"
 [ $ok -eq 1 ]

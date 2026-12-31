@@ -43,7 +43,7 @@ std::vector<CacheRoll> Caches_Roll(uint64_t worldSeed, uint64_t cacheId, CacheKi
 int Caches_BandAtDepth(float depth);
 // Host, after the roll: the team-side rewards (alternate recipes into the team's list, research units). The open flow
 // applies parts (inventory, overflow dropped) and blueprints (the team library) itself. (Defined in src/space: research.)
-void Caches_ApplyTeam(int teamId, const std::vector<CacheRoll>& rolls);
+void Caches_ApplyTeam(int teamId, std::vector<CacheRoll>& rolls); // rewrites each boost roll's text from what was applied (#5529)
 
 // The pool (caches.txt), loaded on first use; a test loads its own text. Errors name the line ("" none).
 bool Caches_LoadText(const std::string& text, std::string& error);

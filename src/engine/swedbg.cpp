@@ -104,7 +104,6 @@ Color BedCol(double above) { // bed height above the lowest bed, m: dark brown t
     const double t = std::clamp(above / 15.0, 0.0, 1.0);
     return Color{ Lerp8(90, 200, t), Lerp8(75, 175, t), Lerp8(50, 115, t), 255 };
 }
-constexpr int64_t kBlockedBedUm = 50000000; // 2D columns under the box are blocked out (BlockOut: bed 100 m): not drawn
 } // namespace
 
 Color DevCol(double devM, double scaleM) {
@@ -156,12 +155,13 @@ void BuildCellView(const swe::Grid& g, const swe::Cells* c, int ox, int oy, cons
     int64_t minBed = INT64_MAX;
     for (int j = 0; j < g.ny(); ++j)
         for (int i = 0; i < g.nx(); ++i)
-            if (!inBox(i, j) && g.bedUm(i, j) < kBlockedBedUm) minBed = std::min<int64_t>(minBed, g.bedUm(i, j));
+            if (!inBox(i, j) && g.bedUm(i, j) < swe::kBlockedBedUm) minBed = std::min<int64_t>(minBed, g.bedUm(i, j));
     if (minBed == INT64_MAX) minBed = 0;
     const float bottom = minBed * 1e-6f - 0.5f;
     for (int j = 0; j < g.ny(); ++j)
         for (int i = 0; i < g.nx(); ++i) {
-            if (inBox(i, j) || g.bedUm(i, j) >= kBlockedBedUm) continue;
+            if (inBox(i, j) || g.bedUm(i, j) >= swe::kBlockedBedUm) // blocked out under a box: not drawn
+                continue;
             const float bz = g.bedUm(i, j) * 1e-6f;
             out->bed.push_back(Box{ i * dx, j * dx, bottom, (i + 1) * dx, (j + 1) * dx, bz, BedCol(bz - minBed * 1e-6) });
             const double mean = dev ? means->col2d[(size_t)j * g.nx() + i] : 0;

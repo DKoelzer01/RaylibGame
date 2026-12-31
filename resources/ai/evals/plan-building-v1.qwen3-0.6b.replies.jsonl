@@ -1,0 +1,40 @@
+{"id": "p001", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p002", "tokens": 57, "text": "plan v1 building surface\nintent farm\nsize medium\nbuilding silo\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p003", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p004", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p005", "tokens": 58, "text": "plan v1 building surface\nintent farm\nsize medium\nbuilding silo\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p006", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p007", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p008", "tokens": 57, "text": "plan v1 building surface\nintent farm\nsize medium\nbuilding silo\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p009", "tokens": 49, "text": "plan v1 building surface\nintent farm\nbuilding barn\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p010", "tokens": 57, "text": "plan v1 building surface\nintent farm\nsize medium\nbuilding silo\nfact @store 1\nfact @store 2\nfact @store 3\nfact @store 4\n"}
+{"id": "p011", "tokens": 78, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 1\nbudget 800\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p012", "tokens": 84, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 900\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p013", "tokens": 87, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 1000\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p014", "tokens": 83, "text": "plan v1 building surface\nintent workshop\nsize medium\nbudget 1100\nfact @bench 1000\nfact @bench 1000\nfact @bench 1000\nfact @bench 1000\n"}
+{"id": "p015", "tokens": 85, "text": "plan v1 building surface\nintent workshop\nsize medium\nbudget 1200\nfact @bench 1200\nfact @bench 1200\nfact @bench 1200\nfact @bench 1200\n"}
+{"id": "p016", "tokens": 85, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 1300\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p017", "tokens": 87, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 1400\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p018", "tokens": 80, "text": "plan v1 building surface\nintent workshop\nsize medium\nbudget 1500\nfact @bench 1000\nfact @bench 500\nfact @bench 500\nfact @bench 500\n"}
+{"id": "p019", "tokens": 87, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 1\nbudget 1600\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p020", "tokens": 85, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 1700\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p021", "tokens": 100, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000000000\nfact @shelf 1000000000\nfact @shelf 1000000000\nfact @shelf 1000000000\n"}
+{"id": "p022", "tokens": 89, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000000\nfact @shelf 1000000\nfact @shelf 1000000\nfact @shelf 1000000\n"}
+{"id": "p023", "tokens": 75, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\n"}
+{"id": "p024", "tokens": 75, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\n"}
+{"id": "p025", "tokens": 76, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1200\nfact @shelf 1200\nfact @shelf 1200\nfact @shelf 1200\n"}
+{"id": "p026", "tokens": 100, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000000000\nfact @shelf 1000000000\nfact @shelf 1000000000\nfact @shelf 1000000000\n"}
+{"id": "p027", "tokens": 76, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\nfact @shelf 1000\n"}
+{"id": "p028", "tokens": 76, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1500\nfact @shelf 1500\nfact @shelf 1500\nfact @shelf 1500\n"}
+{"id": "p029", "tokens": 88, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1000000\nfact @shelf 1000000\nfact @shelf 1000000\nfact @shelf 1000000\n"}
+{"id": "p030", "tokens": 76, "text": "plan v1 building surface\nintent storage\nbuilding store\nfact @shelf 1700\nfact @shelf 1700\nfact @shelf 1700\nfact @shelf 1700\n"}
+{"id": "p031", "tokens": 79, "text": "plan v1 building surface\nintent workshop\nbuilding forge\nfact @bench 1000\nfact @bench 2000\nfact @bench 3000\nfact @bench 4000\n"}
+{"id": "p032", "tokens": 85, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 2\nbudget 1900\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p033", "tokens": 77, "text": "plan v1 building surface\nintent storage\nbuilding forge\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\n"}
+{"id": "p034", "tokens": 87, "text": "plan v1 building surface\nintent workshop\nsize medium\nbuilding forge\nfact @bench 2000\nfact @bench 1000\nfact @bench 1000\nfact @bench 1000\n"}
+{"id": "p035", "tokens": 83, "text": "plan v1 building surface\nintent workshop\nsize medium\nbudget 2200\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\n"}
+{"id": "p036", "tokens": 70, "text": "plan v1 building surface\nintent storage\nbuilding vault\nfact @bench 1000\nfact @bench 1000\nfact @bench 1000\nfact @bench 1000\n"}
+{"id": "p037", "tokens": 79, "text": "plan v1 building surface\nintent workshop\nbuilding forge\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\n"}
+{"id": "p038", "tokens": 85, "text": "plan v1 building surface\nintent workshop\nsize medium\nstoreys 4\nbudget 2500\nbuilding forge\nfact @bench 1\nfact @bench 2\nfact @bench 3\nfact @bench 4\n"}
+{"id": "p039", "tokens": 77, "text": "plan v1 building surface\nintent storage\nbuilding forge\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\nfact @bench 2000\n"}
+{"id": "p040", "tokens": 87, "text": "plan v1 building surface\nintent workshop\nsize medium\nbuilding forge\nfact @bench 2023\nfact @bench 2024\nfact @bench 2025\nfact @bench 2026\n"}

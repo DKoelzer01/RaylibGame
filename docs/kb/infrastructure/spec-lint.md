@@ -4,32 +4,23 @@ title: spec_lint - check a code_worker spec before queueing it
 kind: recipe
 area: infrastructure
 topics: [code_worker, specs, delegates]
-sources: [tools/llm-bench/worker-rules.md, "deweyserver ~/mcp-stack/rgspec.py", "#2988"]
+sources: [tools/llm-bench/worker-rules.md, "deweyserver ~/mcp-stack/rgspec.py", "deweyserver ~/mcp-stack/server.py:code_worker", "#2988"]
 paths: [tools/llm-bench/worker-rules.md]
 confidence: code-verified
-verified: 2026-12-04 6d75b96e Deweyserver Infrastructure
+verified: 2026-12-22 83a98d1e kb-review-coordinator-6
 supersedes: []
 status: draft
 ---
-Call the MCP `spec_lint(spec, files, test_cmd, must_fail_on_base)` before `code_worker`. It runs in about a second,
-uses no model, and returns `verdict` (ok, warn, fail), `problems` (each with its rule) and `read_first` (the knowledge
-cards for the files: check the spec against each with `kb_get`).
+Call the MCP `spec_lint(spec, files, test_cmd, must_fail_on_base)` before `code_worker`. It runs in about a second, uses no model, and returns `verdict` (ok, warn, fail), `problems` (each with its rule) and `read_first` (the knowledge cards for the files: check the spec against each with `kb_get`). Only staging and develop are indexed; another branch is linted against staging.
 
-Rules it checks: size (over 2,500 characters or 3 files: warn; over 6,000: fail); files (not on staging and not said
-to be created: fail); large-file (over 1,000 lines with no function of that file named); symbols (a `Scope::name` or
-backticked identifier not on staging and not said to be added); tests (none asked for); test_cmd (no
-`--gtest_filter`, or one that does not select the new TEST/SCENARIO); must_fail (a fix with a new test needs
-`must_fail_on_base=true`); unpinned (etc, as needed, appropriate, TBD...); protocol-save (protocol or save files with
-no word on what changes).
+Rules: size (over 2,500 characters or over 3 files: warn; over 6,000: fail); files (not on the branch and not said to be new: fail); large-file (over 1,000 lines with no function of that file named: warn); symbols; tests (none asked for); test_cmd (empty: fail; does not select the new tests: warn); must_fail (a spec worded as a fix, with a new test, needs `must_fail_on_base=true`); unpinned (etc, as needed, appropriate, maybe, reasonable, properly, TBD...; matched anywhere in the spec, also inside a quoted test value, so pick another value); protocol-save (protocol or save files with no word on what changes).
 
-On 273 past jobs, specs it rates ok passed 80%, warn 60%, fail 43%; size was the strongest signal (flagged specs
-passed 42% vs 81%). code_worker runs the same lint on submit, returns the problems as warnings and saves `lint.json`
-in the job folder. It does not refuse jobs (yet).
+**Files rule.** Write "create <basename>", "new <path>" or "<basename> (new)", with the name right after the word. "Create TWO new files: src/engine/plotfar.h" fails. The lint knows nothing about batches: see tools-and-ci.gotcha-spec-lint-batch-created-file.
 
-Do not: treat "ok" as correct. It checks form, not whether the change is right; read every diff.
+**Symbols rule** (rgspec.py). It runs only when `files` holds a code or shader file (.cpp, .h, .hpp, .cc, .inl, .glsl, .vs, .fs): a docs-only or script-only job is never symbol-checked. It reads `Scope::name` anywhere, and, from a backticked snippet, a name (after an optional type) that is the whole snippet or is followed by `(`, when it has `::`, a capital or that call paren. An unknown name is excused when the sentence holding its FIRST such occurrence has a "new" word (add, adds, added, adding, new, create, creates, introduce, define, declare, named, called, rename to, write): a bare `add WidgetTag` is enough. Sentences split at newlines and after `. ; : ! ?`; a later "add" does not count.
 
-**More lint behaviour (session-claims, 2026-12-11).** `spec_lint` and code_worker refuse a spec over 6000 characters (a size warn above about 2500). The files rule fires for a file not on the checked branch unless the spec has the literal phrase "create <basename>" ("create plotfar.h"); "Create TWO new files: src/engine/plotfar.h" does not match, and a chunk that edits a file an earlier chunk of the same batch creates still warns (advisory: say the file was created earlier in the batch). `TEST(Suite, Name)` syntax anywhere in the spec, even in an insertion anchor, counts as a test the chunk must add; if it already exists the verdict drops to warn, so name anchors bare ("after the KeystoneBlockCost test").
+**Tests.** A TEST(Suite, Name) already in one of the job's files is ignored, so it can serve as an insertion anchor.
 
-**Files-rule phrasing and new files (verified 2026-12-13 with spec_lint probes, kb-llm-followup-cards-3893h).** For a file not on the checked branch, the files rule accepts either literal phrase: "create <basename>" ("create plotfar.h") or "new <full path>" ("new resources/ai/schemas/x.txt"). A phrasing that matches neither - for example "Create exactly two new files: src/engine/llm/a.h and src/engine/llm/a.cpp" - fails the rule for every path it lists, and the fail detail says to say 'create <basename>'. Also read_first and kb_for_paths return nothing for an entirely new file (no card cites a path that does not exist yet; the note reads "no knowledge cards for these files yet"), so the lint gives no card guidance for new files: apply the files phrase rule while writing the spec, not after a fail.
+The tool's description reports that on past jobs specs rated ok passed 80%, warn 60%, fail 43%. code_worker runs the same lint on submit (not in plan mode), returns the problems as warnings and saves `lint.json`; it does not refuse on them. It does refuse a spec over 6,000 characters (20,000 in plan mode).
 
-The symbols rule credits a symbol as "said to be new" only with the literal `add <full::Symbol::name>` immediately before each full name (enum values and every `Scope::name` spelled out; "the new helper X" and "new symbol: X" do not count), or when a fenced code block defines it. The ~2500-char size warn is acceptable under a 4500-char envelope; warn-only specs queue.
+Do not treat "ok" as correct: it checks form, not whether the change is right; read every diff.

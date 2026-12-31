@@ -3,5 +3,9 @@
 # result, undefined behaviour): fix that, not the line. Every run failing after a deliberate rule change: rerun with
 # RAYLIBGAME_GOLDEN_UPDATE=1 (it writes the updated file into the run's folder: copy it here) and say why in the PR.
 determinism/state-hash cranked edits ef4394ca259e9bd3
-determinism/state-hash cranked factory 89f1169e3e08776a
+determinism/state-hash cranked factory e6ddde4a77fdb0f7
 determinism/state-hash flowing water e89b20c1ec5f5a5b
+determinism/state-hash-s0 running s0water 727aaa6fc259fd70
+determinism/state-hash-s0 running edits 696769a59170b6a6
+determinism/state-hash-s0 later s0water 6d64d3871e48e94c
+determinism/state-hash-s0 later edits 696769a59170b6a6

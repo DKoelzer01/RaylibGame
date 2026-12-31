@@ -25,6 +25,9 @@ struct ShrineNight {
 // Steps it; returns the burden to remove (0 except at dawn after a night mostly spent in the ward).
 float ShrineNight_Step(ShrineNight& n, float dt, bool dark, bool inWard);
 
+// (#5327) Whether `who` stands in a ward, and whether it is night where it stands (the local player or a server's remote).
+void Shrine_Look(const Scene& world, const class Player& who, bool& inWard, bool& dark);
+
 bool Shrine_LocalInWard();                  // for the symptoms' quiet check (last frame's answer)
 void Shrine_Update(Scene& world, float dt); // the local player: the ward and the night cure (called from the magic update)
 void Shrine_DrawWards(Scene& world);        // (#2776) the wards of shrines near the player as domes (magic sight shows them)

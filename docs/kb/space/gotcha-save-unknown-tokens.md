@@ -8,16 +8,16 @@ sources: [src/space/gamesave.cpp:GameSave_Register, src/space/rocket.h:Rocket_Lo
 paths: [src/space/gamesave.cpp, src/space/rocket.cpp, src/space/station.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 dd25b264 coordinator-15 kbpilot
 status: reviewed
 ---
 **Trap:** the extras loop in `GameSave_Register` (gamesave.cpp) reads one whitespace-separated token (`%63s`) at a
-time until `end_extras` and offers it to each `..._LoadLine(tok, f)` in turn (`Rocket_LoadLine` and
-`Station_LoadLine` are the last two). A token nobody takes is dropped and the loop reads the next word. Nothing
+time until `end_extras` and offers it to each `..._LoadLine` in turn, then compares it with the inline
+keys (`difficulty`, `xp_rate`, `world_length`, `ladder`). A token nobody takes is dropped and the loop reads the next word. Nothing
 skips to the end of the line.
 
 **How it shows:** a build that does not know a new line still loads the save, but every argument of that line is
-offered as a token too. An argument that is itself a line token (`rocket`, `station`, `ringrock`, `ladder`,
+offered as a token too. An argument that is itself a line token (`rocket`, `station`, `ladder`,
 `difficulty`, a body named like one) starts that handler in the middle of the unknown line, and it eats what
 follows.
 

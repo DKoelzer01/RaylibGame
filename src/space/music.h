@@ -31,7 +31,7 @@ double Music_FirstAt(double now, float random01);
 double Music_NextAfter(double ended, float random01);
 
 enum class MusicEvent { Discovery, Achievement };
-void Music_Event(MusicEvent e);       // a sting (at most one a minute)
+bool Music_Event(MusicEvent e);       // a sting (at most one a minute); false when it did not play
 void Music_SetDanger(float level);    // 0..1 now (creatures, combat): the danger layer follows it; a calm piece fades out
 // (#4294) Combat danger: hits taken raise the danger layer on the same curve as creature threat.
 void Music_NoteDamage(float amount); // a hit taken (health points): raises combat danger, clamped 0..1; Music_Update decays it

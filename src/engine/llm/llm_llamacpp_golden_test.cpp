@@ -1,5 +1,6 @@
 // Twin forward golden test (#3119): last-token logits against llama.cpp on the same model and tokens, no adapter.
-// Files and how they were made: tests/golden/llamacpp/PROVENANCE.txt. Needs Qwen3-0.6B-Q8_0.gguf:
+// Short prompt and a 266-token one (long/). Files and how they were made: PROVENANCE.txt in each folder.
+// Needs Qwen3-0.6B-Q8_0.gguf:
 // RAYLIBGAME_QWEN3_GGUF (the test fails if that file is missing), else $HOME/models/ (skipped if absent).
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -37,9 +38,8 @@ LogitError Compare(const std::vector<float>& a, const std::vector<float>& b) {
     return e;
 }
 
-}  // namespace
-
-TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
+// goldenDir holds llama.cpp's tokens and last-token logits; the limits are for that prompt.
+void CheckTwinLogits(const std::string& goldenDir, float maxAbsLimit, double rmsLimit) {
     std::string modelPath;
     std::error_code ec;
     if (const char* env = std::getenv("RAYLIBGAME_QWEN3_GGUF")) {
@@ -50,11 +50,10 @@ TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
         if (!std::filesystem::is_regular_file(modelPath, ec)) GTEST_SKIP() << "model absent: " << modelPath;
     }
 
-    const std::string dir = "tests/golden/llamacpp/";
     std::string err;
     std::vector<uint8_t> tokenBytes, goldenBytes, rbm;
-    ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0-tokens.bin").c_str(), &tokenBytes, &err)) << err;
-    ASSERT_TRUE(Rbm_ReadFile((dir + "llamacpp-Qwen3-0.6B-Q8_0.bin").c_str(), &goldenBytes, &err)) << err;
+    ASSERT_TRUE(Rbm_ReadFile((goldenDir + "llamacpp-Qwen3-0.6B-Q8_0-tokens.bin").c_str(), &tokenBytes, &err)) << err;
+    ASSERT_TRUE(Rbm_ReadFile((goldenDir + "llamacpp-Qwen3-0.6B-Q8_0.bin").c_str(), &goldenBytes, &err)) << err;
     {
         std::vector<uint8_t> gguf;
         ASSERT_TRUE(Rbm_ReadFile(modelPath.c_str(), &gguf, &err)) << err;
@@ -68,7 +67,7 @@ TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
 
     std::vector<int32_t> tokens(tokenBytes.size() / sizeof(int32_t));
     std::vector<float> golden(goldenBytes.size() / sizeof(float));
-    ASSERT_GE(tokens.size(), 2u);
+    ASSERT_GE(tokens.size(), 3u);
     ASSERT_EQ(golden.size(), static_cast<size_t>(model.vocab));
     std::memcpy(tokens.data(), tokenBytes.data(), tokens.size() * sizeof(int32_t));
     std::memcpy(golden.data(), goldenBytes.data(), golden.size() * sizeof(float));
@@ -93,13 +92,21 @@ TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
     std::printf("LlmLlamaCppGolden max abs %.6f rms %.6f; wrong last token %.6f / %.6f; two tokens swapped %.6f / %.6f\n",
                 right.maxAbs, right.rms, wrong.maxAbs, wrong.rms, order.maxAbs, order.rms);
 
-    constexpr float kMaxAbsLimit = 0.35f;
-    constexpr double kRmsLimit = 0.1;
-    EXPECT_LT(right.maxAbs, kMaxAbsLimit);
-    EXPECT_LT(right.rms, kRmsLimit);
-    EXPECT_GT(wrong.maxAbs, kMaxAbsLimit);
-    EXPECT_GT(wrong.rms, kRmsLimit);
-    EXPECT_GT(order.maxAbs, kMaxAbsLimit);
-    EXPECT_GT(order.rms, kRmsLimit);
+    EXPECT_LT(right.maxAbs, maxAbsLimit);
+    EXPECT_LT(right.rms, rmsLimit);
+    EXPECT_GT(wrong.maxAbs, maxAbsLimit);
+    EXPECT_GT(wrong.rms, rmsLimit);
+    EXPECT_GT(order.maxAbs, maxAbsLimit);
+    EXPECT_GT(order.rms, rmsLimit);
+}
+
+}  // namespace
+
+TEST(LlmLlamaCppGolden, Qwen3TwinLogitsMatch) {
+    CheckTwinLogits("tests/golden/llamacpp/", 0.35f, 0.1);
+}
+
+TEST(LlmLlamaCppGolden, Qwen3TwinLongPromptLogitsMatch) {
+    CheckTwinLogits("tests/golden/llamacpp/long/", 0.55f, 0.12);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

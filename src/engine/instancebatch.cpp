@@ -28,7 +28,7 @@ namespace {
         const float r[12] = { m.m0, m.m4, m.m8, m.m12, m.m1, m.m5, m.m9, m.m13, m.m2, m.m6, m.m10, m.m14 };
         for (int k = 0; k < 12; ++k) in.row[k] = r[k];
         in.color[0] = c.r / 255.0f; in.color[1] = c.g / 255.0f; in.color[2] = c.b / 255.0f; in.color[3] = c.a / 255.0f;
-        in.params[0] = p0; in.params[1] = glow ? 1.0f : 0.0f; in.params[2] = buried; in.params[3] = 0.0f;
+        in.params[0] = p0; in.params[1] = glow ? 1.0f : 0.0f; in.params[2] = buried; in.params[3] = Scene_SunShutAt({ m.m12, m.m13, m.m14 });
         to.push_back(in);
     }
 

@@ -1,6 +1,6 @@
 // LoRA adapter golden test (#3124): the twin forward with a .rba applied against llama.cpp --lora on the same model.
 // Files and how they were made: tests/golden/llamacpp_lora/PROVENANCE.txt. The adapter is SYNTHETIC (random values).
-// Needs Qwen3-0.6B-Q8_0.gguf (RAYLIBGAME_QWEN3_GGUF, else $HOME/models/); skipped when the file is absent.
+// Needs Qwen3-0.6B-Q8_0.gguf: RAYLIBGAME_QWEN3_GGUF (the test fails if that file is missing), else $HOME/models/ (skipped if absent).
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -47,10 +47,14 @@ double Rms(const std::vector<float>& a, const std::vector<float>& b) {
 
 TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     std::string modelPath;
-    if (const char* env = std::getenv("RAYLIBGAME_QWEN3_GGUF")) modelPath = env;
-    else if (const char* home = std::getenv("HOME")) modelPath = std::string(home) + "/models/Qwen3-0.6B-Q8_0.gguf";
     std::error_code ec;
-    if (modelPath.empty() || !std::filesystem::is_regular_file(modelPath, ec)) GTEST_SKIP() << "model absent: " << modelPath;
+    if (const char* env = std::getenv("RAYLIBGAME_QWEN3_GGUF")) {
+        modelPath = env;
+        ASSERT_TRUE(std::filesystem::is_regular_file(modelPath, ec)) << "RAYLIBGAME_QWEN3_GGUF is not a file: " << modelPath;
+    } else {
+        if (const char* home = std::getenv("HOME")) modelPath = std::string(home) + "/models/Qwen3-0.6B-Q8_0.gguf";
+        if (!std::filesystem::is_regular_file(modelPath, ec)) GTEST_SKIP() << "model absent: " << modelPath;
+    }
 
     const std::string dir = "tests/golden/llamacpp_lora/";
     std::string err;
@@ -113,5 +117,6 @@ TEST(LlmLoraGolden, Qwen3MatchesLlamaCpp) {
     EXPECT_LT(errAdapted, 0.3f);
     EXPECT_LT(errDelta, 0.4f);
     EXPECT_NEAR(Gain(delta, goldenDelta), 1.0, 0.1) << "adapter delta is scaled differently from llama.cpp";
+    EXPECT_LT(Rms(delta, goldenDelta), 0.1) << "delta RMS vs llama.cpp: measured 0.0756, an ignored adapter gives about 0.144";
 }
 #endif  // RAYLIBGAME_UNIT_TESTS

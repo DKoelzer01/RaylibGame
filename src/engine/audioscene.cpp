@@ -137,6 +137,29 @@ float AudioScene::closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, Aud
     return best;
 }
 
+bool AudioScene::underCover(Vector3 at) const {
+    for (const Body& b : bodies) {
+        if (!b.field) continue;
+        const Vector3 L = Local(b, at);
+        const Vector3 up = b.field->fallbackUp(L);
+        for (const float h : { 1.0f, 2.0f, 4.0f, 8.0f }) {
+            const float u = h * b.localPerMetre;
+            if (b.field->density({ L.x + up.x * u, L.y + up.y * u, L.z + up.z * u }, b.edits.get()) >= ISO_LEVEL) return true;
+        }
+        if (!b.plots) continue;
+        for (const GrassBlockPlot& p : *b.plots) {
+            const DVec3 rel = DVec3(L) - p.origin;
+            const Vector3 r = { (float)rel.x, (float)rel.y, (float)rel.z };
+            const Vector3 P = { Dot(r, p.east), Dot(r, p.up), Dot(r, p.north) };
+            if (Len(P) > p.radius + 8.0f) continue;
+            for (float h = 1.0f; h <= 8.0f; h += kCellSize)
+                if (p.cells.count(Int3{ (int)floorf(P.x / kCellSize), (int)floorf((P.y + h) / kCellSize), (int)floorf(P.z / kCellSize) }))
+                    return true;
+        }
+    }
+    return false;
+}
+
 const AudioMatProps& AudioMatPropsOf(AudioMat m) {
     // Steam Audio's reference materials (absorption L/M/H, scattering, transmission L/M/H); soil and snow are guesses.
     static const AudioMatProps kProps[(int)AudioMat::Count] = {
@@ -157,6 +180,7 @@ AudioEnclosure AudioScene::enclosure(Vector3 at, int rays, float maxDistance) co
     AudioEnclosure e;
     int hits = 0;
     float sum = 0.0f, abs[3] = { 0, 0, 0 };
+    std::vector<Vector3> pts; // the hit points, from `at`
     const float golden = 2.39996323f; // a Fibonacci sphere: evenly spread directions
     for (int i = 0; i < rays; ++i) {
         const float y = 1.0f - 2.0f * (i + 0.5f) / rays, r = sqrtf(std::max(0.0f, 1.0f - y * y)), phi = golden * i;
@@ -166,13 +190,47 @@ AudioEnclosure AudioScene::enclosure(Vector3 at, int rays, float maxDistance) co
         if (t < 0.0f) continue;
         ++hits;
         sum += t;
+        pts.push_back(At({ 0, 0, 0 }, d, t));
         const AudioMatProps& p = AudioMatPropsOf(m);
         for (int b = 0; b < 3; ++b) abs[b] += p.absorption[b];
     }
     e.hitFraction = rays > 0 ? (float)hits / rays : 0.0f;
     e.meanDistance = hits ? sum / hits : maxDistance;
     for (int b = 0; b < 3; ++b) e.absorption[b] = hits ? abs[b] / hits : 1.0f;
+    // Shape: the two hit points farthest apart give the length and axis, the point farthest off that axis the half width.
+    // Unlike spreads about `at`, this hardly depends on where in the room the listener stands.
+    auto sub = [](Vector3 a, Vector3 b) { return Vector3{ a.x - b.x, a.y - b.y, a.z - b.z }; };
+    Vector3 end{}, axis{};
+    float length = 0.0f;
+    for (size_t i = 0; i < pts.size(); ++i)
+        for (size_t j = i + 1; j < pts.size(); ++j) {
+            const float l = Len(sub(pts[j], pts[i]));
+            if (l > length) { length = l; end = pts[i]; axis = sub(pts[j], pts[i]); }
+        }
+    if (length > 0.0f) {
+        float halfWidth = 0.0f;
+        for (const Vector3& p : pts) {
+            const Vector3 v = sub(p, end);
+            const float along = Dot(v, axis) / length;
+            halfWidth = std::max(halfWidth, sqrtf(std::max(0.0f, Dot(v, v) - along * along)));
+        }
+        e.elongation = length / std::max(0.1f, 2.0f * halfWidth);
+    }
     return e;
+}
+
+const AudioReverbParams& AudioReverbParamsOf(AudioReverbPreset p) {
+    static const AudioReverbParams kPresets[(int)AudioReverbPreset::Count] = {
+        { { 0.3f, 0.25f, 0.2f }, 0.04f }, // open: a short, faint tail off the ground
+        { { 2.8f, 2.2f, 1.6f }, 0.60f },  // cave (or a closed room)
+        { { 2.0f, 1.7f, 1.2f }, 0.45f },  // tunnel
+    };
+    return kPresets[(int)p < (int)AudioReverbPreset::Count ? (int)p : 0];
+}
+
+AudioReverbPreset AudioReverbPresetFromEnclosure(const AudioEnclosure& e) {
+    if (e.hitFraction < 0.75f) return AudioReverbPreset::Open; // open ground: about half the rays see the sky
+    return e.elongation >= 1.7f ? AudioReverbPreset::Tunnel : AudioReverbPreset::Cave;
 }
 
 void AudioReverbFromEnclosure(const AudioEnclosure& e, float rt60[3], float& wet) {
@@ -328,6 +386,57 @@ TEST(AudioScene, EnclosureAndReverbOpenGroundVersusAClosedRoom) {
     AudioReverbFromEnclosure(none, rtNone, wetNone);
     EXPECT_FLOAT_EQ(wetNone, 0.0f);
     EXPECT_FLOAT_EQ(rtNone[0], 0.1f);
+    // (#1020) The presets: open ground, the closed room, nothing anywhere.
+    EXPECT_EQ(AudioReverbPresetFromEnclosure(eo), AudioReverbPreset::Open);
+    EXPECT_EQ(AudioReverbPresetFromEnclosure(er), AudioReverbPreset::Cave);
+    EXPECT_EQ(AudioReverbPresetFromEnclosure(none), AudioReverbPreset::Open);
+    EXPECT_LT(AudioReverbParamsOf(AudioReverbPreset::Open).wet, AudioReverbParamsOf(AudioReverbPreset::Tunnel).wet);
+    EXPECT_LT(AudioReverbParamsOf(AudioReverbPreset::Tunnel).wet, AudioReverbParamsOf(AudioReverbPreset::Cave).wet);
+}
+
+TEST(AudioScene, ReverbPresetOfALongNarrowBoreIsTunnel) {
+    // A closed 3 x 3 m bore of part cells, 20 m long, along each horizontal axis, high over the ground.
+    for (const bool alongX : { true, false }) {
+        AudioScene s;
+        AudioScene::Body b;
+        b.field = std::make_shared<PlaneField>();
+        b.b = { 0, 100, 0 };
+        auto plots = std::make_shared<GrassBlockers>();
+        GrassBlockPlot p;
+        p.origin = { 0, 100, 0 };
+        p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+        for (int l = -20; l <= 20; ++l)
+            for (int y = -3; y <= 3; ++y)
+                for (int w = -3; w <= 3; ++w)
+                    if (abs(l) == 20 || abs(y) == 3 || abs(w) == 3) {
+                        const Int3 c = alongX ? Int3{ l, y, w } : Int3{ w, y, l };
+                        p.cells.insert(c); p.solid.insert(c);
+                    }
+        p.radius = 11.0f;
+        plots->push_back(p);
+        b.plots = plots;
+        s.bodies.push_back(b);
+        const AudioEnclosure e = s.enclosure({ 0.25f, 0.25f, 0.25f });
+        EXPECT_FLOAT_EQ(e.hitFraction, 1.0f);
+        EXPECT_EQ(AudioReverbPresetFromEnclosure(e), AudioReverbPreset::Tunnel) << e.elongation;
+    }
+}
+
+TEST(AudioScene, UnderCoverBelowGroundAndBelowARoof) {
+    AudioScene s = PlaneScene(1.7f);
+    EXPECT_FALSE(s.underCover({ 0, 0, 0 }));
+    EXPECT_TRUE(s.underCover({ 0, -6.0f, 0 })); // 4.3 m under the ground
+    s.bodies[0].b = { 0, 50, 0 };
+    auto plots = std::make_shared<GrassBlockers>();
+    GrassBlockPlot p;
+    p.origin = { 0, 50, 0 };
+    p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    p.cells.insert({ 0, 6, 0 }); // a roof cell 3 m up
+    p.radius = 4.0f;
+    plots->push_back(p);
+    s.bodies[0].plots = plots;
+    EXPECT_TRUE(s.underCover({ 0.1f, 0.1f, 0.1f }));
+    EXPECT_FALSE(s.underCover({ 3.0f, 0.1f, 0.1f }));
 }
 
 TEST(AudioScene, MaterialsByClass) {

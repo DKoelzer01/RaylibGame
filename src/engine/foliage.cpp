@@ -14,6 +14,7 @@
 #include <cstdint>
 
 bool foliageEnabled = true;
+bool grassEnabled = true;
 
 namespace {
     // Small, fast integer hash (lowbias32) -> [0, 1).
@@ -106,8 +107,10 @@ void ScatterGrass(const DensityField& field, ChunkMeshData& out) {
     // Nodes at 1 m resolution or finer (the old level 0 and the finer ones around the player).
     if (out.key.stride() > 1.0f || out.indices.empty() || out.texcoords2.empty() || out.tangents.empty()) return;
     // (#830) the plots near this chunk: a blade whose root (lifted 15 cm) is in a part's cell isn't placed
+    // (#5960) `all` lives to the end: blockers points into it, and the main thread may swap the snapshot meanwhile.
+    const auto all = BlockersOf(&field);
     std::vector<const GrassBlockPlot*> blockers;
-    if (const auto all = BlockersOf(&field)) {
+    if (all) {
         const Vector3 c = Vector3AddValue(out.key.origin(), 0.5f * out.key.size());
         const float reach = 0.8660254f * out.key.size();
         for (const GrassBlockPlot& b : *all) {
@@ -309,3 +312,75 @@ void Foliage_Draw(const FoliageGpu& g, Shader shader, int modelLoc, const Matrix
     }
     rlDisableVertexArray();
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+namespace {
+struct SeaFlatField : DensityField {
+    float baseDensity(Vector3 p) const override { return ISO_LEVEL - DENSITY_GRADIENT * p.y; }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Grass; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 1e6f; }
+    float seaLevelRadius() const override { return 10.0f; }
+};
+}
+
+// (#5960) The main thread swaps a body's blockers while workers scatter: the scatter keeps the snapshot it started with.
+TEST(GrassBlockers, ScatterKeepsItsSnapshotWhileBlockersAreSwapped) {
+    const SeaFlatField field;
+    ChunkMeshData mesh;
+    mesh.key = NodeKey{ 0, 0, 100, 0 }; // far above the sea, up = +y
+    const float size = mesh.key.size();
+    constexpr int N = 16;
+    for (int z = 0; z <= N; ++z)
+        for (int x = 0; x <= N; ++x) {
+            mesh.positions.insert(mesh.positions.end(), { x * size / N, 0.5f, z * size / N });
+            mesh.normals.insert(mesh.normals.end(), { 0.0f, 1.0f, 0.0f });
+            mesh.texcoords2.insert(mesh.texcoords2.end(), { 1.0f, 0.0f });
+            mesh.tangents.insert(mesh.tangents.end(), { 0.0f, 1.0f, 0.0f, 1.0f });
+        }
+    for (int z = 0; z < N; ++z)
+        for (int x = 0; x < N; ++x) {
+            const auto i = (unsigned short)(z * (N + 1) + x), j = (unsigned short)(i + N + 1);
+            mesh.indices.insert(mesh.indices.end(), { i, j, (unsigned short)(i + 1), (unsigned short)(i + 1), j, (unsigned short)(j + 1) });
+        }
+
+    // A plot over the chunk whose cells are all 500 m below it: every blade is looked up, none is blocked.
+    auto publish = [&] {
+        auto snap = std::make_shared<GrassBlockers>(1);
+        GrassBlockPlot& p = snap->front();
+        const Vector3 o = mesh.key.origin();
+        p.origin = DVec3{ o.x, o.y, o.z };
+        p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+        p.radius = 2.0f * size;
+        for (int k = 0; k < 2000; ++k) { p.cells.insert({ k, -1000, 0 }); p.solid.insert({ k, -1000, 0 }); }
+        Grass_SetBlockers(&field, std::move(snap));
+    };
+
+    ChunkMeshData alone = mesh;
+    ScatterGrass(field, alone);
+    ASSERT_GT(alone.grass.size(), 0u);
+
+    publish();
+    std::atomic<bool> stop{ false };
+    std::atomic<int> swaps{ 0 };
+    std::thread main([&] { while (!stop) { publish(); ++swaps; } });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (swaps == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const int before = swaps;
+    EXPECT_GT(before, 0) << "the swap thread never ran";
+    for (int k = 0; k < 100; ++k) {
+        ChunkMeshData out = mesh;
+        ScatterGrass(field, out);
+        EXPECT_EQ(out.grass.size(), alone.grass.size());
+    }
+    EXPECT_GT(swaps.load(), before) << "no swap during the scatters";
+    stop = true;
+    main.join();
+    Grass_SetBlockers(&field, nullptr);
+}
+#endif

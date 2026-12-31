@@ -2,6 +2,7 @@
 #include "lightgrid.h"
 #include "gpumem.h"
 #include "profiler.h"
+#include "uniformcache.h"
 #include "external/glad.h"
 #include <raymath.h>
 #include <rlgl.h>
@@ -207,14 +208,16 @@ void LocalLights_Upload(const std::vector<LocalLight>& lights, Vector3 cameraPos
 void LocalLights_Bind(Shader& sh) {
     const int lu = kLightUnit, tu = kTileUnit;
     const int info[4] = { tilesX, kLightTileSize, uploaded, kLightsPerTile + 1 };
-    const int locL = GetShaderLocation(sh, "localLightTex"), locT = GetShaderLocation(sh, "localTileTex"), locI = GetShaderLocation(sh, "localTileInfo");
+    static UniformLocs<6> cache; // (#4854) this runs once per translucent item
+    const int* loc = cache.get(sh, { "localLightTex", "localTileTex", "localTileInfo", "lightGridTex", "lightGridFromRender", "lightGridInfo" });
+    const int locL = loc[0], locT = loc[1], locI = loc[2];
     if (locL >= 0) SetShaderValue(sh, locL, &lu, SHADER_UNIFORM_INT);
     if (locT >= 0) SetShaderValue(sh, locT, &tu, SHADER_UNIFORM_INT);
     if (locI >= 0) SetShaderValue(sh, locI, info, SHADER_UNIFORM_IVEC4);
     // (#1739) The light grid. Its sampler gets unit 18 even while off: two sampler types on unit 0 fail on strict drivers.
     const int gu = kGridUnit;
     const float off[4] = { 0, 0, 0, 0 };
-    const int locG = GetShaderLocation(sh, "lightGridTex"), locM = GetShaderLocation(sh, "lightGridFromRender"), locN = GetShaderLocation(sh, "lightGridInfo");
+    const int locG = loc[3], locM = loc[4], locN = loc[5];
     if (locG >= 0) SetShaderValue(sh, locG, &gu, SHADER_UNIFORM_INT);
     if (locM >= 0) glProgramUniformMatrix4fv(sh.id, locM, 1, GL_FALSE, gridMat);
     if (locN >= 0) SetShaderValue(sh, locN, gridOn ? gridInfo : off, SHADER_UNIFORM_VEC4);
@@ -225,6 +228,25 @@ int LocalLights_MaxPerTile() { return maxPerTile; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+
+TEST(UniformLocs, OneLookupPerNamePerProgramPerFrame) {
+    // #4854: 150 translucent items sharing a program cost one lookup per name per frame, not one per item.
+    UniformLocs<2> cache;
+    int lookups = 0;
+    auto lookup = [&](const char* n) { ++lookups; return n[0] == 'a' ? 3 : 4; };
+    for (int item = 0; item < 150; ++item) {
+        const int* loc = cache.get(7u, { "a", "b" }, lookup);
+        EXPECT_EQ(loc[0], 3);
+        EXPECT_EQ(loc[1], 4);
+    }
+    EXPECT_EQ(lookups, 2);
+    cache.get(8u, { "a", "b" }, lookup); // a second program
+    cache.get(7u, { "a", "b" }, lookup); // the first is still held
+    EXPECT_EQ(lookups, 4);
+    ++gUniformFrame; // a new frame (a reload may have reused the id): fetched again
+    cache.get(7u, { "a", "b" }, lookup);
+    EXPECT_EQ(lookups, 6);
+}
 
 TEST(LocalLights, TileUploadBytes) {
     // #4850: the tile texture upload size. 1080p viewport: tx=120, ty=68 tiles of (kLightsPerTile + 1) ints.

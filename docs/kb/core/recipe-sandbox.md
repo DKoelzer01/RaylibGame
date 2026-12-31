@@ -1,10 +1,10 @@
 ---
 id: core.recipe-sandbox
-title: Recipe: build and test on deweyserver with tools/sandbox.sh
+title: "Recipe: build and test on devbox with tools/sandbox.sh"
 kind: recipe
 area: core
 areas: [core, tools-and-ci]
-topics: [build, tests, sandbox, deweyserver]
+topics: [build, tests, sandbox, devbox]
 sources: [tools/sandbox.sh, "CLAUDE.md Build sandbox on deweyserver", "#2127", "#1908", "#1769"]
 paths: [tools/sandbox.sh]
 confidence: code-verified
@@ -12,8 +12,9 @@ supersedes: []
 verified: 2026-12-04 b86e3ffe Coordinator
 status: reviewed
 ---
-`tools/sandbox.sh` builds a commit on deweyserver (Linux headless, its own ccache, -O1, no GNS unless asked) and runs
-one command there. Nothing runs on this PC, so it needs no machine slot and is safe while the user playtests.
+`tools/sandbox.sh` builds a commit in the devbox sandbox (Linux headless, its own ccache, -O1, no GNS unless asked) and
+runs one command there: `~/rg-sandbox/rb.sh` directly when that file is executable, else over ssh on `devbox` (#5172).
+It needs no machine slot and is safe while the user playtests.
 
 1. **Commit first.** It pushes `HEAD` (not uncommitted work-tree changes) to a scratch ref
    `refs/sandbox/<branch>-<sha8>`, deleted when the job ends. It does **not** push your branch: push that yourself. A

@@ -1,4 +1,5 @@
 #include "statusbar.h"
+#include "forgehud.h"
 #include "gameui.h"
 #include "itemicons.h"
 #include "simclock.h"
@@ -59,13 +60,13 @@ int StatusBar_Count() { Prune(); return (int)gEntries.size(); }
 
 void StatusBar_Clear() { gEntries.clear(); }
 
-void StatusBar_Draw() {
+void StatusBar_Draw(Rectangle forgePanel) {
     Prune();
     if (gEntries.empty()) return;
     const float s = GameUI_HudScale();
     const int fs = std::max(10, (int)(16 * s));
     const int icon = fs + 4, barW = (int)(160 * s), barH = std::max(4, (int)(8 * s)), gap = (int)(10 * s);
-    const int rowH = std::max(icon, fs) + 3 + barH, x = (int)(16 * s);
+    const int rowH = std::max(icon, fs) + 3 + barH, x = (int)ForgeHud_StackX(16 * s, forgePanel);
     const int total = (int)gEntries.size() * rowH + ((int)gEntries.size() - 1) * gap;
     int y = (GetScreenHeight() - total) / 2; // the stack is centred on the left edge's middle
     const double now = SimTime();

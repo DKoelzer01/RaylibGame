@@ -53,6 +53,15 @@ WAITING_RE = re.compile(r'\b(pausing|paused|waiting|holding|standing by)\s+(unti
 WAITING_PREV_RE = re.compile(r'\b(was|were|is|are|been)\s+$', re.I)
 STOP_WAIT_OK = re.compile(r'\b(woken session|its done-message|done-message)\b[^.\r\n]*\b(resum|wake)', re.I)
 QUOTED_ANNOUNCE = re.compile(r'(?im)^\W{0,3}["\u201c`]\s*(next\b[^.\r\n]{0,12}:|i.ll\s|i will\s)')
+# A wake-up schedule as the last line: nothing but a time after the colon, so "Next run: add ready" is still announced work.
+_TIME = (r'(?:in ~?\d+ ?(?:s|m|h|mins?|minutes?|hours?)'
+         r'|(?:at )?(?:(?:(?:\d{4}-)?\d\d-\d\d|today|tomorrow|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*) )?~?\d{1,2}:\d\d(?: ?(?:Z|UTC|CST|CDT))?)')
+SCHEDULE_LINE = re.compile(r'[\s>*_#-]*next (?:check|wake(?:-?up)?|run)[*_]*\s*:[*_\s]*' + _TIME + r'[\s.*_]*', re.I)
+
+
+def _drop_schedule_line(text):
+    head, _, last = text.rstrip().rpartition('\n')
+    return head if SCHEDULE_LINE.fullmatch(last) else text
 
 
 def _waiting_hit(text):
@@ -65,6 +74,7 @@ def _waiting_hit(text):
 
 def test_stop_announce(text):
     """The matched announcement phrase, or '' when the turn may end."""
+    text = _drop_schedule_line(text or '')
     if not text:
         return ''
     m = QUOTED_ANNOUNCE.search(text)

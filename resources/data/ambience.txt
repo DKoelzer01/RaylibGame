@@ -15,6 +15,12 @@ taiga        bed_taiga          bed_taiga_night     0.5
 tundra       bed_cold           bed_cold            0.45
 alpine       bed_cold           bed_cold            0.45
 polar        bed_cold           bed_cold            0.45
+# Variant lines (#1987): "variant-key day night volume" replaces the biome's bed there (keys: biomes.txt).
+forest.old_growth    bed_forest_day     bed_forest_night    0.85
+taiga.burnt          bed_taiga          bed_taiga_night     0.35
+desert.salt_flats    bed_desert         bed_desert_night    0.6
+jungle.cloud_forest  bed_jungle_day     bed_jungle_night    0.65
+swamp.reed_marsh     bed_swamp_day      bed_swamp_night     0.55
 # Layers over the beds: rain on open ground, rain on leaves (forest, jungle, taiga, swamp), wind (stronger with the
 # weather's wind and with height). Their volume is the weather's.
 @rain        bed_rain

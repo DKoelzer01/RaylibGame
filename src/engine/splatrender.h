@@ -6,8 +6,11 @@
 
 // Prototype Gaussian splat renderer (#3834): uploads a splat cloud to one SSBO and draws one instanced quad per splat.
 // Step 3: each frame splat_keys.comp writes a depth key per splat and splat_sort.comp radix-sorts the indices, so the quads
-// draw back to front through the index buffer (binding 23). Off unless RAYLIBGAME_SPLATS is set.
+// draw back to front through the index buffer (binding 23); RAYLIBGAME_SPLAT_SORT=0 skips both passes. Off unless RAYLIBGAME_SPLATS is set.
 bool SplatRender_Enabled();
+// RAYLIBGAME_SPLAT_SORT (default on): =0 skips the per-frame sort, which the additive blend does not need.
+bool SplatRender_SortEnabled();
+int SplatRender_TestCount(); // size of the scene's test cloud: RAYLIBGAME_SPLAT_COUNT, default 3000 (bench hook)
 bool SplatRender_Init(); // false when disabled or GL < 4.3 (no GL calls in those cases)
 void SplatRender_Shutdown();
 void SplatRender_Upload(const std::vector<Splat>& splats); // no-op unless initialised

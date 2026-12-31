@@ -11,7 +11,7 @@
 resources/data/ambience.txt has no variant lines on staging (7c813e68): the format is implemented but unused.
 
 ## 3. Chunk 3 (open): starter variant lines
-Add 3-5 lines reusing existing bed names at tweaked volumes. Proposed, values are GUESSES until the user confirms:
+Add 3-5 lines reusing existing bed names at tweaked volumes. Proposed, the user confirmed these as starting values (2026-12-21), to be tuned by ear:
 - `forest.old_growth bed_forest_day bed_forest_night 0.85` (old growth is denser than mixed forest's 0.7)
 - `taiga.burnt bed_taiga bed_taiga_night 0.35` (a burnt stand is sparse)
 - `desert.salt_flats bed_desert bed_desert_night 0.6`

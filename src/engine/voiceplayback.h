@@ -81,15 +81,4 @@ void VoicePlayback_PushPacket(int playerId, unsigned int seq, const unsigned cha
 void VoicePlayback_Update(float dt, const DVec3& listener, VoicePosFn getPos);
 void VoicePlayback_ResetPlayer(int playerId);
 
-#ifdef RAYLIBGAME_UNIT_TESTS
-// Compile-level check (#3134 part 2b); behaviour is tested in voiceplayback.cpp.
-#include <gtest/gtest.h>
-TEST(VoicePlaybackSourceHeader, DeclaresPlaybackSource) {
-    EXPECT_EQ(8, kVoiceMaxPlayers);
-    EXPECT_FLOAT_EQ(0.02f, kVoiceFrameSeconds);
-    VoicePlaybackSource src;
-    EXPECT_NE(nullptr, (const void*)&src);
-}
-#endif // RAYLIBGAME_UNIT_TESTS
-
 #endif

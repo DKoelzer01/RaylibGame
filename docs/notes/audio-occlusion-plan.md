@@ -39,6 +39,9 @@ emitter position or `Audio_AnchorPos` (src/engine/audio.cpp:732-736).
 
 ## Reverb send from an enclosure measure
 
+**Dropped (Planner ruling, board 6487):** the mixer gets no wet send of its own; only Steam Audio's reverb exists. The
+rest of this section is kept as the record of the idea.
+
 `AudioScene::enclosure` around the listener every 0.25 s (64 rays, 60 m, src/engine/audioscene.cpp:156; the snapshot is
 at most that old too, src/engine/audio.cpp:743-754). The upward-ray open-sky ratio (the enclosure's `hitFraction` is
 0.5 on open ground, 1.0 closed in, src/engine/audioscene.h:30) plus `hitFraction`/`meanDistance` pick 1 of 3 presets
@@ -92,9 +95,13 @@ src/engine/audiospatial.h:35,45) and a send hook (`AudioSendRing`, src/engine/au
 ## Steps (ordered, each at most 3 files)
 
 1. Per-source DIY occlusion raycast + cutoff/gain: src/engine/audio.cpp (the else-branch of src/engine/audio.cpp:726-740).
+   Done (#5209). The ray stays when the Steam Audio library is missing (user, 2026-12-22, decisions.md "Sound occlusion
+   keeps its own fallback ray"); with the library, Steam Audio is used.
 2. Preset table + enclosure sampling: src/engine/audioscene.h, src/engine/audioscene.cpp.
-3. Wire the wet send: src/engine/audio.cpp (src/engine/audio.cpp:516-518).
-4. Scenario: tests/scenarios/audio_occlusion.cpp.
+3. ~~Wire the wet send: src/engine/audio.cpp (src/engine/audio.cpp:516-518).~~ Dropped (Planner ruling, board 6487:
+   only Steam Audio's reverb exists).
+4. Scenario: tests/scenarios/audio_occlusion.cpp. Done (#5209): audio/occlusion-open-vs-cave covers the fallback ray,
+   which stays (user, 2026-12-22).
 5. Tune the budgets vs tests/scenarios/perf_audio_water_cave.cpp (limits in tools/ci/perf_budgets.txt).
 
 Docs-only chunk: no code, no new tests; the test only checks this file exists.

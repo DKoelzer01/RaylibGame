@@ -16,7 +16,7 @@ const char* const kSkillsTable =
     "perk keen blades 1 1 5 \"Keen Edge\" \"+3% blade damage a rank\"\n"
     "effect keen blade_damage 0.03\n"
     "perk flow blades 2 1 3 \"Combo Flow\" \"A third light attack in the chain\"\n"
-    "perk riposte blades 3 1 3 \"Riposte\" \"After a parry the next light hit does +40%\"\n"
+    "perk counterstrike blades 3 1 3 \"Counterstrike\" \"After a parry the next light hit does +40%\"\n"
     "perk duellist blades 4 1 1 \"Duellist\" \"Parries refund all stamina; plain blocks give no protection\"\n"
     "kind duellist keystone\n"
     "perk reaver blades 4 1 1 \"Reaver\" \"Heavies bleed and heal; you cannot parry\"\n"

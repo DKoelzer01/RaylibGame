@@ -8,7 +8,7 @@ sources: [src/engine/factory.cpp:TickPlot, src/engine/factory.h:MachineStatus, s
 paths: [src/engine/factory.cpp, src/engine/factory.h]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 kb-factcheck-3893
 status: reviewed
 ---
 Inside `TickPlot` (`src/engine/factory.cpp`), each awake machine:
@@ -31,7 +31,7 @@ NoDeposit, Depleted, TooClose. Statistics count 8 buckets; drill waits count as 
 machines and conveyor networks)). Sleeping must change nothing but time
 (`Factory.SleepingMachinesAndNetworksChangeNothingButTheTime`).
 
-**Limits.** 4 stacks per side (`kSlots`), a chest has `Inventory::kGrid` slots, water tank `kWaterTank` 4000 L.
+**Limits.** 4 stacks per side (`kSlots`), a chest has `Inventory::kGrid` slots, water tank `kWaterTank` 4000 L (a multiblock boiler: times its parallel count).
 
-**Do not** consume inputs at the start of a craft, or roll chance outputs with a random generator: both break the
-host/client hash and the summary's "never more" rule.
+**Do not** consume inputs at the start of a craft (#193), or roll chance outputs with a random generator: the sim
+must stay deterministic (`Factory::StateHash` is the same on every machine and worker count).

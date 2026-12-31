@@ -7,6 +7,7 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -100,14 +101,22 @@ Color ConjuredField_ShellTint(int kind) {
     return { 150, 175, 255, 255 }; // the shell's default tint (#2868)
 }
 
-int ConjuredField_KindInBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi) {
-    int best = -1;
-    float bestDist = 0.0f;
+std::vector<ConjuredFieldSphere> ConjuredField_InBox(uint64_t bodyId, const Vector3& lo, const Vector3& hi) {
+    std::vector<ConjuredFieldSphere> out;
     for (const Field& f : gFields) {
         if (f.bodyId != bodyId) continue;
         const Vector3 c = { std::clamp(f.centre.x, lo.x, hi.x), std::clamp(f.centre.y, lo.y, hi.y), std::clamp(f.centre.z, lo.z, hi.z) };
-        const float d = Vector3Distance(c, f.centre);
-        if (d <= f.radius && (best < 0 || d < bestDist)) { best = f.kind; bestDist = d; }
+        if (Vector3Distance(c, f.centre) <= f.radius) out.push_back({ f.centre, f.radius, f.kind });
+    }
+    return out;
+}
+
+int ConjuredField_NearestSurface(const std::vector<ConjuredFieldSphere>& spheres, const Vector3& p) {
+    int best = -1;
+    float bestDist = 0.0f;
+    for (int i = 0; i < (int)spheres.size(); ++i) {
+        const float d = fabsf(Vector3Distance(p, spheres[i].centre) - spheres[i].radius);
+        if (best < 0 || d < bestDist) { best = i; bestDist = d; }
     }
     return best;
 }
@@ -152,20 +161,23 @@ TEST(ConjuredField, ConjurePassesItsKindToTheField) {
 
 static Color TestShellTint(int kind) { return { (unsigned char)(100 + kind), 7, 9, 255 }; }
 
-TEST(ConjuredField, KindInBoxFindsTheNearestOverlappingKind) {
+TEST(ConjuredField, InBoxAndNearestSurfacePickTheFieldAPointLiesOn) {
     ConjuredField_Clear();
     auto bodyA = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 44u, 60000.0f);
     bodyA->netId = 454545;
-    ConjuredField_Conjure(*bodyA, Vector3{0,0,0}, 1.0f, 5.0, 0.0, 2);
-    ConjuredField_Conjure(*bodyA, Vector3{0.8f,0,0}, 1.0f, 5.0, 0.0, 9);
+    ConjuredField_Conjure(*bodyA, Vector3{0,0,0}, 2.0f, 5.0, 0.0, 2);
+    ConjuredField_Conjure(*bodyA, Vector3{7,0,0}, 1.0f, 5.0, 0.0, 9);
     auto bodyB = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 45u, 60000.0f);
     bodyB->netId = 454546;
     ConjuredField_Conjure(*bodyB, Vector3{0,0,0}, 1.0f, 5.0, 0.0, 7);
 
-    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{-0.5f,-0.5f,-0.5f}, Vector3{0.5f,0.5f,0.5f}), 2);
-    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{0.9f,-0.1f,-0.1f}, Vector3{1.1f,0.1f,0.1f}), 9);
-    EXPECT_EQ(ConjuredField_KindInBox(bodyA->id, Vector3{3,-1,-1}, Vector3{4,1,1}), -1);
-    EXPECT_EQ(ConjuredField_KindInBox(bodyB->id, Vector3{-0.5f,-0.5f,-0.5f}, Vector3{0.5f,0.5f,0.5f}), 7);
+    const auto both = ConjuredField_InBox(bodyA->id, Vector3{-1,-1,-1}, Vector3{8,1,1});
+    ASSERT_EQ(both.size(), 2u); // the other body's field is not in it
+    EXPECT_EQ(both[ConjuredField_NearestSurface(both, Vector3{2,0,0})].kind, 2);
+    EXPECT_EQ(both[ConjuredField_NearestSurface(both, Vector3{6,0,0})].kind, 9);
+    EXPECT_EQ(both[ConjuredField_NearestSurface(both, Vector3{0,-2.2f,0})].kind, 2); // a little off the surface
+    EXPECT_TRUE(ConjuredField_InBox(bodyA->id, Vector3{3,3,3}, Vector3{4,4,4}).empty());
+    EXPECT_EQ(ConjuredField_NearestSurface({}, Vector3{0,0,0}), -1);
     ConjuredField_Clear();
 }
 

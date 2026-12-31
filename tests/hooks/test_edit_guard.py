@@ -1,10 +1,12 @@
 """Tests for .claude/hooks/edit_guard.py (#4823). Run: python3 -I -m unittest discover -s tests/hooks -p 'test_*.py'"""
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '.claude', 'hooks', 'edit_guard.py')
 
@@ -48,6 +50,24 @@ class EditGuardTests(unittest.TestCase):
             f.write('One-Line: typo\nsecond line\n')
         self.assertEqual(self.call('src/space/a.cpp').returncode, 0)
 
+    def test_s0_default_marker_allows(self):
+        with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
+            f.write('s0-default: pipes\n')
+        self.assertEqual(self.call('src/space/a.cpp').returncode, 0)
+
+    def test_local_mode_marker_only_while_local_mode_is_on(self):
+        home = os.path.join(self.td.name, 'home')
+        os.makedirs(os.path.join(home, 'llm'))
+        env = {'HOME': home}
+        with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
+            f.write('local-mode: any task\n')
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 2)  # off
+        flag = os.path.join(home, 'llm', 'LOCAL_MODE')
+        open(flag, 'w').close()
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 0)  # on
+        os.remove(os.path.join(self.root, 'build/manual-edit.txt'))
+        self.assertEqual(self.call('src/space/a.cpp', env_extra=env).returncode, 2)  # on, but nothing declared
+
     def test_unknown_marker_refuses(self):
         with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
             f.write('because\n')
@@ -89,6 +109,28 @@ class EditGuardTests(unittest.TestCase):
         self.assertEqual(g.get_guard_top(''), '')
         self.assertTrue(g.test_exception('hook-tests: x'))
         self.assertFalse(g.test_exception(''))
+
+    def test_claude_only_expires(self):
+        sys.path.insert(0, os.path.dirname(HOOK))
+        try:
+            import edit_guard as g
+        finally:
+            sys.path.pop(0)
+        end = 1798131600  # Thu 2026-12-24 11:00 CST
+        hook = {'cwd': self.root, 'tool_input': {'file_path': 'src/space/a.cpp'}}
+
+        def decide_at(now):
+            with mock.patch.object(g.time, 'time', return_value=now), mock.patch.object(g.sys, 'stderr', io.StringIO()) as err:
+                return g.decide(hook, {}), err.getvalue()
+
+        code, msg = decide_at(end - 1)  # no marker
+        self.assertEqual(code, 2)
+        self.assertIn('claude-only (until Thu 2026-12-24 11:00 CST)', msg)
+        with open(os.path.join(self.root, 'build/manual-edit.txt'), 'w') as f:
+            f.write('claude-only\n')
+        self.assertEqual(decide_at(end - 1)[0], 0)
+        self.assertEqual(decide_at(end)[0], 2)
+        self.assertEqual(decide_at(end + 1)[0], 2)
 
 
 if __name__ == '__main__':

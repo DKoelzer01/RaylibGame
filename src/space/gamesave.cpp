@@ -9,6 +9,11 @@
 #include "claims.h"
 #include "events.h"
 #include "caravan.h"
+#include "settlements.h"
+#include "settlementfood.h" // (#3780) grain pool and served bodies
+#include "settlersched.h" // (#3776) SettlerSched_Reset
+#include "settlerarrival.h" // (#3778) Arrival_Reset
+#include "settlerbody.h" // (#5270) Settlers_Save / Settlers_LoadLine
 #include "gamerng.h"
 #include "headless.h"
 #include "menus.h"
@@ -22,6 +27,9 @@
 #include "playerrecord.h"
 #include "teamquests.h"
 #include "townquests.h"
+#include "trader.h"
+#include "trader_purse.h"
+#include "trader_rel.h"
 #include "world.h"
 #include "ship.h"
 #include "survival.h"
@@ -47,7 +55,10 @@
 #include "potions.h" // (#1254)
 #include "recipebook.h"
 #include "station.h"
+#include "contraption.h"
 #include "saveversion.h"
+#include "s0world.h"
+#include "textsafe.h" // (#3105) a saved name must pass the same check as a joining one
 #include "savemigrate.h"
 
 #include <raylib.h>
@@ -92,6 +103,15 @@ static void TrimRight(char* s) {
     size_t k = n;
     while (k > 0 && (s[k - 1] == '\r' || s[k - 1] == ' ' || s[k - 1] == '\t')) --k;
     s[k] = '\0';
+}
+// (#3105) A name from a save file gets the joining check (NameAcceptable, hostserver.cpp): 1-24 bytes, no edge spaces or
+// control characters, TextSafe_Sanitize unchanged, no filtered word. A failing name becomes "player" (the record still
+// loads; records are keyed by uuid, not by name, so no one loses or gains another's record).
+static std::string SavedNameChecked(const std::string& n) {
+    if (n.empty() || n.size() > 24 || n.front() == ' ' || n.back() == ' ') return "player";
+    for (unsigned char ch : n) if (ch < 0x20 || ch == 0x7F) return "player";
+    if (TextSafe_Sanitize(n, TextKind::Name) != n || TextSafe_HasProfanity(n)) return "player";
+    return n;
 }
 // This game has a player of its own to save (not a dedicated server, which has none; not a joined client, whose world
 // and player are the server's).
@@ -154,11 +174,13 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
     Armour_Save(f, t.sv.worn); // (#1220, #3345) worn armour: the player's own and a server's remote record's
     fprintf(f, "survival %f %f %f %d\n", t.sv.oxygen, t.sv.power, t.sv.health, t.sv.deaths);
     fprintf(f, "food %f\n", t.sv.food);
+    if (t.sv.copper > 0) fprintf(f, "copper %lld\n", (long long)t.sv.copper); // (#5643) missing = 0
     if (t.sv.hasBed) fprintf(f, "bed %s %u %d %d %d\n", t.sv.bedBody.c_str(), t.sv.bedPlot, t.sv.bedCell[0], t.sv.bedCell[1], t.sv.bedCell[2]); // #800: the player's spawn bed
 }
 
 // One of the player's lines (a record's): true if it was one.
 bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
+    if (strcmp(tok, "copper") == 0) { long long v = 0; if (fscanf(f, " %lld", &v) == 1) t.sv.copper = std::max(0LL, v); return true; } // (#5643)
     if (strcmp(tok, "food") == 0) { float v = 100.0f; if (fscanf(f, " %f", &v) == 1) t.sv.food = std::clamp(v, 0.0f, 100.0f); return true; }
     if (strcmp(tok, "bed") == 0) { // #800: the spawn bed
         char b[64] = {}; unsigned pl = 0; int x = 0, y = 0, z = 0;
@@ -245,13 +267,16 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         i = Inventory::SavedCell(i, savedCols); // a 9-wide save: its hotbar and off hand move up (#495)
         if (read && i >= 0 && i < Inventory::kCells && c > 0 && itemDB.find(id)) {
             InvSlot& s = t.inv.grid()[i];
+            c = std::min<long long>(c, Inventory::kMaxSavedCenti); // (#3552)
             if (s.empty()) { s.id = id; s.centi = c; } else { ++t.inv.muted; t.inv.addAmount(id, c / 100.0); --t.inv.muted; } // no pickup feed for a load
         }
         return true;
     }
     if (strcmp(tok, "slot_data") == 0) { // (#1446) after its slot line: that one item's own record (no spaces, see itemdata.h)
         int i = 0; char data[512] = {};
-        if (fscanf(f, " %d %511s", &i, data) == 2 && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
+        const bool read = fscanf(f, " %d %511s", &i, data) == 2;
+        if (read) Packs_Host().seen(Pack_Number(data)); // (#5638) even if the slot is dropped
+        if (read && i >= 0 && i < Inventory::kCells && !t.inv.grid()[i].empty() && ItemData::Valid(data)) {
             InvSlot& s = t.inv.grid()[i];
             s.data = data;
             if (s.centi > 100) { // a plain stack loaded into this cell (a save from before): one unit keeps the record, the rest goes elsewhere
@@ -322,7 +347,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
         if (strcmp(tok, "uuid") == 0) { if (fscanf(f, " %127s", word) == 1) m.uuid = word; continue; }
-        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = word; } continue; } // (#3465) the rest of the line: a name may hold spaces
+        if (strcmp(tok, "name") == 0) { if (fscanf(f, " %127[^\n]", word) == 1) { TrimRight(word); m.name = SavedNameChecked(word); } continue; } // (#3465) the rest of the line: a name may hold spaces
         if (strcmp(tok, "team") == 0) { int tm = 0; fscanf(f, " %d", &tm); continue; } // (the world's team lines are the truth)
         if (strcmp(tok, "first_seen") == 0) { fscanf(f, " %lf", &m.firstSeen); continue; }
         if (strcmp(tok, "last_seen") == 0) { double x = 0; fscanf(f, " %lf", &x); continue; }
@@ -403,7 +428,7 @@ std::string KeepRecordBeforeWrite(const std::string& path, double sessionPlayTim
 
 bool WriteRecord(const std::string& uuid) {
     PlayerRecordMeta m;
-    m.uuid = uuid; m.name = settings.mpName.empty() ? "player" : settings.mpName;
+    m.uuid = uuid; m.name = Settings_LocalNameOrDefault(settings.mpName);
     m.firstSeen = recordFirstSeen; m.playTime = recordPlayTime;
     const std::string path = PlayerRecord_Path(uuid);
     const double session = GetTime() - recordLoadedAt;
@@ -439,6 +464,7 @@ std::vector<PlayerRecordMeta> PlayerRecord_List() {
                 else { char rest[512]; if (!fgets(rest, sizeof(rest), f)) break; }
             }
         fclose(f);
+        m.name = SavedNameChecked(m.name); // (#3105) a listed name is shown and matched, so it gets the joining check too
         if (PlayerId_Valid(m.uuid)) out.push_back(m);
     }
     return out;
@@ -459,23 +485,33 @@ void GameSave_Register() {
         Structures_Save(f); // #164
         Trapping_Save(f);   // #176
         Combat_Save(f);     // graves (#165)
+        Packs_Save(Packs_Host(), f); // (#5638) what the pouches and backpacks hold
         Blueprint_SaveGhosts(f); // blueprint parts not built yet (#1018)
         Claims_Save(f);     // land claims (#343)
+        fprintf(f, "saved_at %lld\n", (long long)time(nullptr)); // (#3553) decay clocks skip the time until the next load
         Events_Save(f);     // #177
         Caravan_Save(f);   // #3781 caravan visit
+        Settlements_Save(f); // (#3189) food stock and settler ids
+        SettlementFood_Save(f); // (#3780) served bodies, grain pool, seeds
+        Settlers_Save(f);    // (#5270) the settlers and the arrival state
         TownQuests_Save(f);  // #3818 town quest board
+        TradeRel_Save(f);    // (#3212) trader relationships
+        TradePurse_Save(f);  // (#5643) what each trader can still pay
+        Trader_StockSave(f); // (#5643) and what it still carries
         Rocket_Save(f);
+        Contraption_SaveBodies(f); // (#3839) lifted bodies: their plots and machine contents
         Station_Save(f);
         fprintf(f, "difficulty %d\n", worldDifficulty);
         fprintf(f, "xp_rate %g\n", worldXpRate); // (#883)
         fprintf(f, "world_length %d\n", (int)worldLengthPreset); // (#4284)
+        if (s0world::WorldSetting()) fputs("water_s0 1\n", f); // (#4176) no line: the old water
         fputs("ladder 1\n", f); // (#1272) written on the new tier ladder: never migrated again
         // Teams and their quest books (#346: quests and tiers are a team's); this game's player is in one (a team of one to
         // start with), and the world's owner is whoever saved it first.
         // A server has no player of its own: no team join, no record here.
         const std::string me = LocalPlayer() ? PlayerId_Local() : std::string();
         if (!me.empty()) {
-            Teams_Join(me, settings.mpName.empty() ? "player" : settings.mpName, settings.mpSuit);
+            Teams_Join(me, Settings_LocalNameOrDefault(settings.mpName), settings.mpSuit);
             if (Teams_Owner().empty()) Teams_SetOwner(me);
         }
         Teams_Save(f, me, [](FILE* q) { QuestBook_Save(q); });
@@ -493,6 +529,7 @@ void GameSave_Register() {
             } else if (Planetoid* b = Planetoid::findNet((NetId)pf.body)) {
                 pf.p->position = b->toWorldD(pf.local);
                 pf.p->nearest = b; // (#1881) a save before the next update wrote no player_body line without it
+                pf.p->velocity = b->surfaceVelocity(b->toWorld(pf.local.toFloat())); // (#5668) with the ground, not at rest in space
 
                 if (pf.p == &player) { loadedFrameSet = true; loadedFrameBody = pf.body; loadedFrameLocal = pf.local; } // the hold's spot
             }
@@ -509,6 +546,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
+        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
@@ -531,18 +569,28 @@ void GameSave_Register() {
         LocalSession().magic = MagicPlayerState{}; Potion_Local() = PotionState{}; // (#1249)
         RecipeBook_Reset();
         Combat_Reset(); // graves: the save holds them all (#165)
+        Packs_Host() = PackTable{}; // (#5638)
         Blueprint_ResetGhosts(); // (#1018) and the ghosts
         Claims_Reset();
         Teams_Reset();
         QuestBook_ClearPins(); // (#825) the record's pins come back with it
         TeamQuests_Reset(); // (#338) the server's team books load from the teams as they are used
         TownQuests_Reset(); // #3818
+        TradeRel_Reset(); // (#3212) a save without traderel lines: everyone neutral
+        TradePurse_Reset(); // (#5643) a save without purse lines: full
+        Trader_StockReset(); // (#5643) likewise tstock lines
         Caravan_Reset(); // #3781: a save without caravan lines gets a fresh visit timer
+        Settlements_Reset(); // (#3189) settlement lines bring them back
+        SettlementFood_Reset(); // (#3780) settlefood lines bring it back
+        SettlerSched_Reset(); // (#3776) settler lines bring them back (#5270)
+        Arrival_Reset(); // (#3778)
         survival.hasBed = false; // #800: the record's bed line sets it
+        survival.copper = 0;     // (#5643) likewise the copper line
         savedCols = 9;  // a save without an inv_cols line: the 9-wide grid (#495)
         worldDifficulty = 1; // a save without the line: normal
         worldXpRate = 1.0f; // (#883) likewise: 1x
         worldLengthPreset = WorldLength::Normal; // (#4284) a save without the line: normal
+        s0world::SetWorldSetting(false); // (#4176) likewise: the old water
         ladderWorld = false; // (#1272) a save without the line: from before the ladder
         playerLoaded = false;
         bodyFramed = false;
@@ -552,6 +600,7 @@ void GameSave_Register() {
         const bool local = LocalPlayer();
         const std::string me = local ? PlayerId_Local() : std::string();
         char tok[64] = {};
+        long long savedAt = 0; // (#3553; a save without the line: 0)
         while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_extras") != 0) {
             if (NetId_LoadLine(tok, f)) continue;
             if (GameRng_LoadLine(tok, f)) continue;
@@ -563,28 +612,42 @@ void GameSave_Register() {
             if (Structures_LoadLine(tok, f)) continue;
             if (Trapping_LoadLine(tok, f)) continue;
             if (Combat_LoadLine(tok, f)) continue;
+            if (Packs_LoadLine(Packs_Host(), tok, f)) continue; // (#5638)
             if (Blueprint_LoadGhostLine(tok, f)) continue; // (#1018)
             if (Claims_LoadLine(tok, f)) continue;
             if (Events_LoadLine(tok, f)) continue;
             if (Caravan_LoadLine(tok, f)) continue; // #3781
+            if (Settlements_LoadLine(f, tok)) continue; // (#3189)
+            if (SettlementFood_LoadLine(f, tok)) continue; // (#3780)
+            if (Settlers_LoadLine(f, tok)) continue; // (#5270)
             if (TownQuests_LoadLine(tok, f)) continue;
+            if (TradeRel_LoadLine(tok, f)) continue; // (#3212)
+            if (TradePurse_LoadLine(tok, f)) continue; // (#5643)
+            if (Trader_StockLoadLine(tok, f)) continue; // (#5643)
             if (Rocket_LoadLine(tok, f)) continue;
+            if (Contraption_LoadBodyLine(tok, f)) continue; // (#3839)
             if (Station_LoadLine(tok, f)) continue;
             if (strcmp(tok, "difficulty") == 0) { int d = 1; if (fscanf(f, " %d", &d) == 1) worldDifficulty = std::clamp(d, 0, kDifficultyMax); continue; } // (#3278) 3 = easy, appended: 0/1/2 keep their numbers
             if (strcmp(tok, "xp_rate") == 0) { float x = 1.0f; if (fscanf(f, " %f", &x) == 1) worldXpRate = std::clamp(x, 0.5f, 5.0f); continue; } // (#883)
             if (strcmp(tok, "world_length") == 0) { int v = 1; if (fscanf(f, " %d", &v) == 1) worldLengthPreset = (WorldLength)std::clamp(v, 0, 2); continue; } // (#4284)
+            if (strcmp(tok, "water_s0") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) s0world::SetWorldSetting(v != 0); continue; } // (#4176)
+            if (strcmp(tok, "saved_at") == 0) { if (fscanf(f, " %lld", &savedAt) != 1) savedAt = 0; continue; } // (#3553)
             if (strcmp(tok, "ladder") == 0) { int v = 0; if (fscanf(f, " %d", &v) == 1) ladderWorld = v > 0; continue; } // (#1272)
             // (#1693) Format 12's player lines and the old ship lines are gone: saves from before 13 are refused.
         }
-        Claims_LoadDone(); // (#3553) shift lastSeen by the offline gap
+        // (#5270) a record whose settler is gone would get hungry and eat the stock
+        Settlements_DropOrphans([](uint64_t id) { return std::any_of(Settlers().begin(), Settlers().end(), [&](const Settler& s) { return s.netId == id; }); });
+        Claims_LoadDone(savedAt); // (#3553) claims and graves: the offline gap does not count
+        Combat_LoadDone(savedAt);
         if (!local) return; // a server: it has no player of its own (the records are its clients')
 
         // The player's record: ours; else (a world made on another PC, opened here) its owner's, which we continue as.
         std::string from = PlayerRecord_Path(me);
-        const std::string& own = Teams_Owner();
+        const std::string own = Teams_Owner(); // a copy: Teams_ReplaceMember changes the owner
         if (!FileExists(from.c_str()) && !own.empty() && own != me && FileExists(PlayerRecord_Path(own).c_str())) {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
+            TradeRel_ReplacePlayer(own, me); // (#3212)
         }
         if (FileExists(from.c_str())) { if (ReadRecord(from)) recordReadFrom = from; }
         if (!playerLoaded && newPlayerHook) newPlayerHook(); // nobody's player here for us: start at the world's start
@@ -614,6 +677,7 @@ bool GameSave_TestSplit(Scene& world) {
     inventory.add("iron_ingot", 7);
     survival.health = 63.0f; survival.food = 41.0f;
     QuestBook_SetTier(2); QuestBook_Count("test_split", 7.0);
+    TradeRel_Reset(); TradeRel_RecordTrade(me, "Otto", "egg", 800, 0); // (#3212) one point, to follow the owner
     const DVec3 pos = player.position;
     auto same = [&](const char* when) {
         const bool ok = inventory.count("iron_ingot") == 7 && fabsf(survival.health - 63.0f) < 0.01f && fabsf(survival.food - 41.0f) < 0.01f &&
@@ -638,7 +702,8 @@ bool GameSave_TestSplit(Scene& world) {
     spit(save, w3);
     fs::rename(PlayerRecord_Path(me), PlayerRecord_Path(them), ec);
     scramble();
-    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me;
+    bool ok3 = LoadWorldSave(world) && GameSave_PlayerLoaded() && same("another PC's world") && Teams_Of(me) != 0 && Teams_Owner() == me &&
+               TradeRel_Read(me, "Otto").points == 1;
     // 4: no record anywhere: a new player with the kit at the start; the world's quests stay.
     ok3 = ok3 && SaveWorld(world);
     fs::remove_all(PlayerRecord_Dir(), ec);
@@ -724,12 +789,47 @@ bool GameSave_TestSplit(Scene& world) {
     return all;
 }
 
+bool GameSave_UsesNewWater(const std::string& save) {
+    std::vector<std::string> lines;
+    return Save_ReadLines(save, lines) && std::find(lines.begin(), lines.end(), "water_s0 1") != lines.end();
+}
+
+std::string GameSave_SetOldWater(const std::string& save) {
+    std::vector<std::string> lines;
+    if (!Save_ReadLines(save, lines)) return "";
+    const auto at = std::remove(lines.begin(), lines.end(), "water_s0 1");
+    if (at == lines.end()) return "";
+    lines.erase(at, lines.end());
+    const std::string backup = BackupSaveAt(save, "pre-oldwater-", true);
+    if (backup.empty()) return "";
+    const std::string tmp = save + ".tmp";
+    std::error_code ec;
+    const bool written = Save_WriteLines(tmp, lines);
+    if (written) std::filesystem::rename(tmp, save, ec); // replaces the old save in one step
+    if (!written || ec) { std::filesystem::remove(tmp, ec); return ""; }
+    std::filesystem::remove(save + ".s0", ec); // the new save is safely in place; the stale S0 water must not survive
+    return backup;
+}
+
+bool GameSave_ReadyToHost(const std::string& save, std::string& backup, std::string& why) {
+    backup.clear();
+    why.clear();
+    if (!GameSave_UsesNewWater(save)) return true;
+    backup = GameSave_SetOldWater(save);
+    if (!backup.empty()) return true;
+    why = "Not hosting: " + save + " could not be backed up and switched to the old water. Nothing was changed.";
+    return false;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the player record and the world file's extras (format 13); the migration chain and refusals (#1693) ----
 // The world file's own header and bodies need a Scene (GL); --test-save-split covers those. These cover what the hooks
 // read and write, which is where the player and the teams live.
 #include <memory>
 #include "unit_helpers.h"
+#include "fluid.h"
+
+void WorldLoadDoneForTest(); // world.cpp
 
 namespace {
 std::string Slurp(const std::string& p) {
@@ -754,7 +854,7 @@ struct SaveTest : ::testing::Test {
         GameSave_Register();
         Teams_Reset();
     }
-    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); }
+    void TearDown() override { SetWorldSavePath(oldSave.c_str()); Teams_Reset(); inventory.clear(); Packs_Host() = PackTable{}; }
     // The extras as the save writes them, read back by the load hook (an "end_extras" line closes them, as in the file).
     std::string WriteExtras() {
         const std::string p = dir + "/extras.txt";
@@ -773,6 +873,35 @@ struct SaveTest : ::testing::Test {
         fclose(f);
     }
 };
+}
+
+TEST_F(SaveTest, PacksGoThroughTheExtrasHooks) {
+    Packs_Host() = PackTable{};
+    const uint32_t n = Packs_Host().create(1);
+    Packs_Host().packs[n].cells[59] = { "stone", 1234, -1 };
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "pack "), 1);
+    EXPECT_EQ(Lines(text, "pack_cell "), 1);
+    EXPECT_EQ(Lines(text, "pack_next "), 1);
+    Packs_Host().create(0); // another world's: the load drops it
+    ReadExtras(text);
+    ASSERT_EQ(Packs_Host().packs.size(), 1u);
+    EXPECT_EQ(Packs_Host().packs[n].cells[59].centi, 1234);
+    EXPECT_EQ(Packs_Host().next, n + 1);
+}
+
+// The host dies between writing a player's record and the world file: the table on disk has never heard of the pack.
+TEST_F(SaveTest, ARecordsPackNumberIsNotHandedOutAgain) {
+    Player p; SurvivalState sv; PlayerRecordMeta m; m.uuid = "u";
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "telescope", 100 };
+    inv.grid()[0].data = ItemData::SetInt("", "pk", 7);
+    const std::string path = dir + "/u.player";
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, m, 0.0, nullptr));
+    Packs_Host() = PackTable{};
+    Player p2; Inventory back; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, back, sv2, m2, nullptr));
+    EXPECT_EQ(Packs_Host().create(0), 8u);
 }
 
 // A server's record of a remote player: position, inventory (with heat), vitals and the lines it doesn't hold (kept text).
@@ -898,6 +1027,44 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
 }
 
+TEST_F(SaveTest, TeamNameFromSaveIsChecked) {
+    const std::string p = dir + "/teamname.txt";
+    Spit(p, "team 7 0xD04A2F bad\xE2\x80\x8Bname\n");
+    Teams_Reset();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "team");
+    Teams_Reset();
+    Spit(p, "team 8 0xD04A2F Pioneers\n");
+    f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "Pioneers");
+}
+
+// (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
+TEST_F(SaveTest, SlotCountAtTheIntLimitIsClamped) {
+    const std::string p = dir + "/bigslot.txt";
+    Spit(p, "slot 0 iron_ingot 9223372036854775807\nslot 1 iron_ingot 9223372036854775807\nslot 2 iron_ingot 819200\n");
+    inventory.clear();
+    RecordTarget t = LocalTarget();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64] = {};
+    while (fscanf(f, " %63s", tok) == 1) EXPECT_TRUE(ReadPlayerLine(tok, f, t));
+    fclose(f);
+    EXPECT_EQ(inventory.grid()[0].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[1].centi, Inventory::kMaxSavedCenti);
+    EXPECT_EQ(inventory.grid()[2].centi, 819200);
+    inventory.clear();
+}
+
 // (#3406) The local record's "hotbarshape <slot> <part name>" line: the name is the rest of the line (it holds spaces), an old
 // record without it binds nothing, and the write puts it back.
 TEST_F(SaveTest, HotbarShapeLineIsReadAndConsumed) {
@@ -953,6 +1120,41 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
     EXPECT_FLOAT_EQ(survival.food, 41.0f);
 }
 
+// (#5668) A load leaves the player moving with the ground of a turning body, so the speed against it reads zero before any
+// update, walking or flying.
+TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    Planetoid body("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
+    body.spin = { 0, 0.1f, 0 }; // ~105 m/s at the surface
+    body.netId = NetId_Make(NetKind::Body, 77);
+    player.nearest = &body;
+    player.flyMode = false;
+    player.position = body.toWorldD({ 1200.25, 59950.5, -640.125 });
+    const std::string text = WriteExtras();
+    ReadExtras(text);
+    loadDoneHook();
+    EXPECT_LT(Vector3Length(player.groundVelocity(world)), 0.1f);
+    player.flyMode = true;
+    player.velocity = { 0, 0, 0 }; // as the F toggle leaves it
+    EXPECT_EQ(Vector3Length(player.groundVelocity(world)), 0.0f);
+    player = Player{};
+}
+
+// (#5643) The wallet is in the player's record; a record without the line has none.
+TEST_F(SaveTest, CopperIsKeptInTheRecord) {
+    survival.copper = 1234;
+    const std::string w = WriteExtras();
+    EXPECT_EQ(Lines(Slurp(PlayerRecord_Path(PlayerId_Local())), "copper 1234"), 1);
+    survival.copper = 5;
+    ReadExtras(w);
+    EXPECT_EQ(survival.copper, 1234);
+    survival.copper = 0;
+    const std::string none = WriteExtras();
+    survival.copper = 5;
+    ReadExtras(none);
+    EXPECT_EQ(survival.copper, 0);
+}
+
 // (#3278) Every difficulty saves under its own number and loads back unchanged (easy is 3, appended after hard); a save from before
 // easy (0, 1, 2 or no line) keeps its difficulty, and an out-of-range number clamps to 0..3.
 TEST_F(SaveTest, DifficultyRoundTripsForEveryDifficulty) {
@@ -993,6 +1195,354 @@ TEST_F(SaveTest, WorldLengthRoundTripsForEveryPreset) {
     ReadExtras("world_length -4\nend_extras\n");
     EXPECT_EQ(World_GetLength(), WorldLength::Short);
     World_SetLength(saved);
+}
+
+// (#4176) The S0 water switch is saved only when on; a save without the line (every old one) loads the old water.
+TEST_F(SaveTest, WaterS0RoundTripsAndAnOldSaveHasTheOldWater) {
+    const bool saved = s0world::WorldSetting();
+    s0world::SetWorldSetting(false);
+    const std::string off = WriteExtras();
+    EXPECT_EQ(Lines(off, "water_s0"), 0) << "off: the save is as before";
+    s0world::SetWorldSetting(true);
+    const std::string on = WriteExtras();
+    EXPECT_EQ(Lines(on, "water_s0 1"), 1);
+    ReadExtras(off);
+    EXPECT_FALSE(s0world::WorldSetting());
+    ReadExtras(on);
+    EXPECT_TRUE(s0world::WorldSetting());
+    ReadExtras("world_length 1\nend_extras\n"); // an old save, after an S0 world
+    EXPECT_FALSE(s0world::WorldSetting());
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6067) A new world made with S0 on (as if kNewWorldS0 were true) saves
+// "water_s0 1" and loads back S0; a load's startup call must not reset it.
+TEST_F(SaveTest, NewWorldS0StaysS0ThroughSaveAndLoad) {
+    const bool saved = s0world::WorldSetting();
+    s0world::SetWorldSetting(false);
+    s0world::StartWorldSetting(false, true); // new world, S0 on (main.cpp:15317)
+    EXPECT_TRUE(s0world::WorldSetting());
+    const std::string text = WriteExtras();
+    EXPECT_EQ(Lines(text, "water_s0 1"), 1);
+    s0world::SetWorldSetting(false); // load into a world whose setting is off
+    ReadExtras(text);
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::StartWorldSetting(true, false); // startup after a load: keep its own
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::StartWorldSetting(true);
+    EXPECT_TRUE(s0world::WorldSetting());
+    const std::string again = WriteExtras(); // a second save/load cycle keeps it
+    EXPECT_EQ(Lines(again, "water_s0 1"), 1);
+    s0world::SetWorldSetting(false);
+    ReadExtras(again);
+    EXPECT_TRUE(s0world::WorldSetting());
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6067) Switching back: the whole save is backed up, then only the S0 line goes; a backup that fails changes nothing.
+TEST_F(SaveTest, SwitchingBackToOldWaterBacksUpTheSaveFirst) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nseed 4\nwater_s0 1\nladder 1\n";
+    Spit(save, with);
+    fs::create_directories(save + ".players");
+    fs::create_directories(save + ".regions");
+    Spit(save + ".players/a.player", "me");
+    Spit(save + ".regions/b1.rgn", "region");
+    Spit(save + ".s0", "water");
+    EXPECT_TRUE(GameSave_UsesNewWater(save));
+    const std::string backup = GameSave_SetOldWater(save);
+    ASSERT_FALSE(backup.empty());
+    EXPECT_NE(backup.find("s0.sav.backups"), std::string::npos) << backup;
+    EXPECT_NE(backup.find("pre-oldwater-"), std::string::npos) << backup;
+    EXPECT_EQ(Slurp(backup + "/s0.sav"), with);
+    EXPECT_EQ(Slurp(backup + "/s0.sav.players/a.player"), "me");
+    EXPECT_EQ(Slurp(backup + "/s0.sav.regions/b1.rgn"), "region");
+    EXPECT_EQ(Slurp(backup + "/s0.sav.s0"), "water");
+    EXPECT_EQ(Slurp(save), "RAYLIBGAME_SAVE 13\nseed 4\nladder 1\n");
+    EXPECT_FALSE(GameSave_UsesNewWater(save));
+    EXPECT_EQ(GameSave_SetOldWater(save), "") << "already old water";
+
+    const std::string stuck = dir + "/stuck.sav";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_EQ(GameSave_SetOldWater(stuck), "");
+    EXPECT_EQ(Slurp(stuck), with);
+}
+
+// (#6392) A successful switch drops the stale .s0 beside the save (the backup keeps a copy); a failed switch leaves it.
+TEST_F(SaveTest, SwitchingToOldWaterRemovesTheStaleS0File) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nseed 4\nwater_s0 1\n";
+    Spit(save, with);
+    Spit(save + ".s0", "water");
+    const std::string backup = GameSave_SetOldWater(save);
+    ASSERT_FALSE(backup.empty());
+    EXPECT_FALSE(fs::exists(save + ".s0"));
+    EXPECT_EQ(Slurp(backup + "/s0.sav.s0"), "water");
+
+    const std::string stuck = dir + "/stuck.sav";
+    Spit(stuck, with);
+    Spit(stuck + ".s0", "water");
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_EQ(GameSave_SetOldWater(stuck), "");
+    EXPECT_EQ(Slurp(stuck), with);
+    EXPECT_EQ(Slurp(stuck + ".s0"), "water");
+}
+
+// (#6067) A part that cannot be read or copied: the switch back changes nothing and leaves no half backup.
+TEST_F(SaveTest, ABackupPartThatFailsLeavesNoPartialFolder) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    for (const char* bad : { ".s0", ".regions/b1.rgn" }) { // a link to itself (no stat), a link to nothing (no copy)
+        fs::remove_all(save + ".regions");
+        fs::remove(save + ".s0");
+        Spit(save, with);
+        fs::create_directories(save + ".regions");
+        std::error_code ec;
+        fs::create_symlink(std::string(bad) == ".s0" ? "s0.sav.s0" : "nowhere", save + bad, ec);
+        if (ec) GTEST_SKIP() << "no symlinks here: " << ec.message();
+        EXPECT_EQ(GameSave_SetOldWater(save), "") << bad;
+        EXPECT_EQ(Slurp(save), with) << bad;
+        EXPECT_TRUE(!fs::exists(save + ".backups") || fs::is_empty(save + ".backups")) << bad;
+    }
+}
+
+// (#346, #6067) The rotation never removes the switch's backup, and goes on when the S0 water beside the save won't copy.
+TEST_F(SaveTest, RotationKeepsTheOldWaterBackupAndRunsPastAFailedSidecar) {
+    namespace fs = std::filesystem;
+    const std::string save = WorldSavePath(), root = BackupDir();
+    Spit(save, "RAYLIBGAME_SAVE 13\n");
+    fs::create_directories(root + "/pre-oldwater-20000101-000000-000");
+    for (int i = 0; i < BackupsKept() + 2; ++i) fs::create_directories(root + "/20000101-000000-00" + std::to_string(i));
+    auto rotating = [&] {
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(root)) n += e.path().filename().string().rfind("pre-", 0) != 0;
+        return n;
+    };
+    BackupSave();
+    EXPECT_EQ(rotating(), BackupsKept());
+    EXPECT_TRUE(fs::exists(root + "/pre-oldwater-20000101-000000-000"));
+    std::error_code ec;
+    fs::create_symlink("world.sav.s0", save + ".s0", ec);
+    if (ec) GTEST_SKIP() << "no symlinks here: " << ec.message();
+    fs::create_directories(root + "/20000101-000000-000");
+    BackupSave();
+    EXPECT_EQ(rotating(), BackupsKept());
+    EXPECT_FALSE(fs::exists(root + "/20000101-000000-000"));
+    EXPECT_TRUE(fs::exists(root + "/pre-oldwater-20000101-000000-000"));
+}
+
+// (#6380) An S0 world is hosted (the server loads it and saves it, its pours in the old water), then played alone: the
+// load must not choose the new water, which would drop what was poured while hosted.
+TEST_F(SaveTest, AnS0WorldHostedThenPlayedAloneKeepsTheHostedWater) {
+    const bool saved = s0world::WorldSetting();
+    const std::string save = dir + "/hosted.sav", header = "RAYLIBGAME_SAVE 13\n";
+    s0world::SetWorldSetting(true);
+    Spit(save, header + WriteExtras());
+    std::string backup, why;
+    ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+    ReadExtras(Slurp(save).substr(header.size())); // the server's load
+    Spit(save, header + WriteExtras());            // its save
+    s0world::SetWorldSetting(true);
+    ReadExtras(Slurp(save).substr(header.size())); // single player again
+    EXPECT_FALSE(s0world::WorldSetting()) << "the new water again: the hosted water is dropped";
+    EXPECT_TRUE(std::filesystem::exists(backup + "/hosted.sav")) << backup;
+    s0world::SetWorldSetting(saved);
+}
+
+// (#6380) The same with water poured for real, on a generated planet, through SaveWorld and LoadWorldSave. S0 takes a
+// planet's water only under "S0 only", an environment switch today; the default flip (#6139) makes it follow the world's
+// setting, so each load here sets it from the file's line. Control first: hosted without the switch, the water is lost.
+TEST_F(SaveTest, WaterPouredWhileHostedIsThereInSinglePlayer) {
+    struct Restore {
+        const char* const only = getenv("RAYLIBGAME_WATER_S0_ONLY");
+        const std::string was = only ? only : "";
+        const bool setting = s0world::WorldSetting(), hosting = s0world::gHosting, erosion = gErosionPrototype;
+        const NetRole role = gNetRole;
+        const decltype(worldGen) gen = worldGen;
+        static void Only(const char* v) { // "" removes it
+#ifdef _WIN32
+            _putenv_s("RAYLIBGAME_WATER_S0_ONLY", v);
+#else
+            if (*v) setenv("RAYLIBGAME_WATER_S0_ONLY", v, 1);
+            else unsetenv("RAYLIBGAME_WATER_S0_ONLY");
+#endif
+        }
+        ~Restore() {
+            unloadWorld(UnitTest::FieldOnlyScene());
+            Only(was.c_str());
+            s0world::SetWorldSetting(setting);
+            s0world::gHosting = hosting;
+            gNetRole = role;
+            gErosionPrototype = erosion;
+            worldGen = gen;
+            WorldLoadDoneForTest();
+        }
+    } const restore;
+    gErosionPrototype = false; // the bake takes a minute
+    Scene& world = UnitTest::FieldOnlyScene();
+    constexpr float kPouredM3 = 2.0f;
+
+    for (const bool switched : { false, true }) {
+        SCOPED_TRACE(switched ? "switched before hosting" : "control: hosted without the switch");
+        const std::string at = dir + (switched ? "/switched" : "/control"), save = at + "/world.sav";
+        std::filesystem::remove_all(at);
+        std::filesystem::create_directories(at);
+        SetWorldSavePath(save.c_str());
+        Planetoid* body = nullptr;
+        const auto find = [&] {
+            body = world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects.front().get());
+        };
+        const auto load = [&] {
+            Restore::Only(GameSave_UsesNewWater(save) ? "1" : "");
+            ASSERT_TRUE(LoadWorldSave(world)) << LastLoadError();
+            find();
+            ASSERT_NE(body, nullptr);
+        };
+        const auto settle = [&] {
+            for (int t = 0; t < 1200; ++t) {
+                Fluid::Update(world, 0.03f, nullptr);
+                Fluid::WaitIdle();
+                if (t > 40 && Fluid::Asleep()) break;
+            }
+        };
+
+        // A single-player S0 world: one planet, a pit dug in dry ground.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        s0world::SetWorldSetting(true);
+        BodyDef def;
+        std::string error;
+        ASSERT_TRUE(ParseBodyDef("planet terra radius=60000 position=0,0,0 day=3600 gravity=5.9", def, error)) << error;
+        worldGen.system = {};
+        worldGen.system.bodies.push_back(def);
+        worldGen.systemLoaded = true;
+        worldGen.seed = 42;
+        regenerateWorld(world);
+        find();
+        ASSERT_NE(body, nullptr);
+        const auto field = std::dynamic_pointer_cast<const PlanetField>(body->field);
+        ASSERT_NE(field, nullptr);
+        Vector3 up{};
+        float ground = 0.0f;
+        for (int i = 0; i < 2000 && ground == 0.0f; ++i) {
+            const float y = 1.0f - (i + 0.5f) / 1000.0f, r = sqrtf(1.0f - y * y), a = 2.399963f * i;
+            const Vector3 d = { r * cosf(a), y, r * sinf(a) };
+            const float h = field->elevation(d);
+            if (h > 20.0f && field->waterElevation(d) == PlanetField::kNoWater && !field->inlandWaterNear(d, 80.0f)) {
+                up = d;
+                ground = field->radius + h;
+            }
+        }
+        ASSERT_GT(ground, 0.0f) << "no dry ground";
+        TerrainEdit pit{};
+        pit.center = Vector3Scale(up, ground - 1.0f);
+        pit.radius = 3.0f;
+        pit.carve = true;
+        TerrainDeltasBuilder dug(*body->edits);
+        dug.apply(pit, *body->field);
+        body->edits = dug.finish();
+        ASSERT_TRUE(SaveWorld(world));
+        ASSERT_TRUE(GameSave_UsesNewWater(save));
+
+        // Hosted, as --host does it: the switch before the load, then the server's load, a pour and its save.
+        s0world::gHosting = true;
+        if (switched) {
+            std::string backup, why;
+            ASSERT_TRUE(GameSave_ReadyToHost(save, backup, why)) << why;
+            ASSERT_NE(backup, "");
+        }
+        gNetRole = NetRole::Host;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        ASSERT_FALSE(s0world::Owns(*body));
+        const Vector3 centre = pit.center;
+        const auto water = [&] {
+            return Fluid::VolumeIn(*body, centre, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 60.0f, 60.0f, 60.0f });
+        };
+        const double dry = water();
+        ASSERT_GT(Fluid::Pour(*body, centre, kPouredM3), 0.0f);
+        settle();
+        const double poured = water() - dry;
+        ASSERT_NEAR(poured, kPouredM3, 0.1 * kPouredM3) << "nothing, or not all of it, was poured";
+        ASSERT_TRUE(SaveWorld(world));
+        EXPECT_EQ(GameSave_UsesNewWater(save), !switched);
+
+        // Single player again.
+        s0world::gHosting = false;
+        gNetRole = NetRole::Offline;
+        load();
+        ASSERT_FALSE(HasFatalFailure());
+        EXPECT_EQ(s0world::Owns(*body), !switched);
+        settle();
+        const double found = water() - dry;
+        printf("hosted pour (%s): %.3f m3 poured, %.3f m3 in single player\n", switched ? "switched" : "control", poured, found);
+        if (switched) {
+            EXPECT_NEAR(found, poured, 0.05 * poured) << "the water poured while hosted is gone";
+        } else {
+            EXPECT_LT(found, 0.05 * poured) << "the loss this guards against does not reproduce";
+        }
+    }
+}
+
+// (#6380) No backup, no hosting; an old-water world is hosted as before, with no backup.
+TEST_F(SaveTest, HostingNeedsTheBackupAndLeavesAnOldWaterWorldAlone) {
+    std::string backup, why;
+    const std::string stuck = dir + "/stuck.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(stuck, with);
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_FALSE(GameSave_ReadyToHost(stuck, backup, why));
+    EXPECT_NE(why.find("stuck.sav"), std::string::npos) << why;
+    EXPECT_EQ(Slurp(stuck), with);
+
+    const std::string old = dir + "/old.sav", text = "RAYLIBGAME_SAVE 13\nseed 4\n";
+    Spit(old, text);
+    EXPECT_TRUE(GameSave_ReadyToHost(old, backup, why)) << why;
+    EXPECT_EQ(backup, "");
+    EXPECT_EQ(Slurp(old), text);
+    EXPECT_FALSE(std::filesystem::exists(old + ".backups"));
+    EXPECT_TRUE(GameSave_ReadyToHost(dir + "/none.sav", backup, why)) << "a new world has no file yet";
+}
+
+// (#6380) The Host page asks about an S0 world; Cancel and the question itself leave the save byte-identical.
+TEST_F(SaveTest, CancelledHostingLeavesTheSaveAsItWas) {
+    const std::string s0 = dir + "/s0.sav", old = dir + "/old.sav", with = "RAYLIBGAME_SAVE 13\nwater_s0 1\n";
+    Spit(s0, with);
+    Spit(old, "RAYLIBGAME_SAVE 13\n");
+    MenuResult want, r;
+    want.action = MenuAction::HostGame;
+    want.path = s0;
+    Menu_HostClicked(want, r);
+    EXPECT_TRUE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None) << "nothing hosts before the answer";
+    Menu_HostAnswer(false, r);
+    EXPECT_FALSE(Menu_HostAsking());
+    EXPECT_EQ(r.action, MenuAction::None);
+    EXPECT_EQ(Slurp(s0), with);
+    EXPECT_FALSE(std::filesystem::exists(s0 + ".backups"));
+
+    Menu_HostClicked(want, r);
+    Menu_HostAnswer(true, r);
+    EXPECT_EQ(r.action, MenuAction::HostGame);
+    EXPECT_EQ(r.path, s0);
+    EXPECT_EQ(Slurp(s0), with) << "the switch is main.cpp's, as hosting starts";
+
+    for (const std::string& path : { old, std::string() }) { // old water, or a new world: no question
+        MenuResult now;
+        want.path = path;
+        Menu_HostClicked(want, now);
+        EXPECT_FALSE(Menu_HostAsking()) << path;
+        EXPECT_EQ(now.action, MenuAction::HostGame) << path;
+    }
+}
+
+// (#6067) The menu rows stay hidden until the go.
+TEST(S0Menu, HiddenByDefault) {
+    EXPECT_FALSE(s0world::kS0MenuShown);
+    if (!getenv("RAYLIBGAME_S0_MENU")) EXPECT_FALSE(s0world::MenuShown());
 }
 
 TEST(Survival, DifficultyScalesOnEasy) { // (#3278)
@@ -1074,10 +1624,11 @@ const char* const kFuzzExtras =
     "ghost terra 1 9 0 0 0 0 0\n"
     "claim 1 1 terra 10 60000 5 24 1795740722 1795740722 3 0\nclaim_ally 1 2\n"
     "events_meteor 0 -1.000 -1.000 0 0\nevents_meteor_next 120.5\n"
+    "settlement 288230376151711745 3 1 504403158265495554\nsettler 504403158265495554 0 1.5 60000.25 -3.5 0.5 terra\nsettler_arrival 1800 1\n"
     "rocket flying 0 70000 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0.5 10 30\nplots7 1\nplot 1 0 0 0 2 0.0\n9 0 0 0 0 0\n14 4 0 0 0 0\nwear 1 0.50 0 0.25\nformed 1 0\nbelts 1\nrun 1 belt basic 1 2 0 0 0 16 0 0\n"
     "machines 1\nm 1 0 -1 0 0 0 2 iron_ingot 40 copper_ingot 7 0\nrocket_id 288230376151711745\nrocket_frame 72057594037927936 F 1 2 3 4 5 6\n"
     "station terra 70000 0 0 0 950 0 0 0 0 12\nplots5 1\nplot 1 0 0 0 1 0.0\n9 0 0 0 0 0\nwear 0 0.00\nmachines 0\nstation_id 360287970189639681\n"
-    "difficulty 1\nxp_rate 1\nladder 1\n"
+    "difficulty 1\nxp_rate 1\nwater_s0 1\nladder 1\nsaved_at 1795740722\n"
     "owner b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam 1 000000 player\nteam_member 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\nteam_owner 1 b5300345-7edb-4eb6-b5a6-0f82dd3192ee\n"
     "team_quests 1\nquest 0\ntier_time 0 12\nquest_done 0 1\nplaced furnace\nobtained map 1.00\nquest_flags 0 0 0\nquest_count explored 16.00\nside_done first_steps\nteam_tiles terra 2 1f 2f\nteam_quests_end\n"
     "team_tome 1\npages a b c\nteam_tome_end\nteam_research 1\ndone smelting\nqueue alloys\nprogress alloys 3\nteam_research_end\nteam_store 1 2 iron_ingot 500 coal 100\n"
@@ -1096,8 +1647,7 @@ const char* const kFuzzRecord =
     "survival 100.000000 0.000000 100.000000 0\nfood 99.999382\nbed terra 4 -2 5 9\nend_record\n";
 }
 
-// DISABLED until #3544 is fixed (a damaged structure_found count never ends: this seed reaches one in its first 2,000 inputs).
-TEST_F(SaveTest, DISABLED_FuzzedExtrasNeverBreakTheLoad_3544) {
+TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
     Fuzz::RunFile("loadExtrasHook", dir, 2000, 35261, (size_t)64 << 20,
         [&](std::mt19937& rng) { return Fuzz::MutateText(kFuzzExtras, rng); },
         [&](const std::string& path) {
@@ -1154,6 +1704,29 @@ TEST_F(SaveTest, ANameWithSpacesReadsWholeAndInjectsNothing) {
   for (const InvSlot& s : inv.grid()) EXPECT_TRUE(s.empty()) << "the name must not load a slot line";
 }
 
+TEST_F(SaveTest, SavedNameFailingTheJoinCheckBecomesPlayer) {
+  TextSafe_SetFilter(true);
+  TextSafe_LoadWords("# test\nbad\n");
+  auto readName = [&](const std::string& name) -> std::string {
+    const std::string path = dir + "/named.player";
+    Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nname " + name + "\nend_record\n");
+    Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+    if (!PlayerRecord_Read(path, p, inv, sv, m)) return std::string();
+    return m.name;
+  };
+  EXPECT_EQ(readName("b\xE2\x80\x8B" "ad"), "player"); // zero-width space
+  EXPECT_EQ(readName("a\xE2\x80\xAE" "b"), "player"); // bidi override
+  EXPECT_EQ(readName("bad"), "player"); // filtered word
+  EXPECT_EQ(readName("Alice Smith"), "Alice Smith");
+  EXPECT_EQ(readName("Zo\xC3\xA9"), "Zo\xC3\xA9"); // non-Latin unchanged
+  EXPECT_EQ(readName("\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"), "\xD0\x90\xD0\xBD\xD0\xBD\xD0\xB0"); // Cyrillic unchanged
+  PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("listbad"); meta.name = "b\xE2\x80\x8B" "ad";
+  Player p; Inventory inv; SurvivalState sv;
+  ASSERT_TRUE(PlayerRecord_Write(PlayerRecord_Path(meta.uuid), p, inv, sv, meta, 0.0));
+  for (const PlayerRecordMeta& m : PlayerRecord_List()) if (m.uuid == meta.uuid) EXPECT_EQ(m.name, "player");
+  TextSafe_SetFilter(true);
+}
+
 TEST_F(SaveTest, PlayerRecordKeepsFreshness) {
     Player p; p.forward = { 0, 0, 1 };
     Inventory inv; inv.add("berries", 2); inv.add("stone", 3);
@@ -1192,6 +1765,86 @@ TEST_F(SaveTest, CaravanRoundTrip) {
     EXPECT_DOUBLE_EQ(Caravan_VisitEnd(), 300.0);
     EXPECT_EQ(Caravan_StockOf("stone"), 17);
     Caravan_Reset();
+}
+
+TEST_F(SaveTest, SettlementRoundTrip) { // (#3189) the hooks carry the settlement lines
+    Settlements_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    SettlerSched_Reset();
+    const uint64_t id = Settler_SpawnAt("terra", DVec3{ 0, 1, 0 }, false); // (#5270) a record without its settler is dropped on load
+    Settlements_Register(world, 550010, id);
+    Settlements_AddFood(world, 550010, 6);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlement 550010 6 1 " + std::to_string(id)), std::string::npos);
+    Settlements_Reset();
+    SettlerSched_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(Settlements_Food(550010), 6);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 1.0);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's settlements are gone
+    EXPECT_EQ(Settlements_Food(550010), 0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550010, id), 0.0);
+}
+
+TEST_F(SaveTest, SettlementFoodRoundTrip) { // (#3780)
+    SettlementFood_Reset();
+    FILE* in = UnitTest::ScratchFile();
+    ASSERT_NE(in, nullptr);
+    fputs(" 550013 7 12.5 4\n", in);
+    rewind(in);
+    ASSERT_TRUE(SettlementFood_LoadLine(in, "settlefood"));
+    fclose(in);
+    const std::string text = WriteExtras();
+    EXPECT_NE(text.find("settlefood 550013 7 12.5 4"), std::string::npos);
+    SettlementFood_Reset();
+    ReadExtras(text);
+    EXPECT_EQ(SettlementFood_Grain(550013), 7);
+    EXPECT_EQ(SettlementFood_Seeds(550013), 4);
+    ReadExtras("end_extras\n"); // a save without the line: the old world's pool is gone
+    EXPECT_EQ(SettlementFood_Grain(550013), 0);
+}
+
+TEST_F(SaveTest, SettlerRoundTrip) { // (#5270)
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    const uint64_t id = Settler_SpawnAt("New Terra", DVec3{ 60000.125, -2.5, 3.0625 }, true);
+    Settlers()[0].heading = 1.25f;
+    Settlements_Register(world, 550012, id);
+    Settlements_Register(world, 550012, NetId_Make(NetKind::Settler, 999)); // no such settler
+    Settlements_AddFood(world, 550012, 3);
+    Settlers_Arrival() = { 1800.5, true };
+    const std::string text = WriteExtras();
+    SettlerSched_Reset();
+    Settlements_Reset();
+    NetId_Reset();
+    EXPECT_FALSE(Settlers_Arrival().survivorPlaced);
+    ReadExtras(text);
+    ASSERT_EQ(Settlers().size(), 1u);
+    const Settler& s = Settlers()[0];
+    EXPECT_EQ(s.netId, id);
+    EXPECT_EQ(s.body, "New Terra");
+    EXPECT_TRUE(s.waiting);
+    EXPECT_DOUBLE_EQ(s.pos.x, 60000.125);
+    EXPECT_DOUBLE_EQ(s.pos.y, -2.5);
+    EXPECT_DOUBLE_EQ(s.pos.z, 3.0625);
+    EXPECT_FLOAT_EQ(s.heading, 1.25f);
+    EXPECT_DOUBLE_EQ(Settlers_Arrival().nextTime, 1800.5);
+    EXPECT_TRUE(Settlers_Arrival().survivorPlaced);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, id), 1.0);
+    EXPECT_DOUBLE_EQ(Settlements_Mood(550012, NetId_Make(NetKind::Settler, 999)), 0.0); // the orphan is dropped
+    EXPECT_EQ(Settlements_Food(550012), 3);
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    // The settler line alone keeps later ids higher.
+    NetId_Reset();
+    ReadExtras("settler " + std::to_string(id) + " 0 1 2 3 0 terra\nsettler 5 0 1 2 3 0 terra\nsettler broken\nend_extras\n");
+    ASSERT_EQ(Settlers().size(), 1u); // a wrong id kind and a short line add nothing
+    EXPECT_GT(NetId_Allocate(NetKind::Settler), id);
+    ReadExtras("end_extras\n"); // a save without settler lines loads empty
+    EXPECT_TRUE(Settlers().empty());
+    EXPECT_LT(Settlers_Arrival().nextTime, 0.0);
+    Settlements_Reset();
 }
 
 TEST(TreePlants, HooksRoundTrip) { // (#4325) the hooks carry the plant lines

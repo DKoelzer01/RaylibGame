@@ -4,13 +4,16 @@ title: Terrain on one page
 kind: overview
 area: terrain
 topics: [terrain, density, erosion, rivers, caves, streaming, gpu]
-sources: [src/engine/voxel.h:PlanetField, src/engine/voxel.cpp:PlanetField::densityNear, src/engine/world.cpp:RequestNode, src/engine/world.cpp:UpdateLod, src/engine/erosion.h:PlanetErosion, src/engine/rivers.h:RiverNetwork, src/engine/terraingpu.h, "docs/notes/architecture.md#Erosion"]
+sources: [src/engine/voxel.h:PlanetField, src/engine/voxel.cpp:PlanetField::densityNear, src/engine/world.cpp:RequestNode, src/engine/world.cpp:UpdateLod, src/engine/erosion.h:PlanetErosion, src/engine/rivers.h:RiverNetwork, src/engine/terraingpu.h, "docs/notes/architecture.md#Erosion", "decisions.md 2026-12-25"]
 paths: [src/engine/voxel.h, src/engine/voxel.cpp, src/engine/world.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp, src/engine/terraingpu.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** all landforms, rivers and caves come out of one multi-pass bake; the parts below are today's code until that new stack replaces them. Build nothing new the old way: no landform added at run time.
+Ruling: docs/notes/decisions.md "Terrain: every landform comes out of one bake, in several passes"; plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
 Terrain is a density function, not stored voxels. A point is solid where density >= `ISO_LEVEL` (0.5); density falls
 `DENSITY_GRADIENT` (0.25) per metre going up (the header comment says "per voxel"; `densityNear` applies it to metres); one voxel is `kVoxelSize` = 0.25 m (`src/engine/voxel.h`). Only the
 player's edits are stored (`terrain.terrain-edits`).

@@ -185,7 +185,7 @@ void Magic_DrawDebugHUD(Scene& world) {
     DrawText(line, 10, GetScreenHeight() - 70, 18, RAYWHITE);
     const ManaNode* best = nullptr; float bestD = 1e9f;
     for (const ManaNode& node : overlay.nodes) {
-        const float d = acosf(std::clamp(Vector3DotProduct(dir, node.dir), -1.0f, 1.0f)) * pf->radius;
+        const float d = Mana_Angle(dir, node.dir) * pf->radius;
         if (d < bestD) { bestD = d; best = &node; }
     }
     if (best) {

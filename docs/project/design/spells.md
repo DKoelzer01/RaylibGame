@@ -152,7 +152,7 @@ Checked with gh api on 2026-12-08 (task issues stay open because PRs say "Comple
 |---|---|
 | Phase 1 (pipeline, books, host, editor, right-click input #2596) | on staging (kb state card, 2026-12-04) |
 | Phases 2-3 tokens (bolt, burst, orb, pulse, split, bounce, seek, chain...) | on staging |
-| #2916 phase 3D: triple and four conditions | PR open, labelled ready, not merged |
+| #2916 phase 3D: triple and four conditions | merged; if_dark means night, not darkness underground |
 | #2917 editor polish | undo (#2944), box select (#3026), keyboard navigation (#3031) merged; zoom unknown |
 | #2918 dry-run dummy and aim preview | aim preview merged (#2952, #2960, #2962); the dummy unknown |
 | #2919 scroll item | open, no PR found |

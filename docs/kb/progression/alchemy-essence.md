@@ -8,7 +8,7 @@ sources: [src/space/alchemy.h, resources/data/alchemy.txt, src/engine/factory.h:
 paths: [src/space/alchemy.cpp, src/space/alchemy.h, resources/data/alchemy.txt, resources/data/aspects.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 coordinator-15
 status: reviewed
 ---
 All of it is behind `RAYLIBGAME_MAGIC` (`progression.switch-magic`).
@@ -20,11 +20,15 @@ All of it is behind `RAYLIBGAME_MAGIC` (`progression.switch-magic`).
   hand moves them (`Factory::IsFluidItem`), and they are not refunded when a machine is removed.
 - Phials: items `phial_<aspect>` (one measure each); `phial` is empty. Jars: `jar_<kind>`.
 
+**Refused at build time** (#3682). `Alchemy_PlaceRefusal` (`BuildTool_Place`, the joined client's placement and the
+host's `PlotEdit`, blueprint ghosts) refuses a part that would newly give a run a water pump and a vessel, or two tank
+aspects. A run already mixed may still be built on, but not joined to a clean one. A joined client checks only the pump
+rule, and not where it joins a run with two or more tanks (they may be mixed already): the host checks both.
+
 **Pipe runs.** Essence moves through ordinary Pipe and Outlet parts. `Alchemy_Update` (main thread, every 0.5 s of sim time, not
 on a joined client) plans each run with the pure `Alchemy_PlanRun` and moves stacks with `Factory::ReadFluids` /
 `MoveFluids`. A run's aspect is worked out each pass, so nothing is saved for it. A run is **refused** when it has a
-`WaterPump` or `HandPump` on it or its tanks hold two aspects (a `RotaryPump` is missed: bug #3004 (rotary pump on an
-essence run not refused)). Up to `pipeMeasures` (8) move per pass: each producer
+`WaterPump`, `HandPump` or `RotaryPump` on it (`IsWaterPump`, #3004) or its tanks hold two aspects. Up to `pipeMeasures` (8) move per pass: each producer
 (distillery, mixer, coil) to cauldrons that want it, then mixers, tanks, outlets; then tanks to cauldrons, mixers,
 outlets. A tank fills to `tankMeasures`, a cauldron or mixer input to `feedMeasures`. An outlet spills: the essence is
 gone at once with sparks and a hiss. Nothing is poured into the fluid sim yet, so `spillM3` and `fizzleSeconds` have
