@@ -34,7 +34,7 @@ bool ParseSides(const std::string& s, int& outCount, std::vector<std::pair<std::
     }
     return !in.empty();
 }
-struct Rule { std::string shape, machine; int outCount = 1; std::vector<std::pair<std::string, int>> in; int ticks = 0, eu = 0; };
+struct Rule { std::string shape, machine; int outCount = 1; std::vector<std::pair<std::string,int>> in; int ticks = 0, eu = 0; int line = 0; };
 
 std::string ReadFile(const char* path) {
     std::ifstream f(path);
@@ -51,7 +51,9 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
     std::set<std::string> shapes;
     {
         std::istringstream in(formsText);
+        int lineNo = 0;
         for (std::string line; std::getline(in, line);) {
+            ++lineNo;
             line = Trim(line);
             if (line.empty() || line[0] == '#') continue;
             const auto c = Split(line, '|');
@@ -60,6 +62,7 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
             head >> kind >> shape;
             Rule r;
             r.shape = shape;
+            r.line = lineNo;
             bool ok = false;
             if (kind == "hand" && c.size() >= 2) ok = ParseSides(c[1], r.outCount, r.in);
             else if (kind == "machine" && c.size() >= 5) {
@@ -68,7 +71,7 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
                 r.ticks = std::max(1, atoi(c[3].c_str()));
                 r.eu = std::max(0, atoi(c[4].c_str()));
             }
-            if (!ok || shape.empty()) { LOG_WARN("Forms", "bad line '%s'\n", line.c_str()); continue; }
+            if (!ok || shape.empty()) { LOG_WARN("Forms", "forms.txt:%d: bad line '%s'\n", lineNo, line.c_str()); continue; }
             shapes.insert(shape);
             rules.push_back(r);
         }
@@ -92,6 +95,7 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
             fr.output = c[0] + "_" + r.shape;
             fr.outCount = r.outCount;
             fr.ticks = r.ticks; fr.eu = r.eu;
+            fr.line = r.line;
             bool inputsExist = true;
             for (const auto& [form, n] : r.in) {
                 if (form.rfind("item:", 0) == 0) { fr.inputs.push_back({ form.substr(5), n }); continue; }
@@ -134,6 +138,29 @@ TEST(Forms, OneLinePerShapeGivesEveryMetalItsRecipe) {
     EXPECT_EQ(has("", "brass_screw"), nullptr) << "no rod form: no screw recipe";
     EXPECT_EQ(has("", "zinc_screw"), nullptr) << "no screw form";
     EXPECT_GE(Forms_Shapes().size(), 6u) << "a test's generate leaves the game's shapes alone (it emptied them on Windows' test order)";
+}
+
+TEST(Forms, GeneratedRecipeCarriesFormsLine) {
+    const auto r = Forms_Generate(
+        "# comment\n"
+        "\n"
+        "hand plate | 1 = ingot 2\n"
+        "machine plate | mechanical_press | 1 = ingot 1 | 100 | 0\n",
+        "iron | Iron | 1,2,3 | ingot plate\n");
+    ASSERT_EQ(r.size(), 2u);
+    EXPECT_EQ(r[0].line, 3) << "physical line, comment and blank counted";
+    EXPECT_EQ(r[1].line, 4);
+}
+
+TEST(Forms, ShippedFormsLinesHaveEquals) {
+    std::ifstream f("resources/data/forms.txt");
+    ASSERT_TRUE(f.is_open());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        EXPECT_NE(line.find('='), std::string::npos) << "dropped forms.txt line: " << line;
+    }
 }
 
 TEST(Forms, MagicMetalsGetHandRecipes) {
