@@ -245,6 +245,7 @@ struct NetClient {
     std::vector<NetMessage> syncQueue;           // live edits held during the sync
     class Scene* scene = nullptr;                // (#3839) the world the host's lifted contraption bodies are made in
     bool keepContraptionLog = false; std::vector<MsgContraption> contraptionLog; // tests
+    int contraptionDropped = 0; // (#5967) Contraption messages dropped silently
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;

@@ -476,7 +476,7 @@ namespace {
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
                 MsgContraption x;
-                if (c.state != NetClient::State::Joined || !NetRead(r, x)) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, x)) { ++c.contraptionDropped; printf("contraption: dropped %d\n", c.contraptionDropped); return; } // (#5967)
                 if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
                 if (c.keepContraptionLog) c.contraptionLog.push_back(x);
                 if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, x);
@@ -1655,6 +1655,8 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
     return true;
 }
 
+static int dropped = 0; // (#5967) progress/landing messages with no known lift
+
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
     static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
@@ -1663,7 +1665,7 @@ void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#38
     c.parts.assign(m.parts.begin(), m.parts.end());
     if (c.parts.empty()) // a progress or landing message: the parts are the lift's
         if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
-    if (c.parts.empty()) return;
+    if (c.parts.empty()) { ++dropped; printf("contraption: dropped %d\n", dropped); return; } // (#5967)
     Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
