@@ -2525,7 +2525,7 @@ TEST(Stack, KarstProbeRuns) {
         g.col.assign(n, Column{});
         for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = -68000; }
         g.col[4].granite = 4740; // centre: limestone run + marble sliver
-        g.col[7].granite = 4740; g.col[7].seq = 1; g.col[7].bed = -60000; // neighbour (1,2): window above cap, entry run marble
+        g.col[7].granite = 4740; g.col[7].seq = 1; g.col[7].bed = -618000; // neighbour (1,2): window above cap, entry run marble
         g.col[6].granite = 4740; // third column (0,2)
         g.h[5] = 0; g.col[5].karst = 20000; // sea (2,1)
         g.h[6] = 5000; // third column (0,2): lowest-h edge node
