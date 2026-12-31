@@ -3163,5 +3163,132 @@ TEST(Swe3C, Mine42) {
                 (long long)(c.total() - st.m0), have, r, st.lake - z0, st.lakeLo - z0, st.lakeHi - z0, st.e0, st.eMost, st.eRise, st.ePrev, (long long)st.subs, (double)st.sweeps / std::max<int64_t>(1, st.subs), st.sweepsMost);
 }
 
+// (#6504 / #5887, the deciding test) closed box, no game code: the geometry of the game-code reference (lane 24's
+// S0World.Diag6504Depth, lake D, room 10): three r3 spheres, centres 10 m under a flat lake bed (x 0, 4, 8 from the start
+// column), and an r2 upright hole from the room's middle height up into the lake at (0,0) / (1,0) / (0,1) = starts a / b / c.
+// Voxelised: a cell is open if its centre is (the game has part cells). Closed footprint 26 x 9 m (x -13..12, y -4..4, the
+// reference's rock extent): the lake here is finite and sinks as the room fills. Room and hole start dry at t = 0.
+// Tall layout, written down before the run, the prototype's (14961) rule: one tall cell from the bed up to 2 cubes under
+// the surface; in the hole's columns it starts 2 cubes above the bed. 2 full cubes at the surface.
+struct StartStats { double splash = -1e9, room[5] = {}, low[5] = {}, cap = 0, msAll = 0, solMs = 0, buildMs = 0; int64_t massErr = 0, capped = 0, subs = 0, sweeps = 0, sweepsMost = 0; size_t rest = 0, most = 0; uint64_t hash = 0; };
+static StartStats RunThreeStart(bool tall, int lakeM, int sx, int sy, JobSystem* js) {
+    const int X = 26, Y = 9, kBed = 14, nz = kBed + lakeM + 10;
+    CBox c(X, Y, nz);
+    c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
+    auto inRoom = [&](int dx, int dy, int k) {
+        const double z = k + 0.5 - (kBed - 10);
+        for (int s = 0; s < 3; ++s) { const double q = 9.0 - (dx - 4 * s) * (dx - 4 * s) - dy * dy; if (q > 0.0625 && std::fabs(z) < std::sqrt(q)) return true; }
+        return false;
+    };
+    auto inHole = [&](int dx, int dy) { return (dx - sx) * (dx - sx) + (dy - sy) * (dy - sy) < 4; };
+    auto open = [&](int dx, int dy, int k) { return k >= kBed || inRoom(dx, dy, k) || (inHole(dx, dy) && k + 0.5 > kBed - 10); };
+    StartStats r;
+    for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) for (int k = 0; k < nz; ++k) {
+        if (!open(i - 13, j - 4, k)) c.solid(i, j, k, true);
+        else if (inRoom(i - 13, j - 4, k)) r.cap += 1;
+    }
+    const int top = kBed + lakeM - 2;
+    for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) {
+        if (!tall) { for (int k = kBed; k < kBed + lakeM; ++k) c.fill(i, j, k, 1000000); continue; }
+        const int from = inHole(i - 13, j - 4) ? kBed + 2 : kBed;
+        for (int k = kBed; k < from; ++k) c.fill(i, j, k, 1000000);
+        c.setTall(i, j, from, top - from); c.fill(i, j, from, (int64_t)(top - from) * 1000000);
+        for (int k = top; k < top + 2; ++k) c.fill(i, j, k, 1000000);
+    }
+    c.hydrostatic();
+    const int64_t m0 = c.total();
+    for (int s = 0; s < 200; ++s) {
+        c.step(25000);
+        if (s == 0) r.rest = c.cellsMost;
+        for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) r.splash = std::max(r.splash, c.topM(i, j) - (double)(kBed + lakeM));
+        if ((s + 1) % 40 == 0) {
+            const int q = (s + 1) / 40 - 1;
+            double lo = 1e9;
+            for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) {
+                lo = std::min(lo, c.topM(i, j));
+                for (int k = 0; k < kBed; ++k) if (inRoom(i - 13, j - 4, k)) r.room[q] += c.fillM(i, j, k);
+            }
+            r.low[q] = lo - kBed;
+        }
+    }
+    r.massErr = c.total() - m0; r.capped = c.capped; r.subs = c.subs; r.sweeps = c.sweepsAll; r.sweepsMost = c.sweepsMost;
+    r.most = c.cellsMost; r.msAll = c.msAll; r.solMs = c.solMs; r.buildMs = c.buildMs; r.hash = c.hash();
+    return r;
+}
+static void printStart(const char* start, bool tall, int lakeM, const char* tag, const StartStats& r) {
+    std::printf("[ 3S ] start %s %s lake %d %s: splash %.3f, room %.3f %.3f %.3f %.3f %.3f of %.0f, low %.3f %.3f %.3f %.3f %.3f, massErr %lld, unconverged %lld, cells rest %zu most %zu, subs %lld, ms/sub %.3f solve %.3f build %.3f, total ms %.0f, sweeps mean %.1f most %lld, hash %016llx\n",
+                start, tall ? "tall" : "cubes", lakeM, tag, r.splash, r.room[0], r.room[1], r.room[2], r.room[3], r.room[4], r.cap,
+                r.low[0], r.low[1], r.low[2], r.low[3], r.low[4], (long long)r.massErr, (long long)r.capped, r.rest, r.most, (long long)r.subs,
+                r.msAll / r.subs, r.solMs / r.subs, r.buildMs / r.subs, r.msAll, (double)r.sweeps / r.subs, (long long)r.sweepsMost, (unsigned long long)r.hash);
+    std::fflush(stdout);
+}
+TEST(Swe3C, ThreeStarts) {
+    JobSystem j1(1), j4(4), j16(16);
+    const char* re = std::getenv("THREE_ROUNDS");
+    const int rounds = re ? std::atoi(re) : 3;
+    const struct { const char* name; int sx, sy; } starts[3] = { { "a", 0, 0 }, { "b", 1, 0 }, { "c", 0, 1 } };
+    for (const auto& s : starts) {
+        std::vector<StartStats> ref, tl;
+        for (int n = 0; n < rounds; ++n) {                                     // cubes and tall in turns
+            ref.push_back(RunThreeStart(false, 30, s.sx, s.sy, &j4)); printStart(s.name, false, 30, "j4", ref.back());
+            tl.push_back(RunThreeStart(true, 30, s.sx, s.sy, &j4)); printStart(s.name, true, 30, "j4", tl.back());
+        }
+        const StartStats t1 = RunThreeStart(true, 30, s.sx, s.sy, &j1); printStart(s.name, true, 30, "j1", t1);
+        const StartStats t16 = RunThreeStart(true, 30, s.sx, s.sy, &j16); printStart(s.name, true, 30, "j16", t16);
+        const StartStats t90 = RunThreeStart(true, 90, s.sx, s.sy, &j4); printStart(s.name, true, 90, "j4", t90);
+        const StartStats c90 = RunThreeStart(false, 90, s.sx, s.sy, &j4); printStart(s.name, false, 90, "j4", c90);
+        const StartStats& t = tl[0]; const StartStats& c = ref[0];
+        double roomGap = 0, lowGap = 0;
+        for (int q = 0; q < 5; ++q) { roomGap = std::max(roomGap, std::fabs(t.room[q] - c.room[q])); lowGap = std::max(lowGap, std::fabs(t.low[q] - c.low[q])); }
+        std::printf("[ 3S ] start %s LINES: splash tall %.3f cubes %.3f; room gap most %.3f m3 = %.2f %% of %.0f; lowest-surface gap %.3f m; cells 90/30 rest %.3f most %.3f\n",
+                    s.name, t.splash, c.splash, roomGap, 100 * roomGap / t.cap, t.cap, lowGap, (double)t90.rest / t.rest, (double)t90.most / t.most);
+        EXPECT_EQ(t.massErr, 0); EXPECT_EQ(t.capped, 0); EXPECT_EQ(c.massErr, 0); EXPECT_EQ(c.capped, 0);
+        EXPECT_EQ(t90.massErr, 0); EXPECT_EQ(t90.capped, 0);
+        EXPECT_EQ(t1.hash, t.hash); EXPECT_EQ(t16.hash, t.hash);
+        EXPECT_LE(t.splash, 3.0); EXPECT_LE(t.splash, c.splash + 0.3);
+        EXPECT_LE(roomGap, 0.05 * t.cap);
+        EXPECT_LE((double)t90.rest, 1.1 * (double)t.rest);
+    }
+}
+
+// The room gap of the prototype's own box (RunTallCellar, 14961) against cubes of half the size: which side is nearer.
+// Same geometry in metres, cubes only.
+static void RunFineCellar(int r, int lakeM, int seconds, JobSystem* js) {
+    const int X = 9 * r, Y = 5 * r, nz = (4 + lakeM + 10) * r;
+    CBox c(X, Y, nz, 1000 / r);
+    c.js = js; c.maxSweeps = 20000; c.tolUm = 1;
+    auto nearRoom = [&](int x, int y) { return ((x == 0 || x == 4) && y >= 1 && y <= 3) || ((x >= 1 && x <= 3) && (y == 0 || y == 4)); };
+    auto bedK = [&](int x, int y) { return nearRoom(x, y) ? 10 : 4 + (2 * x + y) % 3; };
+    auto open = [&](int x, int y, int k) {
+        if (x >= 1 && x <= 3 && y >= 1 && y <= 3) return k < 10;
+        if (y == 2 && (x == 4 || x == 5)) return k < 2;
+        if (x == 6 && y == 2) return true;
+        return k >= bedK(x, y);
+    };
+    auto lakeCol = [&](int x, int y) { return !(x >= 1 && x <= 3 && y >= 1 && y <= 3) && !(y == 2 && (x == 4 || x == 5)); };
+    for (int i = 0; i < X; ++i) for (int j = 0; j < Y; ++j) for (int k = 0; k < nz; ++k) {
+        if (!open(i / r, j / r, k / r)) c.solid(i, j, k, true);
+        else if (lakeCol(i / r, j / r) && k / r >= (i / r == 6 && j / r == 2 ? 4 : bedK(i / r, j / r)) && k / r < 4 + lakeM) c.fill(i, j, k, 1000000 / r);
+    }
+    c.hydrostatic();
+    const int64_t m0 = c.total();
+    std::printf("[ FINE ] cell %d mm, lake %d: room at 1..%d s:", 1000 / r, lakeM, seconds);
+    for (int s = 0; s < 40 * seconds; ++s) {
+        c.step(25000);
+        if ((s + 1) % 40) continue;
+        double v = 0;
+        for (int i = r; i < 4 * r; ++i) for (int j = r; j < 4 * r; ++j) for (int k = 0; k < 10 * r; ++k) v += c.fillM(i, j, k) / (r * r);
+        std::printf(" %.3f", v); std::fflush(stdout);
+    }
+    std::printf(", massErr %lld, unconverged %lld, subs %lld\n", (long long)(c.total() - m0), (long long)c.capped, (long long)c.subs);
+    std::fflush(stdout);
+}
+TEST(Swe3C, FineCellar) {
+    JobSystem j4(4);
+    const char* re = std::getenv("FINE_R");
+    const int most = re ? std::atoi(re) : 2;
+    for (int r = 1; r <= most; r *= 2) { RunFineCellar(r, 30, 5, &j4); RunFineCellar(r, 90, r > 2 ? 1 : 5, &j4); }
+}
+
 #endif // CPROTO_CLASS_ONLY
 #endif
