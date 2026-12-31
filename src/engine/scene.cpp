@@ -1405,6 +1405,7 @@ void Scene::drawScene(int gamestate) {
         // 10 km, so far LOD seams and shorelines z-fought. Chunks straddling the split are drawn in
         // both passes; each pass clips to its range (and frustum-culls chunks outside it).
         const double kNearSplit = 2000.0;
+        Diag5439::SceneObjectsBegin();
         if (!revZ) {
             EndMode3D();
             rlSetClipPlanes(kNearSplit * 0.9, farDefault);
@@ -1437,6 +1438,7 @@ void Scene::drawScene(int gamestate) {
         for (const auto& obj : objects) if (obj && !isFar(obj.get())) obj->draw(ctx);
         GpuTimer_Mark("terrain"); // after "parts" (world.cpp): the bodies' chunks
         for (const auto& obj : rootObject.children) if (obj) obj->draw(ctx);
+        Diag5439::SceneObjectsEnd();
         GpuTimer_Mark("objects");
         if (drawPassExtra) drawPassExtra(ctx, revZ); // one pass: it also rebuilds (the mid pass did)
         GpuTimer_Mark("near");
