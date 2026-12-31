@@ -69,9 +69,9 @@ SCENARIO("diag/5439-realistic") {
         s.step("case: one machine / one conveyor cell / base, record 10 frames", 60.0, [kase](ScenarioCtx& c) {
             if (caseDone) return true;
             if (kase == "machine") {
-                int placed = -1; // first free cell: a multi-cell footprint may hit a neighbour
-                for (const Int3 cand : { Int3{ 2, 0, 0 }, Int3{ 11, 0, 1 }, Int3{ 2, 0, 3 }, Int3{ 11, 0, 3 }, Int3{ 5, 0, 3 } }) { placed = targetPlot->place({ PartType::Generator, cand, 0 }); if (placed >= 0) break; }
-                c.check("one machine placed", placed >= 0, TextFormat("placed=%d", placed));
+                int placed = -1; Int3 at{ -1, 0, -1 }; // Generator is 2x2x2: scan for the first cell whose footprint fits
+                for (int z = 0; placed < 0 && z < 128; ++z) for (int x = 0; placed < 0 && x < 128; ++x) { placed = targetPlot->place({ PartType::Generator, { x, 0, z }, 0 }); if (placed >= 0) at = { x, 0, z }; }
+                c.check("one machine placed", placed >= 0, TextFormat("placed=%d at %d,%d,%d", placed, at.x, at.y, at.z));
                 Diag5439::ArmFrames(10, "machine");
             }
             else if (kase == "cell") { targetPlot->place({ PartType::Conveyor, { 2, 0, 1 }, 0 }); Diag5439::ArmFrames(10, "cell"); }
