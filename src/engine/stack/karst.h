@@ -44,7 +44,11 @@ struct KarstResult {
         int64_t flow = 0;
         int32_t widthMm = 0, heightMm = 0, floorZ = -1; // floorZ = top - heightMm, -1 where no size
         char chamber = 0, fault = 0, underPressure = 0;
-        bool operator==(const Node&) const = default;
+        bool operator==(const Node& o) const {
+            return cell == o.cell && run == o.run && top == o.top && bot == o.bot && parent == o.parent && flow == o.flow
+                && widthMm == o.widthMm && heightMm == o.heightMm && floorZ == o.floorZ
+                && chamber == o.chamber && fault == o.fault && underPressure == o.underPressure;
+        }
     };
     std::vector<int32_t> table, body; // per cell; body: the body of the cell's first run
     std::vector<int64_t> flow;        // per cell: sum over the column's runs, for the print only; nothing may follow it
