@@ -45,6 +45,10 @@ long CrackHoles(const Color* px, int w, int h, int step, long* skyOut, const std
     return total - sky;
 }
 
+std::string FlatEvidencePath(const std::string& runDir) {
+    return runDir.empty() ? "bench_flat_view.png" : runDir + "/flat_view.png";
+}
+
 bool FlatPicture(const Color* px, long n) {
     long other = 0;
     for (long i = 1; i < n; ++i)
@@ -54,6 +58,11 @@ bool FlatPicture(const Color* px, long n) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+TEST(FlatEvidencePath, RunFolderWhenThereIsOne) {
+    EXPECT_EQ(FlatEvidencePath("/runs/ci/scenarios/part1/fluid_x"), "/runs/ci/scenarios/part1/fluid_x/flat_view.png");
+    EXPECT_EQ(FlatEvidencePath(""), "bench_flat_view.png");
+}
 
 TEST(FlatPicture, OneColourIsFlatAndADrawnViewIsNot) {
     std::vector<Color> px(2000, Color{ 0, 0, 0, 255 });

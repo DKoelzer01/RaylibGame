@@ -11345,8 +11345,32 @@ int main(int argc, char** argv)
                     Image view = LoadImageFromScreen();
                     EndDrawing();
                     Color* px = LoadImageColors(view);
-                    if (FlatPicture(px, (long)view.width * view.height))
+                    if (FlatPicture(px, (long)view.width * view.height)) {
                         printf("bench: the 3D view is one flat colour (%d %d %d) -> FAIL\n", px ? px[0].r : 0, px ? px[0].g : 0, px ? px[0].b : 0);
+                        // (#6710) Evidence for the failure: what ran, where the camera was, and the frame itself.
+                        const DVec3 eye = ViewEye(world);
+                        double height = -1.0;
+                        const Planetoid* best = nullptr; float bestD = 1e30f;
+                        for (const auto& o : world.objects) {
+                            const Planetoid* p = dynamic_cast<const Planetoid*>(o.get());
+                            if (!p || !p->field) continue;
+                            const float d = Vector3Length(p->toLocal(world.camera.position)) - p->field->maxRadius();
+                            if (d < bestD) { bestD = d; best = p; }
+                        }
+                        if (best && bestD < 500.0f) {
+                            const Vector3 local = best->toLocal(world.camera.position);
+                            const float r = Vector3Length(local);
+                            const Vector3 dir = Vector3Normalize(local);
+                            for (float d = 0.0f; d <= 500.0f; d += 1.0f)
+                                if (best->field->density(Vector3Scale(dir, r - d), best->edits.get()) >= ISO_LEVEL) { height = d; break; }
+                        }
+                        std::string args;
+                        for (int i = 0; i < argc; ++i) { if (i) args += ' '; args += argv[i]; }
+                        const std::string path = FlatEvidencePath(Scenario_Active() ? Scenario_RunDir() : std::string());
+                        ExportImage(view, path.c_str());
+                        printf("bench: flat view evidence: %s | camera %.1f %.1f %.1f, %.1f m over the ground | saved %s\n",
+                               args.c_str(), eye.x, eye.y, eye.z, height, path.c_str());
+                    }
                     UnloadImageColors(px);
                     UnloadImage(view);
                 }
