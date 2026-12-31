@@ -616,7 +616,7 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
         printf("karst: entries without outlet %d, water without outlet %d permille\n", noOutlet, k.inMilli ? (int)(noOutletFlow * 1000 / k.inMilli) : 0);
         printf("karst: passage under pressure %d permille of km\n", k.passageMm ? (int)(upMm * 1000 / k.passageMm) : 0);
     }
-    int windingOver4 = 0; double largestRatio = 0.0; // entry-to-outlet path length over the straight line between them
+    int windingOver4 = 0, cyclicParents = 0; double largestRatio = 0.0; // entry-to-outlet path length over the straight line between them
     for (int e : k.entries) if (e >= 0 && (size_t)e < k.parent.size()) {
         int64_t pathM = 0; int outlet = e; int guard = 0;
         for (int c = e; k.parent[(size_t)c] >= 0 && guard++ <= (int)nodes; c = k.parent[(size_t)c]) { // cell-level parent can cycle after run projection; cap the walk
@@ -624,10 +624,11 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
             pathM += (c % g.w != p % g.w && c / g.w != p / g.w) ? g.cell * 1414 / 1000 : g.cell;
             outlet = p;
         }
+        if (guard > (int)nodes) { ++cyclicParents; continue; } // parent chain cycles after run projection: no outlet reached, skip
         const double straight = std::hypot((double)(e % g.w - outlet % g.w), (double)(e / g.w - outlet / g.w)) * g.cell;
         if (straight > 0) { const double ratio = (double)pathM / straight; largestRatio = std::max(largestRatio, ratio); if (ratio > 4.0) ++windingOver4; }
     }
-    printf("karst: passages over 4x straight line %d, largest ratio %.2f\n", windingOver4, largestRatio);
+    printf("karst: passages over 4x straight line %d, largest ratio %.2f, cyclic parent chains %d\n", windingOver4, largestRatio, cyclicParents);
     { // Three longest relative detours: entry, outlet, straight line, passage, and whether rule A refused an outlet for the entry's body.
         struct Top { double ratio; int e, outlet; double straight, pathM; };
         std::vector<Top> tops;
@@ -638,6 +639,7 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
                 pathM += (c % g.w != p % g.w && c / g.w != p / g.w) ? g.cell * 1414 / 1000 : g.cell;
                 outlet = p;
             }
+            if (guard > (int)nodes) continue; // cyclic parent chain: skip
             const double straight = std::hypot((double)(e % g.w - outlet % g.w), (double)(e / g.w - outlet / g.w)) * g.cell;
             if (straight > 0) tops.push_back({(double)pathM / straight, e, outlet, straight, (double)pathM});
         }
