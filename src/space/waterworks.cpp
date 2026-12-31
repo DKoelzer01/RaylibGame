@@ -208,7 +208,9 @@ void Waterworks_Update(Scene& world, float dt) {
                 if (hadNets) {
                     std::vector<PipeTankNetwork> carried = PipeTankNet_RebuildCells(oldNets, pipeCells);
                     for (auto it = netTanks.begin(); it != netTanks.end();) {
-                        if (std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id) it = netTanks.erase(it);
+                        // (#3682) Direct-sink pumps key their tank `-1 - pump` (negative); they have no pipe
+                        // network to rebuild into, so their held water must survive any rescan untouched.
+                        if (std::get<0>(it->first) == body->id && std::get<1>(it->first) == pl->id && std::get<2>(it->first) >= 0) it = netTanks.erase(it);
                         else ++it;
                     }
                     for (auto& net : carried) {
@@ -656,6 +658,36 @@ TEST(Waterworks, SplitCarriesBothDestinations) { // (#3682)
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })); }) != entries.end());
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, -2 })); }) != entries.end());
     EXPECT_EQ(sum, saved);
+}
+
+TEST(Waterworks, DirectSinkTankSurvivesUnrelatedEdit) { // (#3682)
+    PumpRig rig(1);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    // The pump's 2x2x2 footprint covers {1,0,0}, so the direct outlet goes against its -x face instead.
+    // Drop the rig's pipe (it would join the pump) and keep an isolated pipe network for the rebuild.
+    for (int i = (int)pl->parts.size() - 1; i >= 0; --i)
+        if (pl->parts[i].type == PartType::Pipe) ASSERT_TRUE(pl->remove(i));
+    ASSERT_GE(pl->place({ PartType::Outlet, { -1, 0, 0 }, 0, 0 }), 0);
+    ASSERT_GE(pl->place({ PartType::Pipe, { 10, 0, 0 }, 0, 0 }), 0);
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    const auto key = std::make_tuple(rig.body, rig.plot, -1 - (int64_t)rig.pumps[0]);
+    auto it = netTanks.find(key);
+    ASSERT_NE(it, netTanks.end());
+    ASSERT_GT(it->second.tank.amount, 0);
+    const NetTank before = it->second;
+    ASSERT_GE(pl->place({ PartType::Pipe, { 10, 0, 1 }, 0, 0 }), 0);
+    Waterworks_Update(rig.world, 0.5f);
+    it = netTanks.find(key);
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.amount, before.tank.amount);
+    EXPECT_EQ(it->second.residue, before.residue);
+    EXPECT_EQ(it->second.wantCarry, before.wantCarry);
+    EXPECT_EQ(it->second.pourCarry, before.pourCarry);
+    EXPECT_EQ(it->second.refusedUm, before.refusedUm);
 }
 
 namespace {
