@@ -1,4 +1,5 @@
 #include "s0world.h"
+#include "diag6077.h"
 #include "rotationsources.h"
 #include "envflag.h"
 #include "fluid.h"
@@ -280,14 +281,46 @@ struct World::Sim {
         results.push_back(res);
     }
 
-    void tick(JobSystem&) { // the Site has its pool already
+    void tick(JobSystem& d6077js) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         ticked = true;
+        d6077::tick = {};
+        const int builds0 = d6077::builds, pulls0 = d6077::pulls, running0 = d6077js.running(), moves0 = site->moves();
+        const bool building0 = site->building();
+        const d6077::Use use0 = d6077::ThreadUse();
+        const double t0 = d6077::Now();
         update();
+        const double t1 = d6077::Now();
         if (site->window() && !site->overdue()) spring(); // only before a tick that runs
+        const double t2 = d6077::Now();
         const bool did = site->tick(); // none while overdue
+        d6077Print(t0, t1, t2, did, moves0, building0, builds0, pulls0, running0, d6077js.running(), use0);
         stalled |= site->window() && !did;
         ran += did;
+    }
+
+    // diagnostic (#6077): one line a tick
+    int d6077since = 1000, d6077moves = 0; // ticks since the last window move
+    void d6077Print(double t0, double t1, double t2, bool did, int moves0, bool building0, int builds0, int pulls0, int running0, int running1,
+                    const d6077::Use& use0) {
+        const double t3 = d6077::Now();
+        const d6077::Use use = d6077::ThreadUse();
+        const d6077::Tick& k = d6077::tick;
+        if (site->moves() != moves0) d6077since = 0, ++d6077moves;
+        if (!did) return;
+        const bool build = building0 || site->building() || builds0 || d6077::builds.load();
+        std::printf("S0T tick t %.0f ms %.2f cpu %.2f faults %ld preempted %ld | update %.2f (swap %.2f carry %.2f eval %.2f, "
+                    "request %.2f) spring %.2f site %.2f (src %.2f hybrid %.2f store %.2f tail %.2f enclose %.2f) | grid %.2f heads %.2f "
+                    "boxsub %.2f [%.2f %.2f %.2f %.2f] join %.2f lag %.2f ledger %.2f substeps %d | eval %.2f (probe %.2f rebuild %.2f) "
+                    "| boxes %d cells %lld built %d kept %d carried %d whole %d newcells %lld boxcells %.2f adopt %.2f addbox %.2f | "
+                    "aftermove %d move %d build %d builds %d/%d pulls %d/%d pool %d/%d\n",
+                    t0, t3 - t0, use.cpu - use0.cpu, use.faults - use0.faults, use.preempted - use0.preempted, t1 - t0, k.trySwapMs,
+                    k.carryMs, k.swapEvalMs, k.reqMs, t2 - t1, t3 - t2, k.srcMs, k.hybridMs, k.storeMs, k.tailMs, k.encloseMs, k.gridMs,
+                    k.headsMs, k.boxMs, k.boxI[0], k.boxI[1], k.boxI[2], k.boxI[3], k.joinMs, k.lagMs, k.ledgerMs, k.substeps, k.evalMs,
+                    k.probeMs, k.rebuildMs, k.boxes, k.cells, k.built, k.kept, k.carried, k.carriedWhole, k.newCells, k.boxCellsMs,
+                    k.adoptMs, k.addBoxMs, d6077since, d6077moves, build ? 1 : 0, builds0, d6077::builds.load(), pulls0,
+                    d6077::pulls.load(), running0, running1);
+        ++d6077since;
     }
 
     void spring() {

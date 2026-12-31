@@ -1,5 +1,6 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
 #include "swe_tier.h"
+#include "diag6077.h"
 
 #include "jobsystem.h"
 #include "profiler.h"
@@ -1433,6 +1434,7 @@ std::vector<Hybrid::Rect> Hybrid::cutRegion(std::vector<uint8_t>& is3, std::vect
 }
 
 void Hybrid::evaluate() {
+    const double d0 = d6077::Now();
     const int nx = g.nx(), ny = g.ny(), S = mask.config().tileSize, TX = mask.tilesX(), TY = mask.tilesY();
     ProbeStore& P = probes;
     P.bind(dryTables());
@@ -1504,6 +1506,7 @@ void Hybrid::evaluate() {
     });
     for (int t : probeList) { nProbed += probeN[t]; waterT[(size_t)t] = 1; }
     std::fill(reprobeT.begin(), reprobeT.end(), 0);
+    d6077::tick.probeMs += d6077::Now() - d0;
     TierDecision d = mask.decide(tickN, P, evalCache ? &chgT : nullptr);
     // (pass n) a tile holding a running source sits outside the boxes: it never promotes or seeds a component, and a
     // rectangle that would cover it is cut along the source tile's column: that column's D3 tiles inside the rectangle go
@@ -1618,7 +1621,9 @@ void Hybrid::evaluate() {
     for (const Rect& q : tr) n.push_back(Rect{ q.x0 * S, q.y0 * S, std::min(nx, (q.x1 + 1) * S), std::min(ny, (q.y1 + 1) * S) });
     bool same = n.size() == boxes.size();
     for (size_t b = 0; same && b < n.size(); ++b) same = n[b] == boxes[b].r;
-    if (!same) rebuild(n);
+    if (!same) { d6077::Add t(d6077::tick.rebuildMs); rebuild(n); }
+    d6077::tick.boxes = (int)boxes.size();
+    d6077::tick.cells = (long long)cells3();
     // (#6588) the printed peak (gPrintStats); Sites evaluate their Hybrids on the pool
     const int64_t cells = cells3();
     int64_t peak = gPrintStats.peak.load();
@@ -1712,14 +1717,16 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
                 g.refreshFaceDischarge(1, i, j); g.refreshFaceDischarge(1, i, j + 1);
             }
     }
+    d6077::tick.kept += (int)kept.size();
     // 2. the new boxes: rock from the terrain, the cells shared with torn-down boxes copied; ledgers start at zero (the
     // torn-down boxes' go to `retired`)
     for (size_t m = 0; m < n.size(); ++m) {
         if (newKept[m] || n[m].empty()) continue;
         const Rect& r = n[m];
         auto nc = boxCells(r);
+        ++d6077::tick.built;
         for (const Box& ob : gone)
-            if (ob.r.x0 < r.x1 && r.x0 < ob.r.x1 && ob.r.y0 < r.y1 && r.y0 < ob.r.y1) nc->adoptState(*ob.c, ob.r.x0 - r.x0, ob.r.y0 - r.y0);
+            if (ob.r.x0 < r.x1 && r.x0 < ob.r.x1 && ob.r.y0 < r.y1 && r.y0 < ob.r.y1) { d6077::Add t(d6077::tick.adoptMs); nc->adoptState(*ob.c, ob.r.x0 - r.x0, ob.r.y0 - r.y0); }
         nc->setLedger(Ledger3{});
         // 3. columns that enter: their 2D depth into the cells from the bed up, their velocity with it
         for (int j = r.y0; j < r.y1; ++j)
@@ -1759,6 +1766,8 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
 }
 
 std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
+    d6077::Add d6077t(d6077::tick.boxCellsMs);
+    d6077::tick.newCells += (long long)(r.x1 - r.x0) * (r.y1 - r.y0) * terr.nz;
     Config3 k3 = c3;
     k3.nx = r.x1 - r.x0; k3.ny = r.y1 - r.y0; k3.nz = terr.nz; k3.originZUm = 0;
     if (const auto& river = g.config().river) { // (#6008) the 2D columns' own
@@ -1788,6 +1797,7 @@ std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
 }
 
 void Hybrid::addBox(Box&& nb) {
+    d6077::Add d6077t(d6077::tick.addBoxMs);
     nb.c->setJobs(jobs);
     nb.s = std::make_unique<Coupled>(g, *nb.c, nb.r.x0, nb.r.y0);
     nb.s->autoPorts(true, false);
@@ -1922,8 +1932,11 @@ void Hybrid::tick() {
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
     auto check = [&]() {
         PROFILE_SCOPE("swe: tick ledger check");
+        d6077::Add t(d6077::tick.ledgerMs);
         worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm()));
     };
+    StepProf d6077prof;
+    g.setProf(&d6077prof);
     { PROFILE_SCOPE("swe: tick substeps");
     if (!boxes.empty()) {
         int64_t rem = 25000;
@@ -1934,19 +1947,28 @@ void Hybrid::tick() {
             if (s2 > 0) lim = std::min<int64_t>(lim, (int64_t)g.config().cflPermille * g.config().cellMm * 1000000ll / s2);
             lim = std::max<int64_t>(lim, 1);
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
-            for (Box& b : boxes) b.s->readHeads();
-            g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            { d6077::Add t(d6077::tick.headsMs); for (Box& b : boxes) b.s->readHeads(); }
+            { d6077::Add t(d6077::tick.gridMs); g.substep(dt); } // the grid once, then each box's half (Coupled::substep)
+            for (size_t i = 0; i < boxes.size(); ++i) {
+                const double b0 = d6077::Now();
+                boxes[i].s->substepBox(dt);
+                const double took = d6077::Now() - b0;
+                d6077::tick.boxMs += took;
+                d6077::tick.boxI[std::min<size_t>(i, 7)] += took;
+            }
+            ++d6077::tick.substeps;
             rem -= dt;
             check();
         }
     } else {
-        g.step(25000);
+        { d6077::Add t(d6077::tick.gridMs); g.step(25000); }
         check();
     }
     }
     ++tickN;
-    { PROFILE_SCOPE("swe: tick evaluate"); evaluate(); }
+    g.setProf(nullptr);
+    for (int k = 0; k < 5; ++k) d6077::tick.joinMs += d6077prof.joinNs[k] * 1e-6, d6077::tick.lagMs += d6077prof.startLagNs[k] * 1e-6;
+    { PROFILE_SCOPE("swe: tick evaluate"); d6077::Add t(d6077::tick.evalMs); evaluate(); }
     check();
 }
 

@@ -1,4 +1,5 @@
 #include "s0sites.h"
+#include "diag6077.h"
 #include "profiler.h"
 #include "s0profile.h"
 #include "s0spot.h"
@@ -358,6 +359,9 @@ void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& u
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& asked,
                         const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
                         const std::atomic<bool>* stop) {
+    d6077::Count d6077build(d6077::builds);
+    const double d6077from = d6077::Now(), d6077cpu = d6077::ThreadUse().cpu;
+    printf("S0T build start t %.0f window (%d, %d)\n", d6077from, ox, oy);
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
     std::vector<Known> known = asked; // (#6244) the plain ones get their total below
@@ -380,6 +384,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     const int threads = std::min({ js && cfg.sampleThreads > 0 ? cfg.sampleThreads : half, (int)sampled.size() });
     std::atomic<int> next{ 0 }, ran{ 0 };
     auto pull = [&](int) {
+        d6077::Count d6077pull(d6077::pulls);
         bool first = true;
         for (int k; (k = next.fetch_add(1)) < (int)sampled.size(); first = false) {
             if (first) ++ran;
@@ -1031,6 +1036,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
+    printf("S0T build end t %.0f wall %.1f ms, thread cpu %.1f ms, settle ticks %d (3D %d)\n", d6077::Now(), b.ms,
+           d6077::ThreadUse().cpu - d6077cpu, b.settleTicks, b.ticks3D);
     return b;
 }
 
@@ -1117,7 +1124,7 @@ void Site::update(int px, int py) {
     // a build job dropped unrun (JobSystem::clearQueued) let go of its Pending: the same build again
     // use_count first: a job that ends between the two reads has set done before it let go
     if (pend && pend.use_count() == 1 && !pend->done.load()) submit();
-    trySwap(px, py);
+    { d6077::Add t(d6077::tick.trySwapMs); trySwap(px, py); }
     if (!h && !pend && !motion.empty()) resume(px, py);
     if (pend) return;
     if (px < 0 || py < 0 || px >= cfg.regionNx || py >= cfg.regionNy) return; // no window covers it
@@ -1136,6 +1143,7 @@ void Site::update(int px, int py) {
         swapWaits = true;
         return;
     }
+    d6077::Add d6077req(d6077::tick.reqMs); // the build request (with no job pool: the build too)
     basinsStale = true; // its columns are left alone
     pend = std::make_shared<Pending>();
     pend->ox = nx;
@@ -1950,7 +1958,7 @@ void Site::swapIn(Built b) {
             it->second.um[c] += um;
         } else past.evaporated += um;
     }
-    if (!keep.empty()) loadedUm += h->carry(*old, dx, dy, keep);
+    if (!keep.empty()) { d6077::Add t(d6077::tick.carryMs); loadedUm += h->carry(*old, dx, dy, keep); }
     // the old window's last river face toward the strip: a dead column behind the source, whose still face would hold the
     // river up. Both of its columns are carried, and it takes the new speed all the same
     std::vector<uint8_t> dead((size_t)W * W, 0);
@@ -2004,7 +2012,7 @@ void Site::swapIn(Built b) {
     }
     srcs = std::move(b.srcs);
     h->setJobs(jobs);
-    if (keep.empty() && !b.whole) h->evaluate(); // a carried window goes on: its next tick evaluates, an extra one would age its tiles
+    if (keep.empty() && !b.whole) { d6077::Add t(d6077::tick.swapEvalMs); h->evaluate(); } // a carried window goes on: its next tick evaluates, an extra one would age its tiles
     if (!off.empty()) pourOff(off);
     if (!late.empty()) {
         std::sort(late.begin(), late.end());
@@ -2622,9 +2630,10 @@ bool Site::tick() {
     if (gNetRole != NetRole::Offline || !h || overdue()) return false;
     ++changes;
     ++ticked;
-    { PROFILE_SCOPE("s0: tick sources"); retryShut(); PushSources(h->g, srcs, 1); }
-    { PROFILE_SCOPE("s0: tick hybrid"); h->tick(); }
+    { PROFILE_SCOPE("s0: tick sources"); d6077::Add t(d6077::tick.srcMs); retryShut(); PushSources(h->g, srcs, 1); }
+    { PROFILE_SCOPE("s0: tick hybrid"); d6077::Add t(d6077::tick.hybridMs); h->tick(); }
     PROFILE_SCOPE("s0: tick store");
+    const double d6077store = d6077::Now();
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
     for (int t = 0; t < (int)tiles.size(); ++t) {
@@ -2633,6 +2642,8 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    d6077::tick.storeMs += d6077::Now() - d6077store;
+    d6077::Add d6077tail(d6077::tick.tailMs); // includes encloseMs
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -2649,7 +2660,7 @@ bool Site::tick() {
                 }
         }
     evenEdge();
-    if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
+    if (enclosedStale && cfg.seaUm != INT64_MIN) { d6077::Add t(d6077::tick.encloseMs); findEnclosed(); }
     sinkSea();
     sourceSea();
     if (ticked % kDepthCheckTicks == 0) checkDepth();

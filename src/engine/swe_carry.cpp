@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "diag6077.h"
+
 namespace swe {
 
 int64_t Grid::carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& keep) {
@@ -161,7 +163,9 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
                 nb.ref.push_back(ob.ref[(size_t)(j - f.y0) * (f.x1 - f.x0) + (i - f.x0)]);
             }
         if (ob.ref.empty()) nb.ref.clear();
+        ++d6077::tick.carried;
         if (whole) {
+            ++d6077::tick.carriedWhole;
             nb.s = std::make_unique<Coupled>(g, *ob.c, *ob.s, x0, y0);
             ob.s.reset();
             nb.c = std::move(ob.c);
@@ -176,7 +180,7 @@ int64_t Hybrid::carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& kee
         if (!nb.c) nb.c = boxCells(r);
         Cells& c = *nb.c;
         const int di = f.x0 - r.x0, dj = f.y0 - r.y0;
-        c.adoptState(*ob.c, di, dj);
+        { d6077::Add t(d6077::tick.adoptMs); c.adoptState(*ob.c, di, dj); }
         auto enters = [&](auto&& fn) {             // the box's columns that are not carried
             for (int j = r.y0; j < r.y1; ++j)
                 for (int i = r.x0; i < r.x1; ++i)
