@@ -4476,6 +4476,7 @@ TEST(S0World, ANaturalCaveIsRockUnderTheWater) {
             water->levelUm = level;
             r.source = water;
             r.cfg.swapTicks = 0;
+            r.cfg.tier.maxCells3 = 0; // control (#6588 15432)
             return true;
         };
     };
