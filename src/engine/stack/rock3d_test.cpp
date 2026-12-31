@@ -2,7 +2,9 @@
 // (#2516, plan A3, docs/notes/terrain-a3-rock.md) The offline prototype of stored 3D rock: its tests, and the run on one site:
 //   RAYLIBGAME_ROCK3D=b|run|measure RAYLIBGAME_ROCK3D_SITE=gorge|bend|chute RAYLIBGAME_ROCK3D_EXPORT=<file.rgbp> RAYLIBGAME_ROCK3D_FIELDS=<stacksim
 //   --out> RAYLIBGAME_ROCK3D_OUT=<folder> game_tests --gtest_filter=Rock3d.Site
-// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings. bytes: only them.
+// b: the river and B only, no wear. run: every pass line, pictures and the packed bricks. measure: run without the tilings; lines: that without
+// pictures; pictures: that without the slow lines; bytes: only the tilings. The sandbox stops a command after 15 min, so with the wall step: three commands a site.
+// RAYLIBGAME_ROCK3D_SITE=made|made-bend: a made-up valley of a site's size, to try the run itself; it says nothing about the sites.
 // RAYLIBGAME_ROCK3D_WALL=1: with the wall step (page, sections 8 and 9), else set 1. ground: b, and how much steep ground there is, no wear.
 // section, with RAYLIBGAME_ROCK3D_METRE and _BANK=left|right: the wall step on the bricks round ONE section (6 m of river either way, one
 // bank), beside rock3d_wall.py's section mode; not the site.
@@ -207,10 +209,11 @@ TEST(Rock3d, Site) {
     const std::string mode = Env("RAYLIBGAME_ROCK3D"), name = Env("RAYLIBGAME_ROCK3D_SITE"), out = Env("RAYLIBGAME_ROCK3D_OUT");
     if (mode.empty()) GTEST_SKIP() << "a study: RAYLIBGAME_ROCK3D=b|run";
     const SiteSpec* site = nullptr; for (const SiteSpec& q : kSites) if (name == q.name) site = &q;
+    const SiteSpec made{ name.c_str(), {}, {}, false, {}, {} }; const bool isMade = name == "made" || name == "made-bend"; if (isMade) site = &made;
     ASSERT_NE(site, nullptr);
     Ground gr; Fields f; River rv; Set s; const bool wall = mode == "section" || std::string(Env("RAYLIBGAME_ROCK3D_WALL")) == "1"; if (wall) s.wall = 8;
-    ASSERT_TRUE(gr.load(Env("RAYLIBGAME_ROCK3D_EXPORT"))); ASSERT_TRUE(f.load(Env("RAYLIBGAME_ROCK3D_FIELDS")));
-    ASSERT_TRUE(rv.find(f, gr, *site, s)) << rv.error;
+    if (isMade) { Made m(3500, 70000, 1000, 14000); gr = m.gr; rv = m.rv; if (name == "made-bend") for (Place& p : rv.line) p.rate = 512; }
+    else { ASSERT_TRUE(gr.load(Env("RAYLIBGAME_ROCK3D_EXPORT"))); ASSERT_TRUE(f.load(Env("RAYLIBGAME_ROCK3D_FIELDS"))); ASSERT_TRUE(rv.find(f, gr, *site, s)) << rv.error; }
     printf("R3 %s: constant set 1%s; flood = 10 x bankfull, chosen, not measured\n", site->name, wall ? " with the wall step, 8 rounds of 886 mm before the river's" : "");
     for (int k = rv.first; k <= rv.last; k += 10) {
         const Place& p = rv.line[k];
@@ -225,7 +228,7 @@ TEST(Rock3d, Site) {
     }
     if (mode == "section") { OneSection(gr, rv, s, atoi(Env("RAYLIBGAME_ROCK3D_METRE")), std::string(Env("RAYLIBGAME_ROCK3D_BANK")) == "right", out); return; }
 
-    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend"; const double clear = isFall ? 2 : 1;
+    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = name == "bend" || name == "made-bend", numbers = mode != "pictures"; const double clear = isFall ? 2 : 1;
     int64_t x0 = INT64_MAX, y0 = x0, x1 = INT64_MIN, y1 = x1;
     for (int k = std::max(0, rv.first - s.runout); k <= std::min((int)rv.line.size() - 1, rv.last + s.runout); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
     auto low = [](int64_t v) { return stack::FloorDiv(v / CELL, 8) * 8; };
@@ -250,7 +253,7 @@ TEST(Rock3d, Site) {
     double st = 0, tall = 0; const auto s0 = before.steep(&st, &tall);
     printf("R3 %s steep bank (> 60 degrees, >= 2 m) BEFORE: left %d right %d of %d m each; steepest over that width %.0f degrees\n", site->name, s0[0], s0[1], m + 1, st);
     int64_t was = 0;
-    for (int r = wall ? 0 : 1; r <= s.rounds; ++r) { // round 0: the wall step alone
+    for (int r = wall ? 0 : 1; numbers && r <= s.rounds; ++r) { // round 0: the wall step alone
         const Built q = r == s.rounds ? b : Build(gr, rv, s, all, r); const Look l(gr, rv, s, all, q); const auto n = meets(l); const auto e = l.steep(), n0 = meets(l, true); double deep = 0, deep0 = 0;
         for (const Roof& o : l.overhangs(clear)) deep = std::max(deep, o.depth);
         for (const Roof& o : l.overhangs(clear, true)) deep0 = std::max(deep0, o.depth);
@@ -261,7 +264,7 @@ TEST(Rock3d, Site) {
     std::array<std::array<int, 2>, 2> edges{}; after.steep(nullptr, nullptr, &edges);
     printf("R3 %s steep bank in shale alone: left %d right %d m; its top edge within 0.5 m of flood level: left %d right %d m = %.0f %% of all steep bank\n", site->name, edges[0][0], edges[1][0], edges[0][1], edges[1][1], 100.0 * (edges[0][1] + edges[1][1]) / std::max(1, s1[0] + s1[1]));
     for (const Roof& r : after.overhangs(clear, true)) if (r.depth >= 1) printf("R3 %s set 1's first measure: overhang %s, river metre %.0f-%.0f: depth %.1f m\n", site->name, Side(r.side), r.from, r.to, r.depth);
-    if (wall) {
+    if (wall && numbers) {
         WallLook(before, after).tell(site->name);
         if (isFall) for (const Roof& r : after.overhangs(clear, false, rv.last + 1, rv.last + 15)) if (r.depth >= 0.5) printf("R3 %s BELOW THE FOOT, outside the line: overhang %s, river metre %.0f-%.0f: depth %.1f m, clear at the lip %.1f m\n", site->name, Side(r.side), r.from, r.to, r.depth, r.there);
     }
@@ -288,7 +291,7 @@ TEST(Rock3d, Site) {
         }
         if (n) printf("R3 %s ledge, %s bank, %d places: shale's top went back %.2f, the rock over it %.2f, that stands out %.2f, over a floor 1 m lower %.2f m (means); most out %.1f at metre %d; every 10 m:%s\n", site->name, Side(side), n, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, far, other[side] - rv.first, row.c_str());
     }
-    if (isBend) {
+    if (isBend && numbers) {
         auto ratio = [&](const Look& l, bool whole) {
         double o = 0, i = 0; int no = 0, ni = 0;
         for (int k = rv.first; k <= rv.last; ++k) { const int r = rv.line[k].rate; if (std::abs(r) * 3 < 1024) continue; const double a = l.back(k, r > 0, whole), c = l.back(k, r < 0, whole); if (a >= 0) { o += a; ++no; } if (c >= 0) { i += c; ++ni; } }
@@ -319,12 +322,12 @@ TEST(Rock3d, Site) {
 
     const std::vector<uint8_t> raw = Bytes(b.bricks); const uint64_t h = Hash(raw);
     printf("R3 %s bytes: one tile, 1 thread %016llx\n", site->name, (unsigned long long)h);
-    if (mode != "measure") bytes(h);
+    if (mode == "run") bytes(h);
 
     std::vector<Brick3> own; int blocks = 0; for (const Brick3& q : b.bricks) { const int k = after.near[after.col(q.x * 8 + 4, q.y * 8 + 4)]; if (k >= rv.first && k <= rv.last) { own.push_back(q); blocks += q.blocks(); } }
     std::vector<uint8_t> pack = Bytes(own); int size = 0; unsigned char* z = CompressData(pack.data(), (int)pack.size(), &size); MemFree(z);
     printf("R3 %s stored: %zu bricks (%d with blocks) beside the site's %d m: raw %.2f MB per km, DEFLATE %.2f MB per km (line 1.5, by zstd 12)\n", site->name, own.size(), blocks, m, pack.size() / 1e6 / km, size / 1e6 / km);
-    if (out.empty()) return;
+    if (out.empty() || mode == "lines") return;
     if (FILE* o = fopen((out + "/" + name + ".bricks").c_str(), "wb")) { fwrite(pack.data(), 1, pack.size(), o); fclose(o); }
 
     // The camera: at the deepest overhang that meets the line, else at the largest, else the middle; chosen on the after state, the same for all.
