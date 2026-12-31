@@ -6,6 +6,7 @@
 // caver, gaplo/gaphi), so a changed layer needs no change here. What is decided here and not by a layer is all in this file:
 // water levels, the joined passage with its entrance, the clean-up of cavities, and the walk's places.
 #include <algorithm>
+#include <climits>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +36,124 @@ struct OutGrid {
     std::vector<uint8_t> seq;
     std::vector<int8_t> massive;
 };
+
+// Priority flood per pond group: the lowest level a pond-water node can spill
+// to (mm), capped at its own water level; INT32_MAX elsewhere. The flood runs
+// over the group's bounding box widened by marginSteps plus one ring of
+// surrounding ground, seeded from that ring, sea-level ground, and rivers
+// (except rivers wholly ringed by one pond group, which have no outlet).
+inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const std::vector<int32_t>& water,
+    const std::vector<uint8_t>& pondWater, const std::vector<int32_t>& pondGroup,
+    const std::vector<uint8_t>& riverWater, int n, int marginSteps) {
+    std::vector<int32_t> out;
+    if (n <= 0 || (int)h.size() < n * n) return out;
+    const size_t N = (size_t)n * n;
+    out.assign(N, INT32_MAX);
+    auto at = [&](int i, int j) -> size_t { return (size_t)j * (size_t)n + (size_t)i; };
+    // Bounding box of each pond group's pond-water nodes.
+    std::map<int32_t, std::array<int, 4>> boxes;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const size_t k = at(i, j);
+            if (k >= pondWater.size() || !pondWater[k] || k >= pondGroup.size()) continue;
+            auto& b = boxes[pondGroup[k]];
+            if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0) b = { i, j, i, j };
+            else { b[0] = std::min(b[0], i); b[1] = std::min(b[1], j); b[2] = std::max(b[2], i); b[3] = std::max(b[3], j); }
+        }
+    // River components (4-neighbours) ringed entirely by one pond group have no outlet.
+    std::vector<uint8_t> riverOutlet(riverWater.size(), 1);
+    {
+        std::vector<uint8_t> seen(riverWater.size(), 0);
+        const int di[4] = { 1, -1, 0, 0 }, dj[4] = { 0, 0, 1, -1 };
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const size_t k = at(i, j);
+                if (k >= riverWater.size() || !riverWater[k] || seen[k]) continue;
+                std::vector<size_t> comp; std::vector<size_t> stack{ k }; seen[k] = 1;
+                while (!stack.empty()) {
+                    const size_t c = stack.back(); stack.pop_back(); comp.push_back(c);
+                    const int ci = (int)(c % (size_t)n), cj = (int)(c / (size_t)n);
+                    for (int d = 0; d < 4; ++d) {
+                        const int ni = ci + di[d], nj = cj + dj[d];
+                        if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+                        const size_t m = at(ni, nj);
+                        if (m < riverWater.size() && riverWater[m] && !seen[m]) { seen[m] = 1; stack.push_back(m); }
+                    }
+                }
+                bool enclosed = true; int32_t commonGid = 0; bool haveGid = false;
+                for (const size_t c : comp)
+                    for (int d = 0; d < 4; ++d) {
+                        const int ni = (int)(c % (size_t)n) + di[d], nj = (int)(c / (size_t)n) + dj[d];
+                        if (ni < 0 || nj < 0 || ni >= n || nj >= n) { enclosed = false; continue; }
+                        const size_t m = at(ni, nj);
+                        if (m < riverWater.size() && riverWater[m]) continue; // same component
+                        if (m >= pondWater.size() || !pondWater[m] || m >= pondGroup.size()) { enclosed = false; continue; }
+                        if (!haveGid) { commonGid = pondGroup[m]; haveGid = true; }
+                        else if (pondGroup[m] != commonGid) enclosed = false;
+                    }
+                if (enclosed && haveGid) for (const size_t c : comp) riverOutlet[c] = 0;
+            }
+    }
+    for (const auto& [gid, b] : boxes) {
+        (void)gid;
+        const int pad = std::max(0, marginSteps) + 1;
+        const int i0 = std::max(0, b[0] - pad), j0 = std::max(0, b[1] - pad);
+        const int i1 = std::min(n - 1, b[2] + pad), j1 = std::min(n - 1, b[3] + pad);
+        std::vector<int32_t> fill(N, INT32_MAX);
+        using Item = std::pair<int32_t, size_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
+        auto seed = [&](size_t k, int32_t v) {
+            if (v < fill[k]) { fill[k] = v; heap.push({ v, k }); }
+        };
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const size_t k = at(i, j);
+                if (k >= pondWater.size() || pondWater[k]) continue;
+                // An outlet river's water level governs its seed, not the ring/sea ground height.
+                if (k < riverWater.size() && riverWater[k] && riverOutlet[k])
+                    seed(k, (k < water.size() && water[k] != bakedfile::kNoLevel) ? water[k] : h[k]);
+                else {
+                    if (i == i0 || i == i1 || j == j0 || j == j1) seed(k, h[k]);
+                    if (h[k] <= 0) seed(k, h[k]);
+                }
+            }
+        while (!heap.empty()) {
+            const auto [v, k] = heap.top(); heap.pop();
+            if (v != fill[k]) continue;
+            const int i = (int)(k % (size_t)n), j = (int)(k / (size_t)n);
+            for (int dj2 = -1; dj2 <= 1; ++dj2)
+                for (int di2 = -1; di2 <= 1; ++di2) {
+                    if (!di2 && !dj2) continue;
+                    const int ni = i + di2, nj = j + dj2;
+                    if (ni < i0 || ni > i1 || nj < j0 || nj > j1) continue;
+                    const size_t m = at(ni, nj);
+                    int32_t cand = std::max(v, h[m]);
+                    if (m < pondWater.size() && pondWater[m] && m < pondGroup.size() && pondGroup[m] == gid
+                        && m < water.size() && water[m] != bakedfile::kNoLevel)
+                        cand = std::min(cand, water[m]);
+                    if (cand < fill[m]) { fill[m] = cand; heap.push({ cand, m }); }
+                }
+        }
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const size_t k = at(i, j);
+                if (k < pondWater.size() && pondWater[k] && k < pondGroup.size() && pondGroup[k] == gid && fill[k] != INT32_MAX)
+                    out[k] = fill[k];
+            }
+    }
+    return out;
+}
+
+inline bool PondGroupTouchesBorder(const std::vector<uint8_t>& pondWater, const std::vector<int32_t>& pondGroup, int32_t gid, int n) {
+    if (n <= 0) return false;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const size_t k = (size_t)j * (size_t)n + (size_t)i;
+            if (k < pondWater.size() && pondWater[k] && k < pondGroup.size() && pondGroup[k] == gid
+                && (i == 0 || j == 0 || i == n - 1 || j == n - 1)) return true;
+        }
+    return false;
+}
 
 inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int64_t side) {
     OutGrid o;

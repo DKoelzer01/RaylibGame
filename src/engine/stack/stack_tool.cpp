@@ -22,6 +22,7 @@
 #include <sys/resource.h>
 #endif
 #include <raylib.h>
+#include "export.h"
 #include "fine_erosion.h"
 #include "export.h"
 #include "frame.h"
@@ -2569,6 +2570,92 @@ TEST(Stack, Tool) {
         EXPECT_TRUE(same);
         printf("stack: order test %s (tiles forward 256 / reverse 256 / shuffled 384 and 64; 1, 5, 12, 3 threads)\n%s", same ? "PASSED" : "FAILED", report.c_str());
     }
+}
+
+// PondFillPerNode fixtures: ground 2500 mm, water kNoLevel, marginSteps=0.
+struct PondFillFixture {
+    int n;
+    std::vector<int32_t> h, water;
+    std::vector<uint8_t> pondWater, riverWater;
+    std::vector<int32_t> pondGroup;
+    PondFillFixture(int n_) : n(n_), h((size_t)n_ * n_, 2500), water((size_t)n_ * n_, bakedfile::kNoLevel),
+        pondWater((size_t)n_ * n_, 0), riverWater((size_t)n_ * n_, 0), pondGroup((size_t)n_ * n_, -1) {}
+    size_t at(int i, int j) const { return (size_t)j * (size_t)n + (size_t)i; }
+    void pond(int i, int j, int32_t gid, int32_t ground, int32_t level) {
+        pondWater[at(i, j)] = 1; pondGroup[at(i, j)] = gid; h[at(i, j)] = ground; water[at(i, j)] = level;
+    }
+    void river(int i, int j, int32_t ground, int32_t level) {
+        riverWater[at(i, j)] = 1; h[at(i, j)] = ground; water[at(i, j)] = level;
+    }
+    void ground(int i, int j, int32_t ground) { h[at(i, j)] = ground; }
+    std::vector<int32_t> fill() const { return PondFillPerNode(h, water, pondWater, pondGroup, riverWater, n, 0); }
+};
+
+TEST(Stack, PondFillSlope) {
+    PondFillFixture f(5);
+    f.pond(1, 2, 0, 0, 2000); f.pond(3, 2, 0, 0, 2000);
+    f.ground(2, 2, 2000); f.ground(0, 2, 1800); f.ground(4, 2, 1600);
+    const auto r = f.fill();
+    EXPECT_EQ(r[f.at(1, 2)], 1800);
+    EXPECT_EQ(r[f.at(3, 2)], 1600);
+}
+
+TEST(Stack, PondFillHollowKeepsLevel) {
+    PondFillFixture f(5);
+    f.pond(2, 2, 0, 1000, 2000);
+    EXPECT_EQ(f.fill()[f.at(2, 2)], 2000);
+}
+
+TEST(Stack, PondFillRiverOutlet) {
+    PondFillFixture f(5);
+    f.pond(2, 2, 0, 500, 2000);
+    f.river(3, 2, 800, 900);
+    EXPECT_EQ(f.fill()[f.at(2, 2)], 900);
+}
+
+TEST(Stack, PondFillSpillBelowRim) {
+    PondFillFixture f(5);
+    f.pond(2, 2, 0, 0, 2000);
+    f.ground(3, 2, 0);
+    EXPECT_EQ(f.fill()[f.at(2, 2)], 0);
+}
+
+TEST(Stack, PondFillEnclosedRiver) {
+    PondFillFixture f(7);
+    for (int dj = -1; dj <= 1; ++dj)
+        for (int di = -1; di <= 1; ++di)
+            if (di || dj) f.pond(3 + di, 3 + dj, 0, 500, 2000);
+    f.river(3, 3, 400, 900);
+    const auto r = f.fill();
+    for (int dj = -1; dj <= 1; ++dj)
+        for (int di = -1; di <= 1; ++di)
+            if (di || dj) EXPECT_EQ(r[f.at(3 + di, 3 + dj)], 2000);
+}
+
+TEST(Stack, PondFillRiverThroughPond) {
+    PondFillFixture f(5);
+    f.pond(1, 2, 0, 500, 2000); f.pond(2, 2, 0, 500, 2000); f.pond(3, 2, 0, 500, 2000);
+    f.river(2, 3, 700, 900);
+    EXPECT_EQ(f.fill()[f.at(2, 2)], 900);
+}
+
+TEST(Stack, PondFillTwoHollows) {
+    PondFillFixture f(7);
+    f.pond(1, 3, 0, 500, 2000); f.pond(5, 3, 0, 500, 2000);
+    f.ground(0, 3, 900); f.ground(6, 3, 1800);
+    const auto r = f.fill();
+    EXPECT_EQ(r[f.at(1, 3)], 900);
+    EXPECT_EQ(r[f.at(5, 3)], 1800);
+}
+
+TEST(Stack, PondFillBorderPredicate) {
+    std::vector<uint8_t> pondWater(25, 0);
+    std::vector<int32_t> pondGroup(25, -1);
+    pondWater[2 * 5 + 0] = 1; pondGroup[2 * 5 + 0] = 1;
+    pondWater[2 * 5 + 2] = 1; pondGroup[2 * 5 + 2] = 2;
+    EXPECT_TRUE(PondGroupTouchesBorder(pondWater, pondGroup, 1, 5));
+    EXPECT_FALSE(PondGroupTouchesBorder(pondWater, pondGroup, 2, 5));
+    EXPECT_FALSE(PondGroupTouchesBorder(pondWater, pondGroup, 9, 5));
 }
 
 } // namespace
