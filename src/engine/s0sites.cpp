@@ -9183,9 +9183,9 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         dump(l, "after load");
         for (Site* a : { &s, &l }) { // the loaded one knows what waits as well
             SCOPED_TRACE(a == &l ? "loaded" : "live");
-            gProbe6588 = 1;
+            s0sites::gProbe6588 = 1;
             a->setColumns(swe::RockOf::Ground, rock(false));
-            gProbe6588 = 0;
+            s0sites::gProbe6588 = 0;
             dump(*a, "after rock removed");
             EXPECT_EQ(counted(*a), 0);
             EXPECT_EQ(a->totalUm(), total);
