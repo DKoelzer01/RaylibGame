@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <cstring>
 #include "voxel.h"
+#include "arcangle.h"
 #include "terrainmaterial.h"
 #include "depthtable.h"
 #include "ores.h"
@@ -794,7 +795,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
         // Water shows at the hollow's middle, by whatever rule (pond, lake or river): the ground stands under the water.
         if (elevation(ponds[i].dir, 0.0f) < waterElevation(ponds[i].dir, 0.0f) - 0.1f) {
             ++c.wet;
-            const float arc = acosf(std::clamp(Vector3DotProduct(Vector3Normalize(dir), ponds[i].dir), -1.0f, 1.0f)) * radius;
+            const float arc = (float)(ArcAngle(Vector3Normalize(dir), ponds[i].dir) * radius);
             if (c.nearestWet < 0.0f || arc < c.nearestWet) { c.nearestWet = arc; c.nearestWetDir = ponds[i].dir; }
         }
         if (best[PondId((int)floorf(s.x / kPondCell), (int)floorf(s.y / kPondCell), (int)floorf(s.z / kPondCell))] != i) { ++c.shadowed; continue; }
@@ -829,7 +830,7 @@ PlanetField::PondCensus PlanetField::pondCensus(Vector3 dir, float within) const
                 c.shoreSamples += 2;
             }
         }
-        const float arc = acosf(std::clamp(Vector3DotProduct(d, p.dir), -1.0f, 1.0f)) * radius;
+        const float arc = (float)(ArcAngle(d, p.dir) * radius);
         if (arc <= within) ++c.within;
         if (c.nearest < 0.0f || arc < c.nearest) c.nearest = arc;
         if (c.smallest < 0.0f || p.r < c.smallest) c.smallest = p.r;
@@ -4251,7 +4252,7 @@ Vector3 PlanetField::findSpawnDir(unsigned int seed) const {
             it = cache.emplace(cacheVer(), nearestVariantDir(best, gSpawnVariant)).first;
             const Vector3 d = it->second;
             printf("bench: --bench-biome: start in %s, %.1f km from the default start%s\n", BiomeVariantName(variantAt(d, elevation(d))),
-                   acosf(std::clamp(Vector3DotProduct(d, best), -1.0f, 1.0f)) * radius / 1000.0f, variantAt(d, elevation(d)) == gSpawnVariant ? "" : " (none found: the default start)");
+                   ArcAngle(d, best) * radius / 1000.0f, variantAt(d, elevation(d)) == gSpawnVariant ? "" : " (none found: the default start)");
         }
         return it->second;
     }
