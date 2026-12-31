@@ -195,19 +195,19 @@ SCENARIO("visual/s0-fall-look") {
             }
         return true;
     });
-    // post: 0 all on, 1 no contact shadows, 2 no SSAO, 3 neither
-    for (int post : { 0, 1, 2, 3 })
-        for (const char* name : { "near", "lip_top", "d50" }) {
-            if (post != 0 && std::string(name) != "near") continue;
-            s.step(std::string("post ") + std::to_string(post) + " " + name, 120.0, [name, post](ScenarioCtx& c) {
-                Cam(c, View(c, name));
-                static double from = -1.0;
-                if (from < 0.0) { SceneTarget_SetPostEffects(!(post & 2), !(post & 1), true); Force(1); from = c.t; return false; }
-                if (c.t < from + 6.0 || !Ready(c, 0.0)) return false;
-                from = -1.0;
-                Grab(std::string(name) + "_post" + std::to_string(post));
-                return true;
-            });
-        }
+    for (const char* name : { "near", "lip_top", "d50", "lip_side", "lipfront" }) {
+        s.step(std::string("final ") + name, 120.0, [name](ScenarioCtx& c) {
+            Cam(c, View(c, name));
+            static double from = -1.0;
+            static int on = 1;
+            if (from < 0.0) { Force(on); from = c.t; return false; }
+            if (c.t < from + 6.0 || !Ready(c, 0.0)) return false;
+            from = -1.0;
+            Grab(std::string(name) + (on ? "_on" : "_off"));
+            if (on) { on = 0; return false; }
+            on = 1;
+            return true;
+        });
+    }
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }

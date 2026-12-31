@@ -870,9 +870,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         };
         const auto flat = [](const Vertex& a, const Vertex& b) { return std::fabs(b.z - a.z) < std::hypot(b.x - a.x, b.y - a.y); };
         for (int r = 1; r < fallstrands::kRows; ++r) {
-            const int dbg = fallstrands::gDbg.load();
-            if ((dbg & 1) && fallstrands::TrialSheet(sh)) continue;
-            if (!(dbg & 4) && fallstrands::TrialSheet(sh) && sh.fallen[(size_t)r * w + k] >= fallstrands::kTrialApronM) continue; // (#6033)
+            if (fallstrands::TrialSheet(sh) && sh.fallen[(size_t)r * w + k] >= fallstrands::kTrialApronM) continue; // (#6033)
             const Vertex a = at(r, k), b = at(r, k + 1), c = at(r + 1, k + 1), d = at(r + 1, k);
             if (flat(a, d) && flat(b, c) && onWater(a) && onWater(b) && onWater(c) && onWater(d)) continue;
             quad(a, b, c, d);

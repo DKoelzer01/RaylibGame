@@ -44,6 +44,7 @@ inline bool TrialOn() {
     return force >= 0 ? force != 0 : on;
 }
 constexpr float kTrialApronM = 0.25f; // GUESS: metres fallen the river runs on under the sheet, in the trial; longer, its end showed as a line
+constexpr float kTrialLipMps = 2.2f; // GUESS: and the trial's lip is rounded as water leaving at this speed (kLipMps)
 constexpr float kTrialMinQ = 0.2f;      // GUESS: m^2/s; a thinner flow has no strands yet and keeps the old look
 constexpr float kTrialMinWidthM = 1.5f; // GUESS: and so does a sheet one column wide
 
