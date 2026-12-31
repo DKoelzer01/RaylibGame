@@ -1220,6 +1220,27 @@ TEST(Combat, DroppedFoodKeepsItsFreshness) {
     Combat_Reset();
 }
 
+// (#3802) A grave stays frozen: food taken out ages again from the stored amount, neither reset to
+// fresh nor charged for the time spent in the grave (a save in between included).
+TEST(Combat, GraveFoodKeepsAgeingFromWhereItStopped3802) {
+    UnitTest::EnsureItemDB();
+    int (*saved)(const std::string&) = gFoodShelfDays;
+    gFoodShelfDays = [](const std::string& id) { return id == "berries" ? 2 : 0; };
+    Combat_Reset();
+    SaveAndLoad("grave_fresh 1 0 5000\ngrave terra 0 60000 0 -1 1 berries 300 Grave 1\ngrave_mp 1 100 100 0 alice-uuid\n");
+    SaveAndLoad(); // a save in between: the grave stays frozen, no ticks are charged
+    Inventory inv;
+    ASSERT_TRUE(Combat_PickUpGravesFor("terra", { 0, 60000, 0 }, inv, "alice-uuid", false, false));
+    EXPECT_EQ(inv.freshOf("berries"), 5000) << "not reset to 2 days fresh, not charged for the grave";
+    inv.spoil(1000);
+    EXPECT_EQ(inv.freshOf("berries"), 4000) << "ages again from where it stopped";
+    inv.spoil(4000);
+    EXPECT_DOUBLE_EQ(inv.amount("rot"), 3.0);
+    EXPECT_EQ(inv.freshOf("berries"), -1);
+    gFoodShelfDays = saved;
+    Combat_Reset();
+}
+
 // (#3802) Food in a dropped pile ages and rots; food in a grave does not.
 TEST(Combat, DroppedPilesAgeAndGravesDoNot) {
     UnitTest::EnsureItemDB();
