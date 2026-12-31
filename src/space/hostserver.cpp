@@ -1705,7 +1705,7 @@ namespace {
             rm.lastFellAt = SimTime();
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
-            for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
+            for (const auto& [item, n] : drops.items) rm.inventory.pickUp(item, n); // (#5637)
             const double when = WorldTime();
             b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
@@ -2209,11 +2209,21 @@ namespace {
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        for (const InvSlot& s : gear) if (!s.hasData()) before.emplace(s.id, rm.inventory.amount(s.id));
         std::string got;
         std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
         for (const auto& [item, n] : drops) {
-            if (const double left = rm.inventory.addAmount(item, n); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
-            got += TextFormat(" +%d %s", n, item.c_str());
+            const double take = rm.inventory.wanted(item, n); // (#5637) loot the player's rules leave is not created
+            if (take <= 0.0) continue;
+            if (const double left = rm.inventory.addAmount(item, take); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
+            got += TextFormat(" +%g %s", take, item.c_str());
+        }
+        for (const InvSlot& s : gear) { // (#5637) a thief's returned plain goods: the player's own, so no pickup rule applies
+            if (s.hasData()) continue;
+            const double n = s.centi / 100.0;
+            const double left = rm.inventory.addAmount(s.id, n, s.heat, true, s.freshLeft);
+            if (left > 0.0) { InvSlot rest = s; rest.centi = (int64_t)llround(left * 100.0); spill.push_back(rest); }
+            got += TextFormat(" +%g %s", n, s.id.c_str());
         }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
@@ -2224,7 +2234,7 @@ namespace {
             if (!b || !DropOverflowGear(b->name, at.local, who, s))
                 if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
         };
-        for (const InvSlot& s : gear) GiveGear(session, s);
+        for (const InvSlot& s : gear) if (s.hasData()) GiveGear(session, s);
         for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
@@ -2478,6 +2488,15 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
+    static MsgPickupRules PickupRulesMsg(const PickupFilter& f) { // (#5637)
+        MsgPickupRules m;
+        for (const auto& [item, n] : f.keepUpTo) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
+        return m;
+    }
+    static void SetPickupRules(PickupFilter& f, const MsgPickupRules& m) { // (#5637) a client's whole set; unknown items are dropped
+        f.clear();
+        for (const auto& [item, n] : m.rules) if (itemDB.find(item)) f.keep(item, (int)n);
+    }
     void SendArmourWorn(uint32_t conn, Remote& r) { // (#3345)
         MsgArmourWorn m;
         for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.survival.worn.id[i]; m.data[i] = r.survival.worn.data[i]; }
@@ -2980,6 +2999,7 @@ namespace {
             rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
         SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
+        SendMsg(conn, PickupRulesMsg(remotes[s->id].inventory.pickup)); // (#5637) and its pickup rules, so the client shows and edits them
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const auto& [c, other] : peers) if (other.joined && c != conn) SendMsg(c, MsgChat{ 0, s->name + " joined the game" }); // (#2359)
@@ -3228,9 +3248,9 @@ namespace {
             for (const auto& [item, amt] : got.items) { before.emplace(item, rm.inventory.amount(item)); }
             if (got.gem) before.emplace(got.gem, rm.inventory.amount(got.gem));
             if (got.seed) before.emplace(got.seed, rm.inventory.amount(got.seed));
-            for (const auto& [item, amt] : got.items) rm.inventory.addFractional(item, amt);
-            if (got.gem) rm.inventory.add(got.gem, 1);
-            if (got.seed) rm.inventory.add(got.seed, 1);
+            for (const auto& [item, amt] : got.items) rm.inventory.pickUpFractional(item, amt); // (#5637) by the player's rules
+            if (got.gem) rm.inventory.pickUp(got.gem, 1);
+            if (got.seed) rm.inventory.pickUp(got.seed, 1);
             e.carve = true; e.softOnly = softOnly;
             out.flags = 1 | (softOnly ? 8 : 0);
             if (!rm.creative) { // (#920) Mining or Digging XP for the stroke, as a game run here counts it (#883); ground the
@@ -4274,6 +4294,13 @@ namespace {
                 if (!res.ok) { answer(false, res.reason, 0); return; }
                 SendChangedItems(m.conn, rm.inventory, before);
                 answer(true, "", res.qty);
+                return;
+            }
+            case NetMsg::PickupRules: { // (#5637) the player's pickup rules: applied to what they dig, fell and kill, saved in their record
+                MsgPickupRules q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
@@ -6057,6 +6084,23 @@ TEST(HostDefence, ParryHoldIsZeroWithoutAKnownPing) {
     const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
     EXPECT_FLOAT_EQ(Host_ParryHoldFor(id), 0.0f) << "connection, unknown ping";
     sessions.pop_back();
+}
+
+// (#5637) A joined player's rules, as their message sets them, on kill loot: stone left, ore kept up to 2.
+TEST(HostLoot, AJoinedKillersPickupRulesApply) {
+    const uint32_t id = 0xF5637;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    SetPickupRules(r.inventory.pickup, MsgPickupRules{ { { "stone", 0 }, { "iron_ore", 2 }, { "no_such_item", 0 } } });
+    EXPECT_EQ(r.inventory.pickup.keepUpTo.size(), 2u);
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 }, { "oak_log", 3 } }, {});
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 } }, {});
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 0.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("iron_ore"), 2.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("oak_log"), 3.0);
+    CreditKill(id, 1, {}, { InvSlot{ "stone", 300 } }); // a thief's returned goods come back whatever the rules say
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.
