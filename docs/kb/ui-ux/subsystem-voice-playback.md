@@ -4,7 +4,7 @@ title: Voice chat receive - jitter buffer, distance gain, one PCM source per tal
 kind: subsystem
 area: ui-ux
 topics: [audio, voice, multiplayer]
-sources: [src/engine/voiceplayback.h:VoicePlaybackSource, src/engine/voiceplayback.cpp:VoiceDistanceGain, src/space/voiceruntime.h, src/space/voiceruntime.cpp, src/space/voicewiring.cpp, "#3134"]
+sources: [src/engine/voiceplayback.h:VoicePlaybackSource, src/engine/voiceplayback.cpp:VoiceDistanceGain, src/space/voiceruntime.h, src/space/voiceruntime.cpp, src/space/voicewiring.cpp, "src/engine/voiceplayback.cpp:VoicePlaybackSource::PushPacket", "#3134"]
 paths: [src/engine/voiceplayback.h, src/engine/voiceplayback.cpp, src/space/voiceruntime.h, src/space/voiceruntime.cpp, src/space/voicewiring.cpp]
 confidence: code-verified
 supersedes: []
@@ -17,7 +17,10 @@ The receive path has three layers.
    samples at 48 kHz, ordered by seq, late and duplicate frames dropped, at most 10 buffered; an empty pop gives
    silence. `kTargetDepth = 3` is a target for callers, not enforced by the buffer. `VoicePlaybackSource`: up to
    `kVoiceMaxPlayers = 8` talkers, an injected decoder, sink and position callback; `Update` delivers one frame per
-   20 ms of game time (at most 10 per call), only within range. `VoiceDistanceGain`: 1 up to 5 m, smoothstep to 0 at
+   20 ms of game time (at most 10 per player per call; excess time is dropped), only within range. `PushPacket`
+   resets a player's jitter buffer when a seq is more than `kVoiceRestartGap` behind the newest accepted one (the
+   sender's numbering restarted); a smaller step back goes to the buffer, which drops it if already played. Tests:
+   `VoicePlaybackSource.CapsFramesPerUpdate`, `.RestartedStreamIsAccepted`. `VoiceDistanceGain`: 1 up to 5 m, smoothstep to 0 at
    50 m.
 2. **Runtime** (`src/space/voiceruntime`): decodes with `VoiceCodec_Decode`, resamples 48000 to 44100 Hz and keeps one
    `Audio_PcmSource` per talker on `AudioBus::Voice`, priority Critical; an idle source is freed after

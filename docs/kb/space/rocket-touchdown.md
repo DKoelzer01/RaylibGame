@@ -8,7 +8,7 @@ sources: [src/space/rocket.cpp:FlightStep, src/space/rocket.cpp:Land, src/space/
 paths: [src/space/rocket.cpp, resources/data/ship_parts.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 1223afdc Space
+verified: 2026-12-22 46de9de1 coordinator-15 kbs2
 status: reviewed
 ---
 **Contact** is tested in `FlightStep`:
@@ -24,14 +24,16 @@ or the speed under 3 m/s the rocket settles:
   2.5 x safe).
 
 **`Land(world, body)`** finds the ground by marching the body's density from +30 m to -60 m in 0.1 m steps
-(`densityAt >= ISO_LEVEL`), gives the plot back to the body upright, lays a foundation (`BuildTool_LayFoundation`),
+(`densityAt >= ISO_LEVEL`, or below sea level), gives the plot back to the body upright, lays a foundation under parts
+with no cell below (`BuildTool_LayFoundation`),
 removes the vehicle from `world.objects`, sets `RocketState::OnPad`, adds one to `landings` and counts quest event
 "rocket_landed".
 
-**Heat.** Temperature rises by `7e-6 x sqrt(density) x speed^3` and cools by `0.2 x (T - 20)` per second. `Heat`: the
+**Heat.** In air (not over a moon, below 35 km) temperature rises by `7e-6 x sqrt(density) x speed^3` per second; it
+cools by `0.2 x (T - 20)` per second. `Heat`: the
 leading part past its limit for 1.5 s takes 0.25 damage (a cockpit stops at 0.9). Limits are the `heat` lines of
-`ship_parts.txt`: engine 1,600 C, tank 1,100, cockpit 1,200, guidance 700, heat_shield_tile 3,000, planks 250,
-default 900. `Rocket_MaxTemperature()` reads the peak.
+`ship_parts.txt`, for example engine 1,600 C, tank 1,100, cockpit 1,200, guidance 700, heat_shield_tile 3,000, planks 250;
+900 for an item with no line. `Rocket_MaxTemperature()` reads the peak.
 
 **Damage and repair.** Part damage is 0..1 (`Rocket_DamagePart`); its effect on thrust, steering and tanks is in
 `space.rocket-stats`. `Rocket_UseRepairKit()` repairs the most damaged part by 0.5: on the boarded or flying rocket first, else on the

@@ -13,7 +13,7 @@ status: reviewed
 ---
 `RAYLIBGAME_MAGIC`, read with `EnvFlagOr(..., true)` in `Magic_Enabled` (`src/space/magic.cpp`): "0", "false", "off" are off; unset or empty is on.
 - **Default: on** (#3792, user ruling 2026-12-11; supersedes the Q5 playtest condition): siphons steer, `Alchemy_Install` runs, tome gating applies, the magic items (`magic_items.txt`) load (`src/space/main.cpp`).
-- **Off (`RAYLIBGAME_MAGIC=0`):** none of that; `magic/` scenarios need magic on (they set `RAYLIBGAME_MAGIC=1` in `s.env`, still valid).
+- **Off (`RAYLIBGAME_MAGIC=0`):** none of that; `magic/` scenarios need magic on (the default; some also set the variable themselves).
 
 The magic part types (`ManaSiphon`, `Distillery`, `ManaMixer`, `TransmutationCircle`...) exist in `PartType` and
 `IsMachine` whether or not the flag is set; the flag gates behaviour, not the enum, so the protocol is the same

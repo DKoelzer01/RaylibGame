@@ -25,6 +25,13 @@ static bool AllDigits(const std::string& s) {
     return true;
 }
 
+// s is all digits, of any length (model output is untrusted): the count clamped to 1..hi, never throwing.
+static int ClampedCount(const std::string& s, int hi) {
+    int n = 0;
+    for (char c : s) n = std::min(n * 10 + (c - '0'), hi);
+    return std::max(n, 1);
+}
+
 static bool IsKnownVerb(const std::string& v) {
     static const std::set<std::string> kVerbs = {
         "goto", "gather", "mine", "craft", "equip", "place", "insert",
@@ -82,8 +89,7 @@ bool PtParse_Action(const std::string& line, PtAction& out, std::string& err) {
     if (verb == "wait") {
         // wait: single numeric token is n (clamped 1..300); no tokens -> n=60
         if (!remaining.empty() && AllDigits(remaining[0])) {
-            int n = std::clamp(std::stoi(remaining[0]), 1, 300);
-            out.n = n;
+            out.n = ClampedCount(remaining[0], 300);
             remaining.erase(remaining.begin());
             if (!remaining.empty()) out.a = remaining[0];
         } else if (remaining.empty()) {
@@ -98,8 +104,7 @@ bool PtParse_Action(const std::string& line, PtAction& out, std::string& err) {
 
     // If the LAST remaining token is all digits (and there is at least one token before it), it is n
     if (!remaining.empty() && AllDigits(remaining.back()) && remaining.size() >= 2) {
-        int n = std::clamp(std::stoi(remaining.back()), 1, 999);
-        out.n = n;
+        out.n = ClampedCount(remaining.back(), 999);
         remaining.pop_back();
     }
 
@@ -231,6 +236,18 @@ TEST(PtParse, Examples) {
     // read quests -> fine with b empty
     EXPECT_TRUE(PtParse_Action("read quests", a, err));
     EXPECT_EQ(a.verb, "read"); EXPECT_EQ(a.a, "quests"); EXPECT_EQ(a.b, ""); EXPECT_EQ(a.n, 1);
+}
+
+TEST(PtParse, HugeCount) {
+    PtAction a; std::string err;
+    ASSERT_TRUE(PtParse_Action("gather tree 99999999999999999999", a, err));
+    EXPECT_EQ(a.n, 999); EXPECT_EQ(a.a, "tree");
+    ASSERT_TRUE(PtParse_Action("wait 99999999999999999999", a, err));
+    EXPECT_EQ(a.n, 300);
+    ASSERT_TRUE(PtParse_Action("gather tree 0000000000000000000005", a, err));
+    EXPECT_EQ(a.n, 5);
+    ASSERT_TRUE(PtParse_Action("gather tree 0", a, err));
+    EXPECT_EQ(a.n, 1);
 }
 
 TEST(PtParse, Errors) {

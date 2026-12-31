@@ -4,24 +4,24 @@ title: Magic machines (siphon, dynamo, mixer, coil, transmutation) and the mana 
 kind: subsystem
 area: progression
 topics: [magic, mana, machines]
-sources: [src/space/magicmachines.h, src/space/mana.h, resources/data/mana.txt, src/space/transmute.h, resources/data/transmute.txt, src/engine/plots.h:PartType, "#1252", "#1347", "#2388", "#2393", "#2389", "#2392"]
+sources: [docs/notes/sessions.md, src/space/magicmachines.h, src/space/mana.h, resources/data/mana.txt, src/space/transmute.h, resources/data/transmute.txt, src/engine/plots.h:PartType, "#1252", "#1347", "#2388", "#2393", "#2389", "#2392"]
 paths: [src/space/magicmachines.cpp, src/space/magicmachines.h, src/space/mana.cpp, src/space/mana.h, src/space/transmute.cpp, resources/data/mana.txt, resources/data/transmute.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 kb-factcheck-3893
 status: reviewed
 ---
-Behind `RAYLIBGAME_MAGIC`. Progression owns magic crafting, machines and essence logistics; UI/UX and Adventure owns
-spells, rituals and the Tome (split of 2026-11-23, CLAUDE.md).
+Magic is on by default; `RAYLIBGAME_MAGIC=0` turns it off. Progression owns magic crafting, machines and essence logistics; UI/UX and Adventure owns
+spells, rituals and the adventure side (split of 2026-11-23, docs/notes/sessions.md).
 
-**Mana siphon.** With a ley node near it (`nodesNear(dir, 8.0f)` in `magicmachines.cpp`; 8 m, unit unverified) it fills empty jars with the node's kind (`MagicMachines_SiphonJar` returns
-`jar_<kind>`, else `jar_none` and it idles). The main thread steers it: `MagicMachines_Update` (every 0.5 s; steering only on the
+**Mana siphon.** With a ley node near it (`nodesNear(dir, 8.0f)` in `magicmachines.cpp`; 8 m) it fills empty jars with the node's kind (`MagicMachines_SiphonJar` returns
+`jar_<kind>`, for a compound outside the first slice its first base kind's jar; with no node `jar_none` and it idles). The main thread steers it: `MagicMachines_Update` (every 0.5 s; steering only on the
 host) sets the machine's variant with `Factory::SetVariant`. Siphons on one node share its rate by taking turns (`MagicMachines_SiphonsTurn(ordinal, count, now)`,
 slots of `kSiphonSlotSeconds` = 36.0 s; GUESS: a jar takes 30 s; #1347 (siphons on one ley node share its rate)).
 
 **Mana dynamo.** An LV generator burning jars of mana (`machines.txt`); nothing to steer.
 
-**Research table.** Not a machine: standing within 6 m lets the Tome tab spend items for their aspects.
+**Research table.** Not a machine: once the team has the Research Table page, standing within 6 m lets the Tome tab spend items for their aspects.
 
 **Mana mixer and infusion coil** (#2393; both are **MV**: `machines.txt` gives them 128 V and their
 `magic_items.txt` recipes take `mv_hull`; the "on LV" comment in `plots.h` is stale): part types

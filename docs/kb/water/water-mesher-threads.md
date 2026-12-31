@@ -21,7 +21,9 @@ between jobs. A job never touches a `Chunk`: a water-only job pushes its `ChunkM
 build to `results`) under `resultsMutex`. For water-only results the main thread (`UpdateWater`) drops one whose
 terrain cache is no longer the chunk's (and marks the chunk dirty again) or whose snapshot `seq` is older.
 
-`MeshChunkWater` writes shared state only as atomic counters, plus the test probe (`WaterTriangleProbe_Set`, own mutex).
+Shared state `MeshChunkWater` writes includes atomic counters, the test probe (`WaterTriangleProbe_Set`, own mutex) and,
+for inland water, the global water-surface tile cache: `levelAt` calls `WaterSurface::Reader::drawLevel`, whose
+`tileFor` inserts into and evicts from the cache and reorders its LRU under watersurface.cpp's mutex.
 
 Do not: mutate a published `Snapshot` or `Brick`; read the live simulation, a `Chunk` or GL from the mesher; hold a
 lock across a build.

@@ -39,6 +39,7 @@ void SpellEffects_Clear() { Registry().clear(); }
 #include "playersession.h"
 #include "projectiles.h"
 #include "simclock.h"
+#include "skillplay.h"
 #include "spellfx.h"
 #include "spellhost.h"
 #include "spellworld.h"
@@ -86,9 +87,9 @@ void Damage(SpellEffectArgs& a) {
     if (a.target.kind == SpellTarget::Player) { DamagePlayer(a); return; }
     if (a.target.kind != SpellTarget::Creature) return;
     const DamageEvent ev = SpellEffects_DamageOf(*a.token, a.powerPermille);
-    if (a.caster->conn != 0) { Host_HitCreature((uint32_t)a.caster->id, a.target.id, ev); return; }   // a joined player's: the host's checks, credit and drops
+    if (a.caster->conn != 0) { Host_SpellHitCreature((uint32_t)a.caster->id, a.target.id, ev); return; }   // a joined player's: the host's checks, credit, drops and XP
     const int i = Animals_FindNet(a.target.id);
-    if (i >= 0) Animals_HitEvent(i, ev);
+    if (i >= 0) SkillPlay_SpellHitCreature(i, ev);                                                   // (#3675) pays Arcane
 }
 
 void Heal(SpellEffectArgs& a) {

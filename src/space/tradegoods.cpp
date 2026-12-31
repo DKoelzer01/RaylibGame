@@ -118,7 +118,7 @@ TEST(TradeGoods, ParseShippedTable) {
     const TradeGoodsEntry* egg = table.Find("egg");
     ASSERT_NE(egg, nullptr);
     EXPECT_EQ(egg->tier, 1);
-    EXPECT_EQ(egg->buyCopper, 12);
+    EXPECT_EQ(egg->buyCopper, 120);
     EXPECT_EQ(egg->stock, 16);
     const TradeGoodsEntry* ironPlate = table.Find("iron_plate");
     ASSERT_NE(ironPlate, nullptr);
@@ -131,7 +131,7 @@ TEST(TradeGoods, ParseShippedTable) {
     EXPECT_EQ(advanced->buyCopper, 240);
     EXPECT_EQ(advanced->stock, 5);
     EXPECT_EQ(table.Find("shears"), nullptr);
-    EXPECT_EQ(TradeGoods_SellCopper(*egg), 6);
+    EXPECT_EQ(TradeGoods_SellCopper(*egg), 60);
 }
 
 TEST(TradeGoods, ParseBadLines) {

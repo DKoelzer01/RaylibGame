@@ -81,3 +81,41 @@ SCENARIO("creatures/no-spawn-in-perception") {
         return true;
     });
 }
+
+// (#3692, ruling 2026-12-21) The night hunter: first seen 80 m or more away, and it still reaches the player.
+SCENARIO("creatures/night-hunter-distance") {
+    s.tags = { "creatures" };
+    s.world = ScenarioWorld::Planet;
+    s.args = { "--sun-elev", "-30" }; // night
+    s.timeout = 400.0;
+    s.record = false;
+    s.lod = 1.5;
+    P = PerceptionState{};
+
+    s.step("settle", 120.0, [](ScenarioCtx& c) { c.waitingFor("idle world"); return c.T >= 2.0 && WorldIdle(); });
+
+    s.step("stand at the start", 120.0, [](ScenarioCtx& c) {
+        if (player.flyMode) StandAt(c, c.spawnDirLocal());
+        c.waitingFor("idle world at the start");
+        if (c.t < 2.0 || !WorldIdle()) return false;
+        Animals_Reset();
+        Animals_SetNaturalSpawns(false); // no herds: every animal here is a hunter
+        Animals_SetThreats(true);
+        return true;
+    });
+
+    s.step("a hunter comes", 90.0, [](ScenarioCtx& c) {
+        const Vector3 me = c.body->toLocalOf(player.position, c.world.renderOrigin);
+        float closest = 1e9f;
+        for (int i = 0; i < Animals_Count(); ++i) {
+            if (Animals_Body(i) != c.body->name || Animals_SpeciesOf(i).first != "dusk_stalker") continue; // not a cave creature
+            const float d = Vector3Distance(Animals_Position(i), me);
+            if (P.seen.insert(Animals_NetId(i)).second) P.nearest = std::min(P.nearest, d);
+            closest = std::min(closest, d);
+        }
+        c.waitingFor("a night hunter within 10 m");
+        if (closest > 10.0f) return false;
+        c.gt("nearest hunter spawn distance (m)", P.nearest, kPerceptionM - 0.5);
+        return true;
+    });
+}

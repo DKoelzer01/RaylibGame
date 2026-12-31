@@ -4,6 +4,7 @@
 #include "playerinput.h"
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ShapePicker {
@@ -13,6 +14,7 @@ enum class Cat { All, Recent, Favourites, Structure, Walls, Trim, Windows, Posts
 const char* CatName(Cat c);
 Cat CategoryOf(int shapeIndex);
 const char* TileName(int shapeIndex);
+std::string HoverText(int shapeIndex, int material); // the tile tooltip: name, then size in m and per-piece cost in the BuildMaterial
 
 void Reset();
 void Frame(const PlayerInput& in, bool buildActive, float dt);
@@ -45,6 +47,8 @@ void MoveFocus(int step);
 int Focus();
 int PickFocused();
 void Close();
+struct CarriedMaterial { std::string item; std::string name; int count; }; // one build material carried: item id, display name, whole units
+std::vector<CarriedMaterial> CarriedMaterials(const std::unordered_map<std::string, int>& owned); // build materials with owned[item] > 0, count desc then name asc, max 5
 void Draw(); // the panel; call every frame while IsOpen(), inside an ImGui frame
 
 } // namespace ShapePicker

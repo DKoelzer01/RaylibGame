@@ -25,7 +25,7 @@ status: reviewed
 **Water promises terrain:**
 - `OnTerrainEdit` only queues a command: cheap, any number per frame. A step job applies it and queues the bricks it
   reaches for reclassification, a limited number a step (`InitPace`). They keep their water as far as it still fits
-  (`keepFill`; with `adds`, what no longer fits is pushed into neighbouring cells, #3394); source cells reset to
+  (`keepFill`; with `adds`, what no longer fits is moved into open cells beside and above, and what finds no room in reach is dropped and counted in the ledger's `displaced`, #3394); source cells reset to
   their generated level.
 - Bodies whose field is not a `PlanetField` are ignored (no fluid there).
 - Solid = terrain density at or over `ISO_LEVEL` **or** a build part (`UpdatePartSnaps`, #391, #1772): parts dam water.

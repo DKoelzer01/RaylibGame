@@ -36,6 +36,14 @@ namespace {
         { "space_vent",       kFx, kHigh,     0.8f, Sfx::Count, 0.0f, 1.0f },
     };
     static_assert(sizeof(kCues) / sizeof(kCues[0]) == (size_t)SpaceCue::Count, "one row per SpaceCue");
+
+    // The engine loop's levels, in SpaceEngine's order: volume just above zero throttle, what full throttle adds, pitch.
+    struct Engine { float low, range, pitch; };
+    const Engine kEngines[] = {
+        { 0.25f,  0.55f,  1.0f }, // rocket (GUESS)
+        { 0.125f, 0.275f, 1.6f }, // ship (GUESS)
+    };
+    SpaceEngineMix gAsked[2];    // what the last SpaceSound_Engines call asked of each loop
 }
 
 const char* SpaceSound_Name(SpaceCue c) { return (int)c < (int)SpaceCue::Count ? kCues[(int)c].name : "?"; }
@@ -52,6 +60,34 @@ void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal) {
     if ((int)c >= (int)SpaceCue::Count || !Audio_V2()) return;
     const Cue& q = kCues[(int)c];
     if (const int s = Audio_Sound(q.name); s >= 0) Audio_PlaySoundAt(s, posGlobal, q.bus, q.priority, q.volume);
+}
+
+SpaceEngineMix SpaceSound_EngineMix(SpaceEngine engine, float level) {
+    if (!(level > 0.0f)) return {};
+    const Engine& q = kEngines[(int)engine];
+    return { true, q.low + q.range * std::min(level, 1.0f), q.pitch };
+}
+
+SpaceEngineMix SpaceSound_EngineAsked(SpaceEngine engine) { return gAsked[(int)engine]; }
+
+void SpaceSound_Engines(float rocketLevel, float shipLevel) {
+    gAsked[0] = SpaceSound_EngineMix(SpaceEngine::Rocket, rocketLevel);
+    gAsked[1] = SpaceSound_EngineMix(SpaceEngine::Ship, shipLevel);
+    if (!Audio_V2()) return;
+    static int emitters[2] = { -1, -1 };
+    for (int i = 0; i < 2; ++i) {
+        const SpaceEngineMix mix = gAsked[i];
+        if (emitters[i] < 0) {
+            if (!mix.playing) continue;
+            // Centred: the listener is aboard. The listener's muffle (vacuum) applies to it as to every sound.
+            emitters[i] = Audio_EmitterCreate(Audio_Sound(kSpaceEngineSound), AudioBus::Effects, AudioPriority::High, {}, false);
+        }
+        if (mix.playing) {
+            Audio_EmitterSetVolume(emitters[i], mix.volume);
+            Audio_EmitterSetPitch(emitters[i], mix.pitch);
+        }
+        Audio_EmitterSetPlaying(emitters[i], mix.playing); // off: the engine fades it out (AudioEmitters::kFadeSeconds)
+    }
 }
 
 SpaceCue SpaceSound_AirCue(float before, float after) {
@@ -79,6 +115,20 @@ int SpaceSound_VentedRoom(const std::vector<AirRoom>& before, const std::vector<
 TEST(SpaceSounds, EveryCueHasItsOwnSynth) {
     for (int i = 0; i < (int)SpaceCue::Count; ++i)
         EXPECT_TRUE(Audio_HasProcedural(SpaceSound_Name((SpaceCue)i))) << SpaceSound_Name((SpaceCue)i);
+}
+
+TEST(SpaceSounds, TheEngineLoopFollowsTheThrottle) {
+    EXPECT_TRUE(Audio_HasProcedural(kSpaceEngineSound));
+    for (SpaceEngine e : { SpaceEngine::Rocket, SpaceEngine::Ship }) {
+        EXPECT_FALSE(SpaceSound_EngineMix(e, 0.0f).playing);
+        EXPECT_FALSE(SpaceSound_EngineMix(e, -1.0f).playing);
+        EXPECT_TRUE(SpaceSound_EngineMix(e, 0.01f).playing);
+        EXPECT_LT(SpaceSound_EngineMix(e, 0.2f).volume, SpaceSound_EngineMix(e, 1.0f).volume);
+        EXPECT_FLOAT_EQ(SpaceSound_EngineMix(e, 2.0f).volume, SpaceSound_EngineMix(e, 1.0f).volume);
+    }
+    const SpaceEngineMix rocket = SpaceSound_EngineMix(SpaceEngine::Rocket, 1.0f), ship = SpaceSound_EngineMix(SpaceEngine::Ship, 1.0f);
+    EXPECT_LT(ship.volume, rocket.volume);
+    EXPECT_GT(ship.pitch, rocket.pitch);
 }
 
 TEST(SpaceSounds, AirWarnsOnceAsItDropsAndOnceAsItEnds) {

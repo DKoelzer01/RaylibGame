@@ -23,7 +23,8 @@ constexpr float kGlyphFootprintM = 1.5f; // GUESS (#3799): a creature this near 
 }
 
 // Everyone on the body within the witness radius saw it. Settlers and the caster's own body are not judged yet.
-bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const Planetoid& body, const DVec3& bodyLocal,
+bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, float& health, const Planetoid& body,
+                                 const DVec3& bodyLocal,
                                  uint64_t casterId, long long day, int rings, bool localQuest) {
     if (!body.plots) return false;
     DVec3 spot;
@@ -45,7 +46,7 @@ bool Glyph_ReportIfDrawnOnLiving(Scene& world, MagicPlayerState& caster, const P
     ev.casterId = casterId;
     ev.day = (int)day;
     ev.rings = std::max(1, rings);
-    ForbiddenMagic_Report(world, caster, ev, localQuest);
+    ForbiddenMagic_Report(world, caster, health, ev, localQuest);
     return true;
 }
 
@@ -72,9 +73,9 @@ bool BindRitual(const GlyphReading& r, int tier, GlyphRitual& out, std::string& 
         else if (m == "target") out.target = std::min(out.target + 1, 2); // 0 self, 1 touch, 2 area, capped
     }
 
-    // Strain: base 10 + 5 per ring GUESS; precision cut 0..1 via GlyphPrecisionBonus
+    // Strain: base 10 + 5 per ring GUESS; a cleaner drawing cuts up to 25% of it (GUESS)
     const int rings = (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size();
-    out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - GlyphPrecisionBonus(r.precision));
+    out.strain = (10.0f + 5.0f * (float)rings) * (1.0f - 0.25f * GlyphPrecisionBonus(r.precision));
 
     return true;
 }
@@ -138,7 +139,7 @@ bool Ritual_StartFromGlyph(Scene& world, const GlyphReading& r, int tier, std::s
     };
     if (!Glyph_Perform(me, LocalSession().survival.health, r, tier, start, why)) return false;
     const Planetoid* body = player.nearest;
-    if (body && Glyph_ReportIfDrawnOnLiving(world, me, *body, body->toLocalD(player.position), LocalSession().netId,
+    if (body && Glyph_ReportIfDrawnOnLiving(world, me, LocalSession().survival.health, *body, body->toLocalD(player.position), LocalSession().netId,
                                            Ritual_GameDay(), (r.verb.empty() ? 0 : 1) + (int)r.modifiers.size(), true))
         GameUI_Toast("The glyph bites into living flesh");
     return true;
@@ -253,7 +254,7 @@ TEST(GlyphRitual, StrainFormula) {
         EXPECT_TRUE(BindRitual(r, 2, outA, why));
         EXPECT_NEAR(outA.strain, 20.0f, 1e-4);
     }
-    // (b) same but precision 0.75 -> bonus 0.5, strain 10
+    // (b) same but precision 0.75 -> bonus 0.5, cut 12.5%, strain 17.5
     GlyphRitual outB;
     {
         GlyphReading r;
@@ -261,7 +262,17 @@ TEST(GlyphRitual, StrainFormula) {
         r.modifiers = {"range"};
         r.precision = 0.75f;
         EXPECT_TRUE(BindRitual(r, 2, outB, why));
-        EXPECT_NEAR(outB.strain, 10.0f, 1e-4);
+        EXPECT_NEAR(outB.strain, 17.5f, 1e-4);
+    }
+    // precision 1.0 -> full bonus, cut capped at 25%, strain 15
+    {
+        GlyphReading r;
+        r.ok = true; r.sigil = "fire"; r.verb = "push";
+        r.modifiers = {"range"};
+        r.precision = 1.0f;
+        GlyphRitual out;
+        EXPECT_TRUE(BindRitual(r, 2, out, why));
+        EXPECT_NEAR(out.strain, 15.0f, 1e-4);
     }
     // (c) practice glyph verb "", tier 1, no modifiers, precision 0.5 -> rings 0, strain 10
     GlyphRitual outC;

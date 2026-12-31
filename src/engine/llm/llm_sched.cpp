@@ -2,6 +2,7 @@
 #include "llm/llm_gmask.h"
 #include "llm/llm_lora.h"
 #include "llm/llm_prefix_cache.h"
+#include "llm/llm_tokenizer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,19 @@ struct Seq {
     std::vector<int32_t> out;
     std::vector<int> gramSet;  // grammar match state; req.sampler holds the sampler state
     bool finished = false;
+    bool streaming = false;  // the request has an onPartial
+    TokStream stream;        // holds back an incomplete UTF-8 tail
+};
+
+// One request's streamed text on its way to Drain.
+struct Partial {
+    // Shared, so copying a Partial never copies the callback. The last reference must drop with mu unlocked: a capture's
+    // destructor may Cancel or Submit.
+    std::shared_ptr<const std::function<void(const std::string&)>> cb;
+    std::shared_ptr<std::atomic<bool>> cancel;
+    double absDeadline = 0.0;  // 0 = none
+    std::string text;          // the whole reply so far
+    bool fresh = false;        // text grew since the last delivery
 };
 
 // The context cap both direct generate paths stop at.
@@ -39,7 +53,7 @@ static uint32_t CtxCap(const LlmModel& m) { return std::min<uint32_t>(m.ctx, 409
 
 // Llm_GenerateMasked's argument rejects, applied to a grammar request at Submit; also a half-set grammar triple.
 static bool GrammarRequestOk(const LlmModel& m, const LlmSchedRequest& r) {
-    if (!r.grammar) return r.tok == nullptr && !r.trie;
+    if (!r.grammar) return (r.tok == nullptr || r.onPartial) && !r.trie;
     if (r.tok == nullptr || !r.trie || r.prompt.empty() || r.trie->vocab > static_cast<int>(m.vocab)) return false;
     const size_t need = r.prefix ? static_cast<size_t>(r.prefix->len) + r.prompt.size() + r.maxNew : r.prompt.size();
     return need <= CtxCap(m);
@@ -65,10 +79,12 @@ struct LlmSched::Impl {
     std::set<uint64_t> live;                    // ids not yet reported, guarded by mu
     std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> flags;  // guarded by mu
     std::vector<LlmSchedResult> done;           // guarded by mu
+    std::map<uint64_t, Partial> partials;       // streaming requests, guarded by mu
     uint64_t nextId = 1;
     std::thread th;
     std::atomic<bool> stop{false}, started{false}, failed{false};
     std::atomic<int64_t> beatNs{0};
+    std::atomic<double> frameMs{0.0};
     std::atomic<int> stallMs{0};
     mutable std::mutex statsMu;
     LlmSchedStats stats;
@@ -78,7 +94,21 @@ struct LlmSched::Impl {
     void BeatNow();  // beatNs = steady_clock now in ns
     void Run();      // worker loop
     bool StepOnce();  // one scheduler step; worker thread or the StepOnce caller
+    void Stream(Seq& s, int32_t id);  // adds one generated token's text to s's partial
 };
+
+void LlmSched::Impl::Stream(Seq& s, int32_t id) {
+    const LlmTokenizer& t = *s.req.tok;
+    // The token types the grammar mask treats as text (normal and byte); control and user-defined markers are not.
+    if (id < 0 || static_cast<size_t>(id) >= t.types.size() || (t.types[id] != 1 && t.types[id] != 6)) return;
+    const std::string piece = Tok_SanitizeUtf8(Tok_StreamPush(t, &s.stream, id));
+    if (piece.empty()) return;
+    std::lock_guard<std::mutex> lk(mu);
+    auto it = partials.find(s.id);
+    if (it == partials.end()) return;
+    it->second.text += piece;
+    it->second.fresh = true;
+}
 
 // The worker loop: one step per beat, and when a step does no work it waits on cv (Submit wakes it at once) for at
 // most 20 ms, so a quiet scheduler still notices Stop() and a new request without spinning.
@@ -117,7 +147,12 @@ void LlmSched::Impl::BeatNow() {
 LlmSched::LlmSched(const LlmModel& m, LlmPath path, const LlmSchedOptions& opt)
     : impl_(std::make_shared<Impl>(m, path, opt)) {}
 
-LlmSched::~LlmSched() { Stop(); }
+LlmSched::~LlmSched() {
+    Stop();
+    std::map<uint64_t, Partial> dead;  // a never-started scheduler still holds callbacks: drop them while impl_ is whole
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    dead.swap(impl_->partials);
+}
 
 void LlmSched::Start() {
     std::lock_guard<std::mutex> lk(impl_->mu);
@@ -130,11 +165,13 @@ void LlmSched::Start() {
 
 void LlmSched::Stop() {
     bool detach = false;
+    std::map<uint64_t, Partial> dead;  // destroyed on return, unlocked
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (!impl_->started.load()) return;
         impl_->stop.store(true);
         for (auto& [id, flag] : impl_->flags) *flag = true;  // the abandoned worker bails between layers
+        dead.swap(impl_->partials);  // the callbacks die on this thread, not on a detached worker
         const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
         const double beatAgeSec = static_cast<double>(nowNs - impl_->beatNs.load()) / 1e9;
@@ -152,6 +189,14 @@ void LlmSched::Stop() {
 }
 
 uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
+    // Copied before locking and declared before the lock, so no callback is copied or destroyed under mu.
+    auto s = std::make_unique<Seq>();
+    s->req = r;
+    std::shared_ptr<const std::function<void(const std::string&)>> cb;
+    if (r.onPartial) {  // the callback stays out of the worker's Seq
+        cb = std::make_shared<const std::function<void(const std::string&)>>(std::move(s->req.onPartial));
+        s->req.onPartial = nullptr;
+    }
     std::lock_guard<std::mutex> lk(impl_->mu);
     const uint64_t id = impl_->nextId++;
     if (impl_->failed.load()) {  // a dead worker never runs it: report it back instead of leaking the id
@@ -160,15 +205,18 @@ uint64_t LlmSched::Submit(const LlmSchedRequest& r) {
     }
     const size_t own = KvReqBytes(impl_->m, r);
     const size_t preBytes = r.prefix ? LlmPrefixCache::PrefixBytes(*r.prefix) : 0;
-    if (own + preBytes > impl_->opt.kvBudgetBytes || !GrammarRequestOk(impl_->m, r)) {  // can never run: fail at once
+    if (own + preBytes > impl_->opt.kvBudgetBytes || !GrammarRequestOk(impl_->m, r) ||
+        (r.onPartial && r.tok == nullptr)) {  // can never run: fail at once
         impl_->done.push_back(LlmSchedResult{id, kSchedFailed, {}});
         return id;
     }
-    auto s = std::make_unique<Seq>();
     s->id = id;
-    s->req = r;
     s->absDeadline = r.deadlineSec > 0.0 ? NowSec() + r.deadlineSec : 0.0;  // 0 = none
     s->cancel = std::make_shared<std::atomic<bool>>(false);
+    if (cb) {
+        s->streaming = true;
+        impl_->partials[id] = Partial{std::move(cb), s->cancel, s->absDeadline, {}, false};
+    }
     impl_->flags[id] = s->cancel;
     impl_->live.insert(id);
     impl_->pending.push_back(std::move(s));
@@ -184,11 +232,34 @@ void LlmSched::Cancel(uint64_t id) {
 }
 
 bool LlmSched::Drain(std::vector<LlmSchedResult>* out) {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    if (impl_->done.empty()) return false;
-    out->insert(out->end(), impl_->done.begin(), impl_->done.end());
-    impl_->done.clear();
-    return true;
+    std::vector<Partial> ready, dead;  // destroyed on return, unlocked
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        const double now = NowSec();
+        for (auto it = impl_->partials.begin(); it != impl_->partials.end();) {
+            Partial& p = it->second;
+            if (impl_->live.count(it->first) == 0) {  // finished: the result carries the tokens
+                dead.push_back(std::move(p));
+                it = impl_->partials.erase(it);
+                continue;
+            }
+            if (p.fresh && (p.absDeadline == 0.0 || now < p.absDeadline)) {
+                ready.push_back(p);
+                p.fresh = false;
+            }
+            ++it;
+        }
+        any = !impl_->done.empty();
+        out->insert(out->end(), impl_->done.begin(), impl_->done.end());
+        impl_->done.clear();
+    }
+    // Outside the lock, so a callback may Submit or Cancel; the flag is read per call, so a Cancel made by an earlier
+    // callback holds for the later ones.
+    for (const Partial& p : ready) {
+        if (!p.cancel->load()) (*p.cb)(p.text);
+    }
+    return any;
 }
 
 bool LlmSched::Impl::StepOnce() {
@@ -218,6 +289,7 @@ bool LlmSched::Impl::StepOnce() {
         return a->id < b->id;
     });
 
+    uint32_t heldThisStep = 0;
     {
         std::lock_guard<std::mutex> lk(mu);
         // Move from front into active while room and the KV budget allow. Shared prefix bytes are charged once, per
@@ -229,8 +301,11 @@ bool LlmSched::Impl::StepOnce() {
             if (s->req.prefix && charged.insert(s->req.prefix->key).second)
                 used += LlmPrefixCache::PrefixBytes(*s->req.prefix);
         }
+        const bool overTarget = opt.frameTargetMs > 0.0 && frameMs.load() > opt.frameTargetMs;
+        std::vector<std::unique_ptr<Seq>> heldBack;
         size_t i = 0;
         for (; i < survivors.size() && active.size() < opt.maxActive; ++i) {
+            if (overTarget && survivors[i]->req.priority >= 2) { heldBack.push_back(std::move(survivors[i])); ++heldThisStep; continue; }
             size_t bytes = KvReqBytes(m, survivors[i]->req);
             const std::shared_ptr<const LlmKvPrefix>& pre = survivors[i]->req.prefix;
             if (pre && charged.find(pre->key) == charged.end()) bytes += LlmPrefixCache::PrefixBytes(*pre);
@@ -239,10 +314,8 @@ bool LlmSched::Impl::StepOnce() {
             used += bytes;
             active.push_back(std::move(survivors[i]));
         }
-        // Put remainder back at front of pending.
-        for (; i < survivors.size(); ++i) {
-            pending.insert(pending.begin(), std::move(survivors[i]));
-        }
+        for (auto& h : heldBack) pending.insert(pending.begin(), std::move(h));
+        for (; i < survivors.size(); ++i) pending.insert(pending.begin(), std::move(survivors[i]));
     }
 
     // 2. Process active sequences in order.
@@ -311,6 +384,7 @@ bool LlmSched::Impl::StepOnce() {
             continue;
         }
         s->out.push_back(tok);
+        if (s->streaming) Stream(*s, tok);
         decodeTok++;
         worked = true;
         if (s->out.size() >= s->req.maxNew || s->kv.len >= CtxCap(m)) {  // no token or position left
@@ -388,6 +462,7 @@ bool LlmSched::Impl::StepOnce() {
         stats.lastPromptTokens = promptTok;
         stats.lastDecodeTokens = decodeTok;
         stats.steps++;
+        stats.held = heldThisStep;
     }
 
     return worked;
@@ -406,6 +481,7 @@ bool LlmSched::PollHeartbeat() {
 
     // Worker is dead: mark failed, report all in-flight as unavailable, clear pending.
     impl_->failed.store(true);
+    std::map<uint64_t, Partial> dead;  // destroyed on return, unlocked
     std::lock_guard<std::mutex> lk(impl_->mu);
     for (auto& [id, flag] : impl_->flags) {
         *flag = true;  // bail the worker if it ever wakes
@@ -413,6 +489,7 @@ bool LlmSched::PollHeartbeat() {
     }
     impl_->live.clear();
     impl_->flags.clear();
+    dead.swap(impl_->partials);
     impl_->pending.clear();  // those ids were in flags already, reported above
     return false;
 }
@@ -425,6 +502,7 @@ LlmSchedStats LlmSched::Stats() const {
 }
 
 void LlmSched::SetStallMsForTest(int ms) { impl_->stallMs.store(ms); }
+void LlmSched::SetFrameMs(double ms) { { std::lock_guard<std::mutex> lk(impl_->mu); impl_->frameMs.store(ms); } impl_->cv.notify_all(); }
 
 std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
                                              uint32_t requestsPerClass, uint32_t maxNew, uint32_t promptLen) {
@@ -473,6 +551,8 @@ std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
 #include "llm/llm_tokenizer.h"
 #include <thread>
 #include <chrono>
+#include <cstdlib>
+#include <future>
 
 namespace {
 
@@ -752,6 +832,42 @@ TEST_F(LlmSchedTest, DeadlineTimesOut) {
     EXPECT_EQ(resLive->tokens.size(), 10u);
 }
 
+TEST_F(LlmSchedTest, HeldBackgroundWaitsForFrame) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2;
+    r.priority = 2; const uint64_t bg = s.Submit(r); r.priority = 0; const uint64_t dlg = s.Submit(r);
+    std::vector<LlmSchedResult> got;
+    for (int i = 0; i < 200 && got.empty(); ++i) { s.StepOnce(); std::vector<LlmSchedResult> t; s.Drain(&t); got.insert(got.end(), t.begin(), t.end()); }
+    ASSERT_EQ(got.size(), 1u); EXPECT_EQ(got[0].id, dlg);
+    EXPECT_FALSE(s.StepOnce()); EXPECT_EQ(s.Stats().held, 1u);
+    s.SetFrameMs(5.0); std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].id, bg); EXPECT_EQ(res[0].status, kSchedOk);
+}
+TEST_F(LlmSchedTest, OnlyHeldReturnsFalse) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 3; s.Submit(r);
+    EXPECT_FALSE(s.StepOnce()); EXPECT_EQ(s.Stats().held, 1u);
+    std::vector<LlmSchedResult> t; EXPECT_FALSE(s.Drain(&t));
+    s.SetFrameMs(5.0); std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk);
+}
+TEST_F(LlmSchedTest, TargetZeroChangesNothing) {
+    LlmSched s(model, kLlmPathRef); s.SetFrameMs(99.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 3; s.Submit(r);
+    std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk); EXPECT_EQ(res[0].tokens.size(), 2u);
+}
+TEST_F(LlmSchedTest, HeldRequestCancelledAndTimesOut) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 2;
+    LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    const uint64_t id = s.Submit(r); s.Cancel(id); s.StepOnce();
+    std::vector<LlmSchedResult> t; ASSERT_TRUE(s.Drain(&t)); ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0].id, id); EXPECT_EQ(t[0].status, kSchedCancelled);
+    LlmSched s2(model, kLlmPathRef, o); s2.SetFrameMs(20.0); r.deadlineSec = 1e-9;
+    const uint64_t dead = s2.Submit(r); s2.StepOnce();
+    std::vector<LlmSchedResult> t2; ASSERT_TRUE(s2.Drain(&t2)); ASSERT_EQ(t2.size(), 1u);
+    EXPECT_EQ(t2[0].id, dead); EXPECT_EQ(t2[0].status, kSchedTimedOut);
+}
 TEST_F(LlmSchedTest, HeartbeatFailover) {
     {
         LlmSchedOptions o;
@@ -1218,6 +1334,218 @@ TEST_F(LlmSchedTest, PooledMatchesSerial) {
         EXPECT_EQ(res[0][i].tokens, res[1][i].tokens);
         EXPECT_EQ(res[0][i].finished, res[1][i].finished);
     }
+}
+
+// ---- Streaming partial text (#3122) ----
+
+TEST_F(LlmSchedTest, PartialHoldsWholeCharacters) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    // a, euro sign (3 bytes), grinning face (4 bytes), z: the multi-byte characters take several byte tokens.
+    const std::string want = "a\xE2\x82\xAC\xF0\x9F\x98\x80z";
+    auto g = std::make_shared<LlmGrammar>();
+    ASSERT_TRUE(Gram_CompileText("root ::= \"" + want + "\"", "root", g.get(), &err)) << err;
+
+    std::vector<std::string> seen;
+    std::vector<std::thread::id> threads;
+    LlmSchedRequest r;
+    r.prompt = {259, 264};
+    r.maxNew = 24;
+    r.grammar = g;
+    r.tok = &tok;
+    r.trie = GMask_TrieCached(tok);
+    r.onPartial = [&](const std::string& s) {
+        seen.push_back(s);
+        threads.push_back(std::this_thread::get_id());
+    };
+    LlmSched s(model, kLlmPathRef);
+    s.Submit(r);
+
+    std::vector<LlmSchedResult> res;
+    for (int i = 0; i < 100 && res.empty(); ++i) {
+        const size_t before = seen.size();
+        std::thread([&s] { s.StepOnce(); }).join();  // the model steps elsewhere; callbacks still run on this thread
+        EXPECT_EQ(seen.size(), before);
+        s.Drain(&res);
+        if (!res.empty()) {
+            EXPECT_EQ(seen.size(), before);  // nothing beside the result
+        }
+    }
+    ASSERT_EQ(res.size(), 1u);
+    EXPECT_EQ(res[0].status, kSchedOk);
+    EXPECT_TRUE(res[0].finished);
+    EXPECT_GT(res[0].tokens.size(), seen.size());  // bytes of one character gave one call
+    const std::vector<std::string> expected = {want.substr(0, 1), want.substr(0, 4), want.substr(0, 8), want};
+    EXPECT_EQ(seen, expected);
+    for (const std::thread::id id : threads) EXPECT_EQ(id, std::this_thread::get_id());
+}
+
+TEST_F(LlmSchedTest, PartialSkipsSpecialAndStopTokens) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    LlmSchedRequest r;
+    r.prompt = {259, 264, 10};
+    r.maxNew = 12;
+    std::vector<int32_t> ref;
+    ASSERT_TRUE(Llm_Generate(model, kLlmPathRef, r.prompt, r.maxNew, -1, &ref));
+    const auto other = std::find_if(ref.begin(), ref.end(), [&ref](int32_t t) { return t != ref[0]; });
+    ASSERT_NE(other, ref.end());
+    // The model's output does not depend on the tokenizer, so give its ids readable texts and make one a control token.
+    for (int32_t id : ref) { tok.raw[id] = "w"; tok.types[id] = 1; }
+    tok.raw[*other] = "<|im_end|>";
+    tok.types[*other] = 3;
+    r.tok = &tok;
+
+    for (const bool stop : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "stop " << stop);
+        r.stopId = stop ? *other : -1;
+        std::string last;
+        r.onPartial = [&](const std::string& s) { last = s; };
+        LlmSched s(model, kLlmPathRef);
+        s.Submit(r);
+        std::vector<LlmSchedResult> res;
+        for (int i = 0; i < 100 && res.empty(); ++i) {
+            s.StepOnce();
+            s.Drain(&res);
+        }
+        ASSERT_EQ(res.size(), 1u);
+        EXPECT_EQ(res[0].status, kSchedOk);
+        // Every token but the control one is "w"; the token that ends the request arrives only in the result.
+        std::vector<int32_t> streamed = res[0].tokens;
+        if (!stop) streamed.pop_back();
+        const size_t texts = streamed.size() - std::count(streamed.begin(), streamed.end(), *other);
+        EXPECT_EQ(last, std::string(texts, 'w'));
+    }
+}
+
+TEST_F(LlmSchedTest, PartialNeverAfterCancelFinishOrDeadline) {
+    std::string err;
+    LlmTokenizer tok;
+    ASSERT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    for (size_t i = 0; i < tok.raw.size(); ++i) { tok.raw[i] = "w"; tok.types[i] = 1; }  // every token is visible text
+    LlmSchedRequest r;
+    r.prompt = {259, 264};
+    r.maxNew = 40;
+    r.tok = &tok;
+
+    {  // Cancel with text waiting; a Cancel from one callback also stops the next one in the same Drain
+        LlmSched s(model, kLlmPathRef);
+        int first = 0, second = 0;
+        uint64_t id2 = 0;
+        r.onPartial = [&](const std::string&) { ++first; if (id2 != 0) s.Cancel(id2); };
+        const uint64_t id1 = s.Submit(r);
+        r.onPartial = [&](const std::string&) { ++second; };
+        id2 = s.Submit(r);
+        std::vector<LlmSchedResult> res;
+        ASSERT_TRUE(s.StepOnce());
+        ASSERT_TRUE(s.StepOnce());
+        ASSERT_TRUE(s.StepOnce());
+        s.Drain(&res);
+        EXPECT_EQ(first, 1);
+        EXPECT_EQ(second, 0);
+        ASSERT_TRUE(s.StepOnce());
+        s.Cancel(id1);
+        s.Drain(&res);
+        std::vector<uint64_t> order;
+        RunAll(s, &res, &order);
+        EXPECT_EQ(res.size(), 2u);
+        EXPECT_EQ(first, 1);
+        EXPECT_EQ(second, 0);
+    }
+    int calls = 0;
+    r.onPartial = [&](const std::string&) { ++calls; };
+    {  // finished before the Drain
+        LlmSched s(model, kLlmPathRef);
+        r.maxNew = 4;
+        s.Submit(r);
+        for (int i = 0; i < 100 && s.StepOnce(); ++i) {}
+        std::vector<LlmSchedResult> res;
+        ASSERT_TRUE(s.Drain(&res));
+        s.Drain(&res);
+        EXPECT_EQ(calls, 0);
+    }
+    {  // past its deadline, before the worker has noticed
+        LlmSched s(model, kLlmPathRef);
+        r.maxNew = 40;
+        r.deadlineSec = 0.5;
+        s.Submit(r);
+        ASSERT_TRUE(s.StepOnce());
+        ASSERT_TRUE(s.StepOnce());
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        std::vector<LlmSchedResult> res;
+        s.Drain(&res);
+        EXPECT_EQ(calls, 0);
+    }
+    {  // no tokenizer to decode with
+        LlmSched s(model, kLlmPathRef);
+        r.tok = nullptr;
+        r.deadlineSec = 0.0;
+        s.Submit(r);
+        std::vector<LlmSchedResult> res;
+        ASSERT_TRUE(s.Drain(&res));
+        EXPECT_EQ(res[0].status, kSchedFailed);
+    }
+}
+
+TEST_F(LlmSchedTest, PartialCallbackDiesUnlocked) {
+    // A capture whose destructor calls back into the scheduler: a drop made under its mutex would deadlock, so a
+    // watchdog aborts instead of hanging the suite.
+    std::promise<void> finished;
+    std::thread watchdog([f = finished.get_future()] {
+        if (f.wait_for(std::chrono::seconds(60)) != std::future_status::ready) std::abort();
+    });
+    std::string err;
+    LlmTokenizer tok;
+    EXPECT_TRUE(Tok_Load(file, &tok, &err)) << err;
+    int died = 0;
+    const auto submit = [&](LlmSched& s) {
+        LlmSchedRequest r;
+        r.prompt = {259, 264};
+        r.maxNew = 2;
+        r.tok = &tok;
+        const std::shared_ptr<void> handle(nullptr, [&died, &s](void*) {
+            ++died;
+            s.Cancel(1);
+            s.Submit(LlmSchedRequest());
+        });
+        r.onPartial = [handle](const std::string&) {};
+        s.Submit(r);
+    };
+    std::vector<LlmSchedResult> res;
+    {  // Drain drops a finished request
+        LlmSched s(model, kLlmPathRef);
+        submit(s);
+        for (int i = 0; i < 100 && s.StepOnce(); ++i) {}
+        s.Drain(&res);
+        EXPECT_EQ(died, 1);
+    }
+    {  // Stop
+        LlmSched s(model, kLlmPathRef);
+        s.Start();
+        submit(s);
+        s.Stop();
+        EXPECT_EQ(died, 2);
+    }
+    {  // destroying a scheduler that was never started
+        LlmSched s(model, kLlmPathRef);
+        submit(s);
+    }
+    EXPECT_EQ(died, 3);
+    {  // a missed heartbeat
+        LlmSchedOptions o;
+        o.heartbeatSec = 0.05;
+        LlmSched s(model, kLlmPathRef, o);
+        s.SetStallMsForTest(500);
+        s.Start();
+        submit(s);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_FALSE(s.PollHeartbeat());
+        EXPECT_EQ(died, 4);
+    }
+    finished.set_value();
+    watchdog.join();
 }
 
 #endif  // RAYLIBGAME_UNIT_TESTS
