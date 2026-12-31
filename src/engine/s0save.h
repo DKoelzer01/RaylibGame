@@ -151,6 +151,12 @@ private:
 void AfterWorldLoad(uint64_t worldSerial = 0); // LoadWorldSave calls it; the serial the world file holds
 void OnWorldUnload();                          // unloadWorld calls it
 
+#ifdef RAYLIBGAME_UNIT_TESTS
+extern bool gFailCopyForTest;
+extern bool gFailRenameForTest;
+extern bool gHalfCopyForTest; // with gFailCopyForTest: leave a truncated copy at the aside, as a full disk would
+#endif
+
 } // namespace s0save
 
 #endif

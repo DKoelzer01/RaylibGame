@@ -13,7 +13,7 @@ centroid in float fragOcclusion; // short-range ambient occlusion (#132): 0 open
 centroid in float fragUnder;     // (#4881) 1: over 2 m under the original surface or a built roof
 in vec2 fragCanopy;     // planets: forest canopy cover and latitude (painted in beyond the real trees)
 flat in float fragClimate; // the packed climate, per triangle (#254: interpolated, it striped the biome tints)
-in float fragOreKind;   // planets: which ore, (1 + kind) / 256 (0 none)
+flat in float fragOreKind; // planets: which ore, (1 + kind) / 256 (0 none); flat: decoded as an integer (#5242)
 // (#1466) The ore table (ores.txt, Ores_ShaderTable): each kind's mineral colour and pattern (0-5, the ore block below).
 const int kOres = 64;   // ores.h kOresMax
 uniform vec3 oreColour[kOres];

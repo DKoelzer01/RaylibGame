@@ -70,6 +70,13 @@
 //   never a box with a roofed column (2D has no roof) and none whose room is not needed. With the cap used up the
 //   opening under the water stays shut (ColumnsDone::shut)
 //   (capRefusedEdits, a log line). Boxes that pass the cap by themselves close, busy or not (not water 2D cannot hold).
+// - (#6588) What joins an over-full region, where a fall is in play (in the group, or a fall's box standing): first the tiles of each event's own columns (a box with a fall and no roof is
+//   dropped for them if that is what it takes), then the other tiles of the events, group by group, then the rest. A group
+//   with a fall that does not fit whole is served seed by seed: roofs and airborne water first (what is left of them is
+//   refused), then the other triggers, then the falls, the strongest first (discharge x drop, then tile index), each with
+//   its halo; what is left of those stays 2D by choice. A dropped box keeps the tiles of earlier edits, and no box with
+//   such tiles closes to make room for a fall group. Only tiles still in 2D are ranked, so a served one never loses its
+//   place to a change of order; one that left 3D is not served in part again for regionHoldTicks.
 // - A source's tile is cut out along its tile column: the column's D3 tiles inside the rectangle go back to 2D (and a
 //   held rectangle is split there).
 // - When the region changes only the boxes whose rectangle changed are rebuilt (the others keep their cells, ports and
@@ -102,10 +109,11 @@ namespace swe {
 
 // (#6588) For the scenario runner's print only, over every Hybrid of the process: no water reads it, and it is in no state
 // hash and no save. peak is cells3() of one Hybrid after an evaluate, cap that Hybrid's maxCells3 (-1: none evaluated).
-// tiles: tile-ticks, each tile capRegion left out of the region counted again on every evaluate (openBoxes not counted).
+// tiles: tile-ticks, each tile capRegion refused (an edit's, or of a group without a fall) counted again on every evaluate
+// (openBoxes not counted). kept: the same count for tiles of falls that stay 2D by choice.
 // out and in: water (um) the ledgers booked away or added across a terrain or roof change, summed change by change.
 struct PrintStats {
-    std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }, tiles{ 0 }, outUm{ 0 }, inUm{ 0 };
+    std::atomic<int64_t> peak{ 0 }, cap{ -1 }, refused{ 0 }, tiles{ 0 }, kept{ 0 }, outUm{ 0 }, inUm{ 0 };
     void booked(int64_t um) { if (um < 0) outUm -= um; else inUm += um; }
 };
 inline PrintStats gPrintStats;
@@ -243,6 +251,7 @@ class TierMask {
 public:
     TierMask(int nx, int ny, const TierConfig& cfg);
     const TierConfig& config() const { return cfg; }
+    void setMaxCells3ForTest(int64_t v) { cfg.maxCells3 = v; }   // set-up only (tests): lower the cap once boxes stand
     int tilesX() const { return tx; }
     int tilesY() const { return ty; }
     int tileCount() const { return tx * ty; }
@@ -293,10 +302,14 @@ public:
     uint8_t why(int t) const { return whyV[t]; }       // last decide()'s triggers in the tile
     int changes(int t) const { return changesV[t]; }   // promotions + demotions since set-up
     int64_t lastChange(int t) const { return lastChangeV[t]; }
+    // (#6588) 3D, and an event reached it since it became 3D or made it so
+    bool edited(int t) const { return tierV[t] == (uint8_t)Tier::D3 && lastEventV[t] > INT64_MIN / 2 && lastEventV[t] >= lastChangeV[t]; }
     int steadyTicks(int t) const { return steadyV[t]; }
     int pending() const;                               // queued G/K tiles
     // (#4176) a wet column of the tile has its lid within demoteFreeboardUm, or water a 2D column cannot hold (last decide)
     bool needs3D(int t) const { return cNeed[t] != 0; }
+    // (#6588) the tile's strongest fall face (discharge x drop) of the last decide; 0 without G2
+    int64_t fallStrength(int t) const { return whyV[t] & WhyG2 ? cFall[t] : 0; }
     struct Edit { int i0, j0, i1, j1; };               // columns, inclusive
     const std::vector<Edit>& lastEdits() const { return edits; }   // the events the last decide() took
     int64_t promotions() const { return nProm; }
@@ -321,6 +334,7 @@ private:
     std::vector<uint8_t> cWhy, cCalm, cK1, cNeed;
     std::vector<Edit> edits;
     std::vector<int32_t> cSpd;
+    std::vector<int64_t> cFall;
     bool cOk = false;      // the per-tile values are from the probes the caller passes with `changed`
     int64_t nScanned = 0;
     std::vector<int> scanList;
@@ -535,6 +549,8 @@ public:
     TierMask mask;
     int boxCount() const { return (int)boxes.size(); }
     int boxAt(int i, int j) const;                       // the box holding column (i, j), -1: 2D
+    std::array<int, 4> boxRect(int b) const { const Rect& r = boxes[(size_t)b].r; return { r.x0, r.y0, r.x1, r.y1 }; }
+    bool isDigBox(size_t b) const;   // (#6626) an edit opened some tile of the box (mask.edited: from saved state)
     Cells* cells(int b = 0) { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
     const Cells* cells(int b = 0) const { return b < (int)boxes.size() ? boxes[b].c.get() : nullptr; }
     Coupled* coupled(int b = 0) { return b < (int)boxes.size() ? boxes[b].s.get() : nullptr; }
@@ -580,6 +596,7 @@ public:
     int64_t capCloses() const { return nCapClosed; }           // boxes closed early to make room under maxCells3
     int64_t capRefusedEdits() const { return nCapRefused; }    // edits left on 2D water by maxCells3
     int64_t steadyTicks(int b) const { return boxes[(size_t)b].ref.empty() ? 0 : tickN - boxes[(size_t)b].stillAt; }
+    int64_t grownAt(int b) const { return boxes[(size_t)b].grownAt; }
     const RockColumns& terrain() const { return terr; }
     // (#4901) evaluate() keeps the probes across ticks and probes again only the columns of tiles whose 2D state may have
     // changed (Grid::takeChangedBlocks), the columns of a box whose row of cells changed (Cells::takeChangedRows), tiles
@@ -659,9 +676,11 @@ private:
     void watchSteady(Box& b);     // the steady clock, from this evaluate's probes and triggers
     // evaluate's region (tiles, inclusive) for these D3 tiles: closing boxes give everything back, the others keep their
     // rectangle while held or while a shrink would leave a step. held: the rectangles kept; refused: how many for the step
-    std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused) const;
+    std::vector<Rect> settle(const std::vector<uint8_t>& is3, const std::vector<uint8_t>& closing, std::vector<Rect>& held, int& refused,
+                             const std::vector<uint8_t>& loose = {}) const;   // loose (per box): holds no rectangle
     int64_t regionCells(const std::vector<Rect>& tr) const;
-    void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& refusedT) const;
+    void capRegion(std::vector<uint8_t>& is3, std::vector<uint8_t>& closing, std::vector<uint8_t>& loose, std::vector<uint8_t>& refusedT,
+                   std::vector<uint8_t>& keptT) const;
     void rebuild(const std::vector<Rect>& n);
     std::unique_ptr<Cells> boxCells(const Rect& r) const;   // a fresh box's cells over r: the terrain's rock, no water
     void addBox(Box&& nb);                                  // ports (Coupled) for nb's cells, then nb joins the boxes

@@ -14,6 +14,7 @@ uniform vec4 ringCentre;   // render-space centre, inner radius of the drawn ban
 uniform float outerRadius;
 uniform vec2 coreRadii;    // the rock band
 uniform float seed;
+uniform float airVeil;     // (#6614) 0..1, CPU-side BandAirVeil
 
 out vec4 finalColor;
 
@@ -46,6 +47,8 @@ void main()
     vec3 v = (fragPosition - viewPos) / max(dist, 1.0);
     float grazing = 1.0 / max(abs(v.y), 0.08);
     float alpha = clamp(density * 0.22 * grazing, 0.0, 0.9) * fade;
+    // (#6614) The star rule: fade by the air in front of it (density * day, as airVeil).
+    alpha *= 1.0 - 0.9 * airVeil;
     if (alpha < 0.003) discard;
     float sunVis = 1.0;
     if (sunOccluder.w > 0.0) {
