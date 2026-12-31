@@ -3727,8 +3727,10 @@ TEST(Structures, EmptyPoolBuildFallsBackToTheLiteralSet) { // (#3244)
     const SpBuilt empty;
     Structures_Reset();
     forcedBuilt = &empty;
+    noFootings = true; // (#3979) count the literal's one block, not a footing under it
     const int placed = BuildSite(&UnitTest::FieldOnlyScene(), body, *pf, kRingTile + 900, site, true);
     forcedBuilt = nullptr;
+    noFootings = false;
     EXPECT_EQ(placed, 1) << lastSkip;
     Structures_Reset();
     sets.resize(realSets);
