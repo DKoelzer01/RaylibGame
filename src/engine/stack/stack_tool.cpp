@@ -2710,6 +2710,25 @@ TEST(Stack, SolveBasinsWithStoreSmallWorld) {
             if (today.h[n] != phased.h[n] || today.area[n] != phased.area[n] || today.lake[n] != phased.lake[n] || today.rcv[n] != phased.rcv[n]) ++diff;
         EXPECT_EQ(diff, 0LL);
     }
+    { // coast on both sides: the layer's case, store on = off with cure.coast = 1
+        Cure coastCure = cure; coastCure.coast = 1;
+        Canvas coastToday; coastToday.Size(world, c);
+        SolveBasinsApart(p, tasks, cfg.seed, AfterFirst(), coastCure, 5700000000LL, 1, coastToday);
+        for (const int th : { 1, 4, 8 }) {
+            FirstLevelStore store;
+            BuildFirstLevelStore(p, cfg.seed, AfterFirst(), coastCure, 32, 5700000000LL, th, store);
+            Canvas phased; phased.Size(world, c);
+            size_t fb = 0, ke = 0;
+            SolveBasinsWithStore(p, cfg.seed, AfterFirst(), coastCure, 5700000000LL, th, store, phased, &fb, &ke);
+            printf("storefn coast seed %llu threads %d: fallbacks %zu known-empty %zu bytes %lld\n",
+                   (unsigned long long)cfg.seed, th, fb, ke, (long long)store.bytes());
+            EXPECT_EQ(fb, 0u);
+            int64_t diff = 0;
+            for (size_t n = 0; n < coastToday.h.size(); ++n)
+                if (coastToday.h[n] != phased.h[n] || coastToday.area[n] != phased.area[n] || coastToday.lake[n] != phased.lake[n] || coastToday.rcv[n] != phased.rcv[n]) ++diff;
+            EXPECT_EQ(diff, 0LL) << "coast threads " << th;
+        }
+    }
 }
 
 TEST(Stack, SolveBasinsEntrySmallWorld) {
@@ -2783,6 +2802,21 @@ TEST(Stack, SolveBasinsEntrySmallWorld) {
         EXPECT_GT(offNodes, 0u);
         EXPECT_EQ(onNodes, offNodes);
         EXPECT_EQ(canvasDiff(offPair, onPair), 0LL);
+    }
+    { // coast on both sides: the layer's case, store on = off with cure.coast = 1
+        Cure coastCure = cure; coastCure.coast = 1;
+        Canvas coastOff; coastOff.Size(world, c);
+        SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), coastCure, 5700000000LL, 1, coastOff);
+        Cure coastOn = coastCure; coastOn.storeWindow = 1;
+        for (const int th : { 1, 4, 8 }) {
+            Canvas phased; phased.Size(world, c);
+            size_t fb = 0, ke = 0;
+            SolveBasinsEntry(p, tasks, cfg.seed, AfterFirst(), coastOn, 5700000000LL, th, phased, &fb, &ke);
+            printf("entry coast seed %llu threads %d: fallbacks %zu known-empty %zu diffs %lld\n",
+                   (unsigned long long)cfg.seed, th, fb, ke, (long long)canvasDiff(coastOff, phased));
+            EXPECT_EQ(fb, 0u);
+            EXPECT_EQ(canvasDiff(coastOff, phased), 0LL) << "coast threads " << th;
+        }
     }
 }
 
@@ -2909,6 +2943,7 @@ TEST(Stack, WholeWorldWithStore) {
     const Skeleton s = ReadSkeleton(r, cfg.seed, "rivers100");
     const Parent p = MakeParent(s);
     Cure cure; cure.jitter = 400; cure.refine = 1;
+    cure.coast = EnvInt("RAYLIBGAME_STACK_COAST", 0) ? 1 : 0; // both sides, so on = off with the layer's coast rule too
     const int c = AfterFirst().back().cell;
     std::vector<std::vector<int32_t>> tasks;
     for (size_t l = 0; l < p.rect.size(); ++l) if (p.rect[l].i1 >= 0) tasks.push_back({ (int32_t)l });
