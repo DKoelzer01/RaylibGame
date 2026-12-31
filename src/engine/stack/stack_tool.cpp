@@ -2363,9 +2363,6 @@ TEST(Stack, KarstDepthHardGapGoesRound) {
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
-} // namespace
-#endif
-
 TEST(Stack, KarstProbeBeds) {
     for (int32_t bed : {0, 320000, -320000}) {
         Column c{}; c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = bed;
@@ -2379,3 +2376,7 @@ TEST(Stack, KarstProbeBeds) {
     }
     SUCCEED();
 }
+
+} // namespace
+#endif
+
