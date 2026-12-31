@@ -2363,18 +2363,69 @@ TEST(Stack, KarstDepthHardGapGoesRound) {
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
-TEST(Stack, KarstProbeBeds) {
-    for (int32_t bed : {0, 64000, 128000, 192000, 256000}) {
-        Column c{}; c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = bed;
-        printf("bed %d runs from 1000 down:\n", (int)bed);
-        bool inRun = false; int32_t top = 0;
-        for (int32_t z = 1000; z >= -100000; z -= 1000) {
-            if (RockSoluble(c, z) >= 500) { if (!inRun) { inRun = true; top = z; } }
-            else if (inRun) { printf("  [%d, %d]\n", (int)(z + 1000), (int)top); inRun = false; }
-        }
-        if (inRun) printf("  [%d, %d]\n", -100000, (int)top);
-    }
-    SUCCEED();
+TEST(Stack, KarstLowerRunsJoinOneBody) {
+    // Two sediment columns whose first runs are disjoint but whose second runs overlap: the
+    // second runs join one body (B), while body[] still reports each column's first run.
+    KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
+    const size_t n = 3;
+    g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; }
+    g.col[0].bed = 0;     // runs [-3000,-1000], [-100000,-51000]
+    g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
+    g.col[2].karst = 20000; // sea column
+    const KarstResult r = BuildKarst(g);
+    EXPECT_EQ(r.roofZ[0], -1000);
+    EXPECT_EQ(r.spanBot[0], -3000);
+    EXPECT_EQ(r.roofZ[1], -17000);
+    EXPECT_NE(r.body[0], r.body[1]); // first runs do not overlap
+    EXPECT_EQ(r.bodies, 3);          // run0 of each column alone, the two second runs joined
+}
+
+TEST(Stack, KarstScopedMatchesFullSearchOneRun) {
+    // One soluble run everywhere: the scoped re-search after a refusal must give the same
+    // parent/flow/passage as re-running the whole search.
+    KarstGrid g; g.w = 7; g.d = 7; g.cell = 25;
+    const size_t n = 49;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
+    g.h[0] = 0; // sea at (0,0)
+    g.down.assign(n, -1);
+    const int entry = 3 * 7 + 3;
+    g.area[entry] = 1000;
+    const KarstResult scoped = BuildKarst(g);
+    const KarstResult full = BuildKarst(g, KarstSettings{}, false, true);
+    ASSERT_FALSE(scoped.entries.empty());
+    EXPECT_EQ(scoped.parent, full.parent);
+    EXPECT_EQ(scoped.flow, full.flow);
+    EXPECT_EQ(scoped.passageMm, full.passageMm);
+}
+
+TEST(Stack, KarstScopedDiagonalJoinAfterRefusal) {
+    // Entry body (1,1)-(2,1): the lake outlet at (2,1) is above the entry's ground, so it is
+    // refused; the way out is diagonal, (2,1) -> (3,2) beside the sea. The scoped re-search
+    // must reach (3,2) diagonally from the refused outlet, exactly as a full search does.
+    KarstGrid g; g.w = 5; g.d = 5; g.cell = 25;
+    const size_t n = 25;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.basalt = 20000; c.karst = 0; c.seq = 0; c.bed = 0; } // insoluble
+    for (int c : { 1 * 5 + 1, 1 * 5 + 2, 2 * 5 + 3 }) { g.col[c].basalt = 0; g.col[c].karst = 20000; }
+    g.h[1 * 5 + 1] = 9000; g.area[1 * 5 + 1] = 600; // entry (1,1)
+    g.lake[1 * 5 + 3] = 5000;                       // lake beside (2,1)
+    g.h[3 * 5 + 3] = 0;                             // sea beside (3,2)
+    const KarstResult scoped = BuildKarst(g);
+    const KarstResult full = BuildKarst(g, KarstSettings{}, false, true);
+    ASSERT_EQ(scoped.entries, (std::vector<int>{ 1 * 5 + 1 }));
+    EXPECT_GE(scoped.refusedOutlets, 1);
+    EXPECT_EQ(scoped.parent[1 * 5 + 1], 1 * 5 + 2);
+    EXPECT_EQ(scoped.parent[1 * 5 + 2], 2 * 5 + 3);
+    EXPECT_EQ(scoped.passageMm, 60000); // 25 m + one 35 m diagonal
+    EXPECT_EQ(scoped.inMilli, scoped.outMilli);
+    EXPECT_EQ(scoped.parent, full.parent);
+    EXPECT_EQ(scoped.flow, full.flow);
+    EXPECT_EQ(scoped.passageMm, full.passageMm);
 }
 
 } // namespace
