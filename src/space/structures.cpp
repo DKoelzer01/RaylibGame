@@ -3218,6 +3218,66 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
     return out;
 }
 
+// scratch (#3979 capture): build on the natural slope near `near` whose wall line falls furthest under the floor.
+// out: eye, target (body-local). Returns the dip in metres.
+float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLocal, const char* culture, const char* building, const char* size, int slot, Vector3& eye, Vector3& target) {
+    Ensure();
+    PlanetField* pf = body.field.get();
+    static std::vector<Set> keep;
+    Set pool; pool.name = "Footing capture"; pool.kind = "foottest"; pool.pool = "ruin";
+    SiteBrief brief; brief.building = building; brief.culture = culture; brief.size = size; brief.storeys = 1;
+    static SpBuilt house; std::vector<SpIssue> issues;
+    if (!StructPlan_BuildV2(brief, 1u, house, issues)) return -1.0f;
+    pool.culture = house.culture; pool.sizeClass = house.sizeClass;
+    static int setIndex[2] = { -1, -1 };
+    if (setIndex[slot] < 0) { setIndex[slot] = (int)sets.size(); sets.push_back(pool); }
+    const Vector3 spawn = Vector3Normalize(nearLocal);
+    Vector3 t1, t2; TangentAxes(spawn, t1, t2);
+    const float half = 0.5f * kCellSize * std::max(house.size.x, house.size.z);
+    const float wx = 0.5f * kCellSize * house.size.x, wz = 0.5f * kCellSize * house.size.z;
+    auto elev = [&](Vector3 p) { return pf->elevation(Vector3Normalize(p)); };
+    float best = 0.0f, bestFloor = 0.0f; Vector3 slope = spawn, lowAt{}, lowOut{};
+    for (int k = 1; k < 8000; ++k) {
+        const float a = 2.4f * k + slot, d = 60.0f + 0.08f * k;
+        const Vector3 dir = Vector3Normalize(Vector3Add(spawn, Vector3Scale(Vector3Add(Vector3Scale(t1, cosf(a)), Vector3Scale(t2, sinf(a))), d / pf->radius)));
+        const float e = pf->elevation(dir);
+        if (e < 1.0f || Wet(*pf, dir)) continue;
+        const Vector3 u = Vector3Normalize(Vector3CrossProduct(dir, fabsf(dir.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+        const Vector3 v = Vector3CrossProduct(u, dir);
+        const Vector3 ground = Vector3Scale(dir, pf->radius + e);
+        const float lo = LowestGround(*pf, dir, house.size, e);
+        (void)half;
+        const float floorAt = e + floorf((lo - e) / kCellSize) * kCellSize - house.bury;
+        for (int n = -6; n <= 6; ++n) {
+            const float f = n / 6.0f;
+            const Vector3 qs[4] = { { f * (wx - 1), -(wz - 1), 0 }, { f * (wx - 1), wz - 1, 0 }, { -(wx - 1), f * (wz - 1), 0 }, { wx - 1, f * (wz - 1), 0 } };
+            const Vector3 outs[4] = { Vector3Negate(v), v, Vector3Negate(u), u };
+            for (int side = 0; side < 4; ++side) {
+                const Vector3 at = Vector3Add(ground, Vector3Add(Vector3Scale(u, qs[side].x), Vector3Scale(v, qs[side].y)));
+                const float drop = floorAt - elev(at);
+                // the ground must keep falling outward, or a bank hides the footing
+                if (drop > best && elev(Vector3Add(at, Vector3Scale(outs[side], 5.0f))) <= elev(at) + 0.1f && SpotOk(*pf, dir, house.size, nullptr)) {
+                    best = drop; bestFloor = floorAt; slope = dir; lowAt = at; lowOut = outs[side];
+                }
+            }
+        }
+    }
+    if (best <= 0.0f) return 0.0f;
+    Site s; s.any = true; s.set = setIndex[slot]; s.plan = -1; s.seed = 7u; s.dir = slope;
+    forcedBuilt = &house;
+    const int placed = BuildSite(&world, body, *pf, kRingTile + 910 + (uint64_t)slot, s, true);
+    forcedBuilt = nullptr;
+    const Vector3 up = Vector3Normalize(lowAt);
+    const Vector3 floorPoint = Vector3Scale(up, pf->radius + bestFloor);
+    const Vector3 cam = Vector3Add(floorPoint, Vector3Scale(lowOut, 6.5f));
+    const float camH = std::max(pf->radius + bestFloor + 0.6f, pf->radius + elev(cam) + 1.3f);
+    eye = Vector3Scale(Vector3Normalize(cam), camH);
+    target = Vector3Add(floorPoint, Vector3Scale(up, -0.3f));
+    printf("footcapture %s %s %s: dip %.2f m, placed %d, plot parts %d\n", culture, size, building, best, placed,
+           body.plots && body.plots->byId(lastSitePlot) ? (int)body.plots->byId(lastSitePlot)->parts.size() : 0);
+    return best;
+}
+
 std::vector<StructurePlanResult> Structures_TestGalleryV2(Scene& world, Planetoid& body, Vector3 nearLocal, int n) {
     // (#3244 E15) Up to n v2 buildings round a point (one per kind, cultures cycling), each built with StructPlan_BuildV2
     // and forced into BuildSite; per building the fields of Structures_TestPlans except chests.
