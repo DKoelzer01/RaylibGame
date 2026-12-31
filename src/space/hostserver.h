@@ -64,7 +64,7 @@ struct DamageEvent;
 struct CacheGear;
 std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener);
 void Host_CacheDeliver(const std::vector<CacheGear>& shares);
-bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr, uint8_t source = 2); // source: kNetHit* (#3391), 2 a spell
 // (#3675) A joined player's spell on a creature: Host_HitCreature, and the Arcane XP goes to their SkillState.
 void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e);
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):

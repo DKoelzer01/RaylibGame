@@ -259,6 +259,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
         const double t = SimTime(), ps = sv.parryStartedAt;
         if (ps <= t + 1e-6 && ps + sv.shieldParryWindow + std::max(0.0, parryWiden) >= t - e.hitWindow - 1e-6) { // (#3685) a laggy defender's window is widened
             r.parried = true; ++sv.parries;
+            sv.riposteParryAt = t; // (#3362) Riposte: its window starts when the parry is judged
             if (skills && Skills_Flag(*skills, "parry_refund")) sv.stamina = std::min(DefenseTune::kStaminaMax, sv.stamina + kParryRefundStamina); // (#3433) Duellist
             sv.parryLanded = true; sv.parrying = false;
             if (&sv == &LocalSession().survival) StatusBar_Remove("parry"); // the local player's bar
@@ -307,7 +308,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
-    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) sv.armourBroke |= Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -1343,6 +1344,7 @@ TEST(Combat, ParryWindowWidensByDefenderLatencyCapped) {
     EXPECT_FALSE(Combat_DamageFor(sv, p, e).parried) << "plain window misses";
     sv.parryLanded = false;
     EXPECT_TRUE(Combat_DamageFor(sv, p, e, nullptr, 0.1).parried) << "widened window parries";
+    EXPECT_DOUBLE_EQ(sv.riposteParryAt, t) << "(#3362) the parry starts the Riposte window";
 }
 
 // (#3475) A block against a two-part hit stops and costs stamina on the whole damage, added part included.
@@ -1828,11 +1830,14 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
     EXPECT_LT(r.dealt, 10.0f);
+    EXPECT_TRUE(sv.armourBroke); // (#3668)
+    sv.armourBroke = false;
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
     sv.health = 100.0f;
     Combat_RefreshArmour(sv, 0.0f);
     const DamageResult r2 = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
+    EXPECT_FALSE(sv.armourBroke) << "already broken: nothing new to send";
 }
 
 // (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.

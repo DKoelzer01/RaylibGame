@@ -116,8 +116,9 @@ enum class NetMsg : uint8_t {
     CaravanState = 82,  // server -> clients (#3781): the visiting caravan (visit active, end, stand, stock); at join and on every change
     ForgeAction = 83,   // client -> server (#1613): a stroke, the finish, the Quick forge switch or a Quick strike at an anvil; the host checks reach, claims and the hammer, and replays it
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
-    VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85, 86 are other open PRs')
-    Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85, 86 are other open PRs')
+    HitResult = 86,     // server -> the attacking client (#3391): what its own hit on a creature dealt, as the host resolved it
+    VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85 is another open PR's)
+    Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85 is another open PR's)
     RitualRequest = 89, // client -> server (#5443): start a ritual; the server takes the site, the cost and the gates from its own copy of the player
     RitualResult = 90,  // server -> client (#5443): its answer, done or refused, with the line to show
     Resync = 91,       // either way (#3699): client -> server: compare my terrain again; server -> client: snapshot taken, hold live edits until SyncDone
@@ -453,6 +454,18 @@ struct MsgSettlerState { uint32_t seq = 0; std::vector<NetSettler> settlers; };
 struct MsgRecruit { uint64_t netId = 0; };
 enum : uint8_t { kNetRecruitJoined = 1, kNetRecruitNoBaseHere = 2, kNetRecruitNoBase = 3 };
 struct MsgRecruitResult { uint8_t code = kNetRecruitJoined; uint64_t body = 0; DVec3 pos{}; };
+// (#3391) Host -> the attacking client only: what its own hit on a creature did. The host decides, the client only displays.
+// dealt / extraDealt: the damage applied, split over the two components (DamageNumbers_Split, as a solo hit shows it);
+// a hit that dealt nothing carries 0 (resistance alone leaves the 10% floor). source: kNetHit*. flags: kNetHitCrit, kNetHitResisted (the creature has a
+// resistance to a component's type). body and pos: where to float the number (body-local, the creature's centre).
+constexpr uint8_t kNetHitMelee = 0, kNetHitShot = 1, kNetHitSpell = 2;
+constexpr uint8_t kNetHitCrit = 1, kNetHitResisted = 2;
+struct MsgHitResult {
+    uint64_t netId = 0, body = 0;
+    DVec3 pos{};
+    float dealt = 0.0f, extraDealt = 0.0f;
+    uint8_t type = 0, extraType = 0, source = kNetHitMelee, flags = 0;
+};
 struct MsgFlareThrow { // (#2079) host -> clients: a flare thrown on `body`; positions body-local
     uint32_t id = 0;   // the thrower's session
     uint64_t body = 0; // netId of the body
@@ -848,6 +861,8 @@ void NetWrite(NetWriter& w, const MsgRecruit& m);
 bool NetRead(NetReader& r, MsgRecruit& m);
 void NetWrite(NetWriter& w, const MsgRecruitResult& m);
 bool NetRead(NetReader& r, MsgRecruitResult& m);
+void NetWrite(NetWriter& w, const MsgHitResult& m);    // (#3391)
+bool NetRead(NetReader& r, MsgHitResult& m);
 void NetWrite(NetWriter& w, const MsgFlareThrow& m);   // (#2079)
 bool NetRead(NetReader& r, MsgFlareThrow& m);
 void NetWrite(NetWriter& w, const MsgFluidAction& m);

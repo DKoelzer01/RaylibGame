@@ -3186,6 +3186,13 @@ Vector3 DrawnCentre(const Scene& world, const Planetoid& body, const Animal& a) 
 }
 } // namespace
 
+Vector3 Animals_CentreOf(int i) { return i >= 0 && i < (int)animals.size() ? AnimalCentre(animals[i]) : Vector3{ 0, 0, 0 }; }
+bool Animals_Resists(int i, const DamageEvent& e) { // (#3391) a resistance (not armour, not a weakness) to a component of the hit
+    if (i < 0 || i >= (int)animals.size() || !Combat1_On()) return false;
+    const Resistances res = ResistOf(animals[i]);
+    return res.r[(int)e.type] > 0.0f || (e.extraAmount > 0.0f && res.r[(int)e.extraType] > 0.0f);
+}
+
 int Animals_SegmentHit(const std::string& body, Vector3 a, Vector3 b, float radius, Vector3* at) {
     const float len = Vector3Distance(a, b);
     int best = -1; float bestT = 1e30f;
@@ -3371,6 +3378,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
           e.poise *= ge.poiseScale; }
         { const AddedDamage ad = Weapon_AddedDamage(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#3368) the held copy's added elemental damage
           if (ad.amount > 0.0f) { e.extraAmount = Melee_Damage(ad.amount, gMelee); e.extraType = ad.type; } } // Melee_Damage applies the heavy factor as it does for the primary
+        SkillPlay_ApplyRiposte(LocalSession().skills, survival, HeldSkillItem(), e); // (#3362) the first blade hit after a parry; after the added damage, so both parts scale
         Crit_RollAuthoritative(e, SkillPlay_CritStatsOf(LocalSession().skills, HeldSkillItem(), false, Weapon_CritStats(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string())), gAnimalsReplicated); // (#3356) one roll per hit, both components (#3473) a replicated client's prediction never rolls
         e.fromBehind = Vector3DotProduct(AnimalForward(a), Vector3Normalize(Vector3Subtract(h.at, eye))) > 0.5f; // its back to the blade
         if (e.fromBehind) e.amount *= (float)SkillPlay_MeleeStat(HeldSkillItem(), "backhit"); // (#3433) Backstab: a hit on its back
@@ -3383,8 +3391,8 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
             if (gAnimalHitRequest) gAnimalHitRequest(a.netId, (e.heavy ? 1 : 0) | (e.fromBehind ? 2 : 0), terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()); // (#334) a client: the server decides
             // (#3475) armour once on the sum; (#3477) the predicted total also pays the hit's XP share (the host's MsgSkillState replaces it)
             const float predicted = Damage_ApplyEvent(e.amount, e.type, e.extraAmount, e.extraType, ResistOf(a));
-            survival.lastDealtDamage = predicted; // (#3758) record the dealt damage for the hit-stop
-            { float v1, v2; DamageNumbers_Split(predicted, e.amount, e.extraAmount, v1, v2); DamageNumbers_Spawn(here->netId, DVec3(h.at), here->dirToWorld(up), v1, e.type, v2, e.extraType, false, false); } // (#3391: the server rolls the crit; a client's prediction cannot know it)
+            survival.lastDealtDamage = predicted; // (#3758) for the hit-stop until the host's MsgHitResult replaces it (#3391)
+            // (#3391) no predicted number: the host's answer floats it, with its crit (netclient.cpp NetClient_ApplyHitResult)
             SkillPlay_MeleeHitXp(HeldSkillItem(), base, maxHp, sid, eliteHit, false, predicted, hpBefore, &paid); // (#3358) the held weapon's skill pays for the hit; (#3355) elites pay more
         } else {
             const CreatureSpec* hs = Creature_Spec(species[animals[h.i].species].id);
@@ -4167,14 +4175,8 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
     }
 }
 
-bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops) {
-    DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
-    return Animals_HitNetEvent(netId, e, drops, true);
-}
-bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut, uint32_t player, int combatLevel, std::vector<InvSlot>* gear) {
-    const int i = Animals_FindNet(netId);
-    if (i < 0) return false;
-    Animal& a = animals[i];
+// A joined player's hit, up to (not including) the kill.
+static void ApplySessionHit(Animal& a, const DamageEvent& e, bool raw, float* dealtOut, uint32_t player) {
     a.hitSession = player; a.hitLocal = false;
     const float damage = raw ? e.amount : TypedAmount(a, e); // (#1509) a client's hit as a local one: resistances, poise, its effect
     if (dealtOut) *dealtOut = damage;
@@ -4192,7 +4194,27 @@ bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::
     a.fleeFrom = a.pos.toFloat(); a.fleeFromPlayer = true; // (a player hit it: refined to the nearest one in the update)
     a.state = State::Flee;
     }
+}
+
+bool Animals_HitNet(uint64_t netId, float damage, std::vector<std::pair<std::string, int>>& drops) {
+    DamageEvent e; e.amount = damage; e.kind = DamageKind::Melee;
+    return Animals_HitNetEvent(netId, e, drops, true);
+}
+bool Animals_HitNetEvent(uint64_t netId, const DamageEvent& e, std::vector<std::pair<std::string, int>>& drops, bool raw, float* dealtOut, uint32_t player, int combatLevel, std::vector<InvSlot>* gear) {
+    const int i = Animals_FindNet(netId);
+    if (i < 0) return false;
+    Animal& a = animals[i];
+    ApplySessionHit(a, e, raw, dealtOut, player);
     if (a.health <= 0.0f) { Kill(i, &drops, false, player, combatLevel, gear); return true; }
+    return false;
+}
+
+bool Animals_HitBySession(int i, const DamageEvent& e, uint32_t session) {
+    if (session == 0) return Animals_HitEvent(i, e);
+    if (i < 0 || i >= (int)animals.size()) return false;
+    ApplySessionHit(animals[i], e, false, nullptr, session);
+    if (animals[i].health <= 0.0f) { KillBy(i, session); return true; }
+    MaybeSplit(i, e.type);
     return false;
 }
 
@@ -5273,6 +5295,27 @@ TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     EXPECT_EQ(got, 7u);
     EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
     gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
+// (#5529) A blast's kill by a joined player is theirs: insight and drops, none to the host's player.
+TEST(AnimalInsight, AJoinedPlayersBlastKillIsNotTheHosts) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    { Animal a; a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9410; a.health = 1.0f; animals.push_back(a); }
+    uint32_t insight = 0, credit = 0;
+    gAnimalKillInsight = [&](uint32_t session, int) { insight = session; };
+    gAnimalKillCredit = [&](uint32_t session, uint64_t, const std::vector<std::pair<std::string, int>>&, const std::vector<InvSlot>&) { credit = session; return true; };
+    DamageEvent e; e.amount = 1000.0f; e.kind = DamageKind::Other;
+    EXPECT_TRUE(Animals_HitBySession(0, e, 7));
+    EXPECT_EQ(insight, 7u);
+    EXPECT_EQ(credit, 7u);
+    EXPECT_DOUBLE_EQ(Research_Team(ResearchTab_Team()).insight, 0.0);
+    gAnimalKillInsight = nullptr; gAnimalKillCredit = nullptr;
+    gAnimalTargets.clear(); pendingBlasts.clear();
     animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 

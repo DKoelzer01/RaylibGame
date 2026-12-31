@@ -166,6 +166,7 @@ struct NetClient {
     int settlerMsgs = 0, recruitResults = 0; // (#5576) SettlerState and RecruitResult messages heard
     MsgSettlerState lastSettlers; MsgRecruitResult lastRecruit; // the last of each, as sent
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
+    int hitResults = 0; MsgHitResult lastHitResult; // (#3391) the host's answers to our hits on creatures
     MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
     int ritualResults = 0; MsgRitualResult lastRitual; // (#5443) the server's ritual answers heard, and the latest
     bool glyphPending = false; double glyphSentAt = 0.0; MsgRitualResult lastGlyph; // (#5443) one glyph cast in flight; its latest answer

@@ -67,7 +67,7 @@ Explosives_BlastStats Explosives_Explode(Scene& world, Planetoid& body, DVec3 ce
         if (Animals_Body(i) != body.name) continue;
         const Explosives_Falloff f = Explosives_BlastAt(Vector3Distance(Animals_Position(i), local), radius, damage);
         if (!f.hit) continue;
-        Animals_HitEvent(i, event(f.damage));
+        Animals_HitBySession(i, event(f.damage), attackerSession);
         ++stats.creaturesHit;
     }
 
