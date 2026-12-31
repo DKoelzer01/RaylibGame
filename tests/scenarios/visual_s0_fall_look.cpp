@@ -197,6 +197,7 @@ SCENARIO("visual/s0-fall-look") {
     });
     for (const char* name : { "near", "lip_top", "d50", "lip_side", "lipfront" }) {
         s.step(std::string("final ") + name, 120.0, [name](ScenarioCtx& c) {
+            if (Env("S0FALL_COST", "0") == "1") return true;
             Cam(c, View(c, name));
             static double from = -1.0;
             static int on = 1;
@@ -209,5 +210,40 @@ SCENARIO("visual/s0-fall-look") {
             return true;
         });
     }
+    s.step("cost", 300.0, [](ScenarioCtx& c) {
+        if (Env("S0FALL_COST", "0") != "1") return true;
+        Cam(c, View(c, "close"));
+        static int phase = 0; // 0: off, 1: on
+        static double from = -1.0;
+        static bool timing = false;
+        if (from < 0.0) {
+            if (phase == 0 && !Ready(c, 5.0)) return false;
+            Force(phase);
+            from = c.t;
+            timing = false;
+            return false;
+        }
+        c.waitingFor("the timed window");
+        if (c.t < from + 5.0) return false;
+        if (!timing) {
+            Grab(Env("S0FALL_SITE", "real") + (phase == 2 ? "_cost_flat" : phase ? "_cost_on" : "_cost_off"));
+            Profiler_Reset();
+            timing = true;
+            return false;
+        }
+        if (c.t < from + 13.0) return false;
+        const std::string n = phase == 2 ? "flat " : phase ? "on " : "off ";
+        for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
+            c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
+            c.metric(n + z + " max", Profiler_ZoneMaxMs(z), "ms");
+        }
+        c.note(TextFormat("cost %s: %d x %d, %d sheets, gpu falls mean %.3f max %.3f ms, cpu falls mean %.3f ms", n.c_str(), GetScreenWidth(),
+                          GetScreenHeight(), Waterfalls_WindowSheets(), Profiler_ZoneMeanMs("gpu:3d:waterfalls"),
+                          Profiler_ZoneMaxMs("gpu:3d:waterfalls"), Profiler_ZoneMeanMs("cpu:3d:waterfalls")));
+        from = -1.0;
+        if (++phase < 3) return false;
+        Force(-1);
+        return true;
+    });
     s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
 }
