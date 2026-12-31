@@ -2,6 +2,7 @@
 #include "swe_tier.h"
 
 #include "jobsystem.h"
+#include "profiler.h"
 #include "utils/logger.h"
 
 #include <algorithm>
@@ -1900,7 +1901,11 @@ void Hybrid::tick() {
             }
     }
     drops.erase(std::remove_if(drops.begin(), drops.end(), [&](const Drop& d) { return d.apply <= tickN; }), drops.end());
-    auto check = [&]() { worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm())); };
+    auto check = [&]() {
+        PROFILE_SCOPE("swe: tick ledger check");
+        worstLedger = std::max(worstLedger, Abs64(massErrorUm()) + Abs64(seamErrorUm()));
+    };
+    { PROFILE_SCOPE("swe: tick substeps");
     if (!boxes.empty()) {
         int64_t rem = 25000;
         while (rem > 0) {                                      // as Coupled::step over every box, checking the ledgers per substep
@@ -1920,8 +1925,9 @@ void Hybrid::tick() {
         g.step(25000);
         check();
     }
+    }
     ++tickN;
-    evaluate();
+    { PROFILE_SCOPE("swe: tick evaluate"); evaluate(); }
     check();
 }
 
@@ -3380,6 +3386,43 @@ TEST(SweHybrid, EvaluateCostRestingBox) {
     EXPECT_EQ(probed, 0) << "a sleeping box's columns are not probed again";
     EXPECT_EQ(scanned, 0) << "nor its tiles scanned";
     EXPECT_EQ(h->g.stateHash() ^ h->cells()->stateHash(), water) << "evaluate at rest changes no water";
+}
+
+// (#6640) Probe only: Hybrid::tick's substeps, ledger checks and evaluate are separate profiler zones, and timing
+// changes no water. The roofed box below opens one 3D box, so all three zones run.
+TEST(SweHybrid, TickZonesSplitSubsteps) {
+    auto make = [&](bool timed) {
+        const int n = 96, nz = 32;
+        Terrain3 t(n, n, nz);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                for (int k = 0; k < ((i / 5) + (j / 7)) % 3; ++k) t.set(i, j, k, true);
+                if (i >= 32 && i < 64 && j >= 32 && j < 64) t.set(i, j, 4, true);
+            }
+        Config c2;
+        c2.tileSize = 16;
+        TierConfig tc;
+        tc.maxCells3 = 0;
+        auto h = std::make_unique<Hybrid>(c2, Config3{}, t, tc);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) h->setDepthUm(i, j, (int32_t)std::max<int64_t>(0, 3700000 - h->bedUm(i, j)));
+        h->evaluate();
+        Profiler_Enable(timed);
+        if (timed) Profiler_Reset();
+        for (int k = 0; k < 10; ++k) h->tick();
+        if (timed) PROFILE_FRAME(); // drain the ring into zone stats while still enabled (queries return -1 once off)
+        else Profiler_Enable(false);
+        return h;
+    };
+    auto plain = make(false);
+    auto timed = make(true);
+    EXPECT_TRUE(timed->hasBox());
+    EXPECT_EQ(plain->stateHash(), timed->stateHash());
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick substeps"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick ledger check"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe: tick evaluate"), 0.0);
+    Profiler_Enable(false);
+    EXPECT_EQ(timed->worstLedgerUm(), 0);
 }
 
 // (#4901) The cross-tick caches of evaluate() (kept probes, per-tile scans) give the decisions and the state of a run
