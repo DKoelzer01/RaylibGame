@@ -1,4 +1,5 @@
 #include "netclient.h"
+#include "navigation.h" // (#3105) Nav_PinName for the map pin name
 #include "contraption.h" // (#3839)
 #include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
@@ -35,6 +36,7 @@
 #include "survival.h"
 #include "playersession.h"
 #include "hostserver.h"
+#include "ruincache.h" // RuinCache_TakeHostLine: the NetClientChat test below
 #include "cavegas.h"
 #include "explosives.h" // (#4235)
 #include "net.h"
@@ -390,7 +392,12 @@ namespace {
                 return;
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
-            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
+                    size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
+                    m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
+                } else m.text = TextSafe_Sanitize(m.text, TextKind::Chat);
+                c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
@@ -1465,11 +1472,15 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
+    MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
+    m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
+    return m;
+}
+
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name) {
     if (c.state != NetClient::State::Joined || !c.conn) return false;
-    MsgMapPin m; m.add = add; m.body = body; m.name = name;
-    m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
-    SendMsg(c, m);
+    SendMsg(c, NetClient_MakeMapPin(add, body, dir, name));
     ++c.mapPinsSent;
     return true;
 }
@@ -2101,6 +2112,41 @@ TEST(NetClientWelcome, ASyncIndexThatOvertakesTheWelcomeIsNotLost) {
     EXPECT_TRUE(c.syncHeld.empty());
     EXPECT_EQ(c.syncSnapshot, 7u);
     EXPECT_EQ(c.syncPagesGot, 1);
+}
+// (#326) Received chat is sanitised on receive: invisible/control/bidi characters are stripped, legitimate text is kept.
+TEST(NetClientChat, ReceivedChatIsSanitised) {
+    NetClient c; c.state = NetClient::State::Joined;
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 5, "a\xE2\x80\x8B" "b\x01" "c" }); // (zero-width space + control)
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "abc");
+    deliver(MsgChat{ 0, "The vault door unlocks" });
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "The vault door unlocks");
+    deliver(MsgChat{ 0, "Opened the sealed vault:" }); // a cache result title: the reward lines follow it
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_TRUE(RuinCache_TakeHostLine(c.chat.back().text));
+    deliver(MsgChat{ 0, "  3 iron" });
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "  3 iron"); // the indent survives, so the panel takes it instead of a toast
+    EXPECT_TRUE(RuinCache_TakeHostLine(c.chat.back().text));
+    deliver(MsgChat{ 0, "  a\xE2\x80\xAE" "b" }); // bidi override in an indented host line: removed, indent kept
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "  ab");
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+// (#3105) The pin name is cleaned before it is sent: zero-width space dropped, space as '_'.
+TEST(NetClientMapPin, MakeMapPinCleansTheName) {
+    MsgMapPin m = NetClient_MakeMapPin(true, "terra", Vector3{ 0.0f, 1.0f, 0.0f }, "bad\xE2\x80\x8Bname hill");
+    EXPECT_TRUE(m.add);
+    EXPECT_EQ(m.body, "terra");
+    EXPECT_EQ(m.name, "badname_hill");
+    EXPECT_FLOAT_EQ(m.dir[0], 0.0f);
+    EXPECT_FLOAT_EQ(m.dir[1], 1.0f);
+    EXPECT_FLOAT_EQ(m.dir[2], 0.0f);
 }
 #endif
 
