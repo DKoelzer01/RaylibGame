@@ -867,7 +867,10 @@ TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
                     if (!rockAt(rd, re, 3.0f)) continue; // not capped: the scan found its ground
                     ++capped;
                     float trueTop = re + 3.0f;
-                    while (trueTop < re + 48.0f && rockAt(rd, re, trueTop + 0.25f)) trueTop += 0.25f;
+                    auto solidAt = [&](float alt) {
+                        return f.densityNoCaves(Vector3Scale(rd, f.radius + alt), f.radius + alt, re, nullptr) >= ISO_LEVEL;
+                    };
+                    while (trueTop < re + 48.0f && solidAt(trueTop + 0.25f)) trueTop += 0.25f;
                     const float readTop = t.floorM + (float)((double)t.naturalUm[(size_t)dj * 4 + di] * 1e-6);
                     const float diff = trueTop - readTop;
                     worst = std::max(worst, diff);
