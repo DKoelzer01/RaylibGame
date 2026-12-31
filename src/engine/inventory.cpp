@@ -282,7 +282,7 @@ double Inventory::pickUpFractional(const std::string& id, float amount) {
     if (amount <= 0.0f) return 0.0;
     if (!pickup.keepUpTo.count(id)) { addFractional(id, amount); return amount; }
     const auto it = partial.find(id); // the remainder still waiting counts toward N
-    const double room = pickup.allowed(id, this->amount(id) + countInstances(id) + (it == partial.end() ? 0.0f : it->second), amount);
+    const double room = pickup.allowed(id, carried(id) + (it == partial.end() ? 0.0f : it->second), amount);
     if (room <= 0.0) return 0.0;
     addFractional(id, room < amount ? (float)(room + 1e-6) : amount); // (the nudge: N is reached despite float remainders)
     return room;
@@ -334,12 +334,18 @@ void Inventory::cool(float dt) {
     for (InvSlot& s : slots) if (s.heat > 0.0f) s.heat = std::max(0.0f, s.heat - dt / kCoolSeconds);
 }
 
-void Inventory::spoil(int64_t dtTicks) { // (#3802)
+bool SpoilStack(InvSlot& s, int64_t dtTicks) { // (#3802)
     const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook
-    if (rate <= 0.0) return;
+    if (rate <= 0.0 || s.empty() || s.freshLeft < 0) return false;
     if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
-    for (InvSlot& s : slots) { if (s.empty() || s.freshLeft < 0) continue;
-        if ((s.freshLeft -= dtTicks) <= 0) { s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f; } } }
+    if ((s.freshLeft -= dtTicks) > 0) return false;
+    s.id = "rot"; s.freshLeft = -1; s.heat = 0.0f;
+    return true;
+}
+
+void Inventory::spoil(int64_t dtTicks) { // (#3802)
+    for (InvSlot& s : slots) SpoilStack(s, dtTicks);
+}
 
 void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
     for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
@@ -840,6 +846,20 @@ TEST_F(InventoryTest, PickupFilterKeepsUpToNThroughFractionalStrokes) { // (#563
     ASSERT_TRUE(inv.remove("stone", 3)); // used some: digging tops it up again
     for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.337f);
     EXPECT_DOUBLE_EQ(inv.amount("stone"), 200.0);
+}
+
+TEST_F(InventoryTest, PickupFilterCountsTheStackOnTheCursor) { // (#5637)
+    Inventory inv;
+    inv.pickup.keep("stone", 20);
+    inv.pickUp("stone", 8);
+    const InvSlot hand{ "stone", 1000 };
+    inv.onHand = &hand;
+    inv.pickUp("stone", 30);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0); // 10 held + 10 in the grid
+    for (int i = 0; i < 100; ++i) inv.pickUpFractional("stone", 0.4f);
+    EXPECT_DOUBLE_EQ(inv.amount("stone"), 10.0);
+    inv.pickUp("iron_ore", 5);
+    EXPECT_DOUBLE_EQ(inv.amount("iron_ore"), 5.0);
 }
 
 TEST_F(InventoryTest, OverflowReturnsWhatDidNotFit) {

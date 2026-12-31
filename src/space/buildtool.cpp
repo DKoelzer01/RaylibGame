@@ -1251,7 +1251,7 @@ void BuildTool_Draw3D(Scene& world) {
     };
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(aim.part, fp);
-    if (Blueprint_Active()) Blueprint_DrawGhost(body, *frame, aim.part.origin, true, world.renderOrigin); // the whole blueprint instead of one part
+    if (Blueprint_Active()) Blueprint_DrawGhost(body, *frame, aim.part.origin, Blueprint_Fits(*frame, *Blueprint_Active(), aim.part.origin), world.renderOrigin); // the whole blueprint instead of one part
     else ghost(*frame, fp, aim.canPlace ? Fade(Ui().good, 0.28f) : Fade(Ui().bad, 0.30f), aim.canPlace ? Ui().good : Ui().bad, !aim.canPlace, aim.isFree ? &aim.free : nullptr);
     if (aim.removePlot && aim.removePart >= 0) {
         Plot::Footprint(aim.removePlot->parts[aim.removePart], fp);

@@ -38,6 +38,7 @@ out vec2 fragTexCoord2;
 out vec4 fragColor;
 out vec3 fragNormal;       // world space
 out vec3 fragTexPos;       // body-aligned texturing position (wrapped): textures stay attached to a
+out vec3 fragTexPosFar;    // (#5718) the unfolded position (vertexPosition + texOrigin): the coarse layer
 out vec3 fragLocalNormal;  // moving/spinning body and don't swim when the floating origin shifts
 out vec3 fragChunkPos;     // chunk-local position (overlap clipping)
 centroid out float fragSky;  // 1 = open to the sky, 0 = buried (scales sunlight). Centroid (#402): with MSAA, samples past a triangle edge
@@ -146,6 +147,7 @@ void main()
     // (#5241) texOrigin is wrapped at the long period; fold it back to the short texture repeat here so
     // fragTexPos keeps today's precision and look. fragMacro below uses the long one.
     fragTexPos = vertexPosition + mod(texOrigin, texScale > 1e-4 ? 1.0 / texScale : 20.0);
+    fragTexPosFar = vertexPosition + texOrigin; // (#5718) unfolded: tpFar's whole-repeat factor makes it seamless
     fragChunkPos = vertexPosition;
     fragSky = tng.w;
     fragOcclusion = vertexOcclusion;

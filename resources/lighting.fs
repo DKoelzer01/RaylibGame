@@ -6,6 +6,7 @@ in vec2 fragTexCoord2;   // chunks: material weights 6-7 (grass, snow)
 in vec4 fragColor;
 in vec3 fragNormal;     // world space
 in vec3 fragTexPos;     // body-aligned, wrapped to the texture repeat (texturing)
+in vec3 fragTexPosFar;  // (#5718) unfolded position for the coarse layer (whole repeats over the wrap period)
 in vec3 fragLocalNormal;
 in vec3 fragChunkPos;   // chunk-local (overlap clipping)
 centroid in float fragSky;       // 1 = open to the sky, 0 = buried (caves, deep pits); centroid: #402
@@ -42,6 +43,7 @@ flat in float fragLodFade;   // #243: 0 none; (0, 1) fading in; (-1, 0) fading o
 flat in uint fragMatIds;       // #480 (arena): the triangle's three material ids, 8 bits each (fragColor.xyz: their barycentrics)
 uniform mat4 matModel;          // body-local -> world (DrawMesh, or the arena flush: all chunks of a body share the rotation)
 uniform float texScale;            // world units -> texture repeats
+uniform float texFarFactor;        // (#5718) tpFar's scale: whole repeats over the long wrap period
 uniform float time;                // s (the game clock mod kSinClockPeriod; #1591: the lava crust's pulse)
 uniform int arenaDraw;             // 1: a terrain arena multi-draw (lighting.vs; #480: the triangle's palette slots)
 
@@ -266,7 +268,7 @@ void main()
     // (#1610 item 4) Past farCheapFrom (m; 0 off; the Low/Medium presets set 150, #1924): one fetch per material (the
     // dominant axis) and one blend-noise octave.
     bool cheapFar = farCheapFrom > 0.0 && length(viewPos - fragPosition) > farCheapFrom;
-    Triplanar tpFar = makeTriplanar(fragTexPos * 0.21 + vec3(17.3, 5.1, 9.7), localNormal);
+    Triplanar tpFar = makeTriplanar(fragTexPosFar * texFarFactor + vec3(17.3, 5.1, 9.7), localNormal);
 
     // The base rock / roughness maps feed the asteroid and fantasy palettes; the planet palette takes
     // its colours from the texture layers instead, so it skips these six fetches.

@@ -2121,6 +2121,11 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
   precision.
 
+## Colour blindness: shape cues for everyone, Blue-yellow retuned (user, 2026-12-21, #1017)
+- A + C. A: shapes for every player, colours unchanged (a cross on a blueprint that can't go there, minimap marks by
+  creature kind, a dashed impact path on the flight map, rarity pips, a shadow under the bar labels). C: retune only the
+  Blue-yellow choice (colours and the wild dot). B (blue/orange for everyone) is rejected.
+
 ## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
 - The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
   "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap
@@ -2643,6 +2648,21 @@ The user saw the pictures and clips and answered seven questions.
   the retention that exists, not by a second set of rules.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+
+## Sounds: synth for now, recorded effects wanted (user, 2026-12-31, 14:51 CST, #1003, #6722)
+
+- On the eight listening clips of the v2 mixer: "I am fine with them being synth for now, but I would ideally like proper sound effects, possibly from
+  an online source." The Planner reads this as the listening verdict for making v2 the default.
+- Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
+- Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
+  user's OK first; the user hears synth and recording back to back before the first batch is merged.
+
+## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
+
+- User: "Go with recommended", on two questions:
+  - Every job costs a fixed amount of grid mana; a strong ley grid makes the work faster, not cheaper.
+  - One frame type per job (for example crushing, moving items); stone, wood and crystal are its tiers.
+- Planner's order, not a user ruling: familiars haul first, farming is the next slice.
 
 ## Rock detail up to 0.5 m is worked out in the game (user, 2026-12-31, 14:22 CST, #2516)
 

@@ -26,6 +26,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::RiftRequest: return { 2, 4 };    // (#3859: E at a rift end)
         case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
+        case NetMsg::Recruit: return { 2, 4 };        // (#5576: an E press at a survivor)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
         case NetMsg::AssembleRequest: return { 4, 10 }; // (#5589: an Assemble click)
