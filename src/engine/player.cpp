@@ -1,7 +1,5 @@
-#define private public // tests below read groundContact; access specifiers only, in this translation unit
 #include "camera.h" // gFlyGravityUp (#232)
 #include "player.h"
-#undef private
 #include <chrono>
 #include "world.h"
 #include "playerinput.h"
@@ -81,7 +79,8 @@ static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
 static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nearest, Vector3 at, Vector3 nearestFrameVel) {
     return Vector3Subtract(other.surfaceVelocity(at), Vector3Subtract(nearest.surfaceVelocity(at), nearestFrameVel));
 }
-static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet, Vector3 up) { (void)up; return from.surfaceVelocity(feet); }
+static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet) { return from.surfaceVelocity(feet); }
+void Player::groundAnchorForTest(Planetoid& body) { grounded = true; groundBody = &body; groundId = body.id; groundLocal = body.toLocalD(position); groundRotPrev = body.rotationQuat(); lastEndPosition = position; }
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
     if (!FeltIsRelative(feet, nearest)) return g;
@@ -711,7 +710,7 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
     }
     if (wasGrounded && !grounded && !fxActive) { // (F2b: lifting off keeps the frame velocity as it is)
         Planetoid* from = (groundBody && Planetoid::find(groundId) == groundBody) ? groundBody : nearest;
-        if (from) velocity = Vector3Add(velocity, LiftOffCarry(*from, feet, up));
+        if (from) velocity = Vector3Add(velocity, LiftOffCarry(*from, feet));
     }
     position = world.renderOrigin + feet;
     jumpBuffer = std::max(0.0f, jumpBuffer - dt);
@@ -1371,9 +1370,9 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
 TEST(PlayerContact, ContraptionLiftOffKeepsOnlyTheVerticalPart) {
     Planetoid b("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f);
     b.contraption = true; b.linearVelocity = {2.0f, 3.0f, 0.0f}; b.spin = {0,0,0};
-    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}), {2,3,0}), 1e-4f);
     b.contraption = false;
-    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}, {0,1,0}), {2,3,0}), 1e-4f);
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}), {2,3,0}), 1e-4f);
 }
 
 TEST(PlayerContact, ContraptionLoadPlotGroundsRider) {
@@ -1394,8 +1393,32 @@ TEST(PlayerContact, ContraptionLoadPlotGroundsRider) {
     Player p; p.nearest = &parentRef; p.up = {0,1,0}; p.velocity = {0,0,0};
     Vector3 feet{0.25f, 0.5f, 0.25f};
     EXPECT_TRUE(p.resolveCollisionsForTest(world, feet));
-    EXPECT_EQ(p.groundContact, &load);
+    EXPECT_EQ(p.groundContactForTest(), &load);
     world.objects.resize(base); // remove the pushed bodies; the shared scene must stay empty
+}
+
+TEST(PlayerContact, GroundedPlayerReanchorsWhenGroundBodyIsDestroyed) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parent = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parent.field = std::make_shared<EmptyField>(100.0f);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    const uint64_t loadId = load.id;
+    Player p;
+    p.position = load.toWorldD(DVec3{0.25, 0.5, 0.25});
+    p.up = {0,1,0}; p.velocity = {0,0,0}; p.nearest = &load;
+    p.groundAnchorForTest(load);
+    world.objects.erase(world.objects.begin() + base + 1); // destroys load
+    ASSERT_EQ(Planetoid::find(loadId), nullptr);
+    p.nearest = &parent;
+    parent.rotation.y += 0.3f;
+    p.update(world, PlayerInput{}, 0.001f);
+    EXPECT_TRUE(p.grounded || Vector3Distance(p.position.toFloat(), parent.toWorldD(DVec3{0.25,0.5,0.25}).toFloat()) < 0.05f);
+    world.objects.resize(base);
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {

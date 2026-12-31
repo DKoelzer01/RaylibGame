@@ -251,6 +251,9 @@ private:
     void CacheNetState(const Scene& world);
 public: CollideCache& cacheForTest() { return collideCache; }
     bool resolveCollisionsForTest(Scene& world, Vector3& feet) { return resolveCollisions(world, feet); }
+    Planetoid* groundContactForTest() const { return groundContact; }
+    Planetoid* groundBodyForTest() const { return groundBody; }
+    void groundAnchorForTest(Planetoid& body); // defined in player.cpp (Planetoid is incomplete here)
 };
 
 extern Player& player;         // the local PlayerSession's (src/space/playersession.h, #313)
