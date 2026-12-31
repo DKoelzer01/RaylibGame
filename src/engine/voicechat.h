@@ -28,4 +28,5 @@ const char* VoiceDevice_DeviceName(int index);
 bool VoiceDevice_Start(); // open the device (installed backend, else miniaudio); idempotent; false when Opus or the open fails
 bool VoiceDevice_Start(int index); // open the selected capture device by index; -1 = default
 void VoiceDevice_Stop();  // close the device; safe when not started
+float VoiceDevice_InputLevel(); // 0..1; consumes the peak, so it decays to zero between frames
 #endif

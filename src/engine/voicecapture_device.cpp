@@ -2,7 +2,11 @@
 #include "voicechat.h"
 #include "voicecodec.h"
 #include <external/miniaudio.h> // raylib 5.5 bundles miniaudio (raudio.c compiles it into libraylib.a); declarations only, no MINIAUDIO_IMPLEMENTATION.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstring>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -12,9 +16,18 @@ const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start ope
 const VoiceDeviceBackend* g_active = nullptr;  // the backend the current Start opened; nullptr = not started
 void* g_state = nullptr;                       // the state open handed out, given back to close
 int g_selectedDevice = -1;                     // -1 = default device
+std::atomic<float> g_peak{0.0f};               // peak raw input level since last read (device thread writes, main thread consumes)
 
 void MaDataCallback(ma_device* device, void* output, const void* input, ma_uint32 frameCount) {
     (void)device; (void)output;
+    // Measure raw input regardless of the mic gate, so the meter moves whenever the device delivers samples.
+    if (input != nullptr && frameCount > 0) {
+        const float* samples = static_cast<const float*>(input);
+        float peak = 0.0f;
+        for (ma_uint32 i = 0; i < frameCount; ++i) peak = std::max(peak, std::fabs(samples[i]));
+        float current = g_peak.load(); // keep only the larger value: a quieter frame must not lower the peak
+        while (peak > current && !g_peak.compare_exchange_weak(current, peak)) {}
+    }
     // Runs on miniaudio's device thread: VoiceCapture_Feed is atomics-only, safe here.
     VoiceCapture_Feed(static_cast<const float*>(input), (int)frameCount);
 }
@@ -143,6 +156,11 @@ void VoiceDevice_Stop() {
     g_active = nullptr;
     g_state = nullptr;
     VoiceCodec_Shutdown();
+}
+
+float VoiceDevice_InputLevel() {
+    // Reading consumes the peak, so the meter decays to zero between frames.
+    return std::clamp(g_peak.exchange(0.0f), 0.0f, 1.0f);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -329,6 +347,23 @@ TEST(VoiceDeviceMiniaudio, CallbackFeedsCore) {
     ma_device dummy;
     MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
     EXPECT_EQ(1, g_sendCount);
+}
+
+TEST(VoiceDevice, InputLevelPeakAndConsume) {
+    VoiceCapture_Reset();
+    VoiceCapture_SetEnabled(false); // gate closed: the meter measures raw input regardless
+    float pcm[kVoiceFrameSamples];
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.5f;
+    ma_device dummy;
+    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
+    EXPECT_FLOAT_EQ(0.5f, VoiceDevice_InputLevel());
+    EXPECT_FLOAT_EQ(0.0f, VoiceDevice_InputLevel()); // consumed: decays to zero between frames
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 1.5f;
+    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
+    EXPECT_FLOAT_EQ(1.0f, VoiceDevice_InputLevel()); // clamped to 1
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.0f;
+    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
+    EXPECT_FLOAT_EQ(0.0f, VoiceDevice_InputLevel());
 }
 
 TEST(VoiceDeviceCodec, FramesEncodeToOpus) {
