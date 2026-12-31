@@ -35,6 +35,7 @@
 #include "survival.h"
 #include "playersession.h"
 #include "hostserver.h"
+#include "ruincache.h" // RuinCache_TakeHostLine: the NetClientChat test below
 #include "cavegas.h"
 #include "explosives.h" // (#4235)
 #include "net.h"
@@ -380,7 +381,12 @@ namespace {
                 return;
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
-            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) { m.text = TextSafe_Sanitize(m.text, TextKind::Chat); c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
+            case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
+                    size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
+                    m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
+                } else m.text = TextSafe_Sanitize(m.text, TextKind::Chat);
+                c.chat.push_back(m); if (c.chat.size() > 64) c.chat.pop_front(); } return; } // (#326)
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
@@ -2097,6 +2103,16 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     deliver(MsgChat{ 0, "The vault door unlocks" });
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "The vault door unlocks");
+    deliver(MsgChat{ 0, "Opened the sealed vault:" }); // a cache result title: the reward lines follow it
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_TRUE(RuinCache_TakeHostLine(c.chat.back().text));
+    deliver(MsgChat{ 0, "  3 iron" });
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "  3 iron"); // the indent survives, so the panel takes it instead of a toast
+    EXPECT_TRUE(RuinCache_TakeHostLine(c.chat.back().text));
+    deliver(MsgChat{ 0, "  a\xE2\x80\xAE" "b" }); // bidi override in an indented host line: removed, indent kept
+    ASSERT_FALSE(c.chat.empty());
+    EXPECT_EQ(c.chat.back().text, "  ab");
 }
 #endif
 
