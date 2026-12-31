@@ -336,7 +336,6 @@ struct Detail2Block {
             S.d.fill(xa, xb, ya, yb, za, zb, S.w * 3 / 2, 25, S.dstep);
             S.z0 = 1; S.z1 = 0; S.u0 = 1; S.u1 = 0; S.v0 = 1; S.v1 = 0;
         }
-        beds43.fill(xa, xb, ya, yb, za * 3, zb * 3, 6000, 43, 1000);
     }
     __attribute__((noinline)) void miss(Size& S, int64_t Z, int64_t u, int64_t v) {
         const int64_t w = S.w, h = S.h;

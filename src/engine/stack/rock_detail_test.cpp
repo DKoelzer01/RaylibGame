@@ -266,6 +266,7 @@ TEST(Stack, RockDetailV2BoxBitEqual) {
     // still bit-equal to the plain rule over a whole 4 m cube at 250 mm.
     Detail2Block ev;
     ev.begin(20000000, 20004000, -3000000, -2996000, -2000, 2000, kGranite, true, true);
+    ev.beds43.fill(20000000, 20004000, -3000000, -2996000, -6000, 6000, 6000, 43, 1000);
     int mismatches = 0;
     for (int z = -2000; z < 2000; z += 250)
         for (int y = 0; y < 4000; y += 250)
@@ -321,6 +322,7 @@ TEST(Stack, RockDetailV2TimePerBrick) {
             Detail2Block ev;
             const int64_t ox = 20000000 + r * 1000, oy = -3000000 + r * 700;
             ev.begin(ox, ox + 4000, oy, oy + 4000, -2000, 2000, kGranite, big, small);
+            if (!big && !small) ev.beds43.fill(ox, ox + 4000, oy, oy + 4000, -6000, 6000, 6000, 43, 1000);
             for (int z = -2000; z < 2000; z += 250)
                 for (int y = 0; y < 4000; y += 250)
                     for (int x = 0; x < 4000; x += 250) {
