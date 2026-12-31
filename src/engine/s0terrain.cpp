@@ -143,6 +143,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         nearEdits = !near.empty();
     }
     std::atomic<int> filled{ 0 };
+    std::vector<char> touchedGrid((size_t)nx * ny, 0); // (#6351) which columns' own probes met an edit
     Rows(ny, js, threads, [&](int j) {
         const RiverNetwork::NaturalScope natural;
         for (int i = 0; i < nx; ++i) {
@@ -190,6 +191,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                     mesh = col.carved = true;
                     bed = search();
                 }
+                touchedGrid[(size_t)j * nx + i] = touched;
                 if (touched) { col.bed = bed; col.top = top; }
             }
             if (!countVoids) continue;
@@ -198,6 +200,30 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                 if (field.densityInColumn(Vector3Scale(d, R + a), R + a, col.elev, 0.0f, nullptr) < ISO_LEVEL) { ++filled; break; }
         }
     });
+    // (#6351) The ring beside an edit: an untouched capped column next to a touched one reads the scan start as its
+    // top, about 4 m under the rock's own top, and water dug beside it runs into the false band. Same rock search as
+    // the edited columns; with no delta of its own, its bed is that top.
+    if (nearEdits)
+        Rows(ny, js, threads, [&](int j) {
+            const RiverNetwork::NaturalScope natural;
+            for (int i = 0; i < nx; ++i) {
+                Col& col = cols[(size_t)j * nx + i];
+                if (!col.capped || touchedGrid[(size_t)j * nx + i]) continue;
+                bool beside = false;
+                for (int dj = -1; dj <= 1 && !beside; ++dj)
+                    for (int di = -1; di <= 1; ++di)
+                        if ((di || dj) && i + di >= 0 && i + di < nx && j + dj >= 0 && j + dj < ny
+                                && touchedGrid[(size_t)(j + dj) * nx + (i + di)]) beside = true;
+                if (!beside) continue;
+                const Vector3 d = out.columnDir(i, j, R);
+                auto rock = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, nullptr) >= ISO_LEVEL; };
+                float over = col.top + 0.5f;
+                while (over < col.elev + 48.0f && rock(over)) over += 0.5f;
+                float under = over - 0.5f;
+                for (int k = 0; k < 8; ++k) { const float m = 0.5f * (under + over); (rock(m) ? under : over) = m; }
+                col.top = col.bed = under;
+            }
+        });
     out.filledColumns += filled;
     if (nz <= 0) {
         float lowest = 1e9f, highest = -1e9f;
@@ -829,9 +855,9 @@ TEST(S0Terrain, AnUndugRockColumnIsUnchanged) {
     for (int k = 0; k < rect.nz; ++k) EXPECT_EQ(with.rock.solid(1, 1, k), without.rock.solid(1, 1, k)) << k;
 }
 
-// (#6351) Count: at dug spots, how far off is the read top of the untouched ring columns (rock over the scan start)?
-// Measurement only: prints per seed, asserts at least one ring column over 1 m off.
-TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
+// (#6351) The ring beside a dig reads the rock's own top, not the scan start: at 200 dug spots per seed, no capped
+// ring column is over 0.5 m off. (Before the cure: 32 over 1 m, worst 5.50 m, 8 with an open layer in the false band.)
+TEST(S0Terrain, RingColumnsBesideADigReadTheTrueTop) {
     for (const uint32_t seed : { 42u, 7u, 1234u }) {
         const PlanetField f(seed, 16000.0f, false);
         const s0terrain::Frame base = s0terrain::FrameAt(Vector3{ 0.0f, 1.0f, 0.0f });
@@ -887,7 +913,7 @@ TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
         }
         printf("6351 seed %u: spots %zu, capped ring columns %d, over 1 m %d, over 0.5 m %d, worst %.2f m, open false band %d\n",
                seed, spots.size(), capped, over1, over05, (double)worst, openBand);
-        EXPECT_GE(over1, 1) << "seed " << seed << ": no ring column over 1 m off";
+        EXPECT_EQ(over05, 0) << "seed " << seed << ": " << over05 << " ring columns over 0.5 m off, worst " << worst << " m";
     }
 }
 
