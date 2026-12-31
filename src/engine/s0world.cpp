@@ -1,5 +1,6 @@
 #include "s0world.h"
 #include "diag6504time.h"
+#include "swe3d_cgate.h"
 #include "rotationsources.h"
 #include "envflag.h"
 #include "fluid.h"
@@ -289,7 +290,12 @@ struct World::Sim {
         if (site->window() && !site->overdue()) { D6504T_(spring); spring(); } // only before a tick that runs
         bool did = false;
         { D6504T_(site); did = site->tick(); } // none while overdue
-        if (did) t6504.print((long long)site->window()->tickNo());
+        if (did) {
+            t6504.print((long long)site->window()->tickNo());
+            // (#6504 step 0) outside the timed tick
+            std::printf("D6504Q tick %lld cells %lld boxes %d massErr %lld unconverged %lld rejected %lld\n", (long long)site->window()->tickNo(), (long long)site->window()->cells3(),
+                        site->window()->boxCount(), (long long)site->massErrorUm(), (long long)swe::gCGate.unconverged.load(), (long long)swe::gCGate.rejected.load());
+        }
         stalled |= site->window() && !did;
         ran += did;
     }
@@ -6287,7 +6293,18 @@ TEST(S0World, Diag6504Depth) {
         };
         const Vector3 home = Player(kMid, (float)(kBed + D + 5));
         s0world::Reset();
-        s0world::SetMaker(MakerOf(ground, nullptr, 200));
+        static int capM; // (#6504 step 0) D6504_CAPM: the water cap, as lane 24's 4583617d2
+        capM = std::getenv("D6504_CAPM") ? std::atoi(std::getenv("D6504_CAPM")) : 30;
+        const s0world::Maker base = MakerOf(ground, nullptr, 200);
+        s0world::SetMaker([base](const Planetoid& p, const s0world::Anchor& an) -> s0world::Job {
+            s0world::Job job = base(p, an);
+            if (!job) return job;
+            return [job](s0world::Region& r, std::string& why) {
+                const bool ok = job(r, why);
+                if (ok) r.cfg.capUm = (int64_t)capM * 1000000;
+                return ok;
+            };
+        });
         auto W = [] { return const_cast<s0world::World*>(s0world::Active()); };
         for (int k = 0; k < 4000 && !(s0world::Active() && s0world::Active()->view().now); ++k) {
             s0world::Frame(&a, home, 0.0);
@@ -6302,7 +6319,8 @@ TEST(S0World, Diag6504Depth) {
         step();
         W()->solid = [](const Planetoid&, Vector3 p) { return Vector3Length(p) - kFloor < 4.0f; };
         const double lake = kBed + D;
-        const s0sites::Config cfg;
+        s0sites::Config cfg;
+        cfg.capUm = (int64_t)capM * 1000000;
         const int64_t unconverged0 = swe::gCGate.unconverged.load();
         const auto runStart = std::chrono::steady_clock::now();
         auto wallHit = [&] { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - runStart).count() >= wallSec; };
@@ -6373,13 +6391,14 @@ TEST(S0World, Diag6504Depth) {
                    D, v.room, v.name, (int)tunnel, 0.0, 0.0, (long long)massErrMax, (long long)(swe::gCGate.unconverged.load() - unconverged0), maxCountedUm * 1e-6, (long long)0, (long long)W()->site()->window()->capRefusedEdits(), W()->site()->window()->boxCount());
             fflush(stdout); s0world::Reset(); s0world::SetMaker(nullptr); continue;
         }
+        printf("D6504Q HOLE lake %d room %d cap %lld\n", D, v.room, (long long)(W()->site()->config().capUm / 1000000));
         W()->SetColumns(a, swe::RockOf::Ground, rockOf(true));
         afterHole = true;
         double first5 = -1e9, after5 = -1e9, lastOver = -1, calmFrom = -1, dip = 0, rawAfter = 0, moveEnd = 0, riseEnd = -1e9, keEnd = 0, kePeak = 0;
         int maxOverCols = 0, ticksOver = 0, maxBoxes = 0;
         int64_t maxCells = 0;
         double sec = 0; // the largest column move over the last second
-        constexpr int kN = 1200;
+        const int kN = std::getenv("D6504_N") ? std::atoi(std::getenv("D6504_N")) : 1200;
         for (int f = 1; f <= kN; ++f) {
             step();
             if (wallHit()) { timedOut = true; break; }
