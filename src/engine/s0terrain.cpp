@@ -855,7 +855,7 @@ TEST(S0Terrain, RingColumnsBesideADigKeepTheFalseTop) {
             s0terrain::Frame fr = s0terrain::FrameAt(OffBy(f, base, d, -0.5f, -0.5f));
             const Vector3 col = OffBy(f, fr, fr.up, 0.5f, 0.5f);
             const float elev = f.elevation(col, 0.0f);
-            const auto deltas = Dug(f, fr, col, 1.0f, elev - 3.0f, elev + 1.0f);
+            const auto deltas = Dug(f, fr, col, 0.4f, elev - 3.0f, elev + 1.0f);
             s0terrain::Table t;
             std::string why;
             if (!s0terrain::SampleGround(f, deltas.get(), RectAt(fr, elev), t, &why)) continue;
