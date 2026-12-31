@@ -509,7 +509,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     }
     // Sizes: integer square root of the node's flow, then its own run's thickness caps the height.
     auto isqrt = [](int64_t v) { int64_t x = 0; while ((x + 1) * (x + 1) <= v) ++x; return x; };
-    for (Node& nd_ : r.nodes) if (nd_.flow > 0) {
+    for (auto& nd_ : r.nodes) if (nd_.flow > 0) {
         int32_t width = (int32_t)std::min<int64_t>(30000, 1000 + 174 * isqrt(nd_.flow));
         int32_t height = width * 7 / 10;
         if (nd_.chamber) { width = (int32_t)std::min<int64_t>(30000, (int64_t)width * 3 / 2); height = height * 3 / 2; }
