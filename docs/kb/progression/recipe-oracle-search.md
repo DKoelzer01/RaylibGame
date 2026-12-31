@@ -8,7 +8,7 @@ sources: ["src/space/progression_test.cpp (Offset, DigClay, FindOre)", "src/engi
 paths: [src/space/progression_test.cpp, src/engine/inventory.h]
 confidence: session-claim
 supersedes: []
-verified: "2026-12-10 92d03199 kb-review (unverified: line ranges not re-read)"
+verified: 2026-12-22 591525d9 kbp2-g4
 status: draft
 ---
 `Offset(east, north)` builds a tangent-offset direction from up = normalize(home) and radius = field->radius (t1 =

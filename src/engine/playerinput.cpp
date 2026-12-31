@@ -160,12 +160,14 @@ const char* PlayerInput_KeyName(int code) {
     }
 }
 
-int PlayerInput_PressedCode() {
-    // Esc cancels a rebind (never bound); the first other key or mouse button down this frame.
-    for (int k = KEY_SPACE; k <= KEY_KP_EQUAL; ++k) if (k != KEY_ESCAPE && IsKeyPressed(k)) return k;
-    for (int m = MOUSE_BUTTON_LEFT; m <= MOUSE_BUTTON_BACK; ++m) if (IsMouseButtonPressed(m)) return kMouse + m;
+int PlayerInput_FirstCode(bool (*key)(int), bool (*mouse)(int)) {
+    // Esc cancels a rebind (never bound); the first other key or mouse button down. KEY_KB_MENU is the last key, past
+    // the modifiers (Shift, Ctrl, Alt).
+    for (int k = KEY_SPACE; k <= KEY_KB_MENU; ++k) if (k != KEY_ESCAPE && key(k)) return k;
+    for (int m = MOUSE_BUTTON_LEFT; m <= MOUSE_BUTTON_BACK; ++m) if (mouse(m)) return kMouse + m;
     return -1;
 }
+int PlayerInput_PressedCode() { return PlayerInput_FirstCode(IsKeyPressed, IsMouseButtonPressed); }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#895): a held button that broke something strikes nothing more until pressed again ----
@@ -256,5 +258,17 @@ TEST(HoldLatch, EatingKeepsLmbDeadUntilAReleaseAfterIt) { // (#896) eating consu
     EXPECT_FALSE(l.allows(true)) << "eating stopped, LMB still held from before: still nothing";
     EXPECT_FALSE(l.allows(false));
     EXPECT_TRUE(l.allows(true)) << "pressed again after eating";
+}
+
+TEST(PlayerInputRebind, ModifierKeysCanBeBound) {
+    static int down;
+    const auto key = [](int k) { return k == down; };
+    const auto none = [](int) { return false; };
+    for (int k : { KEY_LEFT_SHIFT, KEY_LEFT_CONTROL, KEY_LEFT_ALT, KEY_RIGHT_SHIFT, KEY_RIGHT_CONTROL, KEY_RIGHT_ALT }) {
+        down = k;
+        EXPECT_EQ(k, PlayerInput_FirstCode(key, none));
+    }
+    down = KEY_ESCAPE;
+    EXPECT_EQ(-1, PlayerInput_FirstCode(key, none));
 }
 #endif

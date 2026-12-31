@@ -8,14 +8,14 @@ sources: [src/engine/factory.cpp:Advance, src/engine/factory.cpp:GrantTicks, src
 paths: [src/engine/factory.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 ce0e85ca kb-batch-11
+verified: 2026-12-22 dbbcdab67 kbp3-g2
 status: reviewed
 ---
-`Factory::Advance(float simDt)` (main thread, each frame) adds `simDt * 20 * speed` to an accumulator and grants whole
-ticks to the sim thread through `GrantTicks(n, cap)`. `Factory::SetSpeed` sets `speed` (scenarios use 10x or 20x).
+`Factory::Advance(float simDt)` (main thread, each sim step) adds `simDt * 20 * speed` to an accumulator and grants whole
+ticks to the sim thread through `GrantTicks(n, cap)`. `Factory::SetSpeed` sets `speed` (scenarios use up to 200x).
 
 - **Normal mode:** the grant is capped at `max(2, 20 * speed / 4)` outstanding ticks, so the sim is at most about 250 ms
-  of game time behind and a slow machine drops ticks instead of queueing them. The sim therefore runs on wall time: the
+  of play behind (5 ticks at 1x, 5 x speed in general) and a slow machine drops ticks instead of queueing them. The sim therefore runs on wall time: the
   number of ticks done at a given frame is not exact.
 - **Lockstep** (`RAYLIBGAME_FACTORY_LOCKSTEP`, see `progression.switch-factory-lockstep`): the grant is uncapped and `Advance` waits (up to 30 s)
   until every granted tick ran, so ticks match frames exactly.

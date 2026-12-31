@@ -7,11 +7,12 @@ topics: ["audio", "main-loop", "testing"]
 sources: ["src/space/main.cpp", "CMakeLists.txt:add_game"]
 paths: ["src/space/main.cpp", "CMakeLists.txt"]
 confidence: code-verified
-verified: 2026-12-13 59939ba6 UI/UX
+supersedes: []
+verified: 2026-12-28 701cb44bc coordinator-24
 status: draft
 ---
 
-All per-frame sound work lives in the frame loop of src/space/main.cpp, after EndDrawing: `Audio_SetListener` (the camera, in global coordinates) and `Audio_SetWorld` run every frame; then the per-system updates — Footsteps_Update, RemoteActionSounds_Update, Soundscape_Update, WaterCaves_Update, MachineSounds_Update, Music_Update, CreatureSounds_Update — each only when `!gHeadless`; `Audio_Update()` closes the block. MachineSounds_Update's stall and done cues are the audio side of the machine-stalled state whose look comes from Factory::StalledParts/UnpoweredParts via MachineLook_Of (machinemodels.cpp).
+All per-frame sound work lives in the frame loop of src/space/main.cpp, after EndDrawing: `Audio_SetListener` (the camera, in global coordinates) and `Audio_SetWorld` run every frame; then the per-system updates — Footsteps_Update, PlayerSounds_Update, RemoteActionSounds_Update, Soundscape_Update, SpaceSound_Engines, WaterCaves_Update, MachineSounds_Update, Music_Update, UiSounds_Update, CreatureSounds_Update — each only when `!gHeadless`; `Audio_Update()` closes the block. MachineSounds_Update's stall and done cues are the audio side of the machine-stalled state whose look comes from Factory::StalledParts/UnpoweredParts via MachineLook_Of (machinemodels.cpp).
 
 Consequences:
 - **Headless runs have no sound updates at all.** --headless (and --host, the bench server) skips every gated call, so a headless scenario sees no step noise, machine cues or music state; a check of sound must run with a window, or check the pure state the updates would have produced.

@@ -1,0 +1,3 @@
+Quest book visited bodies (#1844). The message layout of NetMsg QuestBook is unchanged; its book text gains "quest_body
+<index>" lines. An older client would skip them and show a claim budget of 1. A new value an older peer ignores is a wire
+change (ruling 7551), so this file changes kNetProtocol and mismatched builds are refused at the hello.

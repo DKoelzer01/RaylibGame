@@ -8,7 +8,7 @@ sources: [src/space/research.h, src/space/researchgate.h, resources/data/researc
 paths: [src/space/research.cpp, src/space/research.h, src/space/researchgate.cpp, src/space/researchgate.h, src/space/researchlabs.cpp, resources/data/research.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-22 ce0e85ca kb-batch-11
+verified: 2026-12-22 591525d9 kbp2-g4
 status: reviewed
 ---
 **Nodes** (`resources/data/research.txt`, checked by `Research_Validate`):

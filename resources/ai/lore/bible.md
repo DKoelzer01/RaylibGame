@@ -66,7 +66,7 @@ tag"). Every eval set and the teacher prompt cite this file's id (`lore-v1`).
 | # | Fact | Source |
 |---|---|---|
 | C21 | Faction table: **beast** hostile to player; **lurker** hostile to player and scavenger; **scavenger** hostile to player and lurker, **fears constructs**; **ooze** and **undead** hostile to player and scavenger; **construct** hostile to player, scavenger and lurker. Unstated pairs are neutral. Livestock and wild are neutral. | factions lines 8-16 |
-| C22 | Surface hunters: **thornback** (charges within 12 m, lowers its horns, rams) and **dusk stalker** (hunts after dark within 70 m, keeps 14 m from fires, leaves at dawn, bites). Both are `beast`. | creatures lines 23-28 |
+| C22 | Surface hunters: **thornback** (charges within 12 m, lowers its horns, rams) and **dusk stalker** (hunts after dark within 100 m, keeps 14 m from fires, leaves at dawn, bites). Both are `beast`. | creatures lines 23-28 |
 | C23 | **Tunnel lurker**: blind, hunts by sound, clings to cave ceilings and drops on prey, avoids light, in dry rock caves. | creatures line 35 |
 | C24 | **Cave scavenger**: a humanoid in groups of up to three by cave mouths, carries torches; one throws stones, the others close with blades; retreats when hurt; **steals a dropped pile and runs off with it** (it comes back when the thief falls); hostile to players and lurkers; fears ruin sentinels. It makes sounds (mutter, shout, hurt, death); the data holds no spoken words for it. | creatures lines 37-43 |
 | C25 | **Lost miner** (undead): slow and tough, sleeps in deep tunnels and old mine shafts 40 m+ down until a light comes within 10 m, carries a plank shield and a rusted pick, drawn to light. | creatures lines 44-48 |

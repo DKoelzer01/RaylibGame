@@ -39,12 +39,21 @@ bool PartHasArtOf(const Part& p) {
 
 void Submit(Scene& world, const std::vector<AvatarState>* players) {
     if (art::ArtModels_Poll(GetTime()) > 0) { // a model loaded or reloaded: plots re-mesh without (or with) its cells
+        const auto baked = gPartItemArt; // (#5690) the answers the built sections were meshed with
         gPartArt.fill(-1);
         for (auto& row : gPartItemArt) row.fill(-1);
         Machines_ArtChanged();
+        // (#5690) Only sections whose parts' answer changed: a model that draws no plot part (an animal, an avatar, a
+        // re-export) re-meshed every plot. Every present part is asked, so `baked` holds its answer at the next swap too.
+        const auto changed = [&baked](const Part& p) {
+            if (p.type >= PartType::Count) return false;
+            const bool now = PartHasArtOf(p);
+            const signed char was = baked[(size_t)p.type][p.material];
+            return was >= 0 && now != (was == 1);
+        };
         for (const auto& obj : world.objects)
             if (Planetoid* b = dynamic_cast<Planetoid*>(obj.get()); b && b->plots)
-                for (auto& p : b->plots->plots) p->remeshAll();
+                for (auto& p : b->plots->plots) p->remeshWhere(changed);
     }
     Machines_SubmitArt(world);
     Animals_SubmitArt(world); // (and the humanoid creatures through the avatar's model)

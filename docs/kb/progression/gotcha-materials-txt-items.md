@@ -13,7 +13,7 @@ status: draft
 ---
 `ItemDB::load` (src/engine/inventory.cpp) reads `materials.txt` next to items.txt: one line per material makes its
 family of items with ids `<material>_<form>` (ore, crushed, purified, dust, ingot, plate, wire...). So `copper_ingot` is a
-real item although no line of items.txt names it: do not conclude an id is missing from a grep of items.txt.
+real item although no line of items.txt names it: do not conclude an id is missing from a grep of items.txt. A material gets only the forms its line lists, and an items.txt row with the same id wins over the generated item (use one for a real description or colour, or for an `_ore` of a material without the `ore` form).
 
 recipes.txt (`output count = input count, input count ...`) holds the hand-craft recipes only. A recipe line whose output
 or an input is unknown is DROPPED with a `LOG_WARN("Items", "recipes: unknown item ...")`; nothing fails, so a typo loses

@@ -8,7 +8,7 @@ sources: [src/engine/deposits.h, resources/data/deposits.txt, src/engine/factory
 paths: [src/engine/deposits.cpp, src/engine/factory.cpp, src/engine/caches.cpp, resources/data/deposits.txt, resources/data/cache_openers.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 kb-factcheck-3893
 status: reviewed
 ---
 **Drills** (#2071 (ore drill)). A borehole rig (`borehole_rig`, rotation, 32 m reach), an LV borehole rig (64 m) or a
@@ -25,8 +25,8 @@ middle 250-500 m, deep 500 m+) and size class, and a grade (ore out per unit; `r
   `Factory.TheLvBoreholeRigDrillsOneOreEveryTwoSeconds`; scenarios `factory/drill-deposit`, `factory/borehole-rig`.
 
 **Ruin cache locks** (#2072 (ruin caches)). A sealed cache whose opener is `power` (`cache_openers.txt`:
-`opener <n> <id> power <EU> <cap EU/t> <min V>`) is sent to the factory as a machine; the lock charges from a real cable
-net at up to its cap, at its voltage or more (`Factory::CacheCharged`, `CacheSpend`, `InstallCachePower`). The reward
+`opener <n> <id> power <EU> <cap EU/t> <min V>`) is sent to the factory as a machine; the lock charges from a real power
+net (cables, or a battery bank touching the cache) at up to its cap, at its voltage or more (`Factory::CacheCharged`, `CacheSpend`, `InstallCachePower`). The reward
 roll (`src/engine/caches.h`) is pure and deterministic (seed, cache, kind, band, team progress). Progression owns the
 pool, alternate recipes and the research boost; UI/UX owns the open flow (`src/space/ruincache.*`).
 - Tests: `Factory.ACachesLockChargesAtItsCapAndVoltage`, `Factory.AJoinedClientReadsACachesChargeFromTheHostsView`;

@@ -24,8 +24,8 @@ BeltAdd/BeltRemove needs no new op, and these requests need no layout change** â
 
 **The belt snapshot is different.** `NetWrite(MsgBeltSnapshot)` writes each run's `ConduitKind` as a u8, and its `NetRead`
 (src/engine/netproto.cpp) refuses a kind above `ConduitKind::Tube` (`run.size` outside 1 to 4 is refused too). A new
-conduit kind that can appear in a plot's runs must raise that bound and bump `kNetProtocol` with a line in
-tools/ci/protocol_reservations.txt (`ui-ux.invariant-protocol-bump-reservation`); Tube did so at protocol 117 (#1695).
+conduit kind that can appear in a plot's runs must raise that bound and add a protocol file under
+src/engine/protocol/ (`ui-ux.invariant-protocol-bump-reservation`); Tube did so at protocol 117 (#1695).
 
 Removal carries the id only; cost and refund are material-driven â€” `BeltTool_Cost` / `BeltTool_Item`
 (src/space/belttool.cpp) look the run's material up in `Conduit_Materials()` (an empty material means the

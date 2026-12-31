@@ -4,7 +4,7 @@ title: Which threads exist and what runs on each (main, job pool, factory, audio
 kind: subsystem
 area: core
 topics: [threads, jobs, fluids, audio, factory]
-sources: [src/space/main.cpp:main, src/engine/jobsystem.cpp, src/engine/fluid.cpp, src/engine/fluidkernel.cpp, src/engine/factory.cpp:Lockstep, src/engine/factory.h, src/engine/steamaudio.cpp, src/engine/steamaudio.h, src/engine/audiospatial.h, src/engine/audio.cpp, src/engine/utils/logger.cpp, src/engine/world.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp, src/space/recorder.cpp, "#1671", "#387"]
+sources: [src/space/main.cpp:main, src/engine/jobsystem.cpp, src/engine/fluid.cpp, src/engine/fluidkernel.cpp, src/engine/factory.cpp:Lockstep, src/engine/factory.h, src/engine/steamaudio.cpp, src/engine/steamaudio.h, src/engine/audiospatial.h, src/engine/audio.cpp, src/engine/utils/logger.cpp, src/engine/world.cpp, src/engine/erosion.cpp, src/engine/rivers.cpp, src/space/recorder.cpp, "#1671", "#387", "src/engine/factory.cpp:Tables", "#4878"]
 paths: [src/engine/jobsystem.cpp, src/engine/fluid.cpp, src/engine/factory.cpp, src/engine/steamaudio.cpp, src/engine/utils/logger.cpp]
 confidence: code-verified
 supersedes: []
@@ -46,3 +46,5 @@ client's update (netclient.cpp) and the host's (hostserver.cpp): net handlers ma
 must not be moved to a worker. Only the transport's delivery timing follows the wall clock.
 
 Not checked: the exact locks of each subsystem.
+
+**std::deque is not safe to read while another thread appends:** `operator[]` walks the block map that `push_back` can reallocate, even though the elements do not move. Use fixed-capacity storage, write the element, then publish the count with release and read it with acquire (`Tables` in src/engine/factory.cpp, #4878).

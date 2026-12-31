@@ -226,8 +226,8 @@ bool MpBots_Update(Scene& world) {
         if (Host_OnlinePlayers() == (int)bots.size() - gone || now - phaseT > 20.0) {
             ++onlineChecks; onlineOk += Host_OnlinePlayers() == (int)bots.size() - gone ? 1 : 0;
             for (Bot& b : bots) if (b.gone) {
-                const int st = b.c.states, co = b.c.corrections; const double we = b.c.worstError, le = b.c.lastError, wc = b.c.worstClockError, rf = b.c.rttFloor; // keep the walk's numbers for the report
-                b.c = NetClient{}; b.c.states = st; b.c.corrections = co; b.c.worstError = we; b.c.lastError = le; b.c.worstClockError = wc; b.c.rttFloor = rf;
+                const int st = b.c.states, co = b.c.corrections; const double we = b.c.worstError, le = b.c.lastError, wc = b.c.worstClockError; const NetClockFilter cf = b.c.clockFilter; // keep the walk's numbers for the report
+                b.c = NetClient{}; b.c.states = st; b.c.corrections = co; b.c.worstError = we; b.c.lastError = le; b.c.worstClockError = wc; b.c.clockFilter = cf;
                 b.lastPongs = 0; NetClient_Connect(b.c, Addr(), b.name); b.gone = false; b.joinMs = -2.0;
             }
             phase = 5; phaseT = now;

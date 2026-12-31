@@ -11,8 +11,8 @@ supersedes: []
 verified: 2026-12-22 1b75574b fact-check
 status: reviewed
 ---
-**Rule:** a new part type goes directly before `PartType::Count` and takes a new `kNetProtocol` number (83 the shrine,
-88 the hatch).
+**Rule:** a new part type goes directly before `PartType::Count` and adds a protocol file under
+`src/engine/protocol/` (`core.versioned-numbers`).
 
 **What depends on the order:**
 - The network: `NetPart::type` is a `uint8_t` holding the enum number (`ToNet` / `ToPart` in hostserver.cpp,

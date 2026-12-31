@@ -33,9 +33,9 @@ int RotationPlot_OrientFor(Int3 to);
 // The part of that type and orientation whose footprint starts at `cell` (Plot::Footprint turns about the origin corner, so
 // a turned one-cell part's origin is not its cell).
 Part RotationPlot_PartAt(PartType t, Int3 cell, int orient);
-// A source whose speed is set from outside the solver: water wheels and windmills (rotationsources.*), steam engines and motors
-// (#1271 L3: the factory, from their boiler's steam and the EU they get).
-inline bool RotationPlot_FedSource(PartType t) { return t == PartType::WaterWheel || t == PartType::Windmill || t == PartType::SteamEngine || t == PartType::Motor; }
+// A source whose speed is set from outside the solver: water wheels and windmills (rotationsources.*), steam engines, steam
+// turbines and motors (#1271 L3, #5966: the factory, from their boiler's steam and the EU they get).
+inline bool RotationPlot_FedSource(PartType t) { return t == PartType::WaterWheel || t == PartType::Windmill || t == PartType::SteamEngine || t == PartType::SteamTurbine || t == PartType::Motor; }
 constexpr int kCrankHoldTicks = 6; // a crank turns this long (0.3 s) after the last "held" from the player
 
 struct RotationPlot {
@@ -46,6 +46,7 @@ struct RotationPlot {
     Rotation::Result res;
     std::vector<int> crankTicks;                 // per part: ticks left turning (hand cranks)
     std::vector<int> sourceRpm;                  // (#1270) per part: water wheels and windmills, as last sampled (signed RPM)
+    std::vector<int> sourceSu;                   // (#6008) per part: a water wheel's least capacity, SU, as last sampled
     // (#4873) Per layout net: running consumers on it (kept as SetRunning flips flags), so NetHasLoad is one lookup. The solve
     // is a pure function of the nodes' sourceRpm and running flags (the rest is fixed by the layout), so Step re-solves only
     // when one of them changed since the last solve (or Set rebuilt the layout); res then already holds the answer.
@@ -57,7 +58,7 @@ struct RotationPlot {
     // A new layout: rebuilds the graph; cranks still held keep turning.
     void Set(std::vector<RotationPartMsg> msgs);
     void Hold(int part);                         // a player turns this crank (for kCrankHoldTicks)
-    void SetSourceRpm(int part, int rpm);        // (#1270) a water wheel's or windmill's speed now (from rotationsources.*)
+    void SetSourceRpm(int part, int rpm, int leastSu = 0); // (#1270) a water wheel's or windmill's speed now (from rotationsources.*)
     void SetRunning(int part, bool running);     // a consumer has a recipe this tick (only running ones load the net)
     bool NetHasLoad(int part) const;             // (#1271 L3) a running consumer on this part's network (whatever it turns at now)
     void Step(int dt);                           // dt ticks: cranks count down, then one solve
@@ -66,7 +67,12 @@ struct RotationPlot {
     Rotation::Status StatusOf(int part) const;
     const Rotation::NetResult* NetOf(int part) const;
     int ProgressPermille(int part) const;        // a consumer's work rate this tick (permille of its rated speed)
-    uint64_t Hash() const;                       // speeds, statuses and crank state (the determinism test)
+    // (#5975) The work rate each of `loading` would have, all of them loading the shaft, from sources that need nothing
+    // (water wheels and windmills, as last sampled) and the `fed` steam engines and turbines (part, rpm): motors and cranks give
+    // nothing. Dynamos and alternators load only if listed. Changes no state.
+    std::vector<int> FreeSourcePermille(const std::vector<int>& loading, const std::vector<std::pair<int, int>>& fed = {}) const;
+    int NetId(int part) const;                   // its rotation network's index (-1 if unknown)
+    uint64_t Hash() const;                      // speeds, statuses and crank state (the determinism test)
 };
 
 #endif

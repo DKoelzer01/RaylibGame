@@ -70,6 +70,20 @@ struct PipeTankNetTick {
 // causes. Returns the ml the pump intakes credited.
 int64_t PipeTankNet_ExchangeTick(PipeTank& tank, int fluid, int64_t& residue, const PipeTankNetTick& tick, PipeTankLedger* ledger = nullptr);
 
+// One 0.5 s pass of a network through its tank (#3682): intake, pours and draws as whole numbers, so the world fill units
+// taken equal the units poured + the litres drawn + what the tank keeps, exactly. Water only (kind 0).
+// Draws: tanks take whole litres, split by room, from their share (by sink count; all of it without outlets). Pours: every
+// whole fill unit left, split evenly, the first outlets one more. The tank keeps the rest (under a litre per tank plus a
+// unit). Capacity does not limit a pass's throughput.
+struct PipeTankPass {
+    std::vector<int> drawLitres;      // one per room
+    std::vector<int64_t> outletUnits; // one per outlet
+};
+PipeTankPass PipeTankNet_RunPass(PipeTank& tank, int64_t& residue, int64_t intakeUnits, const std::vector<int>& roomLitres,
+                                 int outlets, PipeTankLedger* ledger = nullptr);
+// Fill units still wanted to top up tanks alone (no outlets): the room, less what the tank already holds, rounded up.
+int64_t PipeTankNet_UnitsForRoom(const PipeTank& tank, int64_t residue, int64_t roomLitres);
+
 // Rebuild after a layout change: each old network's fluid and amount carry to the new networks holding its members; one
 // spanning several splits by member-count weights (PipeTank_Split, destinations ascending), zero drift. Capacities
 // recompute from the members; merged amounts sum; an old network with all members removed carries nothing. The caller must

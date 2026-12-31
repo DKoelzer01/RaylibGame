@@ -8,14 +8,14 @@ sources: [src/space/research.h, src/space/researchgate.h, src/space/machineact.h
 paths: [src/space/research.cpp, src/space/researchgate.cpp, src/space/machineact.cpp, src/space/alchemy.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 591525d98 kb-factcheck-3893
 status: reviewed
 ---
 All under `src/space/` (the game). Only the header comments were read for most of these.
 
 | file | holds |
 |---|---|
-| `machineact.*` | every player action on a machine: direct in single player, a `MachineAction` request when joined. The UI calls these, not `Factory::Insert` and friends. Codes include `kMachineActOpenCache` 13, `kMachineActChooseAlt` 14, `kMachineActAssemblerMode` 15, `kMachineActPickRecipe` 16, `kMachineActPhial` 17, `kMachineActToggleHatch` 18 |
+| `machineact.*` | player actions on a machine: direct in single player, a request when joined (`MachineAction`; anvil strikes and forge strokes go through `gForgeRequest`). The UI uses these, not `Factory::Insert` and friends. Codes include `kMachineActOpenCache` 13, `kMachineActChooseAlt` 14, `kMachineActAssemblerMode` 15, `kMachineActPickRecipe` 16, `kMachineActPhial` 17, `kMachineActToggleHatch` 18 |
 | `research.*` | nodes, `ResearchState`, queue, team state |
 | `researchgate.*` | the gate, milestones, tome gating, tier gate |
 | `researchlabs.*` | labs driving the queue |
