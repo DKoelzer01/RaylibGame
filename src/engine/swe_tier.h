@@ -139,6 +139,7 @@ struct TierConfig {
     int tileSize = 16;            // columns per tile edge (the 2D sleep tile)
     int cellMm = 1000;            // column size
     int halo = 1;                 // tiles round a triggering tile that promote with it
+    int margin = 1;               // (#6588) the same round an edit's tiles and a roof-only (G1) tile
     int windowTicks = 120;        // W: demote after W steady ticks, never within W of promoting
     int eventDelayTicks = 4;      // E1: apply at receipt + this
     int maxPromotePerTick = 16;   // queued G/K tiles promoted per tick

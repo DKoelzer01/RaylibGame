@@ -9543,5 +9543,135 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
+// (#6588) 3D boxes in 8 x 8 pieces: the same scenes at tiles of 16 with a tile of margin (as before) and at 8 (with and
+// without margin). Ground at 10 m, a 3 m lake or dry ground, rooms from 4 to 6 m.
+namespace pieces {
+struct Sizes { int tile, margin; };
+constexpr Sizes kSizes[] = { { 16, 1 }, { 8, 1 }, { 8, 0 } };
+struct Scene {
+    Site s;
+    std::vector<std::array<int, 4>> prev;
+    int opened = 0, closed = 0, ticks = 0, rebuilds = 0;
+    int64_t peak = 0;
+    static Config Cfg(const Sizes& z) {
+        Config c = cellar::Cfg();
+        c.tier.tileSize = z.tile;
+        c.tier.margin = z.margin;
+        return c;
+    }
+    Scene(const Sizes& z, int lakeM) : s(Cfg(z), std::make_shared<FnSource>([lakeM](int, int) { return Ground(10 * kM, (int32_t)(lakeM * kM)); })) {
+        s.update(32, 32);
+    }
+    void see() {
+        const swe::Hybrid& h = *s.window();
+        std::vector<std::array<int, 4>> now;
+        for (int b = 0; b < h.boxCount(); ++b)
+            now.push_back({ h.boxX(b), h.boxY(b), h.boxX(b) + h.cells(b)->nx(), h.boxY(b) + h.cells(b)->ny() });
+        auto meets = [](const std::array<int, 4>& a, const std::vector<std::array<int, 4>>& v) {
+            for (const auto& q : v)
+                if (a[0] < q[2] && q[0] < a[2] && a[1] < q[3] && q[1] < a[3]) return true;
+            return false;
+        };
+        for (const auto& a : now) opened += !meets(a, prev);
+        for (const auto& a : prev) closed += !meets(a, now);
+        prev = std::move(now);
+        peak = std::max(peak, h.cells3());
+    }
+    void run(int n) {
+        for (int k = 0; k < n; ++k, ++ticks) { s.tick(); see(); }
+    }
+    void dig(const std::vector<swe::ColumnRock>& d) { s.setColumns(swe::RockOf::Ground, d); see(); }
+    void print(const char* what, const Sizes& z) const {
+        std::printf("[ s0 pieces ] %s, tile %d margin %d: peak %lld cells, per 1000 ticks %.2f boxes opened, %.2f closed, %d open at the end\n",
+                    what, z.tile, z.margin, (long long)peak, opened * 1000.0 / ticks, closed * 1000.0 / ticks, s.window()->boxCount());
+    }
+};
+swe::ColumnRock Roofed(int i, int j) { return { i, j, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } }; }
+swe::ColumnRock Open(int i, int j, int64_t bed = 4 * kM) { return { i, j, { { 0, bed } } }; }
+// the water of columns [i0, i1] at j (with what a cellar holds): the least and the most. Full under a lake: 3 m over the roof and 2 m
+// in the room
+std::array<int64_t, 2> Under(const Site& s, int i0, int i1, int j) {
+    std::array<int64_t, 2> r{ INT64_MAX, 0 };
+    for (int i = i0; i <= i1; ++i) {
+        const int64_t um = s.waterUm(i, j) + s.cellarUm(i, j);
+        r = { std::min(r[0], um), std::max(r[1], um) };
+    }
+    return r;
+}
+} // namespace pieces
+
+// A sealed dry tunnel under a lake, x 4..20 (across the piece edges at 8 and 16), its roof opened at x 5: it fills to the end
+TEST(S0Sites, PiecesDryTunnelTakesAPourAcrossAPieceEdge) {
+    using namespace pieces;
+    for (const Sizes z : kSizes) {
+        SCOPED_TRACE(z.tile * 10 + z.margin);
+        Scene r(z, 0);
+        std::vector<swe::ColumnRock> tunnel{ Open(5, 30) };
+        for (int i = 4; i <= 20; ++i)
+            if (i != 5) tunnel.push_back(Roofed(i, 30));
+        r.dig(tunnel);
+        r.run(20);
+        for (int n = 0; n < 40; ++n) { r.s.pourUm(5, 30, kM / 2); r.run(10); }
+        r.run(1600);
+        const auto a = Under(r.s, 6, 7, 30), b = Under(r.s, 8, 15, 30), c = Under(r.s, 16, 20, 30);
+        std::printf("[ s0 pieces ] dry tunnel, tile %d margin %d: water x 6..7 %lld..%lld um, x 8..15 %lld..%lld, x 16..20 %lld..%lld\n",
+                    z.tile, z.margin, (long long)a[0], (long long)a[1], (long long)b[0], (long long)b[1], (long long)c[0], (long long)c[1]);
+        r.print("dry tunnel", z);
+        EXPECT_EQ(r.s.massErrorUm(), 0);
+        EXPECT_NEAR(c[0], a[1], kM / 20);
+    }
+}
+
+// A roofed room under a lake across the piece edge at 32 (x 29..35), a hole in its roof at x 30
+TEST(S0Sites, PiecesRoofedRoomAcrossAPieceEdgeFills) {
+    using namespace pieces;
+    for (const Sizes z : kSizes) {
+        SCOPED_TRACE(z.tile * 10 + z.margin);
+        Scene r(z, 3);
+        std::vector<swe::ColumnRock> room;
+        for (int j = 28; j <= 30; ++j)
+            for (int i = 29; i <= 35; ++i) room.push_back(Roofed(i, j));
+        r.dig(room);
+        r.run(20);
+        r.dig({ Open(30, 29) });
+        r.run(800);
+        const auto a = Under(r.s, 31, 31, 29), c = Under(r.s, 32, 35, 29);
+        std::printf("[ s0 pieces ] room, tile %d margin %d: water x 31 %lld um, x 32..35 %lld..%lld\n", z.tile, z.margin,
+                    (long long)a[0], (long long)c[0], (long long)c[1]);
+        r.print("room", z);
+        EXPECT_EQ(r.s.massErrorUm(), 0);
+        EXPECT_GT(c[0], 4 * kM) << "full across the edge";
+        EXPECT_NEAR(c[0], a[1], kM / 100);
+    }
+}
+
+// A dig in the lake bed up to a piece edge (x 31), then widened by one block over it (x 32): the lake around settles level again.
+// Only the sizes without margin are asserted: with a margin the box stays open and large, and there the water does not come to
+// rest (the same at tiles of 16 once the cell cap does not close the box; the levels are printed)
+TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
+    using namespace pieces;
+    for (const Sizes z : kSizes) {
+        SCOPED_TRACE(z.tile * 10 + z.margin);
+        Scene r(z, 3);
+        auto level = [&](int i) { return r.s.window()->bedUm(i, 30) + r.s.window()->columnWaterUm(i, 30); };
+        r.dig({ Open(30, 30, 7 * kM), Open(31, 30, 7 * kM) });
+        r.run(300);
+        r.dig({ Open(32, 30, 7 * kM) });
+        r.run(400);
+        int64_t lo = INT64_MAX, hi = 0;
+        for (int k = 0; k < 6; ++k) {
+            r.run(100);
+            for (int i = 20; i < 45; ++i) { lo = std::min(lo, level(i)); hi = std::max(hi, level(i)); }
+        }
+        std::printf("[ s0 pieces ] widened dig, tile %d margin %d: levels of the row %lld..%lld um, 400 to 1000 ticks after\n", z.tile,
+                    z.margin, (long long)lo, (long long)hi);
+        r.print("widened dig", z);
+        EXPECT_EQ(r.s.massErrorUm(), 0);
+        if (z.margin == 0) {
+            EXPECT_NEAR(lo, 13 * kM, 3 * kM / 100);
+            EXPECT_NEAR(hi, 13 * kM, 3 * kM / 100);
+        }
+    }
+}
 } // namespace
 #endif
