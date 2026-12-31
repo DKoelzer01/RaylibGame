@@ -335,7 +335,7 @@ void LoadRecipes() {
             r.out.push_back({ out, f.outCount });
             bool ok = true;
             for (const auto& [name, n] : f.inputs) { const int id = tables.item(name); ok = ok && id >= 0; r.in.push_back({ id, n }); }
-            if (!ok) continue;
+            if (!ok) { LOG_WARN("Factory", "forms.txt:%d: form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str()); continue; }
             r.ticks = std::max(1, f.ticks);
             r.eu = std::max(0, f.eu);
             tables.recipes.push_back(r);

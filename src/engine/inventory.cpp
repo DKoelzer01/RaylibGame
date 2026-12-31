@@ -194,6 +194,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
             bool valid = true;
             for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
             if (valid) { recipeList.push_back(r); made.insert(r.output); }
+            else LOG_WARN("Items", "forms.txt:%d: hand form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str());
         }
     }
     // Placeable parts (machines, conveyors, cables, rocket parts) are blocks: stacks of 256. Not the parts only the world
