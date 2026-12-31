@@ -212,13 +212,6 @@ SCENARIO("visual/s0-fall-look") {
                 const int i = sh.lipColumn[k].first, j = sh.lipColumn[k].second;
                 printf("  lip col %zu i %d j %d\n", k, i, j);
             }
-            const int i0 = sh.lipColumn[0].first, j0 = sh.lipColumn[0].second;
-            for (int j = std::max(0, j0 - 5); j < std::min(sn.ny, j0 + (sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.faces + 5 : 6)); ++j) {
-                printf("  row j %d:", j);
-                for (int i = std::max(0, i0 - 5); i < std::min(sn.nx, i0 + (sh.face == s0snap::kWest || sh.face == s0snap::kEast ? 6 : sh.faces + 5)); ++i)
-                    printf(" [%d %.2f/%.2f]", i, sn.at(i, j).surfM, sn.at(i, j).depthM);
-                printf("\n");
-            }
         }
         fflush(stdout);
         return true;
