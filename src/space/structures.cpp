@@ -3222,7 +3222,8 @@ std::vector<StructurePlanResult> Structures_TestPlans(Scene& world, Planetoid& b
 // out: eye, target (body-local). Returns the dip in metres.
 float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLocal, const char* culture, const char* building, const char* size, int slot, Vector3& eye, Vector3& target) {
     Ensure();
-    PlanetField* pf = body.field.get();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf) return -1.0f;
     static std::vector<Set> keep;
     Set pool; pool.name = "Footing capture"; pool.kind = "foottest"; pool.pool = "ruin";
     SiteBrief brief; brief.building = building; brief.culture = culture; brief.size = size; brief.storeys = 1;
