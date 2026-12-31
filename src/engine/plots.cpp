@@ -3340,7 +3340,7 @@ TEST(PlotSetFrame, FacingSurvivesSaveLoadAndOldSavesLoadCardinal) {
 
 // (#6352) A plot turned 8e-4 rad off cardinal (below the old 1e-3 FrameIsCardinal tolerance) at an origin that needs more
 // than 4 decimals: frame, origin and part corners stay bit-identical over two save/loads, both as the world save writes
-// them and as the join snapshot does (netclient.cpp Plots_Blob: no founded mark, blank).
+// them and as the join snapshot does (netclient.cpp Plots_Blob: founded mark, blank).
 TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
     for (const bool join : { false, true }) {
         SCOPED_TRACE(join ? "join snapshot" : "world save");
@@ -3369,7 +3369,7 @@ TEST(PlotSetFrame, NearCardinalPlotIsBitExactOverTwoSaveLoads) {
         for (PlotSet& to : loaded) {
             FILE* f = UnitTest::ScratchFile();
             ASSERT_NE(f, nullptr);
-            from->save(f, 0, !join, join);
+            from->save(f, 0, true, join);
             rewind(f);
             ASSERT_TRUE(to.load(f));
             fclose(f);
