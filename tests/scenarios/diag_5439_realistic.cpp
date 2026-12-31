@@ -76,6 +76,7 @@ SCENARIO("diag/5439-realistic") {
             }
             else if (kase == "cell") { targetPlot->place({ PartType::Conveyor, { 2, 0, 1 }, 0 }); Diag5439::ArmFrames(10, "cell"); }
             else Diag5439::ArmFrames(10, "base");
+            c.note(TextFormat("case %s: dirtySections=%d changedCells=%zu", kase.c_str(), targetPlot->dirtySectionCount(), targetPlot->changedCells.size()));
             caseDone = true;
             return true;
         });
