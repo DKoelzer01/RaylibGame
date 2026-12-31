@@ -27,6 +27,7 @@ struct Frame {
     double sceneShadow = 0; // (#6693) shadow cascades inside drawScene
     double sceneObjects = 0; // (#6693) mid+near object draw loops inside drawScene
     double sceneFoliage = 0; // (#6693) drawFoliage loop inside drawScene
+    double sceneTail = 0; // (#6693) drawScene after foliage to the water mark
     double bsSky = 0, bsLoop = 0, bsSplit = 0, bsUpload = 0, bsOther = 0; // (#6693) buildSection phases
     long bsSections = 0, bsCells = 0, bsTris = 0, bsProbes = 0, bsHits = 0; // (#6693) buildSection counts
     std::vector<double> syncPerStep;
@@ -87,6 +88,8 @@ inline void SceneObjectsBegin() { if (active) sceneMark2 = std::chrono::steady_c
 inline void SceneObjectsEnd() { if (active) cur.sceneObjects += msSince(sceneMark2); }
 inline void SceneFoliageBegin() { if (active) sceneMark2 = std::chrono::steady_clock::now(); }
 inline void SceneFoliageEnd() { if (active) cur.sceneFoliage += msSince(sceneMark2); }
+inline void SceneTailBegin() { if (active) sceneMark2 = std::chrono::steady_clock::now(); }
+inline void SceneTailEnd() { if (active) cur.sceneTail += msSince(sceneMark2); }
 inline void DrawSceneBegin() { if (active) sceneMark = std::chrono::steady_clock::now(); }
 inline void DrawSceneEnd() { if (active) { cur.drawScene += msSince(sceneMark); sceneMark = std::chrono::steady_clock::now(); } }
 inline void DrawPostEnd() { if (active) cur.drawPost += msSince(sceneMark); }
@@ -134,8 +137,8 @@ inline void PrintSummary() {
            w, s, fr, fl, rs, d, fu, pd);
     printf("diag5439: longest single buildSection %.2f ms; Sync inner sums: layout/scan %.2f, body-other %.2f, tail %.2f\n",
            longestBuildSectionMs, syncLayoutMs, syncBodyOtherMs, syncTailMs);
-    printf("diag5439 [%s]: worst frame drawScene %.2f (shadow cascades %.2f, object loops %.2f, foliage %.2f), post-drawScene %.2f; buildSection phases: sky probes %.2f, loop(excl. sky) %.2f, glass split %.2f, upload %.2f, other %.2f (sum %.2f vs meshBuild %.2f); sections %ld, cells %ld, triangles %ld, probes %ld (cache hits %ld)\n",
-           runLabel, worst->drawScene, worst->sceneShadow, worst->sceneObjects, worst->sceneFoliage, worst->drawPost, worst->bsSky, worst->bsLoop, worst->bsSplit, worst->bsUpload, worst->bsOther,
+    printf("diag5439 [%s]: worst frame drawScene %.2f (shadow cascades %.2f, object loops %.2f, foliage %.2f, tail-to-water %.2f), post-drawScene %.2f; buildSection phases: sky probes %.2f, loop(excl. sky) %.2f, glass split %.2f, upload %.2f, other %.2f (sum %.2f vs meshBuild %.2f); sections %ld, cells %ld, triangles %ld, probes %ld (cache hits %ld)\n",
+           runLabel, worst->drawScene, worst->sceneShadow, worst->sceneObjects, worst->sceneFoliage, worst->sceneTail, worst->drawPost, worst->bsSky, worst->bsLoop, worst->bsSplit, worst->bsUpload, worst->bsOther,
            worst->bsSky + worst->bsLoop + worst->bsSplit + worst->bsUpload + worst->bsOther, worst->meshBuild,
            worst->bsSections, worst->bsCells, worst->bsTris, worst->bsProbes, worst->bsHits);
     armed = false; done = true;

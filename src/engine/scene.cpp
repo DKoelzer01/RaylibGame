@@ -1489,6 +1489,7 @@ void Scene::drawScene(int gamestate) {
             rlDisableShader();
         }
         GpuTimer_Mark("grass");
+        Diag5439::SceneTailBegin();
         KickGpu();
         // Extra drawing (animals, machine details, particles) gets the frame's lighting: sun shadows and the headlamp
         // binder, sun, ambient and fog (InstanceBatch uses them).
@@ -1587,6 +1588,7 @@ void Scene::drawScene(int gamestate) {
             }
         }
         GpuTimer_Mark("water");
+        Diag5439::SceneTailEnd();
         if (onDraw3D) onDraw3D();
         // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
         static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
