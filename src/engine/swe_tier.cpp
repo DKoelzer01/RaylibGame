@@ -5459,6 +5459,60 @@ TEST(SweHybrid, ADigBesideFallsOverTheCapOpensItsBox) {
     EXPECT_EQ(run(&js16, false), a) << "16 threads against 1";
 }
 
+namespace {
+// (#6640) Timing probe only: per-tick ms of Hybrid::tick, printed, never asserted. Boxes are counted after the
+// timed run; the hash is printed so a run on staging and on the parallel branch can be compared by eye.
+void PrintTickTiming(const char* scene, Hybrid& h, int timedTicks, int minBoxes) {
+    std::vector<double> ms;
+    ms.reserve((size_t)timedTicks);
+    int peakBoxes = h.boxCount();  // boxes can close during the timed run, so judge by the peak, not the final count
+    for (int k = 0; k < timedTicks; ++k) {
+        const auto t0 = std::chrono::steady_clock::now();
+        h.tick();
+        peakBoxes = std::max(peakBoxes, h.boxCount());
+        ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    double sum = 0;
+    for (double v : ms) sum += v;
+    std::vector<double> sorted = ms;
+    std::sort(sorted.begin(), sorted.end());
+    const double p95 = sorted.empty() ? 0.0 : sorted[(size_t)ms.size() * 95 / 100];
+    std::printf("[ swe hybrid timing ] %s: %d ticks, %d boxes, mean %.3f ms, p95 %.3f ms, hash %llu\n", scene,
+                timedTicks, h.boxCount(), ms.empty() ? 0.0 : sum / (double)ms.size(), p95,
+                (unsigned long long)h.stateHashFull());
+    EXPECT_GE(peakBoxes, minBoxes) << scene;
+}
+} // namespace
+
+// (#6640) Timing probe: the fall scene, several 3D boxes, on a 4-thread job pool.
+TEST(SweHybrid, TimingFallScene) {
+    JobSystem js4(4);
+    FallRiver r(&js4);
+    Hybrid& h = *r.h;
+    for (int k = 0; k < 400; ++k) h.tick();
+    ASSERT_GE(h.boxCount(), 2) << "several boxes substepped";
+    PrintTickTiming("fall", h, 200, 2);
+    r.ledgersExact();
+}
+
+// (#6640) Timing probe: two small dig boxes, on a 4-thread job pool.
+TEST(SweHybrid, TimingTwoSmallBoxes) {
+    JobSystem js4(4);
+    TierConfig tc;
+    DigStream s(480, 32, 0.25, { { 56, 16 }, { 232, 16 }, { 424, 16 } }, tc, &js4);
+    Hybrid& h = *s.h;
+    for (int k = 0; k < 1600; ++k) h.tick();
+    s.dig(56, 16);
+    for (int k = 0; k < 200; ++k) s.tick();
+    s.dig(232, 16);
+    for (int k = 0; k < 1800 && h.boxCount() != 2; ++k) s.tick();
+    ASSERT_EQ(h.boxCount(), 2) << "two small boxes";
+    PrintTickTiming("two small boxes", h, 200, 2);
+    EXPECT_EQ(h.worstLedgerUm(), 0);
+    EXPECT_EQ(h.massErrorUm(), 0);
+    EXPECT_EQ(h.seamErrorUm(), 0);
+}
+
 // (#6626) Over the cap, a steady dig box closes last: a third dig needs room, the steady non-dig box (opened by
 // takeUm alone, no event) goes, the dig box opened first and steady longest stays. The cap is the test's own:
 // two boxes fit, three do not. Same hash on 1, 4 and 16 threads.
