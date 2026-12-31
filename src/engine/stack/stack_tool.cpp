@@ -3776,6 +3776,14 @@ TEST(Stack, CarryWetWithoutBank) {
     EXPECT_EQ(f.water[f.at(4, 2)], 2000);
 }
 
+TEST(Stack, CarryWetOnlyOn25mGrid) {
+    // At 5 and 2 m the old rule stays, even with the switch on.
+    EXPECT_TRUE(CarryWetForCell(25, true));
+    EXPECT_FALSE(CarryWetForCell(5, true));
+    EXPECT_FALSE(CarryWetForCell(2, true));
+    EXPECT_FALSE(CarryWetForCell(25, false));
+}
+
 TEST(Stack, CarryWetShoreKeepsLevel) {
     // The first dry node beside wet water still takes the level (the shore needs it),
     // even with its ground above the level.
