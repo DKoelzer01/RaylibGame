@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # (#2516, plan A3, docs/notes/terrain-a3-rock.md section 8) The wall step on cross-sections, 2D only: dry weathering of steep ground
 # with its scree, then the river of set 1, both on rock3d_slice.py's section and with its support code. Standard library only.
-#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures | steps | chute | shade | banks | stripes>
-# chute: the third site, both banks; shade: the depth with f counted from the old face beside it. Both read the true slope.
+#   rock3d_wall.py <folder with the logs> <folder of .fld files> <folder for the pictures | steps | chute | shade | banks | stripes | section>
+# chute: the third site, both banks; shade: the depth with f counted from the old face beside it. Both with scree as section 8 has it (board 16588).
+# section: gorge, metre 0, right, height by height, for rock3d_test.cpp's section run beside it.
 # banks: how much soft bank at the three sites lies near scree's rest slope; stripes: the page's number for even stripes, old and true reading.
 import os
 import struct
@@ -25,7 +26,9 @@ SITES = (('gorge-0-right', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425), 0,
          ('all-shale-120-left', 'alt3.log', 'fall5', (9275, 1600), (9075, 1550), 120, False))
 CHUTE = ('alt4.log', 'fall6', (16525, 18250), (16525, 18175))
 PLACES = (('gorge', 'alt.log', 'gorge3', (8500, 13350), (8450, 13425)), ('bend', 'alt.log', 'bends2', (4000, 11050), (3950, 10925)), ('chute', *CHUTE))
-UNEVEN, REPEATS, LEAST = .15, .20, 20  # the page's limits: m, mean square; share of the unevenness that comes back at one spacing; m of profile, less says nothing
+UNEVEN, REPEATS, LEAST = .15, .20, 20
+NEAR, STRONG = .10, .40  # board 16588: between NEAR and UNEVEN with more than STRONG coming back is "near, look at the picture", never "met"
+# the page's limits: m, mean square; share of the unevenness that comes back at one spacing; m of profile, less says nothing
 LIP, FOOT = (16520, 18250), (16540, 18180)  # both read at the middle of the channel, as in rock3d_test.cpp
 
 
@@ -238,7 +241,7 @@ class Wall(Slice):
 
 
 class Chute(Wall):  # the fall's own attack beside the river's, as rock3d_bricks.h has it; the larger counts
-    def __init__(self, gr, rv, metre, right, part=10):
+    def __init__(self, gr, rv, metre, right, part=1):
         super().__init__(gr, rv, metre, right, part=part)
         self.footlevel = int(gr.level(*FOOT) * 1000)
         self.drop_mm = int(gr.level(*LIP) * 1000) - self.footlevel
@@ -395,9 +398,9 @@ def chute(logs, fields):
 
 
 def shades(logs, fields):
-    print('both steps, true slope; roof depth, m (clear at the lip, m): f from the weathered face | f from the old face')
+    print('both steps; roof depth, m (clear at the lip, m): f from the weathered face | f from the old face')
     for name, log, box, a, b, metre, right in SITES:
-        sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right, part=10)
+        sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right)
         print('%s: %s' % (name, ' | '.join('%.1f (%.1f), upright in hard rock %.1f m' % (*measure(sl, f, 1)[:2], (sl.upright(f, 'hard', True)[:1] or [(0,)])[0][0])
                                            for f in (sl.go(True, True), sl.go(True, True, old=True)))))
         sys.stdout.flush()
@@ -474,16 +477,34 @@ def stripes(logs, fields):
                 for soft in (True, False):
                     u, apart, back, read = uneven(got[soft])
                     print('%-9s %-5s %-10s %-8s: uneven %.3f m, %.2f of it comes back every %.1f m, %.0f m of profile read%s' % (
-                        name, 'right' if right else 'left', reading, 'soft' if soft else 'any rock', u, back, apart, read, ': too little to say' if read < LEAST else '; no limit' if not soft else ': MISSED' if u > UNEVEN and back > REPEATS else ''))
+                        name, 'right' if right else 'left', reading, 'soft' if soft else 'any rock', u, back, apart, read, ': too little to say' if read < LEAST else '; no limit' if not soft else ': MISSED' if u > UNEVEN and back > REPEATS else ': near, look at the picture' if NEAR <= u <= UNEVEN and back > STRONG else ': met'))
                 sys.stdout.flush()
+
+
+def section(logs, fields):  # the one section the 3D port is held against: the first rock on the way out, per height, m from the middle line
+    name, log, box, a, b, metre, right = SITES[0]
+    sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right)
+    print('2D %s: water %.2f, flood %.2f, K P B %d; steep ground %.1f to %.1f m from the middle line' % (name, sl.level / 1000, sl.flood / 1000, sl.power, (sl.foot - sl.mid) / sl.per, (sl.end - sl.mid) / sl.per))
+    got = [sl.go(False, False), sl.go(True, False)]
+    print('2D wall only: roof %.1f m (clear %.1f) | upright in hard rock %.1f, any %.1f m; dry %.2f, broken %.2f, scree lying %.2f, carried %.2f m2' % (
+        *measure(sl, got[1], 1)[:2], *((sl.upright(got[1], w, True)[:1] or [(0,)])[0][0] for w in ('hard', 'any')), sl.dryworn / 4, sl.broke / 4, sum(map(sum, sl.scree)) / 2000, sl.carried / 2000))
+    got.append(sl.go(True, True))
+    print('2D both: roof %.1f m (clear %.1f) | upright in hard rock %.1f, any %.1f m; dry %.2f, river %.2f, broken %.2f, scree lying %.2f, carried %.2f m2' % (
+        *measure(sl, got[2], 1)[:2], *((sl.upright(got[2], w, True)[:1] or [(0,)])[0][0] for w in ('hard', 'any')), sl.dryworn / 4, sl.riverworn / 4, sl.broke / 4, sum(map(sum, sl.scree)) / 2000, sl.carried / 2000))
+    for z in range(sl.row(sl.level), sl.row(sl.high[sl.end])):
+        out = []
+        for f in got:
+            c = next((c for c in range(sl.mid, sl.n) if f[z][c] > 0), None)
+            out.append('none' if c is None else '%.2f' % ((c - sl.mid - f[z][c] / (f[z][c] - f[z][c - 1])) / 2))
+        print('2D z %.1f: %s' % (sl.mm(z) / 1000, ' '.join(out)))
 
 
 def main():
     logs, fields, folder = sys.argv[1:4]
     if folder == 'steps':
         return steps(logs, fields)
-    if folder in ('chute', 'shade', 'banks', 'stripes'):
-        return {'chute': chute, 'shade': shades, 'banks': banks, 'stripes': stripes}[folder](logs, fields)
+    if folder in ('chute', 'shade', 'banks', 'stripes', 'section'):
+        return {'chute': chute, 'shade': shades, 'banks': banks, 'stripes': stripes, 'section': section}[folder](logs, fields)
     os.makedirs(folder, exist_ok=True)
     for name, log, box, a, b, metre, right in SITES:
         sl = Wall(Ground(os.path.join(logs, log), box), River(fields, a, b), metre, right)
