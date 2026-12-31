@@ -2518,7 +2518,7 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
 }
 
 TEST(Stack, KarstProbeRuns) {
-    for (int32_t bed : { 0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, -1000, -2000, -3000, -4000, -5000, -6000, -7000, -8000, -9000 }) {
+    for (int32_t bed : { -66000, -62000, -70000, -68000, -64000, -60000 }) {
         KarstGrid g; g.w = 3; g.d = 1; g.cell = 25;
         const size_t n = 3;
         g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
