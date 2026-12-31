@@ -1,5 +1,6 @@
 // lod/cover-requests (#5668): while a desired node is not ready its parent is requested (and only the parent),
 // each cover is asked for once (no evict and re-request while it is still needed), and a settled view asks for none.
+// The load is an in-game one (F9): no loading screen, so the steps see the terrain stream in.
 // --cache-verts 0: every node no keep set holds is freed at the next sweep.
 #include "scenario.h"
 #include "world.h"
@@ -16,7 +17,7 @@ struct State {
     bool early = false, settling = false;
     int strays = 0, maxFrame = 0;
     long long settledTotal = 0;
-    long readyFrame = -1;
+    long loadFrame = 0, readyFrame = -1;
 } S;
 
 bool Ready(Planetoid& p, const NodeKey& k) {
@@ -32,8 +33,14 @@ SCENARIO("lod/cover-requests") {
     s.record = false;
     s.timeout = 120.0;
 
-    s.step("load", 60.0, [](ScenarioCtx& c) {
-        Planetoid& p = *c.body;
+    s.step("save and load in game", 60.0, [](ScenarioCtx& c) {
+        if (!WorldIdle()) return false;
+        if (!c.check("saved and loaded", SaveWorld(c.world) && LoadWorldSave(c.world), LastLoadError())) c.fail("no load");
+        S.loadFrame = c.frame;
+        return true;
+    });
+    s.step("the terrain streams in", 60.0, [](ScenarioCtx& c) {
+        Planetoid& p = *c.body; // the load made a new body
         const Vector3 cam = p.lodCamLocal;
         S.maxFrame = std::max(S.maxFrame, p.lodCoverLastFrame);
         for (const NodeKey& k : p.lodPendCover) {
@@ -51,7 +58,7 @@ SCENARIO("lod/cover-requests") {
             if (!wanted) ++S.strays; // a cover is the parent of a desired node, never further up
             if (wanted && !ready && !Ready(p, k) && p.requestedVersion.count(k)) S.early = true;
         }
-        bool all = !p.lodDesiredSet.empty();
+        bool all = !p.lodPendDesired.empty();
         for (const NodeKey& k : p.lodPendDesired) all = all && Ready(p, k);
         if (S.readyFrame < 0 && all && !p.lodDirty && WorldIdle()) S.readyFrame = c.frame;
         if (S.readyFrame < 0) return false;
@@ -63,7 +70,7 @@ SCENARIO("lod/cover-requests") {
         c.metric("cover requests", (double)p.lodCoverRequestsTotal);
         c.metric("distinct covers", (double)S.covers.size());
         c.metric("distinct covers within 500 m", (double)S.within500.size());
-        c.metric("frames until the idle world", (double)S.readyFrame, "frames");
+        c.metric("frames from the load to the idle world", (double)(S.readyFrame - S.loadFrame), "frames");
         return true;
     });
     s.step("settled view", 60.0, [](ScenarioCtx& c) {
