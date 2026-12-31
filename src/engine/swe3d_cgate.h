@@ -20,6 +20,14 @@ struct CGate {
     static void adopt(Cells& c, const Cells& o, int di, int dj); // a window rebuild: the face speeds and pieces come along
 };
 bool CGateOn();
+// (#6504) DIAG: RAYLIBGAME_6504_SHADOW=1 steps a copy of the box with the code from before the used-cells change and compares
+struct CGateOrig {
+    static void substep(Cells& c, int64_t dtUs);
+    static void capture(const Cells& c, StateOut& w);
+    static void adopt(Cells& c, const Cells& o, int di, int dj);
+};
+struct CGateShadow { static void substep(Cells& c, int64_t dtUs); };
+bool CGateShadowOn();
 struct CGateTotals { std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 };
     std::atomic<int64_t> openMost{ 0 }, openPpm{ 0 }, films{ 0 }, filmUm{ 0 }, filmSubs{ 0 }, filmDtSubs{ 0 }, filmMmS{ 0 }; std::atomic<int64_t> rejected{ 0 }, mostInRow{ 0 }; // (#6504) box substeps the guard rejected; the longest run of them in one box
     int64_t atTick = -1; int atX = 0, atY = 0; // the window tick and box being stepped, for the guard's log line (-1: no window)

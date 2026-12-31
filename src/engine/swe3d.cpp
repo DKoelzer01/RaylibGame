@@ -318,6 +318,7 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
             }
     led = o.led;
     if (CGateOn()) CGate::adopt(*this, o, di, dj);   // (#6504 2b)
+    if (CGateOn() && CGateShadowOn()) CGateOrig::adopt(*this, o, di, dj);
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
@@ -556,7 +557,7 @@ int Cells::awakeRows() const {
 
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
-    if (CGateOn()) { CGate::substep(*this, dtUs); return; }   // (#6504 2b)
+    if (CGateOn()) { if (CGateShadowOn()) CGateShadow::substep(*this, dtUs); else CGate::substep(*this, dtUs); return; }   // (#6504 2b)
     curDtUs = dtUs;
     // the rows to compute: every awake row and two on each side (see the header)
     const int ny = cfg.ny;

@@ -428,6 +428,53 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     c.simUs += dtUs;
 }
 
+bool CGateShadowOn() {
+    static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SHADOW"); return e && e[0] == '1'; }();
+    return on;
+}
+
+// The old code steps a copy of the box first, then the new code the box itself; everything a later substep or the game reads
+// is compared byte for byte. RAYLIBGAME_6504_SHADOW_BREAK=<n>: one value is changed before the n-th comparison (does it see it?).
+void CGateShadow::substep(Cells& c, int64_t dtUs) {
+    Cells t = c;
+    CGateOrig::substep(t, dtUs);
+    c.gateOrig = t.gateOrig;
+    CGate::substep(c, dtUs);
+    static int64_t compared = 0, differing = 0, bytes = 0;
+    ++compared;
+    static const int64_t breakAt = [] { const char* e = std::getenv("RAYLIBGAME_6504_SHADOW_BREAK"); return e ? std::atoll(e) : 0; }();
+    if (compared == breakAt && !c.f.empty()) t.f[t.f.size() / 2] ^= 1;
+    std::string bad;
+    auto same = [&](const char* name, const auto& a, const auto& b) {
+        const size_t len = a.size() * sizeof(a[0]);
+        bytes += (int64_t)len;
+        if (a.size() != b.size() || (len && std::memcmp(a.data(), b.data(), len) != 0)) bad += std::string(" ") + name;
+    };
+    same("f", t.f, c.f); same("sup", t.sup, c.sup); same("H", t.H, c.H); same("tx", t.tx, c.tx); same("ty", t.ty, c.ty); same("tz", t.tz, c.tz);
+    for (int a = 0; a < 3; ++a) same("p", t.p[a], c.p[a]);
+    same("rowTop", t.rowTop, c.rowTop); same("rowHi", t.rowHi, c.rowHi); same("rowLo", t.rowLo, c.rowLo); same("rowSpeed", t.rowSpeed, c.rowSpeed); same("rowAwake", t.rowAwake, c.rowAwake);
+    auto books = [](const Cells& x) {
+        std::vector<int64_t> v;
+        for (const Cells::External& e : x.exts) v.insert(v.end(), { e.net, e.out, e.total, e.mOut[0], e.mOut[1] });
+        for (const Cells::Port& p : x.ports) v.insert(v.end(), { p.u, p.lastIn });
+        for (const Cells::Source& s : x.sources) v.push_back(s.accMm3Us);
+        v.insert(v.end(), { x.led.ports, x.led.sourced, x.nSub, x.simUs });
+        return v;
+    };
+    same("books", books(t), books(c));
+    std::vector<uint8_t> was, is;
+    { StateOut w{ was }; CGateOrig::capture(t, w); }
+    { StateOut w{ is }; CGate::capture(c, w); }
+    same("solver-arrays", was, is);
+    if (!bad.empty()) {
+        if (++differing <= 20) std::printf("D6504V DIFFERENT at box substep %lld (tick %lld):%s\n", (long long)compared, (long long)gCGate.atTick, bad.c_str());
+    }
+    if (compared % 50 == 0 || compared == 1) {
+        std::printf("D6504V box substeps compared %lld, differing %lld, bytes %lld\n", (long long)compared, (long long)differing, (long long)bytes);
+        std::fflush(stdout);
+    }
+}
+
 void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {
     if (!o.gate) return;
     if (!c.gate) c.gate = Make(c.cfg);

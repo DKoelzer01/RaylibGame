@@ -187,10 +187,13 @@ inline int64_t SnapBedUm(int64_t bedUm, int64_t cellUm) {
 }
 
 struct CGateState;
+struct CGateStateOrig;
 
 class Cells {
     friend struct CGate;                       // (#6504 2b, throwaway) swe3d_cgate.cpp
     std::shared_ptr<CGateState> gate;
+    friend struct CGateOrig; friend struct CGateShadow; // (#6504) the form before the used-cells change, beside it
+    std::shared_ptr<CGateStateOrig> gateOrig;
 public:
     explicit Cells(const Config3& cfg);
     void setJobs(JobSystem* js) { jobs = js; }
