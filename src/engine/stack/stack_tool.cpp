@@ -1863,9 +1863,9 @@ TEST(Stack, KarstOutletAboveEntryGroundOnlyOneZeroPassage) {
     for (auto& c : g.col) { c.karst = 20000; c.seq = 0; c.bed = 0; }
     for (int x = 0; x < 50; ++x) for (int y : {0, 2}) { g.col[y * 50 + x].karst = 0; g.col[y * 50 + x].basalt = 20000; } // body is the middle row only
     const int E = 1 * 50 + 39;
-    g.col[1 * 50 + 1].karst = 0; g.col[1 * 50 + 1].basalt = 20000; // insoluble: sea gets no outlet
+    g.col[1 * 50 + 1].karst = 0; g.col[1 * 50 + 1].basalt = 20000; // insoluble: sea gets no outlet (raises the table by 875 mm)
     g.h[1 * 50 + 0] = 0;
-    g.h[E] = 5900; g.area[E] = 1000;
+    g.h[E] = 6800; g.area[E] = 1000; // table 5750, outlet level 6875 > 6800
     g.lake[1 * 50 + 49] = 5000;
     const KarstResult r = BuildKarst(g);
     ASSERT_EQ(r.entries.size(), 1u);
