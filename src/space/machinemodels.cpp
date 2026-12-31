@@ -1,4 +1,5 @@
 #include "machinemodels.h"
+#include "diag5439.h" // (#6693 diag only)
 #include "artdraw.h"
 #include "artregistry.h"
 #include "belttool.h"
@@ -737,6 +738,7 @@ int Machine_SmokePoints(const Plot& plot, size_t part, Vector3* outBody, int max
 static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
     PlotCache& pc = plotCache[(body.id * 1315423911ull) ^ plot.id];
     if (pc.version != plot.version) {
+        Diag5439::Lap("(submit art: other)"); // (#6693 diag only)
         pc.version = plot.version;
         pc.spots.clear();
         const bool probeOn = PartsProbe_On(); // (#3564) gate on the env flag: Windows test processes read GetTime() ~0 (kb core.gotcha-headless-gettime)
@@ -759,6 +761,7 @@ static const PlotCache& SpotsOf(const Planetoid& body, const Plot& plot) {
             }
             pc.spots.push_back(s);
         }
+        Diag5439::Lap("machine spots rebuild"); // (#6693 diag only)
         if (probeOn) Profiler_Sample("probe:machinemodels spots", (GetTime() - probeSpots0) * 1000.0); // (#3564)
     }
     return pc;

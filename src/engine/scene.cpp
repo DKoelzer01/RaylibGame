@@ -790,8 +790,10 @@ void Scene::drawScene(int gamestate) {
 
     // (#2454) The frame's art models, placed before the shadow pass so they cast shadows (artdraw.h).
     gSunScene = this;
+    Diag5439::Lap("(drawScene prologue)");
     ArtDraw_BeginFrame();
     if (onSubmitModels) onSubmitModels();
+    Diag5439::Lap("(submit art: after spots)");
 
     // --- Shadow pass ---
     // Read the light's matrices back from rlgl inside BeginMode3D so the shader's light matrix is
