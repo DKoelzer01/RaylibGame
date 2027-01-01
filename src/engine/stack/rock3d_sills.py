@@ -125,11 +125,19 @@ def sills(folder, name, places, spans, pond, lake, wet, ground, flood, dry):
                 flat[p] = top
         return flat
 
-    readings = (('levels read as the rule reads them', 2), ('levels at the lowest ground across', 7))
-    was = []
-    for _, a in readings:
-        stored = flood_of(places, flood, a, [p[a] for p in places])
-        was.append({c for c in stored[0] if stored[1](c, stored[0][c]) and dry(c)})
+    # A third reading without the export's own level (ground plus half the weathering cut, which rises and falls by itself): the water
+    # stands one depth over the bed, so only the bed's rises move it. Raising is counted by it too.
+    readings = (('levels read as the rule reads them', 2, [p[2] for p in places]), ('levels at the lowest ground across', 7, [p[7] for p in places]),
+                ('bed plus one water depth', 7, [p[9] + depth[i] if p[9] > 0 else None for i, p in enumerate(places)]))
+
+    def flooded(slot, values):
+        at, under = flood_of(places, flood, slot, values)
+        return {c for c in at if under(c, at[c]) and dry(c)}
+
+    was = [flooded(a, values) for _, a, values in readings]
+    what, a, values = readings[2]
+    now = flooded(a, rising(values))
+    print('R3 %s RAISE the water, %s: %.1f ha more dry land under water than with that level as it stands' % (name, what, len(now - was[2]) * 25 / 1e4))
     channel_of = {p for v in big for p in v}
     for what, allow in (('to a falling bed', 0), ('down to one water depth over the pool', 1)):
         cut = [0] * n
@@ -141,10 +149,8 @@ def sills(folder, name, places, spans, pond, lake, wet, ground, flood, dry):
         print('R3 %s CUT sills %s: %.1f km touched; cut depth median %.2f, 95 %% %.2f, max %.2f m; %.0f thousand m3 (channel width only)' % (
             name, what, len(done) * 0.01, q([cut[p] / 1000 for p in done], 0.5), q([cut[p] / 1000 for p in done], 0.95), q([cut[p] / 1000 for p in done], 1.0),
             sum(cut[p] / 1000 * width[p] * 10 for p in done) / 1000))
-        for (reading, a), before in zip(readings, was):
-            lowered = [None if p[a] is None else p[a] - cut[i] for i, p in enumerate(places)]
-            at, under = flood_of(places, flood, a, rising(lowered))
-            now = {c for c in at if under(c, at[c]) and dry(c)}
+        for (reading, a, values), before in zip(readings, was):
+            now = flooded(a, rising([None if v is None else v - cut[i] for i, v in enumerate(values)]))
             print('R3 %s CUT %s, pools left to the never-rising level, %s: %.1f ha more dry land under water than today, %.1f ha under today only' % (
                 name, what, reading, len(now - before) * 25 / 1e4, len(before - now) * 25 / 1e4))
 
