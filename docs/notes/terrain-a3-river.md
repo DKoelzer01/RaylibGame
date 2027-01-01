@@ -330,3 +330,15 @@ Planner's order (board 17392). Same three sites, seed 42, same constants. One ru
 - **If the 0.5 m levels make the ribs,** the floor of whole cells is a staircase with a step every 0.5 m / slope: 2.0 m at 0.25, 0.67 m at 0.75. The samples stand 0.5 m apart, so 0.67 m cannot be stored: it comes back as a longer wave. Straight along the grid that wave is again 2.0 m, so **the spacing alone cannot tell levels from "always 2 m"; the crests' direction can.** With 20 degrees: at 0.25 2.0 m with crests along the contour; at 0.75 **1.28 m with crests 61 degrees off the contour**.
 - **If the shade's half length makes them:** 2 m with crests along the contour at both. The export's nodes cannot show here: between them an even slope is exact.
 - **A cure tried in the same test** (`Set::even`): the top's loss is replaced by its mean over 2 m, by no more than 0.25 m, which is the most whole cells can be off; real steps stay. It holds if the ribs' depth at least halves at both slopes.
+
+**The ribs' test, read (01-01, a47c75ee7, run once). Cause found, cure not good enough: ribs stay named, change 5 is not in the round.** Ripple of the cut less its own mean over 4 m, rims left out [M]; the two banks are mirror images, so this is one reading, not two.
+
+| Slope | Strongest wave | Asked by the levels | Ripple (rms), now and with the cure |
+|---|---|---|---|
+| 0.25, river wear | 1.98 m, crests along the contour, 0.09 m high either way | 2.0 m, along the contour | 0.084, 0.062 m |
+| 0.75, dry wear, lower part | 1.32 m, crests 64 degrees off the contour, 0.05 m | 1.28 m, 61 degrees | 0.070, 0.038 m |
+| 0.75, dry wear, upper part | 2.69 m along the contour, 0.05 m; 1.32 m at 64 degrees, 0.04 m | 1.28 m, 61 degrees | 0.072, **0.078** m |
+
+- **Cause: the 0.5 m levels**, at 0.75 folded by the 0.5 m samples into a slanting wave. The shade would give 2 m along the contour at 0.75 too; that is not there. On ground that lies along the grid the folded wave is 2 m again, which is why gorge and bend looked alike [I].
+- Not explained: the 2.69 m row on the upper part of the 0.75 slope.
+- The cure takes the two waves away (to 0.02 m or less where they were read), but the ripple halves at neither slope as a whole, new blotches come in where its 0.25 m limit sets in, and the river-worn foot of the 0.75 slope stays as it was. `Set::even` stays off. A real cure would store where a face stands inside its cell, which changes the wear itself: not small.
