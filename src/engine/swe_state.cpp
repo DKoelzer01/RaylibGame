@@ -8,6 +8,7 @@
 // above what the state gives, and they set the substep count.
 #include "swe_state.h"
 #include "swe_tier.h"
+#include "swe3d_cgate.h" // (#6504, throwaway)
 
 #include <algorithm>
 
@@ -181,6 +182,7 @@ void Cells::captureState(StateOut& w) const {
     for (const Source& q : sources) { w.s(q.cell); w.s(q.rateMm3s); w.s(q.accMm3Us); }
     Put(w, led);
     w.s(nSub); w.s(simUs);
+    if (CGateOn()) CGate::capture(*this, w);
 }
 
 bool Cells::restoreState(StateIn& r) {
@@ -203,6 +205,7 @@ bool Cells::restoreState(StateIn& r) {
     }
     Get(r, led);
     nSub = r.s(); simUs = r.s();
+    if (CGateOn() && !CGate::restore(*this, r)) return false;
     for (size_t c = 0; c < f.size(); ++c)
         if (f[c] < 0 || (f[c] > 0 && sol[c])) r.fail();
     if (!r.ok) return false;

@@ -1,4 +1,5 @@
 #include "s0sites.h"
+#include "swe3d.h"
 #include "profiler.h"
 #include "s0profile.h"
 #include "s0spot.h"
@@ -2374,8 +2375,11 @@ void Site::settle(int i, int j) {
     const size_t q = (size_t)j * W + i;
     if (wall[q]) return;
     int64_t sim = h->columnWaterUm(i, j);
-    if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
-        const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
+    // (#6504 time3, diag) with the receiver rule (and under coarse) the depth that shows, as the 12-27 branch; NORECV=1: staging's
+    const bool drawn = swe::recvRuleOn();
+    auto depth = [&](int64_t raw) { return drawn ? h->columnDrawnUm(i, j) : raw; };
+    if (const int64_t over = depth(sim) - cfg.capUm; over > 0) { // moved to the count: not a change of water, so not an edit of the ledger
+        const int64_t got = h->takeUm(i, j, over);
         sim -= got;
         counted[q] += got;
         countedSum += got;
@@ -2383,7 +2387,7 @@ void Site::settle(int i, int j) {
     }
     const int64_t f = h->bedUm(i, j);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
-    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
+    if (const int64_t down = std::min(depth(sim), f - trueUm[q] - counted[q]); down > 0) {
         const int64_t got = h->takeUm(i, j, down);
         sim -= got;
         counted[q] += got;
@@ -2399,7 +2403,7 @@ void Site::settle(int i, int j) {
         countedSum -= put;
         loadedUm += put;
     }
-    refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
+    refloor |= SimFloorUm(trueUm[q], topUm[q], depth(sim) + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
     if (h->cellared(i, j) && h->boxAt(i, j) < 0 && h->cellarUm(i, j) == 0) h->takeCellar(i, j);
 }

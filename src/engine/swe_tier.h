@@ -572,6 +572,8 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    // (#6504) the part of it that shows: in a box each cell's fill up to what the cell holds, the compressed surplus not
+    int64_t columnDrawnUm(int i, int j) const;
     // (#6427) A cellar column: rock under a roof that holds water apart from the column's own. The 2D column (and
     // columnWaterUm, takeUm, pourUm, probe) stands on the roof; the cellar's water is in a box's cells under the roof, or,
     // without a box, held as a number (totalUm has it). A box that closes for any reason gives each part back where it was.

@@ -1,5 +1,6 @@
 // (#4176 l) Hybrid 2D/3D switching, slice A: the tier mask, its triggers and the automatic voxel box (swe_tier.h).
 #include "swe_tier.h"
+#include "swe3d_cgate.h"
 
 #include "jobsystem.h"
 #include "profiler.h"
@@ -987,6 +988,18 @@ bool Hybrid::openCellarBoxes(const std::vector<std::array<int, 2>>& cols) {
     return true;
 }
 
+// (#6504) the part of a column's water that shows: in a box each cell's fill up to what the cell holds
+int64_t Hybrid::columnDrawnUm(int i, int j) const {
+    const int b = boxAt(i, j);
+    if (b < 0) return g.depthUm(i, j);
+    const Cells& c = *boxes[b].c;
+    const int ci = i - boxes[b].r.x0, cj = j - boxes[b].r.y0;
+    int64_t sum = 0;
+    for (int k = 0; k < c.nz(); ++k)
+        if (!c.solid(ci, cj, k)) sum += std::max(0, std::min(c.fillUm(ci, cj, k), c.openUm(ci, cj, k)));
+    return sum;
+}
+
 int64_t Hybrid::columnWaterAboveUm(int i, int j, int64_t zUm) const {
     auto above = [&](int64_t floor, int64_t d) { return std::max<int64_t>(0, std::min(d, floor + d - zUm)); };
     const int b = boxAt(i, j);
@@ -1937,7 +1950,7 @@ void Hybrid::tick() {
             int64_t parts = (rem + lim - 1) / lim, dt = (rem + parts - 1) / parts;
             for (Box& b : boxes) b.s->readHeads();
             g.substep(dt);                                     // the grid once, then each box's half (Coupled::substep)
-            for (Box& b : boxes) b.s->substepBox(dt);
+            for (Box& b : boxes) { swe::gCGate.atTick = tickN; swe::gCGate.atX = b.r.x0; swe::gCGate.atY = b.r.y0; b.s->substepBox(dt); } // (#6504) for the guard's log
             rem -= dt;
             check();
         }

@@ -1,5 +1,6 @@
 #include "s0world.h"
 #include "diag6504cpu.h"
+#include "swe3d_cgate.h"
 #include <chrono>
 #include "rotationsources.h"
 #include "envflag.h"
@@ -310,6 +311,7 @@ struct World::Sim {
         std::printf("D6504X tick %lld wall %.3f cpu %.3f own %.3f help %.3f cells %lld walked %lld massErr %lld\n", (long long)h->tickNo(), wallMs,
                     tickCpuMs + d6504h::helperNs.load() * 1e-6, tickCpuMs, d6504h::helperNs.load() * 1e-6, (long long)h->cells3(),
                     (long long)d6504h::walked.load(), (long long)site->massErrorUm());
+        std::printf("D6504Q tick %lld unconverged %lld rejected %lld\n", (long long)h->tickNo(), (long long)swe::gCGate.unconverged.load(), (long long)swe::gCGate.rejected.load());
     }
     void diag6504Hash() {
         const auto* h = site->window();

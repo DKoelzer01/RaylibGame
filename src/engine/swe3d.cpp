@@ -1,6 +1,7 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
 #include "swe3d.h"
 #include "diag6504cpu.h"
+#include "swe3d_cgate.h"
 #include "swe_div.h"
 
 #include "jobsystem.h"
@@ -60,6 +61,9 @@ Cells::Cells(const Config3& c) : cfg(c) {
     tx.assign(fx, 0); ty.assign(fy, 0); tz.assign(fz, 0);
     rx.assign(fx, 0); ry.assign(fy, 0); rz.assign(fz, 0);
     rowRem.assign(ny, 0);
+    qNum.assign(cells, 0); qDen.assign(cells, 0);
+    cx.assign(fx, 0); cy.assign(fy, 0); cz.assign(fz, 0);
+    rowCutN.assign(ny, 0); rowCutUm.assign(ny, 0);
     ax.assign(fx, 0); ay.assign(fy, 0); az.assign(fz, 0);
     portW.assign((size_t)ny * nz, -1); portE.assign((size_t)ny * nz, -1);
     portS.assign((size_t)nx * nz, -1); portN.assign((size_t)nx * nz, -1);
@@ -300,6 +304,8 @@ void Cells::adoptState(const Cells& o, int di, int dj) {
                 if (both(i, j, k - 1)) rz[fzi(ni, nj, k)] = o.rz[o.fzi(i, j, k)];
             }
     led = o.led;
+    if (CGateOn()) CGate::adopt(*this, o, di, dj);   // (#6504 2b)
+    if (CGateOn() && CGateShadowOn()) CGateOrig::adopt(*this, o, di, dj);
 }
 
 void Cells::fillToLevelUm(int64_t levelUm) {
@@ -536,8 +542,11 @@ int Cells::awakeRows() const {
     return n;
 }
 
+bool recvRuleOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_NORECV"); return !(e && e[0] == '1'); }(); return on; }
+
 void Cells::substep(int64_t dtUs) {
     if (dtUs <= 0) return;
+    if (CGateOn()) { if (CGateShadowOn()) CGateShadow::substep(*this, dtUs); else CGate::substep(*this, dtUs); return; }   // (#6504 2b)
     curDtUs = dtUs;
     // the rows to compute: every awake row and two on each side (see the header)
     const int ny = cfg.ny;
@@ -554,8 +563,16 @@ void Cells::substep(int64_t dtUs) {
     serialExternalLimits();
     { long long n = 0; for (int j : proc) n += std::max(0, bandHi[j] - bandLo[j]); d6504h::walked += n * cfg.nx; } // (#6504, diag)
     { PROFILE_SCOPE("swe3d: passImpulse"); forRows([this](int j) { passImpulse(j); }); }
-    { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
-    { PROFILE_SCOPE("swe3d: passCells"); forRows([this](int j) { passCells(j); }); }
+    // (#6504 time3, diag) RAYLIBGAME_6504_NORECV=1: staging's passes. Else: the 12-27 receiver rule's passes.
+    if (!recvRuleOn()) {
+        { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
+        { PROFILE_SCOPE("swe3d: passCells"); forRows([this](int j) { passCells(j); }); }
+    } else {
+        forRows([this](int j) { passDonor(j); });
+        forRows([this](int j) { passRoom(j); });
+        forRows([this](int j) { passLimitRecv(j); });
+        forRows([this](int j) { passCellsRecv(j); });
+    }
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
@@ -1157,6 +1174,281 @@ void Cells::passCells(int j) {
                 moved = moved || pN[q][c] != p[q][c] ||
                         (mx[q][xw] | mx[q][xe] | my[q][ys] | my[q][yn] | mz[q][zd] | mz[q][zu]) != 0;
                 int64_t v = pN[q][c] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
+                v = fc > 0 ? Clamp64(v, -fc * vmax, fc * vmax) : 0;
+                moved = moved || v != p[q][c];
+                p[q][c] = v;
+                if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
+            }
+            if (fc > 0) {
+                top = k + 1;
+                const int64_t cc = capAt(c);
+                int64_t d = !sup[c] ? 0 : fc >= cc - ten[c] ? K * cap + std::max<int64_t>(0, H[c] - floorUm(k)) : fc;
+                // (#5334) a thin cell's suction limit stops at half of what it holds: its slope 1 + D / limit can pass K
+                if (cc < cap && sup[c] && fc >= cc - ten[c] && ten[c] == cc / 2)
+                    d += std::max<int64_t>(0, (int64_t)DivI128((i128)(Hs[c] - floorUm(k) - cap) * cap, ten[c]) + cap - K * cap);
+                const int64_t cw = (int64_t)ISqrt((uint64_t)(9810000ll * d)); // um/s
+                smax = std::max(smax, cw + vabs / 1000);
+                cmax = std::max(cmax, cw);
+            }
+        }
+    rowSpeed[j] = std::max(smax, cflSpeed(cmax, 0));
+    rowAwake[j] = moved ? 1 : 0;
+    if (!moved) rowIdleDtUs[j] = curDtUs;
+    rowTopN[j] = top;
+}
+
+// Pass 4 (row j's faces): the donor limiters (a cell, or an external, never gives more than it holds).
+void Cells::passDonor(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    if (rowCutUm[j] != 0) {                                    // the receiver rule's cuts on this row's faces, last substep
+        for (int k = 0; k <= nz; ++k) {
+            for (int i = 0; i <= nx && k < nz; ++i) cx[fxi(i, j, k)] = 0;
+            for (int jj = j; jj <= (j == ny - 1 ? ny : j) && k < nz; ++jj)
+                for (int i = 0; i < nx; ++i) cy[fyi(i, jj, k)] = 0;
+            for (int i = 0; i < nx; ++i) cz[fzi(i, j, k)] = 0;
+        }
+        rowCutUm[j] = 0;
+    }
+    // giverCell: the donor cell index or SIZE_MAX for an external (pi: its port)
+    auto limit = [&](int32_t& T, int16_t& left, size_t behind, size_t ahead, int pi, int a) {
+        if (T == 0) return;
+        size_t g = T > 0 ? behind : ahead;
+        if (g == SIZE_MAX) {                                   // the external gives
+            const External& e = exts[ports[pi].ext];
+            if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
+            return;
+        }
+        int64_t want = fOut[g], have = f[g];
+        if (want > have) {
+            const bool pos = T > 0;
+            int32_t r = limRem[g] != 0 && limFace[g] == 2 * a + (pos ? 1 : 0) ? limRem[g] : 0;
+            T = (int32_t)DivI128((i128)T * have, want);
+            T += pos ? r : -r;
+            left = 0;                                          // (#5365) it gave all it held: nothing is owed
+        }
+    };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
+        for (int i = 0; i <= nx; ++i) {
+            size_t fi = fxi(i, j, k);
+            size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
+            limit(tx[fi], rx[fi], b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+        }
+        for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
+            for (int i = 0; i < nx; ++i) {
+                size_t fi = fyi(i, jj, k);
+                size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
+                limit(ty[fi], ry[fi], b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+            }
+    }
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            size_t fi = fzi(i, j, k);
+            size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
+            limit(tz[fi], rz[fi], b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+        }
+}
+
+// Pass 5 (row j's cells): the receiver rule (#6504). A cell accepts its room plus what it passes on in this substep; all
+// its inflows are scaled by q = qNum / qDen, so several donors share in proportion (qDen 0: nothing is cut). Room ends at
+// the fill whose pressure equals the highest total head pushing on the cell, H + v^2 / 2g of a neighbour with water (v
+// toward the cell; a port: the 2D surface and velocity). A falling cell has no pressure: it is never overfilled.
+void Cells::passRoom(int j) {
+    // (#6504 scenes, diag) RAYLIBGAME_6504_NORECV=1: nothing is cut, so the sweeps solver is staging's (no receiver rule). Default: on.
+    static const bool noRecv = [] { const char* e = std::getenv("RAYLIBGAME_6504_NORECV"); return e && e[0] == '1'; }();
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    const int64_t K = cfg.slotK;
+    int cut = 0;
+    auto velHead = [](int64_t v) -> int64_t { return v > 0 ? (int64_t)DivI128((i128)v * v, (i128)2 * kG * kE9) : 0; };
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            const size_t c = idx(i, j, k);
+            qDen[c] = 0;
+            if (noRecv || sol[c]) continue;
+            const int64_t t[6] = { tx[fxi(i, j, k)], -(int64_t)tx[fxi(i + 1, j, k)], ty[fyi(i, j, k)],
+                                   -(int64_t)ty[fyi(i, j + 1, k)], tz[fzi(i, j, k)], -(int64_t)tz[fzi(i, j, k + 1)] }; // + in
+            int64_t in = 0, out = 0;
+            for (int64_t v : t) (v > 0 ? in : out) += v > 0 ? v : -v;
+            const int64_t cc = capAt(c), fc = f[c];
+            if (in == 0 || in <= std::max<int64_t>(0, cc - fc) + out) continue;
+            int64_t lim = cc;
+            if (sup[c]) {
+                const int64_t z = floorUm(k) + shareAt(c), full = std::max(Hs[c], z + cc); // the head at just full
+                int64_t most = full;
+                for (int q = 0; q < 6; ++q) {
+                    const int a = q / 2, s = q & 1 ? -1 : 1;           // s: the axis direction from that side into the cell
+                    const int ni = i - (a == 0 ? s : 0), nj = j - (a == 1 ? s : 0), nk = k - (a == 2 ? s : 0);
+                    if (ni >= 0 && nj >= 0 && nk >= 0 && ni < nx && nj < ny && nk < nz) {
+                        const size_t n = idx(ni, nj, nk);
+                        if (sol[n] || f[n] <= 0) continue;
+                        most = std::max(most, H[n] + velHead(s * (pN[a][n] / f[n])));
+                    } else {
+                        const int pi = portAt(a, i + (a == 0 && s < 0), j + (a == 1 && s < 0), k + (a == 2 && s < 0));
+                        if (pi < 0) continue;
+                        const External& e = exts[ports[pi].ext];
+                        if (e.avail <= 0 || e.head <= z) continue;
+                        most = std::max(most, e.head + (a < 2 ? velHead(s * e.vel[a]) : 0));
+                    }
+                }
+                lim += (most - full) / K;
+            }
+            const int64_t allow = std::max<int64_t>(0, lim - fc) + out;
+            if (in > allow) { qNum[c] = allow; qDen[c] = in; ++cut; }
+        }
+    rowCutN[j] = cut;
+}
+
+// Pass 6 (row j's faces): the receiver's share of each transfer (one number per face: mass stays exact; what is refused
+// stays with the donor) and the momentum each transfer carries: T * (the donor's velocity), the donor's momentum after
+// this substep's forces.
+void Cells::passLimitRecv(int j) {
+    const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
+    int64_t cutUm = 0;
+    // behind, ahead: the cell indices or SIZE_MAX for an external (pi: its port)
+    auto limit = [&](int32_t& T, int16_t& left, int32_t& refused, int64_t* m, size_t behind, size_t ahead, int pi, int a) {
+        for (int q = 0; q < 3; ++q) m[q] = 0;
+        if (T == 0) return;
+        const size_t g = T > 0 ? behind : ahead, r = T > 0 ? ahead : behind;
+        const bool shared = r != SIZE_MAX && !sol[r] && qDen[r] != 0;
+        if (shared) {
+            const int32_t kept = (int32_t)DivI128((i128)T * qNum[r], qDen[r]); // toward 0
+            refused = T - kept;
+            cutUm += refused < 0 ? -(int64_t)refused : refused;
+            T = kept;
+            left = 0;
+        }
+        if (g == SIZE_MAX) {                                   // the external gives
+            Port& pt = ports[pi];
+            m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (a < 2) m[1 - a] = (int64_t)T * exts[pt.ext].vel[1 - a]; // (#6647) as staging's passLimit
+            if (shared) pt.u = (int64_t)DivI128((i128)pt.u * qNum[r], qDen[r]); // refused as at a wall
+            return;
+        }
+        const int64_t have = f[g];
+        if (have > 0)
+            for (int q = 0; q < 3; ++q) m[q] = (int64_t)DivI128((i128)T * pN[q][g], have);
+    };
+    // Between two full, supported cells (enclosed or deep water), and sideways between any two supported wet cells
+    // (slabs too): a conservative exchange of 1/16 of their velocity difference per substep, weighted by the smaller
+    // fill. Cell-centred momentum cannot see an odd-even (checkerboard) velocity mode through the face-mean forces;
+    // this damps it, and stands in for friction in pipes and tunnels. Without it on slabs (pass 4, #4176) a steady
+    // 0.28 m river in a 3D-only channel ran a self-sustained odd-even slosh of 8 cm rms in its levels and 0.46 m/s in its
+    // velocities (Swe3Channel.SlabFlowSmooth), and scene F's seam stood 13.8 mm high. Vertically only full cells mix (a
+    // slab over falling water or air must not be dragged).
+    //
+    // Pass d (#4176): the sideways mix of slabs (not both full) is biharmonic, not the Laplacian above. The Laplacian
+    // (1/16 per substep at 1 m cells and 25 ms substeps: a viscosity of 2.5 m^2/s) damped smooth velocity gradients
+    // too, and so the real flow: scene F's chamber filled at 268 s (197 s without it; a weir estimate for the 2 x 2 m
+    // sinkhole, 0.3 m of head over its 8 m rim, gives 2.2 m^3/s of capacity, so it should swallow the whole 1 m^3/s
+    // river) because the approach flow could not turn into the hole. The biharmonic flux b -> c, k (3 (vb - vc) -
+    // (va - vd)) with a, d the cells behind b and ahead of c, is zero on any linear (and quadratic) velocity profile and
+    // damps the odd-even mode at the same rate (8 k = 2/16 per face). A dry or unsupported (falling) a or d, such as
+    // the rim of scene F's sinkhole, is extrapolated linearly (va = 2 vb - vc).
+    // Unsupported (falling) cells never take part, as before, so a jet is not braked in the air.
+    // The share is per substep, not per second (#5365): at 3.125 ms water creeps over a sill of cells with a bottom share more braked
+    // than at 25 ms, and 1.75 mm stay over it. Scaled with dt below 12.5 ms that was 0.98 mm, but a 5.2 m lake over a flat 0.25 m bed
+    // blew up at 3.125 ms (200 mm bump: 0.188 m/s at 60 s, 1.82 m/s at 120 s; #5363). Scaled from 25 ms, five gates failed.
+    const size_t sx = 1, sy = (size_t)nx;
+    auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
+    auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
+        if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
+        const int64_t fb = f[b], fc = f[c];
+        // (#5334) side by side only the water over the higher floor touches (all of the lesser fill without shares)
+        int64_t w = std::min(fb, fc);
+        if (sideways && nShares > 0) {
+            w = std::min(share[b] + fb, share[c] + fc) - std::max(share[b], share[c]);
+            if (w <= 0) return;
+        }
+        if (fb >= capAt(b) - ten[b] && fc >= capAt(c) - ten[c]) {
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            return;
+        }
+        if (!sideways || fb < 1 || fc < 1) return;
+        bool ha = wetSup(a, 1), hd = wetSup(d, 1);
+        bool ra = !ha && (a == SIZE_MAX || sol[a]), rd = !hd && (d == SIZE_MAX || sol[d]);    // rock or the box edge
+        if (nShares > 0) {  // a step as high as the slab's surface is rock to it; water wholly under its floor is not joined
+            if (a != SIZE_MAX && !sol[a]) { ra = share[a] >= share[b] + fb; ha = ha && !ra && share[a] + f[a] > share[b]; }
+            if (d != SIZE_MAX && !sol[d]) { rd = share[d] >= share[c] + fc; hd = hd && !rd && share[d] + f[d] > share[c]; }
+        }
+        // A slab against rock or the box edge (a window, a door, a passage's end) keeps the Laplacian: with the
+        // biharmonic there, scene G's seiche pumped its east windows to a 14 mm standing step (5.3 mm with this).
+        if (ra || rd) {
+            for (int q = 0; q < 3; ++q)
+                m[q] += (int64_t)DivI128((i128)(pN[q][b] / fb - pN[q][c] / fc) * w, 1 << kFullMixShift);
+            return;
+        }
+        for (int q = 0; q < 3; ++q) {
+            const int64_t vb = pN[q][b] / fb, vc = pN[q][c] / fc;
+            const int64_t va = ha ? pN[q][a] / f[a] : 2 * vb - vc, vd = hd ? pN[q][d] / f[d] : 2 * vc - vb;
+            m[q] += (int64_t)DivI128((i128)(3 * (vb - vc) - (va - vd)) * w, 1 << kSlabMixShift);
+        }
+    };
+    int64_t m[3];
+    for (int k = bandLo[j]; k < bandHi[j]; ++k) {
+        for (int i = 0; i <= nx; ++i) {
+            size_t fi = fxi(i, j, k);
+            size_t b = i > 0 ? idx(i - 1, j, k) : SIZE_MAX, c = i < nx ? idx(i, j, k) : SIZE_MAX;
+            limit(tx[fi], rx[fi], cx[fi], m, b, c, (i == 0 || i == nx) ? portAt(0, i, j, k) : -1, 0);
+            mix(m, b, c, true, i > 1 ? b - sx : SIZE_MAX, i + 1 < nx ? c + sx : SIZE_MAX);
+            for (int q = 0; q < 3; ++q) mx[q][fi] = m[q];
+        }
+        for (int jj = j; jj <= (j == ny - 1 ? ny : j); ++jj)
+            for (int i = 0; i < nx; ++i) {
+                size_t fi = fyi(i, jj, k);
+                size_t b = jj > 0 ? idx(i, jj - 1, k) : SIZE_MAX, c = jj < ny ? idx(i, jj, k) : SIZE_MAX;
+                limit(ty[fi], ry[fi], cy[fi], m, b, c, (jj == 0 || jj == ny) ? portAt(1, i, jj, k) : -1, 1);
+                mix(m, b, c, true, jj > 1 ? b - sy : SIZE_MAX, jj + 1 < ny ? c + sy : SIZE_MAX);
+                for (int q = 0; q < 3; ++q) my[q][fi] = m[q];
+            }
+    }
+    for (int k = bandLo[j]; k <= bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            size_t fi = fzi(i, j, k);
+            size_t b = k > 0 ? idx(i, j, k - 1) : SIZE_MAX, c = k < nz ? idx(i, j, k) : SIZE_MAX;
+            limit(tz[fi], rz[fi], cz[fi], m, b, c, k == 0 ? portAt(2, i, j, 0) : -1, 2);
+            mix(m, b, c, false, SIZE_MAX, SIZE_MAX);
+            for (int q = 0; q < 3; ++q) mz[q][fi] = m[q];
+        }
+    rowCutUm[j] = cutUm;
+}
+
+// passCells with the refused water's momentum taken from its donor (the receiver rule).
+void Cells::passCellsRecv(int j) {
+    const int nx = cfg.nx;
+    int top = 0;
+    const int64_t K = cfg.slotK, vmax = (int64_t)cfg.maxSpeedMmS * 1000000;
+    int64_t smax = 0, cmax = 0;                     // max |v| + c; max c (its own CFL number: cflSpeed)
+    bool moved = rowRem[j] != 0;                     // anything in this row changed or crossed a face (sleep); a remainder
+                                                     // that changed counts: it will be a transfer
+    for (int k = bandLo[j]; k < bandHi[j]; ++k)
+        for (int i = 0; i < nx; ++i) {
+            size_t c = idx(i, j, k);
+            if (sol[c]) continue;
+            const size_t xw = fxi(i, j, k), xe = fxi(i + 1, j, k), ys = fyi(i, j, k), yn = fyi(i, j + 1, k);
+            const size_t zd = fzi(i, j, k), zu = fzi(i, j, k + 1);
+            moved = moved || (tx[xw] | tx[xe] | ty[ys] | ty[yn] | tz[zd] | tz[zu]) != 0;
+            // a force on a face this row owns (even one that rounded to no transfer) keeps it awake: forces scale with
+            // dt, so only a row whose faces all push exactly nothing stays asleep at any shorter substep
+            moved = moved || (ax[xw] | ax[xe] | ay[ys] | az[zd] | az[zu]) != 0 || (j == cfg.ny - 1 && ay[yn] != 0);
+            // (#6504) refused water (the receiver rule): the donor keeps it and loses its momentum into that face, as at a wall
+            int64_t drop[3] = { 0, 0, 0 };
+            const int32_t cut[6] = { cx[xw], cx[xe], cy[ys], cy[yn], cz[zd], cz[zu] };
+            if ((cut[0] | cut[1] | cut[2] | cut[3] | cut[4] | cut[5]) != 0) {
+                moved = true;
+                for (int q = 0; q < 6; ++q) {
+                    const int a = q / 2;
+                    const int64_t away = q & 1 ? cut[q] : -(int64_t)cut[q];    // > 0: this cell was the donor
+                    if (away <= 0 || f[c] <= 0 || ((q & 1) ? pN[a][c] <= 0 : pN[a][c] >= 0)) continue;
+                    drop[a] += (int64_t)DivI128((i128)pN[a][c] * away, f[c]);
+                }
+            }
+            int64_t fc = (int64_t)f[c] + tx[xw] - tx[xe] + ty[ys] - ty[yn] + tz[zd] - tz[zu];
+            f[c] = (int32_t)fc;
+            int64_t vabs = 0;
+            for (int q = 0; q < 3; ++q) {
+                moved = moved || pN[q][c] != p[q][c] ||
+                        (mx[q][xw] | mx[q][xe] | my[q][ys] | my[q][yn] | mz[q][zd] | mz[q][zu]) != 0;
+                int64_t v = pN[q][c] - drop[q] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
                 v = fc > 0 ? Clamp64(v, -fc * vmax, fc * vmax) : 0;
                 moved = moved || v != p[q][c];
                 p[q][c] = v;
