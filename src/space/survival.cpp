@@ -906,6 +906,7 @@ static bool IsCooked(const std::string& id) {
     return false;
 }
 bool Survival_UseItem(const std::string& id) {
+    if (gNetRole == NetRole::Client && id == "map_fragment") return Structures_ReadFragment(); // (#1692) a client's discovery is its own: reveal locally, not consumed, no request
     if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") {
         LoadFoods(); // a cure food clears the client's own copy at once: the host cures its copy, MsgVitals has no status
         const auto it = foods.find(id);
@@ -1185,6 +1186,17 @@ TEST(Survival, ClientBitterrootCuresLocalCopy) {
     EXPECT_EQ(requested, "bitterroot");
     EXPECT_EQ(survival.status.poison, 0.0f);
     gSurvivalUseRequest = nullptr; survival = saved; gNetRole = was;
+}
+
+// (#1692) A joined client's map_fragment reveals on the client: no UseItem request reaches the host (which would refuse it, local=false).
+TEST(Survival, ClientMapFragmentRevealsLocally) {
+    UnitTest::EnsureItemDB();
+    const NetRole was = gNetRole; gNetRole = NetRole::Client;
+    std::string requested;
+    gSurvivalUseRequest = [&](const std::string& id) { requested = id; };
+    Survival_UseItem("map_fragment"); // (no world in the test: the reveal returns false, but it must not ask the host)
+    EXPECT_TRUE(requested.empty()) << "map_fragment must not be sent as a UseItem request";
+    gSurvivalUseRequest = nullptr; gNetRole = was;
 }
 
 // (#5861) Respawn clears every status effect (empty Scene: the start path).
