@@ -330,6 +330,8 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
+// (#2708) The --test-join start barrier: start the walk when no peer is wanted, when the peer is ready, or after the deadline.
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds);
 // (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
 // NetClient_Update also does it every 10 minutes, without the chat line).
 void NetClient_Resync(NetClient& c);

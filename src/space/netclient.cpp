@@ -1560,6 +1560,10 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds) {
+    return !wantPeer || peerReady || waitedSeconds >= deadlineSeconds;
+}
+
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
     MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
@@ -2766,5 +2770,14 @@ TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
     EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
     LeyGridStoreClear(s);
     EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
+}
+
+TEST(TestJoinBarrier, StartsWithoutPeerOnReadyOrDeadline) {
+    EXPECT_TRUE(TestJoin_ShouldStart(false, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 149.9, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, true, 0.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 150.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 200.0, 150.0));
 }
 #endif
