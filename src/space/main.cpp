@@ -11872,6 +11872,18 @@ int main(int argc, char** argv)
 
         // Slot 1: headlamp (suit lamp from the eye, or the ship's nose light while piloting).
         // Slot 2: soft glow around the player while the inventory is open.
+        if (benchSunElev > -90.0f && getenv("RAYLIBGAME_RIFT_ARCH_DUSK")) { // --sun-elev at the arch: re-aim from the live camera, not the startup position
+            const Vector3 up = Vector3Normalize(world.camera.up);
+            const Vector3 view = Vector3Subtract(world.camera.target, world.camera.position);
+            if (Vector3Length(world.camera.up) >= 1e-4f && Vector3Length(view) >= 1e-4f) {
+                const Vector3 perp = Vector3Subtract(view, Vector3Scale(up, Vector3DotProduct(view, up)));
+                if (Vector3Length(perp) >= 1e-4f) {
+                    const Vector3 ahead = Vector3Normalize(perp);
+                    const float a = benchSunElev * DEG2RAD;
+                    sunArg = Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(a)), Vector3Scale(ahead, cosf(a))));
+                }
+            }
+        }
         if (sunOverride) world.sunDirection = sunArg;
         // Atmosphere: the nearest world with a sky (its world file, #1274: Terra; Luna and asteroids have none) colours the sky and haze.
         world.atmosphere.enabled = false;
