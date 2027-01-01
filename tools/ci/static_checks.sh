@@ -60,8 +60,10 @@
 #      the file, else a warning. gh missing/
 #      unauthenticated or KNOWN_OPEN_ISSUES=0 skips with a note; its own tests run too, STATIC_SKIP_SELFTESTS-gated
 #      like checks 13-16.
+#  26. The selfhosted package slice's own tests (tools/ci/selfhosted_package.tests.py, #5377): the unit-test
+#      invocation order, shard env and timeouts in the package job; STATIC_SKIP_SELFTESTS-gated like checks 13-16. An error.
 #
-# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 and 25). Warnings never fail the job.
+# Exit code 1 only for errors (duplicate / unparsable ids, checks 3, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 and 26). Warnings never fail the job.
 # Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set (else to stdout) and ::warning/::error lines for annotations.
 set -uo pipefail
 export LC_ALL=C # sort and join must agree on the order
@@ -672,6 +674,16 @@ if [ "$ko_t_rc" -ne 0 ]; then
     printf '%s\n' "$ko_t_out" | grep '^FAIL' | sed 's/^/::error file=tools\/ci\/known_open_issues.sh::known open issues test /'
     errors=$((errors + 1))
 fi
+
+# ---- 26. (#5377) the selfhosted package slice's own tests ----
+if [ "${STATIC_SKIP_SELFTESTS:-0}" = 1 ]; then sh_out="ok (skipped)"; sh_rc=0; else
+sh_out=$(python3 tools/ci/selfhosted_package.tests.py 2>&1); sh_rc=$?
+fi
+if [ "$sh_rc" -ne 0 ]; then
+    printf '%s\n' "$sh_out" | grep '^FAIL' | sed 's/^/::error file=.github\/workflows\/selfhosted.yml::selfhosted package test /'
+    errors=$((errors + 1))
+fi
+sum ""; sum "**selfhosted package tests (check 26):** $(printf '%s\n' "$sh_out" | grep -c '^FAIL') failed"
 
 if [ -z "$BASE" ]; then sum ""; sum "_No base commit: only the NetMsg id check ran._"; fi
 if [ "$errors" -gt 0 ]; then
