@@ -421,6 +421,7 @@ struct Machine {
     int energy = 0;                         // battery charge / generator fuel ticks left / a ruin cache's lock charge (EU)
     int fuelEU = 0;                         // generator: EU per tick of the current fuel
     int lockEU = 0, lockCap = 0, lockVolts = 0; // (#2072) a sealed ruin cache's power opener: EU to open, EU a tick at most, min volts
+    std::string placer; // (#3361) uuid of the player who placed it (saved); empty: an old save or scripted placement
     int tier = 0;                           // (#1427 L7a) its voltage tier (machine_tiers.txt: 0 LV, 1 MV ...; -1 under LV), from its part
     int variant = -1;                       // item id: a miner only makes the ore of the deposit under it
     int alt = -1;                           // (#2072) the alternate recipe chosen for it (altIds index), tried before the base ones
@@ -1934,6 +1935,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 if (tag == "f" && k + 1 < s.size()) { m.fuel.item = tables.item(s[k]); m.fuel.count = atoi(s[k + 1].c_str()); k += 2; }
                 else if (tag == "w") m.water = num();
                 else if (tag == "ph") m.pumpHeld = (int)std::clamp<int64_t>(num(), 0, kPumpUnitHeld - 1); // (#6371)
+                else if (tag == "placer" && k < s.size()) m.placer = s[k++]; // (#3361) the placing player's uuid
                 else if (tag == "h") m.heat = num();
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
                 else if (tag == "alt" && k < s.size()) { // (#2072) its chosen alternate (gone from the data: none)
@@ -5464,6 +5466,7 @@ struct SavedMachine {
     uint32_t disRng = 0;
     int gradeCarry = 0, pumpHeld = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
+    std::string placer; // (#3361) the placing player's uuid, written only when non-empty
     const std::string* alt = nullptr;
     const std::string* rn = nullptr; // the recipe's first output name
     bool summary = false;
@@ -5487,7 +5490,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
-    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld;
+    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld; s.placer = m.placer;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -5517,6 +5520,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     if (m.fuelCount > 0) fprintf(f, " f %s %d", tables.name(m.fuelItem).c_str(), m.fuelCount);
     if (m.water > 0) fprintf(f, " w %d", m.water);
     if (m.pumpHeld > 0) fprintf(f, " ph %d", m.pumpHeld); // (#6371)
+    if (!m.placer.empty()) fprintf(f, " placer %s", m.placer.c_str()); // (#3361)
     if (m.heat > 0) fprintf(f, " h %d", m.heat);
     if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
     if (m.alt) fprintf(f, " alt %s", m.alt->c_str()); // (#2072)
@@ -8230,6 +8234,35 @@ TEST(Factory, AnAlternateRecipeRunsOnlyWhereChosenAndIsSaved) {
     // Back to the base recipes.
     EXPECT_TRUE(Factory::SetAlt(9, 3, 1, ""));
     EXPECT_EQ(ps->machines[ps->byPart.at(1)].alt, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, MachinePlacerRoundTrip) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::CokeOven, 0, 0 }, { PartType::Chest, 3, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    ps->machines[ps->byPart.at(0)].placer = "placer-uuid-1";
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_placer_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    int withPlacer = 0;
+    for (const std::string& l : lines) withPlacer += l.find(" placer placer-uuid-1") != std::string::npos;
+    EXPECT_EQ(withPlacer, 1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "placer-uuid-1");
+    EXPECT_EQ(ps->machines[ps->byPart.at(1)].placer, "");
     plots.clear(); plotIndexDirty = true;
 }
 
