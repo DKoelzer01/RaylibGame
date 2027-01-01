@@ -93,7 +93,7 @@ void BuildHistoryRegions(HistoryDb& db, float radius, RegionSampler sample, cons
                         }
                         if (smp.ocean) ++oceanCount;
                         if (smp.riverSize > maxRiver) maxRiver = smp.riverSize;
-                        if (smp.biome >= 0) {
+                        if (!smp.ocean && smp.biome >= 0) {
                             bool found = false;
                             for (auto& p : biomeCounts) if (p.first == smp.biome) { ++p.second; found = true; break; }
                             if (!found) biomeCounts.push_back({smp.biome, 1});
@@ -107,6 +107,7 @@ void BuildHistoryRegions(HistoryDb& db, float radius, RegionSampler sample, cons
                         biome = p.first; bestCount = p.second;
                     }
                 }
+                if (oceanCount > 8) biome = 0;
                 const double range = (double)maxHeight - (double)minHeight;
                 HistoryRegion r;
                 r.face = (uint32_t)face;
@@ -273,5 +274,50 @@ TEST(HistoryRegions, SteepCostsMoreThanFlat) {
     const int steepMin = minNeighbourCost(steep, 0);
     EXPECT_EQ(flatMin, 10);
     EXPECT_GT(steepMin, flatMin);
+}
+struct CounterCtx { int counter = 0; };
+
+RegionSample LandBiomeIgnoresOceanSample(Vector3, const void* ctx) {
+    CounterCtx* c = const_cast<CounterCtx*>(static_cast<const CounterCtx*>(ctx));
+    const int call = c->counter++;
+    RegionSample s; s.heightM = 100.0f; s.riverSize = 0;
+    if (call < 7) { s.ocean = true; s.biome = 0; }
+    else if (call < 12) { s.ocean = false; s.biome = 5; }
+    else if (call < 16) { s.ocean = false; s.biome = 6; }
+    else { s.ocean = false; s.biome = 6; }
+    return s;
+}
+
+RegionSample KnownSamplesSample(Vector3, const void* ctx) {
+    CounterCtx* c = const_cast<CounterCtx*>(static_cast<const CounterCtx*>(ctx));
+    const int call = c->counter++;
+    RegionSample s; s.ocean = false;
+    if (call < 8) { s.heightM = 101.0f; s.biome = 4; s.riverSize = (call == 0) ? 7 : 2; }
+    else if (call < 16) { s.heightM = 100.0f; s.biome = 3; s.riverSize = 2; }
+    else { s.heightM = 100.0f; s.biome = 6; s.riverSize = 0; }
+    return s;
+}
+
+TEST(HistoryRegions, LandBiomeIgnoresOceanSamples) {
+    CounterCtx ctx;
+    HistoryDb db;
+    BuildHistoryRegions(db, 2544.0f, LandBiomeIgnoresOceanSample, &ctx);
+    const HistoryRegion* r = db.Region(0);
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->biome, 5);
+    EXPECT_EQ(r->fertility, 75);
+}
+
+TEST(HistoryRegions, KnownSamplesExactValues) {
+    CounterCtx ctx;
+    HistoryDb db;
+    BuildHistoryRegions(db, 2544.0f, KnownSamplesSample, &ctx);
+    const HistoryRegion* r = db.Region(0);
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->meanHeight, 101);
+    EXPECT_EQ(r->riverSize, 7);
+    EXPECT_EQ(r->biome, 3);
+    EXPECT_EQ(r->fertility, 10);
+    EXPECT_EQ(r->slopeClass, 0);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
