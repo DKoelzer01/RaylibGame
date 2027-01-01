@@ -1073,6 +1073,47 @@ TEST(ResearchGate, MilestonesTierOpensOnItsCountNotItsTasks) {
     ResearchGate_LoadMilestones();
 }
 
+// (#3770) A tier opened by the any-route count unlocks its tier-gated recipes: the one check both the
+// crafting UI and the host's CraftRequest use (RecipeBook_Unlocked). Team 7 latches 2 of 3 tier-2 lines
+// (TEC and EXP, not all tracks) with no tier-2 task done, and trip_hammer ("tier 2") opens.
+TEST(ResearchGate, AnyRouteTierOpeningUnlocksItsTierGatedRecipe) {
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const Recipe* hammer = nullptr;
+    for (const Recipe& r : itemDB.recipes()) if (r.output == "trip_hammer") hammer = &r;
+    ASSERT_NE(hammer, nullptr) << "recipes.txt has no trip_hammer";
+    GateOn on;
+    const auto prevGate = gQuestTierGate;
+    const auto prevNews = gQuestNews;
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText(
+        "2 | Bronze | - | text\n"
+        "    gate | milestones\n"
+        "    milestone | deliver bronze_plate 10 | a | TEC\n"
+        "    milestone | deliver iron_plate 10 | b | MAG\n"
+        "    milestone | deliver copper_plate 10 | c | EXP\n", error)) << error;
+    ResearchGate_InstallTierGate();
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    gQuestNews = [](const std::string&) {};
+    QuestBookState book;
+    QuestBook_Select(&book);
+    QuestBook_SetTier(1);
+    for (int k = 0; k < 9; ++k) book.tasksDone.insert({ 1, k }); // (tier 1's nine tasks: so Update reaches tier 2; tier 2's own tasks stay undone)
+    EXPECT_FALSE(RecipeBook_Unlocked(*hammer)) << "tier 1: still locked";
+    Research_Team(7).milestoneDone.insert({ 2, 0 });
+    Research_Team(7).milestoneDone.insert({ 2, 2 });
+    QuestBook_Update();
+    EXPECT_GE(QuestBook_Tier(), 2) << "2 of 3 lines, any tracks, tasks undone";
+    EXPECT_TRUE(RecipeBook_Unlocked(*hammer)) << "the tier-2 recipe opens with the tier";
+    ResearchGate_LoadMilestones();
+    QuestBook_Select(nullptr);
+    ResearchGate_SelectTeam(0);
+    Research_Team(7).milestoneDone.clear();
+    gQuestTierGate = prevGate;
+    gQuestNews = prevNews;
+}
+
 TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsMarksItsBuildLine) {
     ASSERT_TRUE(Research_Load());
     std::string error;
