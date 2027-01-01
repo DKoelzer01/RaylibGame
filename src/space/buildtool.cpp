@@ -758,7 +758,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     // (#3859) The rift arch's keystone falls while the rest is not right: not placed, not charged.
     if (charge && Net_IsAuthority() && Structures_RiftKeystoneEarly(body, plot, part)) {
         GameUI_Toast(kRiftKeystoneFalls);
-        Audio_Play(Sfx::Dig, 0.6f, 0.6f);
+        Audio_Play(Sfx::KeystoneDrop, 0.6f, 0.6f);
         return false;
     }
     const char* item = PartItem(part);
@@ -791,7 +791,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     if (int end = -1; charge && Net_IsAuthority() && Structures_RiftAfterPlace(body, plot, inventory, &end) == RiftRepairResult::Repaired) {
         if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(body, end, plot.origin);
         GameUI_Toast("Rift repaired");
-        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+        Audio_Play(Sfx::Rift, 0.5f, 0.9f);
     }
     if (IsMachine(part.type) || IsRocketPart(part.type) || IsRotationPart(part.type)) QuestBook_NotePlaced(PartCostItem(part.type));
     if ((IsMachine(part.type) && part.material > 0) || IsMetalPart(part)) QuestBook_NotePlaced(item); // (#1427) a variant counts as its base and as itself
@@ -897,7 +897,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
         gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
-        Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        Audio_Play(Sfx::Dismantle, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
         gPrimaryLatch.consume(); // (#895) the held button is used up
@@ -917,14 +917,14 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
             for (const auto& [item, n] : drops) { inventory.add(item.c_str(), n); what += std::string(what.empty() ? "" : ", ") + std::to_string(n) + " " + item; }
             if (!drops.empty()) GameUI_Toast(("It breaks open: " + what).c_str());
         }
-        Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        Audio_Play(Sfx::Dismantle, 0.5f, 1.3f);
         // (#3859) a filled, unlit rift arch that lost a piece drops its keystone, back to the breaker
         if (const int key = gNetRole != NetRole::Client ? Structures_RiftKeystoneLoose(*body, *hitPlot) : -1; key >= 0) {
             const Part stone = hitPlot->parts[key];
             if (hitPlot->remove(key)) {
                 if (!terrainTool.creative) inventory.add(PartItem(stone), PartCostCount(stone.type));
                 GameUI_Toast("The keystone falls");
-                Audio_Play(Sfx::Dig, 0.6f, 0.6f);
+                Audio_Play(Sfx::KeystoneDrop, 0.6f, 0.6f);
             }
         }
     }
@@ -1439,8 +1439,8 @@ static void ShowRiftResults(Scene& world) {
         gNetClient->riftResults.pop_front();
         const bool own = m.session == gNetClient->welcome.session;
         switch (m.code) {
-        case NetRiftCode::Repaired: if (own) GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
-        case NetRiftCode::Travelled: GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+        case NetRiftCode::Repaired: if (own) GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Rift, 0.5f, 0.9f); break;
+        case NetRiftCode::Travelled: GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Rift, 0.5f, 0.9f); break;
         case NetRiftCode::NeedPieces: {
             std::string missing;
             if (Planetoid* body = Planetoid::findNet(m.body)) if (auto* field = dynamic_cast<const PlanetField*>(body->field.get())) {
@@ -1453,7 +1453,7 @@ static void ShowRiftResults(Scene& world) {
         case NetRiftCode::NotRepaired: GameUI_Toast("The far end of the gate is not repaired"); break;
         case NetRiftCode::AlreadyRepaired: GameUI_Toast("Already repaired"); break;
         case NetRiftCode::Unfilled: GameUI_Toast(kRiftUnfilled); Audio_Play(Sfx::Error, 0.5f); break;
-        case NetRiftCode::KeystoneDropped: if (own) GameUI_Toast(kRiftKeystoneFalls); Audio_Play(Sfx::Dig, 0.6f, 0.6f); break;
+        case NetRiftCode::KeystoneDropped: if (own) GameUI_Toast(kRiftKeystoneFalls); Audio_Play(Sfx::KeystoneDrop, 0.6f, 0.6f); break;
         default: Audio_Play(Sfx::Error, 0.5f); break; // (NotNear)
         }
     }
@@ -1510,7 +1510,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         switch (Structures_InteractRift(*body, start, me, 30.0f, inventory, missing)) {
         case RiftRepairResult::Repaired:
             if (gNetRole == NetRole::Host) Host_AnnounceRiftRepaired(*body, Structures_RiftEndAt(*body, start, me, 30.0f), DVec3(me));
-            GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f); break;
+            GameUI_Toast("Rift repaired"); Audio_Play(Sfx::Rift, 0.5f, 0.9f); break;
         case RiftRepairResult::MissingPieces: GameUI_Toast(("You need: " + missing).c_str()); Audio_Play(Sfx::Error, 0.5f); break;
         case RiftRepairResult::AlreadyRepaired: { // (#3860) A repaired gate travels to its paired end, costing one charge item.
             RiftTravel travel;
@@ -1521,7 +1521,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
                     player.position = body->toWorldD(DVec3(travel.destDir) * (double)r);
                     player.up = body->dirToWorld(travel.destDir);
                 }
-                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+                GameUI_Toast("The gate carries you through"); Audio_Play(Sfx::Rift, 0.5f, 0.9f);
                 break;
             }
             case RiftTravelResult::NoCharge: GameUI_Toast("The gate needs a charge item"); Audio_Play(Sfx::Error, 0.5f); break;
@@ -1579,7 +1579,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         Dungeon_UnlockVault(*gp, machineAim.part, &edits);
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*gb, *gp, edits); // (#1684) a host's own player: the clients get it too
         GameUI_Toast("The vault door unlocks");
-        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        Audio_Play(Sfx::VaultUnlock, 0.4f, 0.7f);
         return;
     }
     if (machineAim.type == PartType::Lever) { // (#1641 slice 2c) RMB (outside build mode) or E pulls it: every portcullis within 12 m of it in its plot opens
@@ -1593,7 +1593,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         const int gates = Dungeon_PullLever(*lp, machineAim.part, &edits);
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*lb, *lp, edits); // (#1684)
         GameUI_Toast(gates <= 0 ? "The lever clicks, and nothing happens" : "Somewhere, a gate grinds open");
-        Audio_Play(Sfx::Pickup, 0.5f, 0.5f);
+        Audio_Play(Sfx::LeverPull, 0.5f, 0.5f);
         return;
     }
     if (IsHatchType(machineAim.type)) { // (#1275) RMB (outside build mode) or E swings it open or shut
@@ -1644,7 +1644,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         }
         if (!in.down(Act::Use) || CacheOpened(q) || !CacheMissing(*cb, *cp, machineAim.part, inventory).empty()) { h.part = -1; return; }
         const bool same = h.part == machineAim.part && h.body == machineAim.body && h.plot == machineAim.plot && GetTime() - h.at < std::max(0.2, 3.0 * (double)GetFrameTime()); // (a slow frame of 0.6 s must not read as a let-go)
-        if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::Pickup, 0.35f, 0.6f); }
+        if (!same) { h = { machineAim.body, machineAim.plot, machineAim.part, 0.0f, 0.0 }; Audio_Play(Sfx::CacheOpen, 0.35f, 0.6f); }
         h.at = GetTime();
         h.t += GameFrameTime();
         RuinCache_SetHold(h.t / kCacheHoldSeconds);
@@ -1679,7 +1679,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         const AnvilRmb r = BuildTool_AnvilRmb(machineAim.body, machineAim.plot, machineAim.part, inventory.count(held) > 0 ? held : std::string());
         if (r == AnvilRmb::Refused) { const auto* d = itemDB.find(held); GameUI_Toast(TextFormat("The anvil doesn't work %s", d ? d->name.c_str() : held.c_str())); }
         else if (r == AnvilRmb::Nothing) GameUI_Toast("Nothing on the anvil: RMB with a metal puts it on, hold RMB with a hammer to forge");
-        else Audio_Play(Sfx::Pickup, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
+        else Audio_Play(Sfx::AnvilPlace, 0.4f, r == AnvilRmb::Put ? 0.8f : 1.2f);
         return;
     }
     // (#1613 slice 3) a head's forge session is the player's to play (forgeplay.cpp): RMB is one stroke at the cursor
@@ -1689,7 +1689,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         static double nextStrike = 0.0, nextHint = 0.0;
         if (GetTime() < nextStrike) return;
         const AnvilStrike r = BuildTool_StrikeAnvil(machineAim.body, machineAim.plot, machineAim.part);
-        if (r == AnvilStrike::Ok) { Audio_Play(Sfx::Build, 0.45f, 1.6f); nextStrike = GetTime() + 0.45; }
+        if (r == AnvilStrike::Ok) { Audio_Play(Sfx::AnvilStrike, 0.45f, 1.6f); nextStrike = GetTime() + 0.45; }
         else if (GetTime() >= nextHint) {
             GameUI_Toast(r == AnvilStrike::NoHammer ? "Hammering needs a smith's hammer in hand (craft one: Tab)" : "This metal needs a better hammer");
             nextHint = GetTime() + 2.0;
@@ -1712,7 +1712,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             if (GetTime() - handPumpAt > 1.0) handPumpLitres = 0.0f; // a new go
             handPumpAt = GetTime(); handPumpLitres += kHandPumpRate * 1000.0f * GameFrameTime(); // the HUD's feedback (#571)
             static double nextSound = 0.0;
-            if (GetTime() > nextSound) { Audio_Play(Sfx::Pickup, 0.25f, 0.6f); nextSound = GetTime() + 0.6; }
+            if (GetTime() > nextSound) { Audio_Play(Sfx::HandPump, 0.25f, 0.6f); nextSound = GetTime() + 0.6; }
         }
         return;
     }
@@ -1746,9 +1746,9 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
     // beside the inventory, like the player's.
     if (!buildTool.active && in.hit(Act::Secondary)) {
         // (#1254) phials in hand on an alchemy vessel: empty ones fill from it, full ones pour in
-        if (Alchemy_UsePhials(machineAim.body, machineAim.plot, machineAim.part, machineAim.type, Hotbar_Slot(Hotbar_Selected()))) { Audio_Play(Sfx::Pickup, 0.4f, 1.4f); return; }
+        if (Alchemy_UsePhials(machineAim.body, machineAim.plot, machineAim.part, machineAim.type, Hotbar_Slot(Hotbar_Selected()))) { Audio_Play(Sfx::PhialUse, 0.4f, 1.4f); return; }
         GameUI_OpenContainer(machineAim.body, machineAim.plot, machineAim.part, (int)machineAim.type);
-        Audio_Play(Sfx::Pickup, 0.3f, 1.0f);
+        Audio_Play(Sfx::ContainerOpen, 0.3f, 1.0f);
         return;
     }
     if (in.hit(Act::Insert) && (machineAim.type == PartType::SteamLab || (machineAim.type >= PartType::LvLab && machineAim.type <= PartType::HvLab))) {
@@ -1770,7 +1770,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
             }
             if (inventory.remove(kv.first, kv.second)) MachineAct_Insert(machineAim.body, machineAim.plot, machineAim.part, kv.first, kv.second);
         }
-        Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+        Audio_Play(Sfx::ItemMove, 0.4f, 0.8f);
     }
     if (in.hit(Act::Extract)) { MachineAct_Extract(machineAim.body, machineAim.plot, machineAim.part); Audio_Play(Sfx::Pickup, 0.4f, 1.2f); }
 }

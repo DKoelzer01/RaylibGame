@@ -188,7 +188,7 @@ bool Suit_Fit(const std::string& id) {
             slot = id;
             { int nfit = 0; for (const std::string& m : S().fitted) nfit += m.empty() ? 0 : 1; QuestBook_AtLeast("modules", nfit); }
             Recompute();
-            Audio_Play(Sfx::Build, 0.4f, 1.4f);
+            Audio_Play(Sfx::Equip, 0.4f, 1.4f);
             return true;
         }
     GameUI_Toast("No free module slot (a better suit has more)");
@@ -251,7 +251,7 @@ bool Suit_FitInto(int slot, const std::string& id) {
     Recompute();
     int nfit = 0; for (const std::string& m : S().fitted) nfit += m.empty() ? 0 : 1;
     QuestBook_AtLeast("modules", nfit);
-    Audio_Play(Sfx::Build, 0.4f, 1.4f);
+    Audio_Play(Sfx::Equip, 0.4f, 1.4f);
     return true;
 }
 

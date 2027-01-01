@@ -142,7 +142,7 @@ namespace {
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
     }
-    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dismantle, 0 = silent.
     // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
     // own edit; NewPlot is silent. `formed`: Form formed, or Micro adding (mode 0). NetPartOp: netproto.h.
     static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
@@ -516,7 +516,7 @@ namespace {
                 // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
                 // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
                 if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
-                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dismantle, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need

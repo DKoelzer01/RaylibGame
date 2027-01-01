@@ -3,16 +3,8 @@ Licence: Creative Commons Zero, CC0 1.0 (http://creativecommons.org/publicdomain
 Each file is <name>.wav here and replaces the procedural sound of that name (audio v2).
 
 Source: Kenney, https://kenney.nl/assets/impact-sounds (CC0)
-  step_grass.wav  from Audio/footstep_grass_001.ogg
-    edits: gain +6.2 dB; peak limiter at -1 dBFS (deepest cut 6.0 dB); mixed to mono; trimmed 0 ms from the start and 516 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
-  step_wood.wav  from Audio/footstep_wood_001.ogg
-    edits: gain +1.7 dB; peak limiter at -1 dBFS (deepest cut 1.7 dB); mixed to mono; trimmed 0 ms from the start and 0 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
-  step_stone.wav  from Audio/footstep_concrete_000.ogg
-    edits: gain +5.9 dB; peak limiter at -1 dBFS (deepest cut 6.0 dB); mixed to mono; trimmed 0 ms from the start and 0 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
-  step_snow.wav  from Audio/footstep_snow_000.ogg
-    edits: gain -3.2 dB; mixed to mono; trimmed 0 ms from the start and 184 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
   dig.wav  from Audio/impactMining_000.ogg
-    edits: gain +0.2 dB; peak limiter at -1 dBFS (deepest cut 0.2 dB); mixed to mono; trimmed 0 ms from the start and 253 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
+    edits: gain +0.2 dB; peak limiter at -1 dBFS (deepest cut 0.2 dB); mixed to mono; trimmed 0 ms from the start and 598 ms from the end, 1 ms fade in, 80 ms fade out; saved as 16-bit WAV
   build.wav  from Audio/impactPlank_medium_001.ogg
     edits: gain +4.1 dB; peak limiter at -1 dBFS (deepest cut 4.1 dB); mixed to mono; trimmed 0 ms from the start and 360 ms from the end, 1 ms fade in, 10 ms fade out; saved as 16-bit WAV
   hit_melee.wav  from Audio/impactPunch_medium_000.ogg

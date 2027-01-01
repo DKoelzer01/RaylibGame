@@ -294,6 +294,44 @@ namespace {
         return s;
     }
 
+    // (#6722) The borrowed effects, in Sfx's order after Fanfare: the event's sound name and whose synth it plays.
+    struct Borrowed { Sfx sfx; const char* name; Sfx synth; };
+    constexpr Borrowed kBorrowed[] = {
+        { Sfx::Chop,          "chop",           Sfx::Dig },
+        { Sfx::Dismantle,     "dismantle",      Sfx::Dig },
+        { Sfx::FluidPour,     "fluid_pour",     Sfx::Dig },
+        { Sfx::KeystoneDrop,  "keystone_drop",  Sfx::Dig },
+        { Sfx::RubbleLand,    "rubble_land",    Sfx::Dig },
+        { Sfx::ShotBreak,     "shot_break",     Sfx::Dig },
+        { Sfx::TreeFall,      "tree_fall",      Sfx::Build },
+        { Sfx::Headlamp,      "headlamp",       Sfx::Build },
+        { Sfx::Telescope,     "telescope",      Sfx::Build },
+        { Sfx::Equip,         "equip",          Sfx::Build },
+        { Sfx::FlareThrow,    "flare_throw",    Sfx::Build },
+        { Sfx::TrapPlate,     "trap_plate",     Sfx::Build },
+        { Sfx::AnvilStrike,   "anvil_strike",   Sfx::Build },
+        { Sfx::BlueprintSave, "blueprint_save", Sfx::Build },
+        { Sfx::ItemMove,      "item_move",      Sfx::Pickup },
+        { Sfx::ItemDrop,      "item_drop",      Sfx::Pickup },
+        { Sfx::ItemUse,       "item_use",       Sfx::Pickup },
+        { Sfx::NoteRead,      "note_read",      Sfx::Pickup },
+        { Sfx::BedSet,        "bed_set",        Sfx::Pickup },
+        { Sfx::PlantSeed,     "plant_seed",     Sfx::Pickup },
+        { Sfx::AnimalFeed,    "animal_feed",    Sfx::Pickup },
+        { Sfx::FishingCast,   "fishing_cast",   Sfx::Pickup },
+        { Sfx::FluidScoop,    "fluid_scoop",    Sfx::Pickup },
+        { Sfx::ContainerOpen, "container_open", Sfx::Pickup },
+        { Sfx::PhialUse,      "phial_use",      Sfx::Pickup },
+        { Sfx::AnvilPlace,    "anvil_place",    Sfx::Pickup },
+        { Sfx::HandPump,      "hand_pump",      Sfx::Pickup },
+        { Sfx::CacheOpen,     "cache_open",     Sfx::Pickup },
+        { Sfx::VaultUnlock,   "vault_unlock",   Sfx::Pickup },
+        { Sfx::LeverPull,     "lever_pull",     Sfx::Pickup },
+        { Sfx::Rift,          "rift",           Sfx::Pickup },
+    };
+    constexpr int kOwnSfx = (int)Sfx::Fanfare + 1; // the effects with a synth of their own
+    static_assert(sizeof kBorrowed / sizeof kBorrowed[0] == (size_t)Sfx::Count - kOwnSfx, "one row per borrowed effect");
+
     // The seven effects, in the order the old engine made them (the same noise).
     void MakeProceduralSfx(std::vector<float> out[(int)Sfx::Count]) {
         std::mt19937 rng(1234);
@@ -318,6 +356,7 @@ namespace {
             const float f = kNotes[i];
             return (sinf(6.2832f * f * t) * 0.45f + sinf(6.2832f * 2.0f * f * t) * 0.12f) * env;
         });
+        for (const Borrowed& b : kBorrowed) out[(int)b.sfx] = out[(int)b.synth];
     }
 
     // A seamless loop: `seconds` of sound whose last `xfade` seconds were blended into its start.
@@ -756,7 +795,8 @@ bool Audio_V2() {
 
 const char* Audio_SfxName(Sfx s) {
     static const char* kNames[] = { "dig", "build", "craft", "jump", "pickup", "error", "fanfare" };
-    return (int)s < (int)Sfx::Count ? kNames[(int)s] : "?";
+    if ((int)s >= kOwnSfx && (int)s < (int)Sfx::Count) return kBorrowed[(int)s - kOwnSfx].name;
+    return (int)s < kOwnSfx ? kNames[(int)s] : "?";
 }
 
 AudioBus Audio_SfxBus(Sfx s) {
@@ -767,6 +807,7 @@ AudioBus Audio_SfxBus(Sfx s) {
 }
 
 AudioPriority Audio_SfxPriority(Sfx s) {
+    if ((int)s >= kOwnSfx && (int)s < (int)Sfx::Count) s = kBorrowed[(int)s - kOwnSfx].synth; // (#6722) as before the split
     switch (s) {
         case Sfx::Dig: return AudioPriority::Low;      // many a second while digging
         case Sfx::Fanfare: return AudioPriority::High;
@@ -1232,6 +1273,7 @@ TEST(AudioRegistry, HasProceduralFalseForUnknownNames) {
 }
 
 #include <fstream>
+#include <set>
 #include <sstream>
 
 TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
@@ -1274,6 +1316,35 @@ TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
     for (const std::string& name : names)
         EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
             << "unresolved sound name: " << name;
+}
+
+TEST(AudioRegistry, BorrowedEffectsKeepTheSynthUnderTheirOwnName) {
+    std::vector<float> pcm[(int)Sfx::Count];
+    MakeProceduralSfx(pcm);
+    std::set<std::string> names;
+    for (int i = 0; i < (int)Sfx::Count; ++i) EXPECT_TRUE(names.insert(Audio_SfxName((Sfx)i)).second) << Audio_SfxName((Sfx)i);
+    for (const Borrowed& b : kBorrowed) {
+        EXPECT_STREQ(Audio_SfxName(b.sfx), b.name) << "row out of Sfx's order";
+        EXPECT_FALSE(pcm[(int)b.sfx].empty()) << b.name;
+        EXPECT_EQ(pcm[(int)b.sfx], pcm[(int)b.synth]) << b.name;
+        EXPECT_EQ(Audio_SfxPriority(b.sfx), Audio_SfxPriority(b.synth)) << b.name;
+        EXPECT_EQ(Audio_SfxBus(b.sfx), Audio_SfxBus(b.synth)) << b.name;
+        EXPECT_FALSE(Audio_HasProcedural(b.name)) << "taken by a named sound: " << b.name;
+        // None has a recording today; drop a name from this check when it gets one.
+        EXPECT_EQ(AudioFindAsset("resources/audio", b.name), "") << b.name;
+    }
+}
+
+TEST(AudioRegistry, RecordedFilesLoad) {
+    if (!std::filesystem::exists("resources/audio")) GTEST_SKIP() << "run from the repo root";
+    int files = 0;
+    for (const auto& e : std::filesystem::directory_iterator("resources/audio")) {
+        if (e.path().extension() != ".wav") continue;
+        std::vector<float> pcm;
+        EXPECT_TRUE(LoadPcmFile(e.path().string(), pcm)) << e.path().string();
+        ++files;
+    }
+    EXPECT_GE(files, 1);
 }
 
 TEST(AudioOcclusion, MapsFreeToOpenAndBlockedToQuietAndDull) {

@@ -107,7 +107,7 @@ void Land(const ProjHit& h, Planetoid* body) {
     const ProjKindSpec& spec = Proj_Kind(h.kind);
     // (#3557) An expired shot lands too: what it carries drops at its rest (the expiry point, mid-flight) and falls.
     if (spec.recover.empty() || !body) return;
-    if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::Dig, 0.25f, 2.2f); return; }
+    if (Proj_Breaks(h.id, h.kind, h.recoverBonus)) { Audio_Play(Sfx::ShotBreak, 0.25f, 2.2f); return; }
     InvSlot s;
     s.id = spec.recover == "self" ? h.item : spec.recover;
     s.data = spec.recover == "self" ? h.itemData : std::string();
