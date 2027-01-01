@@ -1,0 +1,130 @@
+# Overhangs away from water: shelters one can build under (#6802, part of #2516)
+
+Design page. **No change to the bake, no wear was run.** The Planner reads it before any run. It follows `terrain-a3-rock.md` (the wall step and the support rule) and `terrain-a3-river.md`.
+
+The user: "What about overhangs away from water? I want some around to be able to build around and under, not just near water."
+
+Marks: **[M]** counted from stored fields, **[R]** read in code or older pages, **[E]** worked out by hand, **[I]** inferred, not shown. The rest is proposal.
+
+## In short
+- **Steep ground with hard rock over soft is not rare away from water. It is common**, on all three seeds. The three river sites were not typical: beside rivers ground over 45 degrees is about two fifths to two thirds as common, and over 60 degrees less than half.
+- **Upright walls are missing.** The steep ground is smooth: it runs at 50 to 60 degrees through hard and soft beds alike. Nothing in its shape shows the beds.
+- So no new pass for big cliffs is needed first. The pass that makes the shelter has to make the wall above it as well.
+- **Cause: water seeping out where limestone lies on a thin shale bed.** That fits about one place per hilly km2 on two seeds and one per 5 km2 on the third.
+- **Today's support rule can't carry 5 m there:** limestone stops at 4.5 m, because the rule counts at most 4 m of bed. This needs a decision (c).
+
+## a. Cause
+| Process | What it does | Use |
+|---|---|---|
+| **Seepage** | Rain sinks through the hard, jointed bed, meets shale, runs along it and comes out at the face. Wet shale crumbles and goes back; the hard bed stays as a roof. | **The cause.** Known from real rock shelters (from general knowledge, no source looked up) |
+| **Break-off** | The roof's thin front edge falls where it stands out too far. This leaves an upright face above the shelter. | Comes with it: the support rule we have |
+| Dry weathering (the wall step) | Shale goes back evenly over the whole steep face, 3.75 m in 8 rounds [R]. | Not enough alone: in 2D the thick hard bed got a roof of 1.0 m [R] |
+| Cliff foot | Moisture and frost at the foot of a wall. | No rule of its own; needs walls we don't have |
+| Fallen blocks | Gaps under big blocks. | Too small to build in. The wall step turns all fallen rock into scree [R] |
+| Wind in dry land | Sand wears only the lowest metre or two; salt makes small hollows. | Not for 5 m. The places listed have 785 to 1634 permille rain [M]; where dry land lies was not counted |
+
+**Where the seepage rule opens** (all from stored fields, no noise, nothing placed):
+1. more than 50 m from a drawn river, a lake or the sea;
+2. a hard bed (500 or more) bare over a soft one, on ground of 45 degrees or more over 10 m, with at least 4 m of hard rock over the place 5 m further in;
+3. the soft bed is 3 to 8 m thick and lies on hard rock. That hard rock is the **floor**, and the soft bed's thickness is the clear height;
+4. the bed dips out of the hill by 10 permille or more, so that the water comes this way.
+
+**Honest about the numbers:** 45 degrees, 4 m and 3 m were set before the first count. The 8 m and the dip rule came after it, when it was clear that far too many places open without them.
+
+**Not used:** the stored springs (`under25.spring`). One in 16 is picked by a hash [R], which would make chance the cause.
+
+## b. The count: steep ground and hard over soft
+Whole worlds of 24 x 24 km, still rivers, ice on, stored 5 m ground, the same the export writes. "Hilly" = a whole 1 km square of land with 100 m of relief or more and layered rock in at least half of it. A place = one contact, 15 m long or more.
+
+| Away from water [M] | Seed 42 | Seed 7 | Seed 1234 |
+|---|---|---|---|
+| Land away from water; hilly squares | 501 km2; 409 | 466 km2; 376 | 335 km2; 276 |
+| Ground of 45 degrees or more, over 10 m | 15.5 % | 5.6 % | 1.7 % |
+| Ground of 60 degrees or more | 2.05 % | 0.14 % | 0.07 % |
+| The same near water, km2 | 0.48 | 0.03 | 0.00 |
+| Hard (4 m) over soft (3 m) at 45 degrees or more: places per hilly square | 32 | 28 | 8.8 |
+| The same within 5 m of a face over 60 degrees and 2 m high | 11 | 11 | 1.9 |
+| ... soft bed 3 to 8 m, on a hard floor (at 45 degrees) | 2.3 | 2.8 | 0.83 |
+| **... and dipping out: places per hilly square** | **0.87** | **1.03** | **0.20** |
+| hilly squares that have at least one | 77 of 409 | 104 of 376 | 31 of 276 |
+
+**Checked by other code:** a Python reader of every seventh row gives 15.45 and 2.04 % for seed 42's 45 and 60 degrees. Along lines through nine places, sites 1 to 3 and the control among them, the exported ground agrees with the stored to 0.3 m. At all four of those the export has limestone on thin shale on sandstone.
+
+**But these are slopes, not cliffs:**
+- On seed 7 the ground over 60 degrees is 93 % layered, yet 96 % of it is steeper than the 10 m pass says its beds can stand [M]. At 9990 6645 (seed 42) shale falls 30 m over 16 m, about 62 degrees [M]. Real shale would not stand like that.
+- Under 2 % of the ground over 60 degrees reaches 70 [M]. Heights 5 m apart can't hold an upright wall.
+- On seeds 42 and 1234 most ground over 60 degrees (91 and 77 %) is massive rock without beds [M]. It can't have these shelters.
+
+**Which pass makes the steep ground [M]:** the two river passes at 50 and 25 m. Seed 7, ground over 45 degrees after each layer, read over 20 m: 0.02 % after the ice, 0.4 % at 100 m, 4.4 % at 50 m, 6.1 % at 25 m; then the 10 m passes and weathering bring it to 5.1 %. On seed 42 much is there before them (2.9 % after the ice). Shale that stands too steep is a fault of its own and not cured here: **propose an issue.**
+
+## c. Size: what the rock gives
+**All places with a hard floor have a limestone roof** [M, from the bed table: of the contacts over 3 to 8 m of soft rock, 68 are limestone, 0 sandstone].
+
+The support rule: reach x reach = 7 m x (hardness / 650)^2 x bed thickness, **with at most 4 m of bed counted** [R].
+
+| Roof | Today's most | Bed for 5 m deep | Bed for 8 m deep |
+|---|---|---|---|
+| Sandstone 650 | 5.3 m | 3.6 m | 9.1 m |
+| **Limestone 550** | **4.5 m** | **5.0 m** | **12.8 m** |
+| Weak beds 350 | 2.9 m | 12.3 m | 31.5 m |
+
+- **So what carries 8 m is a thick bed**, once the 4 m limit goes. The limit was chosen, not derived. In the bed table, 53 of the 62 limestone roofs of 4 m or more have 5 m, 21 have 13 m.
+- Proposal: **count the bed's real thickness, for this pass only.** The river trial keeps its 4 m, so its results stay.
+- **The front edge breaks back first.** On a 50-degree slope the bed is a wedge, thin in front. For a 5 m roof the shale has to go back about 9 m, and about 4 m of the edge falls, leaving a face about 5 m high. For 8 m deep: 18 to 19 m back [E]. So 5 to 6 m is what ordinary places give; **8 m only where a thick bed stands steeper, as an exception and not as a line.**
+- This sum is hopeful: for the thick bed of the 2D trial it gives about 2.5 m, the trial gave 1.0 [E against R].
+- **Strength.** 9 m is 2.4 times the wall step's 3.75 m. The wall step halves its attack every 2 m inwards, so it would need 8 times its work [E]. Seepage comes out at the back wall, however deep, so it is not weakened by depth. That is the new part of the rule, and the reason is the water's way, not the wanted size.
+- **Clear height:** mostly 5 to 6 m of shale, so 3 m at the lip is likely, and no more than the bed.
+- **Length:** middle 27 to 39 m; 15 m is easy.
+- **Floor:** the top of the hard bed, as tilted as the beds. Up to about 100 permille one can build; over that it is reported as unfit. How many places stay under it was not counted.
+
+## d. How many
+- About one per hilly km2 comes out by itself on seeds 42 and 7, one per 5 km2 on seed 1234. **Your starting value fits; nothing is thinned out or added to reach it.**
+- **They come in groups:** 11 to 28 % of the hilly squares have any. Where the bed crops out there are several, elsewhere none. That is how rock does it, and better than an even spread.
+- These are places that open, not finished shelters. Some will stay short or shallow [I].
+- None in plains: the 45 degrees see to that.
+- Without rules 3 and 4 it would be 9 to 32 per hilly km2: every hillside, and 28 to 44 times the time and storage.
+- The Cliffs-and-canyons slider (#999) can later move the dip limit. Not in the trial.
+
+## e. Cost [E]
+- **Places:** 0.75, 0.84 and 0.16 per km2 of land away from water [M]. A place is about 60 m of face with its ends.
+- **Time:** at the river trial's line of 20 s per km, about 1.2 s of one thread per place, so **about 1 s per km2**. The river trial took 14 to 30 s per km on a loaded machine [M]; this cut is deeper, so 2 s is possible. Finding the places was not timed.
+- **Against the 5 minutes:** the limit is the time until play. 10 km2 round the start cost 10 to 20 s of one thread. The rest is done per region in the background before the player gets there, same bits in any order.
+- **Whole planet, upper bound:** about 19,800 km2 (from the 26 minutes in decisions.md), all counted as land, 0.6 places per km2: 12,000 places, 4 to 7 hours of one thread, never needed at once.
+- **Storage:** at the line of 1.5 MB per km about 0.09 MB per place, **at most about 1.1 GB per planet**, on top of 2 to 4 GB for rivers. The river trial measured a third of its line or less.
+- With rock detail at a rough 8 GB (Planner, 16138) the sum is 11 to 13 GB, over the 5 to 10 GB allowed. Open, and not for this page to settle.
+
+## f. The trial
+**Step 1, 2D first:** the rule on one cross-section per site (`rock3d_wall.py`). If the roof stays under 5 m on two of three, stop and report. Only then step 2, one 3D run, one constant set, nothing tuned after it.
+
+Sites picked from the count, by bed, dip and length; no picture was looked at:
+
+| Site | Where | Why | Slope, roof bed, shale, dip out, water [M] |
+|---|---|---|---|
+| **1 thick bed** | seed 42, 9155 7970 | the normal good case | 55 degrees, 30 m, 5 m, 33 permille, 691 m |
+| **2 thin bed** | seed 7, 5720 15655 | just enough bed; may miss | 51 degrees, 6 m, 5 m, 37 permille, 409 m |
+| **3 gentle beds** | seed 1234, 18160 18455 | the seed with few cliffs; dip near the limit | 49 degrees, 21 m, 5 m, 13 permille, 395 m |
+| Control | seed 42, 12180 8580 | the same beds, dipping into the hill | 51 degrees, 30 m, 5 m, -53 permille, 203 m |
+
+| Line | Pass |
+|---|---|
+| Shelter, per site | 1 or more: 5 m deep, 3 m clear at the lip, 15 m long **where it is 5 m deep** |
+| Floor | a piece of 4 x 6 m under the roof, no steeper than 100 permille, no step over 0.25 m |
+| Face above the roof | 3 m or more upright in hard rock, strict measure of the rock page |
+| Control site; no seepage; all rock 650 | no cut at all; no cut at all; no roof over 1.5 m |
+| Floating pieces; same bytes over threads and tilings; switch off | 0; same; same bits |
+| Seam at the rim; stripes | 0.25 m; the river page's 0.03 m |
+| Ends of the shelter | no jump over 2 m along the face per metre |
+| Time and size | 20 s per km on a quiet machine; 1.5 MB per km |
+
+- **Reported, no line:** depth over 5 m, scree and where it stops, how much roof edge fell.
+- **Expected trouble:** the river run missed stripes, edge step and jumps. The same cells are used here, so they may be missed again. On these slopes scree runs far; the trial's 76 m tile halo may be too small.
+- **Pictures:** per site before and after from the same place, near with the 2 m pole, from 50 m, and from inside looking out; for one site a small house of 4 x 6 x 3 m under the roof. **The user judges the pictures.**
+
+## Decisions
+1. **Cause and where it opens** (a): seepage with the four conditions. Recommended: yes.
+2. **Support:** count the bed's real thickness here instead of 4 m at most. Recommended: yes. Without it no hard-floored place reaches 5 m, and the size would have to drop to 4 m.
+3. **Size:** 5 m as the line, 8 m only as an exception. Recommended: yes.
+4. **Order:** 2D sums first, then your word, then one 3D run. Recommended: yes.
+5. **Shale standing at 60 degrees:** its own issue, not part of this. Recommended: yes.
+
+**Files:** counts in `src/engine/stack/rock3d_dry.h` and `rock3d_dry.py` (they change no ground), run by the test `Rock3dDry.Count`. Broken zones along faults are left out, and streams under 1 km2 are not seen as water.
