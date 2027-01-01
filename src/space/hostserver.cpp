@@ -213,7 +213,6 @@ namespace {
         PlayerRecordMeta record;    // (#346) their record's id, name, times, and the lines the server keeps as text
         bool creative = false;        // (#823) /gamemode creative (ops): building, digging and placing cost nothing; it may fly
         SkillState skills;           // (#920) XP and perks, counted here from what the server sees (strokes); saved in the record
-        std::unordered_map<int, int> machineRemoveCredits; // (#3361) removals of each part type arming a next place's XP
         bool skillsDirty = true;     // (#920) to send (SkillState): at the join, after XP changes (at most every 2 s; a level-up at once)
         double skillsSentAt = -1e9;
         MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
@@ -2012,21 +2011,19 @@ namespace {
         if (ups > 0) it->second.skillsSentAt = -1e9;
         TeamXp(session, event, n);
     }
-    // (#3361 slice 1) A remote machine place pays engineering XP only when a removal of the same type armed a credit
-    // (consumed only on a paying place, so a creative placement neither pays nor consumes a credit).
+    // (#3361) A remote machine place pays engineering XP unless a removal of the same type armed a credit in the
+    // SkillState (saved with the record); a creative placement neither pays nor spends a credit.
     void RemoteMachinePlace(uint32_t session, int partType) {
         auto it = remotes.find(session);
         if (it == remotes.end() || it->second.creative) return;
-        auto& credits = it->second.machineRemoveCredits;
-        if (credits[partType] <= 0) return; // no removal credit: no XP
-        --credits[partType];
-        RemoteXp(session, "machine_place");
+        if (Skills_MachinePlacePays(it->second.skills, partType)) RemoteXp(session, "machine_place");
+        else it->second.skillsDirty = true;
     }
-    // (#3361 slice 1) A remote machine removal notes the removal (arming the next place's anti-farm credit); creative earns none.
+    // (#3361) A remote machine removal notes the removal in the SkillState (arming the next place's anti-farm credit); creative earns none.
     void RemoteNoteMachineRemoved(uint32_t session, int partType) {
         auto it = remotes.find(session);
         if (it == remotes.end() || it->second.creative) return;
-        ++it->second.machineRemoveCredits[partType];
+        Skills_NoteMachineRemoved(it->second.skills, partType);
         it->second.skillsDirty = true;
     }
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
@@ -5967,6 +5964,32 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
+}
+
+TEST(HostServer, MachinePlacePaysOnceAcrossSaveRoundTrip) { // (#3361) joined place pays once; a removal blocks the next place, even across a record write/read
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const uint32_t id = 81;
+    Remote& r = remotes[id];
+    auto xp = [&] { auto it = r.skills.xp.find("engineering"); return it == r.skills.xp.end() ? 0.0 : it->second; };
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp(), 5.0 * worldXpRate, 1e-9) << "first place of type 7 pays 5 XP";
+    RemoteNoteMachineRemoved(id, 7);
+    { SkillState loaded; std::istringstream in(Skills_SaveText(r.skills)); std::string line; while (std::getline(in, line)) EXPECT_TRUE(Skills_LoadLine(loaded, line.c_str())); r.skills = loaded; } // a player-record write and read
+    double before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "re-placing a removed type 7 pays 0, credit kept across the save";
+    before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the one credit is spent, so the next place pays again";
+    r.creative = true;
+    RemoteNoteMachineRemoved(id, 9);
+    before = xp();
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "creative pays nothing";
+    r.creative = false;
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the creative removal spent no credit";
     remotes.erase(id);
 }
 
