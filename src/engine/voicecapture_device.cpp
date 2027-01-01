@@ -16,7 +16,9 @@ const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start ope
 const VoiceDeviceBackend* g_active = nullptr;  // the backend the current Start opened; nullptr = not started
 void* g_state = nullptr;                       // the state open handed out, given back to close
 int g_selectedDevice = -1;                     // -1 = default device
-std::atomic<float> g_peak{0.0f};               // peak raw input level since last read (device thread writes, main thread consumes)
+std::string g_selectedName;                    // name-based selection, resolved fresh on Start
+bool g_useName = false;                        // true when a non-empty name was selected
+std::atomic<float> g_peak{0.0f};               // peak raw input level (device thread writes, main thread reads; held between blocks)
 
 void MaDataCallback(ma_device* device, void* output, const void* input, ma_uint32 frameCount) {
     (void)device; (void)output;
@@ -58,10 +60,10 @@ void MaClose(void* state) {
 namespace {
 std::vector<ma_device_id> g_cachedIds;
 std::vector<std::string> g_cachedNames;
-bool g_cachedLoaded = false;
 void MaLoadCaptureDevices() {
-    if (g_cachedLoaded) return; // enumerate once; ids/names are stable for the process
-    g_cachedLoaded = true;
+    // Refresh every call: devices can be plugged/unplugged, so a stale cache would misresolve names.
+    g_cachedIds.clear();
+    g_cachedNames.clear();
     ma_context context;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return;
     ma_device_info* infos = nullptr;
@@ -113,6 +115,37 @@ void VoiceDevice_SetSelectedDevice(int index) {
     g_selectedDevice = index;
 }
 
+void VoiceDevice_SetSelectedName(const char* name) {
+    if (name == nullptr || name[0] == '\0') { g_selectedName.clear(); g_useName = false; return; }
+    g_selectedName = name;
+    g_useName = true;
+}
+
+int VoiceDevice_IndexForName(const char* name) {
+    if (name == nullptr || name[0] == '\0') return -1;
+    const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend;
+    if (!backend->deviceCount || !backend->deviceName) return -1;
+    int count = backend->deviceCount();
+    if (count <= 0) return -1;
+    for (int i = 0; i < count; ++i) {
+        const char* candidate = backend->deviceName(i);
+        if (candidate == nullptr || candidate[0] == '\0') continue;
+        if (std::strcmp(candidate, name) == 0) return i;
+    }
+    return -1;
+}
+
+int VoiceDevice_SelectedDevice() {
+    if (g_useName) return VoiceDevice_IndexForName(g_selectedName.c_str());
+    if (g_selectedDevice < 0) return -1;
+    const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend;
+    if (backend->deviceCount) {
+        int count = backend->deviceCount();
+        if (count <= 0 || g_selectedDevice >= count) return -1;
+    }
+    return g_selectedDevice;
+}
+
 int VoiceDevice_DeviceCount() {
     const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend;
     if (!backend->deviceCount) return -1;
@@ -132,7 +165,8 @@ const char* VoiceDevice_DeviceName(int index) {
 }
 
 bool VoiceDevice_Start() {
-    return VoiceDevice_Start(g_selectedDevice);
+    // Resolve by name fresh so a moved/renamed device is found (or falls back to default) instead of a stale index.
+    return VoiceDevice_Start(g_useName ? VoiceDevice_IndexForName(g_selectedName.c_str()) : g_selectedDevice);
 }
 
 bool VoiceDevice_Start(int index) {
@@ -143,6 +177,10 @@ bool VoiceDevice_Start(int index) {
     if (!VoiceCodec_Init()) return false; // Opus unavailable: do not open the device
     void* st = nullptr;
     bool opened = backend->openIndex ? backend->openIndex(&st, resolved) : backend->open(&st);
+    if (!opened && resolved != -1) { // named/indexed device unavailable: retry once on the default device
+        st = nullptr;
+        opened = backend->openIndex ? backend->openIndex(&st, -1) : backend->open(&st);
+    }
     if (!opened) { VoiceCodec_Shutdown(); return false; }
     g_active = backend;
     g_state = st;
@@ -159,8 +197,8 @@ void VoiceDevice_Stop() {
 }
 
 float VoiceDevice_InputLevel() {
-    // Reading consumes the peak, so the meter decays to zero between frames.
-    return std::clamp(g_peak.exchange(0.0f), 0.0f, 1.0f);
+    // Hold the peak between capture blocks: reading does not consume, so the meter stays until a louder block arrives.
+    return std::clamp(g_peak.load(), 0.0f, 1.0f);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -326,6 +364,51 @@ TEST(VoiceDevice, StartIndexSelectsAndOutOfRangeFallsBack) {
     VoiceDevice_SetSelectedDevice(-1);
 }
 
+TEST(VoiceDevice, NameLookupMissingAndMovedFallsBack) {
+    VoiceCapture_Reset();
+    g_closeCount = 0;
+    g_sendCount = 0;
+    g_failOpen = false;
+    VoiceDevice_SetBackend(&kIndexedBackend);
+    VoiceCapture_SetEncoder(FakeEncode);
+    VoiceCapture_SetSendCallback(FakeSend);
+    EXPECT_EQ(1, VoiceDevice_IndexForName("Fake B"));
+    EXPECT_EQ(-1, VoiceDevice_IndexForName("Gone"));
+    EXPECT_EQ(-1, VoiceDevice_IndexForName(""));
+    EXPECT_EQ(-1, VoiceDevice_IndexForName(nullptr));
+    VoiceDevice_SetSelectedName("Fake B");
+    ASSERT_TRUE(VoiceDevice_Start());
+    EXPECT_EQ(1, g_lastOpenIndex);
+    VoiceDevice_Stop();
+    VoiceDevice_SetSelectedName("Gone");
+    ASSERT_TRUE(VoiceDevice_Start());
+    EXPECT_EQ(-1, g_lastOpenIndex);
+    EXPECT_EQ(-1, VoiceDevice_SelectedDevice());
+    VoiceDevice_Stop();
+    VoiceDevice_SetSelectedName(nullptr);
+}
+
+bool FailingIndexedOpen(void** state, int index) {
+    g_lastOpenIndex = index;
+    *state = nullptr;
+    return index != 1; // fail only for index 1, succeed for -1 (and others)
+}
+const VoiceDeviceBackend kFailingIndexedBackend = { FakeOpen, FakeClose, FakeIndexedCount, FakeIndexedName, FailingIndexedOpen };
+
+TEST(VoiceDevice, OpenFailureFallsBackToDefault) {
+    VoiceCapture_Reset();
+    g_closeCount = 0;
+    g_sendCount = 0;
+    g_failOpen = false;
+    VoiceDevice_SetBackend(&kFailingIndexedBackend);
+    VoiceCapture_SetEncoder(FakeEncode);
+    VoiceCapture_SetSendCallback(FakeSend);
+    ASSERT_TRUE(VoiceDevice_Start(1));
+    EXPECT_EQ(-1, g_lastOpenIndex);
+    VoiceDevice_Stop();
+    VoiceDevice_SetSelectedName(nullptr);
+}
+
 TEST(VoiceDeviceMiniaudio, ConfigIs48kMonoCapture) {
     ma_device_config cfg = MiniaudioConfig();
     EXPECT_EQ(ma_device_type_capture, cfg.deviceType);
@@ -357,13 +440,13 @@ TEST(VoiceDevice, InputLevelPeakAndConsume) {
     ma_device dummy;
     MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
     EXPECT_FLOAT_EQ(0.5f, VoiceDevice_InputLevel());
-    EXPECT_FLOAT_EQ(0.0f, VoiceDevice_InputLevel()); // consumed: decays to zero between frames
+    EXPECT_FLOAT_EQ(0.5f, VoiceDevice_InputLevel()); // held: reading does not consume the peak
+    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.0f;
+    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
+    EXPECT_FLOAT_EQ(0.5f, VoiceDevice_InputLevel()); // quieter frame does not lower the held peak
     for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 1.5f;
     MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
     EXPECT_FLOAT_EQ(1.0f, VoiceDevice_InputLevel()); // clamped to 1
-    for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.0f;
-    MaDataCallback(&dummy, nullptr, pcm, kVoiceFrameSamples);
-    EXPECT_FLOAT_EQ(0.0f, VoiceDevice_InputLevel());
 }
 
 TEST(VoiceDeviceCodec, FramesEncodeToOpus) {

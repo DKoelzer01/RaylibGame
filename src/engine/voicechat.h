@@ -23,10 +23,13 @@ struct VoiceDeviceBackend {
 };
 void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend); // nullptr = use the built-in miniaudio backend
 void VoiceDevice_SetSelectedDevice(int index); // -1 = default device
+void VoiceDevice_SetSelectedName(const char* name); // nullptr/empty = default
+int VoiceDevice_IndexForName(const char* name); // device index, or -1 for null/empty/missing name
+int VoiceDevice_SelectedDevice(); // effective resolved index: name resolved fresh, else stored index if in range, else -1
 int VoiceDevice_DeviceCount();
 const char* VoiceDevice_DeviceName(int index);
 bool VoiceDevice_Start(); // open the device (installed backend, else miniaudio); idempotent; false when Opus or the open fails
 bool VoiceDevice_Start(int index); // open the selected capture device by index; -1 = default
 void VoiceDevice_Stop();  // close the device; safe when not started
-float VoiceDevice_InputLevel(); // 0..1; consumes the peak, so it decays to zero between frames
+float VoiceDevice_InputLevel(); // 0..1; holds the peak between capture blocks
 #endif
