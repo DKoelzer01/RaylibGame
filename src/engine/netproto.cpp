@@ -3,12 +3,6 @@
 #include "netid.h" // (#5576) a settler id is checked on read
 #include "rotation.h"
 
-#ifdef _WIN32
-#include <bcrypt.h>
-#include <windows.h>
-#else
-#include <openssl/evp.h>
-#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -667,41 +661,6 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
 
 void NetWrite(NetWriter& w, const MsgShower& m) { Id(w, NetMsg::Shower); w.f64(m.start); w.f64(m.end); w.u32(m.id); }
 bool NetRead(NetReader& r, MsgShower& m) { m.start = r.f64(); m.end = r.f64(); m.id = r.u32(); return Done(r); }
-
-std::string PlayerPublicId(const std::string& uuid) {
-    if (uuid.empty()) return "";
-    static const char kLabel[] = "raylibgame/public-id/v1:";
-    uint8_t digest[32]; // SHA-256 output, 32 bytes
-    size_t digestLen = 0;
-#ifdef _WIN32
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return "";
-    ULONG hashLen = 0, cbLen = 0;
-    if (BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, (PUCHAR)&hashLen, sizeof hashLen, &cbLen, 0) != 0 || hashLen != sizeof digest) { BCryptCloseAlgorithmProvider(alg, 0); return ""; }
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) != 0) { BCryptCloseAlgorithmProvider(alg, 0); return ""; }
-    // BCryptHash takes the data in one call; hash label then uuid via BCryptHash on a combined buffer is not possible, so hash label+uuid concatenated.
-    std::string data(kLabel, sizeof(kLabel) - 1); data += uuid;
-    if (BCryptHash(hash, (PUCHAR)data.data(), (ULONG)data.size(), digest, (ULONG)sizeof digest, 0) != 0) { BCryptDestroyHash(hash); BCryptCloseAlgorithmProvider(alg, 0); return ""; }
-    BCryptDestroyHash(hash); BCryptCloseAlgorithmProvider(alg, 0);
-    digestLen = sizeof digest;
-#else
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (!ctx) return "";
-    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1) { EVP_MD_CTX_free(ctx); return ""; }
-    if (EVP_DigestUpdate(ctx, kLabel, sizeof(kLabel) - 1) != 1 || EVP_DigestUpdate(ctx, uuid.data(), uuid.size()) != 1) { EVP_MD_CTX_free(ctx); return ""; }
-    unsigned int len = 0;
-    if (EVP_DigestFinal_ex(ctx, digest, &len) != 1 || len != sizeof digest) { EVP_MD_CTX_free(ctx); return ""; }
-    EVP_MD_CTX_free(ctx);
-    digestLen = len;
-#endif
-    static const char hex[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(32);
-    for (size_t i = 0; i < 16; ++i) { out.push_back(hex[digest[i] >> 4]); out.push_back(hex[digest[i] & 0xF]); }
-    (void)digestLen;
-    return out;
-}
 
 constexpr size_t kMaxRoster = 64, kMaxNameLen = 32, kMaxItemLen = 48, kMaxPublicIdLen = 32;
 void NetWrite(NetWriter& w, const MsgRoster& m) {
