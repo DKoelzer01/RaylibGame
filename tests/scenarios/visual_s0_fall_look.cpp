@@ -18,6 +18,9 @@ namespace {
 // The capture camera's fall (GPU job 1932, as in world/s0-window-falls): a real river over a 6.9 m step.
 constexpr Vector3 kFallSpawn = { -0.0217068f, 0.3338621f, 0.9423720f }, kFallToward = { -0.0222400f, 0.3338621f, 0.9423595f };
 
+// SetMaker resets the world, so it must run once, not on every poll of the step.
+bool gMakerSet = false;
+
 // The falls pictures by day, wherever on the planet the camera is: 45 degrees or more up, from the camera's side.
 void DaySun(ScenarioCtx& c, Vector3 eye, Vector3 target) {
     const Vector3 up = Vector3Normalize(target);
@@ -70,8 +73,14 @@ SCENARIO("visual/s0-fall-look") {
     s.timeout = 900.0;
     s.needsRender = true;
     s.step("to the real fall", 180.0, [](ScenarioCtx& c) {
-        s0world::SetMaker(s0world::PlanetMaker());
-        s0surface::gNoWindowTilesForTest = false;
+        if (!gMakerSet) { // camera first, then the maker once (as world/s0-window-falls)
+            LookFrom(c, 27.0f, 9.0f);
+            if (c.t < 3.0) return false;
+            s0world::SetMaker(s0world::PlanetMaker());
+            s0surface::gNoWindowTilesForTest = false;
+            gMakerSet = true;
+            return false; // next poll waits on Ready, without resetting the world
+        }
         LookFrom(c, 27.0f, 9.0f);
         if (!Ready(c, 3.0)) return false;
         c.note("the real fall is drawn; shooting close, 30 m and far at the same sun");
