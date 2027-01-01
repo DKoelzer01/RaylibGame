@@ -2546,47 +2546,6 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
-TEST(Stack, KarstProbeRuns) {
-    {
-        KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
-        const size_t n = 9;
-        g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
-        g.col.assign(n, Column{});
-        for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = -68000; }
-        g.col[4].granite = 4740; // centre: limestone run + marble sliver
-        g.col[7].granite = 4740; g.col[7].seq = 1; g.col[7].bed = -470000; // neighbour (1,2): window above cap, entry run marble
-        g.col[6].granite = 4740; // third column (0,2)
-        g.h[5] = 0; g.col[5].karst = 20000; // sea (2,1)
-        g.h[6] = 5000; // third column (0,2): lowest-h edge node
-        g.area[4] = 600; g.area[7] = 600; // entries: centre (1,1), neighbour (1,2)
-        const KarstResult r = BuildKarst(g);
-        printf("entries %zu in %lld out %lld nodes %zu flow4 %lld flow7 %lld\n", r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, r.nodes.size(), (long long)r.flow[4], (long long)r.flow[7]);
-        for (size_t i = 0; i < r.nodes.size(); ++i) printf("  node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
-        for (size_t i = 0; i < r.entries.size(); ++i) printf("  entry %d node %d\n", r.entries[i], i < r.entryNode.size() ? r.entryNode[i] : -99);
-    }
-    SUCCEED();
-}
-
-TEST(Stack, KarstUnreachedEntryInColumnWithFlowingRunCountsOnlyOwnWater) {
-    for (int neighbourBed : {0, 10000, 20000, 30000, 40000, 50000, 60000}) for (int centreBed = 0; centreBed <= 60000; centreBed += 1000) {
-        KarstGrid g; g.w = 4; g.d = 3; g.cell = 25;
-        const size_t n = 12;
-        g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
-        g.col.assign(n, Column{});
-        for (auto& c : g.col) { c.karst = 0; c.basalt = 20000; c.seq = 0; c.bed = 0; }
-        g.h[4] = 0; g.col[4].karst = 20000; // sea at (0,1)
-        for (int c : {5, 6}) { g.col[c].basalt = 0; g.col[c].granite = 4800; g.col[c].karst = 0; g.col[c].seq = 65535; g.area[c] = 600; }
-        g.col[5].bed = neighbourBed; g.col[6].bed = centreBed;
-        const KarstResult r = BuildKarst(g);
-        const int en = karstEntryNode(r, 6);
-        if (std::find(r.entries.begin(), r.entries.end(), 5) != r.entries.end() && std::find(r.entries.begin(), r.entries.end(), 6) != r.entries.end() && en >= 0 && r.nodes[(size_t)en].parent == -2 && r.flow[6] > 600) {
-            printf("WIN nb %d centre %d flow6 %lld in %lld out %lld\n", neighbourBed, centreBed, (long long)r.flow[6], (long long)r.inMilli, (long long)r.outMilli);
-            for (size_t i = 0; i < r.nodes.size(); ++i) printf(" node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
-        }
-    }
-    SUCCEED();
-}
-
 TEST(Stack, KarstTwoRunEntriesDrainOppositeWays) {
     // Two two-run entries, a hard column between them, seas at both ends: each entry drains
     // through its own side's shore column (the outlet is the land node beside the water).
