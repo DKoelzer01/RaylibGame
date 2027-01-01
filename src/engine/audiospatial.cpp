@@ -441,6 +441,36 @@ TEST(HrtfPick, ResetClearsPick) {
     EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
 }
 
+TEST(HrtfPick, StartWeightFreeSlot) {
+    HrtfPick p;
+    EXPECT_FLOAT_EQ(p.startWeight(3), 1.0f); // free slot: HRTF at once, before any Update
+    EXPECT_TRUE(p.selected(3));
+    EXPECT_FLOAT_EQ(p.weight(3), 1.0f);
+    float dist[4] = { 1.0f, 1.0f, 1.0f, 1.0f }; bool want[4] = { false, false, false, true };
+    p.Update(dist, want, 4, 0.1f); // the next Update keeps it at 1, no fade
+    EXPECT_FLOAT_EQ(p.weight(3), 1.0f);
+}
+
+TEST(HrtfPick, StartWeightFull) {
+    HrtfPick p;
+    for (int v = 0; v < HrtfPick::kLimit; ++v) EXPECT_FLOAT_EQ(p.startWeight(v), 1.0f);
+    EXPECT_FLOAT_EQ(p.startWeight(HrtfPick::kLimit), 0.0f); // full: no HRTF until an Update fades it in
+    EXPECT_FALSE(p.selected(HrtfPick::kLimit));
+}
+
+TEST(HrtfPick, PanGainsUnityCentre) {
+    float l, r;
+    HrtfPanGainsUnity(0.5f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.0f);
+    EXPECT_FLOAT_EQ(r, 1.0f);
+    HrtfPanGainsUnity(1.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.41421356f);
+    EXPECT_FLOAT_EQ(r, 0.0f);
+    HrtfPanGainsUnity(0.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 0.0f);
+    EXPECT_FLOAT_EQ(r, 1.41421356f);
+}
+
 TEST(HrtfPick, PanGains) {
     float l, r;
     HrtfPanGains(0.5f, l, r);

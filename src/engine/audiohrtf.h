@@ -65,6 +65,18 @@ public:
 
     bool selected(int v) const { return v >= 0 && v < kMaxVoices && m_selected[v]; }
     float weight(int v) const { return v >= 0 && v < kMaxVoices ? m_weight[v] : 0.0f; }
+    // A brand-new voice (audio.cpp PlayOneShot, right after StartVoice reset the pick): take HRTF at once when a
+    // slot is free, so its first ApplyVoice does not play panned and then snap. Full: 0; the next Update fades it in.
+    float startWeight(int v) {
+        if (v < 0 || v >= kMaxVoices || m_selected[v]) return weight(v);
+        int selected = 0;
+        for (int i = 0; i < kMaxVoices; ++i) if (m_selected[i]) ++selected;
+        if (selected >= kLimit) return 0.0f;
+        m_selected[v] = true;
+        m_weight[v] = 1.0f;
+        m_wasWanted[v] = true;
+        return 1.0f;
+    }
     // A reused voice slot: drop the previous sound's pick and weight (audio.cpp StartVoice/BeginRingVoice).
     void reset(int v) { if (v >= 0 && v < kMaxVoices) { m_selected[v] = false; m_weight[v] = 0.0f; m_wasWanted[v] = false; } }
 
@@ -81,6 +93,13 @@ inline void HrtfPanGains(float pan, float& l, float& r) {
     const float a = (1.0f - pan) * 3.14159265f / 2.0f;
     l = cosf(a);
     r = sinf(a);
+}
+// The fx-path panner: same curve scaled by sqrt(2) so centre (pan 0.5) is unity per channel, matching the
+// non-positional unity copy and the HRTF path at w=1 (where this term is crossfaded out anyway).
+inline void HrtfPanGainsUnity(float pan, float& l, float& r) {
+    HrtfPanGains(pan, l, r);
+    l *= 1.41421356f;
+    r *= 1.41421356f;
 }
 
 #endif
