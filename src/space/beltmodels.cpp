@@ -282,14 +282,36 @@ std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
     return boxes;
 }
 
-// A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
-// boxes go through the translucent queue so the items inside stay visible; far ones, or a disabled queue, stay opaque.
-void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera) {
+struct TubeTranslucent { std::vector<std::pair<Vector3, Vector3>> boxes; float nearestSq = 0.0f; };
+
+void FlushTubeTranslucent(Matrix model, TubeTranslucent pending) {
+    if (pending.boxes.empty()) return;
     constexpr unsigned char kTubeAlpha = 90; // 8-bit alpha: near tube faces are see-through
     const Color tube = Color{ (unsigned char)(kTube.r * kTubeAlpha / 255), (unsigned char)(kTube.g * kTubeAlpha / 255),
                               (unsigned char)(kTube.b * kTubeAlpha / 255), kTubeAlpha }; // premultiplied, for the flush's blend
-    std::vector<std::pair<Vector3, Vector3>> near; // (#5387) this run's near boxes, submitted as one item
-    float nearestSq = 0.0f;
+    Translucent_Submit(pending.nearestSq, [model, boxes = std::move(pending.boxes), tube] {
+        rlPushMatrix();
+        rlMultMatrixf(MatrixToFloat(model));
+        static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
+                                               { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
+        for (const auto& [lo, hi] : boxes) {
+            const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
+                                   { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
+                                   { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
+                                   { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
+            for (const auto& f : kFaces) {
+                DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
+                DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
+            }
+        }
+        rlPopMatrix();
+    });
+}
+
+// A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
+// boxes are collected in pending for the plot's single translucent submit, so the items inside stay visible; far
+// ones, or a disabled queue, stay opaque.
+void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera, TubeTranslucent& pending) {
     for (const TubeBox& t : TubeBoxes(run)) {
         const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
         const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
@@ -298,31 +320,12 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
         if (dist > kDrawRange) continue;
         if (dist <= kItemRange && Translucent_Enabled()) {
             const float distanceSq = Vector3DistanceSqr(Vector3Transform(centre, model), camera);
-            if (near.empty() || distanceSq < nearestSq) nearestSq = distanceSq;
-            near.push_back({ lo, hi });
+            if (pending.boxes.empty() || distanceSq < pending.nearestSq) pending.nearestSq = distanceSq;
+            pending.boxes.push_back({ lo, hi });
         } else {
             SlotBox(lo, hi, kTube);
         }
         stats.segments++;
-    }
-    if (!near.empty()) {
-        Translucent_Submit(nearestSq, [model, boxes = std::move(near), tube] {
-            rlPushMatrix();
-            rlMultMatrixf(MatrixToFloat(model));
-            static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
-                                                   { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
-            for (const auto& [lo, hi] : boxes) {
-                const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
-                                       { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
-                                       { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
-                                       { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
-                for (const auto& f : kFaces) {
-                    DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
-                    DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
-                }
-            }
-            rlPopMatrix();
-        });
     }
     // (#5387) Opaque frame (alpha 255, kTube): lit/shadowed like other conduits, instead of translucent edges.
     for (const TubeFrameBox& f : TubeFrameBoxes(run)) {
@@ -367,14 +370,16 @@ void Belts_Draw3D(Scene& world) {
             rlPushMatrix();
             rlMultMatrixf(MatrixToFloat(model));
             IB_SetBuried(st.buried);
+            TubeTranslucent tubePending;
             for (const ConduitRun& run : plot->belts) {
-                if (run.kind == ConduitKind::Tube) { DrawTubeRun(run, model, camPlot, world.camera.position); stats.runs++; continue; } // (#1695)
+                if (run.kind == ConduitKind::Tube) { DrawTubeRun(run, model, camPlot, world.camera.position, tubePending); stats.runs++; continue; } // (#1695)
                 const ConduitMaterial* mat = Conduit_Materials().find(run.material);
                 // The factory's clock (pauses with the game): 1/64 cell a tick -> slots, wrapped in double before the float
                 const float phase = (float)std::fmod(clock * (mat ? mat->speed : 0) / kBeltSub, (double)kChevronEvery);
                 DrawRun(run, phase, camPlot);
                 stats.runs++;
             }
+            FlushTubeTranslucent(model, std::move(tubePending));
             // The items, from the factory's last published tick, carried on by the sim time since (up to two ticks, while the
             // factory thread is one behind), held back behind the item ahead and at the end as the sim moves them.
             // (#3814) A joined client runs no factory: its replica of the host's belts and tubes, carried on to its next step.
@@ -542,16 +547,21 @@ TEST(BeltModels, TubeFrameBoxesCornerRingDoesNotCrossOpening) {
     EXPECT_FALSE(anyContains(boxes, 8.0f, 7.1f, 0.0f));
     EXPECT_TRUE(anyContains(boxes, 8.0f, 8.9f, 0.0f));
 }
-TEST(BeltModels, OneTranslucentSubmitPerTubeRun) {
+TEST(BeltModels, OneTranslucentSubmitPerPlot) {
     ConduitRun run;
     run.kind = ConduitKind::Tube;
     run.size = 2;
     run.points = { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 0, 8 }, { 16, 0, 8 } }; // 3 segments
     const int before = Translucent_Pending();
-    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 });
+    TubeTranslucent pending;
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
+    run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } }; // second run
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
+    FlushTubeTranslucent(MatrixIdentity(), std::move(pending));
     EXPECT_EQ(Translucent_Pending(), before + 1);
-    run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } };
-    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 });
+    TubeTranslucent pending2;
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending2);
+    FlushTubeTranslucent(MatrixIdentity(), std::move(pending2));
     EXPECT_EQ(Translucent_Pending(), before + 2);
 }
 #endif
