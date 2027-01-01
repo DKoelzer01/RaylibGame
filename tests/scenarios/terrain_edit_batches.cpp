@@ -4,15 +4,43 @@
 #include "world.h"
 #include <algorithm>
 #include <raymath.h>
+#include <cstdlib>
 #include <string>
+#include <tuple>
 #include <vector>
 namespace {
-Vector3 ground{ 0, 0, 0 }, side{ 0, 1, 0 };
+Vector3 ground{ 0, 0, 0 };
 uint64_t firstId = 0;
 std::vector<NodeKey> firstMembers;
 std::vector<EditBatchInfo> Batches(ScenarioCtx& c) { return World_EditBatches(c.body->id); }
 bool Has(const std::vector<EditBatchInfo>& v, uint64_t id) { for (const auto& b : v) if (b.id == id) return true; return false; }
 void Dig(ScenarioCtx& c, Vector3 at, float r, EditCause cause) { ApplyTerrainEdit(*c.body, { at, r, -1.0f, true }, cause); }
+// Up to three points where eight existing level-0 nodes meet, no node shared between points, nearest the ground
+// point first. A stroke there reaches eight fine nodes of its own, wherever the LOD has put them.
+std::vector<Vector3> BlockCorners(ScenarioCtx& c) {
+    std::vector<NodeKey> corners;
+    for (const auto& n : c.body->nodes) {
+        const NodeKey& k = n.first;
+        if (k.level != 0) continue;
+        int have = 0;
+        for (int i = 0; i < 8; ++i) have += (int)c.body->nodes.count({ 0, k.x - (i & 1), k.y - ((i >> 1) & 1), k.z - ((i >> 2) & 1) });
+        if (have == 8) corners.push_back(k);
+    }
+    auto dist = [](const NodeKey& k) { return Vector3Distance(k.origin(), ground); };
+    std::sort(corners.begin(), corners.end(), [&](const NodeKey& l, const NodeKey& r) {
+        const float dl = dist(l), dr = dist(r);
+        return dl != dr ? dl < dr : std::tie(l.x, l.y, l.z) < std::tie(r.x, r.y, r.z); });
+    std::vector<NodeKey> picked;
+    for (const NodeKey& k : corners) {
+        bool apart = true;
+        for (const NodeKey& o : picked) apart = apart && std::max({ std::abs(k.x - o.x), std::abs(k.y - o.y), std::abs(k.z - o.z) }) >= 2;
+        if (apart) picked.push_back(k);
+        if (picked.size() == 3) break;
+    }
+    std::vector<Vector3> out;
+    for (const NodeKey& k : picked) out.push_back(k.origin());
+    return out;
+}
 // Waits for an idle world and no open batch, then starts a new edit frame.
 bool Settled(ScenarioCtx& c) {
     c.waitingFor("the earlier batches to drain");
@@ -27,7 +55,6 @@ SCENARIO("terrain/edit-batches") {
         c.waitingFor("an idle world"); if (c.T < 1.0 || !WorldIdle() || !Batches(c).empty()) return false;
         const Vector3 d = Vector3Normalize(c.spawnDirLocal());
         ground = Vector3Scale(d, c.field->radius + c.field->elevation(d));
-        side = Vector3Normalize(Vector3CrossProduct(d, { 0, 1, 0 }));
         World_AdvanceEditFrame();
         Dig(c, ground, 1.5f, EditCause::Player);
         const auto b = Batches(c);
@@ -72,16 +99,16 @@ SCENARIO("terrain/edit-batches") {
         return true; });
     s.step("a non-player call touching two held batches leaves both", 60.0, [](ScenarioCtx& c) {
         if (!Settled(c)) return false;
-        const Vector3 a = Vector3Add(ground, Vector3Scale(side, 60.0f)), b = Vector3Add(ground, Vector3Scale(side, -60.0f));
+        const auto at = BlockCorners(c);
+        if (!c.check("three separate blocks of fine nodes", at.size() == 3, std::to_string(at.size()))) return true;
+        const Vector3 a = at[0], b = at[1];
         Dig(c, a, 1.5f, EditCause::Fluid);
         World_AdvanceEditFrame(); // the coarse nodes both reach stay in the first batch, so the two are separate
         Dig(c, b, 1.5f, EditCause::Fluid);
         const auto two = Batches(c);
         if (!c.check("two separate batches", two.size() == 2, std::to_string(two.size()))) return true;
         World_AdvanceEditFrame();
-        const Vector3 across = Vector3CrossProduct(Vector3Normalize(ground), side);
-        const Vector3 far = Vector3Add(ground, Vector3Scale(across, 60.0f)); // reaches nodes neither batch holds
-        const TerrainEdit all[3] = { { a, 1.5f, -1.0f, true }, { b, 1.5f, -1.0f, true }, { far, 1.5f, -1.0f, true } };
+        const TerrainEdit all[3] = { { a, 1.5f, -1.0f, true }, { b, 1.5f, -1.0f, true }, { at[2], 1.5f, -1.0f, true } };
         ApplyTerrainEdits(*c.body, all, 3, EditCause::Fluid);
         const auto after = Batches(c);
         bool kept = true;
