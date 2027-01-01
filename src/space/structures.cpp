@@ -608,18 +608,35 @@ bool Wet(const PlanetField& pf, Vector3 d) { // the sea, or a river or lake at t
     const float w = pf.waterElevation(d);
     return w != PlanetField::kNoWater && w > e - 0.5f;
 }
+// (#6764) Pure river-vs-footprint tests: dist is a river centreline's distance from a point (RiverNetwork::nearest).
+bool RiverReachesFootprint(float half, float dist, float halfWidth) { return dist <= half + halfWidth; }
+bool RiverCoversPoint(float dist, float halfWidth) { return dist <= halfWidth; }
 // Whether a set's footprint suits a spot (#164 design): dry at the centre, the corners and the edge midpoints of the
 // footprint grown by kWaterMargin, and at most kMaxRise between the lowest and highest of the footprint's own points.
 bool SpotOk(const PlanetField& pf, Vector3 dir, Int3 size, const char** why, float maxRise = 0.0f) {
     Vector3 t1, t2; TangentAxes(dir, t1, t2);
     const float half = 0.5f * kCellSize * std::max(size.x, size.z);
+    auto at = [&](float u, float v) { return Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(t1, u / pf.radius), Vector3Scale(t2, v / pf.radius)))); };
     float lo = 1e9f, hi = -1e9f;
     for (int k = 0; k < 9; ++k) {
         const float u = (float)(k % 3 - 1), v = (float)(k / 3 - 1);
-        auto at = [&](float r) { return Vector3Normalize(Vector3Add(dir, Vector3Add(Vector3Scale(t1, u * r / pf.radius), Vector3Scale(t2, v * r / pf.radius)))); };
-        if (Wet(pf, at(half + kWaterMargin))) { if (why) *why = "water nearby"; return false; }
-        const float e = pf.elevation(at(half));
+        if (Wet(pf, at(u * (half + kWaterMargin), v * (half + kWaterMargin)))) { if (why) *why = "water nearby"; return false; }
+        const float e = pf.elevation(at(u * half, v * half));
         lo = std::min(lo, e); hi = std::max(hi, e);
+    }
+    // (#6764) A river narrower than the 9 points' spacing can cross between them: one centre query, and only if it
+    // finds a river that could reach the grown footprint, a 1 m grid over it (rare: 2 of 159 generated buildings).
+    if (const RiverNetwork* net = pf.rivers()) {
+        const float grown = half + kWaterMargin;
+        const RiverNetwork::Hit h = net->nearest(dir, grown + 46.0f); // 45 m: the widest half width nearest() reports
+        if (h.found && RiverReachesFootprint(grown, h.dist, h.halfWidth)) {
+            const int n = std::max(1, (int)ceilf(2.0f * grown));
+            for (int i = 0; i <= n; ++i) for (int j = 0; j <= n; ++j) {
+                const Vector3 d = at(-grown + i * (2.0f * grown / n), -grown + j * (2.0f * grown / n));
+                const RiverNetwork::Hit hs = net->nearest(d, 60.0f);
+                if (hs.found && RiverCoversPoint(hs.dist, hs.halfWidth) && hs.level > pf.elevation(d) - 0.5f) { if (why) *why = "water nearby"; return false; }
+            }
+        }
     }
     if (hi - lo > (maxRise > 0.0f ? maxRise : kMaxRise)) { if (why) *why = "too steep"; return false; }
     return true;
@@ -3767,6 +3784,18 @@ TEST(StructurePlans, SiteSizeGuess) {
     EXPECT_EQ(SiteSize(literal).x, 7); EXPECT_EQ(SiteSize(literal).y, 3); EXPECT_EQ(SiteSize(literal).z, 5);
 }
 
+TEST(Structures, RiverFootprintMiddle) { // (#6764) a narrow river through the middle: centreline at the centre
+    EXPECT_TRUE(RiverReachesFootprint(10.0f, 0.0f, 1.0f));
+    EXPECT_TRUE(RiverCoversPoint(0.0f, 1.0f));
+}
+TEST(Structures, RiverFootprintCorner) { // (#6764) a narrow river through a corner: centreline half from the centre
+    EXPECT_TRUE(RiverReachesFootprint(10.0f, 10.0f, 1.0f));
+    EXPECT_TRUE(RiverCoversPoint(1.0f, 1.0f));
+}
+TEST(Structures, RiverBesideFootprintAllowed) { // (#6764) a river clear of the grown footprint stays allowed
+    EXPECT_FALSE(RiverReachesFootprint(10.0f, 14.0f, 1.0f));
+    EXPECT_FALSE(RiverCoversPoint(2.0f, 1.0f));
+}
 TEST(StructurePlans, ForcedBuiltNullByDefault) {
     // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
     // SpBuilt into BuildSite.
