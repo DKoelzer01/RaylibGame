@@ -617,9 +617,33 @@ std::string Settings_LocalNameOrDefault(const std::string& n) { // (#3105) the l
     return n; // acceptable: byte for byte, so an existing client_<name>.sav is still found
 }
 
+static std::string BlockNameEncode(const std::string& id, const std::string& name) { // (#3134) one token, at most 63 chars
+    std::string out = id + ":";
+    static const char* hex = "0123456789ABCDEF";
+    for (unsigned char c : name) {
+        const bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (safe) { if (out.size() + 1 > 63) break; out += (char)c; }
+        else { if (out.size() + 3 > 63) break; out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+    }
+    return out;
+}
+static bool BlockNameSplit(const std::string& token, std::string& id, std::string& name) { // (#3134) first ':'; %XX decodes, other % kept
+    const std::size_t colon = token.find(':');
+    if (colon == std::string::npos || colon == 0) return false;
+    id = token.substr(0, colon);
+    name.clear();
+    for (std::size_t i = colon + 1; i < token.size(); ++i) {
+        if (token[i] == '%' && i + 2 < token.size() && std::isxdigit((unsigned char)token[i + 1]) && std::isxdigit((unsigned char)token[i + 2])) {
+            name += (char)(std::stoi(token.substr(i + 1, 2), nullptr, 16));
+            i += 2;
+        } else name += token[i];
+    }
+    return true;
+}
 void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
+        settings.mpBlocked.clear(); // (#3134) rebuilt from the file below
         bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
         bool haveLook = false;
         char key[64], val[64];
@@ -635,6 +659,17 @@ void Settings_Load() {
             if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
             // Multiplayer (#341): words (a name, addresses), the suit colour in hex.
             if (!strcmp(key, "player_uuid")) { settings.playerUuid = val; continue; } // (#346)
+            if (!strcmp(key, "mp_block")) { // (#3134) "kind:id"
+                const char* colon = strchr(val, ':');
+                if (colon && colon != val && colon[1]) BlockList_Block(settings, atoi(val), colon + 1, "");
+                continue;
+            }
+            if (!strcmp(key, "mp_blockname")) { // (#3134) "<id>:<encoded lastName>", follows its mp_block line
+                std::string id, decoded;
+                if (BlockNameSplit(val, id, decoded) && !decoded.empty())
+                    for (BlockEntry& e : settings.mpBlocked) if (e.id == id) { e.lastName = decoded; break; } // existing entry only
+                continue;
+            }
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
@@ -709,6 +744,24 @@ void Settings_Load() {
     Settings_Apply();
 }
 
+bool BlockList_IsBlocked(const GameSettings& s, int kind, const std::string& id) {
+    if (id.empty()) return false;
+    for (const BlockEntry& e : s.mpBlocked) if (e.kind == kind && e.id == id) return true;
+    return false;
+}
+void BlockList_Block(GameSettings& s, int kind, const std::string& id, const std::string& lastName) {
+    if (kind != 0 && kind != 1) return; // (#3134) only public and Steam ids
+    if (id.empty()) return;
+    for (BlockEntry& e : s.mpBlocked) {
+        if (e.kind == kind && e.id == id) { if (!lastName.empty()) e.lastName = lastName; return; }
+    }
+    s.mpBlocked.push_back({kind, id, lastName});
+}
+void BlockList_Unblock(GameSettings& s, int kind, const std::string& id) {
+    s.mpBlocked.erase(std::remove_if(s.mpBlocked.begin(), s.mpBlocked.end(),
+        [&](const BlockEntry& e) { return e.kind == kind && e.id == id; }), s.mpBlocked.end());
+}
+
 void Settings_Save() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
@@ -762,6 +815,12 @@ void Settings_Save() {
     for (const std::string& a : settings.mpRecent) fprintf(f, "mp_recent %s\n", a.c_str());
     fprintf(f, "mp_suit %06x\nmp_port %d\nmp_maxplayers %d\n", settings.mpSuit, settings.mpPort, settings.mpMaxPlayers);
     if (!settings.playerUuid.empty()) fprintf(f, "player_uuid %s\n", settings.playerUuid.c_str()); // (#346)
+    for (const BlockEntry& e : settings.mpBlocked) { // (#3134) by id, never by name
+        if ((e.kind == 0 || e.kind == 1) && !e.id.empty()) {
+            fprintf(f, "mp_block %d:%s\n", e.kind, e.id.c_str());
+            if (!e.lastName.empty()) fprintf(f, "mp_blockname %s\n", BlockNameEncode(e.id, e.lastName).c_str());
+        }
+    }
     // (#3134) Last: the name may hold spaces, and an older build reads those as further pairs.
     if (!settings.voiceDevice.empty()) fprintf(f, "voicedevice %s\n", settings.voiceDevice.c_str());
     fclose(f);
@@ -1584,6 +1643,69 @@ TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     kTreeDrawDistance = savedTreeDist; kGrassDrawDistance = savedGrassDist;
+}
+TEST(Settings, BlockListSurvivesSaveAndLoad) { // (#3134)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_blocklist";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{};
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    EXPECT_EQ(settings.mpBlocked.size(), 1u);
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 0, "pub-1"));
+    EXPECT_FALSE(BlockList_IsBlocked(settings, 0, "Alice")); // id, not name
+    EXPECT_FALSE(BlockList_IsBlocked(settings, 1, "pub-1"));
+    BlockList_Block(settings, 9, "x");
+    BlockList_Block(settings, 0, "");
+    EXPECT_EQ(settings.mpBlocked.size(), 1u);
+    BlockList_Unblock(settings, 0, "pub-1");
+    EXPECT_TRUE(settings.mpBlocked.empty());
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    BlockList_Block(settings, 1, "steam-9", "Bob");
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 0, "pub-1"));
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 1, "steam-9"));
+    { FILE* f = fopen("settings.txt", "a"); if (f) { fputs("mp_block 9:zzz\nmp_block 0:\nmp_block 0:pub-1\n", f); fclose(f); } }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    for (const BlockEntry& e : settings.mpBlocked) EXPECT_NE(e.id, "zzz");
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
+}
+TEST(Settings, BlockListLastNameRoundTrip) { // (#3134)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_blocklist_name";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    std::string longName;
+    for (int i = 0; i < 30; ++i) longName += "Zo\xC3\xAB "; // UTF-8 ë, one escape per byte
+    settings = GameSettings{};
+    BlockList_Block(settings, 0, "pub-spaces", "Alice Bob");
+    BlockList_Block(settings, 0, "pub-long", longName);
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    { FILE* f = fopen("settings.txt", "a"); if (f) { fputs("fpscap 7\nmp_blockname ghost:Ghost\n", f); fclose(f); } }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    EXPECT_EQ(settings.mpBlocked[0].lastName, "Alice Bob");
+    EXPECT_FALSE(settings.mpBlocked[1].lastName.empty());
+    EXPECT_LT(settings.mpBlocked[1].lastName.size(), longName.size());
+    EXPECT_EQ(longName.compare(0, settings.mpBlocked[1].lastName.size(), settings.mpBlocked[1].lastName), 0); // byte-prefix, whole escapes only
+    EXPECT_EQ(settings.fpsCap, 7);
+    for (const BlockEntry& e : settings.mpBlocked) EXPECT_NE(e.id, "ghost");
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
 }
 TEST(Settings, WaterFoamByGraphicsSettingAndEnv) {
     auto setEnv = [](const char* name, const char* value) {
