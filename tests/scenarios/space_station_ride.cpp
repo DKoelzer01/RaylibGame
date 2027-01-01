@@ -29,6 +29,9 @@ struct SState {
     DVec3 local0{};
     double t0 = 0.0;
     double maxOff = 0.0, off1 = -1.0, off5 = -1.0;
+    DVec3 inputStart{};
+    double inputMaxChange = 0.0, inputFwdMax = 0.0, inputT0 = -1.0;
+    bool inputFeetAll = true, inputHeadAll = true;
 };
 SState S;
 
@@ -98,7 +101,7 @@ void StationRide(ScenarioDef& s) {
             S.st = Station_Create(c.world, t, pos + DVec3(20.0, 0.0, 0.0), v.toFloat(), { 0, 0, 0, 1 }, 6.0f);
             if (!S.st) { c.fail("no station"); return true; }
             if (!S.st->plots) S.st->plots = std::make_unique<PlotSet>();
-            Plot* plot = S.st->plots->plotFor({ 0.0f, 0.0f, 0.0f }, 0.0f, true);
+            Plot* plot = S.st->plots->plotFor({ 0.0f, 2.0f, 0.0f }, 0.0f, true);
             if (!plot || plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }) < 0) { c.fail("no station part"); return true; }
             S.frame0 = c.frame; S.phase = 1;
             return false;
@@ -131,6 +134,7 @@ void StationRide(ScenarioDef& s) {
         case 1:
             if (c.frame > S.frame0) gFakeHeld &= ~(1ull << (int)Act::Use);
             if (!Rocket_DockedAtStation() && (player.position - S.st->worldPos).length() < 100.0) {
+                c.note(TextFormat("station-ride exit: %.4f m from the station centre", (player.position - S.st->worldPos).length()));
                 gFakeHeld &= ~(1ull << (int)Act::Use); gScenarioInput = false;
                 S.phase = 0;
                 return true;
@@ -151,7 +155,18 @@ void StationRide(ScenarioDef& s) {
         Planetoid* st = S.st;
         const DVec3 local = st->toLocalD(player.position);
         if (!st->plots) st->plots = std::make_unique<PlotSet>();
-        Plot* plot = st->plots->plotFor(local.toFloat(), 0.0f, true);
+        // Feet 0.25 m inside cell y 0 and 0.5 m inside x/z: build the plot origin just under / beside the feet,
+        // so the feet do not sit on a cell boundary.
+        Vector3 up = Vector3Normalize(local.toFloat());
+        Vector3 east = Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, up);
+        if (Vector3Length(east) < 0.1f) east = { 1.0f, 0.0f, 0.0f };
+        east = Vector3Normalize(east);
+        Vector3 north = Vector3CrossProduct(up, east);
+        Vector3 origin = local.toFloat();
+        origin = Vector3Subtract(origin, Vector3Scale(up, 0.25f));
+        origin = Vector3Subtract(origin, Vector3Scale(east, 0.5f));
+        origin = Vector3Subtract(origin, Vector3Scale(north, 0.5f));
+        Plot* plot = st->plots->plotFor(origin, 0.0f, true);
         if (!plot) { c.fail("no plot for the room"); return true; }
         for (int x = -4; x <= 4; ++x)
             for (int y = -1; y <= 4; ++y)
@@ -159,10 +174,21 @@ void StationRide(ScenarioDef& s) {
                     if (x == -4 || x == 4 || z == -4 || z == 4 || y == -1 || y == 4)
                         plot->place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
         plot->place(Part{ PartType::StationCore, { 2, 0, 2 }, 0, 0 });
-        if (!Station_Pressurised(*st, player.position) ||
-            !Station_Pressurised(*st, player.position + DVec3(player.up) * 1.0)) {
-            c.fail("room not sealed / not holding the player");
-            return true;
+        {
+            const Vector3 feetPlot = plot->toPlot(local);
+            const Int3 feetCell = plot->cellAt(feetPlot);
+            const DVec3 headLocal = st->toLocalD(player.position + DVec3(player.up) * 1.0);
+            const Vector3 headPlot = plot->toPlot(headLocal);
+            const Int3 headCell = plot->cellAt(headPlot);
+            const bool feetPress = Station_Pressurised(*st, player.position);
+            const bool headPress = Station_Pressurised(*st, player.position + DVec3(player.up) * 1.0);
+            c.note(TextFormat("station-ride seal: feet plot %.4f %.4f %.4f cell %d %d %d pressurised %d, head plot %.4f %.4f %.4f cell %d %d %d pressurised %d",
+                              feetPlot.x, feetPlot.y, feetPlot.z, feetCell.x, feetCell.y, feetCell.z, feetPress ? 1 : 0,
+                              headPlot.x, headPlot.y, headPlot.z, headCell.x, headCell.y, headCell.z, headPress ? 1 : 0));
+            if (!feetPress || !headPress) {
+                c.fail("room not sealed / not holding the player");
+                return true;
+            }
         }
         S.local0 = local;
         S.t0 = c.T;
@@ -189,15 +215,12 @@ void StationRide(ScenarioDef& s) {
     });
     // Input for 40 s: Forward 10 s, Back 10 s, Jump taps 10 s, no input 10 s.
     s.step("input ride for 40 s", 50.0, [](ScenarioCtx& c) {
-        static DVec3 start{};
-        static double maxChange = 0.0;
-        static double tStart = -1.0;
-        if (tStart < 0.0) {
-            start = S.st->toLocalD(player.position);
-            tStart = c.T;
+        if (S.inputT0 < 0.0) {
+            S.inputStart = S.st->toLocalD(player.position);
+            S.inputT0 = c.T;
             gScenarioInput = true;
         }
-        const double el = c.T - tStart;
+        const double el = c.T - S.inputT0;
         gFakeHeld &= ~((1ull << (int)Act::Forward) | (1ull << (int)Act::Back) | (1ull << (int)Act::Jump));
         if (el < 10.0) gFakeHeld |= 1ull << (int)Act::Forward;
         else if (el < 20.0) gFakeHeld |= 1ull << (int)Act::Back;
@@ -205,15 +228,21 @@ void StationRide(ScenarioDef& s) {
             // Jump taps: on 2 frames, off 4 (a 6-frame cycle).
             if ((c.frame % 6) < 2) gFakeHeld |= 1ull << (int)Act::Jump;
         }
-        const double change = (S.st->toLocalD(player.position) - start).length();
-        maxChange = std::max(maxChange, change);
+        {
+            bool feet = false, head = false;
+            PressurisedFeetHead(feet, head);
+            S.inputFeetAll &= feet;
+            S.inputHeadAll &= head;
+        }
+        const double change = (S.st->toLocalD(player.position) - S.inputStart).length();
+        S.inputMaxChange = std::max(S.inputMaxChange, change);
+        if (el < 10.0) S.inputFwdMax = std::max(S.inputFwdMax, change);
         if (el < 40.0) return false;
-        bool feet = false, head = false;
-        PressurisedFeetHead(feet, head);
-        c.note(TextFormat("station-ride input: max change %.4f m, pressurised feet %d head %d", maxChange, feet ? 1 : 0, head ? 1 : 0));
-        c.lt("station-relative offset change over 40 s with input (m)", maxChange, 2.0);
-        c.check("pressurised at feet after 40 s with input", feet);
-        c.check("pressurised at head after 40 s with input", head);
+        c.note(TextFormat("station-ride input: max change %.4f m, pressurised feet %d head %d", S.inputMaxChange, S.inputFeetAll ? 1 : 0, S.inputHeadAll ? 1 : 0));
+        c.gt("station-relative change while Forward held (m)", S.inputFwdMax, 0.3);
+        c.lt("station-relative offset change over 40 s with input (m)", S.inputMaxChange, 4.0);
+        c.check("pressurised at feet on every input-ride frame", S.inputFeetAll);
+        c.check("pressurised at head on every input-ride frame", S.inputHeadAll);
         gFakeHeld = 0;
         gScenarioInput = false;
         return true;
