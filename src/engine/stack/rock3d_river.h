@@ -51,6 +51,9 @@ struct Set {
     int steepFade = 0;      // m of river from a place without steep ground to the full dry wear, inside the steep stretch; 0 = on or off
     int thin = 0;           // mm: a top that came down by less is the old ground again, full wear from twice that (stored samples only)
     bool even = false;      // the top's loss by its mean over 2 m where the two differ by what whole cells can make (stored samples only)
+    // The ribs' cure (section 18 there), off by default: then every bit is as without it. Needs the wall step and the river page's rule.
+    bool tops = false;      // every cell keeps the height its rock stands to; side faces are open from the neighbour's height up
+    bool bare = false;      // for tests: what breaks is gone at once, so no scree ever lies
 };
 
 // Rock codes: 0 air, 1..6 the stack's rocks + 1 (the file's numbers), 7 and 8 the weak sandstone and limestone members.

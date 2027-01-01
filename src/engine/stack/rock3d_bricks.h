@@ -21,7 +21,12 @@
 // The river page's rule (Set::river, off = nothing here differs): both attacks times the bank's strength, after the cap; no cell of a
 // closed place or under its own column's water level is ever taken, and the stored samples keep the old rock there; the worn floor ends at
 // the level or up to 1/16 m over it. Scree may still come to rest on a closed bank.
+//
+// The ribs' cure (Set::tops, section 18 of the river page, off = nothing here differs): a cell keeps its top, how high its rock stands in it, in
+// steps of 4 mm in the 7 free bits of `lost`. `cell` says rock from over half full; the rock of a thinner rest is the ground's own. rock3d_ribs.py
+// is the same rule on one section. Of the sides of a cell the one counts that takes most rock: attack x the strip's height.
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <set>
 #include <thread>
@@ -39,7 +44,7 @@ struct Brick3 { // version 3: one 4-bit distance per sample (1/16 m, > 0 rock, -
     bool operator==(const Brick3& o) const { return x == o.x && y == o.y && z == o.z && dist == o.dist && rock == o.rock; }
 };
 struct Counts { int64_t worn = 0, fell = 0, lying = 0, carried = 0, again = 0, pieces = 0, loose = 0, dry = 0, way = 0; }; // cells; `loose`: pieces in the air at the end; `dry`: worn by the wall step; `way`: scree's longest, mm
-struct Built { std::vector<Brick3> bricks; Counts n; int64_t bytes = 0; };
+struct Built { std::vector<Brick3> bricks; Counts n; int64_t bytes = 0; std::array<double, 5> parts{}; }; // parts: seconds in columns and fill; the wear; support and scree; shade and tops; store (of one tile)
 struct Rect { int64_t x0, y0, x1, y1; }; // cells, [x0, x1)
 
 inline int8_t Quant(int64_t mm) { return (int8_t)(mm > 0 ? std::min<int64_t>(7, (mm * 2 + 124) / 125) : std::max<int64_t>(-8, -((-mm * 2) / 125))); }
@@ -61,14 +66,16 @@ public:
         nx = (int)(at.x1 - at.x0); ny = (int)(at.y1 - at.y0); area = (size_t)nx * ny;
     }
     void run(int rounds, Built& out) {
+        auto last = std::chrono::steady_clock::now();
+        auto lap = [&](int k) { const auto now = std::chrono::steady_clock::now(); out.parts[(size_t)k] += std::chrono::duration<double>(now - last).count(); last = now; };
         if (!columns()) return;
-        fill();
+        fill(); lap(0);
         if (s.wall) {
-            dryStep = true; for (int r = 0; r < s.wall; ++r) { wear(); lay(bits); calm(); }
-            dryStep = false; steps([&](size_t c, int z) { const uint8_t k = cell[(size_t)z * area + c]; return k && !(k & BLOCK); }); // the river's shade counts from the face the wall step leaves
-            for (int r = 0; r < rounds; ++r) { wear(); calm(); }
-        } else for (int r = 0; r < rounds; ++r) { wear(); fall(); }
-        store(out);
+            dryStep = true; for (int r = 0; r < s.wall; ++r) { wear(); lap(1); lay(bits); calm(); lap(2); }
+            dryStep = false; if (rounds) { if (s.tops) keepTops(); else steps([&](size_t c, int z) { const uint8_t k = cell[(size_t)z * area + c]; return k && !(k & BLOCK); }); } // the river's shade counts from the face the wall step leaves
+            lap(3); for (int r = 0; r < rounds; ++r) { wear(); lap(1); calm(); lap(2); }
+        } else for (int r = 0; r < rounds; ++r) { wear(); lap(1); fall(); lap(2); }
+        store(out); lap(4);
     }
 
 private:
@@ -83,6 +90,8 @@ private:
     Counts n;
     struct Loose { size_t c; uint8_t rock; bool operator<(const Loose& o) const { return c < o.c; } };
     bool dryStep = false; std::vector<Loose> bits; std::set<size_t> scree; // the wall step's: what a round took, what lies
+    // Set::tops: levels of whole cells from the bottom up; columns whose tops or scree changed since calm() last looked; what is short of a whole cell of scree, 4 mm
+    std::vector<int32_t> whole; std::vector<uint8_t> isFresh; std::vector<int32_t> fresh; std::vector<int16_t> wait; int64_t wornTops = 0;
 
     size_t id(int x, int y, int z) const { return (size_t)z * area + (size_t)y * nx + x; }
     int64_t mm(int z) const { return (z0 + z) * CELL; }
@@ -165,20 +174,119 @@ private:
             g0[c] = std::min(g0[c], nz);
         }
         g = g0;
+        if (!s.tops) return;
+        whole.resize(area); isFresh.assign(area, 0); wait.assign(area, 0);
+        for (size_t c = 0; c < area; ++c) {
+            int z = g0[c]; while (z && begin(c, z - 1) < FULL) --z;
+            whole[c] = z;
+            for (int q = 0; q < nz; ++q) { const int v = begin(c, q); if (!v) break; lost[(size_t)q * area + c] = (uint16_t)(v << 9); }
+        }
+        keepTops();
+    }
+
+    // ---- Set::tops ----
+    static constexpr int FULL = CELL / 4, LOST = 511; // a whole cell's top, 4 mm; the bits of `lost` that count the mm
+    int begin(size_t c2, int z) const { const int64_t v = high[c2] - mm(z) + CELL / 2; return v <= 0 ? 0 : v >= CELL ? FULL : (int)((v + 1) / 4); } // the ground's own top; over half full exactly where the cell is rock
+    int topOf(size_t c) const { return lost[c] >> 9; }
+    void keepTops() { for (int z = lo; z <= hi; ++z) for (size_t c = 0; c < area; ++c) deep[(size_t)(z - lo) * area + c] = (uint8_t)topOf((size_t)z * area + c); } // the tops a step starts with, in the steps' own array
+    void stir(size_t c2) { touch(c2); if (!isFresh[c2]) { isFresh[c2] = 1; fresh.push_back((int32_t)c2); } }
+    uint8_t rockOf(size_t c) const { return cell[c] ? cell[c] : gr.code(gr.column(at.x0 + (int64_t)(c % area % nx), at.y0 + (int64_t)(c % area / nx)), mm((int)(c / area))); }
+    int strip(size_t c) const { // how high the side against the lowest neighbour is
+        const int x = (int)(c % area % nx), y = (int)(c % area / nx); int low = FULL;
+        if (x) low = std::min(low, topOf(c - 1));
+        if (x + 1 < nx) low = std::min(low, topOf(c + 1));
+        if (y) low = std::min(low, topOf(c - nx));
+        if (y + 1 < ny) low = std::min(low, topOf(c + nx));
+        return std::max(0, topOf(c) - low);
+    }
+    int far(int z, int x, int y, int off) const { // steps at this height to the nearest column whose starting top lies no higher than `off`
+        const uint8_t* d = &deep[(size_t)(z - lo) * area]; constexpr int FAR = 24;
+        auto open = [&](int u, int v) { return u >= 0 && v >= 0 && u < nx && v < ny && d[(size_t)v * nx + u] <= off; };
+        for (int k = 1; k < FAR; ++k) for (int i = 0; i < k; ++i) if (open(x + k - i, y + i) || open(x - i, y + k - i) || open(x - k + i, y - i) || open(x + i, y - k + i)) return k;
+        return FAR;
+    }
+    struct Drop { size_t c; int top; };
+    void lower(const std::vector<Drop>& to) { // sorted; what is left of a neighbour's strip that grows by it keeps its volume
+        std::vector<std::pair<size_t, int>> was;
+        auto in = [&](size_t c) { const auto it = std::lower_bound(to.begin(), to.end(), c, [](const Drop& a, size_t b) { return a.c < b; }); return it != to.end() && it->c == c; };
+        for (const Drop& q : to) { const int x = (int)(q.c % area % nx), y = (int)(q.c % area / nx); auto note = [&](bool ok, size_t e) { if (ok && lost[e] & LOST && !in(e)) was.push_back({ e, strip(e) }); }; note(x > 0, q.c - 1); note(x + 1 < nx, q.c + 1); note(y > 0, q.c - nx); note(y + 1 < ny, q.c + nx); }
+        for (const Drop& q : to) {
+            lost[q.c] = (uint16_t)(q.top << 9); const size_t c2 = q.c % area;
+            if (2 * q.top <= FULL && !(cell[q.c] & BLOCK)) cell[q.c] = 0;
+            if (q.top < FULL) whole[c2] = std::min(whole[c2], (int32_t)(q.c / area));
+            stir(c2);
+        }
+        std::sort(was.begin(), was.end()); was.erase(std::unique(was.begin(), was.end()), was.end());
+        for (const auto& [e, old] : was) if (const int now = strip(e); old && old < now) lost[e] = (uint16_t)((lost[e] & ~LOST) | (lost[e] & LOST) * old / now);
+    }
+    void loose(std::vector<Drop>& took, std::vector<Loose>& b) { // rock off a cell, 4 mm: whole cells of scree; what is short of one waits in its column
+        std::stable_sort(took.begin(), took.end(), [](const Drop& a, const Drop& c) { return a.c < c.c; });
+        for (const Drop& q : took) { int16_t& w = wait[q.c % area]; w = (int16_t)(w + q.top); if (w >= FULL) { w = (int16_t)(w - FULL); b.push_back({ q.c, rockOf(q.c) }); } }
+    }
+    void wearTops() {
+        struct Offer { size_t c; int32_t a; int16_t low; int8_t dir; int32_t worth; };
+        static constexpr int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+        std::vector<Offer> now, next; std::vector<size_t> done; std::vector<Drop> to, took;
+        auto offer = [&](std::vector<Offer>& l, size_t c, int32_t a, int low, int8_t dir) { if (const int t = topOf(c); t > low && !(cell[c] & BLOCK) && may(c)) l.push_back({ c, a, (int16_t)low, dir, a * (t - low) }); };
+        sides([&](size_t c, int32_t a) { const int t = topOf(c); if (t < FULL) for (int d = 0; d < 4; ++d) offer(now, c - (ptrdiff_t)dy[d] * nx - dx[d], a, t, (int8_t)d); });
+        while (!now.empty()) { // a pass: at most one strip of every cell, read from the state before it
+            std::sort(now.begin(), now.end(), [](const Offer& a, const Offer& b) { return a.c != b.c ? a.c < b.c : a.worth != b.worth ? a.worth > b.worth : a.a != b.a ? a.a > b.a : a.dir < b.dir; });
+            next.clear(); to.clear(); const size_t before = done.size(); std::vector<Offer> on;
+            for (size_t k = 0; k < now.size(); ++k) {
+                const Offer& o = now[k];
+                if ((k && now[k - 1].c == o.c) || std::binary_search(done.begin(), done.begin() + (ptrdiff_t)before, o.c)) continue; // once a round, unless its strip was used up
+                const size_t c2 = o.c % area; const int z = (int)(o.c / area), x = (int)(c2 % nx), y = (int)(c2 / nx), t = topOf(o.c), h = t - o.low, all = strip(o.c);
+                const int64_t wf = (int64_t)Weakness(kHard[rockOf(o.c)]) * Shade(std::max(0, far(z, x, y, (t + o.low) / 2) - 1)), offered = o.a * wf >> 20;
+                const int64_t gone = (int64_t)(lost[o.c] & LOST) * all, need = std::max<int64_t>(0, CELL - gone / h); // the volume lost counts, whichever side took it
+                if (offered < need) { done.push_back(o.c); lost[o.c] = (uint16_t)(t << 9 | std::min<int64_t>(CELL - 1, (gone + offered * h) / all)); if (offered) touch(c2); continue; }
+                to.push_back({ o.c, o.low }); took.push_back({ o.c, h }); wornTops += h;
+                const int64_t left = o.a - ((need << 20) + wf - 1) / wf; const int x2 = x - dx[o.dir], y2 = y - dy[o.dir];
+                if (left > 0 && x2 >= 0 && y2 >= 0 && x2 < nx && y2 < ny) on.push_back({ id(x2, y2, z), (int32_t)left, o.low, o.dir, 0 });
+            }
+            lower(to); for (const Offer& o : on) offer(next, o.c, o.a, o.low, o.dir);
+            std::sort(done.begin(), done.end()); now.swap(next);
+        }
+        bits.clear(); if (dryStep) { loose(took, bits); n.dry += (int64_t)bits.size(); }
+        n.worn = wornTops / FULL;
+    }
+    // What fell in a column since the last look: thin rests with neither whole rock nor scree under them. `f`: cells that fall anyway, sorted.
+    void thinRests(const std::vector<size_t>& f, std::vector<Drop>& to) {
+        std::sort(fresh.begin(), fresh.end());
+        for (int32_t c2 : fresh) {
+            isFresh[(size_t)c2] = 0; bool under = false; // the cell below has just gone
+            for (int z = std::max(1, whole[(size_t)c2]); z < std::min(nz, g0[(size_t)c2] + 1); ++z) {
+                const size_t c = (size_t)z * area + c2; const int t = topOf(c); const bool falls = std::binary_search(f.begin(), f.end(), c);
+                const bool thin = t && 2 * t <= FULL && !(cell[c] & BLOCK) && !(cell[c - area] & BLOCK) && (under || topOf(c - area) < FULL);
+                if (thin) to.push_back({ c, 0 });
+                under = thin || (falls && !(cell[c] & BLOCK));
+            }
+        }
+        fresh.clear();
+    }
+
+    // Every cell that may hold air beside rock and that the round works at, with its attack: over the water, over its own solid rock, and no
+    // higher than the ground beside it ever stood.
+    template <class F> void sides(const F& f) const {
+        for (int y = 1; y + 1 < ny; ++y) for (int x = 1; x + 1 < nx; ++x) {
+            const size_t c2 = (size_t)y * nx + x; const Column& k = col[c2];
+            if (dryStep ? !k.dry : !k.attack && !k.fallAttack) continue;
+            const int up = std::min(hi, std::max({ g0[c2 - 1], g0[c2 + 1], g0[c2 - nx], g0[c2 + nx] }) - (s.tops ? 0 : 1));
+            for (int z = std::max({ lo, (int)(FloorDiv(k.water, CELL) - z0), s.tops ? whole[c2] : g[c2] }); z <= up; ++z) {
+                const size_t c = (size_t)z * area + c2; if (cell[c] & BLOCK) continue;
+                if (const int32_t a = !dryStep ? attackAt(k, z) : mm(z) > k.water ? k.dry : 0) f(c, a);
+            }
+        }
     }
 
     // One round: every open side face carries its attack inwards; what a cell does not use goes on into the one behind it.
     void wear() {
+        if (s.tops) { wearTops(); return; }
         struct Offer { size_t c; int32_t a; int8_t dir; };
         static constexpr int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 }; // where the open air is
         std::vector<Offer> now, next; std::vector<size_t> done, gone;
-        for (int z = lo; z <= hi; ++z) for (int y = 1; y + 1 < ny; ++y) for (int x = 1; x + 1 < nx; ++x) {
-            const size_t c2 = (size_t)y * nx + x, c = (size_t)z * area + c2;
-            if (dryStep ? !col[c2].dry : !col[c2].attack && !col[c2].fallAttack) continue;
-            if (cell[c]) continue; // from the air's side: its column says how hard the water works
-            const int32_t a = !dryStep ? attackAt(col[c2], z) : mm(z) > col[c2].water ? col[c2].dry : 0;
-            if (a) for (int d = 0; d < 4; ++d) { const size_t o = c - (ptrdiff_t)dy[d] * nx - dx[d]; if (cell[o] && !(cell[o] & BLOCK) && may(o)) now.push_back({ o, a, (int8_t)d }); }
-        }
+        sides([&](size_t c, int32_t a) { // from the air's side: its column says how hard the water works
+            if (!cell[c]) for (int d = 0; d < 4; ++d) { const size_t o = c - (ptrdiff_t)dy[d] * nx - dx[d]; if (cell[o] && !(cell[o] & BLOCK) && may(o)) now.push_back({ o, a, (int8_t)d }); }
+        });
         while (!now.empty()) {
             std::sort(now.begin(), now.end(), [](const Offer& a, const Offer& b) { return a.c != b.c ? a.c < b.c : a.a != b.a ? a.a > b.a : a.dir < b.dir; });
             next.clear(); const std::vector<size_t> before = done;
@@ -325,16 +433,24 @@ private:
     void lay(std::vector<Loose>& b) { // lowest first; at rest under flood level within the river's reach: carried off
         std::sort(b.begin(), b.end());
         for (const Loose& l : b) {
-            int64_t way; const size_t c = settle(l.c, way), c2 = c % area; n.way = std::max(n.way, way);
+            size_t from = l.c; if (s.tops) while (cell[from] && from + 2 * area < cell.size()) from += area; // off a cell that is still over half full
+            int64_t way; const size_t c = s.bare ? from : settle(from, way), c2 = c % area; if (s.bare) { ++n.carried; continue; }
+            n.way = std::max(n.way, way);
             if (mm((int)(c / area)) <= col[c2].clears) { ++n.carried; continue; }
-            cell[c] = (l.rock & 15) | BLOCK; scree.insert(c); touch(c2);
+            cell[c] = (l.rock & 15) | BLOCK; scree.insert(c); if (s.tops) stir(c2); else touch(c2);
         }
         b.clear();
     }
     void calm() { // support and scree until nothing moves; every move goes down, so it ends
         for (;;) {
-            const std::vector<size_t> f = unheld(); std::vector<Loose> b;
-            for (size_t c : f) {
+            const std::vector<size_t> f = unheld(); std::vector<Loose> b; std::vector<Drop> to;
+            if (s.tops) {
+                thinRests(f, to); for (size_t c : f) if (!(cell[c] & BLOCK)) to.push_back({ c, 0 });
+                std::sort(to.begin(), to.end(), [](const Drop& p, const Drop& q) { return p.c < q.c; });
+                std::vector<Drop> took; for (const Drop& q : to) took.push_back({ q.c, topOf(q.c) });
+                loose(took, b); n.fell += (int64_t)b.size(); lower(to);
+                for (size_t c : f) if (cell[c] & BLOCK) { ++n.fell; ++n.again; scree.erase(c); b.push_back({ c, cell[c] }); cell[c] = 0; stir(c % area); }
+            } else for (size_t c : f) {
                 ++n.fell; if (cell[c] & BLOCK) { ++n.again; scree.erase(c); }
                 b.push_back({ c, cell[c] }); cell[c] = 0; lost[c] = 0;
             }
@@ -344,9 +460,37 @@ private:
                 if (cell[c + area] & BLOCK) { ++it; continue; }
                 cell[c] = 0;
                 if (settle(c, way) == c) { cell[c] = rock; ++it; continue; }
-                scree.erase(it); touch(c % area); moved = true; b.push_back({ c, rock }); lay(b); it = scree.upper_bound(c);
+                scree.erase(it); if (s.tops) stir(c % area); else touch(c % area); moved = true; b.push_back({ c, rock }); lay(b); it = scree.upper_bound(c);
             }
-            if (f.empty() && !moved) return;
+            if (f.empty() && to.empty() && !moved) return;
+        }
+    }
+
+    std::vector<int32_t> fallen; std::vector<int16_t> mix; // Set::tops, while storing: mm a column's top came down; of CELL: 0 that top written directly, CELL as without the rule
+    int64_t sample(size_t c2, int64_t Z, const std::vector<int16_t>& move) const { // the stored distance at height Z (cells) before it is rounded, mm
+        const int64_t z = Z - z0, old = std::clamp<int64_t>(high[c2] - Z * CELL, -CELL, CELL) + (z >= 0 && z < nz ? FloorDiv(move[(size_t)z * area + c2], 32) : 0);
+        if (!s.tops || mix[c2] == CELL) return old;
+        return FloorDiv(old * mix[c2] + std::clamp<int64_t>(high[c2] - fallen[c2] - Z * CELL, -CELL, CELL) * (CELL - mix[c2]), CELL);
+    }
+    int standing(size_t c) const { return topOf(c) * 4 - strip(c) * 4 * (lost[c] & LOST) / CELL; } // mm of rock in a cell, its worn strip taken off over its whole width
+    // Where neighbouring tops differ by less than a cell, before and after, the new top is written directly, from two cells on as without the rule,
+    // between them both in part. With scree or a hollow beside: as without the rule.
+    void writeTops() {
+        fallen.assign(area, 0); mix.assign(area, CELL); std::vector<int32_t> down(area, 0); std::vector<uint8_t> odd(area, 0);
+        for (int32_t c2 : list) for (int z = 0; z + 1 < nz; ++z) {
+            const size_t c = (size_t)z * area + c2; const int t = topOf(c), b = begin((size_t)c2, z) * 4;
+            if (cell[c] & BLOCK || (z && t && !(cell[c - area] & BLOCK) && topOf(c - area) < FULL)) odd[(size_t)c2] = 1;
+            if (b) { fallen[(size_t)c2] += b - standing(c); down[(size_t)c2] += b - t * 4; } else if (!t) break;
+        }
+        for (const size_t c : scree) odd[c % area] = 1;
+        auto most = [&](size_t c, size_t e) { return std::max(std::abs(high[c] - high[e]), std::abs(high[c] - down[c] - high[e] + down[e])); };
+        for (int32_t q : list) for (int v0 = -1; v0 <= 1; ++v0) for (int u0 = -1; u0 <= 1; ++u0) {
+            const int x = q % nx + u0, y = q / nx + v0; if (x < 2 || y < 2 || x + 2 >= nx || y + 2 >= ny) continue;
+            const size_t c = (size_t)y * nx + x; if (mix[c] != CELL) continue;
+            bool any = false; for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) any = any || odd[c + (ptrdiff_t)v * nx + u];
+            if (any) continue;
+            int d = 0; for (int v = -2; v <= 2; ++v) for (int u = -2; u <= 2; ++u) { const size_t e = c + (ptrdiff_t)v * nx + u; if (u < 2) d = std::max(d, most(e, e + 1)); if (v < 2) d = std::max(d, most(e, e + nx)); }
+            mix[c] = (int16_t)std::clamp(d - CELL, 0, CELL);
         }
     }
 
@@ -355,7 +499,7 @@ private:
     int8_t kept(size_t c2, int64_t Z, const std::vector<int16_t>& move) const {
         const Column& c = col[c2];
         auto own = [&](int64_t h) { return std::clamp<int64_t>(high[c2] - h * CELL, -CELL, CELL); };
-        auto now = [&](int64_t h) { const int64_t z = h - z0; return Quant(own(h) + (z >= 0 && z < nz ? FloorDiv(move[(size_t)z * area + c2], 32) : 0)); };
+        auto now = [&](int64_t h) { return Quant(sample(c2, h, move)); };
         const int8_t v = now(Z), was = Quant(own(Z));
         if (!c.open || c.water == INT32_MAX) return std::max(v, was);
         const int64_t L = FloorDiv(c.water, CELL); // the last sample at or under the level
@@ -366,7 +510,7 @@ private:
         auto under = [](int p, int q, int r, int t) { return p * (r - t) < r * (p - q); }; // where the surface runs, p/(p-q) against r/(r-t)
         if (oa <= 0) { ta = oa; tb = ob; } // the old ground lies under this sample: nothing of it goes
         else if (ob <= 0 && under(oa, ob, ta, tb)) { ta = oa; tb = ob; } // the old ground ends under the floor's height
-        const int64_t z = L + 1 - z0; const bool cut = z >= 0 && z < nz && z < g0[c2] && !cell[(size_t)z * area + c2];
+        const int64_t z = L + 1 - z0; const bool cut = z >= 0 && z < nz && !cell[(size_t)z * area + c2] && (s.tops ? begin(c2, (int)z) && !topOf((size_t)z * area + c2) : z < g0[c2]);
         if (cut || a <= 0 || (b <= 0 && under(a, b, ta, tb))) { if (cut || ta > 0) { a = ta; b = tb; } else { a = std::max(a, ta); b = std::max(b, tb); } }
         return (int8_t)(Z == L ? a : b);
     }
@@ -421,13 +565,17 @@ private:
     // The bricks: the ground's own distance (up and down), moved by how much fuller or emptier the cells round a sample have
     // become (weights 1 2 1 each way). So a sample with no changed cell beside it is the ground's exactly: no seam.
     void store(Built& out) {
-        out.n = n; out.n.lying = 0; out.bytes = (int64_t)(cell.size() + lost.size() * 2 + deep.size() + area * (sizeof(Column) + 13));
-        std::vector<int16_t> move(cell.size(), 0); out.bytes += (int64_t)move.size() * 2; // 64 x 500 at most
+        int64_t wearing = 0; out.n = n; out.n.lying = 0; out.bytes = (int64_t)(cell.size() + lost.size() * 2 + deep.size() + area * (sizeof(Column) + 13));
+        if (s.tops) { // what is left of the arrays by now; `deep` goes before the samples' own array comes
+            const int64_t own = (int64_t)(area * (sizeof(Column) + 13 + 4 + 1 + 2)), held = (int64_t)(cell.size() + lost.size() * 2); wearing = held + (int64_t)deep.size() + own; std::vector<uint8_t>().swap(deep);
+            out.bytes = held + own + (int64_t)area * 11; writeTops();
+        }
+        std::vector<int16_t> move(cell.size(), 0); out.bytes = std::max(wearing, out.bytes + (int64_t)move.size() * 2); // 64 x 500 at most
         auto start = [&](size_t c2, int z) { return z < g0[c2] ? CELL : 0; };
         for (int32_t c2 : list) for (int z = 1; z + 1 < nz; ++z) {
             const size_t c = (size_t)z * area + c2; const int x = c2 % nx, y = c2 / nx;
             if (cell[c] & BLOCK && mine(x, y)) ++out.n.lying;
-            const int32_t d = (cell[c] ? CELL - lost[c] : 0) - start((size_t)c2, z);
+            const int32_t d = !s.tops ? (cell[c] ? CELL - lost[c] : 0) - start((size_t)c2, z) : (cell[c] & BLOCK ? CELL : standing(c)) - begin((size_t)c2, z) * 4;
             if (!d || x < 1 || y < 1 || x + 1 >= nx || y + 1 >= ny) continue;
             for (int w = -1; w <= 1; ++w) for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) move[c + (ptrdiff_t)w * (ptrdiff_t)area + v * nx + u] += (int16_t)(d * (2 - std::abs(u)) * (2 - std::abs(v)) * (2 - std::abs(w)));
         }
@@ -443,7 +591,7 @@ private:
                 const int64_t bx = k[2] * 8 + (q & 7) - at.x0, by = k[1] * 8 + (q >> 3 & 7) - at.y0, bz = k[0] * 8 + (q >> 6) - z0;
                 const int64_t own = std::clamp<int64_t>(high[(size_t)(by * nx + bx)] - (k[0] * 8 + (q >> 6)) * CELL, -CELL, CELL);
                 const size_t e = bz >= 0 && bz < nz ? id((int)bx, (int)by, (int)bz) : SIZE_MAX;
-                b.dist[(size_t)q] = Quant(own + (e == SIZE_MAX ? 0 : FloorDiv(move[e], 32)));
+                b.dist[(size_t)q] = Quant(sample((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move));
                 if (s.river) b.dist[(size_t)q] = second((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), kept((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move), top, move);
                 if (e != SIZE_MAX && cell[e] & BLOCK) b.rock[(size_t)q] = cell[e] & 15;
                 differs = differs || b.dist[(size_t)q] != Quant(own) || b.rock[(size_t)q];
@@ -468,7 +616,7 @@ inline Built Build(const Ground& gr, const River& rv, const Set& s, const Rect& 
     work(); for (std::thread& t : pool) t.join();
     Built out;
     for (Built& p : part) { // the counts of worn, fallen and carried cells hold for one tile only: halos count twice
-        out.bricks.insert(out.bricks.end(), p.bricks.begin(), p.bricks.end()); out.n = p.n; out.bytes = std::max(out.bytes, p.bytes);
+        out.bricks.insert(out.bricks.end(), p.bricks.begin(), p.bricks.end()); out.n = p.n; out.bytes = std::max(out.bytes, p.bytes); out.parts = p.parts;
     }
     std::sort(out.bricks.begin(), out.bricks.end(), [](const Brick3& a, const Brick3& b) { return std::array{ a.z, a.y, a.x } < std::array{ b.z, b.y, b.x }; });
     return out;

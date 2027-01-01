@@ -595,3 +595,31 @@ Counted from stored fields on whole worlds; no rule and no ground changed. Code 
 | Level = bed + one water depth | 82 / 164 / 41 | **10 / 16 / 5** | 26 / 45 / 12 |
 
 **The guess "cutting needs far less": only partly.** With the export's own level it saves about a quarter to a half, because that level (ground plus half the weathering cut, #6809) rises and falls by itself. With a level that follows the bed, cutting floods 8 to 10 times less than raising. It does not touch fewer km, and its deepest cuts (7 to 23 m) are no longer a channel fix; what stands there was not looked at.
+
+## 18. The cure for the ribs, built (01-01, the Planner's order 17729)
+Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `RAYLIBGAME_ROCK3D_RIVER=3`), **off by default**. Scree's fill height is not in it: #6877.
+
+### How it is built, where section 15 leaves room
+- **Top:** in steps of 4 mm in the 7 free bits of `lost`. **Starting tops:** 1 byte a cell of the worked levels, in the array that holds the steps to the air today. So nothing more per cell; the steps are looked up when a side is worked. That array is given back before `store()`.
+- **Which side counts** (new, not in section 15): the one that takes the most rock, attack x height of the strip; then the larger attack, then today's order. Section 15 has "largest attack first". In 2D a slope has one low side, in 3D two, and then one millimetre more attack would decide which of them counts, cell by cell. With whole upright cells it is today's rule.
+- **Lost volume counts whichever side took it** (new): in 2D there was one side only.
+- **The water's edge:** a worn cell is laid down to the level only when nothing of it is left; today from half.
+- **Scree** stays whole cells; thin strips wait in their column until they make one (as in the 2D test).
+- **Both rules are faster** by looking only where air can lie beside rock. Same bits; checked against the earlier runs' brick hashes.
+
+### Lines, written before the first run
+**a. Made slope in 3D, without scree.** The 2D test's valley, shale alone, flood 16 m over the water, wall step and river. Slopes 0.25, 0.75 and 1.5 along the grid; 0.25 and 0.75 turned 20 degrees (section 13's test); 0.75 turned 30 degrees. Foot and dry slope apart, in the 2D test's windows, both banks, 40 m of river. Ripple = off the exact old slope, less its own mean over 4 x 4 m, root mean square.
+
+| | Pass |
+|---|---|
+| 0 The test sees ribs | today's rule over 0.03 m wherever it is read at 0.25 and 0.75 |
+| 1 Ribs | the cure 0.03 m at most wherever it is read |
+| 2 Bytes | the same with 1 and 6 threads (one tile and 64 m tiles) |
+
+**b. Cost, on the real sites, no line read on their rock.** Memory: the cure's process peak on the chute at most 500 MB, starting tops in it. Time: one thread, the cure and today's rule (the same state without the cure) in turns, three each, same process and same kind of build as all runs before; median of the cure at most 20 s per km **at each of the three sites**.
+
+**c. Only if all of a and b is met:** one run of the three sites with changes 1 + 2 + cure, without change 4. Its lines and expectation are written down before it starts.
+
+**Any line missed: stop, no second try.** Not looked at by a: the fringe, the edge where the attack ends, more than one place on the grid along it.
+
+**What I expect [I]:** along the grid as in 2D, 0.000 to 0.016 m. Turned, 0.015 to 0.022 m, nearly all of it rounding to 1/16 m (an even spread of that is 0.018). Memory about 460 MB. Time is the line most likely to be missed: the chute read 24 s per km without the cure on a loaded machine.
