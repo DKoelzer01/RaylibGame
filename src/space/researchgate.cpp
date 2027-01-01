@@ -13,6 +13,7 @@
 #include "disassembly.h"
 #include "civmilestones.h"
 #include "skills.h"
+#include "ritual.h"
 #include <algorithm>
 
 #include <cmath>
@@ -188,7 +189,7 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 std::istringstream os(spec.substr(at, orAt == std::string::npos ? std::string::npos : orAt - at));
                 std::vector<std::string> w;
                 for (std::string x; os >> x;) w.push_back(x);
-                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core" || w[0] == "settlers-housed" || w[0] == "room-role" || w[0] == "settlers-fed" || w[0] == "needs-met" || w[0] == "settlers-working" || w[0] == "caravan-trades" || w[0] == "mill-fed" || w[0] == "harvest" || w[0] == "depth" || w[0] == "kill")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
+                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core" || w[0] == "settlers-housed" || w[0] == "room-role" || w[0] == "settlers-fed" || w[0] == "needs-met" || w[0] == "settlers-working" || w[0] == "caravan-trades" || w[0] == "mill-fed" || w[0] == "harvest" || w[0] == "depth" || w[0] == "kill" || w[0] == "rite" || w[0] == "site")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
                 if (kind.empty() || (w.empty() && kind != "core")) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': deliver, build, find or core what?"; return false; } // (#3770)
                 if (kind == "core" && !w.empty()) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': core takes no argument"; return false; } // (#3770)
                 MilestoneOption o;
@@ -204,6 +205,8 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 else if (kind == "mill-fed") { o.what = ""; o.minutes = atoi(w[0].c_str()); }
                 else if (kind == "depth") { o.what = ""; o.count = w.size() > 0 ? atoi(w[0].c_str()) : 0; } // (metres)
                 else if (kind == "kill") o.count = w.size() > 1 ? atoi(w[1].c_str()) : 0;
+                else if (kind == "rite") { if (w.size() != 1) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': rite takes exactly one argument"; return false; } o.what = w[0]; }
+                else if (kind == "site") { if (w.size() != 2) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': site takes exactly two arguments"; return false; } o.what = w[0]; o.item = w[1]; }
                 // (settlers-working: what stays the machine name)
                 if (kind == "build" && o.what == "throughput") {
                     o.item = w.size() > 1 ? w[1] : "";
@@ -305,6 +308,8 @@ std::string ResearchGate_ValidateMilestones() {
                 else if (o.kind == "mill-fed") { if (o.minutes < 1) out += where + "mill-fed how many days?\n"; } // (#3782)
                 else if (o.kind == "depth") { if (o.count <= 0) out += where + "depth how deep?\n"; }
                 else if (o.kind == "kill") { if (o.what.empty() || o.count < 1) out += where + "kill how many of what?\n"; }
+                else if (o.kind == "rite") { if (o.what.empty()) out += where + "rite which ritual?\n"; else if (!Ritual_All().empty() && !Ritual_Find(o.what)) out += where + "no such rite\n"; }
+                else if (o.kind == "site") { if (o.what != "enter") out += where + "site verb is enter\n"; if (o.item != "mine" && o.item != "ruin") out += where + "no such site kind (mine, ruin)\n"; }
             }
         if (!ResearchGate_TierGatesOnMilestones(tier) && tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier) { // (#3770) a milestones tier takes any mix of lines
             if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
@@ -369,6 +374,8 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
         else if (o.kind == "harvest") s += "bring in " + std::to_string(o.count) + " harvests";
         else if (o.kind == "depth") s += "reach " + std::to_string(o.count) + " m deep and come back";
         else if (o.kind == "kill") s += o.what == "any" ? "fell " + std::to_string(o.count) + " hostiles" : "fell " + std::to_string(o.count) + " " + o.what;
+        else if (o.kind == "rite") s += "perform the " + o.what + " ritual";
+        else if (o.kind == "site") s += "enter a " + o.item;
         else s += o.kind + " " + o.what;
     }
     return s;
@@ -428,6 +435,24 @@ void ResearchGate_MarkFind(const std::string& what) {
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "find" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
+void ResearchGate_MarkRite(const std::string& id) {
+    ResearchState& s = TeamMut();
+    for (const auto& [tier, m] : milestones)
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "rite" && o.what == id) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
+void ResearchGate_MarkSiteEnter(const std::string& kind) {
+    ResearchState& s = TeamMut();
+    for (const auto& [tier, m] : milestones)
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "site" && o.what == "enter" && o.item == kind) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
 }
 
 void ResearchGate_MarkDepth(int metres) {
@@ -1427,6 +1452,55 @@ TEST(ResearchGate, MarkDepthLatchesOnlyAtDepth) {
     EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 0u);
     ResearchGate_MarkDepth(100);
     EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 1u);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, RiteSiteParseAndValidate) {
+    ASSERT_TRUE(Tome_Load()); // aspects: Ritual_Load validates essence reagents against them
+    ASSERT_TRUE(Ritual_Load());
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | rite purification | Perform the purification ritual | MAG\n    milestone | site enter ruin | Enter a ruin | EXP\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(3);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->lines.size(), 2u);
+    EXPECT_EQ(m->lines[0].options[0].kind, "rite");
+    EXPECT_EQ(m->lines[0].options[0].what, "purification");
+    EXPECT_EQ(m->lines[0].options[0].item, "");
+    EXPECT_EQ(m->lines[1].options[0].kind, "site");
+    EXPECT_EQ(m->lines[1].options[0].what, "enter");
+    EXPECT_EQ(m->lines[1].options[0].item, "ruin");
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "perform the purification ritual");
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[1]), "enter a ruin");
+    EXPECT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | rite no_such_rite | X | MAG\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("no such rite"), std::string::npos);
+    EXPECT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | site clear ruin | X | EXP\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("site verb is enter"), std::string::npos);
+    EXPECT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | site enter camp | X | EXP\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("no such site kind (mine, ruin)"), std::string::npos);
+    EXPECT_FALSE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | rite purification extra | X | MAG\n", error));
+    EXPECT_NE(error.find("rite takes exactly one argument"), std::string::npos);
+    EXPECT_FALSE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | site enter ruin extra | X | EXP\n", error));
+    EXPECT_NE(error.find("site takes exactly two arguments"), std::string::npos);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, MarkRiteAndSiteEnter) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | rite purification | Perform the purification ritual | MAG\n    milestone | site enter ruin | Enter a ruin | EXP\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkRite("weather_calling");
+    ResearchGate_MarkSiteEnter("mine");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 0u);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 1 }), 0u);
+    ResearchGate_MarkRite("purification");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 1u);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 1 }), 0u);
+    ResearchGate_MarkSiteEnter("ruin");
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 1 }), 1u);
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
