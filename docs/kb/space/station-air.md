@@ -24,7 +24,7 @@ test `StationRooms.AWireThroughAWallLeaks`).
 more. Rooms are rebuilt when `plot->version` changed, both in `Station_Update` (every sim step, for every
 station) and inside this call; `Station_CarryPressure(before, beforeP, now, fresh)` gives each
 new room the member-weighted mean of the old pressures, with cells that were outside counting as vacuum. Result: a
-breach empties the room at once. The first scan starts at 1 atm. **Refill:** while a plot carries a `StationCore`,
+breach empties the room at once. The first scan starts at 1 atm only with a positive reserve, else empty. **Refill:** while a plot carries a `StationCore`,
 `Station_Update` raises each of its sealed rooms toward 1 atm at `kAirRefillPerSec` = 0.05 atm/s (GUESS,
 stationvolumes.h:`Station_StepRoomAir`), taking the air (pressure rise times room volume) from the station's one reserve;
 without a core or with an empty reserve a patched room stays empty. The reserve is filled by `Station_AddAir` (today
@@ -47,5 +47,5 @@ itself has no `HatchOpen` check.
 
 Why a flood fill: rooms come from what the player built, with no room objects to keep in step.
 
-Do not: use `StationAir` for game behaviour (`space.gotcha-stationair-unwired`); expect room air in a save (rooms load at
+Do not: use `StationAir` for game behaviour (`space.gotcha-stationair-unwired`); expect room air in a save (rooms of a station with a reserve load at
 1 atm, `space.contract-saves`).

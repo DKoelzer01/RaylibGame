@@ -132,7 +132,7 @@ Stations (tier 8)
   module (same machines as the ground), greenhouse.
 - Pressure: sealed modules hold air; a breach vents the module it is in; doors isolate it; a suit's seal module lets you
   work outside. As built: rooms are found by flood fill over the plot's cells; full parts and shut doors (Hatch, Airlock)
-  wall them off, open doors join them. Pressure is not saved and starts at 1 atm on load. A removed or destroyed wall
+  wall them off, open doors join them. Pressure is not saved and starts at 1 atm on load when the station has a reserve, else empty. A removed or destroyed wall
   vents its room at once; once sealed again the room is empty and refills while the plot has a working StationCore and the
   station's air reserve lasts.
   The airlock is two doors with an interlock, no pump.
