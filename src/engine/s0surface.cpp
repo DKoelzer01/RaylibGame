@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -207,6 +208,7 @@ void AddCellars(Mesh& m, const s0snap::Snapshot& s, const std::vector<std::pair<
 
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only,
            const std::vector<fallstrands::Sheet>* sheets, int originX, int originY) {
+    const bool dump = gDumpShaftValues;
     const int nx = s.nx, ny = s.ny;
     Mesh out;
     out.drawn.assign((size_t)nx * ny, 0);
@@ -643,14 +645,53 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
 
     std::vector<Vertex> corner((size_t)nx * ny * 4); // column * 4 + corner
     std::vector<uint8_t> soft((size_t)nx * ny, 0); // 1: a water column with a corner under the ground
+    std::vector<uint8_t> cornerSunk((size_t)nx * ny * 4, 0); // (#6471) sunk per corner, for the shaft-values dump only
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
             const size_t q = (size_t)j * nx + i;
             if (!out.drawn[q]) continue;
             uint8_t sunk = 0;
-            for (int k = 0; k < 4; ++k) corner[q * 4 + k] = cornerOf(i, j, k, sunk);
+            for (int k = 0; k < 4; ++k) {
+                corner[q * 4 + k] = cornerOf(i, j, k, sunk);
+                if (dump) cornerSunk[q * 4 + k] = sunk;
+            }
             soft[q] = sunk && part[q] > 0;
         }
+    if (dump) {
+        // (#6471) Print-only: drawn wet columns against a shaft wall, before the bend block moves any corner.
+        const char* const side[4] = { "SW", "SE", "NW", "NE" };
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const size_t q = (size_t)j * nx + i;
+                if (!out.drawn[q] || !(part[q] > 0) || !Wet(s.col[q])) continue;
+                bool wall = false;
+                for (int m = 0; m < 4; ++m) {
+                    const int a = i + di[m], b = j + dj[m];
+                    if (inside(a, b) && out.ground[(size_t)b * nx + a] - level[q] > 2.0f) wall = true;
+                }
+                if (!wall) continue;
+                std::printf("shaft dump column %d %d\n", i, j);
+                const auto row = [&](const char* name, size_t o) {
+                    const s0snap::Column& c = s.col[o];
+                    std::printf("  %s ground=%.3f bedM=%.3f surfM=%.3f depthM=%.3f wet=%d walled=%d part=%.3f level=%.3f\n",
+                                name, (double)out.ground[o], (double)c.bedM, (double)c.surfM, (double)c.depthM,
+                                (int)Wet(c), (int)lips[o], (double)part[o], (double)level[o]);
+                };
+                row("self", q);
+                const char* const who[4] = { "W", "E", "S", "N" };
+                for (int m = 0; m < 4; ++m) {
+                    const int a = i + di[m], b = j + dj[m];
+                    if (inside(a, b)) row(who[m], (size_t)b * nx + a);
+                }
+                float lo = corner[q * 4].z;
+                for (int k = 1; k < 4; ++k) lo = std::min(lo, corner[q * 4 + k].z);
+                for (int k = 0; k < 4; ++k) {
+                    std::printf("  corner %d (%d, %d) z=%.3f sunk=%d %s%s%s\n", k, i + kCx[k], j + kCy[k],
+                                (double)corner[q * 4 + k].z, (int)cornerSunk[q * 4 + k], side[k],
+                                kCy[k] == 1 ? " LEFT-WALL" : "", std::fabs(corner[q * 4 + k].z - lo) <= 0.001f ? " LOWER" : "");
+                }
+            }
+    }
 
     // (#6014) The water bends down to each lip: the corners up to kBendM upstream of it, by corner point, so that columns
     // sharing one keep it shared. Water at another level there (the pool below) stays.
@@ -2063,6 +2104,27 @@ TEST(S0Surface, ShaftCornersStayAtWaterLevel) {
         EXPECT_NEAR(v.z, 2.0f, 0.01f) << "corner at " << v.x << "," << v.y;
     }
     EXPECT_GT(corners, 0);
+}
+
+TEST(S0Surface, ShaftValuesDumpDoesNotChangeTheMesh) {
+    // (#6471) The shaft-values dump is print-only: building with it set must not change the mesh.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 3.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    const std::vector<int64_t> ground(25, 1000000);
+    s0surface::gDumpShaftValues = false;
+    const s0surface::Mesh off = s0surface::Build(s, ground);
+    s0surface::gDumpShaftValues = true;
+    const s0surface::Mesh on = s0surface::Build(s, ground);
+    s0surface::gDumpShaftValues = false;
+    ASSERT_EQ(on.verts.size(), off.verts.size());
+    for (size_t v = 0; v < off.verts.size(); ++v) {
+        EXPECT_FLOAT_EQ(on.verts[v].x, off.verts[v].x);
+        EXPECT_FLOAT_EQ(on.verts[v].y, off.verts[v].y);
+        EXPECT_FLOAT_EQ(on.verts[v].z, off.verts[v].z);
+    }
 }
 
 // (#6427) a cellar under an 8 x 8 roof at 4 m, its floor at 1 m, under columns 2..5 both ways

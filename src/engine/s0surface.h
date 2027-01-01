@@ -134,6 +134,7 @@ Falls WindowFalls();
 // Once a frame, after the water passes: under s0world::DrawOn tells s0world (SetShown) whether the window was drawn.
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
+inline bool gDumpShaftValues = false; // print-only diagnostic set by a scenario; Build prints while it is set, nothing else changes.
 
 // Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
 DVec3 Local(const Source& src, float bx, float by, float bz);
