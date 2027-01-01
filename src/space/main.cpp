@@ -4988,10 +4988,12 @@ int main(int argc, char** argv)
                             if (!(worstUp < 0.05f)) {
                                 printf("bench: rivers: FAILED the surface never rises walking downstream (seed %u)\n", p->seed);
                                 ok = false;
+                                // Metres along the path: each piece restarts the 5 m sampling, so index * 5 would overstate it.
+                                auto along = [&](size_t n) { float d = 0.0f; for (size_t k = 1; k <= n; ++k) d += Vector3Distance(dirs[k - 1], dirs[k]); return d * pf->radius; };
                                 const float deg = 180.0f / 3.14159265f;
                                 printf("bench: rivers: worst rise %.3f m at station %.0f m, lat %.4f lon %.4f: level %.2f m to %.2f m over %.0f m\n",
-                                       worstUp, worstAt * 5.0f, asinf(dirs[worstAt].y) * deg, atan2f(dirs[worstAt].z, dirs[worstAt].x) * deg,
-                                       worstBefore, worstAfter, (worstAt - worstFrom) * 5.0f);
+                                       worstUp, along(worstAt), asinf(dirs[worstAt].y) * deg, atan2f(dirs[worstAt].z, dirs[worstAt].x) * deg,
+                                       worstBefore, worstAfter, along(worstAt) - along(worstFrom));
                             }
                             check(wetShare > 0.9f, "water in the channel along the river");
                             check(!dirs.empty() && pf->elevation(dirs.back()) < 3.0f, "it ends at the sea (or the polar ice shelf)");
