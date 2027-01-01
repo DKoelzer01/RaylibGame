@@ -35,6 +35,7 @@ double MsSince(std::chrono::steady_clock::time_point t) {
 constexpr float kBuildPriority = 1.0f; // a window build's job and its sampling helpers
 constexpr int64_t kCellUm = 1000000; // swe::Config::cellMm and Terrain3::cellUm, as Build leaves them
 constexpr uint32_t kCellarKey = 0x80000000u; // (#6427) on a saved tile's key: cellar water follows
+constexpr uint32_t kRockKey = 0x40000000u;   // (#6776) on a saved tile's key: rock under its water follows
 // (#6427) a column deeper than any water a planet holds, under half of what int32 um holds: water is being made or piled up
 constexpr int64_t kDepthAlarmUm = 1000000000;
 constexpr int kDepthCheckTicks = 40;
@@ -1495,6 +1496,17 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     b.whole = true;
 }
 
+void Site::keepSurface(Tile& t, int c, int x, int y, int64_t um, int64_t trueBed) const {
+    t.surfaced.set(c);
+    int64_t rock = 0;
+    if (h->hasLid(x, y)) {
+        ++nRockScans;
+        rock = h->rockUnderUm(x, y, trueBed, um);
+    }
+    if (rock) t.rockUnder[c] = rock;
+    else t.rockUnder.erase(c);
+}
+
 void Site::close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std::array<int, 2>, int64_t>& stray) {
     const int W = cfg.window;
     for (int y = 0; y < W; y += 16)
@@ -1517,6 +1529,7 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std:
                     t->under[c] = h->cellarUm(i, j);
                     t->bed[c] = trueUm[(size_t)j * W + i];
                     t->seen.set(c);
+                    keepSurface(*t, c, i, j, t->um[c], t->bed[c]);
                     if (t->um[c] == plainUm[(size_t)j * W + i] && t->under[c] == 0 && !Has(touched, ox + i, oy + j)) {
                         t->plain.set(c);
                         plainSum += t->um[c];
@@ -1896,6 +1909,7 @@ void Site::swapIn(Built b) {
                     const int c = TileCell(ox + i, oy + j);
                     const bool seen = t && t->seen[c];
                     int64_t um = seen ? t->um[c] : b.genUm[q];
+                    const int64_t storedUm = um;
                     int64_t under = seen ? t->under[c] : 0;
                     // (#6427) under its roof again where the roof is the bed; a cavity that is open now: one water. (A
                     // resumed window has its cellars already.)
@@ -1932,11 +1946,16 @@ void Site::swapIn(Built b) {
                     deep = std::max(deep, um - cfg.capUm);
                     // (#6562) what the column has no room for, over its lid neither, goes to the water round it. (#6588) Over
                     // a lid only up to the surface it had without the rock, on the first visit to a column whose rock was
-                    // sent (a generated roof is as its water found it); stored water may stand there already: to the cap,
-                    // whether the rock has been sent again or not
-                    const int64_t surface = seen                      ? h->bedUm(i, j) + cfg.capUm
-                                            : edits.has(ox + i, oy + j) ? trueUm[q] + um
-                                                                        : INT64_MAX;
+                    // sent (a generated roof is as its water found it). (#6776) Stored water: up to the surface it had, whether
+                    // the rock has been sent again or not; where that was not kept (Tile::surfaced), to the cap
+                    int64_t surface = edits.has(ox + i, oy + j) ? trueUm[q] + um : INT64_MAX;
+                    if (seen) {
+                        surface = h->bedUm(i, j) + cfg.capUm;
+                        if (t->surfaced[c]) {
+                            const auto rock = t->rockUnder.find(c);
+                            surface = std::min(surface, t->bed[c] + storedUm + (rock == t->rockUnder.end() ? 0 : rock->second));
+                        }
+                    }
                     if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
@@ -3636,11 +3655,17 @@ std::map<uint32_t, Site::Tile> Site::savedTiles() const {
             t.under[TileCell(i, j)] = cellarUm(i, j);
             t.bed[TileCell(i, j)] = trueUm[(size_t)(j - oy) * cfg.window + (i - ox)];
             t.seen.set(TileCell(i, j));
+            keepSurface(t, TileCell(i, j), i - ox, j - oy, t.um[TileCell(i, j)], t.bed[TileCell(i, j)]);
         }
     for (const Drop& d : dropped) {
         if (d.apply < h->tickNo()) continue; // landed
         for (int j = d.j0; j <= d.j1; ++j)
-            for (int i = d.i0; i <= d.i1; ++i) out[TileKey(i, j)].um[TileCell(i, j)] += d.depthUm;
+            for (int i = d.i0; i <= d.i1; ++i) {
+                Tile& t = out[TileKey(i, j)];
+                const int c = TileCell(i, j);
+                t.um[c] += d.depthUm;
+                if (loaded(i, j)) keepSurface(t, c, i - ox, j - oy, t.um[c], t.bed[c]);
+            }
     }
     return out;
 }
@@ -3667,6 +3692,7 @@ uint64_t Site::savedHash() const {
             if (t.seen[c]) {
                 x = Mix(Mix(Mix(Mix(x, key), (uint64_t)c), (uint64_t)t.um[c]), (uint64_t)t.bed[c]);
                 if (t.under[c]) x = Mix(x, (uint64_t)t.under[c]); // (#6427)
+                if (const auto it = t.rockUnder.find(c); it != t.rockUnder.end()) x = Mix(x, (uint64_t)it->second); // (#6776)
             }
     const Ledger l = savedLedger();
     for (const int64_t v : { l.generated, l.sourced, l.sunk, l.leftEdges, l.evaporated, l.edits }) x = Mix(x, (uint64_t)v);
@@ -3743,13 +3769,19 @@ int64_t Site::writeSave(s0save::Io& io) {
                             t->under[c] = h->cellarUm(i, j);
                             t->bed[c] = trueUm[q];
                             t->seen.set(c);
+                            keepSurface(*t, c, i, j, t->um[c], t->bed[c]);
                             t->plain[c] = t->um[c] == plainUm[q] && t->under[c] == 0 && (at == touched.end() || !at->second[c]);
                         }
                 }
             for (const Drop& d : dropped) {
                 if (d.apply < h->tickNo()) continue; // landed
                 for (int j = d.j0; j <= d.j1; ++j)
-                    for (int i = d.i0; i <= d.i1; ++i) tile(i, j).um[TileCell(i, j)] += d.depthUm; // touched: not plain
+                    for (int i = d.i0; i <= d.i1; ++i) {
+                        Tile& t = tile(i, j);
+                        const int c = TileCell(i, j);
+                        t.um[c] += d.depthUm; // touched: not plain
+                        if (loaded(i, j)) keepSurface(t, c, i - ox, j - oy, t.um[c], t.bed[c]);
+                    }
             }
             for (const auto& [key, t] : live)
                 for (int c = 0; c < 256; ++c)
@@ -3826,10 +3858,17 @@ int64_t Site::writeSave(s0save::Io& io) {
         std::bitset<256> wet; // (#6427) columns with cellar water. A record without any is as before version 7
         if (io.saving())
             for (int c = 0; c < 256; ++c) wet[c] = r.kept[c] && r.t->under[c] > 0;
-        uint32_t key = r.key | (wet.any() ? kCellarKey : 0);
+        std::bitset<256> surfaced, rocky; // (#6776) only in a record with rock under water
+        if (io.saving())
+            for (int c = 0; c < 256; ++c) {
+                surfaced[c] = r.kept[c] && r.t->surfaced[c];
+                rocky[c] = r.kept[c] && r.t->rockUnder.count(c);
+            }
+        uint32_t key = r.key | (wet.any() ? kCellarKey : 0) | (rocky.any() ? kRockKey : 0);
         io.value(key);
         const bool cellared = io.version >= 7 && (key & kCellarKey);
-        r.key = cellared ? key & ~kCellarKey : key;
+        const bool rocked = io.version >= 7 && (key & kRockKey);
+        r.key = io.version >= 7 ? key & ~(kCellarKey | kRockKey) : key;
         bits(r.seen);
         bits(r.kept);
         bits(r.hit);
@@ -3844,6 +3883,19 @@ int64_t Site::writeSave(s0save::Io& io) {
                 if (under <= 0 || under > INT32_MAX) io.fail();
                 total += under;
                 read.under[c] = under;
+            }
+        }
+        if (rocked) {
+            bits(surfaced);
+            bits(rocky);
+            if ((surfaced & ~r.kept).any() || (rocky & ~surfaced).any()) io.fail();
+            read.surfaced = surfaced;
+            for (int c = 0; c < 256; ++c) {
+                if (!rocky[c]) continue;
+                int64_t rock = io.saving() ? r.t->rockUnder.at(c) : 0;
+                io.value(rock);
+                if (rock <= 0 || rock > INT32_MAX) io.fail();
+                read.rockUnder[c] = rock;
             }
         }
         for (int c = 0; c < 256; ++c) {
@@ -3875,7 +3927,8 @@ int64_t Site::writeSave(s0save::Io& io) {
     return total;
 }
 
-// A tile record with cellar water has kCellarKey on its key; this walks writeSave's layout to the first such key.
+// A tile record with cellar water or rock under water has kCellarKey or kRockKey on its key; this walks writeSave's layout
+// to the first such key.
 bool HasCellarWater(const std::vector<uint8_t>& words) {
     s0save::Io in(words.data(), words.size());
     int64_t ledger[6] = {};
@@ -3887,7 +3940,7 @@ bool HasCellarWater(const std::vector<uint8_t>& words) {
     for (size_t n = in.count(0, sizeof(uint32_t) + 12 * sizeof(uint64_t)); n > 0 && in.ok(); --n) {
         uint32_t key = 0;
         in.value(key);
-        if (key & kCellarKey) return true;
+        if (key & (kCellarKey | kRockKey)) return true;
         std::array<uint64_t, 12> bits{}; // seen, kept, hit
         for (uint64_t& w : bits) in.value(w);
         for (int w = 4; w < 8; ++w)
@@ -9231,6 +9284,126 @@ TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
             if (threads == 1) hash = s.window()->stateHash();
             else EXPECT_EQ(s.window()->stateHash(), hash);
         }
+    }
+}
+
+// (#6776) A stored column comes back with the water surface it was kept with, not up to the cap
+std::vector<swe::ColumnRock> SlabOver(std::vector<swe::SolidSpan> spans) {
+    std::vector<swe::ColumnRock> slab = LidSlab();
+    for (swe::ColumnRock& r : slab) r.solid = spans;
+    return slab;
+}
+std::vector<int64_t> LakeWater(const Site& s) {
+    std::vector<int64_t> um;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) um.push_back(s.waterUm(i, j));
+    return um;
+}
+void ExpectNoWaterMoved(const Site& s, const std::vector<int64_t>& was) {
+    const std::vector<int64_t> now = LakeWater(s);
+    for (size_t q = 0; q < was.size(); ++q) ASSERT_LE(std::abs(now[q] - was[q]), 1000) << q % (kLake1 - kLake0) << ", " << q / (kLake1 - kLake0);
+}
+
+TEST(S0Sites, AStoredSlabKeepsItsWaterSurface) {
+    const std::vector<std::vector<swe::SolidSpan>> cases{ { { 0, kM }, { 18 * kM, 19 * kM } },
+                                                          { { 0, kM }, { 8 * kM, 9 * kM }, { 18 * kM, 19 * kM }, { 38 * kM, 39 * kM } } };
+    for (const auto& spans : cases) {
+        SCOPED_TRACE(spans.size());
+        uint64_t hash = 0;
+        for (const unsigned threads : { 1u, 4u }) {
+            SCOPED_TRACE(threads);
+            JobSystem js(threads);
+            Site s(LidCfg(), std::make_shared<FnSource>(LidLake()), &js);
+            auto come = [&](int x) {
+                do { s.update(x, 32); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } while (!s.window() || !s.loaded(x, 32));
+            };
+            come(32);
+            s.setColumns(swe::RockOf::Ground, SlabOver(spans));
+            for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+            const int64_t total = s.totalUm();
+            for (int round = 0; round < 5; ++round) {
+                SCOPED_TRACE(round);
+                const std::vector<int64_t> was = LakeWater(s);
+                const int64_t scans = s.rockScans();
+                come(100);
+                ASSERT_FALSE(s.loaded(25, 25));
+                EXPECT_EQ(s.rockScans() - scans, 16) << "the lidded columns only";
+                come(32);
+                ExpectNoWaterMoved(s, was);
+                EXPECT_EQ(s.totalUm(), total);
+                EXPECT_EQ(s.massErrorUm(), 0);
+            }
+            if (threads == 1) hash = s.savedHash();
+            else EXPECT_EQ(s.savedHash(), hash);
+        }
+    }
+}
+
+// The floor raised under the slab while the water moved: kept over the true bed all the same
+TEST(S0Sites, AStoredSlabOverARaisedFloorKeepsItsWaterSurface) {
+    Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+    s.update(32, 32);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.setColumns(swe::RockOf::Ground, LidSlab());
+    for (int t = 0; t < 1000 && !(s.rebuilds() > 0 && s.underUm(25, 25) > 0); ++t) { s.update(32, 32); s.tick(); }
+    ASSERT_GT(s.underUm(25, 25), 0) << "the case needs a raised floor under the slab";
+    const int64_t total = s.totalUm();
+    const std::vector<int64_t> was = LakeWater(s);
+    s.update(100, 32);
+    ASSERT_FALSE(s.loaded(25, 25));
+    s.update(32, 32);
+    ExpectNoWaterMoved(s, was);
+    EXPECT_EQ(s.totalUm(), total);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, AStoredSlabKeepsItsWaterSurfaceOverASave) {
+    const auto src = std::make_shared<FnSource>(LidLake());
+    Site s(LidCfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, LidSlab());
+    for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+    const std::vector<int64_t> was = LakeWater(s);
+    s.update(100, 32);
+    SaveFile file;
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    Site l(s.config(), src);
+    s0sites::SaveSite into(l, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    EXPECT_EQ(l.savedHash(), s.savedHash());
+    l.setColumns(swe::RockOf::Ground, LidSlab());
+    l.update(32, 32);
+    ASSERT_TRUE(l.loaded(25, 25));
+    ExpectNoWaterMoved(l, was);
+    EXPECT_EQ(l.totalUm(), s.totalUm());
+    EXPECT_EQ(l.massErrorUm(), 0);
+}
+
+// Rock sent while the lake is stored: nothing of it stays above the lake's surface; rock taken away moves no water
+TEST(S0Sites, ASlabPutIntoAStoredLakeHoldsNoWaterAboveIt) {
+    for (const int64_t top : { 38 * kM, 19 * kM }) {
+        SCOPED_TRACE(top / kM);
+        Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+        s.update(32, 32);
+        const int64_t total = s.totalUm(), want = top == 19 * kM ? 34900000 : 2 * kM;
+        s.update(100, 32);
+        s.setColumns(swe::RockOf::Ground, SlabOver({ { 0, kM }, { top == 19 * kM ? 18 * kM : 3 * kM, top } }));
+        s.update(32, 32);
+        for (const swe::ColumnRock& r : LidSlab()) {
+            EXPECT_EQ(s.waterUm(r.i, r.j), want) << r.i << ", " << r.j;
+            EXPECT_EQ(s.countedUm(r.i, r.j), 0);
+        }
+        EXPECT_GT(s.waterUm(23, 25), 35900000) << "back in the lake";
+        EXPECT_EQ(s.totalUm(), total);
+        EXPECT_EQ(s.massErrorUm(), 0);
+        const std::vector<int64_t> was = LakeWater(s);
+        s.update(100, 32);
+        s.setColumns(swe::RockOf::Ground, SlabOver({ { 0, kM } }));
+        s.update(32, 32);
+        ExpectNoWaterMoved(s, was);
+        EXPECT_EQ(s.totalUm(), total);
+        EXPECT_EQ(s.massErrorUm(), 0);
     }
 }
 
