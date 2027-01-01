@@ -1760,6 +1760,7 @@ TEST(AudioNoDevice, LoopCaptionWithoutDeviceAndWithoutVoice) {
     const int id = Audio_Sound("hum_lv");
     const int e = Audio_EmitterCreate(id, AudioBus::Machines, AudioPriority::Low, {}, true);
     ASSERT_GE(e, 0);
+    Subtitles_Remove("Machine humming");
     Audio_EmitterSetPlaying(e, true);
     Audio_Update();
     EXPECT_TRUE(Subtitles_DebugLine("Machine humming", nullptr, nullptr));
@@ -1775,6 +1776,7 @@ TEST(AudioNoDevice, OneShotCaptionWithoutDevice) {
     Audio_DebugFailDevice(false);
     const int id = Audio_Sound("machine_stall");
     ASSERT_GE(id, 0);
+    Subtitles_Remove("Machine stalled");
     Audio_PlaySound(id, AudioBus::Effects, AudioPriority::Normal, 1.0f, 1.0f);
     EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
     Audio_Shutdown();
@@ -2156,6 +2158,7 @@ TEST(AudioOneShot, DroppedForHigherPriorityStillCaptions) {
     SoundDef d; d.name = "machine_stall"; d.seconds = 1.0f; table.push_back(d);
     const int idx = (int)table.size() - 1;
     ready = true;
+    Subtitles_Remove("Machine stalled");
     PlayOneShot(idx, AudioBus::Effects, AudioPriority::Low, 1.0f, 1.0f, nullptr, {});
     EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
     for (int v = 0; v < AudioMixer::kVoices; ++v) mixer.release(v);
