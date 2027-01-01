@@ -15570,6 +15570,11 @@ int main(int argc, char** argv)
                     break;
                 case MenuAction::LoadGame:
                     SetWorldSavePath(m.path.c_str());
+                    if (!gInFrame && IsWindowReady()) { // (#5668) one presented loading frame before the blocking load below: otherwise the last game picture freezes for it
+                        BeginDrawing(); ClearBackground(BLACK); Slideshow_Draw(0.5f);
+                        DrawText("Loading...", GetScreenWidth() / 2 - 80, GetScreenHeight() / 2, 28, RAYWHITE);
+                        EndDrawing(); FramePacer_Wait(); ++gPreLoadFramesDrawn;
+                    }
                     if (LoadWorldSave(world)) { Packs_AttachLocal(inventory); worldFresh = false; enterGame(); } // (#5638) menu load never calls StartNewWorld
                     else GameUI_Toast(LastLoadError().empty() ? TextFormat("Could not load %s", m.path.c_str()) : LastLoadError().c_str()); // (#1693) a newer or pre-13 save says so
                     break;

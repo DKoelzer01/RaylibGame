@@ -4,7 +4,7 @@
 #include "playerinput.h"
 #include "world.h"
 namespace {
-struct State { bool armed = false; int loadingFrames = 0, frames = 0, bad = 0; } S;
+struct State { bool armed = false; int loadingFrames = 0, frames = 0, bad = 0, preLoadBefore = 0; } S;
 constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
 }
 SCENARIO("ui/ingame-load") {
@@ -20,6 +20,7 @@ SCENARIO("ui/ingame-load") {
         c.waitingFor("an idle world before the F9 press");
         if (!WorldIdle()) return false;
         c.check("the world saves", SaveWorld(c.world));
+        S.preLoadBefore = gPreLoadFramesDrawn; // (#5668) the F9 load must present a loading frame before its blocking work
         gScenarioInput = true;
         S.armed = true;
         gFakeHeld |= Bit(Act::Load); // BeginFrame turns this hold's first frame into a pressed edge for TerrainTool_Update
@@ -39,6 +40,7 @@ SCENARIO("ui/ingame-load") {
         gFakeHeld = 0;
         gScenarioInput = false;
         c.gt("loading-screen frames after the F9 load", S.loadingFrames, 0);
+        c.gt("pre-load frames drawn before the blocking load", gPreLoadFramesDrawn, S.preLoadBefore);
         c.gt("non-loading frames checked after the load", S.frames, 0);
         c.eq("non-loading frames before the world was ready", S.bad, 0.0);
         c.check("the world is loaded and idle", c.body && WorldIdle());
