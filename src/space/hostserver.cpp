@@ -2052,6 +2052,7 @@ namespace {
         m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
         m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
         m.shot = e.shot; // (#3907) which shot, for the victim's caption
+        m.stagger = dr.staggered ? 1 : 0; // (#5840) this hit broke the victim's poise: the client staggers too
         const float len = Vector3Length(pushDelta);
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
@@ -6304,6 +6305,15 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+TEST(HostDamage, FeedbackCarriesStagger) { // (#5840) the host tells the client when a hit broke poise
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Blunt;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult broke; broke.dealt = 12.0f; broke.staggered = true;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, broke, body, Vector3{ 0, 0, 0 }).stagger, 1);
+    DamageResult held; held.dealt = 12.0f;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, held, body, Vector3{ 0, 0, 0 }).stagger, 0);
 }
 
 // (#3907) The feedback message carries the server's roll and the shove the hit added.
