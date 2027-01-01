@@ -642,7 +642,7 @@ static void RematerialPart(Plot& plot, int i, uint8_t material, std::vector<Part
     plot.remove(i);
     if (edits) edits->push_back({ true, i, {} });
     q.material = material;
-    const int at = plot.place(q);
+    const int at = plot.place(q, true); // re-placing the part already there: a run cell must not delete it (#6786)
     if (at >= 0 && damage > 0.0f) plot.damage[at] = damage;
     if (edits) edits->push_back({ false, at, q });
 }
@@ -2404,6 +2404,21 @@ TEST(DungeonEdits, LeverOpensPortcullisesWithin12mOnly) {
     EXPECT_EQ(Dungeon_PullLever(host, 4), -1);                 // already down
     ReplayPartEdits(client, edits);
     ExpectSameParts(host, client);
+}
+
+TEST(DungeonEdits, ToggleHatchInRunCellKeepsThePart) {
+    Plot host;
+    ASSERT_EQ(host.place(Part{ PartType::Hatch, { 0, 0, 0 }, 0, 0 }), 0);
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } }; // the hatch's cell {0,0,0}
+    ASSERT_EQ(host.addBelt(run), 1);
+    std::vector<PartEdit> edits;
+    EXPECT_EQ(Station_ToggleHatch(host, 0, &edits), 1);
+    ASSERT_FALSE(edits.empty());
+    const int at = edits.back().index;
+    ASSERT_GE(at, 0) << "the hatch is placed again, not deleted";
+    EXPECT_TRUE(HatchOpen(host.parts[at]));
+    EXPECT_EQ(host.parts[at].origin, (Int3{ 0, 0, 0 }));
 }
 
 TEST(DungeonEdits, HatchTogglesOpenAndShutAndTheClientFollows) { // (#1275)
