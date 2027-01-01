@@ -9301,6 +9301,10 @@ std::vector<int64_t> LakeWater(const Site& s) {
 }
 void ExpectNoWaterMoved(const Site& s, const std::vector<int64_t>& was) {
     const std::vector<int64_t> now = LakeWater(s);
+    for (const int x : { 20, 23, 24, 25 }) {
+        const size_t q = (size_t)(25 - kLake0) * (kLake1 - kLake0) + (x - kLake0);
+        printf("DBG %d: was %lld now %lld counted %lld under %lld bed %lld\n", x, (long long)was[q], (long long)now[q], (long long)s.countedUm(x, 25), (long long)s.underUm(x, 25), (long long)s.window()->bedUm(x - s.originX(), 25 - s.originY()));
+    }
     for (size_t q = 0; q < was.size(); ++q) ASSERT_LE(std::abs(now[q] - was[q]), 1000) << q % (kLake1 - kLake0) << ", " << q / (kLake1 - kLake0);
 }
 
