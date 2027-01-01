@@ -3727,6 +3727,14 @@ uint64_t Region_Hash(const std::vector<uint8_t>& bytes) {
     return h;
 }
 
+// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
+// sorted by region key (Regions_List sorts).
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas) {
+    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
+    for (const TerrainDeltas::Key r : Regions_List(deltas)) out.push_back({ r, Region_Hash(Region_Encode(deltas, r)) });
+    return out;
+}
+
 // Replace one region's chunks on a body with these RGN5 bytes (empty: clear it) and rebuild what shows it.
 bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data, size_t size) {
     std::vector<std::pair<TerrainDeltas::Key, std::shared_ptr<DeltaChunk>>> got;
@@ -4548,6 +4556,46 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#3699) The per-region terrain checksum survives a region save and reload: several edits
+// in two regions hash to the same sorted table after LoadRegionsFor.
+TEST(RegionSaves, TerrainRegionHashesSurvivesRegionSaveAndReload) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "raylibgame_unit_3699";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string d = dir.string();
+    auto first = std::make_shared<DeltaChunk>();
+    first->set(0, 120); first->set(65, -40); first->set(1024, 7);
+    auto second = std::make_shared<DeltaChunk>();
+    second->set(3, -200); second->set(100, 33); second->setMat(0, 3);
+    TerrainDeltas edited;
+    edited.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = first;
+    edited.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second; // a different region than KeyOf(0,0,0)
+    const auto before = TerrainRegionHashes(edited);
+    ASSERT_EQ(before.size(), 2u) << "one hash per edited region";
+    EXPECT_LT(before[0].first, before[1].first) << "sorted by region key";
+    EXPECT_NE(before[0].second, 0ull);
+    EXPECT_NE(before[1].second, 0ull);
+    EXPECT_NE(before[0].second, before[1].second) << "different regions, different hashes";
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool allDirty = true;
+    std::string savedTo;
+    EXPECT_EQ(SaveRegionsFor(edited, dirty, allDirty, savedTo, 0, d), 2) << "both regions written";
+    const auto loaded = LoadRegionsFor(0, d, 0);
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(TerrainRegionHashes(*loaded), before) << "the per-region checksums survive the save and reload";
+    auto changed = std::make_shared<DeltaChunk>(*first);
+    changed->set(0, 121);
+    TerrainDeltas tweaked;
+    tweaked.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = changed;
+    tweaked.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second;
+    EXPECT_NE(TerrainRegionHashes(tweaked)[0].second, before[0].second) << "one changed value changes the region hash";
+    EXPECT_EQ(TerrainRegionHashes(tweaked)[1].second, before[1].second) << "the untouched region keeps its hash";
+    EXPECT_TRUE(TerrainRegionHashes(TerrainDeltas{}).empty()) << "no edits, no hashes";
     fs::remove_all(dir, ec);
 }
 
