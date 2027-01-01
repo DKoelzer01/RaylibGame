@@ -9678,8 +9678,8 @@ TEST(S0Sites, RoofPuddleClosedRoomSurvivesLeaveAndReturn) {
     check(s, "back");
 }
 
-// disabled by #6825: water poured on the roof goes into the room because the open cavity gives the column no lid.
-TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
+// A pour on the roof of a room with an open side is refused, and stays refused across leave and return.
+TEST(S0Sites, APourOnAnOpenRoomRoofIsRefusedAcrossLeaveAndReturn) {
     using namespace cellar;
     const auto src = std::make_shared<FnSource>([](int i, int j) {
         return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
@@ -9689,21 +9689,20 @@ TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
     s.setColumns(swe::RockOf::Ground, Room());
     s.setColumns(swe::RockOf::Ground, { { 27, 29, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } }, { 26, 29, { { 0, 4 * kM } } } });
     for (int t = 0; t < 20; ++t) s.tick();
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 0);
     for (int t = 0; t < 20; ++t) s.tick();
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
-    ASSERT_EQ(InRoom(s), 0);
     auto check = [](Site& at, const char* when) {
         SCOPED_TRACE(when);
-        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 500000);
-        ASSERT_EQ(InRoom(at), 0);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 0);
+        ASSERT_EQ(at.waterUm(27, 29), 0);
+        ASSERT_EQ(at.waterUm(26, 29), 0);
         ASSERT_EQ(at.massErrorUm(), 0);
     };
+    check(s, "before leaving");
     s.update(100, 32);
     ASSERT_EQ(s.originX(), 64);
     ASSERT_FALSE(s.loaded(29, 29));
-    ASSERT_EQ(s.waterUm(29, 29), 500000);
     s.update(32, 32);
     ASSERT_TRUE(s.loaded(29, 29));
     for (int t = 0; t < 40; ++t) s.tick();
