@@ -9924,7 +9924,7 @@ struct ScRun {
     const char* name;
     Site& s;
     int64_t total;
-    int bad = 0;
+    int bad = 0, skipped = 0;
     double wall = 860;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     double peak = 0, last10 = 0, peakCounted = 0, peakLevel = 0, maxDE = -1e18, maxDEsim = -1e18;
@@ -9933,7 +9933,12 @@ struct ScRun {
     void run(int ticks, const Sc6504& e0) {
         double iv = 0, il = 0, ic = 0;
         for (int t = 0; t < ticks; ++t) {
-            s.update(32, 32); s.tick();
+            // one window tick: with a job system, tick() does nothing while a pinned window build is still out
+            const auto was = s.window()->tickNo();
+            for (int n = 0; n < 60000 && s.window()->tickNo() == was; ++n) {
+                s.update(32, 32); s.tick();
+                if (s.window()->tickNo() == was) ++skipped, std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             end = ScTake(s);
             done = t + 1;
             const Sc6504& m = end;
@@ -9967,10 +9972,10 @@ struct ScRun {
     void sum() const {
         std::printf("SC %s SUM ticks %d peak vmax %.3f at %d, last 10 s %.3f, first over 1 m/s %d | counted end %.2f peak %.2f cols peak %d "
                     "first %d | level peak %.3f end %.3f..%.3f | dE max %+.3f (sim %+.3f) MJ | bad mass ticks %d | hash %016llx | rejected %lld "
-                    "unconverged %lld\n",
+                    "unconverged %lld | tick calls that waited %d, window tick %llu\n",
                     name, done, peak, peakTick, last10, first1, end.counted, peakCounted, peakCols, firstCount, peakLevel, end.openMin, end.openMax,
                     maxDE, maxDEsim, bad, (unsigned long long)s.window()->stateHash(), (long long)swe::gCGate.rejected.load(),
-                    (long long)swe::gCGate.unconverged.load());
+                    (long long)swe::gCGate.unconverged.load(), skipped, (unsigned long long)s.window()->tickNo());
     }
 };
 int ScEnv(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
