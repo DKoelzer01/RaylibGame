@@ -568,7 +568,9 @@ class Data(unittest.TestCase):
         self.assertNotIn("offer or accept say yes", system)
         self.assertIn("accept says yes and closes the deal", system)
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
-        self.assertIn("offer shows willingness and asks whether the customer agrees on the goods, in the direction the side gives", system)
+        self.assertIn("offer tells the customer the goods are there, in the direction the side gives", system)
+        self.assertIn("naming no price and not asking whether the customer agrees", system)
+        self.assertNotIn("asks whether the customer agrees", system)
         self.assertNotIn("decided price", system)
         self.assertNotIn("when the trader sells, whether they want the goods", system)
         self.assertNotIn("when the trader buys, whether they will part with them", system)
@@ -582,7 +584,7 @@ class Data(unittest.TestCase):
         def sys_for(decided):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
         always = "Never use the words coin, copper, silver, gold, each, per, and no number words."
-        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take them. End with one short question of your own, built from the goods and what the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them."
+        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take them. Tell the customer the goods are there: a selling trader has the goods, a buying trader is ready to receive them without saying they are taken. The game shows the price beside the line, so name no price and do not ask whether the customer agrees. Hand nothing over and close nothing."
         counter_refuse = "Do not say take, deal, yes or agreed."
         for decided in ("offer bread x1 @5 sell", "counter bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
             self.assertIn(always, sys_for(decided))
@@ -599,10 +601,11 @@ class Data(unittest.TestCase):
 
     def test_reply_messages_takes_up_player_line(self):
         system = td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[0]["content"]
-        self.assertIn("First take up something the customer really said", system)
-        self.assertIn("their reason, joke, or the weather or time they mentioned", system)
+        self.assertIn("Answer the customer first", system)
+        self.assertIn("take up their words, joke, weather or time only where it comes naturally", system)
         self.assertIn("Never invent what they did not say", system)
         self.assertIn("never copy a sentence from the prompt", system)
+        self.assertNotIn("First take up something the customer really said", system)
 
     def test_reply_messages_counter_direction_only(self):
         def sys_for(decided, case=None):
@@ -820,7 +823,9 @@ class Data(unittest.TestCase):
             self.assertNotIn("from what the prompt says", text)
             self.assertNotIn("take the goods", text)
             self.assertEqual(len(re.findall(r"Lean on only this one reason: (\w+) - ([^.]+)\.", text)), 1)
-        self.assertIn("agreement to buy or have the goods", sys_for("offer bread x1 @5 sell"))
+        self.assertIn("a selling trader has the goods", sys_for("offer bread x1 @5 sell"))
+        self.assertIn("a buying trader is ready to receive them without saying they are taken", sys_for("offer bread x1 @5 sell"))
+        self.assertNotIn("End with one short question", sys_for("offer bread x1 @5 sell"))
         seen = {}
         for i in range(40):
             cid = f"c{i}"

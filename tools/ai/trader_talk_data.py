@@ -517,8 +517,9 @@ def reply_messages(row, rejected=None, reason="", case=None):
     system = ("You write training examples for a small game model that voices a trader. You are "
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
-              "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
-              "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
+              "closes the deal; offer tells the customer the goods are there, in the direction the side gives, "
+              "naming no price and not asking whether the customer agrees, handing nothing over and closing nothing, "
+              "without saying the deal is done or the goods are handed over; counter says "
               "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
               "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
@@ -527,9 +528,8 @@ def reply_messages(row, rejected=None, reason="", case=None):
               "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
               "repeat the customer's words. Nothing from outside this world. Vary how you open.")
     system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
-    system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
-               "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
-               "from the prompt.")
+    system += (" Answer the customer first; take up their words, joke, weather or time only where it comes naturally. "
+               "Never invent what they did not say, and never copy a sentence from the prompt.")
     if kind == "counter":
         if case is not None:
             is_sell = case.get("ctx", {}).get("side") == "sell"
@@ -545,8 +545,9 @@ def reply_messages(row, rejected=None, reason="", case=None):
                        "number words.")
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
-                   "Do not say that you take or will take them. End with one short question of your own, built from the goods and what "
-                   "the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them.")
+                   "Do not say that you take or will take them. Tell the customer the goods are there: a selling trader has the goods, "
+                   "a buying trader is ready to receive them without saying they are taken. The game shows the price beside the line, "
+                   "so name no price and do not ask whether the customer agrees. Hand nothing over and close nothing.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
     if kind in ("offer", "counter"):
