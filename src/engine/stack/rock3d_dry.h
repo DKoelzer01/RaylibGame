@@ -137,6 +137,48 @@ inline bool DryCount(const std::string& dir, const char* name) {
     return true;
 }
 
+// Which layer makes the steep ground: the height every layer left, read over the same 20 m round each 5 m node away from water (the 25 m grids
+// say less than that by nature), and what the 5 m ground's steepest nodes are: their rock, what the 10 m pass lets such beds stand, how high
+// the steep stretch is, and where on its hill it lies.
+inline bool DryLayers(const std::string& dir, const char* name) {
+    static constexpr const char* kLayers[] = { "ice200", "rivers100", "rivers50", "rivers25", "slopes10", "course10", "fine10", "weather5" };
+    Fld H, water, lake; std::array<Field, 5> col;
+    if (!H.load(dir + "/weather5.height.fld") || !water.load(dir + "/course10.water.fld") || !lake.load(dir + "/rivers25.lake.fld")) return false;
+    for (int k = 0; k < 5; ++k) { Fld f; if (!f.load(dir + "/plates400." + kColumnName[k] + ".fld")) return false; Field& o = col[(size_t)k]; o.cell = f.cell; o.i0 = f.i0; o.j0 = f.j0; o.w = f.w; o.h = f.h; o.v = std::move(f.v); }
+    const int W = H.w, D = H.h; const auto& h = H.v;
+    auto place = [&](int x, int y) { return std::pair<int64_t, int64_t>{ (H.i0 + x) * 5, (H.j0 + y) * 5 }; };
+    auto dry = [&](int x, int y) { const auto [X, Y] = place(x, y); return h[(size_t)y * W + x] > 0 && water.at(FloorDiv(X + 5, 10), FloorDiv(Y + 5, 10)) >= 50000 && lake.at(FloorDiv(X + 12, 25), FloorDiv(Y + 12, 25)) <= 500; };
+    for (const char* l : kLayers) {
+        Fld f; if (!f.load(dir + "/" + l + ".height.fld")) { printf("R3 %s layer %s: no field\n", name, l); continue; }
+        int64_t n = 0, over[4] = {}; std::vector<int> bins(600, 0);
+        for (int y = 4; y < D - 4; y += 2) for (int x = 4; x < W - 4; x += 2) {
+            if (!dry(x, y)) continue;
+            const auto [X, Y] = place(x, y); const double a = (double)(f.lin((X + 10) * 1000, Y * 1000) - f.lin((X - 10) * 1000, Y * 1000)), b = (double)(f.lin(X * 1000, (Y + 10) * 1000) - f.lin(X * 1000, (Y - 10) * 1000)); const double s = std::sqrt(a * a + b * b) / 20;
+            ++n; over[0] += s >= 690; over[1] += s >= 1000; over[2] += s >= 1490; over[3] += s >= 1732; ++bins[(size_t)std::min(599, (int)(s / 10))];
+        }
+        int64_t sum = 0; int mid = 0; while (mid < 599 && (sum += bins[(size_t)mid]) * 2 < n) ++mid;
+        printf("R3 %s layer %s (%d m), away from water, slope over 20 m: middle %d permille; 690 or more %.2f %%, 1000 %.2f %%, 1490 %.2f %%, 1732 %.2f %%\n", name, l, f.cell, mid * 10, 100.0 * over[0] / n, 100.0 * over[1] / n, 100.0 * over[2] / n, 100.0 * over[3] / n);
+    }
+    auto slope = [&](int x, int y) { const size_t c = (size_t)y * W + x; const double a = h[c + 1] - h[c - 1], b = h[c + W] - h[c - W]; return std::sqrt(a * a + b * b) / 10; };
+    int64_t n = 0, kind[3] = {}, stands = 0, tall[6] = {}, where[5] = {}, sharp = 0; double hardness = 0;
+    for (int y = 45; y < D - 45; y += 3) for (int x = 45; x < W - 45; x += 3) {
+        if (slope(x, y) < 1732 || !dry(x, y)) continue;
+        ++n; const size_t c = (size_t)y * W + x; const auto [X, Y] = place(x, y); Column k; k.bed = col[0].spline(X, Y); k.granite = col[1].spline(X, Y); k.basalt = col[2].spline(X, Y); k.karst = col[3].spline(X, Y); k.seq = col[4].spline(X, Y);
+        const int face = std::max(std::abs(h[c + 2] - h[c - 2]), std::abs(h[c + 2 * W] - h[c - 2 * W])), rock = RockHard(k, h[c], std::max(20, face / 200)); // as fine10 reads it
+        const int m = Massive(k, h[c]); ++kind[m < 0 ? 0 : m == kLimestone ? 1 : 2]; hardness += rock; stands += slope(x, y) > 450 + rock * 1.6;
+        double up = 0, down = 0; // along the steepest way, as long as it stays over 60 degrees
+        for (int way = -1; way <= 1; way += 2) { double u = x, v = y; for (int q = 0; q < 200; ++q) { const int i = (int)std::lround(u), j = (int)std::lround(v); if (i < 2 || j < 2 || i >= W - 2 || j >= D - 2 || slope(i, j) < 1732) break; (way > 0 ? up : down) = std::abs(h[(size_t)j * W + i] - h[c]) / 1000.0; const size_t o = (size_t)j * W + i; const double a = h[o + 1] - h[o - 1], b = h[o + W] - h[o - W], g = std::sqrt(a * a + b * b); u += way * a / g; v += way * b / g; } }
+        const double t = up + down; ++tall[t < 5 ? 0 : t < 10 ? 1 : t < 20 ? 2 : t < 40 ? 3 : t < 80 ? 4 : 5];
+        int32_t lo = INT32_MAX, hi = INT32_MIN; for (int v = -40; v <= 40; v += 2) for (int u = -40; u <= 40; u += 2) { const int32_t o = h[c + (ptrdiff_t)v * W + u]; lo = std::min(lo, o); hi = std::max(hi, o); }
+        ++where[std::min(4, (int)(5.0 * (h[c] - lo) / std::max(1, hi - lo)))]; sharp += slope(x, y) >= 2747;
+    }
+    const double q = 100.0 / std::max<int64_t>(1, n);
+    printf("R3 %s nodes of 60 degrees or more away from water (every third node each way, %lld): layered %.0f %%, karst limestone %.0f %%, other massive %.0f %%; mean hardness %.0f; steeper than the 10 m pass lets these beds stand %.0f %%; 70 degrees or more %.1f %%\n", name, (long long)n, kind[0] * q, kind[1] * q, kind[2] * q, hardness / std::max<int64_t>(1, n), stands * q, sharp * q);
+    printf("R3 %s height of the stretch over 60 degrees through them: under 5 m %.0f %%, 5 to 10 m %.0f %%, 10 to 20 m %.0f %%, 20 to 40 m %.0f %%, 40 to 80 m %.0f %%, more %.0f %%\n", name, tall[0] * q, tall[1] * q, tall[2] * q, tall[3] * q, tall[4] * q, tall[5] * q);
+    printf("R3 %s where on the ground within 200 m, from the lowest fifth to the highest: %.0f %.0f %.0f %.0f %.0f %%\n", name, where[0] * q, where[1] * q, where[2] * q, where[3] * q, where[4] * q);
+    return true;
+}
+
 } // namespace stack::rock3d
 
 #endif // STACK_ROCK3D_DRY_H

@@ -269,7 +269,8 @@ const char* Side(int s) { return s ? "right" : "left"; }
 // The count for #6802 (rock3d_dry.h): RAYLIBGAME_ROCK3D_DRY=<name> RAYLIBGAME_ROCK3D_FIELDS=<stacksim --out>.
 TEST(Rock3dDry, Count) {
     const std::string name = Env("RAYLIBGAME_ROCK3D_DRY"); if (name.empty()) GTEST_SKIP() << "a study: RAYLIBGAME_ROCK3D_DRY=<name>";
-    ASSERT_TRUE(stack::rock3d::DryCount(Env("RAYLIBGAME_ROCK3D_FIELDS"), name.c_str()));
+    ASSERT_TRUE(stack::rock3d::DryLayers(Env("RAYLIBGAME_ROCK3D_FIELDS"), name.c_str()));
+    if (std::string(Env("RAYLIBGAME_ROCK3D")) != "layers") ASSERT_TRUE(stack::rock3d::DryCount(Env("RAYLIBGAME_ROCK3D_FIELDS"), name.c_str()));
 }
 
 TEST(Rock3d, Site) {
