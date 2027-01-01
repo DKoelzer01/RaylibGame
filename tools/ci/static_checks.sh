@@ -681,6 +681,7 @@ sh_out=$(python3 tools/ci/selfhosted_package.tests.py 2>&1); sh_rc=$?
 fi
 if [ "$sh_rc" -ne 0 ]; then
     printf '%s\n' "$sh_out" | grep '^FAIL' | sed 's/^/::error file=.github\/workflows\/selfhosted.yml::selfhosted package test /'
+    printf '%s\n' "$sh_out" | grep -q '^FAIL' || printf '%s\n' "$sh_out" | tail -n 5
     errors=$((errors + 1))
 fi
 sum ""; sum "**selfhosted package tests (check 26):** $(printf '%s\n' "$sh_out" | grep -c '^FAIL') failed"
