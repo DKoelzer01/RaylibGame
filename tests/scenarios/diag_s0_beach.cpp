@@ -467,6 +467,56 @@ void Levels(Ctx& c, s0world::World& w, const std::vector<Col>& cols, std::vector
     }
 }
 
+std::vector<char> gOut;
+void OffReport(Ctx& c, s0world::World& w, const std::vector<Col>& cols, const std::vector<Lv>& first, const std::vector<Lv>& now, P u, const char* when) {
+    int hi[6] = {}, lo[6] = {}, hiD[3] = {}, loD[3] = {}, hiR[4] = {}, loR[4] = {};
+    double sum[6] = {}, sumD[3] = {}, sumR[4] = {}, all = 0;
+    int n[6] = {}, nD[3] = {}, nR[4] = {}, tot = 0, high = 0, low = 0;
+    int nE[2] = {}, hiE[2] = {}, loE[2] = {}, nV[4] = {}, hiV[4] = {}, loV[4] = {};
+    double sumE[2] = {}, sumV[4] = {};
+    std::vector<std::pair<double, size_t>> bad;
+    const double sea = 0.0; // levels are over the planet radius, where the sea stands
+    for (size_t k = 0; k < cols.size(); ++k) {
+        if (first[k].um <= 100000 || now[k].um < 0 || !w.site()->loaded(cols[k].i, cols[k].j)) continue;
+        const double d = now[k].level - first[k].level;
+        const float along = (float)(cols[k].i - kMid) * u.x + (float)(cols[k].j - kMid) * u.y;
+        const int b = along < -100 ? 0 : along < -50 ? 1 : along < 0 ? 2 : along < 50 ? 3 : along < 100 ? 4 : 5;
+        const int dep = first[k].um <= 500000 ? 0 : first[k].um <= 1000000 ? 1 : 2;
+        const int r = std::max(std::abs(cols[k].i - kMid), std::abs(cols[k].j - kMid));
+        const int rad = r < 26 ? 0 : r < 52 ? 1 : r < 78 ? 2 : 3;
+        ++tot; all += d; high += d > 0.05; low += d < -0.05;
+        {
+            const int e = gOut[k] ? 1 : 0;
+            ++nE[e]; hiE[e] += d > 0.05; loE[e] += d < -0.05; sumE[e] += d;
+            const double over = first[k].level - sea;
+            const int v = over <= 0.05 ? 0 : over <= 0.5 ? 1 : over <= 2.0 ? 2 : 3;
+            ++nV[v]; hiV[v] += d > 0.05; loV[v] += d < -0.05; sumV[v] += d;
+            if (std::fabs(d) > 0.05) bad.push_back({ std::fabs(d), k });
+        }
+        ++n[b]; sum[b] += d; hi[b] += d > 0.05; lo[b] += d < -0.05;
+        ++nD[dep]; sumD[dep] += d; hiD[dep] += d > 0.05; loD[dep] += d < -0.05;
+        ++nR[rad]; sumR[rad] += d; hiR[rad] += d > 0.05; loR[rad] += d < -0.05;
+    }
+    printf("OFFB %s %s: n=%d high=%d low=%d signed-mean=%+.4f m\n", c.tag.c_str(), when, tot, high, low, tot ? all / tot : 0.0);
+    const char* ab[6] = { "<-100", "-100..-50", "-50..0", "0..50", "50..100", ">100" };
+    for (int b = 0; b < 6; ++b) printf("OFFB %s %s along %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, ab[b], n[b], hi[b], lo[b], n[b] ? sum[b] / n[b] : 0.0);
+    const char* db[3] = { "<=0.5m", "0.5..1m", ">1m" };
+    for (int b = 0; b < 3; ++b) printf("OFFB %s %s depth %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, db[b], nD[b], hiD[b], loD[b], nD[b] ? sumD[b] / nD[b] : 0.0);
+    for (int b = 0; b < 2; ++b) printf("OFFB %s %s %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, b ? "left-window" : "always-loaded", nE[b], hiE[b], loE[b], nE[b] ? sumE[b] / nE[b] : 0.0);
+    const char* vb[4] = { "<=0.05", "0.05..0.5", "0.5..2", ">2" };
+    for (int b = 0; b < 4; ++b) printf("OFFB %s %s over-sea %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, vb[b], nV[b], hiV[b], loV[b], nV[b] ? sumV[b] / nV[b] : 0.0);
+    std::sort(bad.rbegin(), bad.rend());
+    for (size_t q = 0; q < bad.size(); q += std::max<size_t>(1, bad.size() / 12)) {
+        const size_t k = bad[q].second;
+        printf("OFFW %s %s #%zu (%d, %d) depth %.3f -> %.3f level-sea %.3f -> %.3f left=%d\n", c.tag.c_str(), when, q, cols[k].i - kMid, cols[k].j - kMid,
+               first[k].um * 1e-6, now[k].um * 1e-6, first[k].level - sea, now[k].level - sea, (int)gOut[k]);
+    }
+    printf("WIN %s %s: origin (%d, %d), %zu sources %.4f m3/s, mass err %lld um\n", c.tag.c_str(), when, w.view().originX, w.view().originY,
+           w.site()->sources().size(), w.site()->sourceRateMm3s() * 1e-9, (long long)w.site()->massErrorUm());
+    const char* rb[4] = { "<26", "26..51", "52..77", ">77" };
+    for (int b = 0; b < 4; ++b) printf("OFFB %s %s radius %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, rb[b], nR[b], hiR[b], loR[b], nR[b] ? sumR[b] / nR[b] : 0.0);
+}
+
 // walk from the centre 200 m up the river, back, 200 m down and back; the change of level of each river column tick by tick
 void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     const P up = ToP(c, pk.mid.back());
@@ -486,6 +536,11 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     for (size_t k = 0; k < cols.size(); ++k) was[k] = w.site()->loaded(cols[k].i, cols[k].j);
     int64_t worstErr = 0;
     const float stops[] = { 200.0f, 0.0f, -200.0f, 0.0f };
+    gOut.assign(cols.size(), 0);
+    OffReport(c, w, cols, first, first, u, "start");
+    const int walks = getenv("S0WALKS") ? atoi(getenv("S0WALKS")) : 1;
+    for (int walk = 1; walk <= walks; ++walk) {
+    printf("WALKNO %s %d\n", c.tag.c_str(), walk);
     float at = 0.0f;
     int tick = 0;
     for (const float to : stops) {
@@ -500,6 +555,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
             worstErr = std::max<int64_t>(worstErr, std::llabs(w.site()->massErrorUm()));
             for (size_t k = 0; k < cols.size(); ++k) {
                 is[k] = w.site()->loaded(cols[k].i, cols[k].j);
+                if (!is[k]) gOut[k] = 1;
                 if (prev[k].um <= 100000 || now[k].um < 0) continue;
                 const double d = std::fabs(now[k].level - prev[k].level);
                 const int in = was[k] && is[k];
@@ -535,6 +591,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
             }
         printf("OFF %s end of leg %+.0f m: loaded river cols over 0.05 m from start %d, worst %.3f m; unsteady %d stale %d\n", c.tag.c_str(), to, off, worst,
                w.site()->unsteadyBuilds(), w.site()->staleBuilds());
+        OffReport(c, w, cols, first, now, u, "leg");
         for (size_t k = 0; k < cols.size(); ++k)
             if (first[k].um > 100000 && now[k].um >= 0) ++wet, low += now[k].um <= kWet;
         printf("LEG %s to %+.0f m: swaps %d, rate %.4f m3/s in %zu sources, river cols known %d dry %d\n", c.tag.c_str(), to, w.site()->moves() - legMoves,
@@ -562,6 +619,9 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
             }
         printf("OFF %s standing %d ticks after the walk: loaded river cols over 0.05 m from start %d, worst %.3f m, dry %d; unsteady %d\n", c.tag.c_str(), t, off,
                worst, dry, w.site()->unsteadyBuilds());
+        OffReport(c, w, cols, first, now, u, "standing");
+    }
+    prev = now;
     }
     Hashes(c, w, "end of walk");
 }
@@ -868,6 +928,7 @@ SCENARIO("diag/s0-beach") {
     s.record = false;
     s.step("beaches", 3000.0, [](ScenarioCtx& c) {
         Diag(c);
+        c.check("beach diag ran (probe prints only)", true);
         return true;
     });
 }
