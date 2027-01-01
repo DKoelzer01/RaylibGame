@@ -195,25 +195,36 @@ namespace {
         }
         const float blend = d.blend.load(std::memory_order_relaxed);
         const float w = d.hrtfWeight.load(std::memory_order_relaxed);
-        bool hrtfRan = false;
-        if (d.fx && blend > 0.0f && w > 0.0f) {
+        if (d.fx) {
+            // The direct effect (air absorption, occlusion) always runs first; its mono output stays in d.left as scratch.
             SteamAudio::Params p;
             for (int k = 0; k < 3; ++k) { p.dir[k] = d.dir[k].load(std::memory_order_relaxed); p.air[k] = d.air[k].load(std::memory_order_relaxed); }
             p.spatialBlend = blend;
-            SteamAudio::Process(d.fx, d.block, d.left, d.right, p);
-            hrtfRan = true;
-        }
-        if (w < 1.0f) { // the mixer's own panner, crossfaded against the HRTF by the pick's weight
+            SteamAudio::ProcessDirect(d.fx, d.block, d.left, p);
+            if (w > 0.0f && blend > 0.0f) {
+                // The own-panner version reads the direct output, so build it before ProcessBinaural overwrites d.left.
+                float gl, gr;
+                HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
+                for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
+                SteamAudio::ProcessBinaural(d.fx, d.left, d.left, d.right, p);
+                if (w < 1.0f) // crossfaded against the HRTF by the pick's weight
+                    for (int i = 0; i < n; ++i) { d.left[i] = w * d.left[i] + (1.0f - w) * d.dryL[i]; d.right[i] = w * d.right[i] + (1.0f - w) * d.dryR[i]; }
+            } else if (blend > 0.0f) { // positional but outside the HRTF pick: own panner on the direct output, no HRTF
+                float gl, gr;
+                HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
+                for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
+                memcpy(d.left, d.dryL, sizeof d.left);
+                memcpy(d.right, d.dryR, sizeof d.right);
+            } else { // non-positional: unity, no panner (the direct output is already unity)
+                memcpy(d.right, d.left, sizeof d.right);
+            }
+        } else if (w < 1.0f) { // no Steam Audio: the mixer's own panner
             float gl, gr;
             HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
             for (int i = 0; i < n; ++i) { d.dryL[i] = d.block[i] * gl; d.dryR[i] = d.block[i] * gr; }
-            if (!hrtfRan) {
-                memcpy(d.left, d.dryL, sizeof d.left);
-                memcpy(d.right, d.dryR, sizeof d.right);
-            } else {
-                for (int i = 0; i < n; ++i) { d.left[i] = w * d.left[i] + (1.0f - w) * d.dryL[i]; d.right[i] = w * d.right[i] + (1.0f - w) * d.dryR[i]; }
-            }
-        } else if (!hrtfRan) {
+            memcpy(d.left, d.dryL, sizeof d.left);
+            memcpy(d.right, d.dryR, sizeof d.right);
+        } else {
             memcpy(d.left, d.block, sizeof d.left);
             memcpy(d.right, d.block, sizeof d.right);
         }
@@ -255,6 +266,7 @@ namespace {
         q.blend.store(0.0f);
         q.pan.store(0.5f);
         q.hrtfWeight.store(0.0f);
+        hrtfPick.reset(v);
         q.send.store(0.0f);
         q.sendCursor = 0;
         q.fifo.clear();
@@ -550,6 +562,7 @@ namespace {
         q.blend.store(0.0f);
         q.pan.store(0.5f);
         q.hrtfWeight.store(0.0f);
+        hrtfPick.reset(v);
         q.send.store(0.0f);
         q.sendCursor = 0; // (behind the reader: its first block resyncs it)
         q.fifo.clear();
