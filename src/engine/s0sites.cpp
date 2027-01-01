@@ -9444,6 +9444,9 @@ void Run6588(const char* name, bool slab, bool rest) {
     int first1 = -1, firstCount = m0.counted > 0 ? -1 : -2, badTicks = 0;
     for (int t = 0; t < 2400; ++t) {
         s.update(32, 32); s.tick();
+        swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window()); // not the one before the tick: it can be replaced
+        static const swe::Hybrid* last = nullptr;
+        if (&w != last) { std::printf("M %s tick %d window %p boxes %d\n", name, t, (const void*)&w, w.boxCount()); last = &w; }
         const M6588 m = Take6588(s, 51);
         if (s.massErrorUm() != 0 || s.totalUm() != total) ++badTicks;
         // outside the slab: 3D cells, and the 2D columns no box holds
