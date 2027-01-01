@@ -33,9 +33,9 @@ void main()
     float cardCell = 0.125;
     float cardFw = max(fwidth(fragLocal.x), max(fwidth(fragLocal.y), fwidth(fragLocal.z)));
     while (cardCell < cardFw) cardCell *= 2.0;
-    // Near-card vertices encode card uv in the vertex colours (g = v, a = u, 0.02..0.98); legacy
-    // ProtoMid cards keep a = 1.0 (fragAo >= 0.99), so they keep the plain hole test below.
-    bool cardNear = fragCard > 0.5 && fragAo < 0.99;
+    // Near-card vertices encode card uv in the vertex colours (g = v, a = u, 0.02..0.98); classification is by
+    // fragCard (b byte: 128 near, 96 legacy), so legacy ProtoMid cards keep the plain hole test below.
+    bool cardNear = fragCard > 1.5;
     if (cardNear) {
         vec2 uv = vec2(fragAo, fragShade);
         float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));

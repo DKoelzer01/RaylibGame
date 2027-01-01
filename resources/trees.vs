@@ -88,7 +88,10 @@ void main()
     fragShade = vertexColor.g;
     fragAo = vertexColor.a;
     fragStone = step(0.999, vertexColor.b);  // loose stones: grey rock
-    fragCard = (leaf > 0.5 && vertexColor.b >= 64.0 / 255.0 && vertexColor.b < 192.0 / 255.0) ? 1.0 : 0.0;
+    // Classify by the b byte (bake-discriminator: near b=128, ProtoMid b=96), not by alpha, which the AO bake overwrites.
+    bool nearCard = leaf > 0.5 && vertexColor.b > 112.0 / 255.0 && vertexColor.b <= 144.0 / 255.0;
+    bool legacyCard = leaf > 0.5 && vertexColor.b >= 64.0 / 255.0 && vertexColor.b < 192.0 / 255.0 && !nearCard;
+    fragCard = nearCard ? 2.0 : (legacyCard ? 1.0 : 0.0);
     fragHash = h;
     fragLatitude = abs(up.y);
     float cl = length(instUpHash.xyz);

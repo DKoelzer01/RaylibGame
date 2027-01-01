@@ -296,6 +296,36 @@ TEST(TreeProto, CardsTilted) {
     EXPECT_GE((float)tilted / (float)cards, 0.8f);
     EXPECT_LE(Tris(m), 600u);
 }
+TEST(TreeProto, CardClassSurvivesAoOverwrite) {
+    // Mirrors the trees.vs b-byte rule: near iff b in (112, 144], legacy iff b in [64, 192) but not near.
+    auto classify = [](const TreeProtoMesh& m) {
+        size_t nearCount = 0, legacyCount = 0;
+        for (size_t i = 0; i + 2 < m.col.size(); i += 4) {
+            if (m.col[i] != 255) continue; // leaf vertices only
+            const int b = m.col[i + 2];
+            if (b > 112 && b <= 144) ++nearCount;
+            else if (b >= 64 && b < 192) ++legacyCount;
+        }
+        return std::make_pair(nearCount, legacyCount);
+    };
+    TreeProtoMesh near, mid;
+    ProtoNear(near, 43, false);
+    ProtoMid(mid, 43, false);
+    for (size_t i = 0; i + 2 < near.col.size(); i += 4)
+        if (near.col[i] == 255) EXPECT_EQ(near.col[i + 2], 128) << "near leaf vertex " << i / 4;
+    for (size_t i = 0; i + 2 < mid.col.size(); i += 4)
+        if (mid.col[i] == 255) EXPECT_EQ(mid.col[i + 2], 96) << "mid leaf vertex " << i / 4;
+    const auto nearBefore = classify(near), midBefore = classify(mid);
+    EXPECT_GT(nearBefore.first, 0u); EXPECT_EQ(nearBefore.second, 0u);
+    EXPECT_EQ(midBefore.first, 0u); EXPECT_GT(midBefore.second, 0u);
+    // Simulate the AO bake overwriting every vertex's alpha byte.
+    TreeProtoMesh nearBaked = near, midBaked = mid;
+    for (size_t i = 3; i < nearBaked.col.size(); i += 4) nearBaked.col[i] = 0;
+    for (size_t i = 3; i < midBaked.col.size(); i += 4) midBaked.col[i] = 0;
+    EXPECT_EQ(classify(nearBaked), nearBefore);
+    EXPECT_EQ(classify(midBaked), midBefore);
+    EXPECT_EQ(classify(midBaked).first, 0u); // no mid vertex classifies as near
+}
 TEST(TreeProto, MidBudgets) {
     for (unsigned seed : {44u, 45u}) for (bool c : {true, false}) {
         TreeProtoMesh m; ProtoMid(m, seed, c);
