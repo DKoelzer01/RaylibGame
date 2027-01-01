@@ -18,6 +18,8 @@
 #include "fluid.h"
 #include "menus.h"
 #include "plots.h"
+#include "s0surface.h"
+#include "s0world.h"
 #include "scene.h"
 #include "trees.h"
 #include "voxel.h"
@@ -296,6 +298,24 @@ SCENARIO("render/shadow-quality-compare") {
             PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
+            if (name == "shaft-high" && EnvFlag("RAYLIBGAME_SHAFT_VALUES")) { // arm the dump for the next Build covering the shaft
+                const s0world::World* w = s0world::Active();
+                const s0world::View view = w ? w->view() : s0world::View{};
+                if (w && view.now && view.regionNx > 0 && view.anchor.radius > 0) {
+                    const Vector3 local = Vector3Normalize(S.shaftWater); // the pour point at the shaft's centre
+                    const float along = Vector3DotProduct(local, view.anchor.up);
+                    if (along > 0) {
+                        const int gx = std::lround(Vector3DotProduct(local, view.anchor.east) / along * view.anchor.radius + 0.5f * view.regionNx);
+                        const int gy = std::lround(Vector3DotProduct(local, view.anchor.north) / along * view.anchor.radius + 0.5f * view.regionNy);
+                        const int di = gx - view.originX, dj = gy - view.originY;
+                        if (di >= 0 && di < view.now->nx && dj >= 0 && dj < view.now->ny) {
+                            s0surface::gDumpShaftI = di;
+                            s0surface::gDumpShaftJ = dj;
+                            s0surface::gDumpShaftGrab = true;
+                        }
+                    }
+                }
+            }
             c.grab(name);
             c.keepCapture("shadow quality levels side by side, a look for a person to judge");
             return true;
