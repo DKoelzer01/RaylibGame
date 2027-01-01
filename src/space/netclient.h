@@ -205,6 +205,7 @@ struct NetClient {
     std::unordered_map<std::string, int> pickupSent; // the set both sides have
     bool pickupSynced = false, pickupPending = false; // heard from the host; heard before `inventory` was attached
     double pickupSentAt = -1e9;
+    std::string layoutSent; double layoutSentAt = -1e9; // (#6929) the cell layout fingerprint last sent
     uint32_t editSeq = 0;                        // our requests so far
     int editsSeen = 0, editsOwn = 0, editsRefused = 0, inventoryDeltas = 0;
     int placesSeen = 0;                          // edits that placed ground (the soft brush)

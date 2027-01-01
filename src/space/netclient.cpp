@@ -275,6 +275,27 @@ namespace {
         for (const auto& [item, n] : mine) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
         SendMsg(c, m);
     }
+    // (#6929) The fingerprint of a cell layout: id, centi and data per cell, joined by `|` (the layout is sent only when it changes).
+    std::string InvLayoutKey(const Inventory& inv) {
+        std::string key;
+        for (const InvSlot& s : inv.grid()) {
+            if (!key.empty()) key += '|';
+            key += s.id; key += ':'; key += std::to_string(s.centi); key += ':'; key += s.data;
+        }
+        return key;
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) {
+        MsgInvLayout m;
+        for (const InvSlot& s : inv.grid()) m.cells.push_back({ s.id, s.centi, s.data });
+        return m;
+    }
+    void SyncInvLayout(NetClient& c) {
+        if (c.state != NetClient::State::Joined || !c.inventory) return;
+        const std::string key = InvLayoutKey(*c.inventory);
+        if (key == c.layoutSent || GetTime() - c.layoutSentAt < 0.5) return; // unchanged, or two a second at most
+        c.layoutSent = key; c.layoutSentAt = GetTime();
+        SendMsg(c, InvLayoutOf(*c.inventory));
+    }
     void FlushGround(NetClient& c) { // (#5621)
         if (c.ground.empty()) return;
         if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
@@ -542,6 +563,16 @@ namespace {
                 for (const auto& [item, n] : m.rules) c.pickupSent[item] = (int)n;
                 c.pickupSynced = c.pickupPending = true;
                 SyncPickupRules(c);
+                return;
+            }
+            case NetMsg::InvLayout: { // (#6929) the host's saved cell layout for us, at the join: heat/freshness stay ours
+                MsgInvLayout m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m) || !c.inventory) return;
+                auto& g = c.inventory->grid();
+                for (size_t i = 0; i < m.cells.size() && i < g.size(); ++i) {
+                    g[i].id = m.cells[i].id; g[i].centi = m.cells[i].centi; g[i].data = m.cells[i].data; // heat/freshLeft stay as they are
+                    if (m.cells[i].id.empty()) g[i].centi = 0; // an empty id empties the cell
+                }
                 return;
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
@@ -1111,6 +1142,7 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
     if (!Host_Listening()) { std::string err; if (!Net_Init(err)) { c.state = NetClient::State::Closed; return false; } }
     c.name = name; c.password = password;
     c.pickupSynced = c.pickupPending = false; c.pickupSent.clear(); // (#5637)
+    c.layoutSent.clear(); c.layoutSentAt = -1e9; // (#6929) a new join sends its layout afresh
     c.conn = Net_Connect(address);
     if (!c.conn) { c.state = NetClient::State::Closed; return false; }
     if (Host_Listening()) Host_SetLocalClient(c.conn); // a host in this process receives for us
@@ -1126,6 +1158,7 @@ void NetClient_Update(NetClient& c) {
         c.pendingInventory.clear();
     }
     SyncPickupRules(c);
+    SyncInvLayout(c);
     if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
@@ -2671,6 +2704,17 @@ TEST(NetClientPickup, TheHostsSavedRulesReplaceOurs) { // (#5637)
     c.inventory = &inv;
     SyncPickupRules(c);
     EXPECT_EQ(inv.pickup.keepUpTo, (std::unordered_map<std::string, int>{ { "stone", 200 }, { "dirt", 0 } }));
+}
+
+TEST(NetClientInvLayout, HostLayoutAppliesToTheGrid) { // (#6929)
+    MsgInvLayout m; m.cells.resize(61); m.cells[3] = { "stone", 200, "" };
+    NetMessage msg; NetWriter w; NetWrite(w, m); msg.data = w.bytes;
+    NetClient c; c.state = NetClient::State::Joined;
+    Inventory inv; c.inventory = &inv;
+    OnMessage(c, msg);
+    EXPECT_EQ(inv.grid()[3].id, "stone");
+    EXPECT_EQ(inv.grid()[3].centi, 200);
+    for (size_t i = 0; i < inv.grid().size(); ++i) if (i != 3) EXPECT_TRUE(inv.grid()[i].empty()) << "cell " << i;
 }
 
 TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
