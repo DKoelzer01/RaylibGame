@@ -183,6 +183,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "s0spot.h"
 #include "s0world.h"
 #include "contraption.h"
+#include "rotationplot.h"
 #include "watersurface.h"
 #include "waterfield.h"
 #include "waterworks.h"
@@ -869,6 +870,7 @@ int main(int argc, char** argv)
     std::string joinPassword;      // --join-password P (#341)
     uint32_t joinSuit = 0;         // --suit RRGGBB (#341): the suit colour others see
     bool hostedHere = false;       // (#341) the menu's Host started a server process this game joined: stopped when we leave
+    bool benchContraption = false; // --test-contraption (#5967): piston and bearing drives over a host and a client (tools/test_contraption_2proc.sh)
     bool benchJoin = false;        // --test-join (with --join): the client side of the two-process test (tools/test_join.sh)
     int benchJoinPhase = 0;
     int swarmBots = 0; double swarmSoak = 60.0; // --bots N [--soak S] with --join (#348): N walking bots from this process, S seconds
@@ -1216,6 +1218,7 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "+connect_lobby" && i + 1 < argc) steamLobbyId = Steam_ParseConnectLobbyArg(argv[i + 1]); // (#323)
         if (std::string(argv[i]) == "--join-password" && i + 1 < argc) joinPassword = argv[i + 1]; // (#341)
         if (std::string(argv[i]) == "--suit" && i + 1 < argc) joinSuit = (uint32_t)strtoul(argv[i + 1], nullptr, 16) & 0xFFFFFFu;
+        if (std::string(argv[i]) == "--test-contraption") benchContraption = true;
         if (std::string(argv[i]) == "--test-join") benchJoin = true;
         if (std::string(argv[i]) == "--bots" && i + 1 < argc) swarmBots = std::max(1, atoi(argv[i + 1]));
         if (std::string(argv[i]) == "--soak" && i + 1 < argc) swarmSoak = std::max(1.0, atof(argv[i + 1]));
@@ -14069,6 +14072,177 @@ int main(int argc, char** argv)
         // players, at least one of them moving (another client walking).
         // Starts in an idle world (after the world's edits are in, #776), then runs every frame (#2261): the walk streams the
         // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
+        // --test-contraption (#5967, with --host): place a piston row and a bearing row on the first Planetoid, feed
+        // both chests, then watch the drives move and land.
+        // Not gated on WorldIdle(): on a loaded box the host's world was idle in none of its frames, so nothing was ever placed.
+        if (benchContraption && gameState == 1 && !loading && Host_Listening()) {
+            static bool placed = false;
+            static bool skipLogged = false;
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, std::array<int, 3>> lastSeen; // (netId, plot, anchor) -> (state, progress, moved)
+            static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, bool> landedSeen;
+            static uint32_t finalPlot = 0;
+            // The drives wait for bob to be synced. The second client's sync reverses the piston; the bearing turns on for
+            // 45 s of sim time after it, so that client joins while a load is moving and then sees it land.
+            static long long secondSync = -1;
+            static int contraptionPistonWay = 0, contraptionBearingMilli = 0;
+            if (secondSync < 0 && Host_SyncsDone() >= 2) { secondSync = SimTick(); printf("contraption: host second client synced\n"); }
+            const bool bearingStop = secondSync >= 0 && SimTick() - secondSync >= 45 * 60;
+            Planetoid* body = nullptr;
+            for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { body = p; break; }
+            if (!placed && body && !body->plots) body->plots = std::make_unique<PlotSet>(); // plots is null until the first part is placed
+            if (!placed && body && body->plots && body->field) {
+                const auto* pf = dynamic_cast<const PlanetField*>(body->field.get());
+                if (!pf && !skipLogged) { printf("contraption: host skip: no body or PlanetField\n"); skipLogged = true; }
+                if (pf) {
+                    const Vector3 dir = Vector3Normalize({ 1, 0.3f, 0 });
+                    Plot* plot = body->plots->plotFor(Vector3Scale(dir, pf->radius + pf->elevation(dir) + 0.05f), 0.0f, true);
+                    if (!plot && !skipLogged) { printf("contraption: host skip: plotFor returned no plot\n"); skipLogged = true; }
+                    if (plot) {
+                        // Direct place calls are not broadcast, so each placed part is broadcast explicitly (first part sends NewPlot).
+                        const int pistonIdx = plot->place({ PartType::Piston, { 0, 4, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+                        if (pistonIdx < 0) printf("contraption: host place failed piston\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[pistonIdx], pistonIdx == 0);
+                        const int kiln1 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 1, 4, 0 }, 0));
+                        if (kiln1 < 0) printf("contraption: host place failed kiln\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln1], kiln1 == 0);
+                        const int chest1 = plot->place(RotationPlot_PartAt(PartType::Chest, { 3, 4, 0 }, 0));
+                        if (chest1 < 0) printf("contraption: host place failed chest\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest1], chest1 == 0);
+                        const int bearingIdx = plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 8, 0 }, RotationPlot_OrientFor({ 0, 1, 0 }))) /* turned footprint: by cell */;
+                        if (bearingIdx < 0) printf("contraption: host place failed bearing\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[bearingIdx], bearingIdx == 0);
+                        const int kiln2 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 0, 9, 0 }, 0));
+                        if (kiln2 < 0) printf("contraption: host place failed kiln\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln2], kiln2 == 0);
+                        const int chest2 = plot->place(RotationPlot_PartAt(PartType::Chest, { 2, 9, 0 }, 0));
+                        if (chest2 < 0) printf("contraption: host place failed chest\n");
+                        else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest2], chest2 == 0);
+                        if (chest1 >= 0) Factory::Insert(body->id, plot->id, chest1, "iron_ingot", 40);
+                        if (chest2 >= 0) Factory::Insert(body->id, plot->id, chest2, "iron_ingot", 40);
+                        gContraptionSpeed = [plot](uint64_t, uint32_t, int drive, int& milli) {
+                            RotationPartMsg m; // a drive's own shaft axis may point either way along the plot's
+                            const bool ok = drive >= 0 && drive < (int)plot->parts.size() && RotationPlot_Describe(plot->parts[drive], drive, m);
+                            const bool piston = drive >= 0 && drive < (int)plot->parts.size() && plot->parts[drive].type == PartType::Piston;
+                            milli = (piston ? 750 * contraptionPistonWay : contraptionBearingMilli) * (ok ? m.axisSign : 1); // milli-RPM
+                            return true;
+                        };
+                        // Assemble both drives on the host: no joined player is within kMachineReach=8 m of a plot at radius+elevation.
+                        if (pistonIdx >= 0) {
+                            Contraption c; const char* why = nullptr;
+                            if (Contraption_Assemble(*plot, body->netId, pistonIdx, c, &why)) printf("contraption: host assemble piston ok\n");
+                            else printf("contraption: host assemble piston refused %s\n", why ? why : "no reason");
+                        }
+                        if (bearingIdx >= 0) {
+                            Contraption c; const char* why = nullptr;
+                            if (Contraption_Assemble(*plot, body->netId, bearingIdx, c, &why)) printf("contraption: host assemble bearing ok\n");
+                            else printf("contraption: host assemble bearing refused %s\n", why ? why : "no reason");
+                        }
+                        placed = true; finalPlot = plot->id;
+                    }
+                }
+            } else if (!placed && (!body || !body->field) && !skipLogged) {
+                printf("contraption: host skip: no body or PlanetField\n"); skipLogged = true;
+            }
+            // bob (session 1) is put behind the piston, within reach of both drives: his removal must be refused for the load, not for distance.
+            static bool bobMoved = false;
+            if (placed && !bobMoved && Host_SyncsDone() >= 1 && body && body->plots) for (auto& pl : body->plots->plots) if (pl->id == finalPlot) {
+                const Vector3 at = pl->toBody({ -2.0f, 0.5f, -2.0f });
+                printf("contraption: host moved bob to the drives %d\n", (int)Host_TeleportPlayer(world, 1, body->netId, { at.x, at.y, at.z }, false));
+                bobMoved = true;
+            }
+            if (placed) {
+                contraptionPistonWay = Host_SyncsDone() < 1 ? 0 : (secondSync < 0 ? 1 : -1);
+                contraptionBearingMilli = Host_SyncsDone() < 1 || bearingStop ? 0 : 750;
+                for (const Contraption& c : Contraption_All()) {
+                    const auto key = std::make_pair(c.netId, std::make_pair(c.plotId, c.anchor));
+                    const int moved = (c.state != kContraptionIdle || c.progress != 0 || !c.parts.empty()) ? 1 : 0;
+                    auto it = lastSeen.find(key);
+                    if (it == lastSeen.end() || it->second != std::array<int, 3>{ c.state, c.progress, moved }) {
+                        const bool landed = c.state == kContraptionIdle && it != lastSeen.end() && it->second[2];
+                        if (landed) landedSeen[key] = true;
+                        printf("contraption: host body %llu plot %u anchor %d state %d progress %d landed %d (%s)\n",
+                               (unsigned long long)c.netId, c.plotId, c.anchor, c.state, c.progress, (int)landed, c.said ? c.said : "");
+                        lastSeen[key] = { c.state, c.progress, moved };
+                    }
+                }
+                bool allIdle = bearingStop && landedSeen.size() >= 2;
+                for (const auto& kv : lastSeen) if (kv.second[0] != kContraptionIdle) allIdle = false;
+                if (allIdle) {
+                    Planetoid* bd = nullptr;
+                    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get()); p) { bd = p; break; }
+                    int pistonAt = -1, bearingAt = -1; // part indices
+                    if (bd && bd->plots) for (auto& pl : bd->plots->plots) if (pl->id == finalPlot) {
+                        for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                            if (pl->parts[i].type == PartType::Piston && pistonAt < 0) pistonAt = i;
+                            if (pl->parts[i].type == PartType::Bearing && bearingAt < 0) bearingAt = i;
+                            printf("contraption: host part %d type %d\n", i, (int)pl->parts[i].type);
+                        }
+                    }
+                    printf("contraption: host final plot %u piston %d bearing %d\n", finalPlot, pistonAt, bearingAt);
+                    gContraptionSpeed = nullptr;
+                    benchContraption = false;
+                }
+            }
+        }
+        // --test-contraption (#5967, with --join): the host assembles both drives; clients only observe (carol) or attempt removal (bob).
+        if (benchContraption && !joinAddr.empty()) gJoin.keepContraptionLog = true; // from the start: a lift sent during the join sync counts
+        if (benchContraption && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing) {
+            static size_t logIdx = 0;
+            static bool removalTried = false, announced = false, skipNoBody = false, skipNoPlot = false;
+            static std::map<int, bool> landedLast; // anchor -> its latest message was a landing
+            static int lastPartsRefused = -1; static uint32_t lastPartRefusedWhy = 0;
+            static bool refusalBaseline = false;
+            const bool observeOnly = (joinName == "carol");
+            if (!announced) {
+                printf("contraption: client: drives assembled by host; %s\n", observeOnly ? "observing only" : "removal attempt only");
+                announced = true;
+            }
+            if (!refusalBaseline) {
+                // Baseline on first frame: pre-existing refusals are not this bench's, so print nothing.
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy; refusalBaseline = true;
+            }
+            Planetoid* body = player.nearest;
+            Plot* plot = nullptr; int pistonIndex = -1, bearingIndex = -1;
+            if (body && body->plots) for (auto& pl : body->plots->plots) {
+                for (int i = 0; i < (int)pl->parts.size(); ++i) {
+                    if (pl->parts[i].type == PartType::Piston && pistonIndex < 0) { pistonIndex = i; plot = pl.get(); }
+                    if (pl->parts[i].type == PartType::Bearing && bearingIndex < 0) { bearingIndex = i; if (!plot) plot = pl.get(); }
+                }
+                if (pistonIndex >= 0 && bearingIndex >= 0) break;
+            }
+            if (!body && !skipNoBody) { printf("contraption: client skip: no nearest body\n"); skipNoBody = true; }
+            if (body && !plot && !skipNoPlot) { printf("contraption: client skip: no piston/bearing plot found\n"); skipNoPlot = true; }
+            for (; logIdx < gJoin.contraptionLog.size(); ++logIdx) {
+                const MsgContraption& m = gJoin.contraptionLog[logIdx];
+                const bool landed = m.landed != 0;
+                landedLast[(int)m.anchor] = landed;
+                printf("contraption: client body %llu plot %u anchor %d progress %d landed %d parts %d\n",
+                       (unsigned long long)m.body, m.plot, (int)m.anchor, (int)m.progress, (int)landed, (int)m.parts.size());
+            }
+            if (body && plot && !observeOnly) {
+                // The bearing: it turns until the second client is in, so it is certainly holding its load.
+                bool bearingMoving = false;
+                for (const MsgContraption& m : gJoin.contraptionLog) if ((int)m.anchor == bearingIndex) bearingMoving = m.landed == 0 && m.progress > 0;
+                if (bearingIndex >= 0 && bearingMoving && !removalTried) {
+                    NetClient_RequestPart(gJoin, *body, plot, {}, plot->parts[bearingIndex], true, bearingIndex);
+                    printf("contraption: client removal sent\n");
+                    removalTried = true;
+                }
+            }
+            if (refusalBaseline && gJoin.partsRefused > lastPartsRefused) {
+                printf("contraption: client removal refused %d why %u\n", gJoin.partsRefused, gJoin.partRefusedWhy);
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy;
+            }
+            // Final once the bearing (which stops last) has landed and nothing is still moving.
+            bool allLanded = bearingIndex >= 0 && landedLast.count(bearingIndex);
+            for (const auto& kv : landedLast) allLanded = allLanded && kv.second;
+            if (allLanded && plot) {
+                printf("contraption: client final plot %u\n", plot->id);
+                for (int i = 0; i < (int)plot->parts.size(); ++i)
+                    printf("contraption: client part %d type %d\n", i, (int)plot->parts[i].type);
+                benchContraption = false;
+            }
+        }
         if (benchJoin && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing && (benchJoinPhase > 0 || WorldIdle())) {
             static double jt0 = 0.0; static DVec3 start{}; static bool fpOk = false, warmed = false;
             static std::map<uint32_t, std::pair<DVec3, double>> seen; // session -> first view, farthest moved
