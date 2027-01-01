@@ -10788,6 +10788,10 @@ int main(int argc, char** argv)
                     printf("bench:   chunk placement error   float %.3f mm   double %.4f mm\n", chunkOld * 1000.0, chunkNew * 1000.0);
                     printf("bench:   texture coordinate step float %.3f mm   wrapped %.4f mm\n", texOld, texNew);
                     printf("bench:   anchor round trip error float %.3f mm   double %.6f mm\n", anchorOld * 1000.0, anchorNew * 1000.0);
+                    const bool precisionOk = nearChunks > 0 && chunkNew < 0.001 && chunkNew < chunkOld &&
+                                             texNew < 0.1f && texNew < texOld && anchorNew < 0.001 && anchorNew < anchorOld;
+                    printf("bench: precision: chunk %.4f mm, texture %.4f mm, anchor %.6f mm -> %s\n",
+                           chunkNew * 1000.0, texNew, anchorNew * 1000.0, precisionOk ? "PASS" : "FAIL");
                     benchPrecision = false;
                     }
                 } else if (benchGravity && WorldIdle()) {
