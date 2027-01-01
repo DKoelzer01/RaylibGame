@@ -3951,6 +3951,23 @@ namespace {
             for (size_t i = (size_t)pg * kSyncIndexPage; i < n && i < (size_t)(pg + 1) * kSyncIndexPage; ++i) x.entries.push_back(job.items[i].e);
             SendMsg(conn, x);
         }
+        static std::vector<NetSyncEntry> prevEntries;
+        static bool havePrev = false;
+        if (havePrev) {
+            size_t changedRegions = 0, plots = 0;
+            for (const NetSyncEntry& e : entries) {
+                if (e.kind == NetSyncKind::Plots) { ++plots; continue; }
+                bool same = false;
+                for (const NetSyncEntry& p : prevEntries)
+                    if (p.kind == NetSyncKind::Region && p.body == e.body && p.key == e.key && p.hash == e.hash) { same = true; break; }
+                if (!same) ++changedRegions;
+            }
+            HostLog("join sync %u: changed since previous snapshot: %zu regions, %zu plots entries", job.snapshot, changedRegions, plots);
+        } else {
+            HostLog("join sync %u: no previous snapshot", job.snapshot);
+        }
+        prevEntries = entries;
+        havePrev = true;
         HostLog("join sync %u for session %u: %zu entries, %.1f MB as stored, indexed in %.0f ms (on a worker)", job.snapshot, job.session, n, raw / 1048576.0, (GetTime() - job.started) * 1000.0);
     }
     void OnSyncWant(Scene& world, uint32_t conn, const MsgSyncWant& w) {
