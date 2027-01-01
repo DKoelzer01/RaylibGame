@@ -2181,6 +2181,11 @@ int main(int argc, char** argv)
         gSandboxWorld = gJoin.welcome.sandbox;
         Structures_Reset(); // (#5698) an earlier world's sites and marks would hide the server's
         world.objects.clear();
+        if (!gInFrame && IsWindowReady()) { // (#5668) one presented loading frame before the blocking build below: otherwise the menu / download picture freezes for it (a cached bake skips the download loop entirely)
+            BeginDrawing(); ClearBackground(BLACK); Slideshow_Draw(0.5f);
+            DrawText("Loading the server's world...", GetScreenWidth() / 2 - 160, GetScreenHeight() / 2, 28, RAYWHITE);
+            EndDrawing(); FramePacer_Wait(); ++gPreLoadFramesDrawn;
+        }
         generateWorld(world);
         gNetClient = &gJoin;
         // (#776) what we held of this world last time: the sync then fetches only what changed since
