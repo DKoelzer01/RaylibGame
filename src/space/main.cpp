@@ -15711,7 +15711,7 @@ int main(int argc, char** argv)
         
 
         GpuTimer_Mark("pre-draw (uploads, updates)");
-        slowWorld += GetTime() - slowWorldStart; slowDrawStart = GetTime();
+        slowWorld += GetTime() - slowWorldStart - slowNet; slowDrawStart = GetTime(); // world excludes the NetClient_Update timed as net above
         BeginDrawing();
         gInFrame = true; // (#362: world generation started from inside a frame - the debug menu - must not draw its own)
             ClearBackground(crackCheck ? MAGENTA : BLACK); // --crack-check: holes in the terrain show magenta
@@ -15952,7 +15952,6 @@ int main(int argc, char** argv)
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
         const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0;
-        const double slowTotal = GetTime() - slowT0; if (slowClient && SlowLoop_IsSlow(slowTotal)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, loading, gameState == 1, gameState == 2), slowTotal, slowNet, slowWorld, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(slowTotal);
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
@@ -15992,6 +15991,7 @@ int main(int argc, char** argv)
         }
         }
         PROFILE_FRAME();
+        const double slowTotal = GetTime() - slowT0; if (slowClient && SlowLoop_IsSlow(slowTotal)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, loading, gameState == 1, gameState == 2), slowTotal, slowNet, slowWorld, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); if (slowClient) slowStats.Add(slowTotal); // whole iteration, tail included; only joined-client (NetRole::Client) iterations counted
     }
     if (gNetRole == NetRole::Client) printf("slow loop: main loop ended: %s\n", SlowLoop_Summary(slowStats).c_str());
     Steam_Shutdown(); // (#323)
