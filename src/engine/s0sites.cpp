@@ -2467,15 +2467,7 @@ int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
         return um;
     }
     const auto at = um > 0 && loaded(i, j) ? gaps.find((size_t)(j - oy) * W + (i - ox)) : gaps.end();
-    if (at == gaps.end()) {
-        // (#6825) no closed gap: the column's lowest open run may sit under rock, open to a shaft. A pour from above
-        // that rock must not fall through it; from inside the run it lands as before
-        if (um > 0 && loaded(i, j)) {
-            const int32_t lid = h->g.lidUm(i - ox, j - oy);
-            if (lid < swe::kNoLidUm && zUm >= lid + kCellUm / 2) return 0;
-        }
-        return pourUm(i, j, um);
-    }
+    if (at == gaps.end()) return pourUm(i, j, um);
     const Gap gap = at->second;
     const bool over = zUm >= gap.ceilUm + kCellUm / 2, roofed = onRoof(i - ox, j - oy, gap);
     // over a cellar that is not buried, or into one that is: the cavity is opened up as cellars. Else the column has it
