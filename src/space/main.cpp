@@ -488,6 +488,7 @@ static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subt
 // (inventory, quest tier, survival state).
 // dawn (#259): a new world starts just before sunrise at the spawn (not for benches: they keep their fixed start).
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
+    inventory.packs = &Packs_Host(); // (#5638) the host/single-player inventory reads the world's pack table
     if (reset) {
         inventory.clear();
         inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
