@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include "bakedpreview.h"
 #include "voxel.h"
+#include "world.h"
 #include <raymath.h>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -326,5 +328,162 @@ TEST(Stack, RockDetailGameSkyProbes) {
     EXPECT_TRUE(Same(w.field.probeDensity(at, &none, 1.0f), w.plain(at))) << "no edit: the plain ground";
     const auto dug = Dig(w.field, at, 1.5f);
     EXPECT_TRUE(Same(w.field.probeDensity(at, dug.get(), 1.0f), w.field.density(at, dug.get(), 1.0f))) << "at an edit: its ground";
+}
+
+namespace {
+// The first solid point going down the radius at (x, y): where a stroke's ray would hit.
+Vector3 Hit(const World& w, double x, double y) {
+    const Vector3 s = w.surface(x, y), up = Vector3Normalize(s);
+    for (float h = 1.5f; h > -1.5f; h -= 0.01f) {
+        const Vector3 p = Vector3Add(s, Vector3Scale(up, h));
+        if (w.field.baseDensity(p) >= ISO_LEVEL) return p;
+    }
+    return s;
+}
+
+// Points 0.125 m apart (the edit lattice's points and the midpoints) round c, out to `reach`.
+template <class Fn> void EachRound(Vector3 c, float reach, Fn&& fn) {
+    const float h = kVoxelSize * 0.5f;
+    const int n = (int)std::ceil(reach / h);
+    const Vector3 o = { std::round(c.x / h) * h, std::round(c.y / h) * h, std::round(c.z / h) * h };
+    for (int z = -n; z <= n; ++z)
+        for (int y = -n; y <= n; ++y)
+            for (int x = -n; x <= n; ++x) fn(Vector3{ o.x + x * h, o.y + y * h, o.z + z * h });
+}
+
+struct Moved { // outside the stroke's radius
+    size_t samples = 0, bits = 0, toAir = 0, toSolid = 0;
+    float airFar = 0.0f, solidFar = 0.0f; // m beyond the radius
+};
+
+struct Vertex {
+    float x, y, z;
+    bool operator<(const Vertex& o) const { return std::memcmp(this, &o, sizeof o) < 0; }
+};
+// The chunk meshes of one level round c: the vertices in body-local coordinates, sorted.
+std::vector<Vertex> Vertices(const PlanetField& f, const TerrainDeltas& d, Vector3 c, float reach, int level) {
+    const float size = NodeKey{ level, 0, 0, 0 }.size();
+    auto of = [&](float v) { return (int)std::floor(v / size); };
+    std::vector<Vertex> out;
+    for (int z = of(c.z - reach); z <= of(c.z + reach); ++z)
+        for (int y = of(c.y - reach); y <= of(c.y + reach); ++y)
+            for (int x = of(c.x - reach); x <= of(c.x + reach); ++x) {
+                ChunkMeshData m;
+                m.key = { level, x, y, z };
+                BuildChunkMesh(f, d, m);
+                const Vector3 o = m.key.origin();
+                for (size_t v = 0; v + 2 < m.positions.size(); v += 3)
+                    out.push_back({ o.x + m.positions[v], o.y + m.positions[v + 1], o.z + m.positions[v + 2] });
+            }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+// Vertices of `a` that `b` does not have (bit for bit) and that lie outside the radius: their count, and how far out.
+void Only(const std::vector<Vertex>& a, const std::vector<Vertex>& b, Vector3 c, float radius, size_t& count, float& farthest) {
+    for (const Vertex& v : a) {
+        const float out = Vector3Distance({ v.x, v.y, v.z }, c) - radius;
+        if (out <= 0.0f || std::binary_search(b.begin(), b.end(), v)) continue;
+        ++count;
+        farthest = std::max(farthest, out);
+    }
+}
+
+size_t SaveLoadDiffers(const World& w, const TerrainDeltas& dug, Vector3 c, float reach, std::shared_ptr<const TerrainDeltas>& loaded) {
+    const std::string dir = ::testing::TempDir() + "rockrim_save";
+    MakeDirectory(dir.c_str());
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool all = true;
+    std::string to;
+    EXPECT_GT(SaveRegionsFor(dug, dirty, all, to, 0, dir), 0);
+    loaded = LoadRegionsFor(0, dir, dug.strokes);
+    size_t differ = 0;
+    for (float fp : { 0.0f, 1.0f, 2.0f, 4.0f })
+        EachRound(c, reach, [&](Vector3 p) { differ += !Same(w.field.density(p, &dug, fp), w.field.density(p, loaded.get(), fp)); });
+    return differ;
+}
+}
+
+// An older dig (made with the switch off or on) is the same ground bit for bit after saving and loading.
+TEST(Stack, RockDetailGameSaveLoad) {
+    World w;
+    ASSERT_TRUE(w.baked);
+    Switch sw(false);
+    for (double y : { -60.0, 60.0 })
+        for (bool old : { false, true }) { // dug with the switch on, off
+            sw.set(true);
+            const Vector3 c = Hit(w, 12.3, y);
+            sw.set(!old);
+            const auto dug = Dig(w.field, c, 1.2f);
+            ASSERT_FALSE(dug->empty());
+            sw.set(true);
+            std::shared_ptr<const TerrainDeltas> loaded;
+            EXPECT_EQ(SaveLoadDiffers(w, *dug, c, 3.0f, loaded), 0u) << "y " << y << " old " << old;
+            for (int level : { 0, 3 }) {
+                const std::vector<Vertex> a = Vertices(w.field, *dug, c, 2.0f, level), b = Vertices(w.field, *loaded, c, 2.0f, level);
+                EXPECT_FALSE(a.empty());
+                EXPECT_TRUE(a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(Vertex)) == 0) << "mesh level " << level;
+            }
+        }
+}
+
+// (drafts/rockdetail-rim.md) What one stroke changes OUTSIDE its radius: the switch off (control), on, and a dig made
+// with it off read with it on. Fails while the rock detail moves ground there, hence env-gated.
+TEST(Stack, RockDetailGameRim) {
+    if (!getenv("RAYLIBGAME_ROCK_RIM")) GTEST_SKIP() << "set RAYLIBGAME_ROCK_RIM=1";
+    World w;
+    ASSERT_TRUE(w.baked);
+    Switch sw(false);
+    const float fps[] = { 0.0f, 1.0f, 2.0f, 4.0f };
+    const int levels[] = { 0, 1, 2, 3, 4 };
+    const char* names[] = { "plain dig, switch off", "dig and read, switch on", "dug off, read on" };
+    const float radius = 1.2f;
+    Moved moved[3][4];
+    size_t gone[3][5] = {}, born[3][5] = {};
+    float goneFar[3][5] = {}, bornFar[3][5] = {};
+    const TerrainDeltas none;
+    for (double y : { -60.0, 60.0 })
+        for (double x : { -41.3, -23.7, -8.2, 3.9, 17.6, 31.1 }) {
+            sw.set(true);
+            const Vector3 c = Hit(w, x, y);
+            for (int run = 0; run < 3; ++run) {
+                sw.set(run == 1);
+                const auto dug = Dig(w.field, c, radius);
+                sw.set(run != 0);
+                for (int f = 0; f < 4; ++f) {
+                    Moved& m = moved[run][f];
+                    EachRound(c, radius + 2.0f, [&](Vector3 p) {
+                        const float out = Vector3Distance(p, c) - radius;
+                        if (out <= 0.0f) return;
+                        const float before = w.field.density(p, &none, fps[f]), after = w.field.density(p, dug.get(), fps[f]);
+                        ++m.samples;
+                        m.bits += !Same(before, after);
+                        if (before >= ISO_LEVEL && after < ISO_LEVEL) { ++m.toAir; m.airFar = std::max(m.airFar, out); }
+                        if (before < ISO_LEVEL && after >= ISO_LEVEL) { ++m.toSolid; m.solidFar = std::max(m.solidFar, out); }
+                    });
+                }
+                for (int l : levels) {
+                    const float reach = radius + 2.0f * NodeKey{ l, 0, 0, 0 }.stride() + 1.0f;
+                    const std::vector<Vertex> before = Vertices(w.field, none, c, reach, l), after = Vertices(w.field, *dug, c, reach, l);
+                    Only(before, after, c, radius, gone[run][l], goneFar[run][l]);
+                    Only(after, before, c, radius, born[run][l], bornFar[run][l]);
+                }
+            }
+        }
+    for (int run = 0; run < 3; ++run) {
+        printf("rim, %s (12 strokes of %.1f m, outside the radius)\n", names[run], radius);
+        for (int f = 0; f < 4; ++f) {
+            const Moved& m = moved[run][f];
+            printf("  footprint %.0f m: %zu samples, %zu other bits, solid->air %zu (to %.3f m out), air->solid %zu (to %.3f m out)\n",
+                   fps[f], m.samples, m.bits, m.toAir, m.airFar, m.toSolid, m.solidFar);
+        }
+        for (int l : levels)
+            printf("  mesh level %d (stride %.2f m): vertices gone %zu (to %.3f m out), new %zu (to %.3f m out)\n",
+                   l, NodeKey{ l, 0, 0, 0 }.stride(), gone[run][l], goneFar[run][l], born[run][l], bornFar[run][l]);
+    }
+    for (int run = 1; run < 3; ++run)
+        for (int f = 0; f < 4; ++f) {
+            EXPECT_LE(moved[run][f].toAir, moved[0][f].toAir) << names[run] << ", footprint " << fps[f];
+            EXPECT_LE(moved[run][f].toSolid, moved[0][f].toSolid) << names[run] << ", footprint " << fps[f];
+        }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
