@@ -261,8 +261,21 @@ struct NetClient {
 };
 constexpr double kSlowLoopSeconds = 5.0; // (#2720) a joined client's iteration over this gets one log line
 bool SlowLoop_IsSlow(double totalSeconds);
+// Prior iteration durations in seconds, so a slow-loop line can say how unusual it is.
+struct SlowLoopStats {
+    long long count = 0;
+    double total = 0.0;
+    double maxUnder = 0.0;
+    void Add(double seconds) {
+        ++count; total += seconds;
+        if (!SlowLoop_IsSlow(seconds)) maxUnder = std::max(maxUnder, seconds);
+    }
+    double Average() const { return count ? total / (double)count : 0.0; }
+};
 std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame);
-std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double draw);
+std::string SlowLoop_Summary(const SlowLoopStats&);
+double SlowLoop_LoadAvg1();
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg);
 // (#998) Ask the server for its erosion bake (the Welcome's bakeHash), into `path`; false if it has none to send.
 bool NetClient_FetchBake(NetClient& c, const std::string& path);
 
