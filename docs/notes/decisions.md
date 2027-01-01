@@ -2888,3 +2888,9 @@ The user saw the pictures and clips and answered seven questions.
 
 - The 1 ms line for the close view was missed (1.34 ms, three runs, UHD 630) and stays missed. Changed after the result: for the default, the close view
   must cost no more than today's look (1.66 ms). The user decides on the default from pictures.
+
+## Generated buildings: how far a material spans (Planner, revertible, 2027-01-01, #3728)
+
+- The piece that spans limits the run, not the wall it is fixed to: an oak board on a stone wall starts with oak's value, stone at the end of an oak run
+  stays unsupported. Guesses: wood 10, iron 16, heat shield 10, masonry 0. Values are not raised just to get the count of unsupported parts to zero.
+- F9 loading (#5668): the near-area rule also waits for trees within 300 m (a guess).
