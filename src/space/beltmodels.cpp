@@ -97,7 +97,10 @@ void SlotBox(Vector3 lo, Vector3 hi, Color c) {
 
 struct TubeBox { CInt3 lo, hi; }; // (#1695) one tube segment: the box [lo, hi) in slots
 
+struct TubeFrameBox { Vector3 lo, hi; }; // (#5387) one opaque frame bar/ring strip in slots (floats)
+
 std::vector<TubeBox> TubeBoxes(const ConduitRun& run);
+std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run);
 
 // One run: per segment the slab and its two rails, then the chevrons (scrolling `phase` slots along the flow). An inner
 // corner point gets the slab's square; the outer rail runs on around it, the inner one stops short.
@@ -199,6 +202,78 @@ std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
     return boxes;
 }
 
+// (#5387) Opaque frame geometry for a tube: 4 corner bars per segment and 4 perimeter strips per point, t thick
+// (1/10 of the tube width), so the translucent faces read as a framed conduit. Bars run the segment's full
+// [lo, hi] (joint extension included); rings never cover the cross-section centre.
+std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
+    const float t = run.size * 0.1f; // slots: bar/ring thickness, 1/10 of the tube width
+    if (run.points.size() < 2 || t <= 0.0f) return {};
+    struct Seg { int axis; Vector3 lo, hi; };
+    std::vector<Seg> segs;
+    for (size_t i = 0; i + 1 < run.points.size(); ++i) { // same recompute as TubeBoxes, in floats
+        const CInt3 a = run.points[i], b = run.points[i + 1];
+        int axis = -1, diffs = 0;
+        for (int k = 0; k < 3; ++k) if (Get(a, k) != Get(b, k)) { axis = k; ++diffs; }
+        if (diffs != 1) continue;
+        CInt3 lo = a, hi = a;
+        if (axis == 0) { lo.x = std::min(a.x, b.x); hi.x = std::max(a.x, b.x); }
+        else if (axis == 1) { lo.y = std::min(a.y, b.y); hi.y = std::max(a.y, b.y); }
+        else { lo.z = std::min(a.z, b.z); hi.z = std::max(a.z, b.z); }
+        for (int k = 0; k < 3; ++k) if (k != axis) {
+            if (k == 0) { lo.x = a.x - run.size / 2; hi.x = lo.x + run.size; }
+            else if (k == 1) { lo.y = a.y - run.size / 2; hi.y = lo.y + run.size; }
+            else { lo.z = a.z - run.size / 2; hi.z = lo.z + run.size; }
+        }
+        for (const size_t k : { i, i + 1 }) {
+            if (k == 0 || k + 1 == run.points.size()) continue;
+            const int from = Get(run.points[k], axis) - run.size / 2;
+            Set(lo, axis, std::min(Get(lo, axis), from));
+            Set(hi, axis, std::max(Get(hi, axis), from + run.size));
+        }
+        segs.push_back({ axis, { (float)lo.x, (float)lo.y, (float)lo.z }, { (float)hi.x, (float)hi.y, (float)hi.z } });
+    }
+    if (segs.empty()) return {};
+    std::vector<TubeFrameBox> boxes;
+    auto get = [](const Vector3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }; // At() is non-const
+    auto crossAxes = [](int axis, int& u, int& v) { // the two axes other than `axis`, in axis order
+        int n = 0;
+        for (int k = 0; k < 3; ++k) if (k != axis) { if (n == 0) u = k; else v = k; ++n; }
+    };
+    auto strip = [&](const Seg& seg, float alo, float ahi, float ulo, float uhi, float vlo, float vhi) {
+        int u, v; crossAxes(seg.axis, u, v);
+        Vector3 lo{}, hi{};
+        At(lo, seg.axis) = alo; At(hi, seg.axis) = ahi;
+        At(lo, u) = ulo; At(hi, u) = uhi;
+        At(lo, v) = vlo; At(hi, v) = vhi;
+        boxes.push_back({ lo, hi });
+    };
+    for (const Seg& seg : segs) { // 4 corner bars, spanning the segment's full [lo, hi] along its axis
+        int u, v; crossAxes(seg.axis, u, v);
+        const float alo = get(seg.lo, seg.axis), ahi = get(seg.hi, seg.axis);
+        for (int su = 0; su < 2; ++su) for (int sv = 0; sv < 2; ++sv) {
+            const float ulo = su ? get(seg.hi, u) - t : get(seg.lo, u), uhi = su ? get(seg.hi, u) : get(seg.lo, u) + t;
+            const float vlo = sv ? get(seg.hi, v) - t : get(seg.lo, v), vhi = sv ? get(seg.hi, v) : get(seg.lo, v) + t;
+            strip(seg, alo, ahi, ulo, uhi, vlo, vhi);
+        }
+    }
+    for (size_t pi = 0; pi < run.points.size(); ++pi) { // 4 perimeter strips at every run point
+        const Seg& seg = pi == 0 ? segs.front() : pi + 1 == run.points.size() ? segs.back() : segs[pi - 1];
+        int u, v; crossAxes(seg.axis, u, v);
+        float alo, ahi;
+        if (pi == 0) { alo = get(seg.lo, seg.axis); ahi = alo + t; }
+        else if (pi + 1 == run.points.size()) { ahi = get(seg.hi, seg.axis); alo = ahi - t; }
+        else { const float c = (float)Get(run.points[pi], seg.axis); alo = c - t / 2.0f; ahi = c + t / 2.0f; }
+        const float ulo = get(seg.lo, u), uhi = get(seg.hi, u), vlo = get(seg.lo, v), vhi = get(seg.hi, v);
+        strip(seg, alo, ahi, ulo, ulo + t, vlo, vhi); // u-end strips, full width in v
+        strip(seg, alo, ahi, uhi - t, uhi, vlo, vhi);
+        if (uhi - ulo > 2.0f * t) { // middle strips at the v ends, between the u strips; skip if no room
+            strip(seg, alo, ahi, ulo + t, uhi - t, vlo, vlo + t);
+            strip(seg, alo, ahi, ulo + t, uhi - t, vhi - t, vhi);
+        }
+    }
+    return boxes;
+}
+
 // A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
 // boxes go through the translucent queue so the items inside stay visible; far ones, or a disabled queue, stay opaque.
 void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera) {
@@ -226,17 +301,17 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
                     DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
                     DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
                 }
-                if (Translucent_FrontPass()) { // unculled: once, in the front pass, or the edges would blend twice
-                    static constexpr int kEdges[12][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 },
-                                                           { 6, 7 }, { 7, 4 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
-                    for (const auto& e : kEdges) DrawLine3D(v[e[0]], v[e[1]], tube);
-                }
                 rlPopMatrix();
             });
         } else {
             SlotBox(lo, hi, kTube);
         }
         stats.segments++;
+    }
+    // (#5387) Opaque frame (alpha 255, kTube): lit/shadowed like other conduits, instead of translucent edges.
+    for (const TubeFrameBox& f : TubeFrameBoxes(run)) {
+        if (Vector3Distance(Vector3Scale(Vector3Add(f.lo, f.hi), 0.5f * kSlot), camPlot) > kDrawRange) continue;
+        SlotBox(f.lo, f.hi, kTube);
     }
 }
 
@@ -379,5 +454,50 @@ TEST(BeltModels, TubeBoxesAreTheSizeSquareRoundEachSegment) {
             return s.x >= t.lo.x && s.x < t.hi.x && s.y >= t.lo.y && s.y < t.hi.y && s.z >= t.lo.z && s.z < t.hi.z;
         })) << s.x << "," << s.y << "," << s.z;
     }
+}
+
+TEST(BeltModels, TubeFrameBoxesBarsRingsAndNoOpeningCrossing) {
+    ConduitRun run;
+    run.kind = ConduitKind::Tube;
+    run.size = 2; // slots: t = 0.2
+    run.points = { { 6, 0, 4 }, { 40, 0, 4 } };
+    std::vector<TubeFrameBox> boxes = TubeFrameBoxes(run);
+    ASSERT_EQ(boxes.size(), 12u); // 4 bars + 2 rings x 4
+    auto contains = [](const TubeFrameBox& b, float x, float y, float z) {
+        return x >= b.lo.x && x <= b.hi.x && y >= b.lo.y && y <= b.hi.y && z >= b.lo.z && z <= b.hi.z;
+    };
+    int bars = 0, startRings = 0, endRings = 0;
+    for (const TubeFrameBox& b : boxes) {
+        if (b.lo.x <= 6.0f + 1e-4f && b.hi.x >= 40.0f - 1e-4f) {
+            ++bars;
+            EXPECT_TRUE((std::abs(b.lo.y + 1.0f) < 1e-4f && std::abs(b.hi.y + 0.8f) < 1e-4f) ||
+                        (std::abs(b.lo.y - 0.8f) < 1e-4f && std::abs(b.hi.y - 1.0f) < 1e-4f));
+            EXPECT_TRUE((std::abs(b.lo.z - 3.0f) < 1e-4f && std::abs(b.hi.z - 3.2f) < 1e-4f) ||
+                        (std::abs(b.lo.z - 4.8f) < 1e-4f && std::abs(b.hi.z - 5.0f) < 1e-4f));
+        } else if (std::abs(b.lo.x - 6.0f) < 1e-4f && std::abs(b.hi.x - 6.2f) < 1e-4f) {
+            ++startRings;
+        } else if (std::abs(b.lo.x - 39.8f) < 1e-4f && std::abs(b.hi.x - 40.0f) < 1e-4f) {
+            ++endRings;
+        }
+    }
+    EXPECT_EQ(bars, 4);
+    EXPECT_EQ(startRings, 4);
+    EXPECT_EQ(endRings, 4);
+    for (const TubeFrameBox& b : boxes) {
+        EXPECT_FALSE(contains(b, 23.0f, 0.0f, 4.0f)) << "centre covered";
+        EXPECT_FALSE(contains(b, 6.1f, 0.0f, 4.0f)) << "start-ring centre covered";
+    }
+    run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // a corner
+    boxes = TubeFrameBoxes(run);
+    ASSERT_EQ(boxes.size(), 20u); // 8 bars + 3 rings x 4
+    bool firstBarOverCorner = false, secondBarUnderCorner = false;
+    for (const TubeFrameBox& b : boxes) {
+        if (b.lo.z <= 0.0f + 1e-4f && b.hi.z >= 0.0f - 1e-4f && b.hi.x >= 9.0f) firstBarOverCorner = true; // x-axis bar
+        if (b.lo.x <= 8.0f + 1e-4f && b.hi.x >= 8.0f - 1e-4f && b.lo.z <= -1.0f) secondBarUnderCorner = true; // z-axis bar
+        EXPECT_FALSE(contains(b, 8.0f, 8.0f, 8.0f)) << "second-segment centre covered";
+        EXPECT_FALSE(contains(b, 8.0f, 8.0f, 0.0f)) << "corner centre covered";
+    }
+    EXPECT_TRUE(firstBarOverCorner);
+    EXPECT_TRUE(secondBarUnderCorner);
 }
 #endif
