@@ -2,34 +2,17 @@
 #define STACK_ROCK3D_COUNTS_H
 
 // (#2516, plan A3, docs/notes/terrain-a3-river.md) OFFLINE PROTOTYPE: counts for the river page, from stored fields and from the
-// state the 12-31 run left. No change to the rule and no trial of the new one. OpenBanks: where the page's rule would open a bank, on the
-// ground before any wear. NewLines: the page's new pass lines, read on the 12-31 state.
-#include "rock3d_wall.h"
+// state the 12-31 run left or, with Set::river, the new rule's. OpenBanks: where the page's rule would open a bank, on the
+// ground before any wear. NewLines: the page's pass lines. The repaired ones were written down before the new rule's run:
+//   - upright water edge, steps between wet neighbours: not worse than before the cut, per site. Before = the untouched ground, once with the
+//     file's water and once with the one level; the smaller figure of the two counts.
+//   - step at the edge: 0.25 m, real walls and roof lips left out (isWall, isLip), and how much edge that is.
+//   - stripes: the cut against the shape the rule asks for (Asked), not against flat rock.
+//   - loose flecks: no line any more. "Not worse than before the cut" is met by the 12-31 state at all three sites, whose frayed edge is the
+//     fault it was made for. Figures only.
+#include "rock3d_open.h"
 
 namespace stack::rock3d {
-
-// A hard cell directly on a soft one at the ground's surface, on the straight way from the river's middle to one bank, within 40 m:
-// the hard cell among the `deep` uppermost rock cells of its column (two, if not said: the surface cell and the one under it; one
-// would miss contacts that jump half a metre between columns). The height of the lowest such boundary at or over `level`, mm;
-// INT64_MAX: none.
-inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t level, int deep = 2) {
-    const double dx = (side ? t.uy : -t.uy) / 1024.0, dy = (side ? -t.ux : t.ux) / 1024.0; int64_t least = INT64_MAX;
-    for (int q = 0; q <= 160; ++q) { // every 0.25 m
-        const int64_t X = std::lround((t.p.x / 1000.0 + dx * q * 0.25) * 2), Y = std::lround((t.p.y / 1000.0 + dy * q * 0.25) * 2), g = gr.height(X, Y), top = FloorDiv(g - 1, CELL);
-        const auto col = gr.column(X, Y);
-        for (int64_t Z = top; Z > top - deep; --Z) {
-            const int64_t b = Z * CELL - CELL / 2;
-            if (b >= level && b < least && kHard[gr.code(col, Z * CELL)] >= 500 && kHard[gr.code(col, (Z - 1) * CELL)] < 500) least = b;
-        }
-    }
-    return least;
-}
-
-inline std::vector<int64_t> NeverRising(const River& rv) { // the highest level from each metre downstream, mm, over the whole line the run knows
-    std::vector<int64_t> v(rv.line.size()); int64_t most = INT64_MIN;
-    for (size_t k = v.size(); k--;) { if (rv.line[k].wet) most = std::max(most, rv.line[k].level); v[k] = most; }
-    return v;
-}
 
 inline void OpenBanks(const Ground& gr, const River& rv, const char* name) {
     const std::vector<int64_t> flat = NeverRising(rv); const int n = rv.last - rv.first + 1;
@@ -75,12 +58,23 @@ inline void OpenBanks(const Ground& gr, const River& rv, const char* name) {
 inline double Share(std::vector<double> v, double q) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[(size_t)((v.size() - 1) * q)]; }
 
 inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect& all, const Built& b, const char* name) {
-    const Built none; const Look before(gr, rv, s, all, none), after(gr, rv, s, all, b); const WallLook wl(before, after);
+    const Built none; const Look before(gr, rv, s, all, none); Look after(gr, rv, s, all, b), level0(gr, rv, s, all, none); const WallLook wl(before, after); // level0: the untouched ground with the one level
+    if (s.river) { OneWater(after); OneWater(level0); }
     const int n = rv.last - rv.first + 1;
     auto site = [&](int k) { return k >= rv.first && k <= rv.last; };
 
     // Closed banks: bricks beside places with s = 0 (the 12-31 bricks: the line has to say so where the new rule would be closed)
-    for (int more = 0; more <= 2; ++more) {
+    if (s.river) {
+        int64_t lost[2] = {}, gained[2] = {}; int metres[2] = {}; std::set<std::array<int32_t, 3>> bricks; double area = 0;
+        for (int k = rv.first; k <= rv.last; ++k) for (int side = 0; side < 2; ++side) metres[side] += !rv.line[k].open[(size_t)side];
+        for (const Brick3& q : b.bricks) for (int v = 0; v < 8; ++v) for (int u = 0; u < 8; ++u) {
+            const int64_t X = q.x * 8 + u, Y = q.y * 8 + v; const int k = after.near[after.col(X, Y)]; if (!site(k)) continue; const int side = after.right(X, Y, k); if (rv.line[k].open[(size_t)side]) continue;
+            bool up = false; for (int z = 0; z < 8; ++z) { const int d = q.dist[(size_t)(z << 6 | v << 3 | u)] - before.dist(X, Y, q.z * 8 + z); lost[side] += d < 0; gained[side] += d > 0; up = up || d > 0; if (d) bricks.insert({ q.x, q.y, q.z }); }
+            area += up ? 0.25 : 0;
+        }
+        printf("R3 %s line closed banks (no cut at all): closed left %d right %d of %d m; stored samples with less rock there: left %lld right %lld: %s; beside that, scree came to rest there: samples with more rock left %lld right %lld, up to %.0f m2, %zu bricks that differ there\n", name, metres[0], metres[1], n, (long long)lost[0], (long long)lost[1], lost[0] + lost[1] ? "MISSED" : "met", (long long)gained[0], (long long)gained[1], area, bricks.size());
+    }
+    for (int more = 0; !s.river && more <= 2; ++more) {
         std::vector<uint8_t> open((size_t)n * 2);
         for (int k = rv.first; k <= rv.last; ++k) for (int side = 0; side < 2; ++side) { const Place& t = rv.line[k]; const int64_t c = LowestContact(gr, t, side, t.level); open[(size_t)(k - rv.first) * 2 + side] = c != INT64_MAX && c <= t.level + t.depth * 2981 / 1000 + more * 1000; }
         int beside[2] = {}, closed[2] = {};
@@ -89,23 +83,24 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
     }
 
     // Columns: rock under the water, water on the worn floor, upright water edges, steps between wet neighbours
-    double under = 0; int over10 = 0, worstK = -1; int64_t worstX = 0, worstY = 0;
-    double floor = 0, film = 0, edge[2] = {}, worstStep[2] = {}; int64_t steps[2] = {}, pairs[2] = {};
+    double under = 0, underFile = 0; int over10 = 0, worstK = -1; int64_t worstX = 0, worstY = 0;
+    double floor = 0, film = 0, edge[3] = {}, worstStep[3] = {}; int64_t steps[3] = {}, pairs[3] = {}; const Look* looks[3] = { &before, &after, &level0 };
     for (int64_t Y = all.y0 + 1; Y < all.y1 - 1; ++Y) for (int64_t X = all.x0 + 1; X < all.x1 - 1; ++X) {
         const int k = after.near[after.col(X, Y)]; if (!site(k)) continue;
-        const int32_t own = gr.level(X * CELL, Y * CELL); const double level = (own == bakedfile::kNoLevel ? rv.line[k].level : own) / 1000.0;
+        const int32_t file = gr.level(X * CELL, Y * CELL), own = s.river ? (int32_t)rv.line[k].level : file; const double level = (own == bakedfile::kNoLevel ? rv.line[k].level : own) / 1000.0;
         const double a = WallLook::surface(before, X, Y), z = WallLook::surface(after, X, Y), d = std::abs(std::min(a, level) - std::min(z, level));
+        if (file != bakedfile::kNoLevel) underFile = std::max(underFile, std::abs(std::min(a, file / 1000.0) - std::min(z, file / 1000.0)));
         over10 += d > 0.10; if (d > under) { under = d; worstK = k - rv.first; worstX = X; worstY = Y; }
         if (own != bakedfile::kNoLevel && a - z > 0.07 && z < own / 1000.0) { floor += 0.25; film += a >= own / 1000.0 ? 0.25 : 0; }
-        for (int q = 0; q < 2; ++q) {
-            const Look& l = q ? after : before; const double here = q ? z : a;
-            if (own == bakedfile::kNoLevel || own / 1000.0 <= here) continue;
+        for (int q = 0; q < (s.river ? 3 : 2); ++q) {
+            const Look& l = *looks[q]; const double here = q == 1 ? z : a; const int32_t mine = l.level(X, Y);
+            if (mine == bakedfile::kNoLevel || mine / 1000.0 <= here) continue;
             static constexpr int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
             for (int e = 0; e < 4; ++e) {
-                const int64_t U = X + dx[e], V = Y + dy[e]; const int32_t o = gr.level(U * CELL, V * CELL); const double there = WallLook::surface(l, U, V);
-                if (o == bakedfile::kNoLevel || o / 1000.0 <= there) { edge[q] += there < own / 1000.0 - 0.10 ? 0.5 : 0; continue; }
+                const int64_t U = X + dx[e], V = Y + dy[e]; const int32_t o = l.level(U, V); const double there = WallLook::surface(l, U, V);
+                if (o == bakedfile::kNoLevel || o / 1000.0 <= there) { edge[q] += there < mine / 1000.0 - 0.10 ? 0.5 : 0; continue; }
                 if (e != 0 && e != 2) continue; // each wet pair once
-                const int m = after.near[after.col(U, V)]; const double fall = m < 0 ? 0 : std::abs(rv.line[k].level - rv.line[m].level) / 1000.0, step = std::abs(own - o) / 1000.0;
+                const int m = after.near[after.col(U, V)]; const double fall = m < 0 ? 0 : std::abs(rv.line[k].level - rv.line[m].level) / 1000.0, step = std::abs(mine - o) / 1000.0;
                 ++pairs[q]; if (step > fall + 0.10) { ++steps[q]; worstStep[q] = std::max(worstStep[q], step - fall); }
             }
         }
@@ -118,8 +113,11 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
         const std::vector<int64_t> flat = NeverRising(rv); double up = 0; int raised = 0; for (int k = rv.first; k <= rv.last; ++k) { const double d = (flat[(size_t)k] - rv.line[k].level) / 1000.0; up = std::max(up, d); raised += d > 0.01; }
         printf("R3 %s line level never rises downstream: rises on %d of %d m, %.2f m in all, %.3f m in one metre at most; a never-rising level would lie higher on %d m, %.2f m at most\n", name, rises, n - 1, sum, most, raised, up);
         printf("R3 %s line water on the worn floor (0 m2): %.0f m2 of cut floor under the stored level, %.0f m2 of it dry before the cut\n", name, floor, film);
-        printf("R3 %s line upright water edge (0 m): before %.1f m, after %.1f m\n", name, edge[0], edge[1]);
-        printf("R3 %s line step between wet neighbours (fall + 0.10 m): before %lld of %lld pairs (%.2f m over the fall at most), after %lld of %lld (%.2f m)\n", name, (long long)steps[0], (long long)pairs[0], worstStep[0], (long long)steps[1], (long long)pairs[1], worstStep[1]);
+        printf("R3 %s line rock under the water: %s; under the file's own level, where it has one: most %.2f m (beside it)\n", name, under <= 0.10 ? "met" : "MISSED", underFile);
+        const double e0 = s.river ? std::min(edge[0], edge[2]) : edge[0]; const int64_t s0 = s.river ? std::min(steps[0], steps[2]) : steps[0];
+        printf("R3 %s line upright water edge (not worse than before the cut): before %.1f m with the file's water%s, after %.1f m: %s\n", name, edge[0], s.river ? TextFormat(", %.1f m with the one level", edge[2]) : "", edge[1], edge[1] <= e0 ? "met" : "MISSED");
+        printf("R3 %s line steps between wet neighbours, over the fall + 0.10 m (not worse than before the cut): before %lld of %lld pairs (%.2f m over the fall at most) with the file's water%s, after %lld of %lld (%.2f m): %s\n", name, (long long)steps[0], (long long)pairs[0], worstStep[0],
+               s.river ? TextFormat(", %lld of %lld (%.2f m) with the one level", (long long)steps[2], (long long)pairs[2], worstStep[2]) : "", (long long)steps[1], (long long)pairs[1], worstStep[1], steps[1] <= s0 ? "met" : "MISSED");
     }
 
     // The cross-section at each metre: what is wet from the middle outward, both sides, under a flat level
@@ -169,6 +167,11 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
     // The upper edge, seen from above, every 0.25 m: the pictures' paint, with the loss as it is and averaged over 2 m
     {
         const Rays paint(after, { 0, 0, 1 }, { 0, 0, 0 });
+        auto wetAt = [&](double x, double y) { return s.river ? after.level(std::lround(x * 2), std::lround(y * 2)) : gr.level((int64_t)(x * 1000), (int64_t)(y * 1000)); };
+        // Written down before the new rule's run. A side of the edge is a real wall if the new surface within 1.15 m of its bare point (2 m at 60
+        // degrees: the steep bank's own measure, rock3d_look.h) goes down 2 m or more from the green point; a roof's lip if one of the nine columns
+        // round the bare or the green point has open air under its top rock. Everything else counts, so a cut step of 0.25 to 2 m is still a fault.
+        auto roofed = [&](int64_t X, int64_t Y) { const size_t c = after.col(X, Y); if (!after.has[c / after.nx / 8 * (after.nx / 8) + c % after.nx / 8]) return false; int64_t z = after.zh; while (z > after.zl && !after.rock(X, Y, z)) --z; while (z > after.zl && after.rock(X, Y, z)) --z; for (; z > after.zl; --z) if (after.rock(X, Y, z)) return true; return false; };
         int64_t x0 = INT64_MAX, y0 = x0, x1 = INT64_MIN, y1 = x1;
         for (int k = rv.first; k <= rv.last; ++k) { x0 = std::min(x0, rv.line[k].p.x); x1 = std::max(x1, rv.line[k].p.x); y0 = std::min(y0, rv.line[k].p.y); y1 = std::max(y1, rv.line[k].p.y); }
         const double ox = x0 / 1000.0 - 42, oy = y0 / 1000.0 - 42; const int W = (int)((x1 - x0) / 250) + 337, H = (int)((y1 - y0) / 250) + 337; const size_t N = (size_t)W * H;
@@ -176,7 +179,7 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
         for (int j = 0; j < H; ++j) for (int i = 0; i < W; ++i) {
             const size_t c = (size_t)j * W + i; const double x = ox + i * 0.25, y = oy + j * 0.25; const int k = after.near[after.col(std::lround(x * 2), std::lround(y * 2))];
             const double z = WallLook::surface(after, std::lround(x * 2), std::lround(y * 2)), g = WallLook::surface(before, std::lround(x * 2), std::lround(y * 2));
-            in[c] = site(k) && std::hypot(rv.line[k].p.x / 1000.0 - x, rv.line[k].p.y / 1000.0 - y) <= 40 && !(gr.level((int64_t)(x * 1000), (int64_t)(y * 1000)) != bakedfile::kNoLevel && gr.level((int64_t)(x * 1000), (int64_t)(y * 1000)) / 1000.0 > z);
+            in[c] = site(k) && std::hypot(rv.line[k].p.x / 1000.0 - x, rv.line[k].p.y / 1000.0 - y) <= 40 && !(wetAt(x, y) != bakedfile::kNoLevel && wetAt(x, y) / 1000.0 > z);
             loss[c] = g - z; old[c] = g;
             if (in[c]) flat[c] = paint.normal({ x, y, paint.bricks(x, y) ? after.top(std::lround(x * 2), std::lround(y * 2)) : paint.ground(x, y) })[2] > 0.72;
         }
@@ -193,37 +196,46 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
                 for (size_t i = 0; i < q.size(); ++i) for (ptrdiff_t d : { (ptrdiff_t)1, (ptrdiff_t)-1, (ptrdiff_t)W, -(ptrdiff_t)W }) { const size_t e = q[i] + d; if (e < N && in[e] && part[e] < 0 && green[e] == green[c]) { part[e] = part[c]; q.push_back(e); } }
                 size.push_back((int)q.size());
             }
-            std::vector<uint8_t> isEdge(N); double length = 0; std::vector<double> step;
+            std::vector<uint8_t> isEdge(N); double length = 0; std::vector<double> step; int wall = 0, lip = 0;
             for (size_t c = 0; c < N; ++c) if (in[c] && size[(size_t)part[c]] >= 16) for (ptrdiff_t d : { (ptrdiff_t)1, (ptrdiff_t)-1, (ptrdiff_t)W, -(ptrdiff_t)W }) {
                 const size_t e = c + d; if (e >= N || !in[e] || size[(size_t)part[e]] < 16 || green[c] == green[e]) continue;
                 // the upper edge: the green side lies higher, and the bare side lost something
                 const size_t g = green[c] ? c : e, r = green[c] ? e : c; if (old[g] < old[r] || (mean >= 0 && loss[r] < 0.07)) continue;
-                isEdge[c] = 1; if (green[c]) { length += 0.25; step.push_back(std::abs(loss[r] - loss[g])); }
+                isEdge[c] = 1; if (!green[c]) continue;
+                length += 0.25; if (mean < 0) continue;
+                double least = 1e9; for (int q = -4; q <= 4; ++q) for (int p = -4; p <= 4; ++p) if (const size_t o = r + (ptrdiff_t)q * W + p; p * p + q * q <= 21 && o < N) least = std::min(least, old[o] - loss[o]);
+                bool isLip = false; for (size_t o : { g, r }) { const int64_t X = std::lround((ox + (double)(o % W) * 0.25) * 2), Y = std::lround((oy + (double)(o / W) * 0.25) * 2); for (int q = -1; q <= 1; ++q) for (int p = -1; p <= 1; ++p) isLip = isLip || roofed(X + p, Y + q); }
+                const bool isWall = old[g] - loss[g] - least >= 2; wall += isWall; lip += isLip && !isWall;
+                if (!isWall && !isLip) step.push_back(std::abs(loss[r] - loss[g]));
             }
             std::vector<uint8_t> counted(size.size()); int flecks = 0;
             for (size_t c = 0; c < N; ++c) if (isEdge[c]) for (int q = -12; q <= 12; ++q) for (int p = -12; p <= 12; ++p) {
                 if (p * p + q * q > 144) continue; const size_t e = c + (ptrdiff_t)q * W + p;
                 if (e < N && in[e] && size[(size_t)part[e]] < 16 && !counted[(size_t)part[e]]) { counted[(size_t)part[e]] = 1; ++flecks; }
             }
-            const char* what = mean < 0 ? "before the cut" : mean ? "after, loss averaged over 2 m" : "after, as painted on 12-31";
-            printf("R3 %s line loose flecks (1 per 10 m of edge), %s: %d patches under 1 m2 by %.0f m of edge = %.1f per 10 m\n", name, what, flecks, length, length ? flecks * 10 / length : 0.0);
-            if (mean >= 0) printf("R3 %s line step in the ground at the edge (0.25 m), %s: middle %.2f, 95 %% %.2f, most %.2f m over %zu sides\n", name, what, Share(step, 0.5), Share(step, 0.95), Share(step, 1), step.size());
+            const char* what = mean < 0 ? "before the cut" : mean ? "after, loss averaged over 2 m" : "after, paint by the ground itself";
+            printf("R3 %s loose flecks (figures only, the line is dropped), %s: %d patches under 1 m2 by %.0f m of edge = %.1f per 10 m\n", name, what, flecks, length, length ? flecks * 10 / length : 0.0);
+            if (mean >= 0) printf("R3 %s %s in the ground at the edge (0.25 m), walls and roof lips left out, %s: middle %.2f, 95 %% %.2f, most %.2f m over %.0f m of edge, %d of %zu sides over: %s; left out %.0f m of %.0f (%.0f %%): walls %.0f m, lips %.0f m\n", name, mean ? "beside the line, step" : "line step", what, Share(step, 0.5), Share(step, 0.95), Share(step, 1), step.size() * 0.25, (int)std::count_if(step.begin(), step.end(), [](double v) { return v > 0.25; }), step.size(), step.empty() ? "nothing to read" : Share(step, 1) <= 0.25 ? "met" : "MISSED", (wall + lip) * 0.25, length, length ? (wall + lip) * 25 / length : 0.0, wall * 0.25, lip * 0.25);
         }
     }
 
-    // Stripes: all worn ground from the water up, every 0.1 m along the way; less its own mean over 2 m; lined up by that mean height over 10 m of river
+    // Stripes: all worn ground from the water up, every 0.1 m along the way, less the shape the rule asks for there (Asked), less the mean of that
+    // difference over 2 m; lined up by height over 10 m of river. Before the cut: the same ground less its own mean. A point more than one cell
+    // (0.5 m) off is fallen rock, scree or a roof and no stripe: left out, and how many is printed. Its test, on the 12-31 state: MISSED on the
+    // bend's left bank after the cut, met on it before; else the line is dropped and the pictures decide.
     for (int side = 0; side < 2; ++side) for (int q = 0; q < 2; ++q) {
-        std::vector<double> rms; std::string row;
+        std::vector<double> rms; std::string row; int64_t read = 0, off = 0;
         for (int from = rv.first; from + 9 <= rv.last; from += 10) {
             std::map<int64_t, std::pair<double, int>> bins; std::map<int64_t, std::set<int>> ways;
             for (int k = from; k < from + 10; ++k) {
                 const WallLook::Way w = wl.way(k, side); std::vector<double> a, z;
                 for (int c = 0; c <= 420; ++c) { a.push_back(WallLook::top(before, w, c * 0.2)); z.push_back(WallLook::top(after, w, c * 0.2)); }
-                const std::vector<double>& v = q ? z : a;
+                const std::vector<double> ask = q ? Asked(after, k, side, w, a) : std::vector<double>(a.size(), 0); std::vector<double> v = q ? z : a, h = v; for (size_t i = 0; i < v.size(); ++i) v[i] -= ask[i];
                 for (int c = 10; c + 10 < (int)v.size(); ++c) {
                     if (a[c] - z[c] <= 0.07 || z[c] < rv.line[k].level / 1000.0) continue;
-                    double m = 0; for (int i = -10; i <= 10; ++i) m += v[c + i] * (std::abs(i) == 10 ? 0.5 : 1); m /= 20;
-                    const int64_t at = (int64_t)std::floor(m * 10); bins[at].first += v[c] - m; ++bins[at].second; ways[at].insert(k);
+                    double m = 0; for (int i = -10; i <= 10; ++i) m += v[c + i] * (std::abs(i) == 10 ? 0.5 : 1); m /= 20; double at2 = 0; for (int i = -10; i <= 10; ++i) at2 += h[c + i] * (std::abs(i) == 10 ? 0.5 : 1); at2 /= 20;
+                    ++read; if (std::abs(v[c] - m) > 0.5) { ++off; continue; }
+                    const int64_t at = (int64_t)std::floor(at2 * 10); bins[at].first += v[c] - m; ++bins[at].second; ways[at].insert(k);
                 }
             }
             double sum = 0; int count = 0; for (const auto& [at, v] : bins) if (ways[at].size() >= 5) { const double r = v.first / v.second; sum += r * r; ++count; }
@@ -231,7 +243,7 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
             rms.push_back(std::sqrt(sum / count)); row += TextFormat(" %.3f", rms.back());
         }
         int over = 0; for (double v : rms) over += v > 0.03;
-        printf("R3 %s line stripes (0.03 m), %s bank, %s: %d of %zu stretches of 10 m over; middle %.3f, most %.3f m: %s; by stretch:%s\n", name, side ? "right" : "left", q ? "after the cut" : "the same ground before the cut", over, rms.size(), Share(rms, 0.5), Share(rms, 1), rms.empty() ? "nothing to read" : over ? "MISSED" : "met", row.c_str());
+        printf("R3 %s line stripes (0.03 m), %s bank, %s: %d of %zu stretches of 10 m over; middle %.3f, most %.3f m: %s; left out as fallen or roof %.0f %%; by stretch:%s\n", name, side ? "right" : "left", q ? "after the cut" : "the same ground before the cut", over, rms.size(), Share(rms, 0.5), Share(rms, 1), rms.empty() ? "nothing to read" : over ? "MISSED" : "met", read ? 100.0 * off / read : 0.0, row.c_str());
     }
 }
 

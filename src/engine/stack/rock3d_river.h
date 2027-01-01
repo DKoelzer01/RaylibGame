@@ -42,6 +42,10 @@ struct Set {
     int dry = 886;          // mm a round, before the weakness
     int bank = 6900;        // mm over 10 m: steeper is steep ground
     int fade = 5000;        // mm before the steep ground's upper end
+    // The river page's rule (terrain-a3-river.md), off by default: then every bit is the wall step's or set 1's
+    bool river = false;     // works only beside open places (Place::open), never on rock under the one level
+    int openOver = 1000;    // mm over flood: the highest contact that opens a bank
+    int openFade = 10;      // m of river from a closed place to full strength
 };
 
 // Rock codes: 0 air, 1..6 the stack's rocks + 1 (the file's numbers), 7 and 8 the weak sandstone and limestone members.
@@ -144,13 +148,14 @@ struct Place { // every metre of the river's middle line
     int64_t level = 0; // mm
     int32_t rate = 0;  // of 1024; > 0: against the bank right of the flow
     bool wet = true;
+    std::array<int32_t, 2> open{ 1024, 1024 }; // strength on the left and the right bank, of 1024 (the river page's s)
     int32_t factor(const Set& s, bool right) const { return std::clamp(1024 + (right ? rate : -rate), s.bLeast, s.bMost); }
     int64_t flood(const Set&) const { return level + depth * 2981 / 1000; } // 10^(3/5) - 1
     // mm a round before the weakness: K x (10 x flow x fall / width) x B
     int64_t attack(const Set& s, bool right) const {
         if (!wet) return 0;
         const int64_t p = area * fall / 1000 * s.flood * 5 / std::max<int64_t>(1, half) * s.K2 / 2 / 1000; // K P, mm (width = half dm / 5 m)
-        return std::min<int64_t>(s.cap, p * factor(s, right) / 1024);
+        return std::min<int64_t>(s.cap, p * factor(s, right) / 1024) * open[right] / 1024;
     }
 };
 
@@ -229,6 +234,19 @@ struct River {
             drop = top - footLevel;
         }
         return true;
+    }
+
+    // The fall's own attack at place k, `square` mm2 beside the line, before the cap. Along the river, with the river page's rule: none from 14 m below the foot
+    int64_t fallAt(const Set& s, int k, int64_t square) const {
+        const Place& t = line[(size_t)k]; if (foot < 0 || k < lip || k > foot + s.fallNone / 1000 || !t.wet) return 0;
+        auto fades = [&](int64_t d) -> int64_t { return d <= s.fallWhole ? 1024 : d >= s.fallNone ? 0 : (s.fallNone - d) * 1024 / (s.fallNone - s.fallWhole); };
+        const int64_t a = t.area * s.flood * 5 * s.fallShare / 1000 * s.K2 / 2 / std::max<int64_t>(1, t.half) * fades((int64_t)Isqrt((uint64_t)square)) / 1024;
+        return s.river ? a * fades((k - foot) * 1000ll) / 1024 : a;
+    }
+    // ... and at height v, mm a round: whole to a quarter of the drop over the foot, none from half of it
+    int64_t fallOver(const Set& s, int64_t whole0, int64_t v) const {
+        const int64_t up = v - footLevel, whole = drop / 4, none = drop / 2;
+        return !whole0 || up <= 0 || up >= none ? 0 : std::min<int64_t>(s.cap, up <= whole ? whole0 : whole0 * (none - up) / (none - whole));
     }
 
 private:

@@ -23,7 +23,7 @@ class Look {
 public:
     const Ground& gr; const River& rv; Set s; Rect all;
     std::map<std::array<int32_t, 3>, const Brick3*> at; std::vector<uint8_t> has; // columns of 4 m with a brick beside
-    int64_t zl = 0, zh = 0; int nx, ny; std::vector<int32_t> high, near; // near: the river line's metre, -1 beyond 45 m
+    int64_t zl = 0, zh = 0; int nx, ny; std::vector<int32_t> high, near, wet; // wet: the water that is drawn, if not the file's (OneWater); near: the river line's metre, -1 beyond 45 m
     Look(const Ground& g, const River& r, const Set& set, const Rect& a, const Built& b) : gr(g), rv(r), s(set), all(a), nx((int)(a.x1 - a.x0)), ny((int)(a.y1 - a.y0)) {
         high.resize((size_t)nx * ny); near.assign(high.size(), -1); has.assign(high.size() / 64, 0);
         for (const Brick3& q : b.bricks) {
@@ -35,7 +35,8 @@ public:
         for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
             const size_t c = (size_t)y * nx + x; high[c] = gr.height(all.x0 + x, all.y0 + y); least = std::min<int64_t>(least, high[c]);
             double best = 45.0 * 45.0;
-            for (int k = 0; k < (int)rv.line.size(); ++k) { const double dx = (rv.line[k].p.x - (all.x0 + x) * CELL) / 1000.0, dy = (rv.line[k].p.y - (all.y0 + y) * CELL) / 1000.0; if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; near[c] = k; } }
+            if (s.river) { int64_t least2 = 45000ll * 45000; for (int k = 0; k < (int)rv.line.size(); ++k) { const int64_t dx = rv.line[k].p.x - (all.x0 + x) * CELL, dy = rv.line[k].p.y - (all.y0 + y) * CELL; if (dx * dx + dy * dy < least2) { least2 = dx * dx + dy * dy; near[c] = k; } } } // ties as the rule decides them
+            else for (int k = 0; k < (int)rv.line.size(); ++k) { const double dx = (rv.line[k].p.x - (all.x0 + x) * CELL) / 1000.0, dy = (rv.line[k].p.y - (all.y0 + y) * CELL) / 1000.0; if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; near[c] = k; } }
             if (near[c] >= 0) most = std::max<int64_t>(most, rv.line[near[c]].level + 25000);
         }
         for (const Brick3& q : b.bricks) most = std::max<int64_t>(most, (q.z + 2) * 8ll * CELL);
@@ -47,6 +48,7 @@ public:
         if (has[(size_t)(c / nx / 8) * (nx / 8) + c % nx / 8]) if (auto it = at.find({ (int32_t)FloorDiv(X, 8), (int32_t)FloorDiv(Y, 8), (int32_t)FloorDiv(Z, 8) }); it != at.end()) return it->second->dist[(size_t)((Z & 7) << 6 | (Y & 7) << 3 | (X & 7))];
         return Quant(std::clamp<int64_t>(high[c] - Z * CELL, -CELL, CELL));
     }
+    int32_t level(int64_t X, int64_t Y) const { return wet.empty() || X < all.x0 || Y < all.y0 || X >= all.x1 || Y >= all.y1 ? gr.level(X * CELL, Y * CELL) : wet[col(X, Y)]; } // the water over a column, mm
     bool rock(int64_t X, int64_t Y, int64_t Z) const { return dist(X, Y, Z) > 0; }
     uint8_t code(int64_t X, int64_t Y, int64_t Z, bool* block = nullptr) const {
         if (auto it = at.find({ (int32_t)FloorDiv(X, 8), (int32_t)FloorDiv(Y, 8), (int32_t)FloorDiv(Z, 8) }); it != at.end()) if (const uint8_t v = it->second->rock[(size_t)((Z & 7) << 6 | (Y & 7) << 3 | (X & 7))]) { if (block) *block = true; return v; }
@@ -226,8 +228,9 @@ struct Eye { V3 at, to; double fov = 62; };
 
 class Rays {
 public:
-    const Look& l; V3 sun, pole; bool stripes = true; // the thin beds' paint; off where real steps are looked for
+    const Look& l; V3 sun, pole; const std::vector<float>* loss = nullptr; bool stripes = true; // the thin beds' paint; off where real steps are looked for
     Rays(const Look& look, const V3& light, const V3& poleAt) : l(look), sun(Unit(light)), pole(poleAt) {}
+    double lost(const V3& p) const { const int64_t X = std::lround(p[0] * 2), Y = std::lround(p[1] * 2); return p[2] < l.top(X, Y) - 0.6 ? 1 : (*loss)[l.col(X, Y)]; } // the loss averaged over 2 m (MeanLoss); under a roof never soil
     double ground(double x, double y) const { const double a = x * 2, b = y * 2; const int64_t i = (int64_t)std::floor(a), j = (int64_t)std::floor(b); const double u = a - i, v = b - j; return ((l.high[l.col(i, j)] * (1 - u) + l.high[l.col(i + 1, j)] * u) * (1 - v) + (l.high[l.col(i, j + 1)] * (1 - u) + l.high[l.col(i + 1, j + 1)] * u) * v) / 1000; }
     bool bricks(double x, double y) const { const size_t c = l.col((int64_t)std::lround(x * 2), (int64_t)std::lround(y * 2)); return l.has[(size_t)(c / l.nx / 8) * (l.nx / 8) + c % l.nx / 8]; }
     double rock(const V3& p) const { // m, > 0 inside, held in half a metre
@@ -251,7 +254,7 @@ public:
     }
     double water(const V3& o, const V3& d, double far) const { // where the ray meets the file's water, or -1
         if (d[2] >= -1e-4) return -1;
-        for (double t = 0; t < far; t += 0.5) { const V3 p = o + d * t; const int32_t w = l.gr.level((int64_t)(p[0] * 1000), (int64_t)(p[1] * 1000)); if (w != bakedfile::kNoLevel && p[2] <= w / 1000.0 + 0.02) return std::max(0.0, t + (w / 1000.0 - p[2]) / d[2]); }
+        for (double t = 0; t < far; t += 0.5) { const V3 p = o + d * t; const int32_t w = l.wet.empty() ? l.gr.level((int64_t)(p[0] * 1000), (int64_t)(p[1] * 1000)) : l.level(std::lround(p[0] * 2), std::lround(p[1] * 2)); if (w != bakedfile::kNoLevel && p[2] <= w / 1000.0 + 0.02) return std::max(0.0, t + (w / 1000.0 - p[2]) / d[2]); }
         return -1;
     }
     V3 normal(const V3& p) const { constexpr double e = 0.3; return Unit(V3{ rock({ p[0] - e, p[1], p[2] }) - rock({ p[0] + e, p[1], p[2] }), rock({ p[0], p[1] - e, p[2] }) - rock({ p[0], p[1] + e, p[2] }), rock({ p[0], p[1], p[2] - e }) - rock({ p[0], p[1], p[2] + e }) }); }
@@ -269,7 +272,7 @@ public:
             const double bed = !stripes ? 1 : 0.93 + 0.14 * (Hash32((uint64_t)FloorDiv((int64_t)(p[2] * 1000) - l.gr.column(X, Y).bed, 330)) >> 16) / 65536.0; // thin beds, paint only
             c = V3{ (double)q[0], (double)q[1], (double)q[2] } * bed;
             if (block) c = c * 0.9 + V3{ 26, 10, 0 };
-            else if (n[2] > 0.72 && std::abs(p[2] - ground(p[0], p[1])) < 0.2) c = { 112, 128, 74 }; // soil where the old surface stands and is under 44 degrees: paint only
+            else if (n[2] > 0.72 && (loss ? lost(p) : std::abs(p[2] - ground(p[0], p[1]))) < 0.2) c = { 112, 128, 74 }; // soil where the old surface stands and is under 44 degrees: paint only
             double light = std::max(0.0, Dot(n, sun)); if (light > 0 && hit(p + n * 0.15, sun, 60) >= 0) light = 0;
             const V3 a = Unit(Cross(n, std::abs(n[2]) < 0.9 ? V3{ 0, 0, 1 } : V3{ 1, 0, 0 })), b = Cross(n, a); double open = 0;
             for (int r = 0; r < 8; ++r) { const double u = r * 0.7853982 + 0.3, h = r & 1 ? 0.45 : 0.8, m = std::sqrt(1 - h * h); if (hit(p + n * 0.15, n * h + a * (m * std::cos(u)) + b * (m * std::sin(u)), 5) < 0) open += 0.125; }
@@ -296,7 +299,7 @@ inline Pic Section(const Look& l, int k, double side, double below, double above
     Pic p((int)(2 * side * PX), (int)((below + above) * PX));
     for (int y = 0; y < p.h; ++y) for (int x = 0; x < p.w; ++x) {
         const double q = (x + .5) / PX - side, z = w + above - (y + .5) / PX; const int64_t X = (int64_t)std::lround((t.p.x / 1000.0 + wx * q) * 2), Y = (int64_t)std::lround((t.p.y / 1000.0 + wy * q) * 2), Z = (int64_t)std::lround(z * 2);
-        const bool now = l.rock(X, Y, Z), then = Quant(std::clamp<int64_t>(l.high[l.col(X, Y)] - Z * CELL, -CELL, CELL)) > 0; bool block = false; const uint8_t c = now || then ? l.code(X, Y, Z, &block) : 0; const int32_t level = l.gr.level((int64_t)X * CELL, (int64_t)Y * CELL);
+        const bool now = l.rock(X, Y, Z), then = Quant(std::clamp<int64_t>(l.high[l.col(X, Y)] - Z * CELL, -CELL, CELL)) > 0; bool block = false; const uint8_t c = now || then ? l.code(X, Y, Z, &block) : 0; const int32_t level = l.level(X, Y);
         V3 v{ 236, 240, 244 };
         if (now) { v = { (double)kColour[c][0], (double)kColour[c][1], (double)kColour[c][2] }; if (block) v = v * 0.7 + V3{ 70, 20, 0 }; }
         else if (level != bakedfile::kNoLevel && z * 1000 <= level) v = { 120, 170, 210 };

@@ -17,6 +17,10 @@
 // scree is cell by cell and looks the eight ways blocks look. With it on, all rock that breaks is scree, in the river's rounds too
 // (point 5), so there are no joint blocks; scree cells are held as BLOCK cells. Scree has no limit on its way, so tiles agree only
 // while that way stays well under their halo: Counts::way says how far it went.
+//
+// The river page's rule (Set::river, off = nothing here differs): both attacks times the bank's strength, after the cap; no cell of a
+// closed place or under its own column's water level is ever taken, and the stored samples keep the old rock there; the worn floor ends at
+// the level or up to 1/16 m over it. Scree may still come to rest on a closed bank.
 #include <atomic>
 #include <map>
 #include <set>
@@ -67,7 +71,7 @@ public:
     }
 
 private:
-    struct Column { int32_t attack = 0, fallAttack = 0, water = INT32_MAX, flood = INT32_MIN, stays = 0, dry = 0, clears = INT32_MIN; bool cascade = false; }; // clears: what comes to rest up to here the river carries off (wall step)
+    struct Column { int32_t attack = 0, fallAttack = 0, water = INT32_MAX, flood = INT32_MIN, stays = 0, dry = 0, clears = INT32_MIN, open = 0; bool cascade = false; }; // clears: what comes to rest up to here the river carries off (wall step)
     const Ground& gr; const River& rv; const Set& s; const Rect in; Rect at{};
     int nx = 0, ny = 0, nz = 0; size_t area = 0; int64_t z0 = 0; // z0: height of level 0, cells
     std::vector<int32_t> high; std::vector<Column> col;
@@ -86,11 +90,13 @@ private:
     int32_t attackAt(const Column& c, int z) const {
         const int64_t v = mm(z);
         int64_t a = v > c.water && v <= c.flood ? c.attack : 0;
-        if (c.fallAttack && v > c.water && v > rv.footLevel) {
-            const int64_t up = v - rv.footLevel, whole = rv.drop / 4, none = rv.drop / 2;
-            if (up < none) a = std::max(a, std::min<int64_t>(s.cap, up <= whole ? c.fallAttack : c.fallAttack * (none - up) / (none - whole)));
-        }
+        if (v > c.water) a = std::max(a, rv.fallOver(s, c.fallAttack, v) * c.open / 1024);
         return (int32_t)a;
+    }
+
+    bool may(size_t cell3) const { // with the river page's rule: rock of an open place, over its own water level
+        if (!s.river) return true;
+        const Column& c = col[cell3 % area]; return c.open && mm((int)(cell3 / area)) > c.water;
     }
 
     bool columns() {
@@ -108,17 +114,15 @@ private:
             if (s.wall && k >= 0 && best <= reach) o.clears = (int32_t)rv.line[k].flood(s);
             if (k < from || k > to) continue;
             const Place& t = rv.line[k];
-            const int32_t own = gr.level(p.x, p.y); // nothing goes from under the stored level
-            o.water = (int32_t)std::max<int64_t>(t.level, own == bakedfile::kNoLevel ? INT32_MIN : own);
-            if (s.wall && (o.dry = dryAt(t.p, p, best))) { any = true; most = std::max<int64_t>(most, high[c] + 2 * CELL); }
-            if (best > reach) continue;
+            const int32_t own = s.river ? bakedfile::kNoLevel : gr.level(p.x, p.y); // nothing goes from under the stored level; the river page's rule has one level
             const bool right = t.ux * (p.y - t.p.y) - t.uy * (p.x - t.p.x) < 0;
+            o.water = (int32_t)std::max<int64_t>(t.level, own == bakedfile::kNoLevel ? INT32_MIN : own); o.open = t.open[right];
+            if (s.wall && o.open && (o.dry = (int32_t)((int64_t)dryAt(t.p, p, best) * o.open / 1024))) { any = true; most = std::max<int64_t>(most, high[c] + 2 * CELL); }
+            if (best > reach) continue;
             o.attack = (int32_t)t.attack(s, right); o.flood = (int32_t)t.flood(s);
             o.stays = (int32_t)(t.depth * 3981 / 1000 * t.fall / 1000 / s.shields); o.cascade = t.fall >= s.cascade;
             if (rv.foot >= 0 && k >= rv.lip && k <= rv.foot + s.fallNone / 1000) {
-                const int64_t d = (int64_t)Isqrt((uint64_t)best), side = d <= s.fallWhole ? 1024 : d >= s.fallNone ? 0 : (s.fallNone - d) * 1024 / (s.fallNone - s.fallWhole);
-                o.cascade = true;
-                if (t.wet) o.fallAttack = (int32_t)(t.area * s.flood * 5 * s.fallShare / 1000 * s.K2 / 2 / std::max<int64_t>(1, t.half) * side / 1024);
+                o.cascade = true; if (o.open) o.fallAttack = (int32_t)rv.fallAt(s, k, best);
             }
             any = any || o.attack || o.fallAttack; most = std::max(most, std::max<int64_t>(o.flood, o.fallAttack ? rv.footLevel + rv.drop / 2 : INT64_MIN));
         }
@@ -172,7 +176,7 @@ private:
             if (dryStep ? !col[c2].dry : !col[c2].attack && !col[c2].fallAttack) continue;
             if (cell[c]) continue; // from the air's side: its column says how hard the water works
             const int32_t a = !dryStep ? attackAt(col[c2], z) : mm(z) > col[c2].water ? col[c2].dry : 0;
-            if (a) for (int d = 0; d < 4; ++d) { const size_t o = c - (ptrdiff_t)dy[d] * nx - dx[d]; if (cell[o] && !(cell[o] & BLOCK)) now.push_back({ o, a, (int8_t)d }); }
+            if (a) for (int d = 0; d < 4; ++d) { const size_t o = c - (ptrdiff_t)dy[d] * nx - dx[d]; if (cell[o] && !(cell[o] & BLOCK) && may(o)) now.push_back({ o, a, (int8_t)d }); }
         }
         while (!now.empty()) {
             std::sort(now.begin(), now.end(), [](const Offer& a, const Offer& b) { return a.c != b.c ? a.c < b.c : a.a != b.a ? a.a > b.a : a.dir < b.dir; });
@@ -190,7 +194,7 @@ private:
                 const int x2 = x - dx[o.dir], y2 = y - dy[o.dir];
                 if (left <= 0 || x2 < 0 || y2 < 0 || x2 >= nx || y2 >= ny) continue;
                 const size_t b = id(x2, y2, z);
-                if (cell[b] && !(cell[b] & BLOCK)) next.push_back({ b, (int32_t)left, o.dir });
+                if (cell[b] && !(cell[b] & BLOCK) && may(b)) next.push_back({ b, (int32_t)left, o.dir });
             }
             std::sort(done.begin(), done.end()); now.swap(next);
         }
@@ -345,6 +349,27 @@ private:
         }
     }
 
+    // The river page's rule on one stored sample, at height Z (cells): no loss beside a closed place or under the water; the two samples round
+    // the level hold the worn floor, at the level or up to 1/16 m over it.
+    int8_t kept(size_t c2, int64_t Z, const std::vector<int16_t>& move) const {
+        const Column& c = col[c2];
+        auto own = [&](int64_t h) { return std::clamp<int64_t>(high[c2] - h * CELL, -CELL, CELL); };
+        auto now = [&](int64_t h) { const int64_t z = h - z0; return Quant(own(h) + (z >= 0 && z < nz ? FloorDiv(move[(size_t)z * area + c2], 32) : 0)); };
+        const int8_t v = now(Z), was = Quant(own(Z));
+        if (!c.open || c.water == INT32_MAX) return std::max(v, was);
+        const int64_t L = FloorDiv(c.water, CELL); // the last sample at or under the level
+        if (Z < L) return std::max(v, was);
+        if (Z > L + 1) return v;
+        int a = std::max(now(L), Quant(own(L))), b = now(L + 1); const int oa = Quant(own(L)), ob = Quant(own(L + 1)), up = (int)(((c.water - L * CELL) * 2 + 124) / 125);
+        int ta = std::max(1, up), tb = ta - 8; if (ta > 7) { ta = 7; tb = 0; }
+        auto under = [](int p, int q, int r, int t) { return p * (r - t) < r * (p - q); }; // where the surface runs, p/(p-q) against r/(r-t)
+        if (oa <= 0) { ta = oa; tb = ob; } // the old ground lies under this sample: nothing of it goes
+        else if (ob <= 0 && under(oa, ob, ta, tb)) { ta = oa; tb = ob; } // the old ground ends under the floor's height
+        const int64_t z = L + 1 - z0; const bool cut = z >= 0 && z < nz && z < g0[c2] && !cell[(size_t)z * area + c2];
+        if (cut || a <= 0 || (b <= 0 && under(a, b, ta, tb))) { if (cut || ta > 0) { a = ta; b = tb; } else { a = std::max(a, ta); b = std::max(b, tb); } }
+        return (int8_t)(Z == L ? a : b);
+    }
+
     bool mine(int x, int y) const { return at.x0 + x >= in.x0 && at.x0 + x < in.x1 && at.y0 + y >= in.y0 && at.y0 + y < in.y1; }
 
     // The bricks: the ground's own distance (up and down), moved by how much fuller or emptier the cells round a sample have
@@ -363,7 +388,7 @@ private:
         std::map<std::array<int64_t, 3>, Brick3> made;
         for (int z = 0; z < nz; ++z) for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
             const size_t c = id(x, y, z);
-            if (!move[c] || !mine(x, y)) continue;
+            if ((!move[c] && !(s.river && ((z + 1 < nz && move[c + area]) || (z && move[c - area])))) || !mine(x, y)) continue;
             const int64_t X = at.x0 + x, Y = at.y0 + y, Z = z0 + z; const std::array<int64_t, 3> k{ FloorDiv(Z, 8), FloorDiv(Y, 8), FloorDiv(X, 8) };
             if (made.count(k)) continue;
             Brick3 b{ (int32_t)k[2], (int32_t)k[1], (int32_t)k[0], {}, {} }; bool differs = false;
@@ -372,6 +397,7 @@ private:
                 const int64_t own = std::clamp<int64_t>(high[(size_t)(by * nx + bx)] - (k[0] * 8 + (q >> 6)) * CELL, -CELL, CELL);
                 const size_t e = bz >= 0 && bz < nz ? id((int)bx, (int)by, (int)bz) : SIZE_MAX;
                 b.dist[(size_t)q] = Quant(own + (e == SIZE_MAX ? 0 : FloorDiv(move[e], 32)));
+                if (s.river) b.dist[(size_t)q] = kept((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move);
                 if (e != SIZE_MAX && cell[e] & BLOCK) b.rock[(size_t)q] = cell[e] & 15;
                 differs = differs || b.dist[(size_t)q] != Quant(own) || b.rock[(size_t)q];
             }
