@@ -3524,9 +3524,12 @@ Fluid::SurfaceBlendState Fluid::SurfaceBlend() {
     return s;
 }
 
+static const std::vector<Fluid::SurfaceTile>* gSurfaceTilesTest = nullptr; // tests only (SetSurfaceTilesForTest)
+void Fluid::SetSurfaceTilesForTest(const std::vector<SurfaceTile>* tiles) { gSurfaceTilesTest = tiles; }
 // No lock: the buffer and the draw list change only in TilesSync and TilesReset, on the main thread like the caller.
 Fluid::SurfaceTiles Fluid::GetSurfaceTiles() {
     SurfaceTiles s;
+    if (gSurfaceTilesTest) { s.buffer = 1; s.capacity = 1; s.tiles = gSurfaceTilesTest; return s; }
     if (!SurfaceDrawOn()) return s;
     s.buffer = T.bufTiles > 0 ? FluidTileBuffer::Id() : 0u; s.capacity = T.bufTiles; s.tiles = &T.draw;
     return s;

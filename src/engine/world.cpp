@@ -1027,9 +1027,10 @@ bool Planetoid::hasWaterToDraw(const RenderContext& ctx) const {
     if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return false;
     if (s0surface::WillDraw(*this, ctx)) return true;
     if (ctx.waterSurfaceShader && ctx.waterSurfaceShader->id) {
-        // WaterHF::Prepare's range/frustum checks are not re-run: over-report.
+        // WaterHF::Prepare's range/frustum checks are not re-run: over-report. Only this body's tiles draw here.
         const Fluid::SurfaceTiles tiles = Fluid::GetSurfaceTiles();
-        if (tiles.buffer && tiles.tiles && !tiles.tiles->empty()) return true;
+        if (tiles.buffer && tiles.tiles)
+            for (const Fluid::SurfaceTile& t : *tiles.tiles) if (t.body == id) return true;
     }
     for (const Chunk* ch : drawList)
         if (ch->waterMesh.vaoId != 0 && !ch->fadeOut) return true;
@@ -5158,5 +5159,32 @@ TEST(WaterToDraw, S0SpotComingIntoView) {
     s0spot::Reset();
     EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "the spot gone: nothing to draw again";
     env(envWas.empty() ? nullptr : envWas.c_str());
+}
+
+TEST(WaterToDraw, SurfaceTilesArePerBody) {
+    auto b = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    b->isActive = true;
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    chunks.push_back(std::make_unique<Chunk>()); // waterMesh.vaoId stays 0: only the tile branch can answer true
+    b->drawList.push_back(chunks.back().get());
+    Material wm{};
+    wm.shader.id = 1;
+    Shader sh{};
+    sh.id = 1;
+    RenderContext ctx{};
+    ctx.waterMaterial = &wm;
+    ctx.waterSurfaceShader = &sh;
+    Fluid::SetSurfaceTilesForTest(nullptr);
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "no tiles: nothing to draw";
+    std::vector<Fluid::SurfaceTile> tiles;
+    tiles.push_back(Fluid::SurfaceTile{});
+    tiles.back().body = b->id + 1;
+    Fluid::SetSurfaceTilesForTest(&tiles);
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "another body's tile does not draw on this body";
+    tiles.back().body = b->id;
+    EXPECT_TRUE(b->hasWaterToDraw(ctx)) << "a non-empty tile of this body draws";
+    tiles.clear();
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "an empty tile list draws nothing";
+    Fluid::SetSurfaceTilesForTest(nullptr);
 }
 #endif
