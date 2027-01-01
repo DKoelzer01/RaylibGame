@@ -60,6 +60,26 @@ inline void OpenBanks(const Ground& gr, const River& rv, const char* name) {
         for (int k = rv.first; k <= rv.last; ++k) { const Place& t = rv.line[k]; const int64_t c = LowestContact(gr, t, side, t.level, 300); for (int more = 0; more <= 2; ++more) n2[more] += c != INT64_MAX && c <= t.level + t.depth * 2981 / 1000 + more * 1000; }
         printf("R3 %s open if the weak beds counted as hard (NOT the page's rule), stored level, %s bank: flood %d, +1 m %d, +2 m %d of %d m\n", name, side ? "right" : "left", n2[0], n2[1], n2[2], n);
     }
+    // why the 12-31 run's ledge measure counts more: it takes the soft cell where the ground first passes one half metre and the hard
+    // cell where it first passes the next one, two columns; the page's rule asks for both in one
+    for (int side = 0; side < 2; ++side) {
+        const double dx = 0; (void)dx; int cand = 0, oneColumn = 0, shown = 0;
+        for (int k = rv.first; k <= rv.last; ++k) {
+            const Place& t = rv.line[k]; const double wx = (side ? t.uy : -t.uy) / 1024.0, wy = (side ? -t.ux : t.ux) / 1024.0;
+            auto at = [&](double q) { return std::pair<int64_t, int64_t>{ std::lround((t.p.x / 1000.0 + wx * q) * 2), std::lround((t.p.y / 1000.0 + wy * q) * 2) }; };
+            auto face = [&](int64_t Z) { for (double q = 0; q < 40; q += 0.1) { const auto [X, Y] = at(q); if (gr.height(X, Y) > Z * CELL) return q; } return -1.0; };
+            for (int64_t Z = FloorDiv(t.level, CELL) + 1; Z * CELL <= t.level + t.depth * 2981 / 1000; ++Z) {
+                const double a = face(Z), h = face(Z + 1); if (a < 0 || h < 0) continue;
+                const auto [X, Y] = at(a + 0.5); const auto [U, V] = at(h + 0.5); const auto low = gr.column(X, Y), up = gr.column(U, V);
+                if (gr.code(low, Z * CELL) != SHALE || gr.code(up, (Z + 1) * CELL) == SHALE) continue;
+                const bool own = (gr.code(low, (Z + 1) * CELL) != SHALE) || (gr.code(up, Z * CELL) == SHALE);
+                ++cand; oneColumn += own;
+                if (!own && shown++ < 4) printf("R3 %s two columns, %s bank, metre %d, %.1f m up: soft column %.1f m out (sequence %d) %s under %s; hard column %.1f m out (sequence %d) %s under %s\n", name, side ? "right" : "left", k - rv.first, Z / 2.0, a + 0.5, low.seq, kCodeName[gr.code(low, Z * CELL)], kCodeName[gr.code(low, (Z + 1) * CELL)], h + 0.5, up.seq, kCodeName[gr.code(up, Z * CELL)], kCodeName[gr.code(up, (Z + 1) * CELL)]);
+                break;
+            }
+        }
+        printf("R3 %s ledge measure's way of looking, %s bank: %d m with soft and harder rock found, %d of them with both in one of the two columns\n", name, side ? "right" : "left", cand, oneColumn);
+    }
     for (int k : { 64 }) if (rv.first + k <= rv.last) { // one place, for the export's level: what is drawn at the middle line against the depth the flow asks
         const Place& t = rv.line[rv.first + k]; const int32_t own = gr.level(t.p.x, t.p.y); const double g = gr.height(std::lround(t.p.x / 500.0), std::lround(t.p.y / 500.0)) / 1000.0;
         double low = g; for (int q = -12; q <= 12; ++q) low = std::min(low, gr.height(std::lround((t.p.x - t.uy * q * 500 / 1024) / 500.0), std::lround((t.p.y + t.ux * q * 500 / 1024) / 500.0)) / 1000.0);

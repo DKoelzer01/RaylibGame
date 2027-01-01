@@ -234,7 +234,8 @@ TEST(Rock3d, Site) {
     }
     if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, (rv.footLevel + rv.drop) / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
     if (mode == "b") return;
-    if (mode == "counts") { OpenBanks(gr, rv, site->name); }
+    if (mode == "counts" || mode == "open") { OpenBanks(gr, rv, site->name); }
+    if (mode == "open") return;
     if (mode == "ground") {
         for (int past : { 0, s.runout }) { const Steep g = SteepGround(gr, rv, s, rv.first - past, rv.last + past); printf("R3 %s steep ground beside %d m of river: %.0f m2 worked, ends %.1f m from the middle line at most; %.0f m2 left out, it begins past 40 m (%.1f to %.1f m)\n", site->name, rv.last - rv.first + 2 * past, g.kept, g.end, g.left, g.left ? g.nearest : 0, g.furthest); }
         return;
