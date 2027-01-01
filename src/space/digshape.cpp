@@ -8,7 +8,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kLayerMetres = 0.5; // depth layer thickness, and max tile arc length
-constexpr double kShellMetres = 0.25; // box centre sits half a layer above the surface
 
 // Face frame: U x V = N for every face, so V is always the "up" tangent of a
 // face-centre aim and the six faces tile the sphere without overlap.
@@ -28,10 +27,10 @@ DVec3 Cross(const DVec3& a, const DVec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-// Point on the shell radius + 0.25 m at face-local angles (a along U, b along V).
-DVec3 CornerPoint(double radius, uint8_t face, double a, double b) {
+// Point on the shell at shellRadius (the layer centre) at face-local angles.
+DVec3 CornerPoint(double shellRadius, uint8_t face, double a, double b) {
     const DVec3 d = ToD(kNormal[face]) + ToD(kAxisU[face]) * std::tan(a) + ToD(kAxisV[face]) * std::tan(b);
-    return Normalize(d) * (radius + kShellMetres);
+    return Normalize(d) * shellRadius;
 }
 
 } // namespace
@@ -65,7 +64,7 @@ Id AimToId(double radius, const DVec3& aim, int size) {
         id.i = std::min(id.i & ~1u, (uint32_t)(n - 2));
         id.j = std::min(id.j & ~1u, (uint32_t)(n - 2));
     }
-    id.depth = std::max(0, (int)std::floor((aim.length() - radius) / kLayerMetres));
+    id.depth = (int)std::floor((aim.length() - radius) / kLayerMetres); // signed
     return id;
 }
 
@@ -79,22 +78,23 @@ Box BoxFromId(double radius, const Id& id) {
     const double midA = 0.5 * (a0 + a1);
     const double midB = 0.5 * (b0 + b1);
 
-    const DVec3 c00 = CornerPoint(radius, id.face, a0, b0);
-    const DVec3 c01 = CornerPoint(radius, id.face, a0, b1);
-    const DVec3 c10 = CornerPoint(radius, id.face, a1, b0);
-    const DVec3 c11 = CornerPoint(radius, id.face, a1, b1);
+    const double layerCentre = radius + (id.depth + 0.5) * kLayerMetres;
+    const double layerTop = radius + (id.depth + 1) * kLayerMetres;
+    const DVec3 c00 = CornerPoint(layerCentre, id.face, a0, b0);
+    const DVec3 c01 = CornerPoint(layerCentre, id.face, a0, b1);
+    const DVec3 c10 = CornerPoint(layerCentre, id.face, a1, b0);
+    const DVec3 c11 = CornerPoint(layerCentre, id.face, a1, b1);
     DVec3 centre = (c00 + c01 + c10 + c11) * 0.25;
 
-    const DVec3 uDir = Normalize(CornerPoint(radius, id.face, a1, midB) -
-                                 CornerPoint(radius, id.face, a0, midB));
+    const DVec3 uDir = Normalize(CornerPoint(layerCentre, id.face, a1, midB) -
+                                 CornerPoint(layerCentre, id.face, a0, midB));
     // Orthogonalise the V edge against U so the box is a true square, not a parallelogram.
-    const DVec3 vRaw = CornerPoint(radius, id.face, midA, b1) - CornerPoint(radius, id.face, midA, b0);
+    const DVec3 vRaw = CornerPoint(layerCentre, id.face, midA, b1) - CornerPoint(layerCentre, id.face, midA, b0);
     const DVec3 vDir = Normalize(vRaw - uDir * Dot(vRaw, uDir));
 
-    // Corner average lies inside the shell sphere by the chord sag; lift the
-    // centre along axisUp onto radius + 0.25 m so the top reaches radius + 0.5 m.
+    // Lift the centre along axisUp onto the layer centre so the top reaches layerTop.
     const DVec3 upDir = Normalize(Cross(uDir, vDir));
-    centre += upDir * ((radius + kShellMetres) - Dot(centre, upDir));
+    centre += upDir * (layerCentre - Dot(centre, upDir));
 
     Box box;
     box.centre = centre;
@@ -108,12 +108,11 @@ Box BoxFromId(double radius, const Id& id) {
         const DVec3 d = *c - centre;
         h = std::max(h, std::max(std::abs(Dot(d, uDir)), std::abs(Dot(d, vDir))));
     }
-    // Tangential offsets grow with radius, so scale the shell-corner extent
-    // to the top face (radius + 0.5 m) or aims near the top edge fall outside.
-    h *= (radius + 2.0 * kShellMetres) / (radius + kShellMetres);
+    // Scale the layer-centre extent to the layer's top face.
+    h *= layerTop / layerCentre;
     box.halfU = h;
     box.halfV = h;
-    box.halfUp = kShellMetres;
+    box.halfUp = 0.5 * kLayerMetres; // half a layer: centre to layerTop
     return box;
 }
 
@@ -294,21 +293,17 @@ TEST(DigShape, AimToIdDepthFollowsHalfMetreSlabs) {
         EXPECT_EQ(digshape::AimToId(100.0, DVec3(100.0 + h, 1.0, 0.0), 1).depth,
                   (int)std::floor(h / 0.5)) << "h=" << h;
     }
-    EXPECT_EQ(digshape::AimToId(100.0, DVec3(99.8, 1, 0), 1).depth, 0); // clamped: aim inside surface
+    EXPECT_EQ(digshape::AimToId(100.0, DVec3(99.8, 1, 0), 1).depth, -1); // signed: below the surface
 }
 
-TEST(DigShape, BoxTopReachesAimUpToHalfMetre) {
-    // Box top sits at radius + 0.5 m in axisUp, so aims up to 0.5 m above the
-    // surface are contained; beyond that a lip is left.
-    for (const double h : {0.1, 0.4}) {
-        const DVec3 aim(100.0 + h, 0, 0);
-        EXPECT_TRUE(digshape::Contains(digshape::BoxFromId(100.0, digshape::AimToId(100.0, aim, 1)), aim, 1e-4))
-            << "h=" << h;
+TEST(DigShape, BoxContainsAimAtEveryDepthLayer) {
+    for (const double h : {-2.3, -1.2, -0.6, -0.2, 0.1, 0.4, 0.5, 0.6, 1.2, 2.3}) {
+        const DVec3 aim(100.0 + h, 1.0, 0.0);
+        const digshape::Id id = digshape::AimToId(100.0, aim, 1);
+        EXPECT_EQ(id.depth, (int)std::floor((aim.length() - 100.0) / 0.5)) << "h=" << h;
+        EXPECT_TRUE(digshape::Contains(digshape::BoxFromId(100.0, id), aim, 1e-4))
+            << "h=" << h << " depth=" << id.depth;
     }
-    const DVec3 aim(100.6, 0, 0);
-    const digshape::Id id = digshape::AimToId(100.0, aim, 1);
-    EXPECT_EQ(id.depth, 1);
-    EXPECT_FALSE(digshape::Contains(digshape::BoxFromId(100.0, id), aim, 1e-4));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
