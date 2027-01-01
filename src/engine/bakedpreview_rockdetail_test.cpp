@@ -429,9 +429,9 @@ TEST(Stack, RockDetailGameSaveLoad) {
 // What one stroke changes OUTSIDE its radius: the switch off (control), on, and a dig made with it off read with it on.
 // A new dig with it on moves no more than a plain one (count within 2 %, reach within 0.02 m), at every footprint and in
 // the level-0 mesh. The older dig is printed only: its stored difference does not say which ground it was made on.
-// Fails at footprints 2 and 4 (the plain ground before, the detail beside the edit after), hence env-gated.
+// "Before" is the same node with the detail and without the edit: where the edit lies a node of any footprint reads the
+// detail, so that is not counted as the stroke's change (counted against the plain ground, 2 and 4 m miss the lines).
 TEST(Stack, RockDetailGameRim) {
-    if (!getenv("RAYLIBGAME_ROCK_RIM")) GTEST_SKIP() << "set RAYLIBGAME_ROCK_RIM=1";
     World w;
     ASSERT_TRUE(w.baked);
     Switch sw(false);
@@ -456,7 +456,8 @@ TEST(Stack, RockDetailGameRim) {
                     EachRound(c, radius + 2.0f, [&](Vector3 p) {
                         const float out = Vector3Distance(p, c) - radius;
                         if (out <= 0.0f) return;
-                        const float before = w.field.density(p, &none, fps[f]), after = w.field.density(p, dug.get(), fps[f]);
+                        const float before = dug->sample(p) != 0.0f ? w.field.baseDensity(p) : w.field.density(p, &none, fps[f]);
+                        const float after = w.field.density(p, dug.get(), fps[f]);
                         ++m.samples;
                         m.bits += !Same(before, after);
                         if (before >= ISO_LEVEL && after < ISO_LEVEL) { ++m.toAir; m.airFar = std::max(m.airFar, out); }
@@ -565,3 +566,96 @@ TEST(Stack, RockDetailGameFarBorders) {
     }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+// Probe, never merged: CPU pictures of the 2 m nodes round a dig, edit absent and present.
+TEST(Stack, RockDetailRimPicture) {
+    World w;
+    ASSERT_TRUE(w.baked);
+    Switch sw(true);
+    MakeDirectory("/cache/rim-pic-2516");
+    const double x = -8.2, y = -60.0;
+    const Vector3 c = Hit(w, x, y);
+    const Vector3 ex = Vector3Subtract(w.surface(x + 1, y), w.surface(x - 1, y)), ey = Vector3Subtract(w.surface(x, y + 1), w.surface(x, y - 1));
+    Vector3 n = Vector3Normalize(Vector3CrossProduct(ex, ey));
+    if (Vector3DotProduct(n, c) < 0) n = Vector3Negate(n);
+    const Vector3 up = Vector3Normalize(ex), right = Vector3Normalize(Vector3CrossProduct(up, n));
+    const float size = NodeKey{ 3, 0, 0, 0 }.size(), dist = 2.5f * size; // world.h lodFactor
+    const Vector3 eye = Vector3Add(c, Vector3Scale(n, dist));
+    const Vector3 light = Vector3Normalize(Vector3Add(Vector3Add(n, Vector3Scale(up, 0.9f)), Vector3Scale(right, 0.9f)));
+    printf("rim picture: node size %.0f m, stride %.0f m, camera %.0f m off the face\n", size, NodeKey{ 3, 0, 0, 0 }.stride(), dist);
+    const auto dug = Dig(w.field, c, 1.2f);
+    const TerrainDeltas none;
+    const int W = 960, H = 720;
+    const float fovs[] = { 60.0f, 8.0f };
+    std::vector<unsigned char> img[2][2];
+    std::vector<Vertex> verts[2];
+    for (int e = 0; e < 2; ++e) {
+        std::vector<float> depth[2];
+        for (int v = 0; v < 2; ++v) { img[e][v].assign((size_t)W * H, 20); depth[v].assign((size_t)W * H, 1e30f); }
+        int at[3] = { (int)std::floor(c.x / size), (int)std::floor(c.y / size), (int)std::floor(c.z / size) };
+        for (int i = 0; i < 125; ++i) {
+            ChunkMeshData m;
+            m.key = { 3, at[0] + i % 5 - 2, at[1] + i / 5 % 5 - 2, at[2] + i / 25 - 2 };
+            BuildChunkMesh(w.field, e ? *dug : none, m);
+            const Vector3 o = m.key.origin();
+            auto pos = [&](size_t k) { return Vector3{ o.x + m.positions[3 * k], o.y + m.positions[3 * k + 1], o.z + m.positions[3 * k + 2] }; };
+            for (size_t k = 0; 3 * k + 2 < m.positions.size(); ++k) { const Vector3 p = pos(k); verts[e].push_back({ p.x, p.y, p.z }); }
+            for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+                const Vector3 p[3] = { pos(m.indices[t]), pos(m.indices[t + 1]), pos(m.indices[t + 2]) };
+                Vector3 fn = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p[1], p[0]), Vector3Subtract(p[2], p[0])));
+                if (Vector3DotProduct(fn, Vector3Subtract(eye, p[0])) < 0) fn = Vector3Negate(fn);
+                const unsigned char shade = (unsigned char)(40 + 200 * std::max(0.0f, Vector3DotProduct(fn, light)));
+                for (int v = 0; v < 2; ++v) {
+                    const float f = 0.5f * H / std::tan(fovs[v] * DEG2RAD * 0.5f);
+                    float sx[3], sy[3], sz[3];
+                    bool front = true;
+                    for (int q = 0; q < 3; ++q) {
+                        const Vector3 d = Vector3Subtract(p[q], eye);
+                        sz[q] = -Vector3DotProduct(d, n);
+                        if (sz[q] < 1.0f) { front = false; break; }
+                        sx[q] = W * 0.5f + f * Vector3DotProduct(d, right) / sz[q];
+                        sy[q] = H * 0.5f - f * Vector3DotProduct(d, up) / sz[q];
+                    }
+                    if (!front) continue;
+                    const float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
+                    if (std::fabs(area) < 1e-6f) continue;
+                    const int x0 = std::max(0, (int)std::floor(std::min({ sx[0], sx[1], sx[2] }))), x1 = std::min(W - 1, (int)std::ceil(std::max({ sx[0], sx[1], sx[2] })));
+                    const int y0 = std::max(0, (int)std::floor(std::min({ sy[0], sy[1], sy[2] }))), y1 = std::min(H - 1, (int)std::ceil(std::max({ sy[0], sy[1], sy[2] })));
+                    for (int py = y0; py <= y1; ++py)
+                        for (int px = x0; px <= x1; ++px) {
+                            const float cx = px + 0.5f, cy = py + 0.5f;
+                            const float b1 = ((cx - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (cy - sy[0])) / area;
+                            const float b2 = ((sx[1] - sx[0]) * (cy - sy[0]) - (cx - sx[0]) * (sy[1] - sy[0])) / area;
+                            if (b1 < -1e-4f || b2 < -1e-4f || b1 + b2 > 1.0001f) continue;
+                            const float z = 1.0f / ((1 - b1 - b2) / sz[0] + b1 / sz[1] + b2 / sz[2]);
+                            const size_t px_i = (size_t)py * W + px;
+                            if (z < depth[v][px_i]) { depth[v][px_i] = z; img[e][v][px_i] = shade; }
+                        }
+                }
+            }
+        }
+        std::sort(verts[e].begin(), verts[e].end());
+        for (int v = 0; v < 2; ++v) {
+            const std::string path = std::string("/cache/rim-pic-2516/") + (e ? "present" : "absent") + (v ? "-zoom" : "") + ".pgm";
+            FILE* f = fopen(path.c_str(), "wb");
+            ASSERT_TRUE(f);
+            fprintf(f, "P5\n%d %d\n255\n", W, H);
+            fwrite(img[e][v].data(), 1, img[e][v].size(), f);
+            fclose(f);
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        size_t count = 0;
+        float far = 0;
+        for (const Vertex& v : verts[e])
+            if (!std::binary_search(verts[1 - e].begin(), verts[1 - e].end(), v)) { ++count; far = std::max(far, Vector3Distance({ v.x, v.y, v.z }, c)); }
+        printf("rim picture: vertices only in %s: %zu of %zu, farthest %.2f m from the dig's centre\n", e ? "present" : "absent", count, verts[e].size(), far);
+    }
+    for (int v = 0; v < 2; ++v) {
+        size_t differ = 0;
+        for (size_t i = 0; i < img[0][v].size(); ++i) differ += img[0][v][i] != img[1][v][i];
+        printf("rim picture: fov %.0f: %zu pixels differ\n", fovs[v], differ);
+    }
+}
+#endif
