@@ -551,6 +551,7 @@ namespace {
         EndShaderMode();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
+        if (vao) SceneTarget_HoldCoverage(true); // what onDraw3D draws after this is opaque: its alpha is not coverage
     }
 }
 

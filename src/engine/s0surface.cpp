@@ -13,6 +13,7 @@
 #include "voxel.h"
 #include "world.h"
 
+#include "external/glad.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -1934,6 +1935,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
+    // (#6033) The water stencil (scene.cpp) keeps the first water drawn on a pixel. Over a step that can be the pool below,
+    // emitted before the lip's water in the same tile or an earlier one: the lip was then missing from above, a panel with
+    // ruled edges onto the pool. One height surface needs no claim among its own tiles: depth decides. Trial only for now.
+    const bool byDepth = fallstrands::TrialOn() && glad_glStencilFunc;
+    if (byDepth) glad_glStencilFunc(GL_ALWAYS, 0, 0xFF); // still counted, so that other water stays off it
     for (; next < order.size() && order[next].first <= d2; ++next) {
         const size_t k = (size_t)order[next].second;
         const ::Mesh& mesh = isWindow ? gScreen.tiles[k].gpu.mesh : gMesh;
@@ -1955,6 +1961,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
+    if (byDepth) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // as BeginWaterStencil has it
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
 

@@ -107,6 +107,10 @@ float trialSheet(out float white, out float onset, out float d, out float streak
     film = max(film, 0.93 * smoothstep(0.15, 0.8, q) * (1.0 - smoothstep(1.2, 2.5, fragUV.y)));
     // whole where the river's run over the lip ends, or its last edge shows through as a line
     film *= smoothstep(-0.15, 0.35, fragUV.y + 0.3 * (d - 0.5)) * step(-0.05, fragUV.y);
+    // no streams run in the outer metre of a side, and the film alone stood there as one flat dark panel with a ruled
+    // edge: below the lip it thins out raggedly towards the sides, with the moving pattern
+    float ragged = smoothstep(0.1, 1.0, side / clamp(0.14 * width, 0.4, 1.5) + 1.4 * (d - 0.5) + 0.9 * (streak - 0.5));
+    film *= mix(1.0, ragged, smoothstep(0.2, 1.5, fragUV.y));
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;

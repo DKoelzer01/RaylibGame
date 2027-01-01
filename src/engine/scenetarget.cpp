@@ -1001,13 +1001,20 @@ bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
 }
 
 void SceneTarget_ClearCoverage() {
-    if (!S.fbo || !S.hdr || S.coverage) return; // once a frame: a second clear would drop what was written since
+    static const bool off = !EnvFlagOr("RAYLIBGAME_TRANSLUCENT_COVERAGE", true); // A/B
+    if (off || !S.fbo || !S.hdr || S.coverage) return; // once a frame: a second clear would drop what was written since
     rlDrawRenderBatchActive();
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     S.coverage = true;
+}
+
+void SceneTarget_HoldCoverage(bool hold) {
+    if (!S.coverage) return;
+    rlDrawRenderBatchActive(); // what is batched is drawn under the mask it was submitted under
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, hold ? GL_FALSE : GL_TRUE);
 }
 
 // (#4854) per-frame glGetUniformLocation count in the uniform setup: Hi-Z 4, composite base 1,
