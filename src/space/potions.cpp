@@ -45,6 +45,7 @@ SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     if (Potion_Left(ps, (int)PotionEffect::HeatResist) > 0.0f) // (#3668) a heat rating: the better of the draught and the suit, no stacking
         for (const PotionDef& p : Alchemy_Potions()) if (p.effect == PotionEffect::HeatResist) s.heat = std::max(s.heat, (int)p.amount);
     if (Potion_Left(ps, (int)PotionEffect::GasFilter) > 0.0f) s.gasFilter = true; // (#3668) Survival_GasDrain reads it
+    if (Potion_Left(ps, (int)PotionEffect::VacuumSeal) > 0.0f) s.vacuum = true;
     return s;
 }
 
@@ -64,7 +65,7 @@ std::string Potion_SaveText(const PotionState& ps) {
 bool Potion_LoadLine(PotionState& ps, const char* line) {
     int e = 0; float t = 0.0f; long long d = 0;
     if (sscanf(line, "magic_potion_cleansed %lld", &d) == 1) { ps.cleansedDay = d; return true; }
-    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::GasFilter && t > 0.0f) ps.left[e] = t; return true; }
+    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::VacuumSeal && t > 0.0f) ps.left[e] = t; return true; }
     return false;
 }
 
