@@ -629,13 +629,50 @@ class Data(unittest.TestCase):
             return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
         insult = sys_for({"cat": "insult"})
         self.assertIn("When the customer is rude or mocking, do not agree with it, accept it or repeat it as true", insult)
-        self.assertIn("Object to it or brush it off in character", insult)
+        self.assertIn("object to it or brush it off in character", insult)
         self.assertIn("Keep the decided result: no deal.", insult)
-        tail = insult[insult.index("When the customer is rude or mocking"):]
-        self.assertNotIn('"', tail)
-        self.assertNotIn("'", tail)
+        self.assertIn("Never repeat or play with the insult", insult)
+        self.assertIn("no more than this", insult)
+        self.assertIn('Here the PROMPT\'s "talk: answer what they said" asks for no more than this.', insult)
         for case in ({"cat": "chat"}, {"cat": "offer"}, {"cat": "question"}, None):
             self.assertNotIn("rude or mocking", sys_for(case))
+
+    def test_reply_messages_cure_wording(self):
+        def sys_for(case):
+            return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
+        for cat in ("insult", "offworld"):
+            system = sys_for({"cat": cat})
+            self.assertIn("Speak in the trader's voice", system)
+            self.assertIn("talk uses only the facts in the prompt", system)
+            self.assertNotIn("First take up", system)
+            self.assertNotIn("Answer what the customer", system)
+            self.assertNotIn("(if goods are listed and asked about, name them)", system)
+            self.assertIn("Never invent what they did not say, and never copy a sentence from the prompt.", system)
+        offworld = sys_for({"cat": "offworld"})
+        self.assertIn("does not know the word", offworld)
+        self.assertIn("Do not use their word for it", offworld)
+        self.assertIn("no more than this", offworld)
+
+    def test_reply_messages_unchanged_literal(self):
+        base = ("You write training examples for a small game model that voices a trader. You are "
+                "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
+                "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+                "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
+                "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
+                "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
+                "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+                "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+                "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+                "Never name a price, a coin or a count other than "
+                "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
+                "repeat the customer's words. Nothing from outside this world. Vary how you open. "
+                "Never use the words coin, copper, silver, gold, each, per, and no number words. "
+                "First take up something the customer really said - their reason, joke, or the weather or time they "
+                "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+                "from the prompt.")
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case={"cat": "chat"})[0]["content"], base)
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case={"cat": "question"})[0]["content"], base)
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: refuse bread x1 @5 sell\nthem: hi"}, case=None)[0]["content"], base + " Do not say take, deal, yes or agreed.")
 
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
