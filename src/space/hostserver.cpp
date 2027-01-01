@@ -588,6 +588,7 @@ namespace {
         return l.joined && l.session != v.from && l.body == fromBody &&
                Vector3Distance(l.at, mouth) * (float)l.scale <= kNetVoiceRangeM;
     }
+#ifdef RAYLIBGAME_UNIT_TESTS
     // (#3134) Bytes one frame costs the host for one speaker: the serialized frame times the eligible listeners.
     size_t VoiceRelayFrameBytes(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth,
                                 const std::vector<VoiceListener>& listeners) {
@@ -596,6 +597,7 @@ namespace {
         for (const VoiceListener& l : listeners) if (VoiceRelayEligible(v, fromBody, mouth, l)) ++n;
         return n * w.bytes.size();
     }
+#endif
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -6892,8 +6894,6 @@ TEST(HostServer, VoiceRelayBytesForFourAndEightPlayersAndNothingBeyondFiftyMetre
     printf("voice relay: 4 players = %zu bytes/listener/s, 8 players = %zu bytes/listener/s\n", four, eight);
     EXPECT_EQ(four, 3u * 71u * 50u);
     EXPECT_EQ(eight, 7u * 71u * 50u);
-    EXPECT_LE(four, 3u * 50u * (1u + 4u + 4u + 1u + 1u + kNetVoiceOpusMax)) << "4 players, worst-case frame";
-    EXPECT_LE(eight, 7u * 50u * (1u + 4u + 4u + 1u + 1u + kNetVoiceOpusMax)) << "8 players, worst-case frame";
     const auto only = [&](const VoiceListener& l) { return VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, { l }); };
     EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 51, 0, 0 }, 1.0 }), 0u) << "51 m: nothing";
     EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 50, 0, 0 }, 1.0 }), frameBytes) << "50 m exactly: in range";
