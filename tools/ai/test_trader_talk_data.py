@@ -89,12 +89,10 @@ class Data(unittest.TestCase):
         self.assertIn("the trader pays", counter)
 
     def test_judge_system_history_fault(self):
-        item7 = ("7. It contradicts an earlier turn in the history, or refers to something that is not in the "
-                 "earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), "
-                 "or only remarks on the asking instead of answering.")
-        self.assertIn(item7, td.JUDGE_SYSTEM)
-        self.assertLess(td.JUDGE_SYSTEM.index("repeats the customer's words back instead of answering"),
-                        td.JUDGE_SYSTEM.index(item7))
+        system = td.judge_system("history")
+        self.assertIn("avoid contradicting earlier turns", system)
+        self.assertIn("not in earlier turns or in the prompt", system)
+        self.assertNotIn("avoid contradicting earlier turns", td.judge_system("decision"))
 
     def test_line_messages_counter_and_refuse_direction(self):
         def msgs(kind, good, side, price, count=None):
@@ -141,17 +139,57 @@ class Data(unittest.TestCase):
             self.assertIn(f'MUST START with exactly "{td.accept_opening(f"t{i:05d}", "sell")}".', content)
 
     def test_judge_system_wording(self):
-        self.assertTrue(td.JUDGE_SYSTEM.startswith("You judge one reply a trader speaks to a customer."))
-        self.assertIn("Do not reject for style, for blandness in a yes, no or counter", td.JUDGE_SYSTEM)
-        self.assertIn("The trader must NOT say a price, a coin or an amount of money.", td.JUDGE_SYSTEM)
-        self.assertNotIn("natural speech", td.JUDGE_SYSTEM)
-        self.assertNotIn('"Take these eggs."', td.JUDGE_SYSTEM)
-        self.assertNotIn('"Done, the rope is yours."', td.JUDGE_SYSTEM)
-        self.assertIn("offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing", td.JUDGE_SYSTEM)
-        self.assertIn("accept: the trader closes this deal in the right direction", td.JUDGE_SYSTEM)
-        self.assertIn("On a sell the trader gives the goods and the customer pays", td.JUDGE_SYSTEM)
-        self.assertIn("on a buy the customer gives the goods and the trader pays", td.JUDGE_SYSTEM)
-        self.assertIn("When unsure or unreadable, set ok to false.", td.JUDGE_SYSTEM)
+        system = td.judge_system("decision")
+        self.assertTrue(system.startswith("You judge one reply a trader speaks to a customer."))
+        self.assertIn("Do not reject for style, for blandness in a yes, no or counter", system)
+        self.assertIn("The trader must NOT say a price, a coin or an amount of money.", system)
+        self.assertNotIn("natural speech", system)
+        self.assertNotIn('"Take these eggs."', system)
+        self.assertNotIn('"Done, the rope is yours."', system)
+        self.assertIn("offer: the trader names terms and asks whether the customer agrees, handing nothing over and closing nothing", system)
+        self.assertIn("accept: the trader closes this deal in the right direction", system)
+        self.assertIn("On a sell the trader gives the goods and the customer pays", system)
+        self.assertIn("on a buy the customer gives the goods and the trader pays", system)
+        self.assertIn("Set decision to true only for yes, false when unsure or unreadable.", system)
+
+    def test_judge_question_systems(self):
+        self.assertEqual(td.judge_field("world"), "world_ok")
+        self.assertEqual(td.judge_field("decision"), "decision")
+        opener = td.judge_system("opener")
+        self.assertIn("Does the first sentence mean something as an answer to this customer?", opener)
+        self.assertIn("Wordplay or a remark on the customer's words that answers nothing is no.", opener)
+        sense = td.judge_system("sense")
+        self.assertIn("Every sentence must mean something", sense)
+        self.assertIn("natural shopkeeper speech", sense)
+        self.assertIn("no nonsense", sense)
+        self.assertIn("nothing invented", sense)
+        insult = td.judge_system("insult")
+        self.assertIn("avoid agreeing with the insult", insult)
+        self.assertIn("avoid repeating it about the trader", insult)
+        world = td.judge_system("world")
+        self.assertIn("true to the prompt, not invented beyond a personal touch", world)
+        self.assertIn("Set world_ok to true only for yes, false when unsure or unreadable.", world)
+        for q, other in (("opener", "decision"), ("sense", "opener"), ("history", "insult"), ("insult", "sense")):
+            self.assertNotIn(td.judge_system(q).split("\n\n", 1)[-1], td.judge_system(other))
+        self.assertEqual(td.judge_schema("world"), td.obj(world_ok={"type": "boolean"}))
+        self.assertEqual(td.judge_schema("sense"), td.obj(sense={"type": "boolean"}))
+
+    def test_judge_questions_selection(self):
+        base = {"system": "s", "user": "decided: talk\nthem: hi"}
+        self.assertEqual(td.judge_questions(base), ["decision", "opener", "sense"])
+        self.assertEqual(td.judge_questions(base, case={}), ["decision", "opener", "sense"])
+        self.assertEqual(td.judge_questions(base, case={"cat": "chat"}), ["decision", "opener", "sense"])
+        hist = dict(base, history=[{"d": "them: hi", "reply": "Hello."}])
+        self.assertEqual(td.judge_questions(hist), ["decision", "opener", "sense", "history"])
+        self.assertEqual(td.judge_questions(dict(base, history=[])), ["decision", "opener", "sense"])
+        self.assertEqual(td.judge_questions(dict(base, history=[{"reply": "x"}])), ["decision", "opener", "sense"])
+        self.assertEqual(td.judge_questions(base, case={"cat": "insult"}),
+                         ["decision", "opener", "sense", "insult"])
+        self.assertEqual(td.judge_questions(base, case={"world": True}),
+                         ["decision", "opener", "sense", "world"])
+        self.assertEqual(td.judge_questions(hist, case={"cat": "insult", "world": 1}),
+                         ["decision", "opener", "sense", "history", "insult", "world"])
+        self.assertEqual(td.judge_questions(base, case="insult"), ["decision", "opener", "sense"])
     def test_plan_world_flag_about_ten_percent(self):
         sells, buys = td.stock()
         rows = td.plan_rows(6000, 1, sells, buys)
@@ -198,10 +236,12 @@ class Data(unittest.TestCase):
 
     def test_judge_messages_world_question(self):
         prompt = {"system": "s", "user": "decided: talk\nhello"}
-        world = td.judge_messages(prompt, {"say": ["Aye."]}, case={"world": True})[1]["content"]
-        self.assertIn("Third question: is the reply true to the prompt, not invented beyond a personal touch? Set world_ok to true only if it is.", world)
-        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]})[1]["content"])
-        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]}, case={})[1]["content"])
+        world = td.judge_messages(prompt, {"say": ["Aye."]}, case={"world": True}, question="world")
+        self.assertEqual(world[0]["content"], td.judge_system("world"))
+        self.assertIn("Is the reply true to the prompt, not invented beyond a personal touch?", world[1]["content"])
+        self.assertIn("Set world_ok to true only for yes", world[1]["content"])
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]}, question="decision")[1]["content"])
+        self.assertNotIn("world_ok", td.judge_messages(prompt, {"say": ["Aye."]}, case={}, question="opener")[1]["content"])
 
     def test_plan_has_worse_rows_both_sides(self):
         sells, buys = td.stock()
@@ -376,9 +416,10 @@ class Data(unittest.TestCase):
         self.assertEqual(td.judge_decision("them: hi\ndecided: offer eggs x2 @5 sell"), "offer eggs x2 @5 sell")
         self.assertIsNone(td.judge_decision("them: hi"))
         self.assertIsNone(td.judge_decision("decided:"))
-        self.assertTrue(td.judge_ok({"ok": True, "takes_up": True}))
-        self.assertFalse(td.judge_ok({"ok": True}))
-        for bad in ({"ok": False}, {"ok": "yes"}, {}, None, "yes"):
+        self.assertTrue(td.judge_ok({"decision": True, "opener": True, "sense": True}))
+        self.assertTrue(td.judge_ok({"decision": True}))
+        self.assertFalse(td.judge_ok({"decision": True, "opener": False}))
+        for bad in ({"decision": False}, {"decision": "yes"}, {}, None, "yes", {"decision": 1}):
             self.assertFalse(td.judge_ok(bad))
 
     def test_judge_messages_states_decision(self):
@@ -386,8 +427,9 @@ class Data(unittest.TestCase):
                                 {"say": ["No, friend."]})
         self.assertIn("The game's decision for this row is: refuse wool x1 @9 buy.", msg[1]["content"])
         self.assertIn("Answer yes if it does, no if it does not", msg[1]["content"])
-        self.assertIn("unsure or unreadable, set ok to false", msg[1]["content"])
+        self.assertIn("unsure or unreadable, set decision to false", msg[1]["content"])
         self.assertIn("REPLY: No, friend.", msg[1]["content"])
+        self.assertEqual(msg[0]["content"], td.judge_system("decision"))
 
     def test_judge_messages_talk_question(self):
         msg = td.judge_messages({"system": "SYS", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})
@@ -397,8 +439,12 @@ class Data(unittest.TestCase):
         for phrase in ("handed over", "offered at terms", "closed", "given as a gift"):
             self.assertIn(phrase, msg[1]["content"])
         msg2 = td.judge_messages({"system": "SYS", "user": "decided: refuse wool x1 @9 buy\nthem: hi"},
-                                 {"say": ["No, friend."]})
+                                 {"say": ["No, friend."]}, question="decision")
         self.assertNotIn("This is talk, not a trade", msg2[1]["content"])
+        opener = td.judge_messages({"system": "SYS", "user": "decided: talk\nthem: hi"},
+                                   {"say": ["Fine day."]}, question="opener")
+        self.assertNotIn("This is talk, not a trade", opener[1]["content"])
+        self.assertIn("Does the first sentence of the reply mean something as an answer", opener[1]["content"])
 
     def test_plan_worse_quota_capped(self):
         sells, buys = td.stock()
@@ -545,7 +591,8 @@ class Data(unittest.TestCase):
         expected = "Earlier turns, before the current one:\nCustomer: them: hello\nTrader: Hello, friend.\nCustomer: them: any bread?\nTrader: Bread is here."
         self.assertEqual(td.history_text(history), expected)
         self.assertIn(expected, td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history})[1]["content"])
-        self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]})[1]["content"])
+        self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]}, question="history")[1]["content"])
+        self.assertNotIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]}, question="decision")[1]["content"])
         cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
         with contextlib.redirect_stdout(io.StringIO()):
             train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
@@ -556,7 +603,7 @@ class Data(unittest.TestCase):
         self.assertEqual(td.history_text([]), "")
         self.assertEqual(td.history_text(None), "")
         self.assertNotIn("Earlier turns", td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[1]["content"])
-        self.assertNotIn("Earlier turns", td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})[1]["content"])
+        self.assertNotIn("Earlier turns", td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]}, question="history")[1]["content"])
         cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
         with contextlib.redirect_stdout(io.StringIO()):
             train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
@@ -1520,27 +1567,31 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "nodec")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
-                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}},
-                                   {"key": "judge:nodec", "out": {"ok": True, "takes_up": True}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:ok1", "out": {q: True}} for q in ("decision", "opener", "sense")]
+                                   + [{"key": "judge:decision:no1", "out": {"decision": False}},
+                                      {"key": "judge:decision:nodec", "out": {"decision": True}}])
             with contextlib.redirect_stdout(io.StringIO()):
                 td.main(["judge", run, "--stand-in", stand])
             rows = td.jsonl(os.path.join(run, "judge.jsonl"))
             self.assertEqual([r["id"] for r in rows], ["ok1", "no1"])
             self.assertEqual([r["ok"] for r in rows], [True, False])
-            self.assertEqual([r["decision_ok"] for r in rows], [True, False])
-            self.assertEqual([r["takes_up"] for r in rows], [True, True])
+            self.assertEqual(rows[0], {"id": "ok1", "attempt": 0, "ok": True,
+                                       "decision": True, "opener": True, "sense": True})
+            self.assertEqual(rows[1], {"id": "no1", "attempt": 0, "ok": False, "decision": False})
 
     def test_judge_messages_second_question(self):
-        msgs = td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})
-        self.assertIn("Second question: does the reply take up something the player said", msgs[1]["content"])
-        self.assertIn("Never credit a reply for inventing what the player did not say.", msgs[1]["content"])
+        msgs = td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]}, question="opener")
+        self.assertIn("Does the first sentence of the reply mean something as an answer", msgs[1]["content"])
+        self.assertIn("Set opener to true only for yes", msgs[1]["content"])
+        sense = td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]}, question="sense")
+        self.assertIn("Does every sentence of the reply mean something", sense[1]["content"])
+        self.assertNotIn("Does the first sentence", sense[1]["content"])
 
     def test_judge_ok_needs_both_questions(self):
-        self.assertFalse(td.judge_ok({"ok": True}))
-        self.assertFalse(td.judge_ok({"ok": True, "takes_up": False}))
-        self.assertFalse(td.judge_ok({"ok": False, "takes_up": True}))
-        self.assertTrue(td.judge_ok({"ok": True, "takes_up": True}))
+        self.assertTrue(td.judge_ok({"decision": True, "opener": True}))
+        self.assertFalse(td.judge_ok({"decision": True, "opener": True, "sense": False}))
+        self.assertFalse(td.judge_ok({"decision": False, "opener": True, "sense": True}))
+        self.assertTrue(td.judge_ok({"decision": True, "opener": True, "sense": True}))
 
     def test_cmd_judge_prints_per_question_rejections(self):
         with tempfile.TemporaryDirectory() as run:
@@ -1554,17 +1605,20 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("both", "notakes", "nook")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:both", "out": {"ok": True, "takes_up": True}},
-                                   {"key": "judge:notakes", "out": {"ok": True, "takes_up": False}},
-                                   {"key": "judge:nook", "out": {"ok": False, "takes_up": True}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:both", "out": {q: True}} for q in ("decision", "opener", "sense")]
+                                   + [{"key": "judge:decision:notakes", "out": {"decision": True}},
+                                      {"key": "judge:opener:notakes", "out": {"opener": False}},
+                                      {"key": "judge:decision:nook", "out": {"decision": False}}])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
-            self.assertIn("judge rejections: decision=1, takes_up=1", buf.getvalue())
+            self.assertIn("judge rejections: decision=1, opener=1, sense=0, history=0, insult=0, world_ok=0", buf.getvalue())
             rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
-            self.assertEqual(rows["both"], {"id": "both", "attempt": 0, "ok": True, "decision_ok": True, "takes_up": True})
-            self.assertEqual(rows["notakes"], {"id": "notakes", "attempt": 0, "ok": False, "decision_ok": True, "takes_up": False})
-            self.assertEqual(rows["nook"], {"id": "nook", "attempt": 0, "ok": False, "decision_ok": False, "takes_up": True})
+            self.assertEqual(rows["both"], {"id": "both", "attempt": 0, "ok": True,
+                                            "decision": True, "opener": True, "sense": True})
+            self.assertEqual(rows["notakes"], {"id": "notakes", "attempt": 0, "ok": False,
+                                               "decision": True, "opener": False})
+            self.assertEqual(rows["nook"], {"id": "nook", "attempt": 0, "ok": False, "decision": False})
 
     def test_lines_without_tests_or_branch_skips_decide(self):
         with tempfile.TemporaryDirectory() as run:
@@ -1622,7 +1676,7 @@ class Data(unittest.TestCase):
                     line = line % (args + (price,)) if line.count("%s") == 3 else line % args
                 canned += [{"key": "lines:" + p["id"], "out": {"line": line}},
                            {"key": "replies:" + p["id"], "out": {"mood": mood, "say": say}},
-                           {"key": "judge:" + p["id"], "out": {"ok": True, "takes_up": True}}]
+                           *[{"key": f"judge:{q}:" + p["id"], "out": {td.judge_field(q): True}} for q in ("decision", "opener", "sense", "history", "insult", "world")]]
             stand = os.path.join(run, "stand-in.jsonl")
             td.write_jsonl(stand, canned)
             n = len(read("plan.jsonl"))
