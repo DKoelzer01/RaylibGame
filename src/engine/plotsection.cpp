@@ -58,7 +58,7 @@ void EmitPoly(const std::vector<Vector3>& poly, Vector3 n, Vector3 base, Color c
 
 void Section_Mesh(const SectionInput& in, SectionMeshOut& out) {
     out.pos.clear(); out.nrm.clear(); out.sky.clear(); out.col.clear(); out.glassRanges.clear(); out.skyCellReads = 0;
-    constexpr int kSide = 56;
+    constexpr int kSide = kSectionGridSide; // 80: probes reach 16 cells past the section on every side
     if (in.grid.size() != (size_t)kSide * kSide * kSide || in.cellSky.size() != in.ownCells.size()) return;
     const Int3 lo = { in.key.x * 16, in.key.y * 16, in.key.z * 16 };
     const Int3 gridLo = { lo.x - 32, lo.y - 32, lo.z - 32 };
@@ -257,13 +257,13 @@ TEST(PlotSectionMesh, SunShutPackFlags) {
     EXPECT_FLOAT_EQ(SunShutPack(true, atDy3, Int3{ 0, 0, 0 }, 1.0f), 2.0f);
 }
 TEST(PlotSectionMesh, EmptySection) {
-    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(56 * 56 * 56, SectionCell{});
+    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(80 * 80 * 80, SectionCell{});
     SectionMeshOut out; Section_Mesh(in, out);
     EXPECT_TRUE(out.pos.empty()); EXPECT_TRUE(out.glassRanges.empty()); EXPECT_EQ(out.skyCellReads, 0);
 }
 TEST(PlotSectionMesh, FaceCulling) {
-    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(56 * 56 * 56, SectionCell{});
-    auto idx = [](Int3 c) { return ((c.z + 32) * 56 + (c.y + 32)) * 56 + (c.x + 32); };
+    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(80 * 80 * 80, SectionCell{});
+    auto idx = [](Int3 c) { return ((c.z + 32) * 80 + (c.y + 32)) * 80 + (c.x + 32); };
     for (Int3 c : { Int3{ 0, 0, 0 }, Int3{ 1, 0, 0 } }) {
         in.grid[idx(c)].flags = kCellOccupied | kCellBlocksSky | kCellFull | kCellMeshed;
         in.grid[idx(c)].color = { 200, 100, 50, 255 };
@@ -274,8 +274,8 @@ TEST(PlotSectionMesh, FaceCulling) {
     EXPECT_EQ(out.pos.size() / 3, 60u); EXPECT_EQ(out.sky.size(), 2 * (out.pos.size() / 3));
 }
 TEST(PlotSectionMesh, LightProbesReadEachCellOnce) {
-    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(56 * 56 * 56, SectionCell{});
-    SectionCell& cell = in.grid[((0 + 32) * 56 + (0 + 32)) * 56 + (0 + 32)];
+    SectionInput in; in.key = { 0, 0, 0 }; in.grid.assign(80 * 80 * 80, SectionCell{});
+    SectionCell& cell = in.grid[((0 + 32) * 80 + (0 + 32)) * 80 + (0 + 32)];
     cell.flags = kCellOccupied | kCellBlocksSky | kCellFull | kCellMeshed; cell.color = { 200, 100, 50, 255 };
     in.ownCells = { { 0, 0, 0 } }; in.cellSky = { 1.0f };
     in.skyProbes = true; in.sunShut = true; in.partAo = true; in.aoStrength = 2.0f;

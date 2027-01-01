@@ -6,12 +6,12 @@
 #include <utility>
 #include <vector>
 
-constexpr int kSectionGridSide = 5 * kSectionCells; // 56: key-2..key+2
+constexpr int kSectionGridSide = 5 * kSectionCells; // 80: key-2..key+2
 enum SectionCellFlags : uint8_t { kCellOccupied = 1, kCellBlocksSky = 2, kCellGlass = 4, kCellFull = 8, kCellFreeMoved = 16, kCellMeshed = 32 };
 struct SectionCell { uint8_t flags = 0; CellShape shape; Color color{ 0, 0, 0, 255 }; FreeXform xform; };
 struct SectionInput {
     Int3 key;
-    std::vector<SectionCell> grid; // kSectionGridSide^3, index ((z*56)+y)*56+x relative to key*16-32
+    std::vector<SectionCell> grid; // kSectionGridSide^3, index ((z*80)+y)*80+x relative to key*16-32
     std::vector<Int3> ownCells;    // this section's cells, in build order
     std::vector<float> cellSky;    // parallel to ownCells, precomputed terrain sky 0..1
     bool skyProbes = false, sunShut = false, partAo = false, splitGlass = false;

@@ -1853,7 +1853,7 @@ void Plot::rebuildDirty(const PlanetField* field) {
 }
 
 bool Plot::sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const {
-    constexpr int kGridSide = 56; // cells: 5 sections wide (key-2..key+2), each 16 cells
+    constexpr int kGridSide = kSectionGridSide; // 80 cells: 5 sections wide (key-2..key+2), each 16 cells
     auto self = sections.find(key);
     if (self == sections.end() || self->second.cells.empty()) return false;
     out = SectionInput{};
@@ -5301,7 +5301,7 @@ TEST(PlotSectionSnapshot, GridFlagsAndOwnCells) {
     SectionInput out;
     ASSERT_TRUE(p.testSectionSnapshot({ 0, 0, 0 }, nullptr, out));
     EXPECT_EQ(out.ownCells, (std::vector<Int3>{{ 5, 5, 5 }}));
-    auto at = [&](Int3 c) { return out.grid[((size_t)(c.z + 32) * 56 + (c.y + 32)) * 56 + (c.x + 32)]; };
+    auto at = [&](Int3 c) { return out.grid[((size_t)(c.z + 32) * 80 + (c.y + 32)) * 80 + (c.x + 32)]; };
     EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellOccupied);
     EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellBlocksSky);
     EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellMeshed);
@@ -5440,6 +5440,29 @@ TEST(PlotSectionBuild, ByteForByteAgainstOldPath) {
     Plot::SectionMeshCapture cap; // old path: buildSection into a capture
     p->testBuildSection({ 0, 0, 0 }, &cap);
     SectionInput in; // new path: snapshot, then mesh it
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnRoof) {
+    // Probes ON (the default): a roof 11 cells above a top-of-section cube must dim its top face in both paths.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 15, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 26, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
     ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
     SectionMeshOut out;
     Section_Mesh(in, out);
