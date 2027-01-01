@@ -179,7 +179,8 @@ TraderTradeResult Trader_Settle(TraderRecord& trader, Inventory& inv, int64_t& c
     TraderTradeResult result = Trader_ValidateDeal(trader, deal, &items, &copper, rel, &purse);
     if (!result.ok) return result;
     // Inventory::add drops what does not fit, and remove is all or nothing: try on a silent copy first.
-    Inventory probe = inv;
+    PackTable scratch;
+    Inventory probe = inv.trial(scratch);
     probe.journal = false; probe.onAdded = nullptr; ++probe.muted;
     if (deal.side == "sell" ? probe.addAmount(deal.item, (double)result.qty) > 0.0 : !probe.remove(deal.item, (int)result.qty)) {
         result = TraderTradeResult{};
