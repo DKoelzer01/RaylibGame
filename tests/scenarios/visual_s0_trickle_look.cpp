@@ -21,10 +21,10 @@ struct TrickleChannel : s0sites::ColumnSource {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
-                const bool wet = y >= -1 && y < 1, upper = x < kFallX; // 2 m wide channel: one thin streak
+                const bool wet = x >= kFallX - 10 && x < kFallX + 10 && y >= -1 && y < 1, upper = x < kFallX; // 2 m wide, 20 m long: one thin streak, inside the carve
                 s0sites::Column c;
                 c.bedUm = !wet ? 9000000 : upper ? 5000000 : 1000000; // 4 m ledge to the pool
-                c.depthUm = !wet ? 0 : upper ? 40000 : 500000;        // 0.04 m over the ledge: q near 0.025 m^2/s
+                c.depthUm = !wet ? 0 : upper ? 40000 : 500000;        // 0.04 m over the ledge; q is per metre of width, set by the flow, not derived here
                 out[j * s0sites::kChunk + i] = c;
             }
     }
@@ -66,12 +66,29 @@ void ReportQ(ScenarioCtx& c, float q, const char* when) {
     c.note(TextFormat("trickle face flow %.5f m^2/s at %s (under the 0.05 m^2/s trickle limit)", q, when));
 }
 
-// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): a box east of the lip,
-// x in [kFallX, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a foot at its bottom.
+// One line per drop and trickle face of the built snapshot, once, at the near shot: a sheet comes one per
+// surviving Drop, so the counts and q values explain how many window sheets appear.
+void DumpDrops(ScenarioCtx& c) {
+    static bool dumped = false;
+    if (dumped) return;
+    dumped = true;
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->view().now) return;
+    const s0snap::Snapshot& s = *w->view().now;
+    c.note(TextFormat("trickle-dump: %zu drops, %zu trickle", s.drop.size(), s.trickle.size()));
+    for (const s0snap::Drop& d : s.drop)
+        c.note(TextFormat("trickle-dump drop i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
+    for (const s0snap::Drop& d : s.trickle)
+        c.note(TextFormat("trickle-dump trickle i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
+}
+
+// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): a box over the whole wet
+// channel, x in [kFallX - 10, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a
+// foot at its bottom and no feed lies on uncarved ground.
 void CarveLedge(ScenarioCtx& c) {
     TerrainEdit e{};
-    e.center = OnGround(c, kFallX + 5.0f, 0.0f, -1.5f);
-    e.carve = true; e.box = true; e.half = { 5.0f, 3.0f, 2.5f };
+    e.center = OnGround(c, kFallX, 0.0f, -1.5f);
+    e.carve = true; e.box = true; e.half = { 10.0f, 3.0f, 2.5f };
     e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
     e.radius = Vector3Length(e.half);
     ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
@@ -95,7 +112,7 @@ SCENARIO("visual/s0-trickle-look") {
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.timeout = 900.0;
-    s.args = { "--day" };
+    s.args = { "--day", "--no-hud" }; // clean stills: no HUD, hands or crosshair
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALL_TRIAL", "1" } };
     s.step("to the ledge", 60.0, [](ScenarioCtx& c) {
         S = State{};
@@ -128,11 +145,13 @@ SCENARIO("visual/s0-trickle-look") {
         }
         if (reported && c.t - reportedT >= 2.0f && (Waterfalls_WindowSheets() > 0 || c.t > 300.0f)) {
             if (lastQ >= 0.0f) ReportQ(c, lastQ, "the near shot");
+            DumpDrops(c);
             c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
             c.shot("1_trickle_near", 100.0);
             return true;
         }
         if (c.t > 300.0f) { // always take the shot, even if a flow was reported but no sheet appeared
+            DumpDrops(c);
             c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
             c.shot("1_trickle_near", 100.0);
             return true;
