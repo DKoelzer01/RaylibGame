@@ -1,0 +1,253 @@
+// visual/s0-fall-look (#6033, scratch, not for the PR): pictures, a moving-camera recording and the falls pass's cost of the
+// S0 window's sheet at a natural fall, by day, on an idle world. S0FALL_SITE=real (the 6.9 m river fall) | wide | weak | thin
+// | list; S0FALL_PICK=n: the n-th of the list; S0FALL_VIEWS=0: no pictures; S0FALL_CLIP=1: the recording; S0FALL_COST=1.
+#include "scenario.h"
+#include "scenetarget.h"
+#include "fallstrands.h"
+#include "profiler.h"
+#include "rivers.h"
+#include "s0surface.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "waterfalls.h"
+#include "weather.h"
+#include "world.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace {
+RiverNetwork::Fall gF;
+struct V3 { Vector3 eye, target; };
+
+std::string Env(const char* k, const char* d) { const char* v = getenv(k); return v && *v ? v : d; }
+
+// Body-local point: d m downstream of the lip, s m across, h m over the lip's level.
+Vector3 At(ScenarioCtx& c, float d, float s, float h) {
+    const Vector3 u = Vector3Normalize(gF.lip);
+    const Vector3 down = Vector3Normalize(Vector3Subtract(gF.down, Vector3Scale(u, Vector3DotProduct(gF.down, u))));
+    const Vector3 side = Vector3CrossProduct(u, down);
+    const Vector3 p = Vector3Add(Vector3Scale(u, c.field->radius + gF.top + h), Vector3Add(Vector3Scale(down, d), Vector3Scale(side, s)));
+    return p;
+}
+
+// An eye never under the ground: raised until it is 1.2 m over it.
+Vector3 Clear(ScenarioCtx& c, Vector3 eye) {
+    const Vector3 up = Vector3Normalize(eye);
+    for (int k = 0; k < 60 && c.body->densityAt(Vector3Subtract(eye, Vector3Scale(up, 1.2f))) >= ISO_LEVEL; ++k)
+        eye = Vector3Add(eye, Vector3Scale(up, 0.5f));
+    return eye;
+}
+
+void Cam(ScenarioCtx& c, V3 v) {
+    v.eye = Clear(c, v.eye);
+    c.camera(v.eye, v.target, Vector3Normalize(v.target));
+    const Vector3 sun = Vector3Subtract(At(c, 0.6f, 0.45f, 0.0f), At(c, 0.0f, 0.0f, 0.0f));
+    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(Vector3Normalize(gF.lip), 0.8f), sun)));
+    Weather_Force((int)WeatherKind::Clear);
+    if (Env("S0FALL_FREEZE", "0") == "1") gGameClock = 500.0; // (off-vs-staging pictures: the shaders' time stands)
+}
+
+float W() { return std::max(2.0f * gF.halfWidth, 3.0f); }
+
+// The drawn sheet with the n-th smallest flow per metre of lip, seen from in front.
+V3 Trickle(ScenarioCtx& c, int nth) {
+    const s0surface::Falls f = s0surface::WindowFalls();
+    std::vector<std::pair<float, const fallstrands::Sheet*>> v;
+    if (f.sheets)
+        for (const fallstrands::Sheet& sh : *f.sheets) {
+            float q = 0;
+            for (int k = 0; k <= sh.faces; ++k)
+                q += sh.depth[k] * std::fabs(sh.face == s0snap::kWest || sh.face == s0snap::kEast ? sh.velX[k] : sh.velY[k]) / (sh.faces + 1);
+            if (sh.dropM > 2.0f) v.push_back({ q, &sh });
+        }
+    static V3 kept[2]{};
+    static bool have[2]{};
+    if (have[nth]) return kept[nth];
+    if (v.empty()) return { At(c, 8.0f, 0.0f, 2.0f), At(c, 0.0f, 0.0f, 0.0f) };
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const fallstrands::Sheet& sh = *v[std::min((size_t)nth, v.size() - 1)].second;
+    const size_t w = (size_t)sh.faces + 1, mid = w + (size_t)sh.faces / 2, far = 4 * w + (size_t)sh.faces / 2;
+    const Vector3 lip = s0surface::Local(f.src, sh.v[mid].x, sh.v[mid].y, sh.v[mid].z).toFloat();
+    const Vector3 below = s0surface::Local(f.src, sh.v[far].x, sh.v[far].y, sh.v[far].z).toFloat();
+    const Vector3 up = Vector3Normalize(lip);
+    Vector3 out = Vector3Subtract(below, lip);
+    out = Vector3Normalize(Vector3Subtract(out, Vector3Scale(up, Vector3DotProduct(out, up))));
+    const Vector3 mark = Vector3Add(lip, Vector3Scale(up, -2.5f));
+    have[nth] = true;
+    kept[nth] = { Vector3Add(mark, Vector3Add(Vector3Scale(out, 5.0f), Vector3Scale(up, 1.5f))), mark };
+    c.note(TextFormat("trickle %d: flow %.3f m2/s, %d m wide, drop %.1f m", nth, v[std::min((size_t)nth, v.size() - 1)].first, sh.faces, sh.dropM));
+    return kept[nth];
+}
+
+// 1.7 m over the ground (or the pool's level) at d downstream, s across.
+Vector3 Standing(ScenarioCtx& c, float d, float s) {
+    float h = 30.0f;
+    while (h > -gF.drop && c.body->densityAt(At(c, d, s, h)) < ISO_LEVEL) h -= 0.1f;
+    return At(c, d, s, h + 1.7f);
+}
+
+V3 View(ScenarioCtx& c, const std::string& n) {
+    if (n == "near" || n == "d50") {
+        const bool near = n == "near";
+        const V3 v{ Standing(c, near ? 11.5f : 49.5f, near ? 2.5f : 7.0f), At(c, 0.0f, 0.0f, -0.5f * gF.drop) };
+        static bool said[2]{};
+        if (!said[near]) c.note(TextFormat("%s: eye %.1f m from the fall's middle, %.1f m over the pool", n.c_str(), Vector3Distance(v.eye, v.target),
+                                           Vector3Length(v.eye) - (c.field->radius + gF.top - gF.drop)));
+        said[near] = true;
+        return v;
+    }
+    if (n == "trickle0") return Trickle(c, 0);
+    if (n == "trickle1") return Trickle(c, 1);
+    const float h = gF.drop, w = W();
+    // down over the upstream river, the lip and the pool behind it: water over water on most of the frame
+    if (n == "water") return { At(c, -8.0f, 0.0f, 7.0f), At(c, 4.0f, 0.0f, -h) };
+    if (n == "front") return { At(c, 0.7f * w + h + 4.0f, 0.15f * w, 1.0f), At(c, 0.0f, 0.0f, -0.5f * h) };
+    if (n == "close") return { At(c, std::max(3.0f, 0.55f * h), 0.0f, -0.35f * h), At(c, 0.0f, 0.0f, -0.5f * h) };
+    if (n == "side") return { At(c, 2.5f, 0.5f * w + 6.0f, 1.0f), At(c, 0.5f, 0.0f, -0.4f * h) };
+    if (n == "lip_side") return { At(c, 0.5f, 0.5f * w + 2.0f, 0.6f), At(c, -0.3f, 0.0f, -0.4f) };
+    if (n == "lip_top") return { At(c, -2.5f, 0.0f, 4.0f), At(c, 0.8f, 0.0f, -0.8f) };
+    if (n == "lipfront") return { At(c, 6.0f, 1.0f, 0.3f), At(c, 0.0f, 0.0f, -0.9f) };
+    return { At(c, 40.0f, 6.0f, 9.0f), At(c, 0.0f, 0.0f, -0.5f * h) }; // far
+}
+
+const char* const kViews[] = { "near", "d50" };
+
+std::vector<RiverNetwork::Fall> Sorted(ScenarioCtx& c, const std::string& site) {
+    std::vector<RiverNetwork::Fall> v;
+    for (const RiverNetwork::Fall& f : c.field->rivers()->waterfalls()) {
+        if (site == "real") { v.push_back(f); continue; }
+        if (f.drop < 3.0f || f.drop > 20.0f || f.top < 3.0f) continue;
+        if (site == "thin" && f.halfWidth < 3.0f) continue;
+        v.push_back(f);
+    }
+    const Vector3 real = Vector3Normalize({ -0.0217068f, 0.3338621f, 0.9423720f });
+    std::sort(v.begin(), v.end(), [&](const RiverNetwork::Fall& a, const RiverNetwork::Fall& b) {
+        if (site == "real") return Vector3DotProduct(Vector3Normalize(a.lip), real) > Vector3DotProduct(Vector3Normalize(b.lip), real);
+        if (site == "weak") return a.depth * a.halfWidth < b.depth * b.halfWidth;
+        if (site == "thin") return a.depth < b.depth;
+        return a.halfWidth > b.halfWidth;
+    });
+    return v;
+}
+
+void Grab(const std::string& name) {
+    const std::string dir = Scenario_RunDir() + "/shots";
+    std::filesystem::create_directories(dir);
+    Image im = LoadImageFromScreen();
+    ExportImage(im, (dir + "/" + name + ".png").c_str());
+    UnloadImage(im);
+}
+
+void Force(int on) {
+    fallstrands::gTrialForce = on;
+    Waterfalls_Reset(); // the sheets' vertices are the other kind
+}
+
+bool Ready(ScenarioCtx& c, double after) {
+    c.waitingFor(TextFormat("an idle world and a drawn fall (%d sheets)", Waterfalls_WindowSheets()));
+    return c.t > after && WorldIdle() && s0surface::Window().frames > 20;
+}
+} // namespace
+
+SCENARIO("visual/s0-fall-look") {
+    s.tags = { "world", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.args = { "--no-hud", "--record-on-cue" };
+    s.timeout = 3000.0;
+    s.needsRender = true;
+    s.step("pick the fall", 30.0, [](ScenarioCtx& c) {
+        const std::string site = Env("S0FALL_SITE", "real");
+        const std::vector<RiverNetwork::Fall> v = Sorted(c, site == "list" ? "wide" : site);
+        for (size_t i = 0; i < v.size() && i < 8; ++i)
+            c.note(TextFormat("%s %zu: halfWidth %.1f m, drop %.1f m, depth at lip %.2f m, top %.0f m, pool r %.1f d %.1f", site.c_str(), i,
+                              v[i].halfWidth, v[i].drop, v[i].depth, v[i].top, v[i].poolRadius, v[i].poolDepth));
+        const size_t n = (size_t)atoi(Env("S0FALL_PICK", "0").c_str());
+        if (n >= v.size()) c.fail("no such fall");
+        else gF = v[n];
+        return true;
+    });
+    s.step("there", 120.0, [](ScenarioCtx& c) {
+        Cam(c, View(c, "front"));
+        if (c.t < 3.0 || !WorldIdle()) return false;
+        s0world::SetMaker(s0world::PlanetMaker());
+        return true;
+    });
+    s.step("the fall is drawn", 300.0, [](ScenarioCtx& c) {
+        Cam(c, View(c, "front"));
+        if (!Ready(c, atof(Env("S0FALL_SETTLE", "25").c_str())) || Waterfalls_WindowSheets() == 0) return false;
+        const s0surface::Falls f = s0surface::WindowFalls();
+        if (f.sheets)
+            for (const fallstrands::Sheet& sh : *f.sheets) {
+                float q = 0, qMax = 0, dep = 0;
+                for (int k = 0; k <= sh.faces; ++k) {
+                    const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
+                    const float v = sh.depth[k] * std::fabs(alongY ? sh.velX[k] : sh.velY[k]);
+                    q += v; qMax = std::max(qMax, v); dep += sh.depth[k];
+                }
+                c.note(TextFormat("sheet: %d m wide, drop %.1f m, flow per m mean %.3f max %.3f m2/s, depth mean %.2f m", sh.faces, sh.dropM,
+                                  q / (sh.faces + 1), qMax, dep / (sh.faces + 1)));
+            }
+        return true;
+    });
+    for (const char* name : { "near", "lip_top", "d50", "lip_side", "lipfront" }) {
+        s.step(std::string("final ") + name, 120.0, [name](ScenarioCtx& c) {
+            if (Env("S0FALL_COST", "0") == "1") return true;
+            Cam(c, View(c, name));
+            static double from = -1.0;
+            static int on = 1;
+            if (from < 0.0) { Force(on); from = c.t; return false; }
+            if (c.t < from + 6.0 || !Ready(c, 0.0)) return false;
+            from = -1.0;
+            Grab(std::string(name) + (on ? "_on" : "_off"));
+            if (on) { on = 0; return false; }
+            on = 1;
+            return true;
+        });
+    }
+    for (const char* view : { "close", "water" })
+    s.step(std::string("cost ") + view, 300.0, [view](ScenarioCtx& c) {
+        if (Env("S0FALL_COST", "0") != "1") return true;
+        Cam(c, View(c, view));
+        static int phase = 0; // 0: off, 1: on
+        static double from = -1.0;
+        static bool timing = false;
+        if (from < 0.0) {
+            if (phase == 0 && !Ready(c, 5.0)) return false;
+            Force(phase);
+            from = c.t;
+            timing = false;
+            return false;
+        }
+        c.waitingFor("the timed window");
+        if (c.t < from + 5.0) return false;
+        if (!timing) {
+            Grab(Env("S0FALL_SITE", "real") + "_" + view + (phase == 2 ? "_cost_flat" : phase ? "_cost_on" : "_cost_off"));
+            Profiler_Reset();
+            timing = true;
+            return false;
+        }
+        if (c.t < from + 13.0) return false;
+        const std::string n = std::string(view) + (phase == 2 ? " flat " : phase ? " on " : " off ");
+        for (const char* z : { "gpu:3d:waterfalls", "cpu:3d:waterfalls", "gpu:water" }) {
+            c.metric(n + z + " mean", Profiler_ZoneMeanMs(z), "ms");
+            c.metric(n + z + " max", Profiler_ZoneMaxMs(z), "ms");
+        }
+        c.note(TextFormat("cost %s: %d x %d, %d sheets, gpu falls mean %.3f max %.3f ms, cpu falls mean %.3f ms", n.c_str(), GetScreenWidth(),
+                          GetScreenHeight(), Waterfalls_WindowSheets(), Profiler_ZoneMeanMs("gpu:3d:waterfalls"),
+                          Profiler_ZoneMaxMs("gpu:3d:waterfalls"), Profiler_ZoneMeanMs("cpu:3d:waterfalls")));
+        from = -1.0;
+        if (++phase < 3) return false;
+        phase = 0;
+        Force(-1);
+        return true;
+    });
+    s.step("done", 10.0, [](ScenarioCtx&) { s0world::SetMaker(nullptr); return true; });
+}
