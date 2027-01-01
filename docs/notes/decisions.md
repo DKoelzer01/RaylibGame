@@ -2706,6 +2706,7 @@ The user saw the pictures and clips and answered seven questions.
 ## Hazard gear for cold, dark and vacuum (Planner, revertible, 2026-12-31, #3668)
 
 - Cold, explore route: rare gear slows the loss, it is not immunity; pieces add up to one cap below the tech regulator.
+- Planner, revertible (board 16512): cold explore answer is a capped share affix
 - Dark: lamps are the tech answer, night-eye the magic one; no darkness penalty is added.
 - Vacuum, magic and explore routes: full protection, but oxygen still runs down. Neither comes earlier than the pressure seal module. The draught warns 60 s
   and 15 s before it ends; after it, or when the piece is taken off, the normal 60 s of grace starts.
