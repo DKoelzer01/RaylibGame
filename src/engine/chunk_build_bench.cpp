@@ -5,10 +5,15 @@
 // "Off" is this build with the switch off. _CONTROL=1: both sides off (the way's own error). _PLACE=<row 0..6> and
 // _PART=<i>/<n> split the work into calls; _RUNS = passes (15). One "cb," line per near chunk (the on/off CPU ratio of
 // each pass, then summed CPU and wall ms) for the table.
+// _EDIT=1: instead of the plain near chunks, each place's builds over edits (rows "<place>+<kind>"): "stroke" every near
+// chunk with a mesh, holding one 1.2 m dig of its own; "room" the near chunks holding a dug-out room; "coarse-stroke" and
+// "coarse-room" the 2, 4 and 8 m stride nodes over one such dig and over that room. Each side's edits are dug with its own
+// switch.
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "bakedpreview.h"
 #include "voxel.h"
+#include "terraindeltas.h"
 #include <raymath.h>
 #include <algorithm>
 #include <chrono>
@@ -86,6 +91,89 @@ double CpuMs() { // this thread's CPU time
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec * 1e-6;
 }
 double WallMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+using Deltas = std::shared_ptr<const TerrainDeltas>;
+struct Item { NodeKey key; const TerrainDeltas* d[2]; std::string name; };
+
+Deltas Dug(const PlanetField& field, const std::vector<Vector3>& at) {
+    TerrainDeltas empty;
+    TerrainDeltasBuilder b(empty);
+    for (Vector3 c : at) {
+        TerrainEdit e{};
+        e.center = c; e.radius = 1.2f; e.carve = true;
+        b.apply(e, field);
+    }
+    return b.finish();
+}
+// Does a sample of the chunk's own block carry an edit?
+bool Holds(const TerrainDeltas& d, const NodeKey& key) {
+    const ChunkBlock b = ChunkBlockOf(key);
+    for (int z = 0; z < b.E; ++z)
+        for (int y = 0; y < b.E; ++y)
+            for (int x = 0; x < b.E; ++x)
+                if (d.sample({ b.origin.x + x * b.stride, b.origin.y + y * b.stride, b.origin.z + z * b.stride }) != 0.0f) return true;
+    return false;
+}
+
+// The builds over edits round the surface point `at` (see _EDIT above). `owned` keeps the edits alive.
+std::vector<Item> EditItems(const PlanetField& field, const std::vector<NodeKey>& near, Vector3 at, const std::string& place,
+                            bool control, std::vector<Deltas>& owned) {
+    std::vector<Item> out;
+    const TerrainDeltas none;
+    auto both = [&](const std::vector<Vector3>& strokes, const TerrainDeltas* (&d)[2]) {
+        for (int side = 0; side < 2; ++side) {
+            gBakedPreviewRockDetail = side == 1 && !control;
+            owned.push_back(Dug(field, strokes));
+            d[side] = owned.back().get();
+        }
+        gBakedPreviewRockDetail = false;
+    };
+    for (const NodeKey& key : near) {
+        ChunkMeshData m;
+        m.key = key;
+        BuildChunkMesh(field, none, m);
+        if (m.positions.empty()) continue;
+        const Vector3 o = key.origin(), mid = Vector3AddValue(o, 0.5f * key.size());
+        Vector3 hit{};
+        float best = 1e30f;
+        for (size_t v = 0; v + 2 < m.positions.size(); v += 3) {
+            const Vector3 p = { o.x + m.positions[v], o.y + m.positions[v + 1], o.z + m.positions[v + 2] };
+            const float far = Vector3Distance(p, mid);
+            if (far < best) { best = far; hit = p; }
+        }
+        Item item{ key, { nullptr, nullptr }, place + "+stroke" };
+        both({ hit }, item.d);
+        out.push_back(item);
+    }
+    // The room: 5 x 5 x 3 strokes 1.2 m apart (about 7 x 7 x 5 m), its middle 2 m under the surface point.
+    const Vector3 up = Vector3Normalize(at), east = Vector3Normalize(Vector3Perpendicular(up)), north = Vector3CrossProduct(up, east);
+    const Vector3 middle = Vector3Subtract(at, Vector3Scale(up, 2.0f));
+    std::vector<Vector3> room;
+    for (int i = -2; i <= 2; ++i)
+        for (int j = -2; j <= 2; ++j)
+            for (int k = -1; k <= 1; ++k)
+                room.push_back(Vector3Add(middle, Vector3Add(Vector3Scale(east, 1.2f * i), Vector3Add(Vector3Scale(north, 1.2f * j), Vector3Scale(up, 1.2f * k)))));
+    const TerrainDeltas* dug[2];
+    both(room, dug);
+    for (const NodeKey& key : near)
+        if (Holds(*dug[0], key)) out.push_back({ key, { dug[0], dug[1] }, place + "+room" });
+    const TerrainDeltas* one[2];
+    both({ at }, one);
+    // Coarse nodes (stride 2, 4, 8 m) whose box the edit's box touches.
+    auto coarse = [&](const TerrainDeltas* const (&d)[2], Vector3 c, float reach, const char* kind) {
+        for (int level = 3; level <= 5; ++level) {
+            const float size = NodeKey{ level, 0, 0, 0 }.size();
+            auto of = [&](float v) { return (int)std::floor(v / size); };
+            for (int z = of(c.z - reach); z <= of(c.z + reach); ++z)
+                for (int y = of(c.y - reach); y <= of(c.y + reach); ++y)
+                    for (int x = of(c.x - reach); x <= of(c.x + reach); ++x)
+                        out.push_back({ { level, x, y, z }, { d[0], d[1] }, place + "+" + kind });
+        }
+    };
+    coarse(one, at, 1.2f, "coarse-stroke");
+    coarse(dug, middle, 3.6f, "coarse-room");
+    return out;
+}
 }
 
 TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
@@ -132,6 +220,7 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
     if (const char* e = getenv("RAYLIBGAME_CHUNK_BENCH_PART")) ASSERT_EQ(sscanf(e, "%d/%d", &part, &parts), 2);
     ASSERT_TRUE(parts > 0 && part >= 0 && part < parts);
     const TerrainDeltas deltas;
+    const bool editing = getenv("RAYLIBGAME_CHUNK_BENCH_EDIT") != nullptr;
     printf("chunkbench: file %s, seed 42, %d passes, %s, part %d/%d, load at start %.1f\n", path, runs,
            control ? "CONTROL off/off" : "off/on", part, parts, Load());
     for (size_t row = 0; row < places.size(); ++row) {
@@ -156,19 +245,23 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
                 }
         const float size = NodeKey{ 0, 0, 0, 0 }.size();
         const int cx = (int)std::floor(at.x / size), cy = (int)std::floor(at.y / size), cz = (int)std::floor(at.z / size);
+        std::vector<Deltas> owned;
+        std::vector<Item> items;
+        if (editing) items = EditItems(field, keys, at, p.name, control, owned);
+        else for (const NodeKey& key : keys) items.push_back({ key, { &deltas, &deltas }, p.name });
         struct Chunk { std::vector<double> ratio; double cpu[2] = {}, wall[2] = {}; bool mesh = false, rock = false; };
-        std::vector<Chunk> chunks(keys.size());
+        std::vector<Chunk> chunks(items.size());
         uint64_t hash[2] = { 14695981039346656037ull, 14695981039346656037ull };
         // The block path with no rule (solidBlock at footprint 2) against the point path (switch off), on every chunk;
         // and the whole mesh off / on on the chunks without marked rock (there "on" is that block path).
         size_t plain = 0, plainMeshDiffer = 0, samples = 0, samplesDiffer = 0;
         auto build = [&](size_t k, int side, ChunkMeshData& out) {
             gBakedPreviewRockDetail = side == 1 && !control;
-            out.key = keys[k];
-            BuildChunkMesh(field, deltas, out);
+            out.key = items[k].key;
+            BuildChunkMesh(field, *items[k].d[side], out);
         };
-        for (size_t k = (size_t)part; k < keys.size(); k += (size_t)parts) { // counts and hashes, both sides
-            const ChunkBlock b = ChunkBlockOf(keys[k]);
+        for (size_t k = (size_t)part; k < items.size(); k += (size_t)parts) { // counts and hashes, both sides
+            const ChunkBlock b = ChunkBlockOf(items[k].key);
             std::vector<float> base((size_t)b.E * b.E * b.E), off, block(base.size());
             uint64_t mesh[2] = { 14695981039346656037ull, 14695981039346656037ull };
             for (int side = 0; side < 2; ++side) {
@@ -198,7 +291,7 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
         printf("chunkbench: %-15s block path without rule: %zu of %zu samples differ from the point path | chunks without rock %zu, whose mesh differs off/on %zu\n",
                p.name, samplesDiffer, samples, plain, plainMeshDiffer);
         for (int pass = 0; pass < runs; ++pass)
-            for (size_t k = (size_t)part; k < keys.size(); k += (size_t)parts) {
+            for (size_t k = (size_t)part; k < items.size(); k += (size_t)parts) {
                 const int first = (int)((k + (size_t)pass) & 1); // the side built first, and last
                 for (int side : { first, 1 - first }) { ChunkMeshData out; build(k, side, out); } // warm-up, untimed
                 double cpu[2] = {};
@@ -214,17 +307,17 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
             }
         gBakedPreviewRockDetail = false;
         size_t built = 0, meshed = 0, marked = 0;
-        for (size_t k = (size_t)part; k < keys.size(); k += (size_t)parts) {
-            const NodeKey& key = keys[k];
+        for (size_t k = (size_t)part; k < items.size(); k += (size_t)parts) {
+            const NodeKey& key = items[k].key;
             const Chunk& c = chunks[k];
-            const bool surface = std::abs(key.x - cx) <= 1 && std::abs(key.y - cy) <= 1 && std::abs(key.z - cz) <= 1 && c.mesh;
+            const bool surface = key.level == 0 && std::abs(key.x - cx) <= 1 && std::abs(key.y - cy) <= 1 && std::abs(key.z - cz) <= 1 && c.mesh;
             ++built; meshed += c.mesh; marked += c.rock;
-            printf("cb,%s,%d,%d,%d,%d,%d,%d,", p.name, key.x, key.y, key.z, (int)c.mesh, (int)c.rock, (int)surface);
+            printf("cb,%s,%d,%d,%d,%d,%d,%d,", items[k].name.c_str(), key.x, key.y, key.z, (int)c.mesh, (int)c.rock, (int)surface);
             for (size_t i = 0; i < c.ratio.size(); ++i) printf("%s%.4f", i ? " " : "", c.ratio[i]);
             printf(",%.3f,%.3f,%.3f,%.3f\n", c.cpu[0], c.cpu[1], c.wall[0], c.wall[1]);
         }
         printf("chunkbench: %-15s at %.0f %.0f slope %.2f massive %d | near chunks %zu of %zu, with mesh %zu, with rock detail %zu | hash off %016llx on %016llx | load %.1f\n",
-               p.name, p.x, p.y, p.slope, (int)p.massive, built, keys.size(), meshed, marked, (unsigned long long)hash[0],
+               p.name, p.x, p.y, p.slope, (int)p.massive, built, items.size(), meshed, marked, (unsigned long long)hash[0],
                (unsigned long long)hash[1], Load());
     }
     EXPECT_EQ(baked->generatorCallCount(), 0u);
