@@ -35,3 +35,4 @@ int LeyGrid_Permille(float strength); // lround(strength*1000), clamped 0..1000
 bool LeyGrid_AnchorFromLocal(const ManaField& field, Vector3 local, LeyAnchor& out); // nearest ManaNode within 8 m
 LeyGridState LeyGrid_Rebuild(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals); // body-local points of placed AnchorStone parts
 LeyGridState LeyGrid_Get(uint64_t body); // stored state, else {0,0}
+void LeyGrid_Clear(); // drop every stored state (host stop: a new world starts empty)

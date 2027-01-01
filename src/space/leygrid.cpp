@@ -134,6 +134,7 @@ LeyGridState LeyGrid_Get(uint64_t body) {
     const auto it = store.find(body);
     return it != store.end() ? it->second : LeyGridState{};
 }
+void LeyGrid_Clear() { LeyGrid_Store().clear(); }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -335,6 +336,19 @@ TEST(LeyGrid, RebuildAfterRemovalUpdates) {
     const LeyGridState none = LeyGrid_Rebuild(11, f, {});
     EXPECT_EQ(none.permille, 0u);
     EXPECT_EQ(none.anchorCount, 0u);
+}
+
+TEST(LeyGrid, ClearResetsStoredState) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    std::vector<ManaNode> nodes;
+    f.nodesNear(Vector3Normalize({ 1.0f, 0.2f, 0.3f }), 6000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    LeyGrid_Rebuild(13, f, { Vector3Scale(nodes.front().dir, f.params().radius) });
+    EXPECT_EQ(LeyGrid_Get(13).anchorCount, 1u);
+    LeyGrid_Clear();
+    EXPECT_EQ(LeyGrid_Get(13).permille, 0u);
+    EXPECT_EQ(LeyGrid_Get(13).anchorCount, 0u);
 }
 
 TEST(LeyGrid, PermilleRoundsAndClamps) {

@@ -1905,9 +1905,8 @@ namespace {
     void SendLeyGridChanges(Scene& world) {
         (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
         for (Planetoid* b : Planetoid::All()) {
-            if (!b->plots) continue;
-            std::vector<Vector3> locals;
-            for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
+            std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
+            if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
             const ManaField* f = Magic_FieldFor(*b);
             if (!f) continue; // no field: no rebuild, no send
             if (leyGridSeen[b->id] == locals) continue; // unchanged since the last scan
@@ -5074,6 +5073,7 @@ void Host_Stop() {
     treePlantChanges.clear();
     caravanSentRev = 0;
     rockTugSent.clear(); rockTugForce = false;
+    leyGridSeen.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
     gNetRole = NetRole::Offline;
 }
 
@@ -5445,6 +5445,11 @@ TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
     EXPECT_TRUE(gInterestCentres.empty());
+}
+TEST(HostServer, StoppingClearsLeyGridSeen) {
+    leyGridSeen[42] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    Host_Stop();
+    EXPECT_TRUE(leyGridSeen.empty());
 }
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {
