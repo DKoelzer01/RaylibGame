@@ -679,7 +679,7 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 ### The one run, read (01-01)
 **Run once at 21fc229dd, 21 parts, all ended without an error, none rerun, nothing tuned.** (The first start failed before any part began: the script was not executable.) Every part of a site gave the brick hash of the cost reading; cameras and the 12-31 state are those of section 14. All pictures looked at.
 
-**In short: the ribs are gone by eye where they were worst (gorge's sandstone, bend's shale). Both new lines are MISSED, and two lines that were met before are now missed: 8 floating samples in the bend, and a jump at the gorge's named place.** The switch stays off; whether this is good enough is the user's to say.
+**In short: the ribs are gone by eye where they were worst (gorge's sandstone, bend's shale). Both new lines are MISSED, and three lines that the second run met are now missed: 8 floating samples in the bend, a jump at the gorge's named place, and 1 m more upright water edge in the chute (as in the first run).** The switch stays off; whether this is good enough is the user's to say.
 
 **Ripple per surface** (section 16's method), m
 
