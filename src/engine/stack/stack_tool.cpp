@@ -3687,6 +3687,41 @@ TEST(Stack, PondFillSlope) {
     EXPECT_EQ(r[f.at(3, 2)], 1600);
 }
 
+TEST(Stack, PondFillLowerWater) {
+    // As SampleGrid passes it: own water (1200) below the pond level (2000) at (1,2).
+    // The fill cap is pondLevel, so (1,2) spills at 1800 like PondFillSlope, not 1200.
+    PondFillFixture f(5);
+    f.pond(1, 2, 0, 0, 2000); f.water[f.at(1, 2)] = 1200;
+    f.pond(3, 2, 0, 0, 2000);
+    f.ground(2, 2, 2000); f.ground(0, 2, 1800); f.ground(4, 2, 1600);
+    const auto r = f.fill();
+    EXPECT_EQ(r[f.at(1, 2)], 1800);
+    EXPECT_EQ(r[f.at(3, 2)], 1600);
+}
+
+TEST(Stack, SampleGridPondClamp) {
+    // 5x5 grid, cell 25, side 100, fields over i,j in [-1,5]. Pond level 2000 at
+    // (1,2),(2,2) (one group) and at border node (0,0) (its own group). The low
+    // ground at (3,2)/(4,2) spills the main group at 1400, under (2,2)'s own 1500.
+    auto mk = [](int32_t fill) { Field f; f.cell = 25; f.i0 = -1; f.j0 = -1; f.w = 7; f.h = 7; f.v.assign(49, fill); return f; };
+    auto idx = [](int i, int j) { return (size_t)(j + 1) * 7 + (size_t)(i + 1); };
+    Field height = mk(2500); height.v[idx(0, 0)] = 1000; height.v[idx(1, 2)] = 1000; height.v[idx(2, 2)] = 1000; height.v[idx(3, 2)] = 1400; height.v[idx(4, 2)] = 1400; // ground below the pond level, above sea level: z <= 0 would be skipped as sea
+    Field lake = mk(0), wet = mk(0), still = mk(0);
+    for (const auto& p : { std::pair{ 0, 0 }, std::pair{ 1, 2 }, std::pair{ 2, 2 } }) { lake.v[idx(p.first, p.second)] = 1000; wet.v[idx(p.first, p.second)] = 1000; }
+    still.v[idx(0, 0)] = 1500; still.v[idx(1, 2)] = 2500; still.v[idx(2, 2)] = 1500;
+    Result r;
+    r.fields["height"] = height; r.fields["area"] = mk(0); r.fields["lake"] = lake; r.fields["rivers25.height"] = wet;
+    r.fields["bed"] = mk(0); r.fields["granite"] = mk(0); r.fields["basalt"] = mk(0); r.fields["karst"] = mk(0); r.fields["seq"] = mk(0);
+    r.fields["course10.still"] = still;
+    setenv("RAYLIBGAME_POND_FILL", "1", 1);
+    const OutGrid g = SampleGrid(r, 0, 0, 25, 100);
+    unsetenv("RAYLIBGAME_POND_FILL");
+    auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
+    EXPECT_EQ(g.water[at(1, 2)], 2000); // source 2500 above the pond level: clamped
+    EXPECT_EQ(g.water[at(2, 2)], 1500); // source below the pond level: stays
+    EXPECT_EQ(g.water[at(0, 0)], 2000); // border group: old rule, pond level despite own 1500
+}
+
 TEST(Stack, PondFillHollowKeepsLevel) {
     PondFillFixture f(5);
     f.pond(2, 2, 0, 1000, 2000);
