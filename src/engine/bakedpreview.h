@@ -67,8 +67,11 @@ private:
     bool rockMarked(const Grid& g, int i, int j) const;    // a dry, steep node on hard rock
     int rockWeight(const Grid& g, int i, int j) const;     // 1: the node and its 8 neighbours are marked
     struct DetailSample;                                   // what the rock detail needs of a point
-    // False: no detail at (x, y, z). v: m inside the plain ground; lod: 0..1000; node(grid, i, j): rockWeight.
-    template <class Node> bool detailSample(double x, double y, float z, float v, int lod, Node&& node, DetailSample& out) const;
+    // The rock detail at (x, y, z), one emit() per grid with a share in it (none: no detail). A finer grid fades in over its
+    // outer 25 nodes, as in heightAt: weight, type and bed meet the coarser grid's without a step, the offsets add up.
+    // v: m inside the plain ground; lod: 0..1000; node(grid, i, j): rockWeight.
+    template <class Node, class Emit> void detailSamples(double x, double y, float z, float v, int lod, Node&& node, Emit&& emit) const;
+    static float edgeShare(const bakedfile::Grid& g, double x, double y); // 0 on and outside the border, 1 from 25 nodes in
     void bricksAt(double x, double y, double z, float& air, float& solid) const; // m, > 0 inside
     float heightIn(const Grid& g, double x, double y) const;
     const Grid& finest(double x, double y) const;
