@@ -590,7 +590,7 @@ TraderReading Trader_ReadLine(const std::string& line, const TraderRecord& trade
     r.proposal = Proposal(line, w, inGood);
 
     const bool priced = !prices.empty();
-    if (Insulting(f)) r.cls = TraderLineClass::Insult;
+    if (Insulting(f)) { r.cls = TraderLineClass::Insult; r.insult = true; }
     else if (OutOfWorld(f) || Has(f, { "not interested", "no thanks" })) r.cls = TraderLineClass::Chat;
     else if (!entry && !r.count && !priced && Has(f, { "road", "roads", "weather", "storm" })) r.cls = TraderLineClass::Chat;
     else if (Haggle(f) && !AsksWares(f)) r.cls = TraderLineClass::Counter;
@@ -1007,6 +1007,20 @@ TEST(TraderReader, QuestionsChatAndInsults) {
     EXPECT_EQ(Read("asdfghjkllkjh jk lll"), "insult - 0 0 talk");
     EXPECT_EQ(Read("window thunder running"), "chat - 0 0 talk");
     EXPECT_EQ(Read(""), "chat - 0 0 talk");
+}
+
+TEST(TraderReader, InsultFlagOnlyForInsults) {
+    TraderRecord t;
+    t.stock = { { "egg", 120, 32 } };
+    const TraderReading a = Trader_ReadLine("you idiot", t);
+    EXPECT_TRUE(a.insult);
+    EXPECT_EQ(a.cls, TraderLineClass::Insult);
+    const TraderReading b = Trader_ReadLine("/help", t);
+    EXPECT_EQ(b.cls, TraderLineClass::Insult);
+    EXPECT_FALSE(b.insult);
+    const TraderReading c = Trader_ReadLine("asdf", t);
+    EXPECT_EQ(c.cls, TraderLineClass::Insult);
+    EXPECT_FALSE(c.insult);
 }
 
 TEST(TraderReader, GoodsAndCoins) {
