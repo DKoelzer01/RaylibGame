@@ -1061,8 +1061,6 @@ void Cells::passDonor(int j) {
             const External& e = exts[ports[pi].ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
-            if (a < 2)                                        // (#6647) side ports only: the entering water also
-                m[1 - a] = (int64_t)T * e.vel[1 - a];         // takes the outside column's speed along the edge
             return;
         }
         int64_t want = fOut[g], have = f[g];
@@ -1164,6 +1162,7 @@ void Cells::passLimit(int j) {
         if (g == SIZE_MAX) {                                   // the external gives
             Port& pt = ports[pi];
             m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (a < 2) m[1 - a] = (int64_t)T * exts[pt.ext].vel[1 - a]; // (#6647) side ports: the outside speed along the edge too
             if (shared) pt.u = (int64_t)DivI128((i128)pt.u * qNum[r], qDen[r]); // refused as at a wall
             return;
         }
