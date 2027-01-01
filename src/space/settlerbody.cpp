@@ -258,6 +258,31 @@ TEST(SettlerBody, AClientMirrorsEasesAndExpiresTheList) { // (#5576)
     delete body;
 }
 
+TEST(SettlerBody, ClientMirrorIsSubmittedForDrawing) {
+    Settlers_ResetMirror();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("mirrorart", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->netId = 557601;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint64_t id = NetId_Make(NetKind::Settler, 5);
+    MsgSettlerState m;
+    m.seq = 1;
+    m.settlers = { { id, body->netId, DVec3{ 0.0, 100.0, 0.0 }, 0.0f, 0.0f, false } };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 10.0));
+    std::vector<AvatarState> out;
+    Settler_SubmitArt(world, out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_EQ(out[0].session, 0x40000000u | (id & 0x3FFFFFFFu));
+    m.seq = 2; m.settlers.clear(); // the host repeats an empty list: nothing is drawn
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 11.0));
+    out.clear();
+    Settler_SubmitArt(world, out);
+    EXPECT_TRUE(out.empty());
+    world.objects.clear();
+    Settlers_ResetMirror();
+}
+
 TEST(SettlerBody, SpawnAtAndRemove) {
     Settlers().clear();
     const uint64_t a = Settler_SpawnAt("b", DVec3{ 1.0, 2.0, 3.0 }, true);
