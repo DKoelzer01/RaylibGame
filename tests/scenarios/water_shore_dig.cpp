@@ -30,6 +30,7 @@ SCENARIO("water/shore-dig") {
     s.tags = { "water", "visual" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" } }; // the old water (water/shore-dig-s0 is S0's)
     s.timeout = 180.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });

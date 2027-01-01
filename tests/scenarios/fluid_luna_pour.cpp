@@ -91,7 +91,7 @@ SCENARIO("fluid/luna-pour") {
     s.tags = { "fluid", "space", "frames" };
     // The ledger leaves out the kernels' evaporation (fluid.cpp, #454): Luna's pour spreads into films, and 0.03-0.16 m^3 of it
     // dried uncounted in 10 s. Without evaporation every unit is accounted for, as in fluid/mass-ledger.
-    s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // the old water: it reads its internals
     s.world = ScenarioWorld::Planet;
     s.timeout = 840.0;
     // 120 s: an idle world took over 30 s on a busy runner.

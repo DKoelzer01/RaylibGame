@@ -15,9 +15,9 @@
 #include "scenario.h"
 #include "animals.h"
 #include "biomevariants.h"
-#include "fluid.h"
 #include "menus.h"
 #include "plots.h"
+#include "s0_water_helper.h"
 #include "scene.h"
 #include "trees.h"
 #include "voxel.h"
@@ -29,7 +29,7 @@
 
 namespace {
 struct View { Vector3 eye{}, target{}, up{}; };
-struct ShadowCmpState { Vector3 home{}; View far, cave, caveWet, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false;
+struct ShadowCmpState { Vector3 home{}; View far, cave, caveWet, room, shaft, forest, shaftParts, roofEdge, roofLow, wallParts; Vector3 caveWater{}, roomWater{}, shaftWater{}; bool haveCave = false; double windowAt = -1;
     struct Pinned { int i = -1; Vector3 pos{}, face{}; } roomHorn, shaftHorn; } S;
 
 // The creatures of the room and shaft views, put back every frame: settling to the terrain takes them off a block floor and
@@ -49,6 +49,13 @@ void Preset(bool old) {
     settings = saved;
 }
 
+// (#6427) KNOWN OPEN under S0: water in natural caves waits for the underground overhaul (user ruling 12-26), so where S0
+// owns the body the cave pour and its water are tried and logged, not judged. The old water still checks them.
+void CaveWaterCheck(ScenarioCtx& c, const char* name, bool ok) {
+    if (!s0world::Owns(*c.body)) c.check(name, ok);
+    else c.note(TextFormat("KNOWN OPEN under S0 (#6427, natural cave water waits for the underground overhaul): %s = %s, not judged", name, ok ? "yes" : "no"));
+}
+
 // The water that came to rest in the cave: the wet point under the passage nearest the pour, seen from towards the passage's
 // middle, with a torch on either side (the cave is black without a light).
 bool FindCaveWater(ScenarioCtx& c) {
@@ -64,7 +71,7 @@ bool FindCaveWater(ScenarioCtx& c) {
             for (float down = 0.0f; down <= 16.0f; down += 0.25f) {
                 const Vector3 p = Vector3Subtract(top, Vector3Scale(up, down));
                 if (c.field->baseDensity(p) >= ISO_LEVEL) break;
-                if (Fluid::Wet(*c.body, p)) { wet = p; best = d; break; }
+                if (s0water::Wet(*c.body, p)) { wet = p; best = d; break; }
             }
         }
     if (best >= 1e9f) return false;
@@ -78,6 +85,27 @@ bool FindCaveWater(ScenarioCtx& c) {
         torches += plot->place(Part{ PartType::Torch, plot->cellAt(plot->toPlot(at)), 0, 0 }) >= 0;
     }
     return torches > 0;
+}
+
+// S0's deepest water over the shaft's floor (the 3 x 3 columns round the pour point), m; -1 where S0 does not answer.
+float ShaftDepth(ScenarioCtx& c) {
+    const Vector3 up = Vector3Normalize(S.shaftWater);
+    const Vector3 ax = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 })), ay = Vector3CrossProduct(up, ax);
+    float deepest = -1.0f;
+    for (float x = -1.0f; x <= 1.0f; x += 1.0f)
+        for (float y = -1.0f; y <= 1.0f; y += 1.0f) {
+            s0spot::Sample s;
+            if (!s0world::Query(*c.body, Vector3Add(S.shaftWater, Vector3Add(Vector3Scale(ax, x), Vector3Scale(ay, y))), s)) continue;
+            deepest = std::max(deepest, std::isnan(s.surfM) ? 0.0f : s.surfM - s.bedM);
+        }
+    return deepest;
+}
+
+// for a check's detail: the depth, and how far over S0's bed the pour point is
+const char* ShaftState(ScenarioCtx& c) {
+    s0spot::Sample s;
+    const bool answered = s0world::Query(*c.body, S.shaftWater, s);
+    return TextFormat("deepest %.3f m; pour point %.2f m over S0's bed", ShaftDepth(c), answered ? s.heightM - s.bedM : NAN);
 }
 
 // The sun `elev` degrees up at the view, in the direction it looks (sideways: across it). Set every frame, as the camera is.
@@ -260,19 +288,40 @@ SCENARIO("render/shadow-quality-compare") {
         return true;
     });
 
-    s.step("fill", 60.0, [](ScenarioCtx& c) {
-        c.waitingFor("the edits meshed (an idle world)");
-        if (c.t < 1.0 || !WorldIdle()) return false;
-        c.check("water poured in the shaft", Fluid::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
-        c.check("water poured in the room", Fluid::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
-        if (S.haveCave) c.check("water poured in the cave", Fluid::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
+    s.step("fill", 300.0, [](ScenarioCtx& c) {
+        c.waitingFor("the edits meshed (an idle world) and S0's window");
+        if (c.t < 1.0 || !WorldIdle() || !s0water::WindowReady(*c.body)) return false;
+        // 60 s more for the dig to reach S0's beds; then pour anyway, so a refusal fails below and the views are still shot
+        if (!s0water::Answered(*c.body, S.shaftWater)) {
+            if (S.windowAt < 0) S.windowAt = c.t;
+            if (c.t < S.windowAt + 60.0) return false;
+        }
+        c.note(TextFormat("shaft pour point: S0 gap %d (0 no window, 1 beyond, 2 under its bed, 3 other)", (int)s0world::GapAt(*c.body, S.shaftWater)));
+        c.check("water poured in the shaft", s0water::Pour(*c.body, S.shaftWater, 3.0f) > 0.0f);
+        c.check("water poured in the room", s0water::Pour(*c.body, S.roomWater, 0.3f) > 0.0f);
+        return true;
+    });
+    s.step("the shaft fills", 60.0, [](ScenarioCtx& c) {
+        c.waitingFor("the poured water down (3 s)");
+        if (c.t < 3.0) return false;
+        c.check("the shaft holds the poured water", ShaftDepth(c) > 0.1f, ShaftState(c));
+        return true;
+    });
+    // The player goes to the cave first: a pour past the window is only booked, and would pass with nothing poured
+    s.step("pour in the cave", 300.0, [](ScenarioCtx& c) {
+        if (!S.haveCave) return true;
+        c.camera(S.cave.eye, S.cave.target, S.cave.up);
+        c.waitingFor("S0's window over the cave");
+        if (c.t < 1.0 || s0world::NoWindow(*c.body, S.caveWater)) return false;
+        CaveWaterCheck(c, "water poured in the cave", s0water::Pour(*c.body, S.caveWater, 3.0f) > 0.0f);
         return true;
     });
     s.step("cave water", 60.0, [](ScenarioCtx& c) {
         if (!S.haveCave) return true;
+        c.camera(S.cave.eye, S.cave.target, S.cave.up);
         c.waitingFor("the poured water at rest (3 s)");
         if (c.t < 3.0) return false;
-        c.check("water found in the cave, a torch by it", FindCaveWater(c));
+        CaveWaterCheck(c, "water found in the cave, a torch by it", FindCaveWater(c));
         return true;
     });
 
@@ -296,6 +345,7 @@ SCENARIO("render/shadow-quality-compare") {
             PinCreatures();
             c.camera(view->eye, view->target, view->up);
             c.check(name + ": the level is set", Scene_ShadowQuality() == quality && Scene_ShadowsMinimal() == minimal);
+            if (view == &S.shaft) c.check(name + ": the poured water is there", ShaftDepth(c) > 0.1f, ShaftState(c));
             c.grab(name);
             c.keepCapture("shadow quality levels side by side, a look for a person to judge");
             return true;

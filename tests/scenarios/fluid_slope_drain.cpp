@@ -49,6 +49,7 @@ SCENARIO("fluid/slope-drain") {
     s.tags = { "fluid", "water" };
     s.world = ScenarioWorld::Planet;
     s.timeout = 400.0;
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" } }; // the old water: it reads its internals
     s.step("find a slope", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle() || !c.field) return false;

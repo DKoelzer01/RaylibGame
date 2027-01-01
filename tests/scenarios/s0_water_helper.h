@@ -22,10 +22,11 @@ inline bool Answered(const Planetoid& body, Vector3 local) {
     return s0world::Query(body, local, s);
 }
 
-// (#5854) S0 owns no sandbox body (PlanetMaker's rule), so under S0 only Pour and Take would silently go to the old water.
+// (#5854) S0 owns no sandbox body (PlanetMaker's rule), so a run that asks for S0 by env would silently pour and take in
+// the old water there. Without the env a sandbox is old water, as in the game.
 inline bool RefusedSandbox(const Planetoid& body) {
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
-    if (!s0world::Only() || !pf || !pf->sandbox) return false;
+    if (!(EnvFlag("RAYLIBGAME_WATER_S0_ONLY") || EnvFlag("RAYLIBGAME_WATER_S0")) || !pf || !pf->sandbox) return false;
     std::printf("s0 water helper: S0 doesn't own this body\n");
     return true;
 }
@@ -81,8 +82,7 @@ inline float SurfaceAbove(const Planetoid& body, Vector3 local, float reach) {
 }
 
 inline int SourceCount() {
-    if (s0world::Only() && !s0world::Active()) return -1; // S0 only, but the window has not answered
-    if (s0world::Only()) return s0world::SourceCount(); // same gate as Owns(body), which requires Only()
+    if (s0world::Only() && s0world::Active()) return s0world::SourceCount(); // a window: a planet S0 owns
     return Fluid::SourceCount();
 }
 

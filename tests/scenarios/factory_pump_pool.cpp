@@ -234,7 +234,7 @@ void Run(ScenarioDef& s, bool s0) {
     s.timeout = 800.0;
     s.record = false;
     if (s0) s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
-    else s.env = { { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // films round the pool would dry between the measures
+    else s.env = { { "RAYLIBGAME_WATER_S0", "0" }, { "RAYLIBGAME_FLUID_NOEVAP", "1" } }; // films round the pool would dry between the measures
     s.step("the pump, pipes, outlet and pool by a pond", 120.0, [s0](ScenarioCtx& c) {
         c.waitingForWall("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;

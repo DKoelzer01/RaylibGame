@@ -24,6 +24,7 @@ SCENARIO("fluid/flow") {
     s.world = ScenarioWorld::Planet;
     s.timeout = 270.0;
     s.legacyFlag = "--seed 42 --test-flow";
+    s.env = { { "RAYLIBGAME_WATER_S0", "0" } }; // the old water: it reads its internals
 
     s.step("dig", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
