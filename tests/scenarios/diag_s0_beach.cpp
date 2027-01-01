@@ -479,6 +479,11 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     int moves = w.site()->moves();
     double worstSwap = 0, worstOther = 0;
     int overSwap = 0, overOther = 0;
+    // [loaded in the window before and after][swap]
+    double w2[2][2] = {};
+    int o2[2][2] = {};
+    std::vector<char> was(cols.size(), 0), is(cols.size(), 0);
+    for (size_t k = 0; k < cols.size(); ++k) was[k] = w.site()->loaded(cols[k].i, cols[k].j);
     int64_t worstErr = 0;
     const float stops[] = { 200.0f, 0.0f, -200.0f, 0.0f };
     float at = 0.0f;
@@ -493,6 +498,20 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
             const bool swapped = w.site()->moves() != moves;
             moves = w.site()->moves();
             worstErr = std::max<int64_t>(worstErr, std::llabs(w.site()->massErrorUm()));
+            for (size_t k = 0; k < cols.size(); ++k) {
+                is[k] = w.site()->loaded(cols[k].i, cols[k].j);
+                if (prev[k].um <= 100000 || now[k].um < 0) continue;
+                const double d = std::fabs(now[k].level - prev[k].level);
+                const int in = was[k] && is[k];
+                w2[in][swapped] = std::max(w2[in][swapped], d);
+                if (d > 0.05) {
+                    if (++o2[in][swapped] <= 4 && in)
+                        printf("JUMP %s IN tick %d at %+.0f m %s: %.3f m at (%d, %d) window (%d, %d), depth %.3f -> %.3f\n", c.tag.c_str(), tick, at,
+                               swapped ? "swap" : "no swap", d, cols[k].i - kMid, cols[k].j - kMid, cols[k].i - w.view().originX, cols[k].j - w.view().originY,
+                               prev[k].um * 1e-6, now[k].um * 1e-6);
+                }
+            }
+            was = is;
             double most = 0;
             size_t mk = 0;
             for (size_t k = 0; k < cols.size(); ++k)
@@ -506,7 +525,16 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
             }
             prev = now;
         }
-        int wet = 0, low = 0;
+        int wet = 0, low = 0, off = 0;
+        double worst = 0;
+        for (size_t k = 0; k < cols.size(); ++k)
+            if (first[k].um > 100000 && now[k].um >= 0 && w.site()->loaded(cols[k].i, cols[k].j)) {
+                const double d = std::fabs(now[k].level - first[k].level);
+                worst = std::max(worst, d);
+                off += d > 0.05;
+            }
+        printf("OFF %s end of leg %+.0f m: loaded river cols over 0.05 m from start %d, worst %.3f m; unsteady %d stale %d\n", c.tag.c_str(), to, off, worst,
+               w.site()->unsteadyBuilds(), w.site()->staleBuilds());
         for (size_t k = 0; k < cols.size(); ++k)
             if (first[k].um > 100000 && now[k].um >= 0) ++wet, low += now[k].um <= kWet;
         printf("LEG %s to %+.0f m: swaps %d, rate %.4f m3/s in %zu sources, river cols known %d dry %d\n", c.tag.c_str(), to, w.site()->moves() - legMoves,
@@ -516,6 +544,9 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     printf("WALK %s: %d ticks, %d swaps, worst level change in a tick: swap %.3f m (%d swaps over 0.05), other %.3f m (%d ticks over 0.05); mass err worst %lld um, "
            "worstMove %lld um; river cols %zu\n", c.tag.c_str(), tick, w.site()->moves(), worstSwap, overSwap, worstOther, overOther, (long long)worstErr,
            (long long)w.site()->worstMoveErrorUm(), cols.size());
+    for (int in = 0; in < 2; ++in)
+        for (int sw = 0; sw < 2; ++sw)
+            printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
     Hashes(c, w, "end of walk");
 }
 
