@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <queue>
 #include <memory>
 #include <string>
 #include <thread>
@@ -253,10 +254,234 @@ std::vector<Coast> FindBeaches(const PlanetField& f) {
     return out;
 }
 
+
+// ---- (#6865) river mouths, crossing rivers, short streams: chosen from the river data, not by eye ----
+struct Lk { Vector3 a, b; float la, lb, wa, wb, da, db; };
+struct Pick { Vector3 dir; const char* kind; std::string info; std::vector<Vector3> mid; std::vector<int> midM; };
+
+float Len(const PlanetField& f, const Lk& l) { return Vector3Distance(Vector3Normalize(l.a), Vector3Normalize(l.b)) * f.radius; }
+Vector3 Along(const Lk& l, float t) { return Vector3Normalize(Vector3Lerp(Vector3Normalize(l.a), Vector3Normalize(l.b), t)); }
+float Ground(const PlanetField& f, Vector3 d) { return f.elevation(d, 0.0f); }
+
+// the link upstream of `d` (the widest that ends there), or -1
+int Upstream(const PlanetField& f, const std::vector<Lk>& ls, Vector3 d) {
+    int best = -1;
+    for (size_t k = 0; k < ls.size(); ++k)
+        if (Vector3Distance(Vector3Normalize(ls[k].b), d) * f.radius < 1.0f && (best < 0 || ls[k].wb > ls[best].wb)) best = (int)k;
+    return best;
+}
+// centreline points `m` metres upstream of fraction t on link k
+void MidPoints(const PlanetField& f, const std::vector<Lk>& ls, int k, float t, Pick& p) {
+    for (const int m : { 20, 60, 100 }) {
+        int at = k;
+        float left = (float)m, u = t;
+        while (at >= 0 && left > u * Len(f, ls[at])) {
+            left -= u * Len(f, ls[at]);
+            at = Upstream(f, ls, Vector3Normalize(ls[at].a));
+            u = 1.0f;
+        }
+        if (at < 0) break;
+        p.mid.push_back(Along(ls[at], u - left / Len(f, ls[at])));
+        p.midM.push_back(m);
+    }
+}
+int64_t Q(const Lk& l) { return s0sites::RiverMm3s((int32_t)std::lround(1000.0f * l.wa), (int32_t)std::lround(1e6f * l.da)); }
+
+// The chosen places: "m<pct>" a mouth at that percentile of the mouths' discharge, "x<pct>" a link inland, "h<n>" the
+// n-th stream whose source and end are within 250 m.
+std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
+    std::vector<Lk> ls;
+    f.rivers()->forEachLink([&](const RiverNetwork::Link& l) {
+        if (l.inLake) return;
+        Lk k{ l.a, l.b, l.la, l.lb, l.wa, l.wb, l.da, l.db };
+        if (k.lb > k.la) { std::swap(k.a, k.b); std::swap(k.la, k.lb); std::swap(k.wa, k.wb); std::swap(k.da, k.db); }
+        ls.push_back(k);
+    });
+    std::vector<int> mouths, inland;
+    for (size_t k = 0; k < ls.size(); ++k) {
+        const Lk& l = ls[k];
+        const float ga = Ground(f, Vector3Normalize(l.a)), gb = Ground(f, Vector3Normalize(l.b));
+        if (ga > 0.0f && l.la > 0.1f && gb < -0.3f && l.lb <= 0.5f) mouths.push_back((int)k);
+        if (ga > 5.0f && l.lb > 5.0f && Len(f, l) > 300.0f && l.la - l.lb < 0.02f * Len(f, l)) inland.push_back((int)k);
+    }
+    auto byQ = [&](int a, int b) { return Q(ls[a]) != Q(ls[b]) ? Q(ls[a]) < Q(ls[b]) : a < b; };
+    std::sort(mouths.begin(), mouths.end(), byQ);
+    std::sort(inland.begin(), inland.end(), byQ);
+    std::vector<uint8_t> isHead(ls.size(), 0);
+    int heads = 0, shortSea = 0, shortEnd = 0;
+    std::vector<int> shorts;
+    for (size_t k = 0; k < ls.size(); ++k) {
+        if (Upstream(f, ls, Vector3Normalize(ls[k].a)) >= 0) continue;
+        ++heads;
+        int at = (int)k;
+        float len = 0.0f;
+        bool sea = false;
+        for (int hop = 0; hop < 8 && at >= 0 && len < 250.0f; ++hop) {
+            len += Len(f, ls[at]);
+            if (Ground(f, Vector3Normalize(ls[at].b)) < 0.0f) { sea = true; break; }
+            int next = -1;
+            for (size_t n = 0; n < ls.size() && next < 0; ++n)
+                if (Vector3Distance(Vector3Normalize(ls[n].a), Vector3Normalize(ls[at].b)) * f.radius < 1.0f) next = (int)n;
+            at = next;
+        }
+        if (len < 250.0f && (sea || at < 0)) { sea ? ++shortSea : ++shortEnd; shorts.push_back((int)k); }
+    }
+    printf("DATA: %zu links (not in a lake), %zu mouth links, %zu inland links, %d head links; source and end within 250 m: %d to the sea, %d other end\n",
+           ls.size(), mouths.size(), inland.size(), heads, shortSea, shortEnd);
+    std::vector<Pick> out;
+    std::string all = cases;
+    for (size_t at = 0; at < all.size();) {
+        const size_t e = std::min(all.find(',', at), all.size());
+        const std::string c = all.substr(at, e - at);
+        at = e + 1;
+        const char kind = c[0];
+        const int n = atoi(c.c_str() + 1);
+        const std::vector<int>& from = kind == 'm' ? mouths : kind == 'x' ? inland : shorts;
+        if (from.empty() || (kind == 'h' && n >= (int)from.size())) { printf("DATA: no case %s\n", c.c_str()); continue; }
+        const int rank = kind == 'h' ? n : (int)std::lround((double)n / 100.0 * (double)(from.size() - 1));
+        const int k = from[(size_t)rank];
+        const Lk& l = ls[k];
+        const float len = Len(f, l);
+        float t = kind == 'm' ? 1.0f : 0.5f;
+        if (kind == 'm') { // the shore: where the ground just beside the channel goes under the sea
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(Vector3Normalize(l.a), Vector3Subtract(Vector3Normalize(l.b), Vector3Normalize(l.a))));
+            for (float u = 0.0f; u <= 1.0f; u += 2.0f / len) {
+                const Vector3 q = Along(l, u);
+                const float off = (0.5f * (l.wa + (l.wb - l.wa) * u) + 8.0f) / f.radius;
+                if (Ground(f, Vector3Normalize(Vector3Add(q, Vector3Scale(side, off)))) < 0.0f
+                    && Ground(f, Vector3Normalize(Vector3Subtract(q, Vector3Scale(side, off)))) < 0.0f) { t = u; break; }
+            }
+        }
+        Pick p;
+        p.kind = kind == 'm' ? "mouth" : kind == 'x' ? "cross" : "short";
+        p.dir = Along(l, t);
+        char buf[400];
+        snprintf(buf, sizeof buf, "%s rank %d of %zu: link level %.2f..%.2f m, width %.1f..%.1f m, depth %.2f..%.2f, length %.0f m, natural flow %.3f m3/s; centre at t=%.2f",
+                 c.c_str(), rank, from.size(), l.la, l.lb, l.wa, l.wb, l.da, l.db, len, Q(l) * 1e-9, t);
+        p.info = buf;
+        MidPoints(f, ls, k, t, p);
+        out.push_back(p);
+    }
+    return out;
+}
+
+// what the window's builder reads at its edges, and what it gave
+void Inflow(Ctx& c, s0world::World& w, const char* when) {
+    const s0sites::Site* site = w.site();
+    const int ox = site->originX(), oy = site->originY(), W = kN;
+    using F = s0sites::Flow;
+    const F out[4] = { F::West, F::East, F::South, F::North }, in[4] = { F::East, F::West, F::North, F::South };
+    int no[4] = {}, noc[4] = {}, ni[4] = {};
+    for (int s = 0; s < 4; ++s)
+        for (int p = 1; p < W - 1; ++p) {
+            const int i = s == 0 ? 0 : s == 1 ? W - 1 : p, j = s == 2 ? 0 : s == 3 ? W - 1 : p;
+            const s0sites::Column& g = c.gen(ox + i, oy + j);
+            no[s] += g.flow == out[s];
+            noc[s] += g.flow != out[s] && g.cross == out[s];
+            ni[s] += g.flow == in[s] || g.cross == in[s];
+        }
+    int64_t rate = 0;
+    int edge = 0, n = 0;
+    for (const auto& q : site->sources()) {
+        rate += q.rate;
+        ++n;
+        edge += std::min({ q.i - ox, q.j - oy, ox + W - 1 - q.i, oy + W - 1 - q.j }) <= 1;
+    }
+    printf("IN %s %s: window inflow %.4f m3/s in %d sources (%d by an edge); edge columns out W/E/S/N %d/%d/%d/%d (minor only %d/%d/%d/%d), in %d/%d/%d/%d\n",
+           c.tag.c_str(), when, rate * 1e-9, n, edge, no[0], no[1], no[2], no[3], noc[0], noc[1], noc[2], noc[3], ni[0], ni[1], ni[2], ni[3]);
+}
+
+void Mids(Ctx& c, const Pick& pk, const std::vector<Snap>& snaps) {
+    for (size_t m = 0; m < pk.mid.size(); ++m) {
+        int ri, rj;
+        if (!s0source::ColumnOf(c.reg, pk.mid[m], c.f->radius, ri, rj)) continue;
+        const int x = ri - (kMid - kHalf), y = rj - (kMid - kHalf);
+        size_t best = 0;
+        int64_t most = -1;
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx) {
+                if (x + dx < 0 || y + dy < 0 || x + dx >= kN || y + dy >= kN) continue;
+                const size_t q = (size_t)(y + dy) * kN + x + dx;
+                if (snaps[0].c[q].um > most) { most = snaps[0].c[q].um; best = q; }
+            }
+        if (most < 0) continue;
+        printf("MID %s %d m upstream (%d, %d) depth/level:", c.tag.c_str(), pk.midM[m], (int)(best % kN) - kHalf, (int)(best / kN) - kHalf);
+        for (const Snap& s : snaps) printf(" %d:%.3f/%.3f", s.tick, s.c[best].um * 1e-6, SurfM(c, s, best));
+        printf("\n");
+    }
+}
+
+// river columns (by the source) that held over 10 cm at tick 0
+void River(Ctx& c, const Snap& a, const Snap& s) {
+    int n = 0, dried = 0, low = 0;
+    double v0 = 0, v = 0;
+    for (int y = 0; y < kN; ++y)
+        for (int x = 0; x < kN; ++x) {
+            const size_t q = (size_t)y * kN + x;
+            if (a.c[q].um <= 100000 || c.gen(kMid - kHalf + x, kMid - kHalf + y).flow == s0sites::Flow::None) continue;
+            ++n;
+            v0 += a.c[q].um * 1e-6;
+            v += s.c[q].um * 1e-6;
+            dried += s.c[q].um <= kWet;
+            low += s.c[q].um < a.c[q].um / 2;
+        }
+    printf("R %s t=%d: river cols %d, dry %d, under half depth %d, water %.1f -> %.1f m3; sourced %.1f m3, err %lld um\n", c.tag.c_str(), s.tick, n,
+           dried, low, v0, v, (s.l.sourced - a.l.sourced) * 1e-6, (long long)s.err);
+    fflush(stdout);
+}
+
+// the dry columns under sea level at the start: is there a way to the sea below sea level, or a ridge, how high?
+void Hollow(Ctx& c, const Snap& a) {
+    constexpr int M = 768, off = kMid - M / 2;
+    auto bedM = [&](int i, int j) { return (double)c.reg.floorM + c.gen(i, j).bedUm * 1e-6; };
+    std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>, std::greater<>> open;
+    std::vector<uint8_t> seen((size_t)M * M, 0);
+    int n = 0, sim = 0;
+    double lowest = 1e9;
+    for (int y = 0; y < kN; ++y)
+        for (int x = 0; x < kN; ++x) {
+            const int i = kMid - kHalf + x, j = kMid - kHalf + y;
+            if (a.c[(size_t)y * kN + x].um > 5000 || BedM(c, a, (size_t)y * kN + x) >= -0.05) continue;
+            ++n;
+            sim += c.gen(i, j).depthUm == 0;
+            lowest = std::min(lowest, bedM(i, j));
+            open.push({ bedM(i, j), (j - off) * M + (i - off) });
+            seen[(size_t)(j - off) * M + (i - off)] = 1;
+        }
+    if (!n) return;
+    double ridge = -1e9;
+    bool sea = false;
+    int steps = 0;
+    while (!open.empty() && !sea) {
+        const auto [h, q] = open.top();
+        open.pop();
+        ridge = std::max(ridge, h);
+        const int x = q % M, y = q / M;
+        const s0sites::Column& g = c.gen(off + x, off + y);
+        if (g.depthUm > 0 && g.flow == s0sites::Flow::None && std::fabs(c.reg.floorM + (g.bedUm + g.depthUm) * 1e-6) < 0.02) { sea = true; break; }
+        ++steps;
+        const int d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+        for (const auto& k : d) {
+            const int a2 = x + k[0], b2 = y + k[1];
+            if (a2 < 0 || b2 < 0 || a2 >= M || b2 >= M || seen[(size_t)b2 * M + a2]) continue;
+            seen[(size_t)b2 * M + a2] = 1;
+            open.push({ bedM(off + a2, off + b2), b2 * M + a2 });
+        }
+    }
+    printf("HOLLOW %s: %d dry columns under sea level at tick 0 (%d with no generated water), lowest ground %.2f m; %s the generated sea, "
+           "highest ground on the lowest way there %.2f m\n", c.tag.c_str(), n, sim, lowest, sea ? "reaches" : "does NOT reach", ridge);
+}
+
 void Diag(ScenarioCtx& sc) {
     const PlanetField& f = *sc.field;
     JobSystem js(8);
-    const std::vector<Coast> coasts = FindBeaches(f);
+    const char* cases = getenv("S0DIAG_CASES");
+    std::vector<Pick> picks;
+    std::vector<Coast> coasts;
+    if (cases) {
+        picks = Picks(f, cases);
+        for (const Pick& p : picks) coasts.push_back({ p.kind, p.dir, 0.0f });
+    } else coasts = FindBeaches(f);
     const char* only = getenv("S0DIAG_COAST");
     for (size_t n = 0; n < coasts.size(); ++n) {
         if (only && atoi(only) != (int)n) continue;
@@ -271,7 +496,8 @@ void Diag(ScenarioCtx& sc) {
         std::shared_ptr<const PlanetField> pf = std::dynamic_pointer_cast<const PlanetField>(sc.body->field);
         c.src = s0source::Make(pf, sc.body->edits, c.reg, &why);
         if (!c.src) { printf("T: no source %s\n", why.c_str()); continue; }
-        c.tag = "seed " + std::to_string(sc.body->seed) + " " + co.kind;
+        c.tag = "seed " + std::to_string(sc.body->seed) + " " + co.kind + (cases ? std::to_string(n) : std::string());
+        if (cases) printf("PICK %s: %s; dir %.6f %.6f %.6f\n", c.tag.c_str(), picks[n].info.c_str(), co.dir.x, co.dir.y, co.dir.z);
         printf("COAST %s: dir %.6f %.6f %.6f, lowest within 128 m %.2f, radius %.0f, region floor %.1f, elevation at start %.2f\n", c.tag.c_str(),
                co.dir.x, co.dir.y, co.dir.z, co.deepest, f.radius, c.reg.floorM, c.f->elevation(co.dir, 0.0f));
         const P home{};
@@ -280,6 +506,9 @@ void Diag(ScenarioCtx& sc) {
         std::vector<Snap> snaps{ Take(c, *w, 0) };
         std::vector<char> dried1200;
         Report(c, snaps[0], snaps[0], dried1200);
+        Inflow(c, *w, "t=0");
+        River(c, snaps[0], snaps[0]);
+        Hollow(c, snaps[0]);
         int at = 0;
         for (const int t : { 300, 600, 1200, 2400, 4800 }) {
             for (; at < t; ++at) Step(c, *w, home);
@@ -289,7 +518,10 @@ void Diag(ScenarioCtx& sc) {
                 for (size_t q = 0; q < dried1200.size(); ++q) dried1200[q] = snaps[0].c[q].um > 100000 && snaps.back().c[q].um <= kWet;
             }
             Report(c, snaps[0], snaps.back(), dried1200);
+            River(c, snaps[0], snaps.back());
         }
+        Inflow(c, *w, "t=4800");
+        if (cases) Mids(c, picks[n], snaps);
         Detail(c, snaps, dried1200);
     }
 }

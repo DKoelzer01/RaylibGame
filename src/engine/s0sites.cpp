@@ -514,7 +514,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             }
         }
         slant = pass == 1;
-        bool anyOut = pass == 2;
+        bool anyOut = pass == 2 || getenv("S0DIAG_FEED") != nullptr; // diag only (#6865)
         for (int s = 0; s < 4 && pass < 2; ++s) {
             leaves[s] = false;
             for (int p = 1; p < W - 1 && !leaves[s]; ++p) {
@@ -722,7 +722,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // (#6008) A stream that starts inside the window has no edge to come in by: its head is a source of the discharge it
     // starts with. One whose start is beside an edge inflow has that already.
     const size_t edgeSrcs = b.srcs.size();
-    if (leaves[0] || leaves[1] || leaves[2] || leaves[3])
+    if (leaves[0] || leaves[1] || leaves[2] || leaves[3] || getenv("S0DIAG_FEED"))
         for (int j = 1; j < W - 1; ++j)
             for (int i = 1; i < W - 1; ++i) {
                 const Column& c = col[(size_t)j * W + i];
@@ -770,7 +770,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // A river gains water along its way, a head most of all (4 to 13 m wide in 200 m). What each cross-section has more
     // than the one before joins it, gathered over 64 x 64 columns into the one tile there with the most river (a tile with
     // a source stays 2D). A step of over a quarter is no gain: the river there joins a larger one.
-    if (open) {
+    if (open && !(getenv("S0DIAG_FEED") && atoi(getenv("S0DIAG_FEED")) == 1)) { // 1: no gains
         std::vector<int> runOf(col.size(), -1);
         for (size_t k = 0; k < runs.size(); ++k)
             for (int n = 0; n < runs[k].n; ++n) runOf[idx(runs[k], n)] = (int)k;
