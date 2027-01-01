@@ -1381,18 +1381,18 @@ void NetWrite(NetWriter& w, const MsgDamage& m) {
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
     w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
     w.f32(m.knockX); w.f32(m.knockY); w.f32(m.knockZ); w.u8(m.hitFx);
-    w.u8(m.status); w.u8(m.shot);
+    w.u8(m.status); w.u8(m.shot); w.u8(m.stagger);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
     m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
     m.knockX = r.f32(); m.knockY = r.f32(); m.knockZ = r.f32(); m.hitFx = r.u8();
-    m.status = r.u8(); m.shot = r.u8();
+    m.status = r.u8(); m.shot = r.u8(); m.stagger = r.u8();
     if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
         || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
         || m.type > 6 || m.extraType > 6 || m.outcome > 7
         || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
-        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3) r.ok = false;
+        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3 || m.stagger > 1) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgHitResult& m) { // (#3391)
@@ -3301,6 +3301,19 @@ TEST(NetProto, DamageKnockAndHitFxRoundTrip) { // (#3907)
     MsgDamage g, h;
     g.amount = 4.0f; g.hitFx = 5;
     EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 5 is refused";
+}
+
+TEST(NetProto, DamageStaggerRoundTrip) { // (#5840)
+    MsgDamage a, b;
+    a.amount = 6.0f; a.hitFx = 1; a.stagger = 1;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.stagger, 1);
+    MsgDamage c, d;
+    c.amount = 4.0f;
+    EXPECT_TRUE(RoundTrip(c, d));
+    EXPECT_EQ((int)d.stagger, 0);
+    a.stagger = 2; // no such value
+    EXPECT_FALSE(RoundTrip(a, b));
 }
 
 TEST(NetProto, DamageShotAndMissRoundTrip) { // (#3907)

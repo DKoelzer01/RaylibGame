@@ -496,6 +496,7 @@ struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false
     float knockX = 0.0f, knockY = 0.0f, knockZ = 0.0f; uint8_t hitFx = 0;
     uint8_t status = 0; // (#4021) the StatusKind the hit brings (damage.h); 0: none
     uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart; 0 not a shot
+    uint8_t stagger = 0; // (#5840) 1: this hit broke the victim's poise (host-set from DamageResult::staggered); 0: no stagger
 };
 // (#1343, #1364) What a client needs to see and hear creatures: shots launched (it flies them itself: start, velocity, kind: a
 // projectiles.txt row, 0 stone, 1 spear, 2 dart, then the players' shots since #1222), shots ended (hit or stopped), and creature
