@@ -23,6 +23,7 @@ LEAST = 1000    # 1000 m2: course10's min_area, what is drawn as a river
 
 def main():
     folder, name = sys.argv[1:3]
+    sys.stdout.reconfigure(line_buffering=True)
     area, down, high, lake = (Fld(folder, 'rivers25.' + f) for f in ('area', 'down', 'height', 'lake'))
     wet, ground, wear = Fld(folder, 'course10.water'), Fld(folder, 'weather5.height'), Fld(folder, 'weather5.wear')
     W, H = area.w, area.h
@@ -142,11 +143,17 @@ def main():
                     most, who = own, p
                 places[p][4], places[p][6] = most, who
             nodes = chain if join is None else chain[:-1]
+            bins = {}  # the stem's places by 50 m squares
+            for q in range(first, len(places)):
+                bins.setdefault((int(places[q][0] // 50), int(places[q][1] // 50)), []).append(q)
             for n in nodes:
                 x, y = n % W * 25.0, n // W * 25.0
-                p = min(range(first, len(places)), key=lambda q: (places[q][0] - x) ** 2 + (places[q][1] - y) ** 2)
-                index[n] = p
-                for q in range(first, len(places)):
+                for r in (1, 4, 1000000):
+                    near = [q for u in range(-r, r + 1) for v in range(-r, r + 1) for q in bins.get((int(x // 50) + u, int(y // 50) + v), ())] if r < 100 else range(first, len(places))
+                    if near:
+                        break
+                index[n] = min(near, key=lambda q: (places[q][0] - x) ** 2 + (places[q][1] - y) ** 2)
+                for q in near:
                     if not places[q][5] and (places[q][0] - x) ** 2 + (places[q][1] - y) ** 2 < 400:
                         places[q][5] = area.v[n] / 1000
         if len(later) == len(todo):
