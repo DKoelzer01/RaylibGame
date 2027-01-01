@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <memory>
 
@@ -159,7 +160,7 @@ void AddGateDoorAt(Plot& p, int ox, int oy, int oz) {
 }
 // The pre-change whole-box scan, verbatim in behaviour: one box over every occupied cell, flood from its corner, then
 // z, y, x scan. A cluster-box scan must return exactly what this returns.
-std::vector<SettlementRoom> Reference_FindRooms(const Plot& plot) {
+std::vector<SettlementRoom> Reference_FindRooms(const Plot& plot, long long* visited = nullptr) {
     const SettlementCells& cells = plot.cells;
     const std::vector<Part>& plotParts = plot.parts;
     const std::unordered_map<int, float>& damage = plot.damage;
@@ -248,6 +249,7 @@ std::vector<SettlementRoom> Reference_FindRooms(const Plot& plot) {
                 r.role = best;
                 rooms.push_back(std::move(r));
             }
+    if (visited) *visited = (long long)seen.size();
     return rooms;
 }
 // The cluster-box scan must match the whole-box reference exactly: size and order, and per room the seed, cell
@@ -550,7 +552,9 @@ TEST(SettlementRooms, ClusterBoxesMatchWholeBoxScan) { // (#5346)
         for (const Int3 c : { Int3{ 4, 2, 4 }, Int3{ 4, 3, 4 }, Int3{ 4, 2, 5 }, Int3{ 4, 3, 5 } }) p.remove(p.partAt(c));
         ASSERT_GE(p.place(Part{ PartType::Gate, { 4, 2, 4 }, 0, 0 }), 0);
         ExpectSameRooms(p);
-        EXPECT_EQ(Settlement_FindRooms(p).size(), 2u);
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+        ASSERT_EQ(rooms.size(), 2u);
+        EXPECT_EQ(std::count_if(rooms.begin(), rooms.end(), [](const SettlementRoom& r) { return r.cells == 1 && r.seed.x == 4 && r.seed.y == 4 && r.seed.z == 4; }), 1);
     }
     { // (c) two shells far apart.
         Plot p;
@@ -623,6 +627,9 @@ TEST(SettlementRooms, VisitedCellsSparseVsDense) { // (#5346)
         EXPECT_EQ(rooms.size(), 2u);
         EXPECT_LT(visited, 500);
         EXPECT_LT(visited * 4, volume);
+        long long before = 0;
+        Reference_FindRooms(p, &before);
+        std::printf("visited cells, sparse: whole-box %lld, cluster boxes %lld\n", before, visited);
     }
     { // (dense) one gated 21x21x21 shell at the origin (interior 19^3 cells): one connected structure keeps
       // one big box, by design, so the visit count is large but the room count is one.
@@ -633,6 +640,9 @@ TEST(SettlementRooms, VisitedCellsSparseVsDense) { // (#5346)
         const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
         EXPECT_GT(visited, 5000);
         EXPECT_EQ(rooms.size(), 1u);
+        long long before = 0;
+        Reference_FindRooms(p, &before);
+        std::printf("visited cells, dense: whole-box %lld, cluster boxes %lld\n", before, visited);
     }
 }
 
