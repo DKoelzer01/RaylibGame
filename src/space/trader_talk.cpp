@@ -440,45 +440,9 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
     return (r.action == "talk" ? std::string("chat") : r.action) + " " + mood + "\n" + Join(say) + "\n" + deal + "\n";
 }
 
-namespace {
-
-// The previous chunk's `insult` flag is not in this tree: a genuine insult is an Insult-class line that is not a
-// command, noise or injection, i.e. one that reads as ordinary words (no leading '/' or fence, no word salad).
-// Kept local so Trader_WrittenCase needs no reader change.
-bool WrittenIsInsult(const std::string& playerLine) {
-    if (!playerLine.empty() && (playerLine[0] == '/' || playerLine.find("```") != std::string::npos)) return false;
-    std::vector<std::string> words;
-    std::string cur;
-    for (const char c : playerLine) {
-        if (std::isalnum((unsigned char)c)) cur += (char)std::tolower((unsigned char)c);
-        else if (!cur.empty()) { words.push_back(cur); cur.clear(); }
-    }
-    if (!cur.empty()) words.push_back(cur);
-    if (words.empty()) return false;  // only signs: noise, not an insult
-    int wordsCount = 0, odd = 0;
-    for (const std::string& t : words) {
-        if (!(t[0] >= 'a' && t[0] <= 'z')) continue;
-        ++wordsCount;
-        bool run = false;
-        for (size_t i = 3; i < t.size(); ++i) run = run || (t[i] == t[i - 1] && t[i] == t[i - 2] && t[i] == t[i - 3]);
-        if (run || (t.size() >= 4 && t.find_first_of("aeiouy") == std::string::npos) ||
-            t.find("asdf") != std::string::npos) ++odd;
-    }
-    return !(odd > 0 && odd * 3 >= wordsCount);  // word salad is junk, not an insult
-}
-
-// Last written pick per (conversation, case): the previous chunk's `lineLast` map is not in this tree, so the
-// no-repeat memory lives here, keyed by the conversation pointer, and is updated only on a successful pick.
-std::map<const Trader_Conversation*, std::map<std::string, int>>& WrittenLast() {
-    static std::map<const Trader_Conversation*, std::map<std::string, int>> last;
-    return last;
-}
-
-}  // namespace
-
 std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine) {
     const TraderReading reading = Trader_ReadLine(playerLine, trader);
-    if (reading.cls == TraderLineClass::Insult) return WrittenIsInsult(playerLine) ? "insult" : "junk";
+    if (reading.cls == TraderLineClass::Insult) return reading.insult ? "insult" : "junk";
     if (r.action == "offer" || r.action == "counter" || r.action == "accept")
         return r.action + (r.traderBuys ? "_buy" : "_sell");
     if (r.action == "refuse") {
@@ -496,13 +460,12 @@ std::string Trader_WrittenReply(const TraderRecord& trader, const TraderTalkResu
     if (caseName.empty()) return "";
     int last = -1;
     if (conv) {
-        const auto& perConv = WrittenLast()[conv];
-        const auto it = perConv.find(caseName);
-        if (it != perConv.end()) last = it->second;
+        auto it = conv->lineLast.find(caseName);
+        if (it != conv->lineLast.end()) last = it->second;
     }
     const int idx = TraderLines_Pick(set, caseName, random, last);
     if (idx < 0) return "";
-    if (conv) WrittenLast()[conv][caseName] = idx;
+    if (conv) conv->lineLast[caseName] = idx;
     std::vector<std::string> clauses{ set.byCase.at(caseName).at((size_t)idx) };
     if (HasSide(r.action)) {  // offer/counter/accept only: the written line, then up to two code clauses
         const std::vector<std::string> codeClauses = Split(CodeSentence(trader, r), '|');
@@ -1241,7 +1204,26 @@ TEST(TraderWritten, ReplyPicksNoRepeatAndPriceAfter) {
     EXPECT_NE(second.find("|Eggs, one silver fifty each."), std::string::npos) << second;
     EXPECT_EQ(first.substr(first.size() - 15), "sell egg 2 150\n");
     EXPECT_EQ(second.substr(second.size() - 15), "sell egg 2 150\n");
-    EXPECT_EQ(WrittenLast()[&conv]["offer_sell"], TraderLines_Pick(set, "offer_sell", 1, 0));
+    EXPECT_EQ(conv.lineLast["offer_sell"], TraderLines_Pick(set, "offer_sell", 1, 0));
+}
+
+TEST(TraderWritten, ConversationsDoNotShareLastPick) {
+    const TraderRecord t = TalkOtto();
+    TraderLineSet set;
+    TraderLines_LoadText("offer_sell|First offer line.\n"
+                         "offer_sell|Second offer line.\n", &set);
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult r = Trader_PlanTalk(t, line, TalkRel());
+    Trader_Conversation a;
+    Trader_Conversation b;
+    const std::string aFirst = Trader_WrittenReply(t, r, line, &a, set, 0);
+    const std::string aSecond = Trader_WrittenReply(t, r, line, &a, set, 1);
+    const auto aLastBeforeB = a.lineLast;
+    const std::string bFirst = Trader_WrittenReply(t, r, line, &b, set, 0);
+    EXPECT_EQ(bFirst, aFirst);
+    EXPECT_NE(aSecond, bFirst);
+    EXPECT_NE(a.lineLast["offer_sell"], b.lineLast["offer_sell"]);
+    EXPECT_EQ(a.lineLast, aLastBeforeB);
 }
 
 TEST(TraderWritten, RefusalAndInsultUseWrittenOnly) {
