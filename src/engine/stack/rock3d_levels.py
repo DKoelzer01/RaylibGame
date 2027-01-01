@@ -5,8 +5,9 @@
 #   rock3d_levels.py <folder of .fld files> <name>
 # The stored level of the still river, as export.h SampleGrid writes it: in the laid channel (course10.water < 0) the ground
 # (weather5.height) plus half of what weathering cut there (weather5.wear), none where it cut 0.30 m or less; in and beside a lake
-# the lake's level. A river's place has the highest of these on 13 points across, as rock3d_river.h reads it. Left out: the export's
-# carrying of a level a few nodes out over low ground.
+# the lake's level. A river's place has the highest of these on 13 points across, as rock3d_river.h reads it. Beside it, to see how
+# much hangs on that choice: the stored level at the lowest ground of the 13 points, and that ground alone (the bed's own bumps,
+# with no water rule). Left out: the export's carrying of a level a few nodes out over low ground.
 import heapq
 import math
 import os
@@ -107,7 +108,7 @@ def main():
             out += line
         return out
 
-    places = []  # [x, y, own level or None, ground, flat level, area km2, the place that holds the flat level]
+    places = []  # [x, y, own level, ground, flat level, area km2, holder, level at the lowest ground, its flat, bed, its flat]
     index = {}   # node of a stem -> its place
     todo, done = list(stems), set()
     while todo:
@@ -123,10 +124,18 @@ def main():
             for i, (x, y) in enumerate(line):
                 ux, uy = River.along(line, i)
                 own = [v for v in (level(x - uy * q, y + ux * q) for q in range(-6, 7)) if v is not None]
-                places.append([x, y, max(own) if own else None, ground.lin(x, y), None, 0.0, -1])
+                bed, q = min((ground.lin(x - uy * q, y + ux * q), q) for q in range(-6, 7))
+                places.append([x, y, max(own) if own else None, ground.lin(x, y), None, 0.0, -1, level(x - uy * q, y + ux * q), None, bed, None])
             most, who = None, -1
             if join is not None:
                 most, who = places[index[join]][4], places[index[join]][6]
+            for a, b in ((7, 8), (9, 10)):
+                top = None if join is None else places[index[join]][b]
+                for p in range(len(places) - 1, first - 1, -1):
+                    v = places[p][a]
+                    if v is not None and (top is None or v > top):
+                        top = v
+                    places[p][b] = top
             for p in range(len(places) - 1, first - 1, -1):
                 own = places[p][2]
                 if own is not None and (most is None or own > most):
@@ -156,6 +165,14 @@ def main():
     for least in (10, 100, 500):  # mm
         r = sorted((p[4] - p[2]) / 1000 for p in watered if p[4] - p[2] > least)
         print('R3 %s raised by more than %.2f m: %.1f km = %.1f %% of the watered river; median %.2f, 95 %% %.2f, worst %.2f m' % (name, least / 1000, len(r) * 0.01, 100 * len(r) / max(1, len(watered)), q(r, 0.5), q(r, 0.95), q(r, 1.0)))
+    for what, a, b, of in (('the stored level at the lowest ground across', 7, 8, [p for p in places if p[7] is not None]), ('the bed alone (lowest ground across)', 9, 10, places)):
+        for least in (10, 100, 500):
+            r = sorted((p[b] - p[a]) / 1000 for p in of if p[b] - p[a] > least)
+            print('R3 %s OTHER READING, %s: raised by more than %.2f m on %.1f km = %.1f %% of %.1f km; median %.2f, 95 %% %.2f, worst %.2f m' % (name, what, least / 1000, len(r) * 0.01, 100 * len(r) / max(1, len(of)), len(of) * 0.01, q(r, 0.5), q(r, 0.95), q(r, 1.0)))
+    print('R3 %s the traced line lies in the drawn channel on %.1f %% of its places' % (name, 100 * sum(wet.lin(p[0], p[1]) < 0 for p in places) / max(1, len(places))))
+    w = max(watered, key=lambda p: p[4] - p[2])
+    h = places[w[6]]
+    print('R3 %s worst place %.0f %.0f: level %.2f, bed %.2f; held at %.2f by %.0f %.0f (bed %.2f), %.0f m away' % (name, w[0], w[1], w[2] / 1000, w[9] / 1000, w[4] / 1000, h[0], h[1], h[9] / 1000, math.hypot(h[0] - w[0], h[1] - w[1])))
     for a, b in ((0, 5), (5, 20), (20, 1e9)):
         of = [p for p in watered if a <= p[5] < b]
         r = sorted((p[4] - p[2]) / 1000 for p in of if p[4] - p[2] > 100)
@@ -196,38 +213,42 @@ def main():
             v = height[c] = ground.lin(c[0] * CELL, c[1] * CELL)
         return v
 
+    reach = set()  # cells within FAR of the channel: the flood goes no further, whichever level it starts from
+    ring = [(u, v) for u in range(-FAR // CELL, FAR // CELL + 1) for v in range(-FAR // CELL, FAR // CELL + 1) if u * u + v * v <= (FAR // CELL) ** 2]
+    edge = [c for c in channel if any((c[0] + u, c[1] + v) not in channel for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)))]
+    for c in edge[::3]:
+        reach.update((c[0] + u, c[1] + v) for u, v in ring)
+
     def flood(which):
         at, heap = {}, []
         for c, i in channel.items():
             v = places[i][which]
             if v is not None:
-                heap.append((-v, c, c))
+                heap.append((-v, c))
         heapq.heapify(heap)
         while heap:
-            v, c, src = heapq.heappop(heap)
+            v, c = heapq.heappop(heap)
             if c in at:
                 continue
-            at[c] = -v, src
+            at[c] = -v
             for d in ((c[0] - 1, c[1]), (c[0] + 1, c[1]), (c[0], c[1] - 1), (c[0], c[1] + 1)):
-                if d not in at and 0 < z(d) < -v and (d[0] - src[0]) ** 2 + (d[1] - src[1]) ** 2 <= (FAR // CELL) ** 2:
-                    heapq.heappush(heap, (v, d, src))
+                if d not in at and d in reach and 0 < z(d) < -v:
+                    heapq.heappush(heap, (v, d))
         return at
 
     def dry(c):  # land: not the laid channel, not a lake, not the sea
         x, y = c[0] * CELL, c[1] * CELL
         return wet.lin(x, y) >= 0 and lake.at(round(x / 25), round(y / 25)) <= 500 and z(c) > 0
 
-    old, new = flood(2), flood(4)
-    was = {c for c in old if z(c) < old[c][0] and dry(c)}
-    now = {c for c in new if z(c) < new[c][0] and dry(c)}
-    more = now - was
-    deep = sorted((new[c][0] - z(c)) / 1000 for c in more)
-    capped = sum((c[0] - new[c][1][0]) ** 2 + (c[1] - new[c][1][1]) ** 2 > (FAR // CELL - 2) ** 2 for c in more)
     ha = CELL * CELL / 1e4
-    print('R3 %s dry land under water (outside the laid channel and lakes, followed %d m from the channel): with the stored level %.1f ha, with the never-rising one %.1f ha: %.1f ha more = %.3f %% of the land, %.0f m2 per km of river; its depth median %.2f, 95 %% %.2f, worst %.2f m; %.1f ha of it at the limit of the following' % (
-        name, FAR, len(was) * ha, len(now) * ha, len(more) * ha, len(more) * ha / land, len(more) * CELL * CELL / km, q(deep, 0.5), q(deep, 0.95), q(deep, 1.0), capped * ha))
-    inner = sum((c[0] - new[c][1][0]) ** 2 + (c[1] - new[c][1][1]) ** 2 <= (30 // CELL) ** 2 for c in more)
-    print('R3 %s of that within 30 m of the channel cell it came from: %.1f ha' % (name, inner * ha))
+    for what, a, b in (('levels read as the rule reads them', 2, 4), ('levels at the lowest ground across', 7, 8)):
+        old, new = flood(a), flood(b)
+        was = {c for c in old if z(c) < old[c] and dry(c)}
+        now = {c for c in new if z(c) < new[c] and dry(c)}
+        more = now - was
+        deep = sorted((new[c] - z(c)) / 1000 for c in more)
+        print('R3 %s dry land, %s (flood followed %d m from the channel): under the stored level %.1f ha, under the never-rising one %.1f ha: %.1f ha more = %.3f %% of the land, %.0f m2 per km of river; %.1f ha of it 1 m deep or less, %.1f ha over 5 m (water that would spill away); depth median %.2f, 95 %% %.2f m' % (
+            name, what, FAR, len(was) * ha, len(now) * ha, len(more) * ha, len(more) * ha / land, len(more) * CELL * CELL / km, sum(d <= 1 for d in deep) * ha, sum(d > 5 for d in deep) * ha, q(deep, 0.5), q(deep, 0.95)))
     bed = sum(places[i][4] is not None and z(c) < places[i][4] and not (places[i][2] is not None and z(c) < places[i][2]) for c, i in channel.items())
     print('R3 %s laid channel dry now and under the never-rising level: %.1f ha of %.1f' % (name, bed * ha, len(channel) * ha))
 

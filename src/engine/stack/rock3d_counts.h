@@ -10,7 +10,7 @@ namespace stack::rock3d {
 
 // A hard cell directly on a soft one whose boundary comes out of the ground on the straight way from the river's middle to one bank,
 // within 40 m: the height of the lowest such boundary at or over `level`, mm; INT64_MAX: none.
-inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t level) {
+inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t level, int hard = 500) {
     const double dx = (side ? t.uy : -t.uy) / 1024.0, dy = (side ? -t.ux : t.ux) / 1024.0; int64_t least = INT64_MAX, was = INT64_MAX;
     for (int q = 0; q <= 160; ++q) { // every 0.25 m
         const int64_t X = std::lround((t.p.x / 1000.0 + dx * q * 0.25) * 2), Y = std::lround((t.p.y / 1000.0 + dy * q * 0.25) * 2), g = gr.height(X, Y);
@@ -18,7 +18,7 @@ inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t
             const auto col = gr.column(X, Y);
             for (int64_t Z = FloorDiv(was + CELL / 2, CELL) + 1; Z * CELL - CELL / 2 <= g; ++Z) {
                 const int64_t b = Z * CELL - CELL / 2;
-                if (b >= level && b < least && kHard[gr.code(col, Z * CELL)] >= 500 && kHard[gr.code(col, (Z - 1) * CELL)] < 500) least = b;
+                if (b >= level && b < least && kHard[gr.code(col, Z * CELL)] >= hard && kHard[gr.code(col, (Z - 1) * CELL)] < hard) least = b;
             }
         }
         was = g;
@@ -54,6 +54,16 @@ inline void OpenBanks(const Ground& gr, const River& rv, const char* name) {
         int h[6] = {}; // lowest contact against the flood
         for (int64_t v : over) ++h[v == INT64_MAX ? 5 : v <= 0 ? 0 : v <= 1000 ? 1 : v <= 2000 ? 2 : v <= 4000 ? 3 : 4];
         printf("R3 %s lowest contact over the water, %s, %s bank, metres by its height over flood: at or under %d, 0 to 1 m %d, 1 to 2 m %d, 2 to 4 m %d, higher %d, none %d\n", name, lv, sd, h[0], h[1], h[2], h[3], h[4], h[5]);
+    }
+    for (int side = 0; side < 2; ++side) { // beside it: the weak sandstone and limestone beds (350) counted as hard
+        int n2[3] = {};
+        for (int k = rv.first; k <= rv.last; ++k) { const Place& t = rv.line[k]; const int64_t c = LowestContact(gr, t, side, t.level, 300); for (int more = 0; more <= 2; ++more) n2[more] += c != INT64_MAX && c <= t.level + t.depth * 2981 / 1000 + more * 1000; }
+        printf("R3 %s open if the weak beds counted as hard (NOT the page's rule), stored level, %s bank: flood %d, +1 m %d, +2 m %d of %d m\n", name, side ? "right" : "left", n2[0], n2[1], n2[2], n);
+    }
+    for (int k : { 64 }) if (rv.first + k <= rv.last) { // one place, for the export's level: what is drawn at the middle line against the depth the flow asks
+        const Place& t = rv.line[rv.first + k]; const int32_t own = gr.level(t.p.x, t.p.y); const double g = gr.height(std::lround(t.p.x / 500.0), std::lround(t.p.y / 500.0)) / 1000.0;
+        double low = g; for (int q = -12; q <= 12; ++q) low = std::min(low, gr.height(std::lround((t.p.x - t.uy * q * 500 / 1024) / 500.0), std::lround((t.p.y + t.ux * q * 500 / 1024) / 500.0)) / 1000.0);
+        printf("R3 %s metre %d at %lld %lld: area %.1f km2, stored level at the middle %.2f, highest across %.2f, ground at the middle %.2f, lowest across %.2f; water %.2f m deep at the deepest; depth the flow asks %.2f m\n", name, k, (long long)t.p.x / 1000, (long long)t.p.y / 1000, t.area / 1000.0, own == bakedfile::kNoLevel ? 0.0 : own / 1000.0, t.level / 1000.0, g, low, t.level / 1000.0 - low, t.depth / 1000.0);
     }
     double d0 = 0, d1 = 0; for (int k = rv.first; k <= rv.last; ++k) { d0 += rv.line[k].depth; d1 = std::max(d1, (double)(flat[(size_t)k] - rv.line[k].level)); }
     printf("R3 %s depth for the flow, mean %.2f m (flood at 2.98 of it over the water); never-rising level lies %.2f m over the stored one at most in the site\n", name, d0 / n / 1000, d1 / 1000);
