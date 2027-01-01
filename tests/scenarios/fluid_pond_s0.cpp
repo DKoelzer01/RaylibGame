@@ -248,7 +248,35 @@ SCENARIO("fluid/pond-s0") {
         S.camera(c);
         const float floor = S.bed - kPitDeepM;
         float depth = 0.0f;
-        if (!Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth)) { c.fail("S0 did not answer in the pit"); S.ok = false; return true; }
+        static int diagMissed = 0, diagBursts = 0;
+        static double diagFrom = 0.0;
+        const s0world::World* dw = s0world::Active();
+        const long long dtick = dw && dw->view().now ? (long long)dw->view().now->tick : -1;
+        const Vector3 dp = c.body->toLocal((player.position - c.world.renderOrigin).toFloat());
+        const Vector3 dq = S.at(S.pitS, 0.0f, floor + 0.3f);
+        if (!Depth(*c.body, S.pitS, 0.0f, floor + 0.3f, depth)) {
+            if (diagMissed++ == 0) {
+                diagFrom = c.t;
+                float a = 0.0f;
+                const bool up10 = Depth(*c.body, S.pitS, 0.0f, floor + 10.0f, a), up60 = Depth(*c.body, S.pitS, 0.0f, floor + 60.0f, a),
+                           shoreOk = Depth(*c.body, -S.shoreU, 0.0f, S.level + 0.3f, a);
+                if (diagBursts++ < 20)
+                    c.note(TextFormat("DIAG unanswered: t %.2f, water tick %lld, gap %d, poured %.1f/%.1f, player %.1f m from the pit, height %.2f, fly %d, answers +10 %d +60 %d shore %d",
+                                      c.t, dtick, (int)s0world::GapAt(*c.body, dq), S.poured, S.need, Vector3Distance(dp, dq),
+                                      Vector3Length(dp) - S.R, (int)player.flyMode, (int)up10, (int)up60, (int)shoreOk));
+            }
+            return false;
+        }
+        if (diagMissed) {
+            if (diagBursts <= 20) c.note(TextFormat("DIAG answered again: after %d frames, %.2f s, water tick %lld, depth %.2f", diagMissed, c.t - diagFrom, dtick, depth));
+            diagMissed = 0;
+        }
+        static long long diagAt = 0;
+        if (dtick >= diagAt || dtick < diagAt - 400) {
+            diagAt = dtick + 200;
+            c.note(TextFormat("DIAG pit: water tick %lld, depth %.2f m, poured %.1f, player %.1f m from the pit, height %.2f", dtick, depth,
+                              S.poured, Vector3Distance(dp, dq), Vector3Length(dp) - S.R));
+        }
         // Poured by the pit's size, then judged once still: under the pour the water stands in a heap.
         // Filled nearly to the rim: the swimmer needs room to sink without reaching the floor.
         const float fillM = std::max(kSwimM, kPitDeepM - 0.2f);
