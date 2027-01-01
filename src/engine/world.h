@@ -332,6 +332,9 @@ inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).
 struct LoadPhases { double regenMs = 0.0, regionsMs = 0.0, plotsMs = 0.0, fluidMs = 0.0; };
 const LoadPhases& LastLoadPhases();
+struct F9Diag { double unloadMs = -1.0, loadTotalMs = -1.0, plantsMs = -1.0; int nodesBeforeUnload = 0, requestsBeforeUnload = 0, edits = 0, plantRecords = 0; int bakesBefore = 0, bakesAfter = 0; bool valid = false; };
+const F9Diag& LastF9Diag();
+bool World_DiagReadyWithin(Scene& world, float radius, int& ready, int& total); // over all Planetoid bodies: nodes whose box centre is within radius of the camera's body-local position; ready = node->ready among them
 
 // (#3564) Counters for the grass-blocker snapshot rebuild in SyncGrassBlockers (world.cpp): they only grow; the
 // reader zeroes them (main thread), like FluidSnapStats (fluid.h).

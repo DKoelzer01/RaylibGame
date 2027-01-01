@@ -2809,6 +2809,20 @@ bool SpawnPreloadPending(float* progress) {
 
 const WorldStats& GetWorldStats() { return stats; }
 
+bool World_DiagReadyWithin(Scene& world, float radius, int& ready, int& total) {
+    ready = total = 0;
+    for (auto& obj : world.objects) {
+        auto* p = dynamic_cast<Planetoid*>(obj.get());
+        if (!p) continue;
+        const Vector3 cam = p->toLocal(world.camera.position);
+        for (auto& [key, node] : p->nodes) {
+            const Vector3 centre = Vector3Add(key.origin(), { key.size() / 2.0f, key.size() / 2.0f, key.size() / 2.0f });
+            if (Vector3Length(Vector3Subtract(centre, cam)) <= radius) { ++total; if (node && node->ready) ++ready; }
+        }
+    }
+    return true;
+}
+
 void World_TraceNode(uint64_t body, const NodeKey& key) {
     std::lock_guard<std::mutex> lock(gTraceM);
     gTraceBody = body;
@@ -3337,7 +3351,13 @@ void World_ClearStreamingQueues() {
     TerrainGpu_SetHold(false);
 }
 
+extern F9Diag gF9Diag; // defined below, beside LastLoadPhases()
 void unloadWorld(Scene& world) {
+    const auto ud0 = std::chrono::steady_clock::now(); // (#5668) diagnostic only
+    int diagNodes = 0;
+    for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get())) diagNodes += (int)p->nodes.size();
+    const int diagRequests = (int)stats.requests;
+    const int diagBakes = ErosionBakeCount();
     FlushRequestedSave(); // (#6244) while the old world is whole
     for (auto& h : UnloadHooks()) h(); // (#902) pointers into the old world dropped before it goes
     Jobs().clearQueued();  // in-flight jobs finish; their results are dropped (planetoid ids are gone)
@@ -3366,6 +3386,10 @@ void unloadWorld(Scene& world) {
     // back on the next world's first use.
     TerrainArena_Unload();
     TerrainGpu_Unload();
+    gF9Diag.unloadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ud0).count();
+    gF9Diag.nodesBeforeUnload = diagNodes;
+    gF9Diag.requestsBeforeUnload = diagRequests;
+    gF9Diag.bakesBefore = diagBakes;
 }
 
 void regenerateWorld(Scene& world) {
@@ -3851,6 +3875,8 @@ void BackupSave(const char* prefix) {
 
 static LoadPhases gLastLoad;
 const LoadPhases& LastLoadPhases() { return gLastLoad; }
+F9Diag gF9Diag; // non-static: declared extern above unloadWorld (which precedes it)
+const F9Diag& LastF9Diag() { return gF9Diag; }
 
 static std::string gLastLoadError;
 const std::string& LastLoadError() { return gLastLoadError; }
@@ -3961,6 +3987,7 @@ bool LoadWorldSave(Scene& world) {
     auto lms = [](lclk::time_point a) { return std::chrono::duration<double, std::milli>(lclk::now() - a).count(); };
     const auto lt0 = lclk::now();
     double regionsMs = 0.0, fluidMs = 0.0, plotsMs = 0.0;
+    double plantsMs = 0.0; int editTotal = 0, plantTotal = 0; // (#5668) diagnostic only
     regenerateWorld(world);
     const double regenMs = lms(lt0);
     world.setCameraWorld(DVec3(c[0], c[1], c[2]), DVec3(c[3], c[4], c[5]));
@@ -3988,6 +4015,7 @@ bool LoadWorldSave(Scene& world) {
         const long at = ftell(f);
         if (fscanf(f, " netid %llu", &netid) != 1) { fseek(f, at, SEEK_SET); netid = 0; }
         if (fscanf(f, " rot %lf %lf %lf %15s %zu", &rot[0], &rot[1], &rot[2], kind, &editCount) != 5) break;
+        editTotal += (int)editCount;
         Planetoid* body = netid ? Planetoid::findNet((NetId)netid) : nullptr;
         if (!body) body = index >= 0 && index < (int)planetoids.size() ? planetoids[index] : nullptr;
         std::shared_ptr<const TerrainDeltas> deltas;
@@ -4000,7 +4028,9 @@ bool LoadWorldSave(Scene& world) {
         }
         PlantRemovals plants;
         size_t plantCount = 0;
+        const auto plt = lclk::now();
         if (fscanf(f, " plants %zu", &plantCount) == 1) {
+            plantTotal += (int)plantCount;
             for (size_t i = 0; i < plantCount; ++i) {
                 unsigned long long id = 0;
                 double t = 0.0;
@@ -4008,6 +4038,7 @@ bool LoadWorldSave(Scene& world) {
                 plants[(uint64_t)id] = t;
             }
         }
+        plantsMs += lms(plt);
         // Build plots.
         const auto pt = lclk::now();
         auto plots = std::make_unique<PlotSet>();
@@ -4054,6 +4085,7 @@ bool LoadWorldSave(Scene& world) {
     if (fscanf(f, " s0serial %llu", &s0Serial) != 1) s0Serial = 0; // (#6244)
     fclose(f);
     gLastLoad = { regenMs, regionsMs, plotsMs, fluidMs };
+    gF9Diag.loadTotalMs = lms(lt0); gF9Diag.plantsMs = plantsMs; gF9Diag.edits = editTotal; gF9Diag.plantRecords = plantTotal; gF9Diag.bakesAfter = ErosionBakeCount(); gF9Diag.valid = true;
     if (loadProfile) printf("load: %.0f ms: regenerate the world %.0f, region deltas %.0f, plots + machines %.0f, fluid %.0f, rest %.0f\n",
                             lms(lt0), regenMs, regionsMs, plotsMs, fluidMs, lms(lt0) - regenMs - regionsMs - plotsMs - fluidMs);
     // Every body is in its saved state now (rotation above): positions kept in a body's frame go back to world space here
