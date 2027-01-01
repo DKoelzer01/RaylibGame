@@ -884,6 +884,69 @@ TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) after a pump p
     EXPECT_GT(it->second.tank.amount, held);
 }
 
+TEST(Waterworks, BucketCapacityAndDry) { // (#3682) never-pumped 1-cell network: pour clamps to 1000 ml; scoop of a dry tank moves 0
+    PumpRig rig(1);
+    Waterworks_Update(rig.world, 0.5f); // scan only: no pass, no netTanks entry yet
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 2000;
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 1000);
+    EXPECT_EQ(bucket.amount, 1000);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.amount, 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 1000, bucket), 0) << "full tank";
+    EXPECT_EQ(bucket.amount, 1000);
+    PipeTankBucket empty;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 1000);
+    EXPECT_EQ(it->second.tank.amount, 0);
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 0) << "dry tank";
+    EXPECT_EQ(empty.amount, 1000);
+}
+
+TEST(Waterworks, BucketTwoNetworksOnePump) { // (#3682) one pump, two networks sharing one tank: both cells reach it, capacity sums both (2000 ml)
+    PumpRig rig(1);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 1, 0, 2 }, 0, 0 }), 0); // second network, against the pump footprint, not face-joined to {2,0,0}
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    PipeTankBucket bucket;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 1, 0, 2 }, 1000, bucket), 1000);
+    EXPECT_EQ(bucket.amount, 1000);
+    int64_t held = 0;
+    for (const auto& [key, n] : netTanks)
+        if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) held += n.tank.amount;
+    EXPECT_GT(held, 2000); // passes accumulate above the shared 2-cell capacity
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 400, bucket), 0) << "amount above shared capacity";
+    EXPECT_EQ(bucket.amount, 1000);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 1, 0, 2 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.capacity, 2000);
+    EXPECT_EQ(it->second.tank.amount, held);
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 1, 0, 2 }, 200, bucket), 0);
+    EXPECT_EQ(bucket.amount, 1000);
+}
+
+TEST(Waterworks, BucketSurvivesRescan) { // (#3682) water poured by bucket is still there after a rescan from a block placed elsewhere
+    PumpRig rig(1);
+    Waterworks_Update(rig.world, 0.5f);
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 1000;
+    ASSERT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 1000, bucket), 1000);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 20, 0, 0 }, 0, 0 }), 0);
+    Waterworks_Update(rig.world, 0.5f);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.amount, 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    PipeTankBucket empty;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 1000);
+    EXPECT_EQ(empty.amount, 1000);
+}
+
 namespace {
     // (#6185) The switch "S0 only" for one test.
     struct S0OnlySwitch {
