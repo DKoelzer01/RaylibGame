@@ -360,9 +360,9 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
             std::replace(t.begin(), t.end(), '_', ' ');
             (k == "say_windup" ? c.sayWindup : c.sayHit) = t;
         } else if (k.rfind("sound_", 0) == 0) {
-            static const char* kNames[5] = { "idle", "alert", "telegraph", "hurt", "death" };
+            static const char* kNames[6] = { "idle", "alert", "telegraph", "hurt", "death", "warn" };
             ok = false;
-            for (int e = 0; e < 5; ++e) if (k.substr(6) == kNames[e]) { c.sounds[e] = v; ok = true; }
+            for (int e = 0; e < 6; ++e) if (k.substr(6) == kNames[e]) { c.sounds[e] = v; ok = true; }
         } else return fail("unknown key '" + k + "'");
         if (!ok) return fail("bad value for " + k + ": '" + v + "'");
         return true;
@@ -631,11 +631,12 @@ const char* CreatureEvent_Name(CreatureEvent e) {
         case CreatureEvent::Telegraph: return "telegraph";
         case CreatureEvent::Hurt: return "hurt";
         case CreatureEvent::Death: return "death";
+        case CreatureEvent::Warn: return "warn";
     }
     return "?";
 }
 
-static int gEventCounts[5] = {};
+static int gEventCounts[6] = {};
 void Creature_Event(const CreatureSpec& c, CreatureEvent e, uint64_t body, Vector3 local) {
     ++gEventCounts[(int)e];
     if (gCreatureEvent) gCreatureEvent(c.id, e, body, local, c.sounds[(int)e]);
@@ -2946,6 +2947,26 @@ TEST(Creatures, MiddleBandDriftAndThrottledCall) {
     BrainInput low; low.now = 1.0; low.cave = true; low.menace = 30.0f; low.heardNoise = true; low.noiseAt = { 5, 0, 0 };
     const BrainOut lo = Brain_Step(fresh, c, low, 0.1f);
     EXPECT_EQ(lo.mood, Mood::Alert); EXPECT_FLOAT_EQ(lo.speed, 0.35f); EXPECT_FALSE(lo.callStarted);
+}
+
+TEST(Creatures, WarnSoundRowAndFacingGoal) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("lurker | lurker | sound_warn=my_warn sound_alert=my_alert", c, &err)) << err;
+    EXPECT_EQ(c.sounds[(int)CreatureEvent::Warn], "my_warn");
+    EXPECT_EQ(c.sounds[(int)CreatureEvent::Alert], "my_alert");
+    if (Faction_Player() < 0) FAIL() << "factions.txt not found";
+    ASSERT_TRUE(Creatures_ParseLine("x | lurker | aggro=predator range=24 sight=30 damage=9 reach=1.5 windup=0.4 habitat=cave", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    BrainState s;
+    BrainInput in; in.now = 1.0; in.cave = true;
+    Percept p; p.pos = { 1, 0, 0 }; p.dist = 1.0f; p.faction = Faction_Player(); p.id = kPlayerSource; p.seen = true;
+    in.others = { p };
+    const BrainOut o = Brain_Step(s, c, in, 0.1f);
+    EXPECT_EQ(o.mood, Mood::Warn);
+    EXPECT_TRUE(o.warnStarted);
+    EXPECT_FALSE(o.move);
+    EXPECT_FALSE(o.away);
+    EXPECT_EQ(o.goal, (Vector3{ 1, 0, 0 }));
 }
 
 TEST(Creatures, InfightingAndAlert) {

@@ -200,9 +200,9 @@ struct CreatureSpec {
     // essence items exist without it, and would be dead weight).
     struct Rare { std::string item; int n; float chance; bool magicOnly = false; };
     std::vector<Rare> rare;
-    // Sound names per event (sound_idle= ... sound_death=; empty: none). The audio side (#1246) maps names to sounds; this
+    // Sound names per event (sound_idle= ... sound_death=, sound_warn=; empty: none). The audio side (#1246) maps names to sounds; this
     // framework only names them and raises Creature_Event.
-    std::string sounds[5];
+    std::string sounds[6];
     // (#1635) What the player reads: the wind-up ("raises its pick": "The Lost miner raises its pick!", also the caption of
     // its telegraph sound) and the hit ("swings its pick into you"). say_windup= / say_hit= with '_' for spaces; empty: the
     // generic lines.
@@ -245,8 +245,8 @@ struct MindDiffMeasure { float aimSigmaDeg = 0, cunningCap = 0, habitUp = 0, hab
 bool MindDiff_Measure(const std::string& species, int d, int members, MindDiffMeasure& out); // the row resolved for d, measured: false if there is no such row
 
 // Events for sound and effects (#1246 plugs in as data): idle now and then, alert (a noise or a sighting), the attack's
-// telegraph (its wind-up), hurt, death. The hook gets the species, the event, where, and the row's sound name for it.
-enum class CreatureEvent : uint8_t { Idle, Alert, Telegraph, Hurt, Death };
+// telegraph (its wind-up), hurt, death, warn (the cave warning). The hook gets the species, the event, where, and the row's sound name for it.
+enum class CreatureEvent : uint8_t { Idle, Alert, Telegraph, Hurt, Death, Warn };
 const char* CreatureEvent_Name(CreatureEvent e);
 inline std::function<void(const std::string& species, CreatureEvent e, uint64_t body, Vector3 local, const std::string& sound)> gCreatureEvent;
 void Creature_Event(const CreatureSpec& c, CreatureEvent e, uint64_t body, Vector3 local); // calls the hook (counts for tests)

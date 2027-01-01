@@ -72,6 +72,7 @@ AudioPriority CreatureSound_Priority(CreatureEvent e) {
     switch (e) {
         case CreatureEvent::Telegraph: return AudioPriority::Critical; // an attack coming: never dropped (decided)
         case CreatureEvent::Alert: return AudioPriority::High;
+        case CreatureEvent::Warn: return AudioPriority::High;
         case CreatureEvent::Idle: return AudioPriority::Low;
         default: return AudioPriority::Normal;
     }
@@ -88,6 +89,7 @@ float CreatureSound_Danger(CreatureEvent e, float dist) {
         case CreatureEvent::Telegraph: level = 1.0f; range = 30.0f; break; // an attack winding up near you
         case CreatureEvent::Hurt: level = 0.8f; range = 30.0f; break;      // a fight
         case CreatureEvent::Alert: level = 0.6f; range = 40.0f; break;     // it has noticed something
+        case CreatureEvent::Warn: level = 0.7f; range = 40.0f; break;      // the cave warning
         default: return 0.0f;
     }
     if (dist >= range) return 0.0f;
@@ -123,7 +125,7 @@ namespace {
         att.refDistance = 3.0f;
         att.maxDistance = e == CreatureEvent::Idle ? 30.0f : e == CreatureEvent::Telegraph ? 50.0f : 45.0f;
         att.lowpassDistance = 35.0f;
-        static const float kVolume[5] = { 0.5f, 0.8f, 1.0f, 0.8f, 0.9f }; // idle, alert, telegraph, hurt, death
+        static const float kVolume[6] = { 0.5f, 0.8f, 1.0f, 0.8f, 0.9f, 0.8f }; // idle, alert, telegraph, hurt, death, warn
         Audio_PlaySoundAt(snd, at, AudioBus::Creatures, CreatureSound_Priority(e), kVolume[(int)e] * (passive && e == CreatureEvent::Idle ? 0.6f : 1.0f), CreatureSound_Pitch(species), att); // (#5255) wildlife calls quietly
     }
 }
@@ -167,6 +169,16 @@ TEST(CreatureSounds, NamesVoicesAndPriorities) {
     EXPECT_GE(a, 0.88f); EXPECT_LE(a, 1.12f);
     EXPECT_EQ(a, CreatureSound_Pitch("thornback")); // stable
     EXPECT_NE(a, b);
+}
+
+TEST(CreatureSounds, WarnHasItsOwnSound) {
+    EXPECT_EQ(CreatureSound_Fallback(CreatureEvent::Warn, "lurker"), "creature_warn_lurker");
+    EXPECT_EQ(CreatureSound_Name("tunnel_lurker", "lurker", CreatureEvent::Warn), "creature_warn_lurker");
+    EXPECT_NE(CreatureSound_Name("tunnel_lurker", "lurker", CreatureEvent::Warn), CreatureSound_Name("tunnel_lurker", "lurker", CreatureEvent::Alert));
+    EXPECT_EQ(CreatureSound_Priority(CreatureEvent::Warn), AudioPriority::High);
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Warn, 10.0f), 0.7f);
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Warn, 40.0f), 0.0f);
+    EXPECT_EQ(CreatureSound_Fallback(CreatureEvent::Idle, "lurker"), "creature_idle_lurker");
 }
 
 TEST(CreatureSounds, WildlifeAndSettlerVoices) { // (#5255)
