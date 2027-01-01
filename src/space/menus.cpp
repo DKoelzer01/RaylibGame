@@ -1963,6 +1963,26 @@ TEST(Menus, RecentServersSettingsRoundTrip) {
     fs::current_path(old);
     fs::remove_all(dir);
 }
+TEST(Menus, RecentServersLoadDedupesAndCaps) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_recent_dedupe";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    { // hand-written file: a duplicate, and more than 5 mp_recent lines
+        FILE* f = fopen("settings.txt", "w");
+        for (const char* a : { "a:1", "b:2", "a:1", "c:3", "d:4", "e:5", "f:6", "b:2" }) fprintf(f, "mp_recent %s\n", a);
+        fclose(f);
+    }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    Settings_Load(); // loaded twice: no re-accumulation
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    settings = saved; Settings_Save(); // leave a clean file
+    fs::current_path(old);
+    fs::remove_all(dir);
+}
 TEST(Menus, RecentLabelShortensWithDots) {
     auto fake = [](const char* t, int) { return (int)strlen(t) * 10; }; // 10 px per byte
     EXPECT_EQ(MpRecent_Label("a:1", 1000.0f, 20, fake), std::string("a:1"));
