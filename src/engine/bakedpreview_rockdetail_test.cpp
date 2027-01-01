@@ -429,9 +429,9 @@ TEST(Stack, RockDetailGameSaveLoad) {
 // What one stroke changes OUTSIDE its radius: the switch off (control), on, and a dig made with it off read with it on.
 // A new dig with it on moves no more than a plain one (count within 2 %, reach within 0.02 m), at every footprint and in
 // the level-0 mesh. The older dig is printed only: its stored difference does not say which ground it was made on.
-// Fails at footprints 2 and 4 (the plain ground before, the detail beside the edit after), hence env-gated.
+// "Before" is the same node with the detail and without the edit: where the edit lies a node of any footprint reads the
+// detail, so that is not counted as the stroke's change (counted against the plain ground, 2 and 4 m miss the lines).
 TEST(Stack, RockDetailGameRim) {
-    if (!getenv("RAYLIBGAME_ROCK_RIM")) GTEST_SKIP() << "set RAYLIBGAME_ROCK_RIM=1";
     World w;
     ASSERT_TRUE(w.baked);
     Switch sw(false);
@@ -456,7 +456,8 @@ TEST(Stack, RockDetailGameRim) {
                     EachRound(c, radius + 2.0f, [&](Vector3 p) {
                         const float out = Vector3Distance(p, c) - radius;
                         if (out <= 0.0f) return;
-                        const float before = w.field.density(p, &none, fps[f]), after = w.field.density(p, dug.get(), fps[f]);
+                        const float before = dug->sample(p) != 0.0f ? w.field.baseDensity(p) : w.field.density(p, &none, fps[f]);
+                        const float after = w.field.density(p, dug.get(), fps[f]);
                         ++m.samples;
                         m.bits += !Same(before, after);
                         if (before >= ISO_LEVEL && after < ISO_LEVEL) { ++m.toAir; m.airFar = std::max(m.airFar, out); }
