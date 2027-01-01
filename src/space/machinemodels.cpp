@@ -1075,6 +1075,10 @@ int Machines_PortsDrawn() { return portsLastFrame; }
 // (#2559) Conduit mini-ports (models.txt "port:belt"): where a belt run ends at a machine's side port (the sim's rule,
 // Conduit_BeltEndAtPort), a chute on the machine face, centred on the belt's centreline and sitting on the cell floor,
 // its +z out of the face. Drawn on code-model machines too: it marks the join either way.
+bool RunEndGetsChute(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
+    return port.face >= 0 && port.face <= 3 && Conduit_BeltEndAtPort(end, next, port, run.kind);
+}
+
 static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3& renderOrigin) {
     if (plot.belts.empty()) return;
     const art::ModelEntry* entry = nullptr;
@@ -1088,7 +1092,7 @@ static void SubmitBeltPorts(const Planetoid& body, const Plot& plot, const DVec3
         const std::pair<CInt3, CInt3> ends[2] = { { r.points.front(), r.points[1] }, { r.points.back(), r.points[r.points.size() - 2] } };
         for (const auto& [end, next] : ends)
             for (const ConduitPortAt& p : ports) {
-                if (p.face < 0 || p.face > 3 || !Conduit_BeltEndAtPort(end, next, p)) continue;
+                if (!RunEndGetsChute(r, end, next, p)) continue;
                 const CInt3 cell = Conduit_CellOf(p.slot);
                 const Int3 n = out[p.face];
                 MachineSpot at{};
@@ -1807,5 +1811,19 @@ TEST(Machines, BuriedRefreshesAfterTerrainRoofRemoved) {
     ASSERT_EQ(second.spots.size(), 1u);
     EXPECT_EQ(second.spots[0].part, 0);
     EXPECT_FLOAT_EQ(second.spots[0].buried, 0.0f);
+}
+TEST(BeltPorts, ChuteFollowsRunKind) { // (#5387) E face (1) of cell (1,0,0); port slot (8,0,4)
+    ConduitPortAt port;
+    port.slot = { 8, 0, 4 };
+    port.face = 1;
+    ConduitRun tube;
+    tube.kind = ConduitKind::Tube;
+    EXPECT_TRUE(RunEndGetsChute(tube, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "tube at floor+1";
+    ConduitRun belt;
+    belt.kind = ConduitKind::Belt;
+    EXPECT_TRUE(RunEndGetsChute(belt, { 8, 0, 4 }, { 0, 0, 4 }, port)) << "belt at floor";
+    EXPECT_FALSE(RunEndGetsChute(belt, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "belt at floor+1";
+    port.face = 4;
+    EXPECT_FALSE(RunEndGetsChute(tube, { 8, 1, 4 }, { 0, 1, 4 }, port)) << "face out of range";
 }
 #endif
