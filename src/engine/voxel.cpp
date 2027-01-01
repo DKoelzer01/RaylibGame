@@ -3891,8 +3891,9 @@ float PlanetField::densityNear(Vector3 p, float d, float surface, float fp, cons
     return v;
 }
 
+bool gProbeBlockPath = true; // measurement only
 void PlanetField::baseDensityBlock(Vector3 o, float stride, int S, float fp, float* out) const {
-    if (preview) { // #2516: the file's ground for the whole block at once, the same bits as sample by sample, only faster
+    if (preview && gProbeBlockPath) { // #2516: the file's ground for the whole block at once, the same bits as sample by sample, only faster
         preview->solidBlock(o, stride, S, radius, maxElevation, out);
         for (size_t i = 0, n = (size_t)S * S * S; i < n; ++i) out[i] = ISO_LEVEL + DENSITY_GRADIENT * out[i];
         return;
