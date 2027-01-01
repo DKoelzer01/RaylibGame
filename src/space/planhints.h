@@ -64,6 +64,16 @@ void Plan_HintsCancel(PlanHintsJob& job);
 PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& size,
                                          const std::string& purpose, unsigned seed = 0);
 
-// Seam (#4124 slice 1): map validated hints onto existing SiteBrief fields only.
-// Unset hints (empty, 0 storeys, -1 wear10, 0 budget) leave the brief unchanged.
+// Seam (#4124): the single merge for real replies and fallbacks: fill only empty
+// roof/windows/decor, and only valid values; every other brief field is untouched.
 void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints);
+// Production ctx from a brief: fixed sizes/eras/buildings, culture roofs (or the v2 roof
+// vocabulary when the culture has none), and the brief's purpose/budget/storeys cap.
+PlanCtx Plan_ProductionCtx(const SiteBrief& brief);
+// Deterministic site seed: FNV-1a over the 8 little-endian bytes of each int64 coordinate.
+unsigned Plan_SeedFromSite(long long x, long long y);
+// Start hints for a brief: false (brief untouched) when already Waiting or the flag is
+// off; on a build failure the seeded fallback is merged and false is returned. True: Waiting.
+bool Plan_StartHintsForBrief(PlanHintsJob& job, SiteBrief& brief, unsigned siteSeed = 0);
+// Poll hints for a brief, never blocking: Ready/Failed merge job.reply.hints and return true.
+bool Plan_PollHintsForBrief(PlanHintsJob& job, SiteBrief& brief);
