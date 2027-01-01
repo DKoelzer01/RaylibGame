@@ -53,6 +53,7 @@
 #include "toolwear.h"
 #include "foci.h"  // (#2596) Foci_Find
 #include "magic.h" // (#2596) Magic_Enabled
+#include "magicmachines.h"
 #include "contraption.h" // (#3839 C1) Contraption_Assemble / Contraption_Disassemble / Contraption_All
 
 bool BuildTool_IsHammer(const std::string& held) { // (#1613) a smith's hammer, worn out or not (a worn one still strikes, to say so)
@@ -741,6 +742,11 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
     if (IsMetalRotationType(part.type)) part.material = IsMetalPart(part) ? part.material : 0; // (#5636)
     if (part.type == PartType::Farmland) { GameUI_Toast("Farmland is tilled ground now: till soil with a shovel or hoe (RMB)"); return false; } // (#1085)
     if (!plot.canPlace(part)) return false;
+    if (part.type == PartType::AnchorStone) { // (#6727) an anchor stone only holds near a ley node, so refuse before any charge
+        const Vector3 at = plot.toBody({ (part.origin.x + 0.5f) * kCellSize, (part.origin.y + 0.5f) * kCellSize, (part.origin.z + 0.5f) * kCellSize });
+        const ManaField* f = Magic_FieldFor(body);
+        if (!f || !MagicMachines_NearLeyNode(*f, at)) { GameUI_Toast("An anchor stone needs a ley node within 8 m"); Audio_Play(Sfx::Error, 0.5f); return false; }
+    }
     if (const std::string mix = Alchemy_PlaceRefusal(body.id, plot, part); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return false; } // (#3682)
     const PartType t = part.type;
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), t)) { // (#1271 L6b: a player's placing; creative and scripted placements are free)
