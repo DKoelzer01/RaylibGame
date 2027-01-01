@@ -8,6 +8,8 @@
 #include <raymath.h>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -41,6 +43,57 @@ std::shared_ptr<const BakedPreview> RampWorld() {
     fclose(f);
     std::string error;
     return BakedPreview::Load(path, error);
+}
+
+// Two grids of the same ramp: 5 m, and a 2 m box (x, y in -60..60) inside it whose rock differs (another massive type,
+// other beds), so that the detail's weight, type and bed all change at the box's border.
+std::shared_ptr<const BakedPreview> TwoGridWorld() {
+    const std::string path = ::testing::TempDir() + "rockdetail_two.rgbp";
+    bakedfile::Header head;
+    head.seqSteps = 1; head.seqTall = 1; head.grids = 2;
+    const uint8_t beds = 0;
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return nullptr;
+    fwrite(&head, sizeof head, 1, f); fwrite(&beds, 1, 1, f);
+    for (const bakedfile::Grid& grid : { bakedfile::Grid{ kFrom, kFrom, kCell, kNodes, kNodes }, bakedfile::Grid{ -60, -60, 2, 61, 61 } }) {
+        const bool box = grid.cell == 2;
+        const size_t n = (size_t)grid.w * grid.h;
+        std::vector<int32_t> h(n), water(n, bakedfile::kNoLevel), bed(n, box ? 7000 : 0);
+        std::vector<uint8_t> seq(n, 42);
+        std::vector<int8_t> massive(n, bakedfile::kLayered);
+        for (int j = 0; j < grid.h; ++j)
+            for (int i = 0; i < grid.w; ++i) {
+                const size_t k = (size_t)j * grid.w + i;
+                h[k] = 500000 + (grid.x0 + i * grid.cell) * 1500;
+                if (grid.y0 + j * grid.cell < 0) massive[k] = box ? 2 : 1;
+            }
+        fwrite(&grid, sizeof grid, 1, f);
+        fwrite(h.data(), 4, n, f); fwrite(water.data(), 4, n, f); fwrite(bed.data(), 4, n, f);
+        fwrite(seq.data(), 1, n, f); fwrite(massive.data(), 1, n, f);
+    }
+    fclose(f);
+    std::string error;
+    return BakedPreview::Load(path, error);
+}
+
+// The largest change of the detail's offset (on the plain ground) between 2 cm inside and 2 cm outside a box's border.
+float SeamStep(const BakedPreview& baked, const bakedfile::Grid& g, float& mostOutside) {
+    const double x0 = g.x0, y0 = g.y0, x1 = g.x0 + (double)(g.w - 1) * g.cell, y1 = g.y0 + (double)(g.h - 1) * g.cell;
+    auto offset = [&](double x, double y) {
+        const Vector3 dir = baked.toDir(x, y, kRadius);
+        const Vector3 p = Vector3Scale(dir, kRadius + baked.ground(dir, kRadius));
+        return baked.solid(p, kRadius, 1.0f) - baked.solid(p, kRadius, 2.0f);
+    };
+    float step = 0.0f;
+    mostOutside = 0.0f;
+    auto at = [&](double ix, double iy, double ox, double oy) {
+        const float out = offset(ox, oy);
+        mostOutside = std::max(mostOutside, std::fabs(out));
+        step = std::max(step, std::fabs(offset(ix, iy) - out));
+    };
+    for (double x = x0 + 0.25; x < x1; x += 0.5) { at(x, y0 + 0.02, x, y0 - 0.02); at(x, y1 - 0.02, x, y1 + 0.02); }
+    for (double y = y0 + 0.25; y < y1; y += 0.5) { at(x0 + 0.02, y, x0 - 0.02, y); at(x1 - 0.02, y, x1 + 0.02, y); }
+    return step;
 }
 
 struct Switch { // restores it
@@ -128,6 +181,54 @@ TEST(Stack, RockDetailGameMeshAndCollisionAgree) {
         EachSample(b, [&](size_t i, Vector3 p) { differ += !Same(coarse[i], w.plain(p)) || !Same(w.field.baseDensityLod(p, 2.0f), w.plain(p)); });
         EXPECT_EQ(differ, 0u) << "from 2 m the plain ground, y " << y;
     }
+}
+
+// A finer grid's rock detail meets the coarser one's without a step, and mesh and collision agree there too.
+TEST(Stack, RockDetailGameGridSeam) {
+    World w;
+    w.baked = TwoGridWorld();
+    ASSERT_TRUE(w.baked);
+    w.field.setPreview(w.baked);
+    float outside = 0.0f;
+    const float step = SeamStep(*w.baked, { -60, -60, 2, 61, 61 }, outside);
+    printf("rockdetail seam, test world: max step %.3f m, max detail just outside %.3f m\n", step, outside);
+    EXPECT_GT(outside, 0.1f);
+    EXPECT_LT(step, 0.05f);
+    Switch on(true);
+    for (double x : { -60.0, -40.0, 60.0 })
+        for (double y : { -30.0, 30.0 }) {
+            const ChunkBlock b = BlockAt(w.surface(x, y));
+            for (float fp : { 1.0f, 1.5f }) {
+                const std::vector<float> block = Block(w.field, b, fp);
+                size_t differ = 0;
+                EachSample(b, [&](size_t i, Vector3 p) { differ += !Same(block[i], w.field.baseDensityLod(p, fp)); });
+                EXPECT_EQ(differ, 0u) << "x " << x << " y " << y << " fp " << fp;
+            }
+        }
+}
+
+// The same step at every finer grid's border of an export file (a measurement, env-gated).
+TEST(Stack, RockDetailGameGridSeamExport) {
+    const char* path = getenv("RAYLIBGAME_SEAM_FILE");
+    if (!path) GTEST_SKIP() << "set RAYLIBGAME_SEAM_FILE=<export file>";
+    std::string error;
+    const auto baked = BakedPreview::Load(path, error);
+    ASSERT_TRUE(baked) << error;
+    FILE* f = fopen(path, "rb");
+    ASSERT_TRUE(f);
+    const bakedfile::Header& head = baked->header();
+    fseek(f, (long)(sizeof head + (size_t)head.seqSteps * head.seqTall), SEEK_SET);
+    for (int k = 0; k < head.grids; ++k) {
+        bakedfile::Grid g{};
+        ASSERT_EQ(fread(&g, sizeof g, 1, f), 1u);
+        fseek(f, (long)g.w * g.h * 14, SEEK_CUR);
+        if (k == 0) continue;
+        float outside = 0.0f;
+        const float step = SeamStep(*baked, g, outside);
+        printf("rockdetail seam, export %d m grid: max step %.3f m, max detail just outside %.3f m\n", g.cell, step, outside);
+        EXPECT_LT(step, 0.05f);
+    }
+    fclose(f);
 }
 
 namespace {
