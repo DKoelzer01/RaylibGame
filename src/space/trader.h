@@ -7,6 +7,7 @@
 #include <vector>
 #include "trader_purse.h"
 #include "trader_rel.h"
+#include "trader_lines.h"
 #include "llm/trader_prompt.h"
 class Scene;
 class Inventory;
@@ -154,3 +155,5 @@ std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t);
 std::string Trader_WarmPrefixText(bool adapter = false);
 // Test-only override of the TalkBegin wall deadline (s); default 4.0.
 void Trader_TalkSetDeadlineForTests(double seconds);
+// Test-only override of the loaded written-lines file (see Trader_TalkBegin).
+void Trader_LinesSetForTests(const TraderLineSet& set);
