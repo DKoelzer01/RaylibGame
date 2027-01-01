@@ -352,7 +352,7 @@ bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, Kepl
     const double hl = h.length();
     if (hl < 1e-9) return false;
     const DVec3 ev = Scale(Cross(v, h), 1.0 / mu) - Scale(r, 1.0 / rl);
-    out.e = ev.length();
+    out.e = std::min(ev.length(), 1.0 - 1e-9); // near-radial bound orbits can round e to 1.0 or above (NaN from sqrt(1-e*e))
     out.a = -mu / (2.0 * energy);
     out.P = out.e > 1e-7 ? Scale(ev, 1.0 / ev.length()) : Scale(r, 1.0 / rl);
     out.Q = Cross(Scale(h, 1.0 / hl), out.P);
@@ -366,8 +366,8 @@ bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, Kepl
 }
 
 void Kepler_State(const KeplerOrbit& o, double t, DVec3& r, DVec3& v) {
-    const double M = o.M0 + o.n * (t - o.t0);
-    double E = o.e > 0.8 ? M_PI : M; // from M, Newton diverges at high e (derivative near 0); pi converges there
+    const double M = std::remainder(o.M0 + o.n * (t - o.t0), 2.0 * M_PI);
+    double E = o.e > 0.8 ? std::copysign(M_PI, M) : M; // from M, Newton diverges at high e (derivative near 0); signed pi converges there
     for (int k = 0; k < 50; ++k) {
         const double step = (E - o.e * sin(E) - M) / (1.0 - o.e * cos(E));
         E -= step;
@@ -682,6 +682,29 @@ TEST(Kepler, HighEccentricityStartReproduced) {
     Kepler_State(o, 0.0, r, v);
     EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
     EXPECT_LT((v - DVec3(13.4, 1, 0)).length(), 1e-4);
+}
+
+TEST(Kepler, HighEccentricityDescendingStartReproduced) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(-10, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.99);
+    EXPECT_LT(o.e, 1.0);
+    DVec3 r, v;
+    Kepler_State(o, 0.0, r, v);
+    EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
+    EXPECT_LT((v - DVec3(-10, 1, 0)).length(), 1e-4);
+}
+
+TEST(Kepler, HighEccentricityLargeTimePeriapsis) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(-10, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.8);
+    // -M0/n reaches periapsis (M=0, E=0); adding 10 whole periods must give the same state.
+    const double t = -o.M0 / o.n + 10.0 * (2.0 * M_PI / o.n);
+    DVec3 r, v;
+    Kepler_State(o, t, r, v);
+    EXPECT_LT((r - o.P * (o.a * (1.0 - o.e))).length(), 1e-3);
+    EXPECT_LT((v - o.Q * (o.n * o.a / (1.0 - o.e) * std::sqrt(1.0 - o.e * o.e))).length(), 1e-4);
 }
 
 TEST(Kepler, EscapeIsNotBound) {
