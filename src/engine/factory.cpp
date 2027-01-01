@@ -334,8 +334,13 @@ void LoadRecipes() {
             if (out < 0 || have.count({ (int)r.machine, out })) continue;
             r.out.push_back({ out, f.outCount });
             bool ok = true;
-            for (const auto& [name, n] : f.inputs) { const int id = tables.item(name); ok = ok && id >= 0; r.in.push_back({ id, n }); }
-            if (!ok) continue;
+            for (const auto& [name, n] : f.inputs) {
+                // tables.item() interns any name, so it cannot reject a misspelling: when itemDB is loaded,
+                // require a known item first; when it is not loaded yet, keep interning so load order cannot drop good recipes.
+                if (!itemDB.items().empty() && itemDB.find(name) == nullptr) { ok = false; continue; }
+                const int id = tables.item(name); ok = ok && id >= 0; r.in.push_back({ id, n });
+            }
+            if (!ok) { LOG_WARN("Factory", "forms.txt:%d: form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str()); continue; }
             r.ticks = std::max(1, f.ticks);
             r.eu = std::max(0, f.eu);
             tables.recipes.push_back(r);
