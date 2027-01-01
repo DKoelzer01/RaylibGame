@@ -166,6 +166,17 @@ class Data(unittest.TestCase):
                          {r["id"] for r in questions if r["sub"] == "asks about this place"})
         self.assertTrue(all(not r.get("world") for r in rows if r["kind"] != "question"))
 
+    def test_refer_back_only_with_trade_or_good(self):
+        p = {"id": "cur", "visit": "v0", "turn": 1}
+        plan = {"cur": p,
+                "chat0": {"id": "chat0", "visit": "v0", "turn": 0, "kind": "chat", "ctx": {}},
+                "offer0": {"id": "offer0", "visit": "v0", "turn": 0, "kind": "offer", "ctx": {"good": "bread"}},
+                "good0": {"id": "good0", "visit": "v0", "turn": 0, "kind": "chat", "ctx": {"good": "bread"}}}
+        self.assertFalse(td.refer_back_allowed(p, plan, {"chat0": {"id": "chat0", "ctx": {}}}))
+        self.assertTrue(td.refer_back_allowed(p, plan, {"offer0": {"id": "offer0", "ctx": {}}}))
+        self.assertTrue(td.refer_back_allowed(p, plan, {"good0": {"id": "good0", "ctx": {"good": "bread"}}}))
+        self.assertFalse(td.refer_back_allowed(dict(p, turn=0), plan, {"offer0": {"id": "offer0", "ctx": {}}}))
+
     def test_line_messages_world(self):
         base = {"kind": "question", "style": "plain", "sub": "asks about this place", "ctx": {}}
         world = td.line_messages({**base, "world": True})[1]["content"]
@@ -557,7 +568,8 @@ class Data(unittest.TestCase):
         self.assertNotIn("offer or accept say yes", system)
         self.assertIn("accept says yes and closes the deal", system)
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
-        self.assertIn("offer shows willingness and asks whether the customer agrees at the decided price, in the direction the side gives", system)
+        self.assertIn("offer shows willingness and asks whether the customer agrees on the goods, in the direction the side gives", system)
+        self.assertNotIn("decided price", system)
         self.assertNotIn("when the trader sells, whether they want the goods", system)
         self.assertNotIn("when the trader buys, whether they will part with them", system)
         self.assertIn("without saying the deal is done or the goods are handed over", system)
@@ -788,7 +800,7 @@ class Data(unittest.TestCase):
     def test_reply_messages_offer_counter_reason(self):
         def sys_for(decided, case=None):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
-        glosses = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
+        glosses = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "mood": "the trader's temper as the given tone shows it"}
         for decided in ("offer bread x1 @5 sell", "offer bread x1 @5 buy",
                         "counter bread x1 @5 sell", "counter bread x1 @5 buy"):
             text = sys_for(decided)
@@ -2017,10 +2029,12 @@ class Data(unittest.TestCase):
         self.assertIn("hello there", content)
         self.assertIn("good morning", content)
         self.assertIn("Earlier in this visit the customer said:", content)
-        self.assertIn("Refer back", content)
+        self.assertIn("You may refer back", content)
+        self.assertIn("do not have to", content)
+        self.assertNotIn("Refer back", content)
         plain = td.line_messages(p)[1]["content"]
         self.assertNotIn("Earlier in this visit", plain)
-        self.assertNotIn("Refer back", plain)
+        self.assertNotIn("You may refer back", plain)
 
     def _assemble_inputs(self, visits):
         """visits: list of (visit, [(line, say), ...]); turn 0 has no history, later turns carry earlier turns."""

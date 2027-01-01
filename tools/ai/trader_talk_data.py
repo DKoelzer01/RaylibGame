@@ -337,8 +337,7 @@ def line_messages(p, retry_note="", earlier=None, refer_back=False):
     if earlier:
         what += " Earlier in this visit the customer said: " + " ".join(f'"{line}"' for line in earlier) + "."
     if refer_back:
-        what += (" Refer back to an earlier line (for example 'same again' or 'you said forty'), "
-                 "keeping the decided result above exactly.")
+        what += " You may refer back to an earlier line if it fits; you do not have to. Keep the decided result above exactly."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
              "fantasy world (towns, caravans, bandits, copper and silver coin). Only the line, under 100 characters, "
              "plain ASCII. Make it sound like a real person typing."},
@@ -377,6 +376,17 @@ def line_fault(p, line, held, seen):
     return ""
 
 
+def refer_back_allowed(p, plan, written):
+    if p.get("turn", 0) < 1:
+        return False
+    for row in written.values():
+        prev = plan.get(row["id"], {})
+        if prev.get("visit") == p.get("visit") and prev.get("turn", 0) < p.get("turn", 0):
+            if prev.get("kind") in TRADE or (row.get("ctx") or {}).get("good") or (prev.get("ctx") or {}).get("good"):
+                return True
+    return False
+
+
 def cmd_lines(a):
     teacher = Teacher(a)
     held = index([tg.norm(r["player"]) for f in a.heldout for r in jsonl(f)])
@@ -400,8 +410,7 @@ def cmd_lines(a):
         return [r["player"] for r in rows]
 
     def one(p, lock, seed_offset=0, retry_note=""):
-        m = re.search(r"(\d+)$", str(p["id"]))
-        refer_back = p.get("turn", 0) >= 1 and m is not None and int(m.group(1)) % 2 == 0
+        refer_back = refer_back_allowed(p, plan, written)
         earlier = earlier_for(p)
         for attempt in range(ATTEMPTS):
             out = teacher.ask("lines:" + p["id"], line_messages(p, retry_note, earlier=earlier, refer_back=refer_back),
@@ -473,8 +482,8 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
-_REASONS = ("stock", "need", "price", "mood")
-_REASON_GLOSSES = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
+_REASONS = ("stock", "need", "mood")
+_REASON_GLOSSES = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "mood": "the trader's temper as the given tone shows it"}
 
 
 def _reason_for(row, case):
@@ -484,7 +493,7 @@ def _reason_for(row, case):
         key = row.get("id")
     else:
         key = row.get("user", "")
-    return _REASONS[int(hashlib.sha256(str(key).encode()).hexdigest()[:8], 16) % 4]
+    return _REASONS[int(hashlib.sha256(str(key).encode()).hexdigest()[:8], 16) % 3]
 
 
 def history_text(history):
@@ -508,7 +517,7 @@ def reply_messages(row, rejected=None, reason="", case=None):
     system = ("You write training examples for a small game model that voices a trader. You are "
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
-              "closes the deal; offer shows willingness and asks whether the customer agrees at the decided price, "
+              "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
               "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
               "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
