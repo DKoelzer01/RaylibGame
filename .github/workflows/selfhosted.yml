@@ -1145,7 +1145,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The headless half of the nightly regression (#1028): tools/regression.sh --only headless on the Linux build. The other
+  # The headless half of the weekly regression (#1028): tools/regression.sh --only headless on the Linux build. The other
   # half (--only local: rendering, camera feel, perf and timing) stays on the PC. Weekly (Thursday), or a manual run with
   # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 8 shards
   # (--shard I/8, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
