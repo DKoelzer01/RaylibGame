@@ -145,7 +145,7 @@ void Dig(ScenarioCtx& c, const Place& p) {
 }
 
 // One step per picture: fly there, wait for the world, note what is drawn over the place, grab.
-void Picture(Scenario& s, const Place* p, float dist, float fovy, std::string tag, bool numbers) {
+void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string tag, bool numbers) {
     s.step("view " + tag, 240.0, [p, dist, fovy, tag, numbers](ScenarioCtx& c) {
         if (!c.field->preview) { c.skip("no --baked-preview file"); return true; }
         if (c.t < 0.05) {
