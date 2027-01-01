@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rock3d_contacts import Fld, River  # noqa: E402
 
 CELL = 5        # m: the flood's grid
-FAR = 200       # m: as far from the channel as the flood is followed
+FAR = 100       # m: as far from the channel as the flood is followed
 LEAST = 1000    # 1000 m2: course10's min_area, what is drawn as a river
 
 
@@ -213,27 +213,35 @@ def main():
             v = height[c] = ground.lin(c[0] * CELL, c[1] * CELL)
         return v
 
-    reach = set()  # cells within FAR of the channel: the flood goes no further, whichever level it starts from
-    ring = [(u, v) for u in range(-FAR // CELL, FAR // CELL + 1) for v in range(-FAR // CELL, FAR // CELL + 1) if u * u + v * v <= (FAR // CELL) ** 2]
-    edge = [c for c in channel if any((c[0] + u, c[1] + v) not in channel for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)))]
-    for c in edge[::3]:
-        reach.update((c[0] + u, c[1] + v) for u, v in ring)
+    # every cell within FAR of the channel belongs to the channel cell nearest to it, and stands under that place's level, so a
+    # level is not carried down the valley: water there has the level of the river beside it
+    of, heap = {}, [(0, c, c) for c in channel]
+    heapq.heapify(heap)
+    while heap:
+        _, c, src = heapq.heappop(heap)
+        if c in of:
+            continue
+        of[c] = src
+        for d in ((c[0] - 1, c[1]), (c[0] + 1, c[1]), (c[0], c[1] - 1), (c[0], c[1] + 1)):
+            if d not in of:
+                far = (d[0] - src[0]) ** 2 + (d[1] - src[1]) ** 2
+                if far <= (FAR // CELL) ** 2:
+                    heapq.heappush(heap, (far, d, src))
 
-    def flood(which):
-        at, heap = {}, []
-        for c, i in channel.items():
-            v = places[i][which]
-            if v is not None:
-                heap.append((-v, c))
-        heapq.heapify(heap)
-        while heap:
-            v, c = heapq.heappop(heap)
-            if c in at:
-                continue
-            at[c] = -v
+    def flood(which):  # cell -> level: under it, and joined to the channel by cells that are under theirs
+        level_of = lambda c: places[channel[of[c]]][which]
+        at = {}
+        todo = [c for c in channel if level_of(c) is not None]
+        for c in todo:
+            at[c] = level_of(c)
+        while todo:
+            c = todo.pop()
             for d in ((c[0] - 1, c[1]), (c[0] + 1, c[1]), (c[0], c[1] - 1), (c[0], c[1] + 1)):
-                if d not in at and d in reach and 0 < z(d) < -v:
-                    heapq.heappush(heap, (v, d))
+                if d not in at and d in of:
+                    v = level_of(d)
+                    if v is not None and 0 < z(d) < v:
+                        at[d] = v
+                        todo.append(d)
         return at
 
     def dry(c):  # land: not the laid channel, not a lake, not the sea
@@ -246,9 +254,10 @@ def main():
         was = {c for c in old if z(c) < old[c] and dry(c)}
         now = {c for c in new if z(c) < new[c] and dry(c)}
         more = now - was
+        less = len(was - now)
         deep = sorted((new[c] - z(c)) / 1000 for c in more)
-        print('R3 %s dry land, %s (flood followed %d m from the channel): under the stored level %.1f ha, under the never-rising one %.1f ha: %.1f ha more = %.3f %% of the land, %.0f m2 per km of river; %.1f ha of it 1 m deep or less, %.1f ha over 5 m (water that would spill away); depth median %.2f, 95 %% %.2f m' % (
-            name, what, FAR, len(was) * ha, len(now) * ha, len(more) * ha, len(more) * ha / land, len(more) * CELL * CELL / km, sum(d <= 1 for d in deep) * ha, sum(d > 5 for d in deep) * ha, q(deep, 0.5), q(deep, 0.95)))
+        print('R3 %s dry land, %s (flood followed %d m from the channel): under the stored level %.1f ha, under the never-rising one %.1f ha: %.1f ha more = %.3f %% of the land, %.0f m2 per km of river; %.1f ha of it 1 m deep or less, %.1f ha over 5 m (water that would spill away); depth median %.2f, 95 %% %.2f m; %.1f ha under the stored level only' % (
+            name, what, FAR, len(was) * ha, len(now) * ha, len(more) * ha, len(more) * ha / land, len(more) * CELL * CELL / km, sum(d <= 1 for d in deep) * ha, sum(d > 5 for d in deep) * ha, q(deep, 0.5), q(deep, 0.95), less * ha))
     bed = sum(places[i][4] is not None and z(c) < places[i][4] and not (places[i][2] is not None and z(c) < places[i][2]) for c, i in channel.items())
     print('R3 %s laid channel dry now and under the never-rising level: %.1f ha of %.1f' % (name, bed * ha, len(channel) * ha))
 
