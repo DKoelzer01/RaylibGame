@@ -7,6 +7,7 @@
 #include "netclient.h"
 #include "plots.h"
 #include "scene.h"
+#include "translucent.h"
 #include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -198,13 +199,43 @@ std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
     return boxes;
 }
 
-// A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range.
-void DrawTubeRun(const ConduitRun& run, Vector3 camPlot) {
+// A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
+// boxes go through the translucent queue so the items inside stay visible; far ones, or a disabled queue, stay opaque.
+void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera) {
+    constexpr unsigned char kTubeAlpha = 90; // 8-bit alpha: near tube faces are see-through
+    const Color tube = Color{ (unsigned char)(kTube.r * kTubeAlpha / 255), (unsigned char)(kTube.g * kTubeAlpha / 255),
+                              (unsigned char)(kTube.b * kTubeAlpha / 255), kTubeAlpha }; // premultiplied, for the flush's blend
     for (const TubeBox& t : TubeBoxes(run)) {
         const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
         const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
-        if (Vector3Distance(Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot), camPlot) > kDrawRange) continue;
-        SlotBox(lo, hi, kTube);
+        const Vector3 centre = Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot);
+        const float dist = Vector3Distance(centre, camPlot);
+        if (dist > kDrawRange) continue;
+        if (dist <= kItemRange && Translucent_Enabled()) {
+            const float distanceSq = Vector3DistanceSqr(Vector3Transform(centre, model), camera);
+            Translucent_Submit(distanceSq, [model, lo, hi, tube] {
+                rlPushMatrix();
+                rlMultMatrixf(MatrixToFloat(model));
+                const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
+                                       { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
+                                       { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
+                                       { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
+                static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
+                                                       { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
+                for (const auto& f : kFaces) {
+                    DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
+                    DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
+                }
+                if (Translucent_FrontPass()) { // unculled: once, in the front pass, or the edges would blend twice
+                    static constexpr int kEdges[12][2] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 },
+                                                           { 6, 7 }, { 7, 4 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
+                    for (const auto& e : kEdges) DrawLine3D(v[e[0]], v[e[1]], tube);
+                }
+                rlPopMatrix();
+            });
+        } else {
+            SlotBox(lo, hi, kTube);
+        }
         stats.segments++;
     }
 }
@@ -246,7 +277,7 @@ void Belts_Draw3D(Scene& world) {
             rlMultMatrixf(MatrixToFloat(model));
             IB_SetBuried(st.buried);
             for (const ConduitRun& run : plot->belts) {
-                if (run.kind == ConduitKind::Tube) { DrawTubeRun(run, camPlot); stats.runs++; continue; } // (#1695)
+                if (run.kind == ConduitKind::Tube) { DrawTubeRun(run, model, camPlot, world.camera.position); stats.runs++; continue; } // (#1695)
                 const ConduitMaterial* mat = Conduit_Materials().find(run.material);
                 // The factory's clock (pauses with the game): 1/64 cell a tick -> slots, wrapped in double before the float
                 const float phase = (float)std::fmod(clock * (mat ? mat->speed : 0) / kBeltSub, (double)kChevronEvery);
