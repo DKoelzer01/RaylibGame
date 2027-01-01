@@ -1,6 +1,6 @@
 # Plan A3: rock overhangs only where hard rock lies over soft rock at the river (#2516)
 
-Design page. The rule is not built or run; sections 7 to 9 are counts from stored fields and the 12-31 state. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
+Design page. **The rule is built in the prototype and not yet run on the sites.** Sections 7 to 9 are counts from stored fields and the 12-31 state; section 10 is the lines as fixed before the run, and goes over the tables of sections 2, 4 and 5. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
 
 **The user's answer (A):** keep the rule, but only where hard rock lies over soft rock at the river. Banks of soft rock alone stay as the bake makes them. Small or missing overhangs at bends and chutes are accepted.
 
@@ -9,7 +9,7 @@ So the ribbed shale wall on the bend's left bank goes. Set 1's constants and the
 Marks: **[R]** read in code or in the run's logs, **[M]** measured, **[E]** worked out by hand or in a scratch sum, **[I]** inferred, not shown. The rest is proposal.
 
 ## Where the rule works
-**Test, per metre of river and per bank.** Go straight out from the river's middle line over the old ground, up to 40 m. The place is open if, between water level and flood level, a cell of hard rock lies directly on a cell of soft rock at the ground's surface. Hard is 500 or more, as in the code today [R]; the weak sandstone and limestone beds (350) count as soft.
+**Test, per metre of river and per bank.** Go straight out from the river's middle line over the old ground, up to 40 m. The place is open if, between water level and flood level + 1 m (the Planner, 01-01; section 7), a cell of hard rock lies directly on a cell of soft rock at the ground's surface. Hard is 500 or more, as in the code today [R]; the weak sandstone and limestone beds (350) count as soft.
 
 **Fields it reads, all stored before any wear [R]:**
 - ground height;
@@ -190,10 +190,36 @@ Raised by more than 0.10 m [M]. "Across" = the highest stored level within 6 m a
 - Dry land: a still level per place, followed 100 m from the channel; up to 0.2 % of the land.
 - 38 to 94 km of river per world have no stored water at all (#6809).
 
+## 10. The lines, fixed before the run (01-01)
+The Planner's decisions: the rule opens up to flood + 1 m, the fade is 10 m, one never-rising level is worked out per site in the prototype, and there is one run. The chute staying nearly closed (5 to 8 m) is accepted.
+
+**Firm, unchanged:** closed bank = no cut at all; rock under the water changed by 0.10 m at most; room for the flow 0.98 to 1.02 at every metre; 0 m2 of water on the worn floor; the gorge keeps 3 or more overhangs (2 to 5 m deep, 1 m clear, both banks), or a plain "missed". Time: 20 s per km.
+
+**Repaired.** Tried on the 12-31 state only (the old rule), never on the new one:
+
+| Line | Pass now | On the 12-31 state: gorge, bend, chute |
+|---|---|---|
+| Upright water edge | not worse than before the cut, per site | before 18, 98, 97 m; after 65, 177, 123 m: MISSED x 3 |
+| Steps between wet neighbours | not worse than before the cut, per site | before 1033, 3956, 1375; after 1099, 4018, 1377: MISSED x 3 |
+| Step at the edge | 0.25 m at most; real walls and roof lips left out | most 1.11, 1.21, 0.56 m: MISSED x 3; left out 9, 11, 0 % of the edge |
+| Stripes | 0.03 m at most in every 10 m of river, against the cut shape the rule asks for | MISSED, MISSED, met |
+| Loose flecks | **dropped** | 2.1, 1.4, 5.7 per 10 m after; 7.1, 3.5, 11.5 before |
+
+- **Before the cut** = the untouched ground, read twice: with the file's water and with the one level. The smaller figure counts.
+- **Flecks:** "not worse than before the cut" is met by the 12-31 state at all three sites, and its frayed edge is the fault the line was made for. So it can't see that fault. The figures are still printed.
+- **Step at the edge, what is left out.** A real wall: within 1.15 m of the bare side the new surface drops 2 m or more (the old page's steep bank, 60 degrees over 2 m). A roof lip: open air under the top rock within half a metre. A cut step of 0.25 to 2 m still counts as a fault.
+- **Stripes, the cut shape asked for:** at every height the same attacks, weakness and shade eat straight inwards from the old face, without cells; nothing falls in it. Points more than one cell (0.5 m) off are fallen rock or roofs and are left out; their share is printed.
+- **Stripes, the line's test: passed both ways.** Bend's left bank on 12-31: 14 of 14 stretches over, 0.119 m in the middle, MISSED. The same bank untouched: 0.013 m at most, met. A made-up valley worn by the new rule reads 0.12 m, MISSED, and its picture does show even ribs along the sandstone. So stripes are to be expected at the sites wherever the rule opens.
+
+**Water after the cut, as built:** each column takes the one level of its nearest place on the river; wet is what lies under it and is joined to the channel. Beyond 45 m from the middle line the file's water stays. Because the water is now made from one level, the two water lines are easy to meet; they say little about the rock.
+
+**Views:** the cameras are chosen on the 12-31 state, built again, so each view is the same as then. Green and bare rock are painted with the loss averaged over 2 m (section 4).
+
 ## Order of work
 1. Done 01-01: the new lines on the 12-31 state (section 8), the open places and gaps (section 7), the level count (section 9).
-2. The bumps in the bed (section 9), and the Planner's word on the upper limit.
-3. The changes above, then **one** run of the three sites with the same views, after the Planner's word. Then stop.
+2. Done 01-01: the Planner's word on the upper limit (flood + 1 m), the changes above in the prototype, the lines repaired (section 10).
+3. **One** run of the three sites with the same views. Then stop.
+4. The bumps in the bed (section 9).
 
 ## Open
 - Why the bed moved 0.45 m and not 0.31 m (point 1).
