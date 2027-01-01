@@ -1,6 +1,6 @@
 # Overhangs away from water: shelters one can build under (#6802, part of #2516)
 
-Design page. **No change to the bake, no wear was run.** The Planner reads it before any run. It follows `terrain-a3-rock.md` (the wall step and the support rule) and `terrain-a3-river.md`.
+Design page. **No change to the bake.** The 2D sums were run on 2027-01-01 and **stopped the trial** (section g); no 3D run. It follows `terrain-a3-rock.md` (the wall step and the support rule) and `terrain-a3-river.md`.
 
 The user: "What about overhangs away from water? I want some around to be able to build around and under, not just near water."
 
@@ -147,7 +147,28 @@ Sites picked from the count, by bed, dip and length; no picture was looked at:
 
 **Expected [E]:** site 1 just over 5 m. Site 2 about 5 m, either side of the line. **Site 3 misses:** its dip of 13 permille gives 0.3 of the strength, so 2 to 3 m of shale go back.
 
+### Result (2D [E]; rule and constants as written above, not touched)
+**STOP: two of three sites stay under 5 m. No 3D run.**
+
+| Site | Strength | Shale back | **Roof, 3 m clear** | If nothing broke | Limit by the rule above | Line |
+|---|---|---|---|---|---|---|
+| 1 thick bed | 1.00 | 9.0 m | **5.0 m** (3.8 clear) | 8.0 m | support | met, just |
+| 2 thin bed | 0.95 | 8.5 m | **4.0 m** (3.5) | 7.5 m | support | missed |
+| 3 gentle beds | 0.61 | 5.5 m | **3.5 m** (3.0) | 5.0 m | support | missed |
+| Control | 1.00, **not 0** | 4.5 m | none (4.0 at 1 m clear) | 8.0 m | support | **not a control** |
+
+- **Support sets the depth at all three:** the thin lip breaks off and takes 3.0, 3.5 and 1.5 m. At site 3 seepage is close behind: even unbroken it gives only 5.0 m.
+- **More water does not help.** With 16 rounds no site keeps a roof with 1 m clear. More of the edge falls (15 to 20 m2 of rock in all) and lies in the mouth, because the floor is nearly flat.
+- **Site 1 is not safe either:** in cells of 0.25 m its mouth has less than 1 m clear. Site 2 gives 3.8 m there; site 3 3.2 m, with 2.8 m clear.
+- **No floor to build on:** under the roofs it rises or falls by 830 to 1000 permille over 2 m, against 100 allowed. Read up to the lip, so broken rock and the shale it covers count.
+- **The mud rule carries the result.** If the worn shale stayed as scree, no site would have a roof with 3 m clear.
+- **The control was badly picked.** The count's -53 permille is a mean over a bent face; along it the dip runs from -86 to +59, and at the section it is +24. So the rule opened there as written, and "no cut where the beds dip in" is **not tested**. At site 1 the dip runs from 3 to 51, so the shelter would fade out along the face.
+- Passed: no seepage, no cut; all rock 650, no roof; floating 0. Upright hard face 7.0, 3.5 and 3.0 m (before: 1.0 m at most).
+- **Two runs.** The first also wore and read the far side of the valley. Corrected in the code; the three roofs are the same in both.
+
 ## Decisions
+The Planner said yes to all five (board 17381), with conditions; they are worked into section g.
+
 1. **Cause and where it opens** (a): seepage with the four conditions. Recommended: yes.
 2. **Support:** count the bed's real thickness here instead of 4 m at most. Recommended: yes. Without it no hard-floored place reaches 5 m, and the size would have to drop to 4 m.
 3. **Size:** 5 m as the line, 8 m only as an exception. Recommended: yes.
