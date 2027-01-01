@@ -74,6 +74,7 @@
 #include <raylib.h>
 #include <cstdio>
 #include <vector>
+#include <map>
 #include <set>
 #include <random>
 
@@ -133,7 +134,17 @@ namespace {
         } else { whole = false; remove(c.bakeTmp.c_str()); }
         c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
     }
+    // The host's ley grid per body: the client never computes a grid.
+    using LeyGridStore = std::map<uint64_t, MsgLeyGrid>;
+    void LeyGridStorePut(LeyGridStore& store, const MsgLeyGrid& m) { store[m.body] = m; } // (keyed by body: body X never overwrites body Y)
+    MsgLeyGrid LeyGridStoreGet(const LeyGridStore& store, uint64_t body) {
+        auto it = store.find(body);
+        return it == store.end() ? MsgLeyGrid{} : it->second; // (permille/anchorCount 0 for an unknown body)
+    }
+    void LeyGridStoreClear(LeyGridStore& store) { store.clear(); }
+    LeyGridStore gLeyGridStore;
     void End(NetClient& c, NetClient::State s) {
+        LeyGridStoreClear(gLeyGridStore); // (covers leaving, Bye, Reject, disconnect)
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
@@ -369,12 +380,19 @@ namespace {
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
+                LeyGridStoreClear(gLeyGridStore); // (a new world load: the host sends the grid only after SyncDone)
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576)
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
+                return;
+            }
+            case NetMsg::LeyGrid: { // (#6727) the host's ley grid for one body: stored, never computed here
+                MsgLeyGrid m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                LeyGridStorePut(gLeyGridStore, m);
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -2633,5 +2651,20 @@ TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     world.objects.clear();
     player.position = playerWas;
     gNetRole = was;
+}
+
+TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
+    LeyGridStore s;
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 250, 2 });
+    LeyGridStorePut(s, MsgLeyGrid{ 9, 500, 3 });
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 250u);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).anchorCount, 2u);
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).permille, 0u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).anchorCount, 0u);
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 100, 1 });
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
+    LeyGridStoreClear(s);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
 }
 #endif

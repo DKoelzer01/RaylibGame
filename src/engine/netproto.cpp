@@ -34,6 +34,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::Contraption: return "contraption"; // (#3839)
+        case NetMsg::LeyGrid: return "ley grid"; // (#6727)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -449,6 +450,12 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
 }
 void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
 bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
+void NetWrite(NetWriter& w, const MsgLeyGrid& m) { Id(w, NetMsg::LeyGrid); w.u64(m.body); w.u32(m.permille); w.u32(m.anchorCount); }
+bool NetRead(NetReader& r, MsgLeyGrid& m) {
+    m.body = r.u64(); m.permille = r.u32(); m.anchorCount = r.u32();
+    if (m.permille > 1000) r.ok = false; // permille is a fraction of a whole: 0-1000
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgContraption& m) { // (#3839)
     Id(w, NetMsg::Contraption); w.u8(m.landed); w.varu(m.body); w.u32(m.plot); w.u32(m.anchor); w.u8(m.axis); w.u8(m.forward); w.u8(m.state);
     w.u32(m.progress); w.u32(m.from); w.vari(m.rate); w.varu(m.vehicle);
@@ -747,6 +754,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
         case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
+        case NetMsg::LeyGrid: { MsgLeyGrid m; return NetRead(r, m); } // (#6727)
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -2451,6 +2459,16 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     good.state = 4; good.progress = (uint32_t)-5120; // (#3839 d) a gantry's progress is signed
     ASSERT_TRUE(RoundTrip(good, back));
     EXPECT_EQ((int32_t)back.progress, -5120);
+}
+
+TEST(NetProto, LeyGridRoundTripAndPermilleCap) { // (#6727)
+    MsgLeyGrid good, back;
+    good.body = 42; good.permille = 1000; good.anchorCount = 7;
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ(back.body, 42u); EXPECT_EQ(back.permille, 1000u); EXPECT_EQ(back.anchorCount, 7u);
+    MsgLeyGrid bad = good; bad.permille = 1001;
+    EXPECT_FALSE(RoundTrip(bad, back));
+    EXPECT_EQ(std::string(NetMsgName(NetMsg::LeyGrid)), "ley grid");
 }
 
 TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
