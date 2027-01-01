@@ -623,7 +623,7 @@ void Waterfalls_Update(Scene& world, float dt) {
     oldRoared.clear();
     for (size_t k = 0; k < near.size() && (int)oldRoared.size() < kSounding; ++k)
         if (nearDist[k] < 220.0f && !S0HoldsFall(near[k], *p, *pf)) oldRoared.push_back(near[k]);
-    if (Audio_V2()) {
+    if (Audio_Active()) {
         int* em = soundEm;
         static int snd = -2;
         if (snd == -2) snd = Audio_Sound("bed_waterfall");
