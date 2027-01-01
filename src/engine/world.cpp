@@ -2907,7 +2907,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades;
     stats.avgBuildMs = buildCount ? (float)(buildMsTotal / buildCount) : 0.0f;
     stats.avgSampleMs = buildCount ? (float)(sampleMsTotal / buildCount) : 0.0f;
-    stats.chunks = stats.nodes = stats.edits = 0; stats.lodSplitPhases = 0; stats.lodSweepPasses = 0;
+    stats.chunks = stats.nodes = stats.edits = 0; stats.lodSplitPhases = 0; stats.lodSweepPasses = 0; ++stats.statsSeq; // (#5668) one bump per stats pass
     for (auto& obj : world.objects) {
         if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
             stats.nodes += (int)p->nodes.size();
@@ -2987,6 +2987,19 @@ bool SpawnPreloadPending(float* progress) {
 }
 
 const WorldStats& GetWorldStats() { return stats; }
+
+// (#5668) Near-area readiness for the loading screen: counts the nodes whose box centre falls within `radius` (m) of
+// `camLocal` (body-local), and of those how many are ready. True iff at least one such node exists and all are ready.
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total) {
+    ready = 0; total = 0;
+    for (const auto& [key, node] : p.nodes) {
+        const Vector3 centre = Vector3Add(key.origin(), Vector3Scale(Vector3{ 1.0f, 1.0f, 1.0f }, key.size() * 0.5f));
+        if (Vector3Distance(centre, camLocal) > radius) continue;
+        ++total;
+        if (node && node->ready) ++ready;
+    }
+    return total > 0 && ready == total;
+}
 
 void World_TraceNode(uint64_t body, const NodeKey& key) {
     std::lock_guard<std::mutex> lock(gTraceM);
@@ -3831,6 +3844,14 @@ uint64_t Region_Hash(const std::vector<uint8_t>& bytes) {
     return h;
 }
 
+// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
+// sorted by region key (Regions_List sorts).
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas) {
+    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
+    for (const TerrainDeltas::Key r : Regions_List(deltas)) out.push_back({ r, Region_Hash(Region_Encode(deltas, r)) });
+    return out;
+}
+
 // Replace one region's chunks on a body with these RGN5 bytes (empty: clear it) and rebuild what shows it.
 bool Region_Install(Planetoid& p, TerrainDeltas::Key region, const uint8_t* data, size_t size) {
     std::vector<std::pair<TerrainDeltas::Key, std::shared_ptr<DeltaChunk>>> got;
@@ -4655,6 +4676,46 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     fs::remove_all(dir, ec);
 }
 
+// (#3699) The per-region terrain checksum survives a region save and reload: several edits
+// in two regions hash to the same sorted table after LoadRegionsFor.
+TEST(RegionSaves, TerrainRegionHashesSurvivesRegionSaveAndReload) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "raylibgame_unit_3699";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string d = dir.string();
+    auto first = std::make_shared<DeltaChunk>();
+    first->set(0, 120); first->set(65, -40); first->set(1024, 7);
+    auto second = std::make_shared<DeltaChunk>();
+    second->set(3, -200); second->set(100, 33); second->setMat(0, 3);
+    TerrainDeltas edited;
+    edited.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = first;
+    edited.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second; // a different region than KeyOf(0,0,0)
+    const auto before = TerrainRegionHashes(edited);
+    ASSERT_EQ(before.size(), 2u) << "one hash per edited region";
+    EXPECT_LT(before[0].first, before[1].first) << "sorted by region key";
+    EXPECT_NE(before[0].second, 0ull);
+    EXPECT_NE(before[1].second, 0ull);
+    EXPECT_NE(before[0].second, before[1].second) << "different regions, different hashes";
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool allDirty = true;
+    std::string savedTo;
+    EXPECT_EQ(SaveRegionsFor(edited, dirty, allDirty, savedTo, 0, d), 2) << "both regions written";
+    const auto loaded = LoadRegionsFor(0, d, 0);
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(TerrainRegionHashes(*loaded), before) << "the per-region checksums survive the save and reload";
+    auto changed = std::make_shared<DeltaChunk>(*first);
+    changed->set(0, 121);
+    TerrainDeltas tweaked;
+    tweaked.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = changed;
+    tweaked.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second;
+    EXPECT_NE(TerrainRegionHashes(tweaked)[0].second, before[0].second) << "one changed value changes the region hash";
+    EXPECT_EQ(TerrainRegionHashes(tweaked)[1].second, before[1].second) << "the untouched region keeps its hash";
+    EXPECT_TRUE(TerrainRegionHashes(TerrainDeltas{}).empty()) << "no edits, no hashes";
+    fs::remove_all(dir, ec);
+}
+
 // (#2371) A new save of a world another save already baked: the first save's bake reaches the shared copy, the second
 // (no cache of its own) gets it before its start, a later re-bake replaces it, and a load never writes it.
 TEST(SharedBake, ANewSaveOfTheSameWorldGetsItsBake) {
@@ -5302,5 +5363,33 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
+}
+
+TEST(LoadNear, NearReadyWithinCountsOnlyBoxCentresInRadius) {
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    const NodeKey nearKey{ 0, 0, 0, 0 };
+    const NodeKey farKey{ 0, 10000, 0, 0 };
+    p->nodes[nearKey] = std::make_unique<Chunk>();
+    p->nodes[nearKey]->key = nearKey; p->nodes[nearKey]->ready = true;
+    p->nodes[farKey] = std::make_unique<Chunk>();
+    p->nodes[farKey]->key = farKey; p->nodes[farKey]->ready = false;
+    const Vector3 camLocal = Vector3Add(nearKey.origin(), Vector3Scale(Vector3{ 1.0f, 1.0f, 1.0f }, nearKey.size() * 0.5f));
+    int ready = -1, total = -1;
+    EXPECT_TRUE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 1); EXPECT_EQ(total, 1);
+    p->nodes[nearKey]->ready = false;
+    EXPECT_FALSE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 0); EXPECT_EQ(total, 1);
+    p->nodes.clear();
+    EXPECT_FALSE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 0); EXPECT_EQ(total, 0);
+}
+
+TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
+    EXPECT_FALSE(LoadNearReady(1, 1, 0, false));
+    EXPECT_FALSE(LoadNearReady(1, 1, 1, true));
+    EXPECT_FALSE(LoadNearReady(0, 1, 0, true));
+    EXPECT_FALSE(LoadNearReady(0, 0, 0, true));
+    EXPECT_TRUE(LoadNearReady(3, 3, 0, true));
 }
 #endif

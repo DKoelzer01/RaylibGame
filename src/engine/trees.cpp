@@ -1622,6 +1622,14 @@ int TreeSystem::readyTilesNear(Vector3 local, float range) const {
     return n;
 }
 
+bool TreeSystem::tilesNearReady(Vector3 local, float range, int& total, int& ready) const {
+    const Vector3 dir = Vector3Normalize(local);
+    total = 0; ready = 0;
+    for (const auto& kv : tiles)
+        if (ArcAngle(TreeTileCentreDir(kv.first, radius), dir) * radius < range) { ++total; if (kv.second.ready) ++ready; }
+    return total > 0 && ready == total;
+}
+
 // RAYLIBGAME_TREE_NEAR=<m>: the switch distance for A/Bs (0: every tree far, to judge the far meshes up close).
 float Trees_NearDistance() {
     static const float env = [] { const char* e = getenv("RAYLIBGAME_TREE_NEAR"); return e && *e ? (float)atof(e) : -1.0f; }();
@@ -2566,6 +2574,31 @@ TEST(Trees, ReadyTilesNearUsesArcAngle) {
                       (float)(centre.z * ca + cross.z * sa + axis.z * d * (1.0 - ca)) };
     EXPECT_EQ(ts.readyTilesNear(at, 20.5f), 1);
     EXPECT_EQ(ts.readyTilesNear(at, 19.5f), 0);
+}
+
+TEST(Trees, TilesNearReadyCountsUnreadyWithinRange) {
+    const float R = 60000.0f;
+    TreeSystem ts(std::make_shared<PlanetField>(42u, R, false), 42u);
+    TreeTile ready; ready.ready = true;
+    (ts.*TreeGet(TreeTilesTag()))[{ 0, 5, 5 }] = ready;
+    (ts.*TreeGet(TreeTilesTag()))[{ 0, 5, 6 }] = TreeTile{};
+    int total = -1, readyCount = -1;
+    const Vector3 at = TreeTileCentreDir({ 0, 5, 5 }, R);
+    EXPECT_FALSE(ts.tilesNearReady(at, 1.0e9f, total, readyCount));
+    EXPECT_EQ(total, 2); EXPECT_EQ(readyCount, 1);
+    (ts.*TreeGet(TreeTilesTag()))[{ 0, 5, 6 }].ready = true;
+    EXPECT_TRUE(ts.tilesNearReady(at, 1.0e9f, total, readyCount));
+    EXPECT_EQ(readyCount, 2);
+    (ts.*TreeGet(TreeTilesTag())).clear();
+    EXPECT_FALSE(ts.tilesNearReady(at, 1.0e9f, total, readyCount));
+    EXPECT_EQ(total, 0);
+}
+
+TEST(LoadNear, CompleteWaitsForWaterBuildingsAndTrees) {
+    EXPECT_FALSE(LoadNearComplete(3, 3, 0, true, false, true, true));
+    EXPECT_FALSE(LoadNearComplete(3, 3, 0, true, true, false, true));
+    EXPECT_FALSE(LoadNearComplete(3, 3, 0, true, true, true, false));
+    EXPECT_TRUE(LoadNearComplete(3, 3, 0, true, true, true, true));
 }
 
 // (#4325) Felling a planted tree before the system's first update still deletes its record, and the first update still sees

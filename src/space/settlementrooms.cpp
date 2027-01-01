@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <memory>
 
@@ -144,6 +145,138 @@ void BuildLargeHall(Plot& p) {
     for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) p.remove(p.partAt({ 15, y, z }));
     p.place(Part{ PartType::Gate, { 15, 2, 2 }, 0, 0 });
     p.place(Part{ PartType::Bed, { 1, 1, 1 }, 0, 0 });
+}
+// A hollow box of cubes, `nx` x `ny` x `nz` cells, offset by (ox, oy, oz): the BuildShell boundary rule, shifted.
+void BuildShellAt(Plot& p, int ox, int oy, int oz, int nx, int ny, int nz) {
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) p.place(Part{ PartType::Cube, { ox + x, oy + y, oz + z }, 0, 0 });
+}
+// A 2x2 doorway in the x = ox wall at y, z in 2..3 relative to (ox, oy, oz), with a plain gate at relative (0, 2, 2).
+void AddGateDoorAt(Plot& p, int ox, int oy, int oz) {
+    for (int z = 2; z <= 3; ++z) for (int y = 2; y <= 3; ++y) p.remove(p.partAt({ ox, oy + y, oz + z }));
+    p.place(Part{ PartType::Gate, { ox, oy + 2, oz + 2 }, 0, 0 });
+}
+// The pre-change whole-box scan, verbatim in behaviour: one box over every occupied cell, flood from its corner, then
+// z, y, x scan. A cluster-box scan must return exactly what this returns.
+std::vector<SettlementRoom> Reference_FindRooms(const Plot& plot, long long* visited = nullptr) {
+    const SettlementCells& cells = plot.cells;
+    const std::vector<Part>& plotParts = plot.parts;
+    const std::unordered_map<int, float>& damage = plot.damage;
+    std::vector<SettlementRoom> rooms;
+    if (cells.empty()) return rooms;
+    const auto [lo, hi] = Settlement_ScanBox(cells);
+    auto seals = [&](Int3 c) {
+        const auto it = cells.find(c);
+        if (it == cells.end()) return false;
+        const Part& p = plotParts[it->second.part];
+        if (p.type == PartType::Gate || IsHatchType(p.type)) return true; // a door seals, open or shut
+        if (!it->second.shape.full || PartPassesAir(p)) return false;
+        const auto d = damage.find(it->second.part);
+        return d == damage.end() || d->second < 1.0f;
+    };
+    auto isDoor = [&](Int3 c) {
+        const auto it = cells.find(c);
+        if (it == cells.end()) return false;
+        const Part& p = plotParts[it->second.part];
+        return p.type == PartType::Gate || IsHatchType(p.type);
+    };
+    std::unordered_set<Int3> seen;
+    auto fill = [&](Int3 start, std::vector<Int3>& members) { // a stack fill of the non-sealing cells connected to `start`
+        std::vector<Int3> stack{ start };
+        seen.insert(start);
+        members.push_back(start);
+        while (!stack.empty()) {
+            const Int3 c = stack.back();
+            stack.pop_back();
+            const Int3 n[6] = { { c.x + 1, c.y, c.z }, { c.x - 1, c.y, c.z }, { c.x, c.y + 1, c.z }, { c.x, c.y - 1, c.z }, { c.x, c.y, c.z + 1 }, { c.x, c.y, c.z - 1 } };
+            for (const Int3& m : n) {
+                if (m.x < lo.x || m.y < lo.y || m.z < lo.z || m.x > hi.x || m.y > hi.y || m.z > hi.z) continue;
+                if (seals(m) || !seen.insert(m).second) continue;
+                stack.push_back(m);
+                members.push_back(m);
+            }
+        }
+    };
+    std::vector<Int3> outside;
+    fill(lo, outside); // the outside: dropped, but its cells stay in `seen`
+    for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int x = lo.x; x <= hi.x; ++x) {
+                const Int3 c{ x, y, z };
+                if (seals(c) || seen.count(c)) continue;
+                SettlementRoom r;
+                r.seed = c;
+                fill(c, r.members);
+                r.cells = (int)r.members.size();
+                std::unordered_set<Int3> doors;
+                const Int3 n[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                for (const Int3& m : r.members)
+                    for (const Int3& d : n) {
+                        const Int3 f{ m.x + d.x, m.y + d.y, m.z + d.z };
+                        if (isDoor(f)) doors.insert(f);
+                    }
+                if (doors.empty()) continue; // not a room: no door on its boundary
+                r.doors = (int)doors.size();
+                std::unordered_set<int> parts;
+                for (const Int3& m : r.members) {
+                    const auto it = cells.find(m);
+                    if (it != cells.end()) parts.insert(it->second.part);
+                    for (const Int3& d : n) {
+                        const Int3 f{ m.x + d.x, m.y + d.y, m.z + d.z };
+                        const auto fit = cells.find(f);
+                        if (fit != cells.end()) parts.insert(fit->second.part);
+                    }
+                }
+                for (int part : parts) {
+                    const Part& p = plotParts[part];
+                    for (const FurnitureEntry& e : kFurniture) {
+                        if (p.type == e.type) {
+                            r.furniture[e.role]++; // a part counts once, not per cell
+                            break;
+                        }
+                    }
+                }
+                SettlementRole best = kRoleNone;
+                int bestCount = 0;
+                for (int i = 1; i < kRoleCount; ++i) {
+                    if (r.furniture[i] > bestCount) {
+                        bestCount = r.furniture[i];
+                        best = (SettlementRole)i;
+                    }
+                }
+                r.role = best;
+                rooms.push_back(std::move(r));
+            }
+    if (visited) *visited = (long long)seen.size();
+    return rooms;
+}
+// The cluster-box scan must match the whole-box reference exactly: size and order, and per room the seed, cell
+// count, doors, role, furniture and the member set (compared as a sorted multiset: fill order may differ).
+void ExpectSameRooms(const Plot& p) {
+    const std::vector<SettlementRoom> actual = Settlement_FindRooms(p);
+    const std::vector<SettlementRoom> expected = Reference_FindRooms(p);
+    ASSERT_EQ(actual.size(), expected.size());
+    auto byCoord = [](const Int3& a, const Int3& b) { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); };
+    for (size_t i = 0; i < actual.size(); ++i) {
+        EXPECT_EQ(actual[i].seed.x, expected[i].seed.x) << "room " << i;
+        EXPECT_EQ(actual[i].seed.y, expected[i].seed.y) << "room " << i;
+        EXPECT_EQ(actual[i].seed.z, expected[i].seed.z) << "room " << i;
+        EXPECT_EQ(actual[i].cells, expected[i].cells) << "room " << i;
+        EXPECT_EQ(actual[i].doors, expected[i].doors) << "room " << i;
+        EXPECT_EQ(actual[i].role, expected[i].role) << "room " << i;
+        for (int r = 0; r < kRoleCount; ++r) EXPECT_EQ(actual[i].furniture[r], expected[i].furniture[r]) << "room " << i << " role " << r;
+        std::vector<Int3> a = actual[i].members, e = expected[i].members;
+        std::sort(a.begin(), a.end(), byCoord);
+        std::sort(e.begin(), e.end(), byCoord);
+        ASSERT_EQ(a.size(), e.size()) << "room " << i;
+        for (size_t j = 0; j < a.size(); ++j) {
+            EXPECT_EQ(a[j].x, e[j].x) << "room " << i << " member " << j;
+            EXPECT_EQ(a[j].y, e[j].y) << "room " << i << " member " << j;
+            EXPECT_EQ(a[j].z, e[j].z) << "room " << i << " member " << j;
+        }
+    }
 }
 void WaitForJobs() {
     while (!WorldJobs().idle()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -394,6 +527,123 @@ TEST(SettlementRooms, BenchMakesAWorkshop) {
     ASSERT_EQ(rooms.size(), 1u);
     EXPECT_EQ(rooms[0].role, kRoleWorkshop);
     EXPECT_EQ(rooms[0].furniture[kRoleWorkshop], 1);
+}
+
+TEST(SettlementRooms, ClusterBoxesMatchWholeBoxScan) { // (#5346)
+    { // (a) nested shells: an inner shell inside the outer interior.
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 11, 11, 11);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, 3, 3, 3, 5, 5, 5);
+        AddGateDoorAt(p, 3, 3, 3);
+        ExpectSameRooms(p);
+        EXPECT_EQ(Settlement_FindRooms(p).size(), 2u);
+    }
+    { // (b) pocket in a thick wall: the cavity's only door is the gate at (4, 3, 4).
+        Plot p;
+        BuildShell(p, 9, 9, 9);
+        AddGateDoor(p);
+        for (int z = 3; z <= 5; ++z)
+            for (int y = 3; y <= 5; ++y)
+                for (int x = 3; x <= 5; ++x)
+                    if (!(x == 4 && y == 4 && z == 4)) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+        // A gate's 2x2 footprint from origin (4, 2, 4) covers (4, 3, 4) (the cavity's only door) and avoids the
+        // cavity cell (4, 4, 4) itself. Clear its four footprint cubes first.
+        for (const Int3 c : { Int3{ 4, 2, 4 }, Int3{ 4, 3, 4 }, Int3{ 4, 2, 5 }, Int3{ 4, 3, 5 } }) p.remove(p.partAt(c));
+        ASSERT_GE(p.place(Part{ PartType::Gate, { 4, 2, 4 }, 0, 0 }), 0);
+        ExpectSameRooms(p);
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p);
+        ASSERT_EQ(rooms.size(), 2u);
+        EXPECT_EQ(std::count_if(rooms.begin(), rooms.end(), [](const SettlementRoom& r) { return r.cells == 1 && r.seed.x == 4 && r.seed.y == 4 && r.seed.z == 4; }), 1);
+    }
+    { // (c) two shells far apart.
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, 20, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 20, 0, 0);
+        ExpectSameRooms(p);
+        EXPECT_EQ(Settlement_FindRooms(p).size(), 2u);
+    }
+    { // (d) loose object in a hall.
+        Plot p;
+        BuildShell(p, 7, 7, 7);
+        AddGateDoor(p);
+        p.place(Part{ PartType::Cube, { 3, 3, 3 }, 0, 0 });
+        ExpectSameRooms(p);
+        EXPECT_EQ(Settlement_FindRooms(p).size(), 1u);
+    }
+}
+
+TEST(SettlementRooms, VisitedCellsDoNotGrowWithTheGap) { // (#5346)
+    // Two gated 5x5x5 shells: the gap between them is empty cells in neither cluster box, so widening it must
+    // not change the number of cells visited, nor the rooms found.
+    auto scan = [](int secondX, long long& visited) {
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, secondX, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, secondX, 0, 0);
+        return Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+    };
+    long long visitedNear = 0;
+    long long visitedFar = 0;
+    const std::vector<SettlementRoom> nearRooms = scan(12, visitedNear);
+    const std::vector<SettlementRoom> farRooms = scan(40, visitedFar);
+    EXPECT_EQ(visitedFar, visitedNear);
+    EXPECT_EQ(nearRooms.size(), 2u);
+    EXPECT_EQ(farRooms.size(), 2u);
+    // Each room's cells/doors, in the same (cells, doors) order in both scans.
+    auto byCellsDoors = [](const std::vector<SettlementRoom>& rooms) {
+        std::vector<std::pair<int, int>> out;
+        for (const SettlementRoom& r : rooms) out.emplace_back(r.cells, r.doors);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    EXPECT_EQ(byCellsDoors(farRooms), byCellsDoors(nearRooms));
+    // The x=40 whole box is mostly gap: the scan must visit under a third of it (the old flood visited ~all).
+    Plot far;
+    BuildShellAt(far, 0, 0, 0, 5, 5, 5);
+    AddGateDoorAt(far, 0, 0, 0);
+    BuildShellAt(far, 40, 0, 0, 5, 5, 5);
+    AddGateDoorAt(far, 40, 0, 0);
+    const auto [lo, hi] = Settlement_ScanBox(far.cells);
+    const long long volume = (long long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+    EXPECT_LT(visitedFar * 3, volume);
+}
+
+TEST(SettlementRooms, VisitedCellsSparseVsDense) { // (#5346)
+    { // (sparse) two gated 5x5x5 shells with a 30-cell gap in x (second at x=35): only the two small
+      // cluster boxes are visited, far below the whole-box volume.
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, 35, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 35, 0, 0);
+        long long visited = 0;
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+        const auto [lo, hi] = Settlement_ScanBox(p.cells);
+        const long long volume = (long long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+        EXPECT_EQ(rooms.size(), 2u);
+        EXPECT_LT(visited, 500);
+        EXPECT_LT(visited * 4, volume);
+        long long before = 0;
+        Reference_FindRooms(p, &before);
+        std::printf("visited cells, sparse: whole-box %lld, cluster boxes %lld\n", before, visited);
+    }
+    { // (dense) one gated 21x21x21 shell at the origin (interior 19^3 cells): one connected structure keeps
+      // one big box, by design, so the visit count is large but the room count is one.
+        Plot p;
+        BuildShell(p, 21, 21, 21);
+        AddGateDoor(p);
+        long long visited = 0;
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+        EXPECT_GT(visited, 5000);
+        EXPECT_EQ(rooms.size(), 1u);
+        long long before = 0;
+        Reference_FindRooms(p, &before);
+        std::printf("visited cells, dense: whole-box %lld, cluster boxes %lld\n", before, visited);
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -1694,6 +1694,13 @@ int Plot::sectionCount() const { return (int)sections.size(); }
 
 int Plot::dirtySectionCount() const { return (int)dirtyKeys.size(); }
 
+int Plot::microPending() const {
+    int n = (int)microDirty.size();
+    if (microJobs) { std::lock_guard<std::mutex> l(microJobs->m); n += (int)microJobs->inflight.size(); }
+    if (microAllDirty && !micro.empty()) ++n;
+    return n;
+}
+
 int Plot::sectionCellCount(Int3 key) const {
     auto it = sections.find(key);
     return it != sections.end() ? (int)it->second.cells.size() : 0;
@@ -5311,6 +5318,14 @@ TEST(PlotFreeDecor, FramesAndFreeDecorTogetherSaveAsPlots14AndLoad) {
         EXPECT_STREQ(tag, "plots13") << "a free section alone keeps the plots13 tag";
         fclose(f);
     }
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(Plot, MicroPendingCountsDirtySections) {
+    Plot pl; EXPECT_EQ(pl.microPending(), 0);
+    pl.microDirty.insert({ 0, 0, 0 }); EXPECT_EQ(pl.microPending(), 1);
+    pl.microDirty.clear(); pl.microAllDirty = false; EXPECT_EQ(pl.microPending(), 0);
 }
 #endif
 

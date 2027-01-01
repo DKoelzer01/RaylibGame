@@ -297,6 +297,30 @@ namespace {
                 (unsigned long long)mine, (unsigned long long)host);
         fclose(f);
     }
+    // (#3699) Pure desync dump from two (body, region key) -> hash tables: a header counting every difference
+    // (differing, missing on either side), then at most 20 detail lines in sorted key order. Empty when equal.
+    std::vector<std::string> DesyncDumpLines(const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& mine,
+                                             const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& host) {
+        std::vector<std::pair<uint64_t, uint64_t>> keys;
+        for (const auto& [k, v] : mine) keys.push_back(k);
+        for (const auto& [k, v] : host) if (!mine.count(k)) keys.push_back(k);
+        std::vector<std::string> detail;
+        for (const auto& k : keys) {
+            const auto mi = mine.find(k), hi = host.find(k);
+            if (mi != mine.end() && hi != host.end() && mi->second == hi->second) continue;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "resync desync body %llu region %llu mine %016llx host %016llx%s%s",
+                          (unsigned long long)k.first, (unsigned long long)k.second,
+                          (unsigned long long)(mi == mine.end() ? 0 : mi->second),
+                          (unsigned long long)(hi == host.end() ? 0 : hi->second),
+                          mi == mine.end() ? " missing locally" : "", hi == host.end() ? " missing on host" : "");
+            detail.push_back(buf);
+        }
+        if (detail.empty()) return {};
+        std::vector<std::string> out{ "resync desync: " + std::to_string(detail.size()) + " regions differ" };
+        for (size_t i = 0; i < detail.size() && i < 20; ++i) out.push_back(detail[i]);
+        return out;
+    }
     // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 10 (the
     // server takes one per 10 s); unset or not a number: 10 minutes.
     double ResyncEvery(const char* s) {
@@ -355,6 +379,11 @@ namespace {
                 for (TerrainDeltas::Key k : Regions_List(*p->edits))
                     if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
             }
+        }
+        if (held) {
+            std::map<std::pair<uint64_t, uint64_t>, uint64_t> host;
+            for (const NetSyncEntry& e : c.syncIndex) if (e.kind == NetSyncKind::Region) host[{ e.body, e.key }] = e.hash;
+            for (const std::string& line : DesyncDumpLines(held->mine, host)) printf("%s\n", line.c_str());
         }
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
@@ -1560,6 +1589,10 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds) {
+    return !wantPeer || peerReady || waitedSeconds >= deadlineSeconds;
+}
+
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
     MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
@@ -1992,6 +2025,26 @@ TEST(NetClientResync, TheAutomaticOneLeavesARecurringDifferenceAlone) {
     EXPECT_FALSE(ResyncKnown(c, 1, 3, 11, 21)) << "another region";
     c.resyncQuiet = false;
     EXPECT_FALSE(ResyncKnown(c, 1, 2, 11, 21)) << "a typed /resync fetches all that differs";
+}
+
+TEST(NetClientResync, DumpLinesListsDifferencesAndCapsAt20) {
+    using Table = std::map<std::pair<uint64_t, uint64_t>, uint64_t>;
+    const Table same{ {{1, 2}, 0xaa}, {{1, 3}, 0xbb} };
+    EXPECT_TRUE(DesyncDumpLines(same, same).empty());
+    const Table mine{ {{1, 2}, 0xaa}, {{1, 3}, 0x11}, {{2, 1}, 0x22} };
+    const Table host{ {{1, 2}, 0xaa}, {{1, 3}, 0x33}, {{3, 1}, 0x44} };
+    const std::vector<std::string> lines = DesyncDumpLines(mine, host);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "resync desync: 3 regions differ");
+    EXPECT_EQ(lines[1], "resync desync body 1 region 3 mine 0000000000000011 host 0000000000000033");
+    EXPECT_EQ(lines[2], "resync desync body 2 region 1 mine 0000000000000022 host 0000000000000000 missing on host");
+    EXPECT_EQ(lines[3], "resync desync body 3 region 1 mine 0000000000000000 host 0000000000000044 missing locally");
+    Table manyMine, manyHost;
+    for (uint64_t k = 1; k <= 25; ++k) { manyMine[{7, k}] = k; manyHost[{7, k}] = k + 100; }
+    const std::vector<std::string> capped = DesyncDumpLines(manyMine, manyHost);
+    EXPECT_EQ(capped.size(), 21u);
+    EXPECT_EQ(capped[0], "resync desync: 25 regions differ");
+    EXPECT_EQ(capped[20], "resync desync body 7 region 20 mine 0000000000000014 host 0000000000000078");
 }
 
 TEST(NetClientResync, OnlyAnInstalledRefetchIsRemembered) {
@@ -2766,5 +2819,14 @@ TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
     EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
     LeyGridStoreClear(s);
     EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
+}
+
+TEST(TestJoinBarrier, StartsWithoutPeerOnReadyOrDeadline) {
+    EXPECT_TRUE(TestJoin_ShouldStart(false, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 149.9, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, true, 0.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 150.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 200.0, 150.0));
 }
 #endif

@@ -106,7 +106,7 @@ static double BodyDayLengthSeconds(const Planetoid& body) {
 }
 
 static bool PlotHasBedroom(const Plot& plot) {
-    // The room scan floods the plot's whole bounding box (#4761): only where there is a door and a bed.
+    // The room scan floods each structure's bounding box (#4761, #5346): only where there is a door and a bed.
     bool door = false, bed = false;
     for (const Part& p : plot.parts) {
         door = door || p.type == PartType::Gate || IsHatchType(p.type);
