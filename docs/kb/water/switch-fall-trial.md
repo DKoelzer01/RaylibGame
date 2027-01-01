@@ -8,7 +8,7 @@ sources: [src/engine/fallstrands.h:TrialOn, src/space/waterfalls.cpp:BakeTrialTi
 paths: [src/space/waterfalls.cpp, resources/waterfall.fs, resources/waterfall.vs, src/engine/fallstrands.h, src/engine/s0surface.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-31 bb349e693 coordinator-17
+verified: 2026-12-31 46378fc72 coordinator-17
 status: draft
 ---
 **Name:** `RAYLIBGAME_FALL_TRIAL`, read once by `fallstrands::TrialOn()`. **Default: off**; only a value starting with `1`
@@ -25,11 +25,11 @@ up and a second, dimmer layer of streams shows 0.45 m behind them. Over the last
 into dense white. The sheet writes its opacity into the frame's alpha (translucent coverage, as glass): contact shadows are worked
 out from depth after the water, and without it those of the lip's ground behind were painted over the sheet as a
 dotted dark line. Alpha writes are held from then to the translucent pass (`SceneTarget_HoldCoverage`), so that opaque
-things drawn after the falls keep theirs. The lip's path is rounded
+things drawn after the falls keep theirs on pixels no sheet covers (over a sheet they keep the sheet's coverage). The lip's path is rounded
 as water leaving at 2.2 m/s (`kTrialLipMps`). Towards a side the clear water thins out in ragged threads. The S0 water
 tiles are not stencil-claimed against each other (`s0surface.cpp` `Pass::draw`): claimed, the pool drawn first took the
 lip water's pixels and from above the sheet and the pool showed there as a panel with ruled edges. A diagonal lip drops
-over two faces of each column: the one-column sheets beside a trial sheet are marked `Sheet::covered` and are not drawn,
+over two faces of each column: the one-column sheets at right angles to a trial sheet beside them are marked `Sheet::covered` and are not drawn,
 nor is water under them (`fallstrands.cpp` `Build`). The river's run past the lip comes up from nothing over
 `kTrialApronEndColumns` (2) from a sheet's side: at full width it stood out as a tongue. **Off:** today's sheet.
 
