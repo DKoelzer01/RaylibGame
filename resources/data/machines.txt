@@ -16,6 +16,7 @@ generator       | 32 | generator | 32 | oak_log birch_log maple_log pine_log spr
 furnace         | 32 | eu        | 0  |
 macerator       | 32 | eu        | 0  |
 chest           | 0  | storage   | 0  |
+storage_controller | 32 | eu | 0 |
 battery         | 32 | battery   | 0  |
 ore_washer      | 32 | eu        | 0  |
 centrifuge      | 32 | eu        | 0  |

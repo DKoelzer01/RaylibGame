@@ -356,6 +356,7 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
         case PartType::GlyphMover: return "glyph_mover"; // (#3794)
+        case PartType::StorageController: return "storage_controller";
         default: return nullptr;
     }
 }
@@ -3857,8 +3858,9 @@ TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
         EXPECT_STREQ(PartSaveName(r.t), r.save);
         EXPECT_EQ(PartFromSaveName(r.save), r.t);
         EXPECT_STREQ(PartName(r.t), r.name);
-        EXPECT_FALSE(IsMachine(r.t));
-        EXPECT_EQ(PartMachineName(r.t), nullptr);
+        EXPECT_TRUE(IsMachine(r.t));
+        if (r.t == PartType::StorageController) EXPECT_STREQ(PartMachineName(r.t), "storage_controller");
+        else EXPECT_EQ(PartMachineName(r.t), nullptr);
         std::vector<std::pair<Int3, CellShape>> cells;
         PartCells(r.t, cells);
         ASSERT_EQ(cells.size(), 1u);
