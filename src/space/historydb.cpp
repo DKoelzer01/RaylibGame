@@ -106,6 +106,7 @@ uint64_t HistoryDb::ContentHash() const {
   // FNV-1a 64 over all entities in fixed order: regions, cultures, factions,
   // sites, figures, facts. Fields in struct declaration order.
   uint64_t h = 14695981039346656037ull;
+  HashU32(h, static_cast<uint32_t>(regions_.size()));
   for (const HistoryRegion& region : regions_) {
     HashU32(h, region.face);
     HashI32(h, region.cellX);
@@ -117,11 +118,13 @@ uint64_t HistoryDb::ContentHash() const {
     HashI32(h, region.riverSize);
     HashI32(h, region.oreHint);
     HashI32(h, region.fertility);
+    HashU32(h, static_cast<uint32_t>(region.neighbours.size()));
     for (const HistoryNeighbour& neighbour : region.neighbours) {
       HashU32(h, neighbour.region);
       HashI32(h, neighbour.travelCost);
     }
   }
+  HashU32(h, static_cast<uint32_t>(cultures_.size()));
   for (const HistoryCulture& culture : cultures_) {
     HashU32(h, culture.nameGenerator);
     for (int32_t v : culture.values) HashI32(h, v);
@@ -130,20 +133,24 @@ uint64_t HistoryDb::ContentHash() const {
     HashU32(h, culture.buildingStyle);
     HashI32(h, culture.era);
   }
+  HashU32(h, static_cast<uint32_t>(factions_.size()));
   for (const HistoryFaction& faction : factions_) {
     HashU32(h, faction.culture);
     HashI32(h, faction.kind);
     HashU32(h, faction.capitalSite);
     HashU32(h, faction.leaderFigure);
     for (int32_t v : faction.goals) HashI32(h, v);
+    HashU32(h, static_cast<uint32_t>(faction.relations.size()));
     for (const HistoryRelation& relation : faction.relations) {
       HashU32(h, relation.other);
       HashI32(h, relation.value);
     }
+    HashU32(h, static_cast<uint32_t>(faction.grievanceFacts.size()));
     for (uint32_t fact : faction.grievanceFacts) HashU32(h, fact);
     HashI32(h, faction.wealth);
     HashI32(h, faction.strength);
   }
+  HashU32(h, static_cast<uint32_t>(sites_.size()));
   for (const HistorySite& site : sites_) {
     HashU32(h, site.region);
     HashI32(h, site.kind);
@@ -156,6 +163,7 @@ uint64_t HistoryDb::ContentHash() const {
     HashBool(h, site.ruined);
     HashI32(h, site.era);
   }
+  HashU32(h, static_cast<uint32_t>(figures_.size()));
   for (const HistoryFigure& figure : figures_) {
     HashU32(h, figure.culture);
     HashU32(h, figure.faction);
@@ -165,6 +173,7 @@ uint64_t HistoryDb::ContentHash() const {
     for (int32_t v : figure.traits) HashI32(h, v);
     HashBool(h, figure.notable);
   }
+  HashU32(h, static_cast<uint32_t>(facts_.size()));
   for (size_t i = 0; i < facts_.size(); ++i) {
     const HistoryFact& fact = facts_[i];
     HashBool(h, factTombstones_[i] != 0);
@@ -347,7 +356,7 @@ static HistoryDb BuildSyntheticGraph(int32_t costToRegion2 = 7) {
   HistoryFact first;
   first.date = 12; first.kind = 1;
   first.actors[0] = 0; first.actors[1] = 1; first.actors[2] = 2;
-  first.site = 0; first.region = 1; first.flags = kHistFactPublic;
+  first.site = 0; first.region = 1; first.causeFact = kHistNone; first.flags = kHistFactPublic;
   EXPECT_EQ(db.AddFact(first), 0u);
   HistoryFact second;
   second.date = 15; second.kind = 2; second.causeFact = 0; second.flags = kHistFactLegend;
@@ -411,6 +420,27 @@ TEST(HistoryDb, IdenticalGraphsHashEqualAndCostChangeHashesDifferent) {
   EXPECT_EQ(a.ContentHash(), b.ContentHash());
   HistoryDb changed = BuildSyntheticGraph(8);
   EXPECT_NE(a.ContentHash(), changed.ContentHash());
+}
+
+TEST(HistoryDb, UnsetReferenceIsHistNone) {
+  HistoryFact fact;
+  EXPECT_EQ(fact.causeFact, kHistNone);
+  EXPECT_EQ(fact.site, kHistNone);
+  EXPECT_EQ(fact.region, kHistNone);
+  EXPECT_EQ(fact.object, kHistNone);
+  for (uint32_t actor : fact.actors) EXPECT_EQ(actor, kHistNone);
+  HistoryFaction faction;
+  EXPECT_EQ(faction.culture, kHistNone);
+  EXPECT_EQ(faction.capitalSite, kHistNone);
+  EXPECT_EQ(faction.leaderFigure, kHistNone);
+  HistorySite site;
+  EXPECT_EQ(site.region, kHistNone);
+  EXPECT_EQ(site.ownerFaction, kHistNone);
+  HistoryFigure figure;
+  EXPECT_EQ(figure.culture, kHistNone);
+  EXPECT_EQ(figure.faction, kHistNone);
+  HistoryCulture culture;
+  EXPECT_EQ(culture.religion, kHistNone);
 }
 
 TEST(HistoryDb, PruningAFactKeepsOtherIdsAndChangesHash) {

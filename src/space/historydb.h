@@ -4,14 +4,17 @@
 #include <cstdint>
 #include <vector>
 
-struct HistoryNeighbour { uint32_t region = 0; int32_t travelCost = 0; };
+// 0 is a real 0-based id, so unset entity references use kHistNone.
+constexpr uint32_t kHistNone = 0xFFFFFFFFu;
+
+struct HistoryNeighbour { uint32_t region = kHistNone; int32_t travelCost = 0; };
 struct HistoryRegion { uint32_t face = 0; int32_t cellX = 0, cellY = 0; int32_t biome = 0; int32_t meanHeight = 0; int32_t slopeClass = 0; bool coast = false; int32_t riverSize = 0; int32_t oreHint = 0; int32_t fertility = 0; std::vector<HistoryNeighbour> neighbours; };
-struct HistoryCulture { uint32_t nameGenerator = 0; int32_t values[6] = {}; uint32_t religion = 0; uint32_t lawTable = 0; uint32_t buildingStyle = 0; int32_t era = 0; };
-struct HistoryRelation { uint32_t other = 0; int32_t value = 0; };
-struct HistoryFaction { uint32_t culture = 0; int32_t kind = 0; uint32_t capitalSite = 0; uint32_t leaderFigure = 0; int32_t goals[3] = {}; std::vector<HistoryRelation> relations; std::vector<uint32_t> grievanceFacts; int32_t wealth = 0; int32_t strength = 0; };
-struct HistorySite { uint32_t region = 0; int32_t kind = 0; uint32_t ownerFaction = 0; int32_t population = 0; int32_t prosperity = 0; int32_t defence = 0; int32_t stock[5] = {}; int32_t founded = 0; bool ruined = false; int32_t era = 0; };
-struct HistoryFigure { uint32_t culture = 0; uint32_t faction = 0; int32_t born = 0; int32_t died = 0; int32_t role = 0; int32_t traits[4] = {}; bool notable = false; };
-struct HistoryFact { uint32_t id = 0; int32_t date = 0; int32_t kind = 0; uint32_t actors[3] = {}; uint32_t site = 0; uint32_t region = 0; uint32_t object = 0; int32_t magnitude = 0; uint32_t causeFact = 0; int32_t era = 0; uint32_t flags = 0; };
+struct HistoryCulture { uint32_t nameGenerator = 0; int32_t values[6] = {}; uint32_t religion = kHistNone; uint32_t lawTable = 0; uint32_t buildingStyle = 0; int32_t era = 0; };
+struct HistoryRelation { uint32_t other = kHistNone; int32_t value = 0; };
+struct HistoryFaction { uint32_t culture = kHistNone; int32_t kind = 0; uint32_t capitalSite = kHistNone; uint32_t leaderFigure = kHistNone; int32_t goals[3] = {}; std::vector<HistoryRelation> relations; std::vector<uint32_t> grievanceFacts; int32_t wealth = 0; int32_t strength = 0; };
+struct HistorySite { uint32_t region = kHistNone; int32_t kind = 0; uint32_t ownerFaction = kHistNone; int32_t population = 0; int32_t prosperity = 0; int32_t defence = 0; int32_t stock[5] = {}; int32_t founded = 0; bool ruined = false; int32_t era = 0; };
+struct HistoryFigure { uint32_t culture = kHistNone; uint32_t faction = kHistNone; int32_t born = 0; int32_t died = 0; int32_t role = 0; int32_t traits[4] = {}; bool notable = false; };
+struct HistoryFact { uint32_t id = 0; int32_t date = 0; int32_t kind = 0; uint32_t actors[3] = {kHistNone, kHistNone, kHistNone}; uint32_t site = kHistNone; uint32_t region = kHistNone; uint32_t object = kHistNone; int32_t magnitude = 0; uint32_t causeFact = kHistNone; int32_t era = 0; uint32_t flags = 0; };
 constexpr uint32_t kHistFactPublic = 1, kHistFactSecret = 2, kHistFactLegend = 4;
 
 class HistoryDb {
