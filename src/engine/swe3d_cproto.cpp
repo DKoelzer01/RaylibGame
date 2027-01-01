@@ -382,6 +382,8 @@ public:
         films.subs += p; films.subsNo += pNo; films.longer += p > pNo;
     }
     int probeParts = 0; double probeDt = 0;  // (#6504 C probe) the parts of the last step() and the last part's length
+    int64_t cutMost = 0, cutMostP = 0;       // (#6504 halving, print only) the donor limit's largest cut in a pressure cell, um
+    bool keepRaw = false;                    // (#6504 halving, print only) keep Traw for probeCell
     void step(int64_t us_) {
         probeParts = 0;
         if (d6504::diagOn()) { D6504T_(seefilms); seeFilms(us_); }
@@ -1210,7 +1212,7 @@ public:
             q[c] = Y[c] > 0 ? cap + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
         tp.emplace(d6504::pLimit);
-        if (led || probeOn()) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
+        if (led || probeOn() || keepRaw) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
             const size_t c = P[pi];
             if (sol[c]) continue;
@@ -1218,6 +1220,7 @@ public:
             for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -T[a][c]) + std::max<int64_t>(0, T[a][c + st[a]]);
             if (pc[c] && out > 0) { cell6551("face out of a piece", c); ADD_FAILURE() << "a face took " << out << " um out of a piece"; }
             if (out <= f[c]) continue;
+            if (fixedSys && !lvl[c]) { cutMost = std::max<int64_t>(cutMost, out - f[c]); if (Y[c] > 0) cutMostP = std::max<int64_t>(cutMostP, out - f[c]); }
             if (out == 0) { cell6551("about to divide by out = 0", c); std::fflush(stdout); }
             for (int a = 0; a < 3; ++a) {
                 if (T[a][c] < 0) { T[a][c] = T[a][c] * f[c] / out; rem[a][c] = 0; }

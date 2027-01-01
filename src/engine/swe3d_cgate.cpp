@@ -54,6 +54,20 @@ const char* const kWhy[] = { "kept", "solve unconverged", "fill out of range", "
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
 // (#6504 time) RAYLIBGAME_6504_NOKEEP=1 (timing): no snapshot for a rejected substep; a rejection then ends the process
 bool NoKeep() { static const bool on = EnvInt("RAYLIBGAME_6504_NOKEEP", 0) != 0; return on; }
+// (#6504 halving) D6504_NOHALVE=1: as before the change (comparison runs)
+bool HalveOff() { static const bool on = EnvInt("D6504_NOHALVE", 0) != 0; return on; }
+struct HalveSum { // D6504_SUM=1: printed when the process ends
+    ~HalveSum() {
+        if (!EnvInt("D6504_SUM", 0)) return;
+        const CGateTotals& g = gCGate;
+        std::printf("HV SUM halving %s | accepted box substeps %lld, retried %lld, given up %lld, other rejections %lld | pieces at 1/1..1/64:", HalveOff() ? "OFF" : "on",
+                    (long long)g.accepted, (long long)g.retried, (long long)g.givenUp, (long long)(g.rejected - g.givenUp));
+        for (int l = 0; l < 7; ++l) std::printf(" %lld", (long long)g.level[l]);
+        std::printf(" | box time asked %.6f s, lost %.6f s | donor limit cut a pressure cell in %lld accepted box substeps (Y > 0: %lld), largest %lld um (Y > 0: %lld um)\n",
+                    g.askedUs * 1e-6, g.rejectedUs * 1e-6, (long long)g.cutSubs, (long long)g.cutSubsP, (long long)g.cutMostUm, (long long)g.cutMostPUm);
+        std::fflush(stdout);
+    }
+} gHalveSum;
 }
 
 struct CGatePorts { // what of CBox the seam needs
@@ -102,7 +116,59 @@ namespace {
 std::shared_ptr<CGateState> Make(const Config3& c) { std::printf("D6504B box %d x %d x %d, %d array entries\n", c.nx, c.ny, c.nz, (c.nx + 2) * (c.ny + 2) * (c.nz + 2)); return std::shared_ptr<CGateState>(new CGateState{ CGatePorts(c.nx, c.ny, c.nz, c.cellMm) }); }
 }
 
+// (#6504 halving, Planner) coarse only: a substep rejected for overfill is tried again at half length, down to 1/64, and the
+// rest of the window's substep is still walked. A piece starts on a multiple of its own length; after an accepted piece
+// the next is twice as long when the position allows that. Every window substep starts at full length, so the choice hangs
+// on the box's state alone. Ports: the 2D heads stay the window substep's; what a column can give shrinks piece by piece.
 void CGate::substep(Cells& c, int64_t dtUs) {
+    if (!c.gate) c.gate = Make(c.cfg);
+    if (!CBox::coarseOn() || HalveOff()) { attempt(c, dtUs, -1); return; }
+    gCGate.askedUs += dtUs;
+    int r = attempt(c, dtUs, 0);
+    if (r == kDone) { ++gCGate.level[0]; return; }
+    if (r == kOther) return;
+    std::vector<Cells::External> sum = c.exts;
+    for (Cells::External& e : sum) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
+    std::vector<int64_t> avail, in(c.ports.size(), 0);
+    for (const Cells::External& e : c.exts) avail.push_back(e.avail);
+    auto tx = c.tx; auto ty = c.ty; auto tz = c.tz;
+    std::fill(tx.begin(), tx.end(), 0); std::fill(ty.begin(), ty.end(), 0); std::fill(tz.begin(), tz.end(), 0);
+    const auto nSub = c.nSub;
+    auto at = [&](int units) { return dtUs * units / 64; };
+    int pos = 0, level = 1;
+    while (pos < 64) {
+        const int size = 64 >> level;
+        r = attempt(c, at(pos + size) - at(pos), level);
+        if (r == kRetry) { ++level; continue; }
+        if (r != kDone) { // given up (or rejected for another reason, which has run its sources and clock): the rest is lost
+            if (r == kOther) pos += size;
+            const int64_t rest = dtUs - at(pos);
+            if (rest > 0) { c.curDtUs = rest; c.applySources(); c.simUs += rest; gCGate.rejectedUs += rest; }
+            break;
+        }
+        ++gCGate.level[level];
+        for (size_t e = 0; e < sum.size(); ++e) {
+            sum[e].net += c.exts[e].net; sum[e].out += c.exts[e].out;
+            for (int a = 0; a < 2; ++a) sum[e].mOut[a] += c.exts[e].mOut[a];
+            c.exts[e].avail = c.gate->p.left[e];
+        }
+        for (size_t q = 0; q < in.size(); ++q) in[q] += c.ports[q].lastIn;
+        for (size_t q = 0; q < tx.size(); ++q) tx[q] += c.tx[q];
+        for (size_t q = 0; q < ty.size(); ++q) ty[q] += c.ty[q];
+        for (size_t q = 0; q < tz.size(); ++q) tz[q] += c.tz[q];
+        pos += size;
+        if (level > 0 && pos % (2 * size) == 0) --level;
+    }
+    for (size_t e = 0; e < sum.size(); ++e) {
+        Cells::External& x = c.exts[e];
+        x.net = sum[e].net; x.out = sum[e].out; x.mOut[0] = sum[e].mOut[0]; x.mOut[1] = sum[e].mOut[1]; x.avail = avail[e];
+    }
+    for (size_t q = 0; q < in.size(); ++q) c.ports[q].lastIn = in[q];
+    c.tx = tx; c.ty = ty; c.tz = tz;
+    c.nSub = nSub + 1; c.curDtUs = dtUs;
+}
+
+int CGate::attempt(Cells& c, int64_t dtUs, int level) {
     if (!c.gate) c.gate = Make(c.cfg);
     std::optional<d6504::Time> t6504;
     t6504.emplace(d6504::cin);
@@ -332,6 +398,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         if (at == a0 || at == a1) { sys = std::string(pre) + "-call" + std::to_string(at); b.sysDump = sys.c_str(); }
     }
     b.solMs = b.buildMs = 0; b.solCells = 0;
+    b.cutMost = b.cutMostP = 0; b.keepRaw = level == 6;
     const int64_t subs0 = gTick.substeps;
     tp.reset();
     t6504.reset();
@@ -436,9 +503,24 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     }
     if (why) {
         if (NoKeep()) { std::printf("D6504R REJECTED (%s) with no snapshot: the run is void\n", kWhy[why]); std::fflush(stdout); std::abort(); }
+        const bool halve = level >= 0 && why == CBox::kOverfill;
+        if (halve && level == 6) { // given up: the cell furthest over and its faces, before anything is put back
+            static int printed = 0;
+            size_t worst = 0; int64_t most = INT64_MIN;
+            for (const uint32_t q : P.touched) {
+                int i, j, k;
+                if (inBox(q, i, j, k) && !b.sol[q] && b.f[q] > c.f[c.idx(i, j, k)] && (int64_t)b.f[q] - (int64_t)b.cc[q] > most) most = (int64_t)b.f[q] - (int64_t)b.cc[q], worst = q;
+            }
+            int i, j, k; inBox(worst, i, j, k);
+            ++gCGate.givenUp;
+            std::printf("HV GIVEN UP tick %lld box (%d,%d) piece %lld us (1/64): cell %d,%d,%d over its room by %lld um\n", (long long)gCGate.atTick, gCGate.atX, gCGate.atY, (long long)dtUs, i, j, k, (long long)most);
+            if (printed++ < 20) b.probeCell(worst, c.f[c.idx(i, j, k)]);
+            std::fflush(stdout);
+        }
         P.putBack(); // the solver's own: face speeds, pressure start values, pieces
         for (auto& v : P.acc) std::fill(v.begin(), v.end(), 0);
         b.all = true; P.before.clear();
+        if (halve && level < 6) { ++gCGate.retried; return kRetry; } // no clock, no sources: the caller walks this time again
         ++gTick.rejected[why];
         const int64_t n = ++gCGate.rejected;
         gCGate.rejectedUs += dtUs;
@@ -474,7 +556,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
                 int done = 0; const int64_t before = gCGate.rejected;
                 int64_t first = 0, top = INT64_MIN, last = 0;
                 for (; done < div && gCGate.rejected == before; ++done) {
-                    CGate::substep(x, std::max<int64_t>(1, dtUs / div));
+                    CGate::attempt(x, std::max<int64_t>(1, dtUs / div), -1);
                     last = watchFill;
                     if (done == 0) first = watchFill - room;
                     top = std::max(top, watchFill - room);
@@ -490,8 +572,11 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         c.applySources(); // the game's own inflow and the clock, not the solve's
         ++c.nSub;
         c.simUs += dtUs;
-        return;
+        return level == 6 && why == CBox::kOverfill ? kGivenUp : kOther;
     }
+    ++gCGate.accepted;
+    if (b.cutMost > 0) { ++gCGate.cutSubs; gCGate.cutMostUm = std::max<int64_t>(gCGate.cutMostUm.load(), b.cutMost); }
+    if (b.cutMostP > 0) { ++gCGate.cutSubsP; gCGate.cutMostPUm = std::max<int64_t>(gCGate.cutMostPUm.load(), b.cutMostP); }
     if (P.inRow) {
         std::printf("D6504R tick %lld box (%d,%d): accepted again after %lld rejected in a row\n", (long long)gCGate.atTick, gCGate.atX, gCGate.atY, (long long)P.inRow);
         P.inRow = 0;
@@ -560,6 +645,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     c.applySources();
     ++c.nSub;
     c.simUs += dtUs;
+    return kDone;
 }
 
 bool CGateShadowOn() {

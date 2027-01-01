@@ -9932,17 +9932,30 @@ struct ScRun {
     int64_t rej0 = swe::gCGate.rejected.load(), rejUs0 = swe::gCGate.rejectedUs.load();
     int peakTick = 0, firstCount = -1, first1 = -1, peakCols = 0, done = 0;
     Sc6504 end;
+    double msSum = 0, msMost = 0; int msTicks = 0, msOver50 = 0, msMostAt = -1; // (#6504 halving) the window tick's wall time
+    int64_t fillOver = INT64_MIN;            // largest fill over room at the end of a tick, um
     void run(int ticks, const Sc6504& e0) {
         double iv = 0, il = 0, ic = 0;
         for (int t = 0; t < ticks; ++t) {
             // one window tick: with a job system, tick() does nothing while a pinned window build is still out
             const auto was = s.window()->tickNo();
             for (int n = 0; n < 60000 && s.window()->tickNo() == was; ++n) {
+                const auto m0 = std::chrono::steady_clock::now();
                 s.update(32, 32); s.tick();
+                if (s.window()->tickNo() != was) {
+                    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m0).count();
+                    msSum += ms; ++msTicks; msOver50 += ms > 50; if (ms > msMost) msMost = ms, msMostAt = t;
+                }
                 if (s.window()->tickNo() == was) ++skipped, std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             end = ScTake(s);
             done = t + 1;
+            for (int b = 0; b < s.window()->boxCount(); ++b) {
+                const swe::Cells& c = *s.window()->cells(b);
+                for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i)
+                    if (!c.solid(i, j, k) && c.fillUm(i, j, k) > 0) fillOver = std::max<int64_t>(fillOver, (int64_t)c.fillUm(i, j, k) - c.openUm(i, j, k));
+            }
+            if (done == 200 || done == 400 || done == 800 || done == 2400) std::printf("SC %s HIGH at %.0f s: highest column %.3f m\n", name, done * 0.025, end.level);
             const Sc6504& m = end;
             if (s.massErrorUm() != 0 || s.totalUm() != total) ++bad;
             const double v = std::max(m.v3, m.v2);
@@ -9986,6 +9999,8 @@ struct ScRun {
                     name, done, peak, peakTick, last10, first1, end.counted, peakCounted, peakCols, firstCount, peakLevel, end.openMin, end.openMax,
                     maxDE, maxDEsim, bad, (unsigned long long)s.window()->stateHash(), (long long)swe::gCGate.rejected.load(),
                     (long long)swe::gCGate.unconverged.load(), skipped, (unsigned long long)s.window()->tickNo());
+        std::printf("SC %s COST ticks %d: ms per tick mean %.3f worst %.3f (at %d), over 50 ms: %d | largest fill over room at a tick end %lld um\n",
+                    name, msTicks, msTicks ? msSum / msTicks : 0.0, msMost, msMostAt, msOver50, (long long)fillOver);
     }
 };
 int ScEnv(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
@@ -10091,11 +10106,11 @@ void Scene6504(char scene) {
                 r.maxDE, r.peakLevel, r.peakLevel - pre.level, pre.level - 3, off, r.peakCounted, r.bad);
     EXPECT_LE(r.maxDE, 0.0) << "line: energy never over its value at the removal";
     // (#6504 c2, Planner) tightened before any rerun result: never above 51 m (the box ends at 53), and from 10 s on no column
-    // over the calm level by more than half the hole's depth
+    // over the calm level by more than a quarter of the hole's depth (board 17299; before: half)
     std::printf("SC C LINE highest: peak %.3f m (line 51) | from 10 s on %.3f = %.3f over calm %.3f (line %.3f)\n", r.peakLevel, r.peakAfter10,
-                r.peakAfter10 - calm, calm, (pre.level - 3) / 2);
+                r.peakAfter10 - calm, calm, (pre.level - 3) / 4);
     EXPECT_LE(r.peakLevel, 51.0) << "line: never above 51 m";
-    EXPECT_LE(r.peakAfter10 - calm, (pre.level - 3) / 2) << "line: after 10 s no column over calm by more than half the hole's depth";
+    EXPECT_LE(r.peakAfter10 - calm, (pre.level - 3) / 4) << "line: after 10 s no column over calm by more than a quarter of the hole's depth";
     r.progressLine();
     EXPECT_LE(off, 0.1) << "line: level within 0.1 m of calm";
     EXPECT_EQ(r.peakCounted, 0.0) << "line: 0 m3 counted";
