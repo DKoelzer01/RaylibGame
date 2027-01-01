@@ -165,6 +165,7 @@ struct NetClient {
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
     int settlerMsgs = 0, recruitResults = 0; // (#5576) SettlerState and RecruitResult messages heard
     MsgSettlerState lastSettlers; MsgRecruitResult lastRecruit; // the last of each, as sent
+    int rockTugMsgs = 0; MsgRockTugState lastRockTug;  // (#1279) the host's held rocks
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int hitResults = 0; MsgHitResult lastHitResult; // (#3391) the host's answers to our hits on creatures
     MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
@@ -191,6 +192,7 @@ struct NetClient {
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
     std::map<uint32_t, std::string> roster;      // everyone online by session (us too), from the server's roster
+    std::map<uint32_t, std::string> rosterPublicIds; // public id by session, from the server's roster (never the uuid)
     std::map<uint32_t, MsgLoadout> loadouts;     // the others' held item, headlamp, suit tier
     int rosters = 0;                             // rosters received
     MsgLoadout loadout; bool loadoutSent = false; // ours, as last sent (NetClient_SetLoadout sends a change)

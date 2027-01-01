@@ -5,6 +5,7 @@
 #include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
+#include "rocktug.h"
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
@@ -370,12 +371,14 @@ namespace {
     // health reaches its client in Vitals.
     void Host_StepRemoteStatus(Remote& r, float dt) {
         SurvivalState& sv = r.survival;
-        if (!Combat1_On() || sv.dead) return;
+        if (!Combat1_On()) { r.player.statusSpeed = 1.0f; return; } // as Combat_Step's else branch
+        if (sv.dead) return;
         const float dot = Status_Step(sv.status, dt, r.player.inWater, sv.resist);
         if (dot > 0.0f && !sv.invulnerable) {
             sv.health -= dot;
             sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed";
         }
+        r.player.statusSpeed = Status_SpeedFactor(sv.status); // chilled 0.7, frozen 0, back to 1.0 when the effect ends
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
     void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
@@ -1029,6 +1032,19 @@ namespace {
     }
     void SendWallets() {
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendWallet(conn, it->second);
+    }
+    // (#1279) The rocks the tugs hold: the whole set when it changes and once a second (which also covers a ring rock a
+    // client had not built yet); a joining client gets it at once.
+    std::vector<std::pair<uint64_t, bool>> rockTugSent;
+    long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
+    void SendRockTugs(Scene& world) {
+        const MsgRockTugState m = RockTug::State(world.objects);
+        std::vector<std::pair<uint64_t, bool>> now;
+        for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -2521,7 +2537,7 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 
@@ -2618,7 +2634,8 @@ namespace {
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
         rm.joinedAt = GetTime();
         Teams_Join(s.uuid, s.name, 0); // a team of one to start with (#604 forms bigger ones)
-        HostLog("%s (%s): %s", s.name.c_str(), s.uuid.c_str(), loaded ? "their record loaded" : "a new player");
+        HostLog("%s (%s): %s", s.name.c_str(), PlayerPublicId(s.uuid).c_str(), // (#3134) never the uuid: the host player reads this
+                loaded ? "their record loaded" : "a new player");
         return loaded;
     }
     bool SaveRecord(uint32_t session) {
@@ -3049,6 +3066,7 @@ namespace {
         SendRiftChanges(world); // (#3859) the others are up to date first,
         SendRiftEnds(riftSent, true, conn); // then the whole set to the newcomer
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -4952,11 +4970,6 @@ void Host_Update(Scene& world) {
             }
         }
     }
-    for (auto& [session, r] : remotes) { // (#3668) a hit broke a worn piece (any hit path): its client's armour, for the HUD
-        if (!r.survival.armourBroke) continue;
-        r.survival.armourBroke = false;
-        if (const uint32_t conn = ConnOf(session)) SendArmourWorn(conn, r);
-    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
@@ -4970,6 +4983,7 @@ void Host_Update(Scene& world) {
     SendSettlers(world);       // (#5576) and the settlers near each player
     SendContraptions();        // (#3839) lifted bodies' progress
     SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
+    SendRockTugs(world);  // (#1279)
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -5027,6 +5041,7 @@ void Host_Stop() {
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
+    rockTugSent.clear(); rockTugForce = false;
     gNetRole = NetRole::Offline;
 }
 
@@ -6075,6 +6090,34 @@ TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
     Host_StepRemoteStatus(r, 2.0f);
     EXPECT_FLOAT_EQ(r.survival.health, before);
     EXPECT_NEAR(r.survival.status.poison, 1.0f, 1e-4f) << "the timer still runs";
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusSpeedFollowsChillAndReturnsToOne) {
+    const uint32_t id = 0xF4023;
+    Remote& r = remotes[id];
+    r.survival.status.chill = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 0.7f);
+    Host_StepRemoteStatus(r, 1.5f); // chill expires
+    EXPECT_FLOAT_EQ(r.survival.status.chill, 0.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusBurnAndBleedDamageLand) {
+    const uint32_t id = 0xF4024;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - StatusTune::kBurnDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "burn");
+    r.survival.status.bleed = 2.0f;
+    r.survival.status.bleedStacks = 1;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kBurnDps - StatusTune::kBleedDps, 1e-4f); // burn still active on second step
+    EXPECT_STREQ(r.survival.lastHarm, "bleed");
     remotes.erase(id);
 }
 
