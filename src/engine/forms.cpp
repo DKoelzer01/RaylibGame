@@ -78,21 +78,33 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
     }
     if (shapesOut) shapesOut->assign(shapes.begin(), shapes.end()); // (only the caller's: the game's table keeps its own, tests pass their text)
     // materials.txt: "<id> | <Name> | r,g,b | <forms>"
+    std::vector<std::pair<std::string, std::set<std::string>>> materials;
+    std::set<std::string> knownForms; // every form any material lists: an input naming none of these can never produce a recipe
+    {
+        std::istringstream in(materialsText);
+        for (std::string line; std::getline(in, line);) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto c = Split(line, '|');
+            if (c.size() < 4) continue;
+            std::set<std::string> has;
+            std::istringstream fs(c[3]);
+            for (std::string f; fs >> f;) has.insert(f);
+            knownForms.insert(has.begin(), has.end());
+            materials.push_back({ c[0], has });
+        }
+    }
+    for (const Rule& r : rules) // (once per rule, not per material: a form some materials lack is normal filtering, only a form no material has is a misspelling)
+        for (const auto& [form, n] : r.in)
+            if (form.rfind("item:", 0) != 0 && !knownForms.count(form))
+                LOG_WARN("Forms", "forms.txt:%d: unknown input form '%s' (no material has it)\n", r.line, form.c_str());
     std::vector<FormRecipe> out;
-    std::istringstream in(materialsText);
-    for (std::string line; std::getline(in, line);) {
-        line = Trim(line);
-        if (line.empty() || line[0] == '#') continue;
-        const auto c = Split(line, '|');
-        if (c.size() < 4) continue;
-        std::set<std::string> has;
-        std::istringstream fs(c[3]);
-        for (std::string f; fs >> f;) has.insert(f);
+    for (const auto& [material, has] : materials) {
         for (const Rule& r : rules) {
             if (!has.count(r.shape)) continue;
             FormRecipe fr;
             fr.machine = r.machine;
-            fr.output = c[0] + "_" + r.shape;
+            fr.output = material + "_" + r.shape;
             fr.outCount = r.outCount;
             fr.ticks = r.ticks; fr.eu = r.eu;
             fr.line = r.line;
@@ -100,7 +112,7 @@ std::vector<FormRecipe> Forms_Generate(const std::string& formsText, const std::
             for (const auto& [form, n] : r.in) {
                 if (form.rfind("item:", 0) == 0) { fr.inputs.push_back({ form.substr(5), n }); continue; }
                 if (!has.count(form)) { inputsExist = false; break; } // (a material without the input's form: no recipe)
-                fr.inputs.push_back({ c[0] + "_" + form, n });
+                fr.inputs.push_back({ material + "_" + form, n });
             }
             if (inputsExist) out.push_back(fr);
         }
@@ -184,6 +196,90 @@ TEST(Forms, MagicMetalsGetHandRecipes) {
         const FormRecipe* wire = hand(m + "_wire");
         ASSERT_NE(wire, nullptr) << m << ": no hand wire recipe";
         EXPECT_EQ(wire->outCount, 2);
+    }
+}
+
+namespace {
+// Hand (column 2) / machine (column 3) input forms of one forms.txt line, after '='; empty if not a rule line.
+std::vector<std::string> FormsLineInputs(const std::string& line) {
+    std::vector<std::string> forms;
+    const auto c = Split(line, '|');
+    std::istringstream head(c[0]);
+    std::string kind, shape;
+    head >> kind >> shape;
+    const std::string* sides = nullptr;
+    if (kind == "hand" && c.size() >= 2) sides = &c[1];
+    else if (kind == "machine" && c.size() >= 5) sides = &c[2];
+    if (!sides) return forms;
+    const size_t eq = sides->find('=');
+    if (eq == std::string::npos) return forms;
+    for (const std::string& part : Split(sides->substr(eq + 1), ',')) {
+        std::istringstream ps(part);
+        std::string form; int n = 0;
+        if (ps >> form >> n) forms.push_back(form);
+    }
+    return forms;
+}
+} // namespace
+
+TEST(Forms, ShippedFormsInputsAreKnownForms) {
+    std::set<std::string> knownForms;
+    {
+        std::istringstream in(ReadFile("resources/data/materials.txt"));
+        for (std::string line; std::getline(in, line);) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto c = Split(line, '|');
+            if (c.size() < 4) continue;
+            std::istringstream fs(c[3]);
+            for (std::string f; fs >> f;) knownForms.insert(f);
+        }
+    }
+    ASSERT_FALSE(knownForms.empty()) << "resources/data/materials.txt";
+    std::istringstream in(ReadFile("resources/data/forms.txt"));
+    int lineNo = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++lineNo;
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        for (const std::string& form : FormsLineInputs(line))
+            if (form.rfind("item:", 0) != 0)
+                EXPECT_TRUE(knownForms.count(form)) << "forms.txt:" << lineNo << ": unknown input form '" << form << "' (no material has it)";
+    }
+}
+
+TEST(Forms, ShippedFormsItemInputsExist) {
+    std::set<std::string> itemIds;
+    {
+        std::istringstream in(ReadFile("resources/data/items.txt"));
+        for (std::string line; std::getline(in, line);) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto c = Split(line, '|');
+            if (!c.empty() && !c[0].empty()) itemIds.insert(c[0]);
+        }
+    }
+    {
+        std::istringstream in(ReadFile("resources/data/materials.txt"));
+        for (std::string line; std::getline(in, line);) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            const auto c = Split(line, '|');
+            if (c.size() < 4) continue;
+            std::istringstream fs(c[3]);
+            for (std::string f; fs >> f;) itemIds.insert(c[0] + "_" + f);
+        }
+    }
+    ASSERT_FALSE(itemIds.empty());
+    std::istringstream in(ReadFile("resources/data/forms.txt"));
+    int lineNo = 0;
+    for (std::string line; std::getline(in, line);) {
+        ++lineNo;
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        for (const std::string& form : FormsLineInputs(line))
+            if (form.rfind("item:", 0) == 0)
+                EXPECT_TRUE(itemIds.count(form.substr(5))) << "forms.txt:" << lineNo << ": unknown item input '" << form << "'";
     }
 }
 #endif
