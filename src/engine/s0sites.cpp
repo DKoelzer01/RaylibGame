@@ -9819,5 +9819,268 @@ TEST(S0Sites, PiecesDigWidenedAtTheBoxEdge) {
         }
     }
 }
+// (#6504 scenes, board 16962; diag only) A: a lid 30 m under a lake. B: a slab to 51 m. C: B at rest, then its slab taken out.
+// SC_THREADS=1|4 (default 1), SC_TICKS (default 2400), SC_REST (C: ticks between the rest state and the removal, default 2400),
+// SC_NOWRITE=1 (C: no rest state written, B only runs), SC_WALL seconds (default 860): stops the run and says so
+struct Sc6504 {
+    double v3 = 0, v2 = 0, h2020 = 0, surf2020 = 0, level = 0, openMean = 0, openMin = 1e9, openMax = -1e9, counted = 0;
+    int cols = 0;
+    double grav = 0, kin = 0, over = 0, cnt = 0; // MJ
+    double sim() const { return grav + kin + over; }
+    double total() const { return sim() + cnt; }
+};
+bool ScSlab(int i, int j) { return i >= 24 && i < 28 && j >= 24 && j < 28; }
+Sc6504 ScTake(const Site& s) {
+    Sc6504 m;
+    const swe::Hybrid& w = *s.window();
+    const double K = 50, G = 9.81, mj = 9.81e-3;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) <= 0) continue;
+                    const double f = c.fillUm(i, j, k) * 1e-6, cc = c.openUm(i, j, k) * 1e-6, z0 = c.cellFloorUm(i, j, k) * 1e-6;
+                    const double fp = std::min(f, cc), o = f - fp;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double q = c.velE9(i, j, k, a) * 1e-9; v2 += q * q; }
+                    m.grav += (fp * (z0 + fp / 2) + o * (z0 + cc)) * mj;
+                    m.over += 0.5 * K * o * o * mj;
+                    m.kin += f * v2 / (2 * G) * mj;
+                    m.v3 = std::max(m.v3, std::sqrt(v2));
+                }
+    }
+    const int W = s.config().window;
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            if (w.boxAt(i, j) >= 0) continue;
+            const double h = w.g.depthUm(i, j) * 1e-6;
+            if (h <= 0) continue;
+            const double u = w.g.velXMmS(i, j) * 1e-3, v = w.g.velYMmS(i, j) * 1e-3;
+            m.grav += h * (w.g.bedUm(i, j) * 1e-6 + h / 2) * mj;
+            m.kin += h * (u * u + v * v) / (2 * G) * mj;
+            if (h > 0.01) m.v2 = std::max(m.v2, std::sqrt(u * u + v * v));
+        }
+    int open = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) {
+            const int x = i - s.originX(), y = j - s.originY(), b = w.boxAt(x, y);
+            double surf = 0;
+            if (b >= 0) {
+                const swe::Cells& c = *w.cells(b);
+                const int cx = x - w.boxX(b), cy = y - w.boxY(b);
+                for (int k = 0; k < c.nz(); ++k) {
+                    if (c.solid(cx, cy, k) || c.fillUm(cx, cy, k) <= 10000) continue; // films under 1 cm have no level
+                    surf = std::max(surf, (c.cellFloorUm(cx, cy, k) + std::min(c.fillUm(cx, cy, k), c.openUm(cx, cy, k))) * 1e-6);
+                }
+            } else if (w.g.depthUm(x, y) > 10000) {
+                surf = w.g.surfaceUm(x, y) * 1e-6;
+            }
+            m.level = std::max(m.level, surf);
+            if (i == 20 && j == 20) m.surf2020 = surf, m.h2020 = s.waterUm(i, j) * 1e-6;
+            if (!ScSlab(i, j)) { m.openMean += surf; m.openMin = std::min(m.openMin, surf); m.openMax = std::max(m.openMax, surf); ++open; }
+            if (const int64_t um = s.countedUm(i, j); um > 0) m.counted += um * 1e-6, ++m.cols;
+        }
+    m.openMean /= open;
+    m.cnt = m.counted * 41 * mj; // counted water valued at 41 m (bed + cap), as on diag/s0-6588-e1
+    return m;
+}
+std::vector<swe::ColumnRock> ScRock(int64_t from, int64_t to) { // to 0: the bed rock only
+    std::vector<swe::ColumnRock> cols;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) {
+            if (to) cols.push_back({ i, j, { { 0, kM }, { from, to } } });
+            else cols.push_back({ i, j, { { 0, kM } } });
+        }
+    return cols;
+}
+// the box as it is, and what the slab columns hold between the bed and the lid
+void ScBox(const Site& s, const char* name, int t, int64_t lid) {
+    const swe::Hybrid& w = *s.window();
+    std::printf("SC %s BOX tick %d boxes %d:", name, t, w.boxCount());
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const auto r = w.boxRect(b);
+        std::printf(" world x %d..%d y %d..%d nz %d (%zu cells)", s.originX() + r[0], s.originX() + r[2], s.originY() + r[1],
+                    s.originY() + r[3], w.cells(b)->nz(), (size_t)w.cells(b)->nx() * w.cells(b)->ny() * w.cells(b)->nz());
+    }
+    int boxed = 0, cells = 0, shutIn = 0;
+    int64_t fill = 0;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) {
+            const int x = i - s.originX(), y = j - s.originY(), b = w.boxAt(x, y);
+            if (b < 0) continue;
+            ++boxed;
+            const swe::Cells& c = *w.cells(b);
+            for (int k = 0; k < c.nz(); ++k) {
+                if (c.floorUm(k) < kM || c.floorUm(k) >= lid) continue;
+                if (c.solid(x - w.boxX(b), y - w.boxY(b), k)) ++shutIn;
+                else ++cells, fill += c.fillUm(x - w.boxX(b), y - w.boxY(b), k);
+            }
+        }
+    std::printf(" | slab columns boxed %d/16, room cells open %d solid %d, holding %.3f m3\n", boxed, cells, shutIn, fill * 1e-6);
+}
+struct ScRun {
+    const char* name;
+    Site& s;
+    int64_t total;
+    int bad = 0;
+    double wall = 860;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    double peak = 0, last10 = 0, peakCounted = 0, peakLevel = 0, maxDE = -1e18, maxDEsim = -1e18;
+    int peakTick = 0, firstCount = -1, first1 = -1, peakCols = 0, done = 0;
+    Sc6504 end;
+    void run(int ticks, const Sc6504& e0) {
+        double iv = 0, il = 0, ic = 0;
+        for (int t = 0; t < ticks; ++t) {
+            s.update(32, 32); s.tick();
+            end = ScTake(s);
+            done = t + 1;
+            const Sc6504& m = end;
+            if (s.massErrorUm() != 0 || s.totalUm() != total) ++bad;
+            const double v = std::max(m.v3, m.v2);
+            if (v > peak) peak = v, peakTick = t;
+            if (t >= ticks - 400) last10 = std::max(last10, v);
+            if (first1 < 0 && v >= 1) first1 = t;
+            if (firstCount < 0 && m.counted > 0) firstCount = t;
+            peakCounted = std::max(peakCounted, m.counted); peakCols = std::max(peakCols, m.cols);
+            peakLevel = std::max(peakLevel, m.level);
+            maxDE = std::max(maxDE, m.total() - e0.total()); maxDEsim = std::max(maxDEsim, m.sim() - e0.sim());
+            iv = std::max(iv, v); il = std::max(il, m.level); ic = std::max(ic, m.counted);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            const bool cut = secs > wall;
+            if (t == 0 || t == 119 || t % 400 == 399 || t == ticks - 1 || cut) {
+                print(t + 1, m, iv, il, ic, e0, secs);
+                iv = il = ic = 0;
+                std::fflush(stdout);
+            }
+            if (cut) { std::printf("SC %s CUT at tick %d of %d: wall limit %.0f s\n", name, t + 1, ticks, wall); break; }
+        }
+    }
+    void print(int t, const Sc6504& m, double iv, double il, double ic, const Sc6504& e0, double secs) const {
+        std::printf("SC %s t %d | vmax %.3f (2D now %.3f) | col20 water %.3f surf %.3f | level max %.3f open %.3f/%.3f/%.3f | counted %.2f "
+                    "(most %.2f) in %d cols | dE %+.3f sim %+.3f MJ | masserr %lld total-diff %lld bad %d | boxes %d hash %016llx | %.0f s\n",
+                    name, t, iv, m.v2, m.h2020, m.surf2020, il, m.openMin, m.openMean, m.openMax, m.counted, ic, m.cols, m.total() - e0.total(),
+                    m.sim() - e0.sim(), (long long)s.massErrorUm(), (long long)(s.totalUm() - total), bad, s.window()->boxCount(),
+                    (unsigned long long)s.window()->stateHash(), secs);
+    }
+    void sum() const {
+        std::printf("SC %s SUM ticks %d peak vmax %.3f at %d, last 10 s %.3f, first over 1 m/s %d | counted end %.2f peak %.2f cols peak %d "
+                    "first %d | level peak %.3f end %.3f..%.3f | dE max %+.3f (sim %+.3f) MJ | bad mass ticks %d | hash %016llx | rejected %lld "
+                    "unconverged %lld\n",
+                    name, done, peak, peakTick, last10, first1, end.counted, peakCounted, peakCols, firstCount, peakLevel, end.openMin, end.openMax,
+                    maxDE, maxDEsim, bad, (unsigned long long)s.window()->stateHash(), (long long)swe::gCGate.rejected.load(),
+                    (long long)swe::gCGate.unconverged.load());
+    }
+};
+int ScEnv(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
+void Scene6504(char scene) {
+    const int threads = ScEnv("SC_THREADS", 1), ticks = ScEnv("SC_TICKS", 2400);
+    const char name[2] = { scene, 0 };
+    const int64_t lid = (scene == 'A' ? 7 : 3) * kM;
+    std::unique_ptr<JobSystem> js;
+    if (threads > 1) js = std::make_unique<JobSystem>((unsigned)threads - 1); // and the caller
+    Config c = Small();
+    c.layers = 52;
+    c.capUm = 40 * kM;
+    c.pinSwap = true; // a later window comes in at the same tick on any thread count
+    Site s(c, std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); }), js.get());
+    s.setColumns(swe::RockOf::Ground, ScRock(lid, 51 * kM));
+    for (int n = 0; n < 60000; ++n) {
+        s.update(32, 32);
+        if (s.window()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_NE(s.window(), nullptr);
+    const char* solver = std::getenv("RAYLIBGAME_6504_SOLVER");
+    std::printf("SC %s START threads %d solver %s C=%s\n", name, threads, solver ? solver : "today",
+                std::getenv("RAYLIBGAME_6504_C") ? std::getenv("RAYLIBGAME_6504_C") : "unset");
+    ScBox(s, name, 0, lid);
+    ScRun r{ name, s, s.totalUm() };
+    r.wall = ScEnv("SC_WALL", 860);
+    if (scene != 'C') {
+        const Sc6504 e0 = ScTake(s);
+        r.print(0, e0, e0.v3, e0.level, e0.counted, e0, 0);
+        r.run(1, e0);
+        ScBox(s, name, 1, lid);
+        r.run(ticks - 1, e0); // tick numbers in these lines are one short of the total
+        r.sum();
+        ScBox(s, name, ticks, lid);
+        EXPECT_LT(r.peak, 1.0) << "line: under 1 m/s";
+        EXPECT_EQ(r.peakCounted, 0.0) << "line: 0 m3 counted";
+        EXPECT_EQ(r.bad, 0) << "line: mass exact";
+        return;
+    }
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    if (!ScEnv("SC_NOWRITE", 0)) { // the rest state: (level - lid) / 50 over in every cell under the lid, from far lake columns
+        struct Cell { int b, x, y, k; int64_t add; };
+        std::vector<Cell> cells;
+        for (int b = 0; b < w.boxCount(); ++b) {
+            swe::Cells& cc = *w.cells(b);
+            for (int j = 24; j < 28; ++j)
+                for (int i = 24; i < 28; ++i) {
+                    const int x = i - s.originX() - w.boxX(b), y = j - s.originY() - w.boxY(b);
+                    if (x < 0 || y < 0 || x >= cc.nx() || y >= cc.ny()) continue;
+                    for (int k = 0; k < cc.nz(); ++k)
+                        if (!cc.solid(x, y, k) && cc.floorUm(k) < lid && cc.floorUm(k) >= kM) cells.push_back({ b, x, y, k, 0 });
+                }
+        }
+        const double open = kLakeCols - 16, n = (double)cells.size(), lidM = lid * 1e-6;
+        const double level = (ScTake(s).openMean + n * lidM / 50 / open) / (1 + n / 50 / open);
+        const int64_t over = (int64_t)std::llround((level - lidM) / 50 * 1e6);
+        int64_t need = 0, got = 0;
+        for (Cell& q : cells) {
+            swe::Cells& cc = *w.cells(q.b);
+            q.add = cc.openUm(q.x, q.y, q.k) + over - cc.fillUm(q.x, q.y, q.k);
+            need += q.add;
+        }
+        std::vector<std::pair<int, int>> far;
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i)
+                if (std::max(std::abs(2 * i - 51), std::abs(2 * j - 51)) >= 16) far.push_back({ i, j });
+        std::printf("SC C REST lid cells %zu level %.4f over %.4f need %.3f m3 from %zu far columns\n", cells.size(), level, over * 1e-6,
+                    need * 1e-6, far.size());
+        ASSERT_GT(need, 0);
+        for (size_t k = 0; k < far.size(); ++k)
+            got += s.takeUm(far[k].first, far[k].second, need / (int64_t)far.size() + (k < (size_t)(need % (int64_t)far.size()) ? 1 : 0));
+        ASSERT_EQ(got, need);
+        for (const Cell& q : cells) w.cells(q.b)->editFillUm(q.x, q.y, q.k, q.add);
+        ASSERT_EQ(s.totalUm(), r.total);
+        ASSERT_EQ(s.massErrorUm(), 0);
+    }
+    const int rest = ScEnv("SC_REST", 2400);
+    const Sc6504 w0 = ScTake(s);
+    ScRun before{ "C-rest", s, r.total };
+    before.wall = r.wall;
+    before.run(rest, w0);
+    before.sum();
+    const Sc6504 pre = ScTake(s);
+    ScBox(s, "C-before-removal", rest, lid);
+    double lake = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) lake += s.waterUm(i, j) * 1e-6;
+    const double calm = 1 + lake / kLakeCols;
+    s.setColumns(swe::RockOf::Ground, ScRock(0, 0));
+    const Sc6504 e0 = ScTake(s);
+    std::printf("SC C REMOVAL level before %.3f calm end level %.3f hole %.1f m3 | E before %.3f just after %.3f MJ\n", pre.level, calm,
+                16 * (calm - 3), pre.total(), e0.total());
+    r.start = before.start; // one wall limit for both parts
+    r.print(0, e0, e0.v3, e0.level, e0.counted, e0, 0);
+    r.run(ticks, e0);
+    r.sum();
+    ScBox(s, "C", ticks, 51 * kM);
+    const double off = std::max(std::abs(r.end.openMin - calm), std::abs(r.end.openMax - calm));
+    std::printf("SC C LINES energy max over removal %+.3f MJ | highest water %.3f = %.3f over the level at removal (hole depth %.3f) | end "
+                "level off calm %.3f | counted most %.2f | bad mass ticks %d\n",
+                r.maxDE, r.peakLevel, r.peakLevel - pre.level, pre.level - 3, off, r.peakCounted, r.bad);
+    EXPECT_LE(r.maxDE, 0.0) << "line: energy never over its value at the removal";
+    EXPECT_LE(r.peakLevel - pre.level, pre.level - 3) << "line: no higher over the lake than the hole is deep";
+    EXPECT_LE(off, 0.1) << "line: level within 0.1 m of calm";
+    EXPECT_EQ(r.peakCounted, 0.0) << "line: 0 m3 counted";
+    EXPECT_EQ(r.bad, 0) << "line: mass exact";
+}
+TEST(S0Sites, Sc6504A) { Scene6504('A'); }
+TEST(S0Sites, Sc6504B) { Scene6504('B'); }
+TEST(S0Sites, Sc6504C) { Scene6504('C'); }
+
 } // namespace
 #endif
