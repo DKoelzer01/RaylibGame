@@ -9263,6 +9263,30 @@ void Speed6588(const Site& s, int t, bool& first) {
                     }
                 }
     }
+    {   // 2D faces (west and south of each column)
+        swe::Hybrid& h = const_cast<swe::Hybrid&>(w);
+        double top = 0;
+        int fa = 0, fi = 0, fj = 0;
+        const int W = s.config().window;
+        for (int a = 0; a < 2; ++a)
+            for (int j = 1; j < W - 1; ++j)
+                for (int i = 1; i < W - 1; ++i) {
+                    const double v = std::abs(h.g.faceVelE9(a, i, j) * 1e-9);
+                    if (v > top) top = v, fa = a, fi = i, fj = j;
+                }
+        static double acc2;
+        static bool seen;
+        if (t == 0) acc2 = 0, seen = false;
+        acc2 = std::max(acc2, top);
+        if (t % 10 == 9 || t == 0) { std::printf("V2 tick %d max 2D face speed %.2f\n", t, acc2); acc2 = 0; }
+        if (!seen && top > 1) {
+            seen = true;
+            const int ni = fi - (fa == 0), nj = fj - (fa == 1);
+            std::printf("F2 tick %d first 2D face over 1 m/s: axis %d face west/south of %d,%d speed %.2f head %.2f other %d,%d head %.2f boxed %d/%d\n", t, fa,
+                        fi + s.originX(), fj + s.originY(), top, h.g.surfaceUm(fi, fj) * 1e-6, ni + s.originX(), nj + s.originY(),
+                        h.g.surfaceUm(ni, nj) * 1e-6, (int)(h.boxAt(fi, fj) >= 0), (int)(h.boxAt(ni, nj) >= 0));
+        }
+    }
     static double acc, accFull;
     if (t == 0) acc = accFull = 0;
     acc = std::max(acc, best);
