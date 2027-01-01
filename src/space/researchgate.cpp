@@ -1457,6 +1457,7 @@ TEST(ResearchGate, MarkDepthLatchesOnlyAtDepth) {
 }
 
 TEST(ResearchGate, RiteSiteParseAndValidate) {
+    const bool hadRituals = !Ritual_All().empty(); // restore the ritual table as it was before this test
     ASSERT_TRUE(Tome_Load()); // aspects: Ritual_Load validates essence reagents against them
     ASSERT_TRUE(Ritual_Load());
     ASSERT_TRUE(Research_Load());
@@ -1484,6 +1485,8 @@ TEST(ResearchGate, RiteSiteParseAndValidate) {
     EXPECT_FALSE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | site enter ruin extra | X | EXP\n", error));
     EXPECT_NE(error.find("site takes exactly two arguments"), std::string::npos);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+    if (hadRituals) Ritual_Load(); // (the ritual table as it was before this test)
+    else { std::string err; Ritual_LoadText("", err); } // (empty again: Ritual.Declarations expects no loader to have run)
 }
 
 TEST(ResearchGate, MarkRiteAndSiteEnter) {
