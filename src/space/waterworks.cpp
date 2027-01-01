@@ -373,12 +373,18 @@ NetTank* BucketNet(uint64_t body, uint32_t plot, Int3 cell) { // the held tank o
             int64_t tankKey = net.runIds.front();
             for (const auto& route : sc->second.routes) // a pump touching several networks keys one shared tank
                 if (std::find(route.tankKeys.begin(), route.tankKeys.end(), net.runIds.front()) != route.tankKeys.end()) { tankKey = route.tank; break; }
-            auto inserted = netTanks.try_emplace({ body, plot, tankKey }); // a never-pumped network: fresh entry at cell capacity
-            if (inserted.second) { // only a fresh entry: overwriting a held tank's capacity would shrink free room below its amount and block pours
-                for (const auto& held : sc->second.nets)
-                    if (!held.runIds.empty() && held.runIds.front() == tankKey) inserted.first->second.tank.capacity = (int64_t)held.runIds.size() * kPipeTankCellMl; // cell capacity, not RunPass's pass-through
-            }
-            return &inserted.first->second;
+            NetTank& entry = netTanks[{ body, plot, tankKey }]; // a never-pumped network: fresh entry at cell capacity
+            int64_t cells = (int64_t)net.runIds.size(); // every call: RunPass leaves INT64_MAX/1024, which must not leak into pours
+            for (const auto& route : sc->second.routes) // a shared tank sums every joined network's cells
+                if (std::find(route.tankKeys.begin(), route.tankKeys.end(), net.runIds.front()) != route.tankKeys.end()) {
+                    cells = 0;
+                    for (const auto& held : sc->second.nets)
+                        if (!held.runIds.empty() && std::find(route.tankKeys.begin(), route.tankKeys.end(), held.runIds.front()) != route.tankKeys.end()) cells += (int64_t)held.runIds.size();
+                    break;
+                }
+            entry.tank.capacity = cells * kPipeTankCellMl; // amount is never truncated: PipeTank_Exchange clamps free room at 0
+            if (entry.tank.amount > entry.tank.capacity) entry.refusedUm = 0; // over capacity after the cap: drop the stale refused holdback, or the next pass's held == want and it intakes nothing (RunPass resets capacity at entry)
+            return &entry;
         }
     return nullptr;
 }
@@ -849,13 +855,33 @@ TEST(Waterworks, BucketExchangesWithPipeTank) { // (#3682) scoop/pour against th
     EXPECT_EQ(bucket.fluid, 0);
     EXPECT_EQ(it->second.tank.amount, before - 1000);
     EXPECT_EQ(Waterworks_Stats().bucketMl, bucketBefore + 1000);
-    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 400, bucket), 400);
-    EXPECT_EQ(bucket.amount, 600);
-    EXPECT_EQ(it->second.tank.amount, before - 600);
-    EXPECT_EQ(Waterworks_Stats().bucketMl, bucketBefore + 1400);
+    EXPECT_GT(before, 2000); // passes accumulate above one cell's 1000 ml, even after scooping 1000
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 400, bucket), 0) << "amount above cell capacity: free room clamps at 0, nothing destroyed";
+    EXPECT_EQ(bucket.amount, 1000);
+    EXPECT_EQ(it->second.tank.amount, before - 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    EXPECT_EQ(Waterworks_Stats().bucketMl, bucketBefore + 1000);
     PipeTankBucket wrong; wrong.fluid = 3; wrong.amount = 100;
     EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 100, wrong), 0) << "mixed kinds move nothing";
-    EXPECT_EQ(it->second.tank.amount, before - 600);
+    EXPECT_EQ(it->second.tank.amount, before - 1000);
+}
+
+TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) after a pump pass the cell capacity still caps pours, and the next pass still works
+    PumpRig rig(1);
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    ASSERT_GT(it->second.tank.amount, 1000);
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 2000;
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 0);
+    EXPECT_EQ(bucket.amount, 2000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    const int64_t held = it->second.tank.amount;
+    rig.Step(); // RunPass resets capacity at entry, so pumping still works after the bucket clamp
+    EXPECT_GT(it->second.tank.amount, held);
 }
 
 namespace {
