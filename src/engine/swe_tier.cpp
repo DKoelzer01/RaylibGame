@@ -584,13 +584,14 @@ void Hybrid::setDepthUm(int i, int j, int32_t depthUm) {
     if (i >= 0 && j >= 0 && i < g.nx() && j < g.ny()) waterT[(size_t)mask.tileOf(i, j)] = 1;
 }
 
-int64_t Hybrid::openRoomUm(int i, int j) const {
+int64_t Hybrid::openRoomUm(int i, int j, int64_t surfaceUm) const {
     const int64_t cell = (int64_t)c3.cellMm * 1000;
     const size_t q = (size_t)j * g.nx() + i;
-    int64_t open = std::max<int64_t>(0, terr.nz * cell - bedOf(q));
+    const int64_t upTo = std::min(terr.nz * cell, std::max(surfaceUm, lidOf(q))); // (#6588) all under the lid counts
+    int64_t open = std::max<int64_t>(0, upTo - bedOf(q));
     const uint32_t r0 = terr.first(i, j), r1 = r0 + terr.count(i, j);
     for (uint32_t r = r0; r < r1; ++r)
-        if (terr.runs[2 * r] >= kb2[q]) open -= (terr.runs[2 * r + 1] - terr.runs[2 * r]) * cell;
+        if (terr.runs[2 * r] >= kb2[q]) open -= std::max<int64_t>(0, std::min(terr.runs[2 * r + 1] * cell, upTo) - terr.runs[2 * r] * cell);
     return open;
 }
 

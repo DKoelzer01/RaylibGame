@@ -1930,8 +1930,10 @@ void Site::swapIn(Built b) {
                     // under the floor is counted; the total may have changed since the build chose it
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
-                    // (#6562) what the column has no room for, over its lid neither, goes to the water round it
-                    if (const int64_t more = um - h->openRoomUm(i, j) - deep; more > 0) {
+                    // (#6562) what the column has no room for, over its lid neither, goes to the water round it. (#6588) Over
+                    // a lid only up to the surface it had without the rock; stored water may stand there already: to the cap
+                    const int64_t surface = seen ? h->bedUm(i, j) + cfg.capUm : trueUm[q] + um;
+                    if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
                     }
@@ -9158,6 +9160,40 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         EXPECT_EQ(l.window()->stateHash(), s.window()->stateHash());
     }
 }
+// (#6588) Rock already in the lake when the window is built: over a lid a column holds water only up to the surface it had
+// without the rock. A slab to over the surface has none on top, a low one keeps the lake standing over it
+TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
+    for (const int64_t top : { 51 * kM, 38 * kM, 19 * kM }) { // over the cap, between surface and cap, under the surface
+        SCOPED_TRACE(top / kM);
+        std::vector<swe::ColumnRock> slab;
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { top == 19 * kM ? 18 * kM : 3 * kM, top } } });
+        uint64_t hash = 0;
+        for (const unsigned threads : { 1u, 4u }) {
+            SCOPED_TRACE(threads);
+            JobSystem js(threads);
+            Site s(LidCfg(), std::make_shared<FnSource>(LidLake()), &js);
+            s.setColumns(swe::RockOf::Ground, slab); // before the first window
+            s.update(32, 32);
+            ASSERT_NE(s.window(), nullptr);
+            const int64_t total = s.totalUm(), want = top == 19 * kM ? 34900000 : 2 * kM;
+            EXPECT_EQ(total, (int64_t)kLakeCols * 35900000);
+            for (const swe::ColumnRock& r : slab) {
+                EXPECT_EQ(s.waterUm(r.i, r.j), want) << r.i << ", " << r.j;
+                EXPECT_EQ(s.countedUm(r.i, r.j), 0) << "the lake has room for it";
+            }
+            EXPECT_EQ(s.massErrorUm(), 0);
+            for (int t = 0; t < 20; ++t) {
+                s.update(32, 32); s.tick();
+                ASSERT_EQ(s.totalUm(), total) << "tick " << t;
+                ASSERT_EQ(s.massErrorUm(), 0) << "tick " << t;
+            }
+            if (threads == 1) hash = s.window()->stateHash();
+            else EXPECT_EQ(s.window()->stateHash(), hash);
+        }
+    }
+}
+
 TEST(S0Sites, ASaveWhileALakeRunsIntoAMineLoadsTheSame) {
     for (const int ticks : { 2, 30, 100, 200 }) {
         SCOPED_TRACE(ticks);
