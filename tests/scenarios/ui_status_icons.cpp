@@ -34,7 +34,15 @@ SCENARIO("ui/status-icons") {
             for (const auto& e : list) allPositive = allPositive && e.seconds > 0.0f;
             c.check("all seconds > 0", allPositive);
         }
-        c.grab("three-effects"); // (a picture of the three icons)
+        return true; // no grab here: this step has not drawn a frame yet
+    });
+    s.step("icons drawn, then picture", 5.0, [](ScenarioCtx& c) {
+        // StatusBar_LastStatusRows (chunk 2) is not in this tree; StatusHud_List is what StatusBar_Draw renders, and a
+        // frame has run between steps, so its count is the drawn-row count here.
+        const int rows = (int)StatusHud_List(survival.status).size();
+        if (rows < 3) return false; // wait for a frame with the effects drawn
+        c.check("three status rows drawn", rows == 3, std::to_string(rows));
+        c.grab("three-effects"); // a picture of the three icons, drawn this frame
         return true;
     });
     s.step("effects tick down", 5.0, [](ScenarioCtx& c) {
