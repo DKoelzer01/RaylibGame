@@ -21,6 +21,7 @@
 #include <sys/resource.h>
 #endif
 #include "rock3d_counts.h"
+#include "rock3d_dry.h"
 
 namespace {
 
@@ -264,6 +265,12 @@ void OneSection(const Ground& gr, const River& whole, Set s, int metre, int side
 }
 double Now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 const char* Side(int s) { return s ? "right" : "left"; }
+
+// The count for #6802 (rock3d_dry.h): RAYLIBGAME_ROCK3D_DRY=<name> RAYLIBGAME_ROCK3D_FIELDS=<stacksim --out>.
+TEST(Rock3dDry, Count) {
+    const std::string name = Env("RAYLIBGAME_ROCK3D_DRY"); if (name.empty()) GTEST_SKIP() << "a study: RAYLIBGAME_ROCK3D_DRY=<name>";
+    ASSERT_TRUE(stack::rock3d::DryCount(Env("RAYLIBGAME_ROCK3D_FIELDS"), name.c_str()));
+}
 
 TEST(Rock3d, Site) {
     const std::string mode = Env("RAYLIBGAME_ROCK3D"), name = Env("RAYLIBGAME_ROCK3D_SITE"), out = Env("RAYLIBGAME_ROCK3D_OUT");
