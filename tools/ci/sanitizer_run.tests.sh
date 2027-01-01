@@ -23,6 +23,11 @@ for arg in "$@"; do
     mkdir -p "$build_dir/bin"
     cat > "$build_dir/bin/game_tests_san" <<'FAKE'
 #!/bin/bash
+case " $* " in *--gtest_list_tests*)
+  printf 'FakeSuite.\n  One\n  Two\n'
+  exit 0
+  ;;
+esac
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 exit 0
 FAKE
@@ -64,7 +69,13 @@ check "shard 0 of 2: second filter has DeathTest" 'grep -q "^TOTAL=1 INDEX=0 .*-
 run_case 2 1
 check "shard 1 of 2: exit 0" '[ "$case_rc" -eq 0 ]'
 check "shard 1 of 2: exactly 1 invocation" '[ "$(count)" -eq 1 ]'
-check "shard 1 of 2: env 2/1, filter=*" 'grep -qx "TOTAL=2 INDEX=1 args:--gtest_brief=1 --gtest_filter=\*" "$case_fake"'
+check "shard 1 of 2: env 2/1, filter=*" 'grep -qx "TOTAL=2 INDEX=1 args:--gtest_filter=\*" "$case_fake"'
+
+# (5) Timing/count lines: build/tests start+end, count from --gtest_list_tests, no --gtest_brief.
+run_case 2 1
+check "timing: build/tests start and end" 'grep -q "^sanitizer: build start " "$case_dir/stdout.log" && grep -q "^sanitizer: build end " "$case_dir/stdout.log" && grep -q "^sanitizer: tests start " "$case_dir/stdout.log" && grep -q "^sanitizer: tests end " "$case_dir/stdout.log"'
+check "timing: shard test count" 'grep -qx "sanitizer: shard 1 of 2: 2 test(s) to run" "$case_dir/stdout.log"'
+check "timing: no --gtest_brief in invocations" '! grep -q -- "--gtest_brief" "$case_fake"'
 
 # (3) No env: defaults to one shard, main run plus child-process re-run.
 run_case "" ""

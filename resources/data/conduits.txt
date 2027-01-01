@@ -10,3 +10,5 @@ belt  basic    | item conveyor | units 8 | speed 6
 # (#3812) tube: GUESS - plan id "basic" collides with "belt basic" (ids are global);
 # units 8 per docs/notes/plans/tubes-build-steps.md step 2; #1695: speed 8, the fastest belt's 6 plus 2.
 tube tube | item tube | units 8 | speed 8
+# (#3815) fiber: T5 storage-network cable (decisions.md:273); no speed/volts/flow - it carries no item, power or fluid traffic.
+fiber fiber | item fiber | units 8

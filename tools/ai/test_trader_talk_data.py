@@ -22,7 +22,7 @@ REPLIES = {"offer": [("warm", ["Fresh in this morning."]), ("glad", ["A fair pic
            "accept": [("glad", ["Done, and take good care of it."])], "counter": [("wry", ["Not at that, friend."])],
            "refuse": [("flat", ["That I will not do."])],
            "worse": [("warm", ["Fresh in this morning."])],
-           "question": [("warm", ["Eggs, bread, rope and more."]), ("wary", ["Quiet, though bandits stir."])],
+           "question": [("warm", ["All sorts, come and look."]), ("wary", ["Quiet, though bandits stir."])],
            "chat": [("warm", ["And a good day to you."])], "offworld": [("flat", ["I know nothing of such things."])],
            "insult": [("stern", ["Mind your tongue at my stall."])]}
 
@@ -526,9 +526,9 @@ class Data(unittest.TestCase):
         self.assertNotIn("offer or accept say yes", system)
         self.assertIn("accept says yes and closes the deal", system)
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
-        self.assertIn("offer states willingness and asks whether the customer agrees at the decided price", system)
-        self.assertIn("when the trader sells, whether they want the goods", system)
-        self.assertIn("when the trader buys, whether they will hand them over", system)
+        self.assertIn("offer shows willingness and asks whether the customer agrees at the decided price, in the direction the side gives", system)
+        self.assertNotIn("when the trader sells, whether they want the goods", system)
+        self.assertNotIn("when the trader buys, whether they will part with them", system)
         self.assertIn("without saying the deal is done or the goods are handed over", system)
         self.assertIn("talk answers the line", system)
         self.assertIn("never agrees to or closes a deal", system)
@@ -539,7 +539,7 @@ class Data(unittest.TestCase):
         def sys_for(decided):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
         always = "Never use the words coin, copper, silver, gold, each, per, and no number words."
-        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'."
+        offer_only = "Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. Do not say that you take or will take them. End with one short question of your own, built from the goods and what the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them."
         counter_refuse = "Do not say take, deal, yes or agreed."
         for decided in ("offer bread x1 @5 sell", "counter bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
             self.assertIn(always, sys_for(decided))
@@ -576,7 +576,7 @@ class Data(unittest.TestCase):
             self.assertNotIn("too low", s)
             self.assertNotIn("too high", s)
         for s in (sell, buy):
-            direction = s.split("On a counter,")[-1].split(": say so")[0]
+            direction = s.split("On a counter,")[-1].split(" No coin or number words.")[0]
             for word in ("copper", "silver", "gold", "coin", "five", "one", "two", "three", "four", "six"):
                 self.assertNotIn(word, direction)
             self.assertNotIn("5", direction)
@@ -741,6 +741,83 @@ class Data(unittest.TestCase):
                 td.main(["assemble", run, "--with-world"])
             self.assertFalse(os.path.exists(os.path.join(run, "world.jsonl")))
             self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "train.jsonl"))}, {1, 2})
+
+    def test_reply_messages_no_stock_question_or_counter_phrase(self):
+        def sys_for(decided):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"})[0]["content"]
+        offer = sys_for("offer bread x1 @5 sell")
+        self.assertNotIn("Would you like", offer)
+        self.assertNotIn("Will you hand", offer)
+        self.assertNotIn("Do you want", offer)
+        self.assertIn("make that plain and ask for more", sys_for("counter bread x1 @5 sell"))
+        self.assertNotIn("That price is too low", sys_for("counter bread x1 @5 sell"))
+        self.assertIn("make that plain and ask them to lower it", sys_for("counter wool x1 @5 buy"))
+        self.assertNotIn("That asking", sys_for("counter wool x1 @5 buy"))
+
+    def test_reply_messages_offer_counter_reason(self):
+        def sys_for(decided, case=None):
+            return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
+        glosses = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
+        for decided in ("offer bread x1 @5 sell", "offer bread x1 @5 buy",
+                        "counter bread x1 @5 sell", "counter bread x1 @5 buy"):
+            text = sys_for(decided)
+            self.assertNotIn("from what the prompt says", text)
+            self.assertNotIn("take the goods", text)
+            self.assertEqual(len(re.findall(r"Lean on only this one reason: (\w+) - ([^.]+)\.", text)), 1)
+        self.assertIn("agreement to buy or have the goods", sys_for("offer bread x1 @5 sell"))
+        seen = {}
+        for i in range(40):
+            cid = f"c{i}"
+            text = sys_for("offer bread x1 @5 sell", case={"id": cid})
+            m = re.search(r"Lean on only this one reason: (\w+) - ([^.]+)\.", text)
+            self.assertIsNotNone(m)
+            seen[m.group(1)] = m.group(2)
+            again = sys_for("offer bread x1 @5 sell", case={"id": cid})
+            self.assertEqual(re.search(r"Lean on only this one reason: (\w+) - ([^.]+)\.", again).group(1), m.group(1))
+        self.assertEqual(seen, glosses)
+        for decided in ("accept bread x1 @5 sell", "refuse bread x1 @5 sell", "talk"):
+            self.assertNotIn("Lean on only this one reason", sys_for(decided))
+
+    def test_unallowed_goods(self):
+        def held(say, d="decided: talk\nthem: «hi»", history=(), system="s"):
+            return tg.unallowed_goods({"system": system, "d": d, "history": [{"d": h, "reply": r} for h, r in history],
+                                       "parsed": {"say": say}})
+        self.assertEqual(held(["Eggs and TORCHES, friend.", "Fresh loaves."]), ["bread", "egg", "torch"])
+        self.assertEqual(held(["A saltwater eggshell."]), [])  # whole words
+        self.assertEqual(held(["Fresh eggs."], d="decided: offer/sell/egg/2\nthem: «hi»"), [])
+        self.assertEqual(held(["A loaf."], d="decided: talk\nthem: «any bread?»"), [])
+        self.assertEqual(held(["Ropes, aye."], history=[("them: «rope?»", "r")]), [])
+        self.assertEqual(held(["Rope, aye."], history=[("them: «hi»", "talk warm\nRope here.\n-\n")]), ["rope"])
+        self.assertEqual(held(["Salt."], system="salt"), ["salt"])
+        self.assertEqual(held(["Hide your face, friend."]), [])  # verb, not the good
+        self.assertEqual(held(["She hides behind the counter."]), [])
+        self.assertEqual(held(["Salt flats stretch east."]), [])  # place phrase
+        self.assertEqual(held(["Salt flats and salt, friend."]), [])  # phrase present: no separate salt here
+
+    def test_flagged_planted_row(self):
+        # Prompt without goods lines, reply naming a good: flagged. Same reply with the good in the prompt: not flagged.
+        def held(say, d):
+            return tg.unallowed_goods({"d": d, "history": [], "parsed": {"say": say}})
+        self.assertEqual(held(["Eggs, aye."], "decided: talk\nthem: «hi»"), ["egg"])
+        self.assertEqual(held(["Eggs, aye."], "decided: offer/sell/egg/2\nthem: «hi»"), [])
+
+    def test_trial_report_earlier_failed_skips_time_weather(self):
+        with tempfile.TemporaryDirectory() as run:
+            self._goods_run(run)
+            rows = td.jsonl(os.path.join(run, "replies.jsonl"))
+            for r in rows:
+                if r["id"] == "v1-1":
+                    r["say"] = ["Rain again, friend."]
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), rows)
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["assemble", run])
+            read = lambda n: td.jsonl(os.path.join(run, n))
+            ids = [r["id"] for r in read("train.jsonl") + read("val.jsonl") + read("world.jsonl")]
+            self.assertNotIn("v1-1", ids)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["trial-report", run])
+            self.assertIn("chat\tlater\t2\t1\t0\t0\t0\t0\t0", buf.getvalue().splitlines())
 
     def test_card_counts_held_world_rows(self):
         def row(i, intent, split):
@@ -2226,6 +2303,79 @@ class Data(unittest.TestCase):
             self.assertNotIn("history", by_id["a1"])  # a0's reply was judge-dropped: a1 keeps no history
             self.assertEqual({r["id"] for r in td.jsonl(os.path.join(run, "judge.jsonl"))}, {"a0"})  # a1's judge row is stale
             self.assertEqual({r["id"]: r["history"] for r in td.jsonl(os.path.join(run, "prompts.jsonl"))}["a1"], [])
+
+
+    def _goods_run(self, run):
+        ctx = {"action": "talk", "sells": ["rope", "egg"], "buys": []}
+        ids = [("v0-0", "v0", 0), ("v0-1", "v0", 1), ("v1-0", "v1", 0), ("v1-1", "v1", 1), ("b0", "b0", 0)]
+        td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                       [{"id": i, "kind": "chat", "visit": v, "turn": t, "ctx": ctx} for i, v, t in ids])
+        players = {"v0-0": "alpha bravo", "v0-1": "echo foxtrot", "v1-0": "india juliett",
+                   "v1-1": "mike november", "b0": "oscar papa"}
+        td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                       [{"id": i, "cat": "chat", "ctx": ctx, "player": players[i], "visit": v, "turn": t}
+                        for i, v, t in ids])
+        users = {"v0-0": "decided: talk\nthem: «alpha bravo»", "v0-1": "decided: talk\nthem: «echo foxtrot»",
+                 "v1-0": "decided: talk\nthem: «india juliett»", "v1-1": "decided: talk\nthem: «mike november»",
+                 "b0": "decided: talk\nthem: «oscar papa»"}
+        prompts = [{"id": "v0-0", "system": "sys", "user": users["v0-0"], "history": []},
+                   {"id": "v0-1", "system": "sys", "user": users["v0-1"],
+                    "history": [{"d": users["v0-0"], "reply": "warm\nRope too, friend.\n-\n"}]},
+                   {"id": "v1-0", "system": "sys", "user": users["v1-0"], "history": []},
+                   {"id": "v1-1", "system": "sys", "user": users["v1-1"], "history": []},
+                   {"id": "b0", "system": "sys", "user": users["b0"], "history": []}]
+        td.write_jsonl(os.path.join(run, "prompts.jsonl"), prompts)
+        says = {"v0-0": "Rope too, friend.", "v0-1": "A fine day, friend.", "v1-0": "Morning, friend.",
+                "v1-1": "A good day, friend.", "b0": "Good day, friend."}
+        td.write_jsonl(os.path.join(run, "replies.jsonl"),
+                       [{"id": i, "attempt": 0, "mood": "warm", "say": [says[i]], "faults": []} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "checked.jsonl"),
+                       [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "judge.jsonl"),
+                       [{"id": i, "attempt": 0, "ok": True} for i, _, _ in ids])
+        td.write_jsonl(os.path.join(run, "rejected.jsonl"),
+                       [{"stage": "line", "id": "v0-0", "attempt": 0, "reason": "near another line"}])
+        td.write_jsonl(os.path.join(run, "heldout.jsonl"), [{"player": "india juliett"}])
+
+    def test_assemble_flagged_report_only(self):
+        with tempfile.TemporaryDirectory() as run:
+            self._goods_run(run)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["assemble", run, "--heldout", os.path.join(run, "heldout.jsonl")])
+            out = buf.getvalue()
+            kept = {r["id"] for n in ("train.jsonl", "val.jsonl") for r in td.jsonl(os.path.join(run, n))}
+            self.assertEqual(kept, {"v0-0", "v0-1", "b0"})
+            self.assertEqual(td.jsonl(os.path.join(run, "flagged_goods.jsonl")),
+                             [{"id": "v0-0", "kind": "chat", "word": "rope", "clause": "Rope too, friend.",
+                               "prompt_lines": ["decided: talk", "them: «alpha bravo»"]}])
+            self.assertIn("flagged for unshown goods: chat=1", out)
+            self.assertNotIn("held for unshown goods", out)
+            lines = td.trial_report(run)
+            self.assertIn("chat\tfirst\t3\t2\t0\t1\t1\t0\t0", lines)
+            self.assertIn("chat\tlater\t2\t1\t0\t0\t0\t0\t1", lines)
+            self.assertIn("v0-0\tchat\trope\tRope too, friend.\tdecided: talk | them: «alpha bravo»", lines)
+
+    def test_goods_report_reads_only(self):
+        with tempfile.TemporaryDirectory() as run:
+            path = os.path.join(run, "rows.jsonl")
+            td.write_jsonl(path, [
+                {"id": "a", "d": "decided: talk\nthem: «hi»", "history": [],
+                 "parsed": {"say": ["Eggs here."]}, "meta": {"intent": "chat"}},
+                {"id": "b", "d": "decided: talk\nthem: «hi»", "history": [],
+                 "parsed": {"say": ["Fine day."]}, "meta": {"intent": "chat"}}])
+            before = open(path, encoding="utf-8").read()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                td.main(["goods-report", path])
+            self.assertEqual(buf.getvalue().splitlines(),
+                             ["a\tchat\tegg\tEggs here.\tdecided: talk | them: «hi»",
+                              "flagged chat: 1/2", "flagged all: 1/2"])
+            self.assertEqual(open(path, encoding="utf-8").read(), before)
+            self.assertEqual(os.listdir(run), ["rows.jsonl"])
+
+
+TraderTalkData = Data  # name the harness selects by
 
 
 if __name__ == "__main__":

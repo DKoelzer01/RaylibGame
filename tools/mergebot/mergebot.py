@@ -702,9 +702,20 @@ def push_red(state):
     except Exception as e:
         log("push_red jobs error", e)
         return
-    failing = sorted(j["name"] for j in jobs if j.get("conclusion") in ("failure", "timed_out"))
-    if not failing:
-        failing = ["CI ok"]
+    failing_jobs = sorted((j for j in jobs if j.get("conclusion") in ("failure", "timed_out")), key=lambda j: j["name"])
+    failing = [j["name"] for j in failing_jobs]
+    causes = []
+    for j in failing_jobs:
+        steps = [s["name"] for s in j.get("steps") or [] if s.get("conclusion") in ("failure", "timed_out")]
+        if steps:
+            causes.append("%s: %s" % (j["name"], ", ".join(steps)))
+        elif j.get("conclusion") == "timed_out":
+            causes.append("%s: timed out" % j["name"])
+        else:
+            causes.append(j["name"])
+    if not causes:
+        causes = ["CI ok"]
+    failing = causes
     signature = ",".join(failing)
     green = state.get("pushred", {}).get("green") or next((r["head_sha"] for r in runs[1:] if r.get("conclusion") == "success"), None)
     try:

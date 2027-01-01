@@ -749,6 +749,32 @@ class PushRed(unittest.TestCase):
         mb.push_red(st)
         self.assertEqual(len(self.posted), 2)
 
+    def test_second_cause_in_same_job_posts_again_same_cause_does_not(self):
+        runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
+                run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]
+        pr = {"number": 11, "head": {"ref": "p2-foo"}, "html_url": "https://pr/11"}
+        jobs = [{"name": "Windows", "conclusion": "failure",
+                 "steps": [{"name": "Build", "conclusion": "success"}, {"name": "Test", "conclusion": "failure"}]}]
+        install(self.fake(runs, jobs, prs=[11], pr=pr))
+        st = {"posted": []}
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+        self.assertIn("Windows: Test", self.posted[0][1])
+        self.assertIn("Windows: Test", self.posted[0][2])
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 2)
+        jobs2 = [{"name": "Windows", "conclusion": "failure",
+                  "steps": [{"name": "Lint", "conclusion": "failure"}]}]
+        install(self.fake(runs, jobs2, prs=[11], pr=pr))
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 4)
+        self.assertIn("Windows: Lint", self.posted[2][1])
+        jobs3 = [{"name": "Windows", "conclusion": "timed_out", "steps": [{"name": "Build", "conclusion": "success"}]}]
+        install(self.fake(runs, jobs3, prs=[11], pr=pr))
+        mb.push_red(st)
+        self.assertEqual(len(self.posted), 6)
+        self.assertIn("Windows: timed out", self.posted[4][1])
+
     def test_multiple_prs_go_to_dewey_and_planner(self):
         runs = [run(2, "red", conclusion="failure", created="2026-11-29T02:00:00Z"),
                 run(1, "green", conclusion="success", created="2026-11-29T01:00:00Z")]

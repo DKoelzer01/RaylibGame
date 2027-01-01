@@ -1,0 +1,2 @@
+New NetMsg PickupRules = 102 (MsgPickupRules): client -> server, a joined player's whole set of pickup rules;
+server -> owner once at join, the set saved in their record.

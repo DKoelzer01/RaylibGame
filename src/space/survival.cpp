@@ -1,6 +1,7 @@
 #include "survival.h"
 #include "../engine/factory.h"
 #include "uipalette.h"
+#include "colourcues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
@@ -466,7 +467,10 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     const bool flash = warn && fmodf((float)GetTime(), 0.8f) < 0.4f;
     DrawRectangle(x, y, (int)(w * value / 100.0f), bh, flash ? Ui().bad : c);
     DrawRectangleLines(x, y, w, bh, Fade(RAYWHITE, 0.4f));
-    DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
+    const char* text = TextFormat("%s %3.0f", label, value);
+    const int tx = x + (int)(6 * hudS), ty = y + (int)hudS, size = (int)(14 * hudS), edge = std::max(1, (int)hudS);
+    for (const Vector2& o : UiCue_LabelShadowOffsets()) DrawText(text, tx + (int)o.x * edge, ty + (int)o.y * edge, size, UiCue_LabelShadow()); // (#5306)
+    DrawText(text, tx, ty, size, RAYWHITE);
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
@@ -807,6 +811,20 @@ static int DrawWrapped(const std::string& text, int x, int y, int chars, int siz
 namespace { std::vector<std::pair<int, int>> pins; }
 const std::vector<std::pair<int, int>>& QuestBook_Pins() { return pins; }
 bool QuestBook_Pinned(int tier, int task) { return std::find(pins.begin(), pins.end(), std::make_pair(tier, task)) != pins.end(); }
+std::string QuestBook_PinnedNeed(const std::string& item, double kept) {
+    for (const auto& [t, k] : pins) {
+        if (k >= QuestBook_TaskCount(t) || QuestBook_TaskDone(t, k)) continue;
+        const Task& task = tiers[t].tasks[k];
+        if (task.kind != "get" && task.kind != "place") continue;
+        const double n = task.kind == "get" ? task.n : 1.0;
+        bool needs = task.kind == "get" && ItemMatches(task.target, item) && n > kept;
+        for (const Recipe& r : itemDB.recipes())
+            if (!needs && r.output == task.target)
+                for (const auto& in : r.inputs) needs = needs || (ItemMatches(in.first, item) && in.second * std::ceil(n / std::max(1, r.outputCount)) > kept);
+        if (needs) return task.text;
+    }
+    return "";
+}
 bool QuestBook_Pin(int tier, int task, bool on) {
     const auto it = std::find(pins.begin(), pins.end(), std::make_pair(tier, task));
     if (!on) { if (it != pins.end()) pins.erase(it); return true; }

@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <functional>
 #include <vector>
 
@@ -116,6 +117,7 @@ enum class NetMsg : uint8_t {
     CaravanState = 82,  // server -> clients (#3781): the visiting caravan (visit active, end, stand, stock); at join and on every change
     ForgeAction = 83,   // client -> server (#1613): a stroke, the finish, the Quick forge switch or a Quick strike at an anvil; the host checks reach, claims and the hammer, and replays it
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
+    RockTugState = 85,  // host -> clients (#1279): every rock a rock tug holds (the whole set), on change, once a second and at join
     HitResult = 86,     // server -> the attacking client (#3391): what its own hit on a creature dealt, as the host resolved it
     VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85 is another open PR's)
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85 is another open PR's)
@@ -128,8 +130,12 @@ enum class NetMsg : uint8_t {
     RiftResult = 95,   // server -> client (#3859): its answer
     RiftState = 96,    // server -> client (#3859): the rift ends whose arch was built, and which are repaired
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
-    Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102-105 are other branches')
-    Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101-105 are other branches')
+    Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102 are other numbers'; 103-105 are #5576's)
+    PickupRules = 102,  // client -> server (#5637): a joined player's whole set of pickup rules; server -> owner once at join: the set it has saved (101 is another branch's)
+    SettlerState = 103,  // server -> clients (#5576): every settler near the player on its body, the whole list; unreliable
+    Recruit = 104,       // client -> server (#5576): ask a waiting survivor to join; the host checks state, body and distance
+    RecruitResult = 105, // server -> the asker (#5576): the line to show and where it was asked
+    Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -361,6 +367,8 @@ struct MsgTrapFx {
 constexpr int kNetArmourSlots = 4; // (#3345) mirrors kArmourSlots in armour.h
 struct MsgArmourOp { uint8_t op = 0; uint8_t slot = 0; std::string item, data; }; // (#3345) op 1 wear: item class + record (as MsgSetGem); op 2 take off: slot (0 head, 1 chest, 2 legs, 3 feet)
 struct MsgArmourWorn { std::string item[kNetArmourSlots], data[kNetArmourSlots]; }; // (#3345) the whole worn set; "" = nothing worn
+constexpr size_t kNetPickupRulesMax = 64, kNetPickupItemMax = 48; // (#5637) 64 rules of 48 characters stay under a client message's 4096 bytes
+struct MsgPickupRules { std::vector<std::pair<std::string, uint32_t>> rules; }; // (#5637) item -> the most to hold (0 = leave); the whole set
 constexpr size_t kMaxTomePageId = 32, kMaxTomePages = 128; // (#2592) a page id's length, and the pages one TomePages carries
 constexpr size_t kMaxFocusItemId = 32, kMaxFocusProgram = 400, kFocusSlots = 6; // (#2595) focus item id, program length, and slots
 struct MsgTomeUnlock { std::string page; }; // (#2592) a page id (tome.txt), at most kMaxTomePageId characters
@@ -434,6 +442,11 @@ struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string r
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
 constexpr int kNetForgeCells = 96; // kForgeW * kForgeH (forge.h)
 struct MsgForgeAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t op = 0, stroke = 0; int8_t x = 0, y = 0, dx = 0, dy = 0; };
+// (#1279) Every rock the host's rock tugs hold (the whole set): a client releases any held rock not listed. pos and vel are
+// absolute (world m, m/s) at world time `worldTime`.
+constexpr size_t kNetRockTugMax = 256;
+struct NetTugRock { uint64_t id = 0; DVec3 pos{}; Vector3 vel{}; bool tethered = false; };
+struct MsgRockTugState { double worldTime = 0.0; std::vector<NetTugRock> rocks; };
 struct MsgForgeState {
     uint64_t body = 0; uint32_t plot = 0; int32_t part = -1;
     bool active = false, quick = false, finished = false;
@@ -443,6 +456,14 @@ struct MsgForgeState {
     uint32_t tick = 0, strokes = 0, waste = 0, reheats = 0, inputUnits = 0;
     uint8_t anvilCap = 0, metalTier = 1;  // anvilCap 75..130
 };
+// (#5576) The settlers as the host runs them, positions body-local. The list is whole: a settler not in it is gone (or out of
+// view). `seq` rises with each send; an older one that arrives late is ignored.
+constexpr size_t kNetSettlersMax = 12; // kSettlerCap (settlerbody.cpp asserts it)
+struct NetSettler { uint64_t netId = 0, body = 0; DVec3 pos{}; float heading = 0.0f, moveSpeed = 0.0f; bool waiting = false; };
+struct MsgSettlerState { uint32_t seq = 0; std::vector<NetSettler> settlers; };
+struct MsgRecruit { uint64_t netId = 0; };
+enum : uint8_t { kNetRecruitJoined = 1, kNetRecruitNoBaseHere = 2, kNetRecruitNoBase = 3 };
+struct MsgRecruitResult { uint8_t code = kNetRecruitJoined; uint64_t body = 0; DVec3 pos{}; };
 // (#3391) Host -> the attacking client only: what its own hit on a creature did. The host decides, the client only displays.
 // dealt / extraDealt: the damage applied, split over the two components (DamageNumbers_Split, as a solo hit shows it);
 // a hit that dealt nothing carries 0 (resistance alone leaves the 10% floor). source: kNetHit*. flags: kNetHitCrit, kNetHitResisted (the creature has a
@@ -504,7 +525,12 @@ inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
 struct MsgFire { uint64_t body = 0; DVec3 pos{}; Vector3 dir{ 0, 0, 1 }; float draw = 0.0f; std::string item, data; };
 struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world seconds; id 0 none (events.h)
 
-struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; }; std::vector<Entry> players; }; // everyone online
+// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "", and so does
+// a build without GameNetworkingSockets (no networking, no roster).
+std::string PlayerPublicId(const std::string& uuid);
+struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
+// Fills one roster entry, deriving publicId from uuid via PlayerPublicId; the uuid itself is never copied into the entry.
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid);
 struct MsgLoadout { // session: 0 from a client
     uint32_t session = 0; std::string held; bool headlamp = false; uint8_t suitTier = 0;
     uint32_t suitColor = 0;          // 0xRRGGBB, picked when joining (#341); 0: the default suit
@@ -797,7 +823,9 @@ bool NetRead(NetReader& r, MsgGearBench& m);
 void NetWrite(NetWriter& w, const MsgArmourOp& m); // (#3345)
 bool NetRead(NetReader& r, MsgArmourOp& m);
 void NetWrite(NetWriter& w, const MsgArmourWorn& m);
+void NetWrite(NetWriter& w, const MsgPickupRules& m); // (#5637)
 bool NetRead(NetReader& r, MsgArmourWorn& m);
+bool NetRead(NetReader& r, MsgPickupRules& m);
 void NetWrite(NetWriter& w, const MsgSkillSpend& m);
 bool NetRead(NetReader& r, MsgSkillSpend& m);
 void NetWrite(NetWriter& w, const MsgTomeUnlock& m);
@@ -844,8 +872,16 @@ void NetWrite(NetWriter& w, const MsgForgeAction& m);  // (#1613)
 bool NetRead(NetReader& r, MsgForgeAction& m);
 void NetWrite(NetWriter& w, const MsgForgeState& m);   // (#1613)
 bool NetRead(NetReader& r, MsgForgeState& m);
+void NetWrite(NetWriter& w, const MsgSettlerState& m);  // (#5576)
+bool NetRead(NetReader& r, MsgSettlerState& m);
+void NetWrite(NetWriter& w, const MsgRecruit& m);
+bool NetRead(NetReader& r, MsgRecruit& m);
+void NetWrite(NetWriter& w, const MsgRecruitResult& m);
+bool NetRead(NetReader& r, MsgRecruitResult& m);
 void NetWrite(NetWriter& w, const MsgHitResult& m);    // (#3391)
 bool NetRead(NetReader& r, MsgHitResult& m);
+void NetWrite(NetWriter& w, const MsgRockTugState& m); // (#1279)
+bool NetRead(NetReader& r, MsgRockTugState& m);
 void NetWrite(NetWriter& w, const MsgFlareThrow& m);   // (#2079)
 bool NetRead(NetReader& r, MsgFlareThrow& m);
 void NetWrite(NetWriter& w, const MsgFluidAction& m);

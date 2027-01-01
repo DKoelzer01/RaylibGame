@@ -107,6 +107,7 @@ enum class PartType : uint8_t {
     GantryCarriage,                                                    // (#3839) a contraption drive that rides a gantry shaft with its load (appended)
     SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
+    RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -134,7 +135,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Dynamo: case PartType::Motor: case PartType::SteamLab: case PartType::Bloomery: case PartType::SteamAssembler: case PartType::LvAssembler:
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
-        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator:
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug:
         // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
         case PartType::Piston:
             return S0Water::Wall;
@@ -167,7 +168,7 @@ inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController &&
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug; }
 // (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
 // the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
 inline bool PartHoldsItems(PartType t) { return IsMachine(t); }
@@ -522,7 +523,7 @@ public:
     // (#5422) A new plot a player founds at a body-local point: createAt with the next id, then MarkFounded.
     Plot* found(Vector3 bodyLocal, Vector3 facing = {});
     // (#5422) Give a plot the next founding number (one that has a number keeps it). The number stays with the plot through
-    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: clients don't get them.
+    // release / adopt (launch, land, dock), which change its id. Only the host's numbers count: a client's are the join blob's copy.
     static void MarkFounded(Plot& plot);
     // (#5422) The players' plots of this body, first founded first. Empty plots are left out (save drops them).
     std::vector<const Plot*> playerPlots() const;
@@ -531,7 +532,7 @@ public:
     int partCount() const;
     bool hasContent() const; // (#3405) some plot holds a part, a belt or microblock bits: what save() writes
     // bodyNetId (#3839): the owning body's netId picks the contraption section; 0 falls back to a plot id scan.
-    // founded (#5422): write the founding numbers; the join blob leaves it out (no client reads it: kNetProtocol unchanged)
+    // founded (#5422): write the founding numbers (false leaves them out); the join blob writes them (#5576)
     // blank (#5927): write emptied plots and their dead slots too (the join blob: a joiner needs their ids and part indices)
     void save(FILE* f, uint64_t bodyNetId = 0, bool founded = true, bool blank = false) const;
     bool load(FILE* f);

@@ -1,0 +1,2 @@
+RockTugState (NetMsg 85): the rocks the host's rock tugs hold, sent on change, once a second and at join; the RockTug part type in
+NetPart, appended after Alternator (#1279).

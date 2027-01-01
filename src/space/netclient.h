@@ -163,6 +163,9 @@ struct NetClient {
     MsgBarterResult lastBarter;
     int caravanMsgs = 0; // (#3781) CaravanState messages heard
     MsgCaravanState lastCaravan; // (#3700) the last one, as sent
+    int settlerMsgs = 0, recruitResults = 0; // (#5576) SettlerState and RecruitResult messages heard
+    MsgSettlerState lastSettlers; MsgRecruitResult lastRecruit; // the last of each, as sent
+    int rockTugMsgs = 0; MsgRockTugState lastRockTug;  // (#1279) the host's held rocks
     MsgTradeResult lastTrade; // (#4032) the latest trade answer
     int hitResults = 0; MsgHitResult lastHitResult; // (#3391) the host's answers to our hits on creatures
     MsgWallet wallet; int wallets = 0; // (#5643) our copper and the traders' purses as the host has them; messages heard
@@ -189,6 +192,7 @@ struct NetClient {
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
     std::map<uint32_t, std::string> roster;      // everyone online by session (us too), from the server's roster
+    std::map<uint32_t, std::string> rosterPublicIds; // public id by session, from the server's roster (never the uuid)
     std::map<uint32_t, MsgLoadout> loadouts;     // the others' held item, headlamp, suit tier
     int rosters = 0;                             // rosters received
     MsgLoadout loadout; bool loadoutSent = false; // ours, as last sent (NetClient_SetLoadout sends a change)
@@ -197,6 +201,10 @@ struct NetClient {
     // Terrain edits (#329)
     class Inventory* inventory = nullptr;        // follows the server's copy (InventoryDelta); the game's: the local one
     std::vector<MsgInventoryDelta> pendingInventory; // (#803) deltas heard before `inventory` was attached, applied then
+    // (#5637) Pickup rules: the host sends what it has saved at the join; after that a change of ours goes to it.
+    std::unordered_map<std::string, int> pickupSent; // the set both sides have
+    bool pickupSynced = false, pickupPending = false; // heard from the host; heard before `inventory` was attached
+    double pickupSentAt = -1e9;
     uint32_t editSeq = 0;                        // our requests so far
     int editsSeen = 0, editsOwn = 0, editsRefused = 0, inventoryDeltas = 0;
     int placesSeen = 0;                          // edits that placed ground (the soft brush)
@@ -298,6 +306,8 @@ bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
 void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
+// The same fold over sync entries (Region entries only, in entry order): the host's fingerprint of the snapshot it sent.
+uint64_t NetSync_TerrainFingerprintOf(const std::vector<NetSyncEntry>& entries);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
 // is of the same world (seed, bodies fingerprint), saved when a sync is done. Return the regions loaded / written.
 int NetClient_LoadCache(class Scene& world, const std::string& save, uint32_t seed, uint64_t fingerprint);
@@ -325,6 +335,7 @@ void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
 bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk = kNetVoiceContinue);
+MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name); // (#3105) the message NetClient_SendMapPin sends, with the name cleaned by Nav_PinName
 // (#1886) a map pin placed (add) or removed, for the team's shared pins; false when not joined (it stays a local waypoint)
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);
 // (#1886) a research queue change (op: ResearchQueueOp 1 add, 2 remove, 3 up); the host's next team store shows the result
@@ -351,6 +362,7 @@ void NetClient_SkillSpend(NetClient& c, const std::string& perk);               
 void NetClient_Assemble(NetClient& c, const std::string& cls, const AssemblySlots& slots); // (#5589) assemble on the server
 void NetClient_SkillSlot(NetClient& c, const std::string& perk, bool slot);         // (#3377) slot or unslot a keystone, as the server checks it
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty); // (#3781) a joined player's caravan barter click, to the host (side 0 buys, 1 sells)
+void NetClient_Recruit(NetClient& c, uint64_t netId); // (#5576) ask a waiting survivor to join
 void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty, int64_t price); // (#4032) a joined player's accepted trade, to the host
 void NetClient_GearBench(NetClient& c, int op, const std::string& item, const std::string& data, const std::string& affix, const std::string& item2 = "", const std::string& data2 = ""); // (#3353) salvage (op 1) or bench affix (op 2); the server answers with inventory deltas or a chat line
 void NetClient_SendArmourOp(NetClient& c, uint8_t op, uint8_t slot, const std::string& item = "", const std::string& data = ""); // (#3345)

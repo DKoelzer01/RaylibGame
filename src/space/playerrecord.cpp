@@ -8,6 +8,7 @@
 #include "tome.h" // (#1251)
 #include "focusbooks.h" // (#2595)
 #include "blueprint.h" // (#1886) the team libraries
+#include "textsafe.h"
 
 #include <algorithm>
 #include <cctype>
@@ -108,7 +109,10 @@ bool Teams_LoadLine(const char* tok, FILE* f, const std::string& localId) {
     if (strcmp(tok, "team") == 0) { // team <id> <colour hex> <name>
         int id = 0; unsigned colour = 0;
         if (fscanf(f, " %d %x %127s", &id, &colour, word) == 3 && id > 0 && !Find(id)) {
-            TeamRecord t; t.id = id; t.colour = colour & 0xFFFFFF; t.name = word;
+            // The live-rename rule (NameAcceptable, hostserver.cpp): a saved name that no longer passes falls back to the default.
+            const std::string name(word);
+            const bool acceptable = !name.empty() && name.size() <= 24 && TextSafe_Sanitize(name, TextKind::Name) == name && !TextSafe_HasProfanity(name);
+            TeamRecord t; t.id = id; t.colour = colour & 0xFFFFFF; t.name = acceptable ? name : "team";
             teams.push_back(t);
         }
         return true;
