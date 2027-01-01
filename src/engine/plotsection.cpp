@@ -79,7 +79,6 @@ void Section_Mesh(const SectionInput& in, SectionMeshOut& out) {
         return (fl & kCellOccupied) && (fl & kCellGlass);
     };
     std::map<std::array<int, 6>, float> vertexSky;
-    std::map<std::array<int, 6>, float> faceSkyCache; // one probe per cell+normal: middles in a cell share its sky
     std::vector<float>& pos = out.pos; std::vector<float>& nrm = out.nrm; std::vector<float>& sky = out.sky; std::vector<unsigned char>& col = out.col;
     struct SkyRay { Vector3 d; float w; };
     static const std::vector<SkyRay> kSkyRays = [] {
@@ -108,13 +107,8 @@ void Section_Mesh(const SectionInput& in, SectionMeshOut& out) {
         size_t emitted = pos.size() / 3;
         auto faceSky = [&](Vector3 centre, Vector3 n) {
             if (!in.skyProbes) return cellSky;
-            // Middles of the same cell share one probe: quantize by the cell containing the origin.
-            const std::array<int, 6> fkey = { (int)floorf(centre.x * 0.5f), (int)floorf(centre.y * 0.5f), (int)floorf(centre.z * 0.5f),
-                                              (int)lroundf(n.x * 64.0f), (int)lroundf(n.y * 64.0f), (int)lroundf(n.z * 64.0f) };
-            auto fit = faceSkyCache.find(fkey);
-            if (fit != faceSkyCache.end()) return fit->second;
-            const float result = [&]() {
-            static const float dist[10] = { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.5f, 8.0f, 11.0f, 16.0f };
+            return [&]() {
+            static const float dist[10] = { 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f, 6.5f, 8.0f, 11.0f, 16.0f }; // cells (0.5 m), same as the direct path
             const Vector3 o = Vector3Add(centre, Vector3Scale(n, 0.6f));
             float open = 0.0f, total = 0.0f;
             for (const SkyRay& ray : kSkyRays) {
@@ -131,8 +125,6 @@ void Section_Mesh(const SectionInput& in, SectionMeshOut& out) {
             }
             return std::min(cellSky, total > 0.0f ? open / total : 1.0f);
             }();
-            faceSkyCache[fkey] = result;
-            return result;
         };
         auto sunPack = [&](Vector3 faceMid, Vector3 n) {
             const Vector3 q = Vector3Add(faceMid, Vector3Scale(n, 0.5f));

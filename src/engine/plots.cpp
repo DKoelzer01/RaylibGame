@@ -5503,6 +5503,53 @@ TEST(PlotSectionBuild, ByteForByteProbesOnRoof) {
     EXPECT_EQ(out.glassRanges, cap.glassRanges);
     gSkyProbes = skyProbes;
 }
+TEST(PlotSectionBuild, ByteForByteProbesOnOverhang) {
+    // Probes ON: an overhang over only the x=5 column of a wall must dim that column more than x=6.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 5, 6, 5 }, Int3{ 5, 7, 5 }, Int3{ 6, 5, 5 }, Int3{ 6, 6, 5 }, Int3{ 5, 8, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnDistances15And16) {
+    // Probes ON: (6,7,5) is hit only by the 1.5 probe sample and (5,21,5) only by the 16.0 sample,
+    // so dropping either distance from the worker table breaks byte equality with the direct path.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 6, 7, 5 }, Int3{ 5, 21, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
 TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
     // (#3564) 500 random edits through the worker path converge to byte-equal meshes vs the old path.
     setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
