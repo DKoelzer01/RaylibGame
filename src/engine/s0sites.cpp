@@ -5240,7 +5240,24 @@ TEST(S0Sites, AMouthWindowSettlesWithASeaSink) {
         for (int j = 64; j < 128; ++j)
             for (int i = 64; i < 100; ++i) high = std::max(high, s.waterUm(i, j) - 1500000);
         const int64_t river = s.waterUm(101, 100) - 500000;
-        for (int t = 0; t < 960; ++t) s.tick();
+        auto diag = [&](int t) {
+            int64_t mx = -1000000000, mn = 1000000000, sum = 0; int mi = 0, mj = 0, over = 0;
+            for (int j = 64; j < 128; ++j)
+                for (int i = 64; i < 100; ++i) {
+                    const int64_t d = s.waterUm(i, j) - 1500000;
+                    if (d > mx) mx = d, mi = i, mj = j;
+                    mn = std::min(mn, d); sum += d; over += d > 50000;
+                }
+            std::printf("diag t %d: sea max %lld at %d %d min %lld mean %lld over50mm %d; (70,70) %lld (98,100) %lld (99,100) %lld; river 101 %lld 120 %lld 127 %lld; sunk %lld sourced %lld total %lld\n", t,
+                (long long)mx, mi, mj, (long long)mn, (long long)(sum / (36 * 64)), over, (long long)(s.waterUm(70,70)-1500000), (long long)(s.waterUm(98,100)-1500000), (long long)(s.waterUm(99,100)-1500000),
+                (long long)(s.waterUm(101,100)-500000), (long long)(s.waterUm(120,100)-500000), (long long)(s.waterUm(127,100)-500000), (long long)s.ledger().seaSunk, (long long)s.ledger().sourced, (long long)s.totalUm());
+        };
+        if (threads == 1) {
+            Site p(c, src, &js);
+            while (!p.window()) { p.update(100, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        }
+        diag(0);
+        for (int t = 1; t <= 4800; ++t) { if (threads == 1) { s.tick(); if (t % 480 == 0) diag(t); } else if (t <= 960) s.tick(); }
         const int64_t sunk = s.ledger().seaSunk, in = s.sourceRateMm3s() * 24 / 1000; // um over 1 m^2: the river's 24 s
         std::printf("s0sites mouth settle, %u workers: %d ticks, sea live %+.3f m, river %+.3f m, in 960 ticks %.1f m^3 sunk, %.1f m^3 in\n",
                     threads, s.lastSettleTicks(), (double)high / 1e6, (double)river / 1e6, (double)sunk / 1e6, (double)in / 1e6);
