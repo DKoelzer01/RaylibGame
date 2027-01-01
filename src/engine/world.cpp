@@ -2880,6 +2880,26 @@ WorldIdleWait WorldIdleWaitInfo() {
     return w;
 }
 
+int WorldLodPending(Scene& world) {
+    int count = 0;
+    for (auto& obj : world.objects)
+        if (auto* p = dynamic_cast<Planetoid*>(obj.get()))
+            for (auto& n : p->nodes) if (!n.second->ready && !n.second->background) ++count;
+    return count;
+}
+
+std::string WorldIdlePendingText(const WorldIdleWait& w, int lodPending) {
+    std::string out;
+    auto add = [&out](const std::string& term) { if (!out.empty()) out += ", "; out += term; };
+    if (w.generationActive) add("generation streaming");
+    if (w.foregroundBuilds) add("foreground builds " + std::to_string(w.foregroundBuilds));
+    if (w.foregroundJobsBusy) add("foreground jobs (tree/water/bake/minimap)");
+    if (w.foregroundResults) add("foreground results waiting " + std::to_string(w.foregroundResults));
+    if (w.foregroundPendingUploads) add("pending uploads " + std::to_string(w.foregroundPendingUploads));
+    if (lodPending) add("LOD nodes pending " + std::to_string(lodPending));
+    return out;
+}
+
 void BeginSpawnPreload() {
     gPreloadUrgent = lodSettings.preloadRadius > 0.0f && !gStreamOld;
     for (auto& [id, ring] : gPreload) { ring.centre = { 1e30f, 1e30f, 1e30f }; ring.job.reset(); } // re-centre on the camera as it is now
@@ -5198,6 +5218,23 @@ TEST(WorldIdleWait, ZeroWhenIdle) {
     EXPECT_FALSE(w.foregroundJobsBusy);
     EXPECT_EQ(w.foregroundResults, 0);
     EXPECT_EQ(w.foregroundPendingUploads, 0);
+}
+
+TEST(WorldIdlePendingText, EmptyWhenIdle) {
+    EXPECT_EQ(WorldIdlePendingText(WorldIdleWait{}, 0), "");
+}
+
+TEST(WorldIdlePendingText, ListsOnlyPendingTerms) {
+    WorldIdleWait w;
+    w.generationActive = 1;
+    w.foregroundJobsBusy = true;
+    w.foregroundPendingUploads = 3;
+    EXPECT_EQ(WorldIdlePendingText(w, 2),
+              "generation streaming, foreground jobs (tree/water/bake/minimap), pending uploads 3, LOD nodes pending 2");
+    WorldIdleWait w2;
+    w2.foregroundBuilds = 4;
+    w2.foregroundResults = 1;
+    EXPECT_EQ(WorldIdlePendingText(w2, 0), "foreground builds 4, foreground results waiting 1");
 }
 
 // (#5302, fault 1) A bridge node still building is spared by both free sweeps only because it is in
