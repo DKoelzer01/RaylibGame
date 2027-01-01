@@ -4969,11 +4969,6 @@ void Host_Update(Scene& world) {
             }
         }
     }
-    for (auto& [session, r] : remotes) { // (#3668) a hit broke a worn piece (any hit path): its client's armour, for the HUD
-        if (!r.survival.armourBroke) continue;
-        r.survival.armourBroke = false;
-        if (const uint32_t conn = ConnOf(session)) SendArmourWorn(conn, r);
-    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
