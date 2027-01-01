@@ -151,6 +151,10 @@ float BakedPreview::solid(Vector3 p, float radius) const {
     const float z = d - radius;
     float v = heightAt(x, y) - z;
     if (v < -4.0f) return v;
+    return cut(x, y, z, v);
+}
+
+float BakedPreview::cut(double x, double y, float z, float v) const {
     // layer 7's cavities: each column's signed distance into [lo, hi), blended between the four columns round the point
     const Grid& fine = grids.back();
     const double fx = (x - fine.g.x0) / fine.g.cell, fy = (y - fine.g.y0) / fine.g.cell;
@@ -194,6 +198,23 @@ void BakedPreview::bricksAt(double x, double y, double z, float& air, float& sol
         solid += share * (last ? last->solid[at] : -127);
     }
     air /= 16.0f; solid /= 16.0f;
+}
+
+void BakedPreview::solidBlock(Vector3 o, float stride, int S, float radius, float top, float* out) const {
+    int at = 0;
+    for (int kz = 0; kz < S; ++kz)
+        for (int ky = 0; ky < S; ++ky)
+            for (int kx = 0; kx < S; ++kx, ++at) {
+                const Vector3 p = { o.x + kx * stride, o.y + ky * stride, o.z + kz * stride };
+                const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+                if (d > radius + top + 4.0f) { out[at] = radius + top - d; continue; }
+                if (d < 1.0f) { out[at] = radius; continue; }
+                double x, y;
+                toStack({ p.x / d, p.y / d, p.z / d }, radius, x, y);
+                const float z = d - radius;
+                const float v = heightAt(x, y) - z;
+                out[at] = v < -4.0f ? v : cut(x, y, z, v);
+            }
 }
 
 // Between the four nodes round the point, over those that hold water.
