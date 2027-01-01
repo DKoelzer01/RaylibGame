@@ -4,6 +4,7 @@
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "bakedpreview.h"
+#include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -277,6 +279,61 @@ TEST(Stack, RockDetailGameDigging) {
         BuildChunkMesh(w.field, TerrainDeltas(), before);
         BuildChunkMesh(w.field, *dug, after);
         EXPECT_NE(before.positions, after.positions);
+    }
+}
+
+// The rock detail shapes the ground, not what it is made of: a stroke on the face yields the same kinds of item with the
+// switch on as off, and the near mesh is painted with the same materials.
+TEST(Stack, RockDetailGameYieldMaterials) {
+    World w;
+    ASSERT_TRUE(w.baked);
+    auto field = std::make_shared<PlanetField>(1u, kRadius, false);
+    field->setPreview(w.baked);
+    Planetoid body("rockdetail-yield", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 1u, kRadius);
+    body.field = field;
+    for (double y : { -60.0, 60.0 }) {
+        int strokes = 0, marked = 0;
+        for (double x = -40; x < 40; x += 4) {
+            const Vector3 plain = w.surface(x, y), up = Vector3Normalize(plain);
+            std::set<std::string> kinds[2];
+            for (bool on : { false, true }) {
+                Switch sw(on);
+                Vector3 hit = plain; // the drawn surface in this column
+                float lo = -2.0f, hi = 2.0f;
+                for (int k = 0; k < 24; ++k) {
+                    const float mid = 0.5f * (lo + hi);
+                    if (field->baseDensity(Vector3Add(plain, Vector3Scale(up, mid))) >= ISO_LEVEL) lo = mid; else hi = mid;
+                }
+                hit = Vector3Add(plain, Vector3Scale(up, lo));
+                // (how much the detail tilts the face here: without such places the comparison would say nothing)
+                if (on) marked += Vector3DotProduct(field->normal(hit, nullptr), field->normal(hit, nullptr, 1.0f, 2.0f)) < 0.98f;
+                const float r = 1.0f;
+                const DigYield got = TerrainTool_DigYield(body, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, hit, false);
+                for (const auto& [item, n] : got.items) kinds[on].insert(item);
+            }
+            strokes += !kinds[0].empty();
+            std::string off, on;
+            for (const auto& k : kinds[0]) off += k + " ";
+            for (const auto& k : kinds[1]) on += k + " ";
+            EXPECT_EQ(off, on) << "x " << x << " y " << y;
+        }
+        EXPECT_GT(strokes, 10) << "y " << y;
+        EXPECT_GT(marked, 0) << "y " << y;
+
+        ChunkBlock b;
+        ASSERT_TRUE(MarkedChunk(w, y, b)) << "y " << y;
+        const float size = NodeKey{ 0, 0, 0, 0 }.size();
+        const Vector3 in = Vector3AddValue(b.origin, b.stride);
+        std::set<int> mats[2];
+        for (bool on : { false, true }) {
+            Switch sw(on);
+            ChunkMeshData m;
+            m.key = { 0, (int)std::floor(in.x / size + 0.5f), (int)std::floor(in.y / size + 0.5f), (int)std::floor(in.z / size + 0.5f) };
+            BuildChunkMesh(*field, TerrainDeltas(), m);
+            ASSERT_FALSE(m.matIds.empty()) << "y " << y;
+            mats[on].insert(m.matIds.begin(), m.matIds.end());
+        }
+        EXPECT_EQ(mats[0], mats[1]) << "y " << y;
     }
 }
 

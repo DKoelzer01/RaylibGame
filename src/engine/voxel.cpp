@@ -115,6 +115,11 @@ float PlanetField::probeDensity(Vector3 p, const TerrainDeltas* deltas, float fo
     return density(p, deltas, footprint);
 }
 
+Vector3 PlanetField::materialNormal(Vector3 p, Vector3 normal, float edit, float h) const {
+    if (!preview || !gBakedPreviewRockDetail || edit != 0.0f || !preview->rockNear(p, radius)) return normal;
+    return this->normal(p, nullptr, h, 2.0f);
+}
+
 Vector3 DensityField::normal(Vector3 p, const TerrainDeltas* deltas, float h, float fp) const {
     const Vector3 g = {
         density({ p.x + h, p.y, p.z }, deltas, fp) - density({ p.x - h, p.y, p.z }, deltas, fp),
@@ -5874,7 +5879,12 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                 const bool dugHere = !near.empty() && !gDeltaPointSample && std::min(at(ext.data(), x0 + 1, y0 + 1, z0 + 1) - at(base, x0 + 1, y0 + 1, z0 + 1),
                                                               at(ext.data(), x1 + 1, y1 + 1, z1 + 1) - at(base, x1 + 1, y1 + 1, z1 + 1)) < -0.5f * DENSITY_GRADIENT;
                 const float matFp = dugHere ? std::min(stride, 1.0f) : stride;
-                VoxelMaterial m = hinted ? gridField->materialSkyHinted(p, b, matFp, n, sky, &gElev, &gCol) : field.materialSky(p, b, matFp, n, sky);
+                // (#2516) the rock detail is left out of the material's slope (nodes of 2 m on never had it)
+                const Vector3 matN = planetField && stride < 2.0f && gBakedPreviewRockDetail
+                    ? planetField->materialNormal(p, n, near.empty() ? 0.0f : (at(ext.data(), x0 + 1, y0 + 1, z0 + 1) - at(base, x0 + 1, y0 + 1, z0 + 1)) * (1.0f - t)
+                                                                            + (at(ext.data(), x1 + 1, y1 + 1, z1 + 1) - at(base, x1 + 1, y1 + 1, z1 + 1)) * t, stride)
+                    : n;
+                VoxelMaterial m = hinted ? gridField->materialSkyHinted(p, b, matFp, matN, sky, &gElev, &gCol) : field.materialSky(p, b, matFp, matN, sky);
                 if (!near.empty()) { const int placed = deltas.materialAt(p, !tmask.empty()); if (placed >= 0) m = (VoxelMaterial)placed; } // placed ground keeps its material (#2581: not a field's beside it)
                 // (#4881) Over 2 m under the original surface (caves, pits, shafts): materialSky's own sky is under 1 there, before
                 // the probes below lift it for openings. Minimal gives such vertices no direct sun (the flag rides in `occlusion`).

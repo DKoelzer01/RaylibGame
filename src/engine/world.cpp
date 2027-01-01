@@ -588,7 +588,9 @@ VoxelMaterial Planetoid::materialAt(Vector3 local, Vector3 normal) const {
     if (Vector3LengthSqr(normal) < 1e-6f) return field->material(local, field->baseDensity(local));
     // #636: material() assumes level ground (fallbackUp), so on a cliff the crosshair (and the dig yield) said grass or
     // gravel where the mesh, picked with its real normal, draws rock.
-    return field->materialLod(local, field->baseDensity(local), 0.0f, Vector3Normalize(normal));
+    normal = Vector3Normalize(normal);
+    if (const auto* pf = dynamic_cast<const PlanetField*>(field.get())) normal = pf->materialNormal(local, normal, edits ? edits->sample(local) : 0.0f); // (#2516)
+    return field->materialLod(local, field->baseDensity(local), 0.0f, normal);
 }
 
 float Planetoid::densityAt(Vector3 local) const {
