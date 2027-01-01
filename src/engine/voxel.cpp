@@ -3258,7 +3258,13 @@ static void GatherCaveSegs(const PlanetField& f, unsigned seed, Vector3 lo, Vect
                             fl.drop = fl.top - df.foot;
                             fl.halfWidth = 0.4f * Vector3Length(along);
                             float s[24];
-                            if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) out.insert(out.end(), s, s + 24);
+                            if (AlcoveSegRecord(fl, df.top - 1.0f, df.foot - 2.0f, f.radius, s)) {
+                                // (#5450) Same as the river branch: the box holds the reach (twice it, the recess is a box).
+                                for (int k = 0; k < 3; ++k) { s[12 + k] -= 2.0f * reach; s[16 + k] += 2.0f * reach; }
+                                const Vector3 slo = { s[12], s[13], s[14] }, shi = { s[16], s[17], s[18] };
+                                if (!(shi.x < lo.x || slo.x > hi.x || shi.y < lo.y || slo.y > hi.y || shi.z < lo.z || slo.z > hi.z))
+                                    out.insert(out.end(), s, s + 24);
+                            }
                         }
                     }
             }
@@ -6384,6 +6390,7 @@ std::vector<Vector3> PlanetField::bakePondsByDistance(Vector3 dir) const {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <fstream>
 // (#2526) A pond's shore is 16 radii at directions spaced evenly in "diamond angle": the angle round-trips through its
 // unit direction, the radius interpolates linearly between the two nearest radii, and a constant shore stays constant.
 TEST(PondShore, DiamondAngleRoundTripsAndInterpolates) {
@@ -7590,6 +7597,50 @@ TEST(Voxel, AlcoveBlockSamplesEqualTheSingleSamples) {
     printf("alcove: %d falls, %d carved block samples, %d solid as single samples\n", falls, carved, differ);
     EXPECT_GT(carved, 0) << falls << " falls looked at";
     EXPECT_EQ(differ, 0) << differ << " of " << carved;
+}
+
+// (#5450) The dev-river alcove's gather box holds the meshing reach, like the river branch's: the record's box is the
+// recess itself, so without the grow the samples within the reach outside a face are skipped by the box check.
+TEST(Voxel, DevRiverAlcoveGatherBoxHoldsReach) {
+    if (!PlanetField::CavesGraph()) GTEST_SKIP() << "no graph caves";
+    const std::string path = (std::filesystem::temp_directory_path() / "alcove_devriver.patch").string();
+    {
+        std::ofstream out(path);
+        out << "fall 20 10 undercut 70\n"
+               "lip 0 -0.01 -0.5\n"
+               "lip 0 0.01 -0.5\n"
+               "pool 0 0 1 1 3\n";
+    }
+    setenv("RAYLIBGAME_RIVER_SOLVE", path.c_str(), 1);
+    struct Cleanup { const std::string& path; ~Cleanup() { unsetenv("RAYLIBGAME_RIVER_SOLVE"); std::filesystem::remove(path); } };
+    const Cleanup cleanup{ path };
+    PlanetField f(42u, 16000.0f, false);
+    f.bakeErosion("");
+    auto Dir = [](float latDeg, float lonDeg) {
+        const float la = latDeg * DEG2RAD, lo = lonDeg * DEG2RAD;
+        return Vector3Normalize({ cosf(la) * cosf(lo), sinf(la), cosf(la) * sinf(lo) });
+    };
+    const Vector3 a = Dir(0.0f, -0.01f), b = Dir(0.0f, 0.01f);
+    RiverNetwork::Fall fl;
+    fl.lip = Vector3Normalize(Vector3Add(a, b));
+    const Vector3 along = Vector3Scale(Vector3Subtract(b, a), f.radius);
+    fl.down = Vector3Normalize(Vector3CrossProduct(along, fl.lip));
+    fl.top = 18.2f; // (20 - 1.8 m: the dev branch's roof offset)
+    fl.drop = fl.top - 10.0f;
+    fl.halfWidth = 0.4f * Vector3Length(along);
+    float expected[24];
+    ASSERT_TRUE(AlcoveSegRecord(fl, 19.0f, 8.0f, f.radius, expected));
+    const Vector3 lipW = Vector3Scale(fl.lip, f.radius + fl.top);
+    std::vector<float> segs;
+    ASSERT_TRUE(f.blockCaveSegs(Vector3Subtract(lipW, { 32.0f, 32.0f, 32.0f }), 32.0f, 3, 1.0f, segs, INT32_MAX));
+    const float* rec = nullptr;
+    for (size_t i = 0; i + 24 <= segs.size(); i += 24)
+        if (segs[i + 15] == 8.0f) { rec = &segs[i]; break; }
+    ASSERT_NE(rec, nullptr) << "no alcove record gathered at the dev-river fall";
+    for (int k = 0; k < 3; ++k) { // (reach 4 m, so the box must grow by 2 * reach = 8 m)
+        EXPECT_LE(rec[12 + k], expected[12 + k] - 8.0f + 1e-3f);
+        EXPECT_GE(rec[16 + k], expected[16 + k] + 8.0f - 1e-3f);
+    }
 }
 
 // (#5412) Collision reads the mesh's ground: a single sample at footprint 0 is the level-0 block's sample, bit for bit.
