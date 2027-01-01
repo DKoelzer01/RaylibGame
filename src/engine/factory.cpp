@@ -5178,6 +5178,11 @@ void Factory::SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t 
     p->leyMana = stock; p->leyAnchors = anchors;
     for (Machine& m : p->machines) if (m.type == PartType::GlyphCrusher) { m.dirty = true; m.asleep = false; }
 }
+uint32_t Factory::LeyGridMana(uint64_t body, uint32_t plot) { // (#3794) host reads this before topping up, so factory deductions survive
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    return p ? p->leyMana : 0;
+}
 void Factory::SetPick(uint64_t body, uint32_t plot, int part, const std::string& item) { // (#1271 L6c)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 14, body, plot, part, item.empty() ? -1 : tables.item(item), -1 });
@@ -10092,9 +10097,12 @@ TEST(Factory, GlyphCrusherNeedsAnchorAndMana) {
     EXPECT_EQ(m.progress, 0);
     EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 0);
     Factory::SetLeyGrid(9, 7, 100, 1);
+    EXPECT_EQ(Factory::LeyGridMana(9, 7), 100u);
+    EXPECT_EQ(Factory::LeyGridMana(9, 99), 0u);
     for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
     EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 3);
     EXPECT_EQ(ps->leyMana, 0u);
+    EXPECT_EQ(Factory::LeyGridMana(9, 7), 0u);
     InsertInto(m, tables.item("iron_ore"), 2, false, b);
     for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
     EXPECT_EQ(m.status, MachineStatus::NoAnchor);

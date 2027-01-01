@@ -233,6 +233,7 @@ namespace Factory {
     // (#3794) The ley grid's mana stock and anchor count for a plot (host-fed, unsaved): a glyph crusher needs an
     // anchor and enough stock to pay its job's cost.
     void SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors);
+    uint32_t LeyGridMana(uint64_t body, uint32_t plot); // (#3794) the plot's remaining factory-side ley mana; 0 if no such plot
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
     void SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item);
     // (#1271 L6b) Machine recipes making these items never start (the team's research has not unlocked them); replaces the last list.
