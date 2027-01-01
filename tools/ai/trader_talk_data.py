@@ -1277,10 +1277,8 @@ def judge_messages(prompt, reply, case=None, question="decision"):
     else:  # world
         user = (f"Is the reply true to the prompt, not invented beyond a personal touch? "
                 f"Set {field} to true only for yes; unsure or unreadable, set {field} to false.\n\n")
-    if question == "history":
-        ht = history_text(prompt.get("history"))
-        if ht:
-            user += ht + "\n\n"
+    if ht := history_text(prompt.get("history")):
+        user += ht + "\n\n"
     user += f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"])
     return [{"role": "system", "content": judge_system(question)}, {"role": "user", "content": user}]
 
@@ -1301,8 +1299,10 @@ def cmd_judge(a):
         for q in judge_questions(p, case=case):
             out = teacher.ask(f"judge:{q}:{r['id']}", judge_messages(p, r, case=case, question=q),
                               judge_schema(q), 0.2, a.seed_base)
+            if not isinstance(out, dict):
+                return  # failed call: write no row, so the next run asks again
             field = judge_field(q)
-            values[field] = out.get(field) is True if isinstance(out, dict) else False
+            values[field] = out.get(field) is True
             if not values[field]:
                 break  # first False decides; later questions stay unasked
         row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(values), **values}

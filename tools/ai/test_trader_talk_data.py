@@ -592,7 +592,8 @@ class Data(unittest.TestCase):
         self.assertEqual(td.history_text(history), expected)
         self.assertIn(expected, td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history})[1]["content"])
         self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]}, question="history")[1]["content"])
-        self.assertNotIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]}, question="decision")[1]["content"])
+        for q in ("decision", "opener", "sense", "history", "insult", "world"):
+            self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]}, question=q)[1]["content"])
         cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
         with contextlib.redirect_stdout(io.StringIO()):
             train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
@@ -1578,6 +1579,22 @@ class Data(unittest.TestCase):
             self.assertEqual(rows[0], {"id": "ok1", "attempt": 0, "ok": True,
                                        "decision": True, "opener": True, "sense": True})
             self.assertEqual(rows[1], {"id": "no1", "attempt": 0, "ok": False, "decision": False})
+
+    def test_cmd_judge_missing_stand_in_writes_no_row_then_rerun_writes_it(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"), [{"id": "ok1", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"), [{"id": "ok1", "system": "s", "user": "decided: talk\nthem: hi"}])
+            td.write_jsonl(os.path.join(run, "replies.jsonl"), [{"id": "ok1", "attempt": 0, "mood": "warm", "say": ["Fine day."], "faults": []}])
+            td.write_jsonl(os.path.join(run, "checked.jsonl"), [{"id": "ok1", "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand])
+            self.assertEqual(td.jsonl(os.path.join(run, "judge.jsonl")), [])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:ok1", "out": {q: True}} for q in ("decision", "opener", "sense")])
+            with contextlib.redirect_stdout(io.StringIO()):
+                td.main(["judge", run, "--stand-in", stand])
+            self.assertEqual(td.jsonl(os.path.join(run, "judge.jsonl")), [{"id": "ok1", "attempt": 0, "ok": True, "decision": True, "opener": True, "sense": True}])
 
     def test_judge_messages_second_question(self):
         msgs = td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]}, question="opener")
