@@ -9301,11 +9301,6 @@ std::vector<int64_t> LakeWater(const Site& s) {
 }
 void ExpectNoWaterMoved(const Site& s, const std::vector<int64_t>& was) {
     const std::vector<int64_t> now = LakeWater(s);
-    for (int j = 24; j < 28; ++j)
-        for (int i = 24; i < 28; ++i) {
-            const size_t q = (size_t)(j - kLake0) * (kLake1 - kLake0) + (i - kLake0);
-            printf("DBG %d,%d: was %.3f now %.3f\n", i, j, was[q] * 1e-6, now[q] * 1e-6);
-        }
     for (size_t q = 0; q < was.size(); ++q) ASSERT_LE(std::abs(now[q] - was[q]), 1000) << q % (kLake1 - kLake0) << ", " << q / (kLake1 - kLake0);
 }
 
@@ -9330,10 +9325,25 @@ TEST(S0Sites, AStoredSlabKeepsItsWaterSurface) {
                 SCOPED_TRACE(round);
                 const std::vector<int64_t> was = LakeWater(s);
                 const int64_t scans = s.rockScans();
+                std::vector<int64_t> all;
+                for (int j = 0; j < 64; ++j)
+                    for (int i = 0; i < 64; ++i) all.push_back(s.waterUm(i, j));
+                auto dbg = [&](const char* at) {
+                    int64_t sum = 0; int n = 0;
+                    for (int j = 0; j < 64; ++j)
+                        for (int i = 0; i < 64; ++i) {
+                            const int64_t d = std::max<int64_t>(0, s.waterUm(i, j)) - std::max<int64_t>(0, all[(size_t)j * 64 + i]);
+                            sum += d;
+                            if (d < -1000 && ++n < 12 && round < 2 && threads == 1) printf("DBG %s %d,%d: %.3f -> %.3f counted %.3f\n", at, i, j, all[(size_t)j * 64 + i] * 1e-6, s.waterUm(i, j) * 1e-6, s.countedUm(i, j) * 1e-6);
+                        }
+                    if (round < 2 && threads == 1) printf("DBG %s losers %d net %.3f\n", at, n, sum * 1e-6);
+                };
                 come(100);
+                dbg("left");
                 ASSERT_FALSE(s.loaded(25, 25));
                 EXPECT_EQ(s.rockScans() - scans, 16) << "the lidded columns only";
                 come(32);
+                dbg("back");
                 ExpectNoWaterMoved(s, was);
                 EXPECT_EQ(s.totalUm(), total);
                 EXPECT_EQ(s.massErrorUm(), 0);
