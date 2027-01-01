@@ -759,6 +759,11 @@ void main() {
         Image img{ px.data(), kGradeLutWidth, kGradeLutHeight, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
         return ExportImage(img, path);
     }
+    // (#3712) Converts a loaded grading strip to RGBA8 for the GL_RGBA/GL_UNSIGNED_BYTE upload below; LoadImage keeps
+    // the PNG's channel count (3-channel RGB, grayscale), so without this the upload reads past the buffer. GL-free.
+    void PrepareGradeLutForUpload(Image& img) {
+        ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
     // (#3712) Loads a 1024x32 grading strip into gradeTex (main thread only); a missing or wrong-size file warns once and is ignored.
     void LoadGradeLut(const char* path) {
         Image img = LoadImage(path);
@@ -767,6 +772,7 @@ void main() {
             if (img.data) UnloadImage(img);
             return;
         }
+        PrepareGradeLutForUpload(img);
         glGenTextures(1, &S.gradeTex);
         glBindTexture(GL_TEXTURE_2D, S.gradeTex);
         GpuMemTag gmGrade_("grading LUT"); // VRAM accounting (#302)
@@ -1385,7 +1391,6 @@ void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 
-// (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
 TEST(SceneTargetGradeLut, IdentityStripCornersAndMiddle) {
     std::vector<unsigned char> px;
     MakeGradeLutIdentity(px);
@@ -1405,6 +1410,29 @@ TEST(SceneTargetGradeLut, SizeCheckAcceptsOnly1024By32) {
     EXPECT_FALSE(GradeLutSizeOk(32, 32));
     EXPECT_FALSE(GradeLutSizeOk(0, 0));
 }
+TEST(SceneTargetGradeLut, RgbImagePreparesToRgba8) {
+    // Heap buffer, not a std::vector: ImageFormat frees the source buffer and allocates a new one, so the
+    // Image must own its data (as LoadImage's does) or UnloadImage would double-free the vector's storage.
+    unsigned char* rgb = (unsigned char*)malloc((size_t)1024 * 32 * 3);
+    for (int p = 0; p < 1024 * 32; ++p) {
+        rgb[p * 3] = (unsigned char)(p % 256);
+        rgb[p * 3 + 1] = (unsigned char)((p >> 3) % 256);
+        rgb[p * 3 + 2] = (unsigned char)((p >> 6) % 256);
+    }
+    Image img{ rgb, 1024, 32, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8 };
+    PrepareGradeLutForUpload(img);
+    EXPECT_EQ(img.format, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    const unsigned char* px = (const unsigned char*)img.data;
+    EXPECT_EQ(px[0], 0); EXPECT_EQ(px[1], 0); EXPECT_EQ(px[2], 0); EXPECT_EQ(px[3], 255);
+    const unsigned char* last = px + ((size_t)1024 * 32 - 1) * 4;
+    EXPECT_EQ(last[0], (unsigned char)((1024 * 32 - 1) % 256));
+    EXPECT_EQ(last[1], (unsigned char)(((1024 * 32 - 1) >> 3) % 256));
+    EXPECT_EQ(last[2], (unsigned char)(((1024 * 32 - 1) >> 6) % 256));
+    EXPECT_EQ(last[3], 255);
+    UnloadImage(img);
+}
+
+// (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
 TEST(SceneTargetTonemap, NamesMapToShaderModes) {
     EXPECT_EQ(TonemapModeFromName("knee"), 0);
     EXPECT_EQ(TonemapModeFromName("neutral"), 1);
