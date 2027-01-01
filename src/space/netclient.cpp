@@ -1954,7 +1954,79 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
     SendMsg(c, a);
 }
 
+bool SlowLoop_IsSlow(double totalSeconds) { return totalSeconds > kSlowLoopSeconds; }
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused) {
+    if (state == NetClient::State::Connecting || state == NetClient::State::AwaitingWelcome) return "connecting";
+    if (bake == NetClient::Bake::Fetching) return "bake download";
+    if (loading) return "loading screen";
+    if (paused) return "pause menu";
+    if (inGame) return "in game";
+    return "world generation";
+}
+std::string SlowLoop_Summary(const SlowLoopStats& prior) {
+    if (prior.count == 0) return "no prior iterations";
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "prior %lld iterations avg %.2f s, largest under %.2f s %.2f s",
+                  prior.count, prior.Average(), kSlowLoopSeconds, prior.maxUnder);
+    return buf;
+}
+double SlowLoop_LoadAvg1() {
+#if defined(__linux__)
+    std::FILE* f = std::fopen("/proc/loadavg", "r");
+    if (!f) return -1.0;
+    double load = -1.0;
+    if (std::fscanf(f, "%lf", &load) != 1) load = -1.0;
+    std::fclose(f);
+    return load;
+#else
+    return -1.0;
+#endif
+}
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg) {
+    char loadBuf[32];
+    if (loadAvg >= 0) std::snprintf(loadBuf, sizeof loadBuf, "load 1m %.2f", loadAvg);
+    else std::snprintf(loadBuf, sizeof loadBuf, "load n/a");
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "slow loop: %s %.2f s (net %.2f s, world %.2f s, draw commands %.2f s, EndDrawing %.2f s, other %.2f s) [%s; %s]",
+                  phase.c_str(), total, net, world, drawCmd, endDrawing,
+                  std::max(0.0, total - net - world - drawCmd - endDrawing),
+                  SlowLoop_Summary(prior).c_str(), loadBuf);
+    return buf;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(SlowLoop, ThresholdAndPhaseAndLine) { // (#2720)
+    EXPECT_FALSE(SlowLoop_IsSlow(5.0));
+    EXPECT_TRUE(SlowLoop_IsSlow(5.01));
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Connecting, NetClient::Bake::None, false, false), "connecting");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::Fetching, false, false), "bake download");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, true), "in game");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false), "world generation");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false, true), "pause menu");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, false, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 1.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 1.00 s, EndDrawing 0.00 s, other 0.50 s) [no prior iterations; load n/a]");
+    EXPECT_EQ(SlowLoop_Line("connecting", 6.0, 9.0, 0.0, 0.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: connecting 6.00 s (net 9.00 s, world 0.00 s, draw commands 0.00 s, EndDrawing 0.00 s, other 0.00 s) [no prior iterations; load n/a]");
+}
+TEST(SlowLoop, SplitDrawStatsAndLoadFormat) {
+    SlowLoopStats stats;
+    stats.Add(0.1); stats.Add(0.3); stats.Add(7.0);
+    EXPECT_EQ(stats.count, 3);
+    EXPECT_NEAR(stats.Average(), 2.47, 0.01);
+    EXPECT_DOUBLE_EQ(stats.maxUnder, 0.3);
+    EXPECT_EQ(SlowLoop_Summary(stats), "prior 3 iterations avg 2.47 s, largest under 5.00 s 0.30 s");
+    EXPECT_EQ(SlowLoop_Summary(SlowLoopStats{}), "no prior iterations");
+    SlowLoopStats prior; prior.Add(0.1); prior.Add(0.3);
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 0.60 s, EndDrawing 0.40 s, other 0.50 s) [prior 2 iterations avg 0.20 s, largest under 5.00 s 0.30 s; load n/a]");
+    std::string loaded = SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, 1.5);
+    EXPECT_EQ(loaded.substr(loaded.size() - std::string("load 1m 1.50]").size()), "load 1m 1.50]");
+    double load = SlowLoop_LoadAvg1();
+    EXPECT_TRUE(load == -1.0 || load >= 0.0);
+}
 // ---- Unit tests (#1446): a client follows the server's items with their own data ----
 #include "unit_helpers.h"
 
