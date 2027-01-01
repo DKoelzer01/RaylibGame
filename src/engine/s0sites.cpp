@@ -990,6 +990,19 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
+        if (skip == 3) // the river columns beside the generated sea
+            for (int j = 1; j < W - 1; ++j)
+                for (int i = 1; i < W - 1; ++i) {
+                    const size_t q = (size_t)j * W + i;
+                    if (b.wall[q] || !toSea[q]) continue;
+                    bool sea = false;
+                    for (int y = j - 1; y <= j + 1; ++y)
+                        for (int x = i - 1; x <= i + 1; ++x) {
+                            const Column& n = col[(size_t)y * W + x];
+                            sea |= n.flow == Flow::None && n.depthUm > 0 && std::abs(n.bedUm + n.depthUm - cfg.seaUm) <= 10000;
+                        }
+                    if (sea) outlets.push_back((int)q);
+                }
         StartProfile(b, col, known, floor, outlets, c2.river);
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
