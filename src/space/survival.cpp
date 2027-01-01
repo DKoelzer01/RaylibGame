@@ -1,4 +1,5 @@
 #include "survival.h"
+#include "../engine/gear.h" // (#3668) cold_share per worn piece, capped in Survival_ColdShare
 #include "../engine/factory.h"
 #include "uipalette.h"
 #include "colourcues.h"
@@ -288,6 +289,16 @@ float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, c
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) each valid piece cuts the share by its cold_share, floored at 0.5: never immunity
+    float share = 1.0f;
+    for (int s = 0; s < kArmourSlots; ++s) {
+        if (worn.id[s].empty()) continue;
+        const ArmourStatBlock b = ArmourStatsOf(worn.id[s], worn.data[s]);
+        if (!b.valid || b.broken()) continue;
+        share -= Gear_ModsOf(worn.id[s], worn.data[s]).get("cold_share");
+    }
+    return std::min(stats.cold, std::max(0.5f, share));
+}
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
 // UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
@@ -407,7 +418,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const SkillState* sk = local ? &LocalSession().skills : skills; // (#919) Survival's perks stack with the suit's (#5539: a remote's own)
         float drain = survival.foodDrainPerSec * (active ? 1.6f : 1.0f) * stats.food * (sk ? (float)Skills_Stat(*sk, "hunger") : 1.0f) * Difficulty_HungerScale();
         const float T = survival.temperature;
-        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + stats.cold * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator
+        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + Survival_ColdShare(stats, survival.worn) * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator, worn armour (#3668)
         if (SimTime() < survival.sickUntil) drain *= 2.0f;
         if (!survival.inLifeSupport) survival.food = std::max(0.0f, survival.food - drain * dt);
         if (survival.food <= 0.0f) { survival.health -= survival.starvationDamagePerSec * dt; survival.lastHarm = "starvation"; }
@@ -988,6 +999,7 @@ int QuestBook_TierReport(const char* path) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
+#include "../engine/itemdata.h" // (#3668) ItemData::Set in the ColdShare test
 
 TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
@@ -1035,6 +1047,24 @@ TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     // No air (vacuum, above the air): none.
     Survival_FeelTemperature(s, NAN, 1.0f / 60.0f);
     EXPECT_TRUE(std::isnan(s.temperature));
+}
+
+ // (#3668) Worn cold_share armour slows the cold's extra hunger, capped at 0.5; suit insulation (0.4) and the regulator (0) still win.
+TEST(Survival, ColdShareArmourCapsButNeverBeatsTheSuit) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    SuitStats plain;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(plain, w), 1.0f) << "plain suit, plain armour";
+    w.data[0] = ItemData::Set(w.data[0], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.8f, 1e-4f) << "one piece slows it";
+    w.data[1] = ItemData::Set(w.data[1], "a", "cold_share:200");
+    w.data[2] = ItemData::Set(w.data[2], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.5f, 1e-4f) << "three pieces stop at the cap and still cost something";
+    SuitStats insulated = plain; insulated.cold = 0.4f;
+    EXPECT_NEAR(Survival_ColdShare(insulated, w), 0.4f, 1e-4f) << "insulation beats the armour cap";
+    SuitStats regulated = plain; regulated.cold = 0.0f;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(regulated, w), 0.0f) << "the regulator stays full immunity";
 }
 
 // (#5294) The HUD's cold note reads the suit with potions on it, as hunger does: a Hearth draught regulates the cold.
