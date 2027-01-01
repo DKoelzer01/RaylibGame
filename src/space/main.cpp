@@ -202,6 +202,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "subtitles.h"
 #include "spar.h"
 #include "gymsearch.h"
+#include "../engine/probegl.h"
 
 // Avatars drawn this frame (#328): remote players (the net client fills them, #327), bench avatars, and the
 // RAYLIBGAME_AVATAR_SELF=1 debug figure. Rebuilt each frame before drawScene.
@@ -1795,6 +1796,7 @@ int main(int argc, char** argv)
         if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
+        ProbeGl("worldgen loading frame", true);
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
@@ -1808,17 +1810,21 @@ int main(int argc, char** argv)
 #endif
         return 1;
     }
+    ProbeGl("InitWindow");
     GL_Caps(); // log the GL version and the optional 4.4-4.6 paths available (#286)
     gToolDataOf = ToolWear_HeldData; // (#1449) a composed tool named by id: the held copy's parts
     // (#1047) The compute shaders the world will need, compiling on the driver's threads from now on (menus, the join, the
     // loading screen): cold, one compute shader alone blocked one frame ~3 s here and ~37 s on the CI runner (the fluid step's, before #4907).
     Compute_Prewarm({ "resources/compute/terrain_density.comp", "resources/compute/chunk_cull.comp", "resources/compute/tree_cull.comp" });
+    ProbeGl("compute prewarm");
     Particles_Preload(); // (#2265) its lit shader compiled on the first puff of smoke: a 172 ms frame mid-walk
+    ProbeGl("particles preload");
     SetExitKey(KEY_NULL);
     RaylibLogLevel(); // warnings only, unless log_level is debug or trace (#2245)
     rlSetClipPlanes(0.5, 60000.0); // space scale: see other bodies kilometres away (0.2 m near walls: see the frame loop)
     
     DebugUI_Init();
+    ProbeGl("DebugUI_Init");
     if (!bench) Audio_Init();
     CreatureSounds_Init(); // (#1246) creature calls through the creature framework's hook (nothing without audio v2)
     itemDB.load("resources/data/items.txt", "resources/data/recipes.txt");
@@ -1834,8 +1840,11 @@ int main(int argc, char** argv)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
+    ProbeGl("data tables");
     ItemIcons_Init(); // one painted icon per item (itemicons.h)
+    ProbeGl("item icons");
     if (Magic_Enabled()) SpellIcons_Init(); // (#2779) the spell UI's ink icons (spellicons.h)
+    ProbeGl("spell icons");
     GameUI_InitPickupFeed(); // "+N item" in the bottom right (#208)
     SkillPlay_Init(); // (#883) skills: the terrain tool's XP events and the perks' multipliers
     GameUI_InstallKeyHints(); // (#827)
@@ -1901,6 +1910,7 @@ int main(int argc, char** argv)
     ConjuredField_SetShellTint(&Magic_ShellTint); // (#2868) the translucent mana shell's tint: the kind of each conjured field overlapping the chunk (a mixed chunk: per vertex)
     int scenarioExit = 0; // (#2137) Scenario_Shutdown's verdict, returned after CloseWindow
     {   // Scenes own GPU resources: keep them in a scope that ends before CloseWindow().
+    ProbeGl("init rest");
     Scene mainMenu("mainMenu", true); // Main menu scene;
     Scene world("world", false);
     // (#886) RAYLIBGAME_PROFILE=1 in a play session (not a scenario): the GPU passes as zones too, every hitch stamped with
@@ -1950,10 +1960,13 @@ int main(int argc, char** argv)
     LOG_INFO("Startup", "main menu scene"); Log_Flush();
     mainMenuHandler(mainMenu);
     LOG_INFO("Startup", "world scene: terrain textures, then the world's shaders and meshes"); Log_Flush();
+    ProbeGl("before worldHandler");
     worldHandler(world);
+    ProbeGl("worldHandler");
     LOG_INFO("Startup", "rockets and stations"); Log_Flush();
     Rocket_Init(&world);
     Station_Init(&world);
+    ProbeGl("rocket+station init");
     LOG_INFO("Startup", "scenes ready"); Log_Flush();
     // The main menu has no world (#503: the erosion bake ran before the title screen). Benches skip the menu: they
     // generate here (or load, below).
@@ -1961,6 +1974,7 @@ int main(int argc, char** argv)
         generateWorld(world);
         if (!world.objects.empty()) world.camera.target = world.objects[0]->position;
     }
+    ProbeGl("generateWorld");
     bool loadedAtStart = false; // --load read the save: that world is not a new one
     if (loadSaveAtStart) { // the player's save, read-only; later bench saves still go to bench.sav
         SetWorldSavePath("saves/world.sav");
@@ -2244,6 +2258,7 @@ int main(int argc, char** argv)
     // (#2776) Ward domes and rune marks: translucent too, with the spell marks.
     world.onDraw3DLate = [&world] { SpellFx_Draw3D(world); WardFx_Draw3D(world); if (Particles_DrawLate()) { Particles_Draw(world); GpuTimer_Mark("3d:particles"); } };
     ArtGame_Install(world, &gAvatars); // (#2452) .glb models from resources/data/models.txt, where present
+    ProbeGl("setup to ArtGame_Install");
     terrainTool.till = [&world](Planetoid& body, Vector3 ground, float radius) { return Farm_Till(world, body, ground, radius); }; // a hoe's RMB (#1085)
     terrainTool.swapHeld = [](const std::string& from, const std::string& to, const char* ev) { // a bucket filled or emptied
         const int s = Hotbar_Selected();
@@ -3578,8 +3593,12 @@ int main(int argc, char** argv)
     double playStepAt = 0.0;
     std::string playSave;
     double playLoadStart = -2.0; // --play-load (#509): -2 load not issued yet, -1 loading, else the walk's start
+    int probeFrame = 0;
+    ProbeGl("before main loop");
     while (windowKeepAlive && !WindowShouldClose())
     {
+        const bool probe = ++probeFrame <= 5;
+        if (probe) { printf("probe: frame %d\n", probeFrame); ProbeGl("loop top"); }
         Steam_RunCallbacks(); // (#323) once per frame
 
         // (#323 review) The host lobby create is asynchronous (the id arrives through the LobbyCreated
@@ -12003,7 +12022,9 @@ int main(int argc, char** argv)
         // workers instead of following the frame rate.
         // Unfocused (#510) takes the loading budget too (its frames are capped at ~30 a second).
         const float uploadBudgetMs = (loading || !focused) ? std::min(30.0f, 0.7f * std::max(1000.0f / 60.0f, GetFrameTime() * 1000.0f)) : 3.0f; // at most 30 ms: Esc stays responsive
+        if (probe) ProbeGl("frame before worldUpdate");
         { MAIN_BUDGET("world", 40.0); const double w0 = GetTime(); worldUpdate(world, uploadBudgetMs); if (benchMeasuring) benchUpdateMs += (GetTime() - w0) * 1000.0; } // LOD + streaming (bodies were spun at the start of the frame)
+        if (probe) ProbeGl("frame worldUpdate");
 
         // Slot 1: headlamp (suit lamp from the eye, or the ship's nose light while piloting).
         // Slot 2: soft glow around the player while the inventory is open.
@@ -15592,6 +15613,7 @@ int main(int argc, char** argv)
         GpuTimer_Mark("pre-draw (uploads, updates)");
         BeginDrawing();
         gInFrame = true; // (#362: world generation started from inside a frame - the debug menu - must not draw its own)
+        if (probe) ProbeGl("frame logic to BeginDrawing");
             ClearBackground(crackCheck ? MAGENTA : BLACK); // --crack-check: holes in the terrain show magenta
             GpuTimer_Enable(benchMeasuring || perfLog || gSoakOn); GpuTimer_Mark("clear");
             GpuTimer_CpuMark("begin-draw");
@@ -15633,7 +15655,9 @@ int main(int argc, char** argv)
                     a.name = "you";
                     gAvatars.push_back(a);
                 }
+                if (probe) ProbeGl("frame before drawScene");
                 { const double d0 = GetTime(); world.drawScene(gameState); if (benchMeasuring) benchDrawMs += (GetTime() - d0) * 1000.0; }
+                if (probe) ProbeGl("frame drawScene");
                 ClipTelemetry_Frame(world, SimTime(), GetFrameTime()); // (#1442) the camera that drew this frame, in solid?
                 if (Recorder_Active()) ClipTelemetry_DrawTag();       // a recorded frame says so ("CLIPPED")
                 player.recordFly(world); // after the fly camera's input (in drawScene): the pose to carry next frame
@@ -15771,7 +15795,9 @@ int main(int argc, char** argv)
                     }
                 }
             } else if (gameState == 2) {
+                if (probe) ProbeGl("frame before drawScene");
                 world.drawScene(gameState);
+                if (probe) ProbeGl("frame drawScene");
                 if (justPaused) BugReport_CaptureScene(); // the world as it paused, for a bug report's screenshot (#169)
                 world.drawUI(gameState);
                 const MenuResult m = BugReport_IsOpen() ? MenuResult{} : Menu_Pause(); // the bug report window takes the input (#169)
@@ -15829,7 +15855,9 @@ int main(int argc, char** argv)
             static int perfSaves = 0;
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
+        if (probe) ProbeGl("frame 2D and UI");
         EndDrawing();
+        if (probe) ProbeGl("frame EndDrawing");
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
