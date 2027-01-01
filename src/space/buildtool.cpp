@@ -623,13 +623,13 @@ void DrawRiftHUD() {
 }
 } // namespace
 
-bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
+bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part, const std::string& placer) {
     if (!plot.canPlace(part)) return false;
     if (IsBeam(part.type)) { // a line of single cubes (#200): quicker to build, each removed on its own
         static std::vector<Part> cubes;
         Plot::SplitBeam(part, cubes);
-        for (const Part& c : cubes) plot.place(c);
-    } else plot.place(part);
+        for (const Part& c : cubes) { const int idx = plot.place(c); if (idx >= 0 && !placer.empty()) plot.SetPlacer(idx, placer); } // (#3361)
+    } else { const int idx = plot.place(part); if (idx >= 0 && !placer.empty()) plot.SetPlacer(idx, placer); } // (#3361)
     BuildTool_LayFoundation(body, plot, part);
     return true;
 }
@@ -779,7 +779,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         if (claim) Claims_Remove(claim);
         return false;
     }
-    BuildTool_ApplyPart(body, plot, part);
+    BuildTool_ApplyPart(body, plot, part, PlayerId_Local()); // (#3361) the placing player's uuid
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));

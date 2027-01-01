@@ -1171,6 +1171,11 @@ bool Plot::freeXform(int partIndex, FreeXform& out) const {
     return true;
 }
 
+void Plot::SetPlacer(int idx, const std::string& uuid) {
+    if (uuid.empty()) placers.erase(idx);
+    else placers[idx] = uuid;
+}
+
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -1184,6 +1189,7 @@ bool Plot::remove(int idx) {
         shrinkBox(c.first); // (#3564) O(log n) box maintenance, replacing the rebuildBox() walk
     }
     parts[idx].type = PartType::Count;
+    placers.erase(idx);
     damage.erase(idx);
     freeX.erase(idx);
     --livePartCount;

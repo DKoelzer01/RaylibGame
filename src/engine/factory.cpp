@@ -799,6 +799,7 @@ struct LayoutMsg {
     // whose recipes it runs, its parallel, its voltage tier, its hatches' parts
     std::vector<uint8_t> machineHatch;
     std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
+    std::vector<std::string> machinePlacer; // (#3361) per machine: placing player's uuid
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
     std::vector<Int3> pipes;    // (#5966) the plot's pipe cells
@@ -1885,7 +1886,9 @@ void ApplyLayout(const LayoutMsg& L) {
         const PartType type = L.machines[i].second;
         Machine m;
         auto it = ps->byPart.find(part);
-        if (it != ps->byPart.end() && ps->machines[it->second].type == type) m = ps->machines[it->second];
+        const bool preserved = it != ps->byPart.end() && ps->machines[it->second].type == type;
+        if (preserved) m = ps->machines[it->second];
+        if (!preserved && i < L.machinePlacer.size() && !L.machinePlacer[i].empty()) m.placer = L.machinePlacer[i]; // (#3361) a preserved machine keeps its placer
         m.part = part; m.type = type; m.cells = L.machineCells[i];
         m.husk = false; // (#3839)
         m.dirty = true; m.asleep = false; // (#1214) a new layout: everything looks again
@@ -4723,6 +4726,7 @@ void Factory::Sync(Scene& world) {
                         L.machineTier.push_back(hv != Multiblock_All().volts.end() ? MachineTiers_ByName(hv->second) : 0);
                         L.machineHatch.resize(L.machines.size() - 1, kHatchNone);
                         L.machineHatch.push_back(part.type == PartType::MbHatch ? HatchOf(Multiblock_HatchKind(part.material)) : kHatchNone);
+                        L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                         continue;
                     }
                     if (IsMachine(part.type)) {
@@ -4759,6 +4763,7 @@ void Factory::Sync(Scene& world) {
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
                         if (part.type == PartType::Anvil) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043)
+                        L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                     } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
                         const CacheOpener* o = CacheOpenerOf(part);
                         if (o && o->kind == OpenerKind::Power) {
@@ -4769,6 +4774,7 @@ void Factory::Sync(Scene& world) {
                             L.machineCells.push_back(std::move(cells));
                             L.machineVariant.push_back(o->id);
                             L.machineTier.push_back(MachineTiers_PartTier(part.type, 0, Def(part.type).volts)); // (sync) machineTier is per machine
+                            L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                         }
                     } else if (part.type == PartType::Conveyor) L.conveyors.push_back(part.origin);
                     else if (part.type == PartType::Cable) L.cables.push_back(part.origin);
@@ -8263,6 +8269,23 @@ TEST(Factory, MachinePlacerRoundTrip) {
     ASSERT_TRUE(ps);
     EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "placer-uuid-1");
     EXPECT_EQ(ps->machines[ps->byPart.at(1)].placer, "");
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, MachinePlacerFromLayout) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    LayoutMsg L = OracleLayout(3, { { PartType::CokeOven, 0, 0 } }, {}, {});
+    L.machinePlacer = { "layout-uuid-1" };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "layout-uuid-1");
+    L.machinePlacer = { "" };
+    ApplyLayout(L);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "layout-uuid-1");
     plots.clear(); plotIndexDirty = true;
 }
 

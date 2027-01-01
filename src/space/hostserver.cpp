@@ -3624,7 +3624,8 @@ namespace {
             }
             before.emplace(item, rm.inventory.amount(item));
             if (!rm.creative) rm.inventory.remove(item, cost);
-            BuildTool_ApplyPart(*p, *plot, part);
+            { std::string placer; for (const Session& s : sessions) if (s.id == session) placer = s.uuid; // (#3361) empty if not found: never another player's
+              BuildTool_ApplyPart(*p, *plot, part, placer); }
             if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
