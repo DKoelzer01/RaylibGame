@@ -381,7 +381,9 @@ public:
         const int64_t p = parts(v), pNo = parts(vNo);
         films.subs += p; films.subsNo += pNo; films.longer += p > pNo;
     }
+    int probeParts = 0; double probeDt = 0;  // (#6504 C probe) the parts of the last step() and the last part's length
     void step(int64_t us_) {
+        probeParts = 0;
         if (d6504::diagOn()) { D6504T_(seefilms); seeFilms(us_); }
         for (int64_t rem = us_; rem > 0;) {
             double v = 0;                                                       // water under 1 mm does not set the time step
@@ -396,6 +398,7 @@ public:
             tp.reset();
             const auto t0 = std::chrono::steady_clock::now();
             { D6504T_(psub); substep(d * 1e-6); }
+            if (probeOn()) { ++probeParts; probeDt = d * 1e-6; }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             msMost = std::max(msMost, ms); msAll += ms;
             rem = rejected ? 0 : rem - d;
@@ -757,6 +760,34 @@ private:
         }
     }
 public:
+    // (#6504 C probe) print only: one cell and its six faces as the substep left them (call before anything is put back)
+    void probeCell(size_t c, int64_t had) {
+        auto xyz = [&](size_t e) { static char s[4][40]; static int r = 0; char* o = s[r++ & 3]; std::snprintf(o, 40, "%d,%d,%d", (int)(e % st[1]) - 1, (int)(e % st[2] / st[1]) - 1, (int)(e / st[2]) - 1); return o; };
+        const std::vector<double> keep = Y;
+        const double res = sol[c] ? 0 : relaxFixed(c, 1); Y = keep;
+        double pred = (double)had, z;
+        int64_t raw = had, cut = had;
+        for (int a = 0; a < 3; ++a) {
+            const size_t e = c + st[a];
+            pred += (shut(a, c) ? 0 : faceT(a, c, z)) - (shut(a, e) ? 0 : faceT(a, e, z));
+            raw += Traw[a][c] - Traw[a][e]; cut += T[a][c] - T[a][e];
+        }
+        std::printf("PC CELL %s had %lld now %lld cc %.0f sh %.0f over %.0f | solved %d %s dec %d gate %d shr %.4g Y %.1f q %.1f D %.0f off %.0f fad %.3f | sup %d air %d pc %d | fill by the solver's faces %.1f, by rounded transfers %lld, after the donor limit %lld | residual of this cell's equation %.3f um | open decisions %d rounds %d sweeps %d %d %d leftover %.3f %.3f %.3f\n",
+                    xyz(c), (long long)had, (long long)f[c], cc[c], sh[c], (double)f[c] - cc[c], on_[c], lvl[c] ? "level" : "press", dec[c], gate[c], shr[c], Y[c], q[c], D[c], off[c], fad[c], sup[c], air[c], pc[c], pred, (long long)raw, (long long)cut, res,
+                    fx.pending, fx.rounds, fx.sweeps[0], fx.sweeps[1], fx.sweeps[2], fx.left[0], fx.left[1], fx.left[2]);
+        for (int a = 0; a < 3; ++a) for (int far = 0; far < 2; ++far) {
+            const size_t face = far ? c + st[a] : c, o = far ? c + st[a] : c - st[a];
+            const int64_t sgn = far ? -1 : 1;
+            std::printf("PC  FACE %c%c shut %d | in: raw %lld limited %lld um | speed used %+.4f new %+.4f m/s (+axis) | solver T in %+.1f kap %.3f wp %.3f wm %.3f | other %s sol %d ghost %d on %d %s f %lld cc %.0f sup %d air %d pc %d dec %d gate %d Y %.1f q %.1f raw-out-of-it %lld\n",
+                        far ? '+' : '-', "xyz"[a], (int)shut(a, face), (long long)(sgn * Traw[a][face]), (long long)(sgn * T[a][face]), us[a][face], u[a][face], shut(a, face) ? 0.0 : sgn * faceT(a, face, z), kap[a][face], wp[a][face], wm[a][face],
+                        xyz(o), sol[o], gh.empty() ? 0 : gh[o], on_[o], lvl[o] ? "level" : "press", (long long)f[o], cc[o], sup[o], air[o], pc[o], dec[o], gate[o], Y[o], q[o], (long long)outRaw(o));
+        }
+    }
+    int64_t outRaw(size_t c) const {
+        int64_t out = 0;
+        if (c >= st[2] && c + st[2] < n) for (int a = 0; a < 3; ++a) out += std::max<int64_t>(0, -Traw[a][c]) + std::max<int64_t>(0, Traw[a][c + st[a]]);
+        return out;
+    }
     void lineOf(int i, int j, int k) const {                          // a cell as the last substep left it
         const size_t c = at(i, j, k);
         std::printf("[ R ]   %d,%d,%d f %lld sup %d %s dec %d gate %d D %.0f off %.0f fad %.3f Y %.1f q %.1f | x v %.4f T %lld | z v %.4f T %lld pull %.3f | new speeds x %.4f z %.4f own %d tr %.3f\n", i, j, k, (long long)f[c], sup[c], lvl[c] ? "level" : "press", dec[c], gate[c], D[c], off[c], fad[c], Y[c], q[c],
@@ -839,7 +870,9 @@ public:
     swe::CoarseSystem csys;
     double solMs = 0, buildMs = 0;           // the rounds' solves (coarse: with set-up) and the filling of csys, since last read
     size_t solCells = 0;                     // most cells solved in a substep since last read
-    static bool coarseOn() { static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
+    static bool& probeSweeps() { static bool v = false; return v; } // (#6504 C probe) a trial copy solved by the sweeps
+    static bool probeOn() { static const bool on = std::getenv("D6504C_PROBE") != nullptr; return on; }
+    static bool coarseOn() { if (probeSweeps()) return false; static const bool on = [] { const char* e = std::getenv("RAYLIBGAME_6504_SOLVER"); const bool c = e && std::string(e) == "coarse"; if (c) std::printf("[ Z ] solver: coarse\n"); return c; }(); return on; }
     static double coarseTol() { static const double t = [] { const char* e = std::getenv("RAYLIBGAME_6504_CTOL"); return e ? std::atof(e) : 0.3; }(); return t; }
     int solveThreads() const {
         if (!js) return 1;
@@ -1176,7 +1209,7 @@ public:
             q[c] = Y[c] > 0 ? cap + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
         tp.emplace(d6504::pLimit);
-        if (led) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
+        if (led || probeOn()) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
             const size_t c = P[pi];
             if (sol[c]) continue;

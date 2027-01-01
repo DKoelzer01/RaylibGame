@@ -362,6 +362,42 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         }
         if (!why && (has - had != ports || gCGate.force == 2)) why = CBox::kMass;
     }
+    static bool inTrial = false;
+    static int probed = 0;
+    // (#6504 C probe) D6504C_PROBE=1, print only: an overfilled box substep (the first 3 runs of rejections, then every 500th in a row)
+    const bool probe = CBox::probeOn() && why == CBox::kOverfill && !inTrial && ((probed < 3 && P.inRow == 0) || P.inRow % 500 == 499);
+    if (probe) {
+        int cells = 0; size_t worst = 0, first = 0; int64_t most = 0; double sum = 0;
+        for (const uint32_t q : P.touched) {
+            int i, j, k;
+            if (!inBox(q, i, j, k) || b.sol[q]) continue;
+            const size_t m = c.idx(i, j, k);
+            const int64_t f = b.f[q];
+            if (!(f > c.f[m] && (double)f > b.cc[q] + (double)kOverSlackUm)) continue;
+            const int64_t over = f - (int64_t)b.cc[q];
+            if (!cells++) first = q;
+            sum += (double)over;
+            if (over > most) most = over, worst = q;
+        }
+        int wi, wj, wk; inBox(worst, wi, wj, wk);
+        int64_t in = 0; for (const int64_t v : P.in) in += v;
+        std::printf("PC REJECT tick %lld box (%d,%d) %dx%dx%d dt %lld us, prototype parts %d (last %.6f s), in a row before %lld: %d cells over cc + %lld um, their sum over %.0f um, worst %d,%d,%d over %lld um; ports %zu, port net in %lld um\n",
+                    (long long)gCGate.atTick, gCGate.atX, gCGate.atY, nx, ny, nz, (long long)dtUs, b.probeParts, b.probeDt, (long long)P.inRow, cells, (long long)kOverSlackUm, sum, wi, wj, wk, (long long)most, c.ports.size(), (long long)in);
+        ++probed;
+        auto show = [&](size_t q) {
+            int i, j, k; inBox(q, i, j, k);
+            b.probeCell(q, c.f[c.idx(i, j, k)]);
+            for (const Ghost& g : P.gs) {
+                const size_t cellIn = g.in > 0 ? g.g + P.st(g.a) : g.g - P.st(g.a);
+                if (cellIn != q) continue;
+                const Cells::Port& pt = c.ports[g.port]; const Cells::External& e = c.exts[pt.ext];
+                std::printf("PC  PORT on this cell: dir %d ext head %lld bed %lld avail %lld vel %.4f %.4f, ghost f %lld, port in %lld um\n", (int)pt.dir, (long long)e.head, (long long)e.bed, (long long)e.avail, e.vel[0] * 1e-9, e.vel[1] * 1e-9, (long long)g.f, (long long)P.in[g.port]);
+            }
+        };
+        show(worst);
+        if (first != worst) show(first);
+        std::fflush(stdout);
+    }
     if (why) {
         if (NoKeep()) { std::printf("D6504R REJECTED (%s) with no snapshot: the run is void\n", kWhy[why]); std::fflush(stdout); std::abort(); }
         P.putBack(); // the solver's own: face speeds, pressure start values, pieces
@@ -382,6 +418,24 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         for (Cells::External& e : c.exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
         std::fill(c.tx.begin(), c.tx.end(), 0); std::fill(c.ty.begin(), c.ty.end(), 0); std::fill(c.tz.begin(), c.tz.end(), 0);
         for (int j = 0; j < ny; ++j) { c.dirtyRow(j); c.rowAwake[j] = 1; } // tried again next substep, same step and tolerance
+        if (probe) { // (#6504 C probe) the same substep again on copies of the box: shorter steps, and the sweeps
+            const int64_t rej0 = gCGate.rejected;
+            struct Try { int div; bool sweeps; };
+            for (const Try t : { Try{ 1, false }, Try{ 2, false }, Try{ 4, false }, Try{ 16, false }, Try{ 64, false }, Try{ 1, true }, Try{ 16, true } }) {
+                Cells x = c;
+                x.gate = std::make_shared<CGateState>(*c.gate);
+                x.gate->p.b.coarse.reset();
+                x.gate->p.inRow = 0;
+                inTrial = true; CBox::probeSweeps() = t.sweeps;
+                int done = 0; const int64_t before = gCGate.rejected;
+                for (; done < t.div && gCGate.rejected == before; ++done) CGate::substep(x, std::max<int64_t>(1, dtUs / t.div));
+                inTrial = false; CBox::probeSweeps() = false;
+                const bool no = gCGate.rejected != before;
+                std::printf("PC TRIAL %s dt/%d (%lld us): %s, %d of %d substeps run\n", t.sweeps ? "sweeps" : "coarse", t.div, (long long)(dtUs / t.div), no ? "REJECTED" : "all accepted", done, t.div);
+            }
+            gCGate.rejected = rej0;
+            std::fflush(stdout);
+        }
         c.applySources(); // the game's own inflow and the clock, not the solve's
         ++c.nSub;
         c.simUs += dtUs;
