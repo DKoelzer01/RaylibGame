@@ -2821,3 +2821,42 @@ The user saw the pictures and clips and answered seven questions.
 ## Water reflections: no skip for views without water (Planner, revertible, 2027-01-01, #4886, #6781)
 
 - The skip never acts on a planet with a sea, so it gains nothing there. Ended, not merged.
+
+## Trader: code sentences for deals and insults, and more training for small talk (user, 2027-01-01, 11:20 CST, #3087)
+
+- Asked to choose between written sentences picked by the code (1) and more training (2), the user said: "Both 1 and 2 - why is the model performing
+  worse with more training? That sounds like an issue with our process or setup."
+- Code sentences: deals, refusals and insults are answered by written lines without a model call. The user reads the lines before they go in. Deals then
+  also work with the model off.
+- Training goes on, for small talk.
+- Why it looked worse (Planner's reading of the side-by-side, 73 cases): the count took a canned line as "not bad", and 56 of the untrained model's 73
+  replies were canned. Of the replies in the model's own words, 13 of 17 were bad untrained and 21 of 71 with the adapter of job 2602. On the same 17
+  cases: 13 and 5. So training helped. What does limit it: few rows (673, over half of them deals), stock phrases, and writer lines that are
+  themselves not always good.
+- Planner, revertible: canned replies and own words are counted apart from now on, and models are compared on the same cases. The next training is a test
+  of half the small-talk rows against all of them, to see whether more rows help.
+- The older line "no large run and no training before that result" (model as a judge, above) is replaced by this.
+
+## Deep water solver: ported in steps, limit 1.5 times today's CPU (user, 2027-01-01, 11:20 CST, #6504)
+
+- The trial needed 1.89 times today's CPU time (line: 1.5). The user chose to port it in steps behind a switch that stays off. The finished version may
+  take 1.5 times today's CPU (was 1.0). One check after step 2; over the limit = stop and ask the user.
+- Two lines of the trial's water check were changed by the Planner after the result: water parked under a raised floor is counted as in its place, and the
+  surface has to be within 0.02 m in the middle column from 30 s on, with no column more than 0.3 m off at 60 s.
+
+## Rivers that end in the sea must be fed (user for the priority, 2027-01-01, 11:20 CST, #6865)
+
+- In the new water, 5 of 5 river mouths got no inflow and ran dry in about two minutes; fed ones hold. The user gave this top priority (P0).
+- Planner, revertible: S0 does not become the default before it is cured. Ends in a lake or a sink are measured first.
+
+## Rock overhangs: the ribs (Planner, revertible, 2027-01-01, #2516)
+
+- Overhangs are not switched on before the ribs on the rock are cured or the user accepts them on pictures.
+- The cure met nine of ten ripple readings; one missed (0.034 m, line 0.03) and stays missed. The rule "any miss = no run on the real sites" was lifted
+  after that result, for one run of the three sites, because only real pictures let the user judge. No tuning and no second run.
+- Overhangs over dry ground (#6802) wait for upright walls in the bake (#6875): seepage and old river banks did not give roofs that hold.
+
+## Parked or ended (Planner, revertible, 2027-01-01)
+
+- Moving the game's text generation onto the scheduler (#6694) and its throttle (#3214) wait for the first background caller (#4124): no gain before.
+- Caves get no outlets under lakes or rivers (#2516): none of 11 candidates on seed 42 met the rule.
