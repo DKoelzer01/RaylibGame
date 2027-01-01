@@ -1,5 +1,5 @@
 # Weekly promotion of staging into develop (#3747): every Friday 17:00 UTC, open the staging -> develop PR
-# once and enable auto-merge. Never pushes to develop directly: only the PR route, so develop's required
+# once. A person merges it: a merge to develop needs the user's yes each time. Never pushes to develop directly: only the PR route, so develop's required
 # checks that only the self-hosted runner can run (selfhosted.yml) run on the PR. Needs the repository
 # secret PROMOTE_TOKEN (a PAT or GitHub App token; NOT GITHUB_TOKEN: a PR opened with GITHUB_TOKEN triggers
 # no workflows, so the required checks would never run). User decision 2026-12-11.
@@ -56,7 +56,7 @@ jobs:
             exit 0
           fi
           echo "promote=true" >> "$GITHUB_OUTPUT"
-      - name: Open the promotion PR and enable auto-merge
+      - name: Open the promotion PR (a person merges it)
         if: steps.decide.outputs.promote == 'true'
         env:
           GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
@@ -64,8 +64,7 @@ jobs:
           body="Weekly promotion of staging into develop (user decision 2026-12-11, #3747).
           Opened automatically by .github/workflows/promote.yml every Friday 17:00 UTC, or on workflow_dispatch.
           develop's required checks that only the self-hosted runner can run (selfhosted.yml) run on this PR.
-          Auto-merge is enabled: the PR merges once the required checks pass."
+          A person merges this PR: a merge to develop needs the user's yes each time."
           url=$(gh pr create --base develop --head staging \
             --title "Promote staging into develop ($(date -u +%F))" \
             --body "${body}")
-          gh pr merge --auto --merge "${url}"
