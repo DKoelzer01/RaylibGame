@@ -1359,6 +1359,13 @@ TEST(ResearchGate, DepthTrackerDeathAtDepth) {
     EXPECT_EQ(t.Step(true, false, 0, true, 120.0f, 100.0f), -1);
     EXPECT_EQ(t.Step(false, false, 1, true, 2.0f, 100.0f), -1);
 }
+// (#3770) Dying deep, then a surface Step with the same key, must not mark the line: only the dead reset clears it.
+TEST(ResearchGate, DepthTrackerDeathSameKey) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(true, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), -1);
+}
 // (#3770) A key change (teleport/placeAt) deep, then the surface, must not mark the line.
 TEST(ResearchGate, DepthTrackerKeyChangeAtDepth) {
     DepthTracker t;
