@@ -537,6 +537,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     int64_t worstErr = 0;
     const float stops[] = { 200.0f, 0.0f, -200.0f, 0.0f };
     gOut.assign(cols.size(), 0);
+    const int ox0 = w.view().originX, oy0 = w.view().originY;
     OffReport(c, w, cols, first, first, u, "start");
     const int walks = getenv("S0WALKS") ? atoi(getenv("S0WALKS")) : 1;
     for (int walk = 1; walk <= walks; ++walk) {
@@ -622,6 +623,26 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
         OffReport(c, w, cols, first, now, u, "standing");
     }
     prev = now;
+    }
+    if (getenv("S0CTRL")) { // a window that never walked, at the origin the walk ended on; and one standing at home as long
+        const int dx = w.view().originX - ox0, dy = w.view().originY - oy0;
+        std::vector<Lv> ctrl, home;
+        for (int which = 0; which < 2; ++which) {
+            const P at = which ? P{} : P{ (float)dx, (float)dy };
+            auto v = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+            Ready(c, *v, at);
+            std::vector<Lv> a;
+            Levels(c, *v, cols, a);
+            printf("WIN %s %s built: origin (%d, %d) want shift (%d, %d)\n", c.tag.c_str(), which ? "nowalk" : "fresh-at-end", v->view().originX, v->view().originY, dx, dy);
+            for (int t = 0; t < (which ? 11200 : 4800); ++t) Step(c, *v, at);
+            std::vector<Lv>& out = which ? home : ctrl;
+            Levels(c, *v, cols, out);
+            if (!which) {
+                OffReport(c, *v, cols, a, out, u, "fresh-at-end-own-drift");
+                OffReport(c, *v, cols, first, out, u, "fresh-at-end-vs-start");
+                OffReport(c, *v, cols, out, now, u, "walkend-vs-fresh-at-end");
+            } else OffReport(c, *v, cols, first, out, u, "nowalk-vs-start");
+        }
     }
     Hashes(c, w, "end of walk");
 }
