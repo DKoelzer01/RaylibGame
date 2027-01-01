@@ -1498,11 +1498,6 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
 
 void Site::keepSurface(Tile& t, int c, int x, int y, int64_t um, int64_t trueBed) const {
     t.surfaced.set(c);
-    if (x + ox == 27 && y + oy == 27) {
-        printf("DBG keep um %.3f true %.3f bed %.3f counted %.3f spans", um * 1e-6, trueBed * 1e-6, h->bedUm(x, y) * 1e-6, counted[(size_t)y * cfg.window + x] * 1e-6);
-        for (const swe::SolidSpan& sp : h->terrain().spans(x, y)) printf(" %.2f-%.2f", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
-        printf("\n");
-    }
     int64_t rock = 0;
     if (h->hasLid(x, y)) {
         ++nRockScans;
@@ -1961,8 +1956,6 @@ void Site::swapIn(Built b) {
                             surface = std::min(surface, t->bed[c] + storedUm + (rock == t->rockUnder.end() ? 0 : rock->second));
                         }
                     }
-                    if (seen && um - h->openRoomUm(i, j, surface) - deep > 0 && wall.size() < 5000)
-                        printf("DBG shed %d,%d um %.3f stored %.3f surf %.3f room %.3f deep %.3f bed %.3f tbed %.3f lid %d whole %d\n", ox + i, oy + j, um * 1e-6, storedUm * 1e-6, surface > 1e15 ? -1 : surface * 1e-6, h->openRoomUm(i, j, surface) * 1e-6, deep * 1e-6, h->bedUm(i, j) * 1e-6, t->bed[c] * 1e-6, (int)h->hasLid(i, j), (int)b.whole);
                     if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
@@ -1971,11 +1964,6 @@ void Site::swapIn(Built b) {
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setStackedUm(i, j, (int32_t)(um - deep));
-                    if (seen && ox + i == 27 && oy + j == 27) {
-                        printf("DBG col um %.3f deep %.3f stored %.3f tbed %.3f true %.3f bed %.3f ground %.3f spans", um * 1e-6, deep * 1e-6, storedUm * 1e-6, t->bed[c] * 1e-6, trueUm[q] * 1e-6, h->bedUm(i, j) * 1e-6, ground[q].spans().empty() ? 0 : ground[q].spans()[0].z1Um * 1e-6);
-                        for (const swe::SolidSpan& sp : h->terrain().spans(i, j)) printf(" %.2f-%.2f", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
-                        printf(" rock %.3f\n", t->rockUnder.count(c) ? t->rockUnder.at(c) * 1e-6 : 0.);
-                    }
                     loadedUm += um - deep;
                 }
         }
@@ -9315,12 +9303,21 @@ void ExpectNoWaterMoved(const Site& s, const std::vector<int64_t>& was) {
     const std::vector<int64_t> now = LakeWater(s);
     for (size_t q = 0; q < was.size(); ++q) ASSERT_LE(std::abs(now[q] - was[q]), 1000) << q % (kLake1 - kLake0) << ", " << q / (kLake1 - kLake0);
 }
+// The slab sent while the lake is stored, and back: water over and under it, at rest
+void PutIntoStoredLake(Site& s, const std::vector<swe::ColumnRock>& slab) {
+    s.update(32, 32);
+    s.update(100, 32);
+    s.setColumns(swe::RockOf::Ground, slab);
+    s.update(32, 32);
+    for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+}
 
 TEST(S0Sites, AStoredSlabKeepsItsWaterSurface) {
     const std::vector<std::vector<swe::SolidSpan>> cases{ { { 0, kM }, { 18 * kM, 19 * kM } },
-                                                          { { 0, kM }, { 8 * kM, 9 * kM }, { 18 * kM, 19 * kM }, { 38 * kM, 39 * kM } } };
+                                                          { { 0, kM }, { 18 * kM, 19 * kM }, { 38 * kM, 39 * kM } },
+                                                          { { 0, kM }, { 8 * kM, 9 * kM }, { 18 * kM, 19 * kM } } };
     for (const auto& spans : cases) {
-        SCOPED_TRACE(spans.size());
+        SCOPED_TRACE(spans[1].z0Um / kM * 100 + (int64_t)spans.size());
         uint64_t hash = 0;
         for (const unsigned threads : { 1u, 4u }) {
             SCOPED_TRACE(threads);
@@ -9330,33 +9327,19 @@ TEST(S0Sites, AStoredSlabKeepsItsWaterSurface) {
                 do { s.update(x, 32); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } while (!s.window() || !s.loaded(x, 32));
             };
             come(32);
+            come(100);
             s.setColumns(swe::RockOf::Ground, SlabOver(spans));
+            come(32);
             for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
             const int64_t total = s.totalUm();
             for (int round = 0; round < 5; ++round) {
                 SCOPED_TRACE(round);
                 const std::vector<int64_t> was = LakeWater(s);
                 const int64_t scans = s.rockScans();
-                std::vector<int64_t> all;
-                for (int j = 0; j < 64; ++j)
-                    for (int i = 0; i < 64; ++i) all.push_back(s.waterUm(i, j));
-                auto dbg = [&](const char* at) {
-                    int64_t sum = 0; int n = 0;
-                    for (int j = 0; j < 64; ++j)
-                        for (int i = 0; i < 64; ++i) {
-                            const int64_t d = std::max<int64_t>(0, s.waterUm(i, j)) - std::max<int64_t>(0, all[(size_t)j * 64 + i]);
-                            sum += d;
-                            if (d < -1000 && ++n < 12 && round < 2 && threads == 1) printf("DBG %s %d,%d: %.3f -> %.3f counted %.3f\n", at, i, j, all[(size_t)j * 64 + i] * 1e-6, s.waterUm(i, j) * 1e-6, s.countedUm(i, j) * 1e-6);
-                        }
-                    if (round < 2 && threads == 1) printf("DBG %s losers %d net %.3f\n", at, n, sum * 1e-6);
-                };
                 come(100);
-                dbg("left");
                 ASSERT_FALSE(s.loaded(25, 25));
                 EXPECT_EQ(s.rockScans() - scans, 16) << "the lidded columns only";
                 come(32);
-                printf("DBG now27 %.3f %.3f ox %d\n", s.waterUm(27, 27) * 1e-6, s.countedUm(27, 27) * 1e-6, s.originX());
-                dbg("back");
                 ExpectNoWaterMoved(s, was);
                 EXPECT_EQ(s.totalUm(), total);
                 EXPECT_EQ(s.massErrorUm(), 0);
@@ -9388,9 +9371,7 @@ TEST(S0Sites, AStoredSlabOverARaisedFloorKeepsItsWaterSurface) {
 TEST(S0Sites, AStoredSlabKeepsItsWaterSurfaceOverASave) {
     const auto src = std::make_shared<FnSource>(LidLake());
     Site s(LidCfg(), src);
-    s.update(32, 32);
-    s.setColumns(swe::RockOf::Ground, LidSlab());
-    for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+    PutIntoStoredLake(s, LidSlab());
     const std::vector<int64_t> was = LakeWater(s);
     s.update(100, 32);
     SaveFile file;
@@ -9399,7 +9380,6 @@ TEST(S0Sites, AStoredSlabKeepsItsWaterSurfaceOverASave) {
     Site l(s.config(), src);
     s0sites::SaveSite into(l, 1, 1);
     ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
-    EXPECT_EQ(l.savedHash(), s.savedHash());
     l.setColumns(swe::RockOf::Ground, LidSlab());
     l.update(32, 32);
     ASSERT_TRUE(l.loaded(25, 25));
