@@ -117,6 +117,7 @@ enum class NetMsg : uint8_t {
     CaravanState = 82,  // server -> clients (#3781): the visiting caravan (visit active, end, stand, stock); at join and on every change
     ForgeAction = 83,   // client -> server (#1613): a stroke, the finish, the Quick forge switch or a Quick strike at an anvil; the host checks reach, claims and the hammer, and replays it
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
+    RockTugState = 85,  // host -> clients (#1279): every rock a rock tug holds (the whole set), on change, once a second and at join
     HitResult = 86,     // server -> the attacking client (#3391): what its own hit on a creature dealt, as the host resolved it
     VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85 is another open PR's)
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85 is another open PR's)
@@ -135,6 +136,7 @@ enum class NetMsg : uint8_t {
     Recruit = 104,       // client -> server (#5576): ask a waiting survivor to join; the host checks state, body and distance
     RecruitResult = 105, // server -> the asker (#5576): the line to show and where it was asked
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
+    LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -441,6 +443,11 @@ struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string r
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
 constexpr int kNetForgeCells = 96; // kForgeW * kForgeH (forge.h)
 struct MsgForgeAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t op = 0, stroke = 0; int8_t x = 0, y = 0, dx = 0, dy = 0; };
+// (#1279) Every rock the host's rock tugs hold (the whole set): a client releases any held rock not listed. pos and vel are
+// absolute (world m, m/s) at world time `worldTime`.
+constexpr size_t kNetRockTugMax = 256;
+struct NetTugRock { uint64_t id = 0; DVec3 pos{}; Vector3 vel{}; bool tethered = false; };
+struct MsgRockTugState { double worldTime = 0.0; std::vector<NetTugRock> rocks; };
 struct MsgForgeState {
     uint64_t body = 0; uint32_t plot = 0; int32_t part = -1;
     bool active = false, quick = false, finished = false;
@@ -490,6 +497,7 @@ struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false
     float knockX = 0.0f, knockY = 0.0f, knockZ = 0.0f; uint8_t hitFx = 0;
     uint8_t status = 0; // (#4021) the StatusKind the hit brings (damage.h); 0: none
     uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart; 0 not a shot
+    uint8_t stagger = 0; // (#5840) 1: this hit broke the victim's poise (host-set from DamageResult::staggered); 0: no stagger
 };
 // (#1343, #1364) What a client needs to see and hear creatures: shots launched (it flies them itself: start, velocity, kind: a
 // projectiles.txt row, 0 stone, 1 spear, 2 dart, then the players' shots since #1222), shots ended (hit or stopped), and creature
@@ -519,7 +527,12 @@ inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
 struct MsgFire { uint64_t body = 0; DVec3 pos{}; Vector3 dir{ 0, 0, 1 }; float draw = 0.0f; std::string item, data; };
 struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world seconds; id 0 none (events.h)
 
-struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; }; std::vector<Entry> players; }; // everyone online
+// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "", and so does
+// a build without GameNetworkingSockets (no networking, no roster).
+std::string PlayerPublicId(const std::string& uuid);
+struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
+// Fills one roster entry, deriving publicId from uuid via PlayerPublicId; the uuid itself is never copied into the entry.
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid);
 struct MsgLoadout { // session: 0 from a client
     uint32_t session = 0; std::string held; bool headlamp = false; uint8_t suitTier = 0;
     uint32_t suitColor = 0;          // 0xRRGGBB, picked when joining (#341); 0: the default suit
@@ -671,6 +684,8 @@ constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
 struct MsgBakeWant { uint64_t hash = 0; };
 struct MsgBakeData { uint64_t hash = 0, offset = 0, total = 0; std::vector<uint8_t> bytes; };
+// (#6727) A body's ley grid: strength in permille (0-1000) and how many anchor stones link on it.
+struct MsgLeyGrid { uint64_t body = 0; uint32_t permille = 0, anchorCount = 0; };
 
 void NetWrite(NetWriter& w, const MsgHello& m);
 void NetWrite(NetWriter& w, const MsgWelcome& m);
@@ -728,6 +743,8 @@ void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);
 bool NetRead(NetReader& r, MsgBakeData& m);
+void NetWrite(NetWriter& w, const MsgLeyGrid& m);
+bool NetRead(NetReader& r, MsgLeyGrid& m);
 void NetWrite(NetWriter& w, const MsgAnimals& m);
 bool NetRead(NetReader& r, MsgAnimals& m);
 void NetWrite(NetWriter& w, const MsgAnimalHit& m);
@@ -869,6 +886,8 @@ void NetWrite(NetWriter& w, const MsgRecruitResult& m);
 bool NetRead(NetReader& r, MsgRecruitResult& m);
 void NetWrite(NetWriter& w, const MsgHitResult& m);    // (#3391)
 bool NetRead(NetReader& r, MsgHitResult& m);
+void NetWrite(NetWriter& w, const MsgRockTugState& m); // (#1279)
+bool NetRead(NetReader& r, MsgRockTugState& m);
 void NetWrite(NetWriter& w, const MsgFlareThrow& m);   // (#2079)
 bool NetRead(NetReader& r, MsgFlareThrow& m);
 void NetWrite(NetWriter& w, const MsgFluidAction& m);

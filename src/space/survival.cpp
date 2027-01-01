@@ -253,7 +253,7 @@ bool Survival_SetBedFor(SurvivalState& survival, const Planetoid& body, const Pl
     survival.bedCell[0] = o.x; survival.bedCell[1] = o.y; survival.bedCell[2] = o.z;
     if (local) {
         GameUI_Toast(same ? "This is already your bed" : "Spawn set: you will wake at this bed");
-        if (!same) Audio_Play(Sfx::Pickup, 0.4f, 0.8f);
+        if (!same) Audio_Play(Sfx::BedSet, 0.4f, 0.8f);
     }
     return true;
 }
@@ -384,7 +384,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
     if (in.hit(Act::Headlamp)) {
         if (survival.power > 0.0f || (local && ship.piloted)) {
             survival.headlamp = !survival.headlamp;
-            if (local) Audio_Play(Sfx::Build, 0.25f, survival.headlamp ? 1.8f : 1.5f);
+            if (local) Audio_Play(Sfx::Headlamp, 0.25f, survival.headlamp ? 1.8f : 1.5f);
         } else if (local) GameUI_Toast(stats.powered ? "No suit power for the headlamp" : "The headlamp needs suit power: fit a battery pack (LV)");
     }
     if (survival.oxygen <= 0.0f) { survival.health -= survival.suffocationDamagePerSec * dt; survival.lastHarm = "suffocation"; }
@@ -921,7 +921,7 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         const int take = Survival_ReadNoteFor(id, inventory, Research_Team(ResearchTab_Team()));
         if (take <= 0) { GameUI_Toast("This note teaches no more: your team has all it can from it"); Audio_Play(Sfx::Error, 0.4f); return false; }
         GameUI_Toast(("Your notes on " + Research_Find(noteNode)->name + ": " + std::to_string(take) + " research unit" + (take == 1 ? "" : "s")).c_str());
-        Audio_Play(Sfx::Pickup, 0.5f, 0.9f);
+        Audio_Play(Sfx::NoteRead, 0.5f, 0.9f);
         return true;
     }
     if (id == "repair_kit") { // mends the most damaged part of the rocket in reach (rocket.h)
@@ -949,14 +949,14 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
         return false;
     }
     if (id == "oxygen_canister") {
-        if (survival.oxygen < 99.0f && inventory.remove("oxygen_canister", 1)) { survival.oxygen = std::min(100.0f, survival.oxygen + 50.0f); if (local) Audio_Play(Sfx::Pickup); return true; }
+        if (survival.oxygen < 99.0f && inventory.remove("oxygen_canister", 1)) { survival.oxygen = std::min(100.0f, survival.oxygen + 50.0f); if (local) Audio_Play(Sfx::ItemUse); return true; }
     } else if (id == "power_cell") {
         if (!stats.powered) { if (local) GameUI_Toast("A power cell needs a battery pack in the suit (#217)"); if (local) Audio_Play(Sfx::Error, 0.4f); return false; }
         // Don't waste a cell on a full store (ship while piloting, otherwise the suit).
         const bool full = survival.power >= 99.0f;
         if (!full && inventory.remove("power_cell", 1)) {
             survival.power = std::min(100.0f, survival.power + 50.0f);
-            if (local) Audio_Play(Sfx::Pickup);
+            if (local) Audio_Play(Sfx::ItemUse);
             return true;
         }
     }

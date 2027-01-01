@@ -45,6 +45,8 @@ namespace {
     Scene* gScene = nullptr;   // for loads (Station_Init)
     bool lastStationLoaded = false; // the last "station" line made a station (its "station_id" follows, #317)
 
+    std::string Station_Name(NetId id) { return "station-" + std::to_string(NetId_Value(id)); }
+
     double Mu(const Planetoid& b) { const double R = b.gravityRadius > 0.0f ? b.gravityRadius : b.radius * b.scale; return b.surfaceGravity * R * R; }
     DVec3 Cross(const DVec3& a, const DVec3& b) { return DVec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
     double Dot(const DVec3& a, const DVec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -193,8 +195,9 @@ Planetoid* Station_Create(Scene& world, Planetoid& parent, DVec3 pos, Vector3 ve
     s.mu = Mu(parent);
     s.rotation = EulerFromQuat(rot);
     if (!Elements(s, pos - parent.worldPos, DVec3(Vector3Subtract(vel, parent.linearVelocity)), WorldTime())) return nullptr;
-    auto body = std::make_unique<Planetoid>("station", pos, std::make_shared<EmptyField>(extent), extent);
-    body->netId = NetId_Allocate(NetKind::Station); // stable, saved (#317)
+    const NetId id = NetId_Allocate(NetKind::Station); // stable, saved (#317)
+    auto body = std::make_unique<Planetoid>(Station_Name(id), pos, std::make_shared<EmptyField>(extent), extent);
+    body->netId = id; // stable, saved (#317)
     body->freeFall = true; // (Plan 11 F5) a Fixed(station) frame falls with it
     body->parent = &world.rootObject;
     body->plots = std::make_unique<PlotSet>();
@@ -356,7 +359,7 @@ bool Station_LoadLine(const char* tok, FILE* f) {
     if (strcmp(tok, "station_id") == 0) { // the station loaded last (#317)
         unsigned long long id = 0;
         if (fscanf(f, " %llu", &id) == 1 && id != 0 && lastStationLoaded && !stations.empty())
-            if (Planetoid* b = Body(stations.back().body)) { b->netId = id; NetId_Note(id); }
+            if (Planetoid* b = Body(stations.back().body)) { b->netId = id; NetId_Note(id); b->name = Station_Name((NetId)id); }
         return true;
     }
     if (strcmp(tok, "station_reserve") == 0) { // (#1275) the station loaded last
@@ -386,8 +389,9 @@ bool Station_LoadLine(const char* tok, FILE* f) {
     s.rotation = { ex, ey, ez };
     s.reserve = Rocket_StationAirCapacity(); // (#1275) a save without a "station_reserve" line loads full
     if (!Elements(s, DVec3(rx, ry, rz), DVec3(vx, vy, vz), WorldTime())) return true;
-    auto body = std::make_unique<Planetoid>("station", par->worldPos + DVec3(rx, ry, rz), std::make_shared<EmptyField>(extent), extent);
-    body->netId = NetId_Allocate(NetKind::Station); // a save from before #317; its "station_id" line replaces it
+    const NetId id = NetId_Allocate(NetKind::Station); // a save from before #317; its "station_id" line replaces it
+    auto body = std::make_unique<Planetoid>(Station_Name(id), par->worldPos + DVec3(rx, ry, rz), std::make_shared<EmptyField>(extent), extent);
+    body->netId = id;
     body->freeFall = true; // (Plan 11 F5) a Fixed(station) frame falls with it
     body->parent = &world->rootObject;
     body->plots = std::move(plots);
@@ -404,6 +408,7 @@ void Station_Init(Scene* world) { gScene = world; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 #include "stationair.h"
 #include "dockaid.h"
 
@@ -671,6 +676,48 @@ TEST(DockAid, Misaligned) {
     EXPECT_NEAR(aid1.alignmentDeg, 90.0, 1e-9);
     DockAid aid2 = ComputeDockAid(DVec3(100.0, 0.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 0.0, 1.0));
     EXPECT_NEAR(aid2.alignmentDeg, 180.0, 1e-9);
+}
+
+TEST(StationName, DistinctAndKeptAcrossSaveAndLoad) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    auto parent = std::make_unique<Planetoid>("terra", DVec3(0, 0, 0), Vector3{0, 0, 0}, 1.0f, 42u, 1000.0f);
+    Planetoid* par = parent.get();
+    world.objects.push_back(std::move(parent));
+    Station_Init(&world);
+    const double mu = (double)par->surfaceGravity * (double)par->gravityRadius * (double)par->gravityRadius;
+    const Quaternion identity = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const double r = 20000.0; // m from the parent
+    const double v = std::sqrt(mu / r); // circular orbit
+    Planetoid* first = Station_Create(world, *par, DVec3(20000, 0, 0), Vector3{0, (float)v, 0}, identity, 10.0f);
+    Planetoid* second = Station_Create(world, *par, DVec3(0, 20000, 0), Vector3{-(float)v, 0, 0}, identity, 10.0f);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    const uint64_t firstId = first->netId, secondId = second->netId;
+    const std::string firstName = first->name, secondName = second->name;
+    EXPECT_NE(firstName, secondName);
+    EXPECT_NE(firstName, "station");
+    EXPECT_NE(secondName, "station");
+    EXPECT_EQ(firstName, "station-" + std::to_string(NetId_Value(firstId)));
+    EXPECT_EQ(secondName, "station-" + std::to_string(NetId_Value(secondId)));
+    FILE* f = tmpfile();
+    ASSERT_NE(f, nullptr);
+    Station_Save(f);
+    fflush(f);
+    Station_Reset();
+    rewind(f);
+    char tok[128] = {};
+    while (fscanf(f, " %127s", tok) == 1) Station_LoadLine(tok, f);
+    fclose(f);
+    EXPECT_EQ(Station_Count(), 2);
+    for (const auto& [id, want] : std::vector<std::pair<uint64_t, std::string>>{ { firstId, firstName }, { secondId, secondName } }) {
+        Planetoid* found = nullptr;
+        for (auto& o : world.objects) if (auto* p = dynamic_cast<Planetoid*>(o.get()); p && p->netId == id) found = p;
+        ASSERT_NE(found, nullptr) << "netId " << id;
+        EXPECT_EQ(found->name, want);
+    }
+    Station_Reset();
+    for (auto it = world.objects.begin(); it != world.objects.end(); ++it)
+        if (auto* p = dynamic_cast<Planetoid*>(it->get()); p && p->name == "terra") { world.objects.erase(it); break; }
 }
 
 TEST(DockAid, Tolerance) {

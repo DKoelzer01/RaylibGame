@@ -153,6 +153,12 @@ void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, 
     }
 }
 
+float Combat_WalkSpeedFactor(const SurvivalState& sv) {
+    float f = (Combat1_On() && !sv.dead) ? Status_SpeedFactor(sv.status) : 1.0f;
+    if (Combat3_On() && Poise_Staggered(sv.poise)) f *= PoiseTune::kPlayerStaggerSlow;
+    return f;
+}
+
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     SurvivalState& sv = s.survival;
     const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
@@ -173,13 +179,10 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
             sv.health -= dot;
             sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed"; // (#844 logs)
         }
-        s.player.statusSpeed = Status_SpeedFactor(sv.status);
-    } else s.player.statusSpeed = 1.0f;
-    // (#1217) Poise comes back after a rest; a stagger slows the walk.
-    if (Combat3_On()) {
-        Poise_Step(sv.poise, dt);
-        if (Poise_Staggered(sv.poise)) s.player.statusSpeed *= PoiseTune::kPlayerStaggerSlow;
     }
+    // (#1217) Poise comes back after a rest; a stagger slows the walk.
+    if (Combat3_On()) Poise_Step(sv.poise, dt);
+    s.player.statusSpeed = Combat_WalkSpeedFactor(sv);
     Combat_MoveStepFor(sv, s.player, s.skills, s.inventory.offHand().id, dt, in);
     PickUpGraves(s);
 }
@@ -322,7 +325,7 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
-    if (r.dealt > 0.0f && e.kind != DamageKind::Other) sv.armourBroke |= Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -414,17 +417,71 @@ bool Combat_OnDeathFor(Inventory& inv, ToolWearState* wear, const Player& p, con
     }
     // Peaceful and normal: each tool wears by a tenth of its life (never past breaking); on normal each resource stack
     // also loses a tenth, rounded down to whole units.
+    // Open packs (replicating Inventory::openPacks from public state) join the resource loss on normal: the tenth is
+    // taken from the combined total per kind, inventory first, and the pack item itself is never removed.
+    uint32_t open[kActivePacks] = {};
+    int openCount = 0, backpacks = 0, pouches = 0;
+    if (inv.packs) {
+        for (const InvSlot& s : cells) {
+            if (openCount == kActivePacks) break;
+            if (s.empty() || !s.hasData()) continue;
+            const uint32_t num = Pack_Number(s.data);
+            const auto it = num ? inv.packs->packs.find(num) : inv.packs->packs.end();
+            if (it == inv.packs->packs.end() || std::find(open, open + openCount, num) != open + openCount) continue;
+            int& used = it->second.tier > 0 ? backpacks : pouches;
+            if (used >= (it->second.tier > 0 ? kActiveBackpacks : kActivePouches)) continue;
+            ++used; open[openCount++] = num;
+        }
+    }
     int lost = 0;
     for (int i = 0; i < Inventory::kCells; ++i) {
         InvSlot& c = cells[i];
         if (c.empty()) continue;
-        const ItemKind k = KindOf(c.id);
-        if (k == ItemKind::Tool) {
+        if (KindOf(c.id) == ItemKind::Tool) {
             const int max = ToolDurability(ToolOf(c.id));
             if (max > 0 && wear) { int& u = wear->used[c.id]; u = std::min(u + max / 10, max - 1); }
-        } else if (k == ItemKind::Resource && worldDifficulty != 0) {
-            const int64_t units = (int64_t)(c.amount() * 0.1);
-            if (units > 0) { c.centi -= units * 100; lost += (int)units; }
+        }
+    }
+    if (openCount == 0 || worldDifficulty == 0) {
+        // No open packs (or peaceful): the per-cell loss exactly as before.
+        if (worldDifficulty != 0) for (int i = 0; i < Inventory::kCells; ++i) {
+            InvSlot& c = cells[i];
+            if (c.empty()) continue;
+            if (KindOf(c.id) == ItemKind::Resource) {
+                const int64_t units = (int64_t)(c.amount() * 0.1);
+                if (units > 0) { c.centi -= units * 100; lost += (int)units; }
+            }
+        }
+    } else {
+        // Distinct Resource ids in first-seen order: inventory ascending, then packs in collected order, cells ascending.
+        std::vector<std::string> ids;
+        auto note = [&](const std::string& id) {
+            if (!id.empty() && KindOf(id) == ItemKind::Resource && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+        };
+        for (const InvSlot& c : cells) if (!c.empty() && !c.hasData()) note(c.id); // a pack record is a handle, not a stack
+        for (int k = 0; k < openCount; ++k) for (const PackCell& c : inv.packs->packs.at(open[k]).cells) if (!c.id.empty()) note(c.id);
+        for (const std::string& id : ids) {
+            int64_t total = 0;
+            for (const InvSlot& c : cells) if (c.id == id && !c.hasData()) total += c.centi;
+            for (int k = 0; k < openCount; ++k) for (const PackCell& c : inv.packs->packs.at(open[k]).cells) if (c.id == id) total += c.centi;
+            const int64_t units = total / 1000; // a tenth of centi, floored to whole units (100 centi each)
+            if (units <= 0) continue;
+            int64_t take = units * 100;
+            lost += (int)units;
+            for (InvSlot& c : cells) { // inventory ascending first
+                if (take <= 0) break;
+                if (c.id != id || c.hasData()) continue;
+                const int64_t d = std::min(take, c.centi); c.centi -= d; take -= d;
+                if (c.centi <= 0) c = InvSlot{};
+            }
+            for (int k = 0; k < openCount && take > 0; ++k) { // then packs in collected order, cells ascending
+                for (PackCell& c : inv.packs->packs.at(open[k]).cells) {
+                    if (take <= 0) break;
+                    if (c.id != id) continue;
+                    const int64_t d = std::min(take, c.centi); c.centi -= d; take -= d;
+                    if (c.centi <= 0) c = PackCell{};
+                }
+            }
         }
     }
     if (local) GameUI_Toast(lost > 0 ? TextFormat("You lost %d items and your tools took wear", lost) : "Your tools took wear");
@@ -1725,6 +1782,17 @@ TEST(Combat, ParryTowerBlockedOnly) { // the tower's window is 0 (data file): no
     gSimTick = saved;
 }
 
+TEST(Combat, WalkSpeedFactorStagger) {
+    ASSERT_TRUE(Combat1_On());
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv;
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), 1.0f);
+    sv.poise.stagger = 0.5f;
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    sv.status.chill = 1.0f;
+    EXPECT_NEAR(Combat_WalkSpeedFactor(sv), 0.7f * PoiseTune::kPlayerStaggerSlow, 1e-6f);
+}
+
 TEST(Combat, DefenceMoveStep) {
     SkillState sk;
     Player p;
@@ -1920,14 +1988,12 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
     DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
     const DamageResult r = Combat_DamageFor(sv, p, e);
     EXPECT_LT(r.dealt, 10.0f);
-    EXPECT_TRUE(sv.armourBroke); // (#3668)
-    sv.armourBroke = false;
     for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken());
     sv.health = 100.0f;
     Combat_RefreshArmour(sv, 0.0f);
     const DamageResult r2 = Combat_DamageFor(sv, p, e);
     EXPECT_NEAR(r2.dealt, 10.0f, 0.01f);
-    EXPECT_FALSE(sv.armourBroke) << "already broken: nothing new to send";
+    for (int i = 0; i < kArmourSlots; ++i) EXPECT_TRUE(ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken()) << "already broken: stays worn, protects nothing";
 }
 
 // (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.
@@ -2025,6 +2091,85 @@ TEST(Combat, PacksAreNotStolenAndGoWithADecayedGrave) {
     EXPECT_EQ(Packs_Host().packs.count(pk), 0u);
     Packs_Host() = PackTable{};
     Combat_Reset();
+}
+
+TEST(Combat, DeathTakesTenthFromPackOnly) {
+    UnitTest::EnsureItemDB();
+    const int saved = worldDifficulty; worldDifficulty = 1;
+    PackTable table; Inventory inv; inv.packs = &table;
+    const uint32_t n = table.create(0);
+    InvSlot& pouch = inv.grid()[Inventory::kGrid];
+    pouch = InvSlot{ "stone", 100 }; pouch.data = ItemData::SetInt("", "pk", (int)n);
+    table.packs[n].cells[0] = { "stone", 25000, -1 };
+    Player p;
+    EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
+    EXPECT_EQ(table.packs[n].cells[0].centi, 22500);
+    EXPECT_FALSE(pouch.empty()); EXPECT_EQ(pouch.data, ItemData::SetInt("", "pk", (int)n));
+    worldDifficulty = saved;
+}
+
+TEST(Combat, DeathWithoutPackStillTakesTenth) {
+    UnitTest::EnsureItemDB();
+    const int saved = worldDifficulty; worldDifficulty = 1;
+    Inventory inv; inv.add("stone", 250);
+    Player p;
+    EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
+    EXPECT_EQ(inv.count("stone"), 225);
+    worldDifficulty = saved;
+}
+
+TEST(Combat, DeathSplitStackTakesTenthOfCombined) {
+    UnitTest::EnsureItemDB();
+    const int saved = worldDifficulty; worldDifficulty = 1;
+    PackTable table; Inventory inv; inv.packs = &table;
+    const uint32_t n = table.create(0);
+    InvSlot& pouch = inv.grid()[Inventory::kGrid];
+    pouch = InvSlot{ "stone", 100 }; pouch.data = ItemData::SetInt("", "pk", (int)n);
+    inv.add("stone", 100);
+    table.packs[n].cells[0] = { "stone", 15000, -1 };
+    Player p;
+    EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
+    int64_t plain = 0; for (const InvSlot& s : inv.grid()) if (s.id == "stone" && !s.hasData()) plain += s.centi;
+    EXPECT_EQ(plain, 7500); // 100 + 150 combined, tenth (25) taken from inventory first
+    EXPECT_EQ(table.packs[n].cells[0].centi, 15000);
+    EXPECT_FALSE(pouch.empty());
+    worldDifficulty = saved;
+}
+
+TEST(Combat, DeathGraveKeepsPackContentsWhole) {
+    UnitTest::EnsureItemDB();
+    Combat_Reset();
+    const int saved = worldDifficulty; worldDifficulty = 1;
+    PackTable table; Inventory inv; inv.packs = &table;
+    const uint32_t n = table.create(0);
+    InvSlot& pouch = inv.grid()[Inventory::kGrid];
+    pouch = InvSlot{ "stone", 100 }; pouch.data = ItemData::SetInt("", "pk", (int)n);
+    table.packs[n].cells[0] = { "stone", 25000, -1 };
+    Planetoid body("terra", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 7u, 20.0f);
+    Player p; p.nearest = &body; p.position = DVec3{0,60000,0};
+    EXPECT_TRUE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Grave, false));
+    EXPECT_EQ(table.packs.count(n), 1u);
+    EXPECT_EQ(table.packs[n].cells[0].centi, 25000);
+    Combat_Reset();
+    worldDifficulty = saved;
+}
+
+TEST(Combat, DeathPeacefulKeepsPackStacks) {
+    UnitTest::EnsureItemDB();
+    const int saved = worldDifficulty; worldDifficulty = 0;
+    PackTable table; Inventory inv; inv.packs = &table;
+    const uint32_t n = table.create(0);
+    InvSlot& pouch = inv.grid()[Inventory::kGrid];
+    pouch = InvSlot{ "stone", 100 }; pouch.data = ItemData::SetInt("", "pk", (int)n);
+    inv.add("stone", 100);
+    table.packs[n].cells[0] = { "stone", 25000, -1 };
+    Player p;
+    EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
+    int64_t plain = 0; for (const InvSlot& s : inv.grid()) if (s.id == "stone" && !s.hasData()) plain += s.centi;
+    EXPECT_EQ(plain, 10000);
+    EXPECT_EQ(table.packs[n].cells[0].centi, 25000);
+    EXPECT_FALSE(pouch.empty());
+    worldDifficulty = saved;
 }
 
 // (#3553) The time since the save does not count against a grave's owner.

@@ -102,7 +102,7 @@ bool SpExteriorBU(const StructPlan& p, const SpMass& m, const SpLayout& L, size_
 } // namespace
 
 bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L,
-                             const std::vector<SpDoor>& doors, SpBuilt& out) {
+                             const std::vector<SpDoor>& doors, SpBuilt& out, const SiteBrief* brief) {
     const BuildingStyle* st = StructStyle_Get(p.culture);
     if (st == nullptr) return false;
     auto add = [&out](Part part, SpRole role) {
@@ -276,6 +276,11 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
     const uint8_t winM = (uint8_t)std::max(0, BuildMaterialForItem(st->windowFrame.c_str()));
     const int bw = std::max(1, (st->windowW + u - 1) / u);
     const int sb = std::max(bw + 1, st->windowSpacing / u);
+    int winSpacing = sb; // brief.windows rescales the spacing only; empty keeps the style spacing
+    if (brief != nullptr) {
+        if (brief->windows == "low") winSpacing = sb * 2;
+        else if (brief->windows == "high") winSpacing = std::max(bw + 1, sb / 2);
+    }
     const int dl = std::min(levels - 1, (st->doorH + u - 1) / u); // reused by C20
     const int gw = std::max(1, (st->doorW + u - 1) / u);          // reused by C20
     const std::set<std::array<int, 3>> doorBus = SpDoorGapBUs(p, L, doors, gw);
@@ -295,7 +300,7 @@ bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayou
                 const int fixed = lineX ? (s == 0 ? R.y : R.y + R.h - 1) : (s == 2 ? R.x : R.x + R.w - 1);
                 const int o = lineX ? oX : oZ;
                 for (int t = 0; t + bw <= len; ++t) {
-                    if (t % sb != sb / 2) continue;
+                    if (t % winSpacing != winSpacing / 2) continue;
                     bool ok = true;
                     for (int u = 0; u < bw && ok; ++u) {
                         const int bx = lineX ? R.x + t + u : fixed;
@@ -701,9 +706,10 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     if (!StructPlan_Parse(text, p, err)) { issues.push_back({ "V2", err }); return false; }
     const SpMass m = StructPlan_Mass(p, seed);
     const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+    out.culture = brief.culture; out.sizeClass = brief.size;
     std::vector<SpDoor> doors;
     StructPlan_DoorsV2(p, m, L, doors, issues);
-    const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out);
+    const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out, &brief);
     if (ok) {
         StructPlan_PropsV2(p, L, seed, brief, out); // (#3244 E11 C30) the room props on the built shell
         if (const BuildingStyle* rst = StructStyle_Get(p.culture)) StructPlan_ReliefV2(p, m, *rst, brief, out);
@@ -1745,5 +1751,46 @@ TEST(StructShell, ColonyStyleIsGridOne) {
     std::string err;
     ASSERT_TRUE(StructPlan_Parse(StructPlan_RuleWriteV2(brief, 1), p, err)) << err;
     EXPECT_EQ(SpUnit(p), 1);
+}
+TEST(StructShell, BriefWindowsDensity) {
+    auto countWindows = [](const std::string& windows, unsigned seed) {
+        SiteBrief brief;
+        brief.building = "hall"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+        brief.windows = windows;
+        SpBuilt out; std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) return -1;
+        int n = 0;
+        for (SpRole r : out.roles) if (r == SpRole::Window) ++n;
+        return n;
+    };
+    for (unsigned seed = 0; seed < 10; ++seed) {
+        const int emptyCount = countWindows("", seed);
+        if (emptyCount <= 0) continue;
+        const int lowCount = countWindows("low", seed);
+        const int highCount = countWindows("high", seed);
+        EXPECT_GE(emptyCount, lowCount) << "seed " << seed;
+        EXPECT_GE(highCount, emptyCount) << "seed " << seed;
+        EXPECT_GT(highCount, lowCount) << "seed " << seed;
+        return;
+    }
+    FAIL() << "no seed 0..9 with windows for empty brief";
+}
+TEST(StructShell, BriefDecorLowSkipsDecor) {
+    auto decorCount = [](const std::string& decor, unsigned seed) {
+        SiteBrief brief;
+        brief.building = "hall"; brief.culture = "medieval"; brief.size = "small"; brief.storeys = 1;
+        brief.decor = decor;
+        SpBuilt out; std::vector<SpIssue> issues;
+        if (!StructPlan_BuildV2(brief, seed, out, issues)) return -1;
+        int n = 0;
+        for (const Part& part : out.parts) if (part.type == PartType::Decor || part.type == PartType::DecorTall) ++n;
+        return n;
+    };
+    bool medHasDecor = false;
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        EXPECT_EQ(decorCount("low", seed), 0) << "seed " << seed;
+        if (decorCount("med", seed) > 0) medHasDecor = true;
+    }
+    EXPECT_TRUE(medHasDecor);
 }
 #endif // RAYLIBGAME_UNIT_TESTS

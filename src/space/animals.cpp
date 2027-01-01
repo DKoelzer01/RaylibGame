@@ -1405,7 +1405,7 @@ bool Animals_Feed(int i) {
         if (inventory.count(food) > 0 && inventory.remove(food, 1)) {
             if (FeedAnimal(a, WorldTime(), SkillStat("breed_speed")) && gSkillEvent) gSkillEvent("animal_feed", 1.0, Vector3{}); // (#3361)
             QuestBook_Count("feed");
-            Audio_Play(Sfx::Pickup, 0.4f, 1.3f);
+            Audio_Play(Sfx::AnimalFeed, 0.4f, 1.3f);
             return true;
         }
     std::string want;
@@ -4284,6 +4284,37 @@ TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged sp
     EXPECT_TRUE(Poise_Staggered(animals[0].poise));
     ASSERT_TRUE(Animals_StaggerNet(8802, 2.0f));
     EXPECT_TRUE(Poise_Staggered(animals[1].poise));
+    animals.clear();
+}
+TEST(AnimalRemoteStrike, NoteRemoteStrikeRecordsBiteAndLeech) { // (#3685) a held strike, judged: bite memory and Vampiric leech
+    LoadSpecies();
+    int si = -1; // a species with a creature spec and moves (so Move_NoteBite runs)
+    for (int k = 0; k < (int)species.size(); ++k) { const CreatureSpec* cs = Creature_Spec(species[k].id); if (cs && Creature_HasMoves(*cs)) { si = k; break; } }
+    ASSERT_GE(si, 0) << "no species with moves";
+    int vamp = 0; // the vampiric elite id, by key, not by position
+    for (int id = 1; id <= Elites_Count(); ++id) if (Elites_Mod(id) && Elites_Mod(id)->key == "vampiric") vamp = id;
+    ASSERT_NE(vamp, 0) << "no vampiric elite";
+    animals.clear();
+    Animal a; a.species = si; a.netId = 8902; a.health = species[si].health * 0.5f; a.elite = (uint8_t)vamp;
+    animals.push_back(a);
+    RemoteHit rh; rh.known = true; rh.dealt = 8.0f; // 8 of 10 raw got through
+    const float before = animals[0].health;
+    Animals_NoteRemoteStrike(8902, rh, 10.0f);
+    EXPECT_NEAR(animals[0].brain.mem.efficacy, 0.92f, 1e-4f) << "efficacy = 0.6*1 + 0.4*(8/10)";
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.defN, 1.0f);
+    EXPECT_GT(animals[0].health, before) << "Vampiric leech heals half of what it dealt";
+    EXPECT_LE(animals[0].health, species[si].health);
+    EXPECT_GT(animals[0].leeched, 0.0f);
+    RemoteHit parried; parried.known = true; parried.parried = true; parried.dealt = 0.0f;
+    const float eff = animals[0].brain.mem.efficacy, hp = animals[0].health;
+    Animals_NoteRemoteStrike(8902, parried, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff) << "a parried strike notes no hit";
+    EXPECT_NEAR(animals[0].brain.mem.avoided, 0.4f, 1e-4f);
+    EXPECT_FLOAT_EQ(animals[0].health, hp) << "nothing dealt: no leech";
+    RemoteHit unknown; // not known yet: no-op
+    Animals_NoteRemoteStrike(8902, unknown, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff);
+    Animals_NoteRemoteStrike(0x7FFF000000000000ull, rh, 10.0f); // unknown animal: no-op, no crash
     animals.clear();
 }
 TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)

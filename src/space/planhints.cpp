@@ -191,23 +191,73 @@ PlanHintsReply Plan_RequestHintsBlocking(const PlanCtx& ctx, const std::string& 
     return reply;
 }
 
+namespace {
+bool InList(const std::vector<std::string>& v, const std::string& w) {
+    return std::find(v.begin(), v.end(), w) != v.end();
+}
+bool RoofValidForBrief(const SiteBrief& brief, const std::string& roof) {
+    const BuildingStyle* style = StructStyle_Get(brief.culture);
+    if (!style) return InList(Ai_PlanV2Allowed("roof"), roof);  // no style: v2 roof vocabulary
+    for (const auto& r : style->roofs) if (r.first == roof) return true;  // culture roof firsts only
+    return false;
+}
+}  // namespace
+
 void Plan_ApplyHintsToBrief(SiteBrief& brief, const PlanHints& hints) {
-    if (!hints.purpose.empty()) brief.purpose = hints.purpose;
-    if (!hints.size.empty()) brief.size = hints.size;
-    if (!hints.era.empty()) brief.era = hints.era;
-    if (!hints.building.empty()) brief.building = hints.building;
-    if (!hints.roof.empty()) brief.roof = hints.roof;
-    if (!hints.windows.empty()) brief.windows = hints.windows;
-    if (!hints.decor.empty()) brief.decor = hints.decor;
-    if (hints.storeys != 0) brief.storeys = hints.storeys;
-    if (hints.wear10 >= 0) brief.wear = static_cast<float>(hints.wear10) / 10.f;  // 0..9 -> 0.0..0.9
-    if (hints.budget != 0 && hints.budget < brief.partBudget) brief.partBudget = hints.budget;  // budget only lowers
-    for (const auto& f : hints.facts) {
-        const std::string key = "@" + f.first;  // hint slot has no @, SiteBrief fact slot has it
-        bool replaced = false;
-        for (auto& e : brief.facts) if (e.first == key) { e.second = f.second; replaced = true; break; }
-        if (!replaced) brief.facts.emplace_back(key, f.second);
+    // Fill-only: set brief fields are the brief's; hints may only fill empty roof/windows/decor.
+    if (brief.roof.empty() && !hints.roof.empty() && RoofValidForBrief(brief, hints.roof)) brief.roof = hints.roof;
+    if (brief.windows.empty() && !hints.windows.empty() && InList(Ai_PlanV2Allowed("windows"), hints.windows))
+        brief.windows = hints.windows;
+    if (brief.decor.empty() && !hints.decor.empty() && InList(Ai_PlanV2Allowed("decor"), hints.decor))
+        brief.decor = hints.decor;
+}
+
+PlanCtx Plan_ProductionCtx(const SiteBrief& brief) {
+    PlanCtx ctx;
+    ctx.sizes = {"tiny", "small", "medium", "large"};
+    ctx.eras = {"A", "B", "C"};
+    ctx.buildings = {"cottage", "hall", "hab", "depot", "temple", "workshop"};
+    ctx.windows = Ai_PlanV2Allowed("windows");
+    ctx.decor = Ai_PlanV2Allowed("decor");
+    ctx.purposes = brief.purpose.empty() ? std::vector<std::string>{"farm"} : std::vector<std::string>{brief.purpose};
+    if (const BuildingStyle* style = StructStyle_Get(brief.culture)) {
+        for (const auto& r : style->roofs) ctx.roofs.push_back(r.first);  // culture roof firsts, in style order
     }
+    if (ctx.roofs.empty()) ctx.roofs = Ai_PlanV2Allowed("roof");  // unknown culture or no roofs: v2 vocabulary
+    if (const StructKind* kind = StructKind_Get(brief.building)) ctx.maxStoreys = kind->storeysMax;
+    else ctx.maxStoreys = 3;
+    ctx.sizeBudget = brief.partBudget > 0 ? brief.partBudget : 500;
+    return ctx;  // slots stay empty: production hints never carry fact slots
+}
+
+unsigned Plan_SeedFromSite(long long x, long long y) {
+    uint32_t h = 2166136261u;
+    for (long long v : {x, y})  // FNV-1a over the 8 bytes of each int64, little-endian
+        for (int i = 0; i < 8; ++i) {
+            h ^= static_cast<unsigned char>((static_cast<uint64_t>(v) >> (8 * i)) & 0xffu);
+            h *= 16777619u;
+        }
+    return h ? h : 1u;
+}
+
+bool Plan_StartHintsForBrief(PlanHintsJob& job, SiteBrief& brief, unsigned siteSeed) {
+    if (job.state == PlanHintsState::Waiting) return false;  // change nothing
+    if (!Plan_LlmEnabled()) return false;  // brief unchanged, do not start
+    const PlanCtx ctx = Plan_ProductionCtx(brief);
+    const std::string size = InList(ctx.sizes, brief.size) ? brief.size : "small";
+    const std::string purpose = brief.purpose.empty() ? "farm" : brief.purpose;
+    if (!Plan_HintsStart(job, ctx, size, purpose, siteSeed)) {
+        Plan_ApplyHintsToBrief(brief, job.reply.hints);  // build failure: seeded fallback is the only reply
+        return false;
+    }
+    return true;  // Waiting: apply nothing until Plan_PollHintsForBrief settles
+}
+
+bool Plan_PollHintsForBrief(PlanHintsJob& job, SiteBrief& brief) {
+    const PlanHintsPoll poll = Plan_HintsPoll(job);
+    if (poll == PlanHintsPoll::NotReady) return false;
+    Plan_ApplyHintsToBrief(brief, job.reply.hints);  // Ready or Failed (fallback): same merge
+    return true;
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -886,5 +936,128 @@ TEST(PlanRequest, FallbackHighBitsVaryBySeed) {
         if (std::find(seen.begin(), seen.end(), key) == seen.end()) seen.push_back(key);
     }
     EXPECT_GT(seen.size(), 1u);
+}
+namespace {
+SiteBrief CottageBrief() {
+    SiteBrief b;
+    b.kind = "ruin"; b.culture = "medieval"; b.era = "A"; b.purpose = "farm"; b.builder = "guild";
+    b.age = "old"; b.biome = "steppe"; b.building = "cottage"; b.size = "small";
+    b.roof = ""; b.windows = ""; b.decor = "";
+    b.partBudget = 160; b.storeys = 1; b.wear = 0.0f;
+    b.facts = { { "@owner", "nobody" } };
+    return b;
+}
+void ExpectCottageUnchangedExceptSurface(const SiteBrief& b, const SiteBrief& orig) {
+    EXPECT_EQ(b.kind, orig.kind); EXPECT_EQ(b.culture, orig.culture); EXPECT_EQ(b.era, orig.era);
+    EXPECT_EQ(b.purpose, orig.purpose); EXPECT_EQ(b.builder, orig.builder); EXPECT_EQ(b.age, orig.age);
+    EXPECT_EQ(b.biome, orig.biome); EXPECT_EQ(b.building, "cottage"); EXPECT_EQ(b.size, orig.size);
+    EXPECT_EQ(b.storeys, orig.storeys); EXPECT_FLOAT_EQ(b.wear, orig.wear);
+    EXPECT_EQ(b.partBudget, orig.partBudget); EXPECT_EQ(b.facts, orig.facts);
+}
+bool PollBriefUntilSettled(PlanHintsJob& job, SiteBrief& brief) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(6.0);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (Plan_PollHintsForBrief(job, brief)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+}  // namespace
+TEST(PlanRequest, ProductionCtxFromBrief) {
+    SiteBrief b = CottageBrief();
+    b.purpose = ""; b.partBudget = 0;  // spec input: partBudget 0 -> default 500
+    const PlanCtx ctx = Plan_ProductionCtx(b);
+    EXPECT_NE(std::find(ctx.roofs.begin(), ctx.roofs.end(), "gable"), ctx.roofs.end());
+    EXPECT_EQ(std::find(ctx.roofs.begin(), ctx.roofs.end(), "dome"), ctx.roofs.end());
+    EXPECT_EQ(ctx.windows, (std::vector<std::string>{"low", "med", "high"}));
+    const StructKind* kind = StructKind_Get("cottage");
+    ASSERT_NE(kind, nullptr);
+    EXPECT_EQ(ctx.maxStoreys, kind->storeysMax);
+    EXPECT_EQ(ctx.sizeBudget, 500);  // partBudget 0 -> default 500
+    EXPECT_EQ(ctx.purposes, (std::vector<std::string>{"farm"}));
+    EXPECT_TRUE(ctx.slots.empty());
+}
+TEST(PlanRequest, CottageStaysCottageAllCases) {
+    {  // (a) flag unset: Start false, brief equal to copy
+        const PlanHintsEnvGuard guard;
+        SiteBrief b = CottageBrief(); const SiteBrief copy = b;
+        PlanHintsJob job;
+        EXPECT_FALSE(Plan_StartHintsForBrief(job, b));
+        EXPECT_EQ(b.kind, copy.kind); EXPECT_EQ(b.culture, copy.culture); EXPECT_EQ(b.era, copy.era);
+        EXPECT_EQ(b.purpose, copy.purpose); EXPECT_EQ(b.builder, copy.builder); EXPECT_EQ(b.age, copy.age);
+        EXPECT_EQ(b.biome, copy.biome); EXPECT_EQ(b.building, copy.building); EXPECT_EQ(b.size, copy.size);
+        EXPECT_EQ(b.roof, copy.roof); EXPECT_EQ(b.windows, copy.windows); EXPECT_EQ(b.decor, copy.decor);
+        EXPECT_EQ(b.storeys, copy.storeys); EXPECT_FLOAT_EQ(b.wear, copy.wear);
+        EXPECT_EQ(b.partBudget, copy.partBudget); EXPECT_EQ(b.facts, copy.facts);
+    }
+#ifdef _WIN32
+    const std::string slowCmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+    const std::string replyCmd = "echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize large\\nstoreys 3\\nera B\\nwear 5\\nbudget 400\\nbuilding temple\\nroof gable\\nwindows high\\ndecor low\\n\"}";
+    const std::string garbageCmd = "echo {\"content\":\"garbage\\n\"}";
+#else
+    const std::string slowCmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+    const std::string replyCmd = "printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize large\\nstoreys 3\\nera B\\nwear 5\\nbudget 400\\nbuilding temple\\nroof gable\\nwindows high\\ndecor low\\n\"}'";
+    const std::string garbageCmd = "printf '%s' '{\"content\":\"garbage\\n\"}'";
+#endif
+    {  // (b) on, sleep-1 dev backend, deadline 0.2: poll until Failed, only empty surface may fill
+        const PlanHintsEnvGuard guard;
+        SetDevBackend(slowCmd);
+        Plan_HintsDeadlineSecForTests(0.2);
+        SiteBrief b = CottageBrief(); const SiteBrief orig = b;
+        PlanHintsJob job;
+        ASSERT_TRUE(Plan_StartHintsForBrief(job, b));
+        Plan_HintsDeadlineSecForTests(10.0);
+        EXPECT_TRUE(PollBriefUntilSettled(job, b));
+        EXPECT_EQ(job.reply.usedFallback, true);
+        ExpectCottageUnchangedExceptSurface(b, orig);
+    }
+    {  // (c) on, dev reply: surface filled, identity untouched
+        const PlanHintsEnvGuard guard;
+        SetDevBackend(replyCmd);
+        SiteBrief b = CottageBrief(); const SiteBrief orig = b;
+        PlanHintsJob job;
+        ASSERT_TRUE(Plan_StartHintsForBrief(job, b));
+        EXPECT_TRUE(PollBriefUntilSettled(job, b));
+        EXPECT_FALSE(job.reply.usedFallback);
+        EXPECT_EQ(b.roof, "gable"); EXPECT_EQ(b.windows, "high"); EXPECT_EQ(b.decor, "low");
+        ExpectCottageUnchangedExceptSurface(b, orig);
+    }
+    {  // (d) on, garbage: Failed, fallback merge only
+        const PlanHintsEnvGuard guard;
+        SetDevBackend(garbageCmd);
+        SiteBrief b = CottageBrief(); const SiteBrief orig = b;
+        PlanHintsJob job;
+        ASSERT_TRUE(Plan_StartHintsForBrief(job, b));
+        EXPECT_TRUE(PollBriefUntilSettled(job, b));
+        EXPECT_TRUE(job.reply.usedFallback);
+        ExpectCottageUnchangedExceptSurface(b, orig);
+    }
+}
+TEST(PlanRequest, SiteSeededOrderIndependent) {
+    EXPECT_NE(Plan_SeedFromSite(10, 20), 0u);
+    EXPECT_EQ(Plan_SeedFromSite(10, 20), Plan_SeedFromSite(10, 20));
+    EXPECT_EQ(Plan_SeedFromSite(30, 40), Plan_SeedFromSite(30, 40));
+    EXPECT_NE(Plan_SeedFromSite(10, 20), Plan_SeedFromSite(30, 40));
+#ifdef _WIN32
+    const std::string slowCmd = "ping -n 2 127.0.0.1 >nul & echo {\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}";
+#else
+    const std::string slowCmd = "sleep 1; printf '%s' '{\"content\":\"plan v1 building surface\\nintent farm\\nsize small\\nstoreys 2\\nera A\\nwear 5\\nbudget 400\\nbuilding mill\\n\"}'";
+#endif
+    auto runOne = [&](long long x, long long y) -> SiteBrief {
+        const PlanHintsEnvGuard guard;
+        SetDevBackend(slowCmd);
+        Plan_HintsDeadlineSecForTests(0.2);
+        SiteBrief b = CottageBrief();
+        PlanHintsJob job;
+        if (!Plan_StartHintsForBrief(job, b, Plan_SeedFromSite(x, y))) return SiteBrief{};
+        Plan_HintsDeadlineSecForTests(10.0);
+        if (!PollBriefUntilSettled(job, b)) return SiteBrief{};
+        if (!job.reply.usedFallback) return SiteBrief{};
+        return b;
+    };
+    const SiteBrief abA = runOne(10, 20); const SiteBrief abB = runOne(30, 40);
+    const SiteBrief baB = runOne(30, 40); const SiteBrief baA = runOne(10, 20);
+    EXPECT_EQ(abA.roof, baA.roof); EXPECT_EQ(abA.windows, baA.windows); EXPECT_EQ(abA.decor, baA.decor);
+    EXPECT_EQ(abB.roof, baB.roof); EXPECT_EQ(abB.windows, baB.windows); EXPECT_EQ(abB.decor, baB.decor);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
