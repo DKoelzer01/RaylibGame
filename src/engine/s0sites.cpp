@@ -1931,11 +1931,12 @@ void Site::swapIn(Built b) {
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
                     // (#6562) what the column has no room for, over its lid neither, goes to the water round it. (#6588) Over
-                    // a lid that was sent, only up to the surface it had without the rock; stored water may stand there
-                    // already: to the cap. A generated roof is as its water found it
-                    const int64_t surface = !edits.has(ox + i, oy + j) ? INT64_MAX
-                                            : seen                     ? h->bedUm(i, j) + cfg.capUm
-                                                                       : trueUm[q] + um;
+                    // a lid only up to the surface it had without the rock, on the first visit to a column whose rock was
+                    // sent (a generated roof is as its water found it); stored water may stand there already: to the cap,
+                    // whether the rock has been sent again or not
+                    const int64_t surface = seen                      ? h->bedUm(i, j) + cfg.capUm
+                                            : edits.has(ox + i, oy + j) ? trueUm[q] + um
+                                                                        : INT64_MAX;
                     if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
