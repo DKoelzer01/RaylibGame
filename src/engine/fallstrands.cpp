@@ -395,6 +395,15 @@ TEST(FallStrands, OneSheetPerRunOfWetFaces) {
     EXPECT_FLOAT_EQ(sheets[1].v[0].y, (float)s.drop[3].j + 1);
 }
 
+TEST(FallStrands, StreakWidthGrowsAndMeetsTheFaceAtTheTrickleLimit) {
+    EXPECT_FLOAT_EQ(fallstrands::StreakWidthM(0.05f, 1.0f), 1.0f);
+    EXPECT_FLOAT_EQ(fallstrands::StreakWidthM(0.0f, 1.0f), fallstrands::kStreakMinShare);
+    EXPECT_LT(fallstrands::StreakWidthM(0.049f, 1.0f), 1.0f);
+    EXPECT_GT(fallstrands::StreakWidthM(0.049f, 1.0f), fallstrands::StreakWidthM(0.01f, 1.0f));
+    EXPECT_GT(fallstrands::StreakWidthM(0.01f, 1.0f), fallstrands::StreakWidthM(0.001f, 1.0f));
+    EXPECT_NEAR(fallstrands::StreakWidthM(0.0499f, 1.0f), 1.0f, 0.02f); // continuous at the limit
+}
+
 TEST(FallStrands, WidthIsTheWetFacesWhateverTheFlow) {
     s0snap::Snapshot s = s0snap::BuildMockSnapshot();
     for (s0snap::Drop& d : s.drop) d.q = 0.001f;

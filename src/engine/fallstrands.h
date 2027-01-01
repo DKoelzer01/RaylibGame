@@ -34,6 +34,14 @@ constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near
 constexpr int64_t kHoldTicks = 40;     // a fall that has landed stays drawn over a shorter gap in the water below it
 constexpr float kDropStepM = 1.0f;     // ground this far under a landing is another step (s0spot's drop threshold)
 
+constexpr float kTrickleLimitQ = 0.05f; // (#6782) m^2/s: at and above this a lip is a drop (s0spot::kDropQ); below it a trickle
+constexpr float kStreakMinShare = 0.15f; // (#6782) a trickle's streak is at least this share of a face's width, at q -> 0
+// (#6782) A trickle's streak width for flow q (m^2/s) on a face of cellM metres: grows with q, and at
+// kTrickleLimitQ equals cellM, the width Build gives one wet face, so a flow crossing the limit has no jump.
+inline float StreakWidthM(float q, float cellM) {
+    const float t = std::clamp(q / kTrickleLimitQ, 0.0f, 1.0f);
+    return cellM * (kStreakMinShare + (1.0f - kStreakMinShare) * std::sqrt(t));
+}
 // (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs). The river's own
 // water (s0surface) runs on under it only to kTrialApronM fallen past the lip; below that the gaps show what is behind.
 inline std::atomic<int> gTrialForce{ -1 }; // -1: the switch; 0, 1: a scenario's off and on in one run
@@ -165,6 +173,12 @@ void Move(Landed& landed, int di, int dj, float cellM, int nx, int ny, int64_t t
 // only (nx * ny), if given: a face whose top lip column is 0 there gets no sheet; the others of its fall keep theirs.
 std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, Landed& landed,
                          const std::vector<uint8_t>* only = nullptr, const GroundAt* ground = nullptr);
+
+// (#6782) One narrow streak Sheet (faces == 1, widthM = StreakWidthM) per wet trickle that has landed, trial only:
+// empty when TrialOn() is false. Single step only, no multi-step chain, no landed hold. groundUm as Build's.
+// ground, if given, is ignored (the streak follows the kWallRun line, as without a ground callback).
+std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm,
+                                 const GroundAt* ground = nullptr);
 
 } // namespace fallstrands
 
