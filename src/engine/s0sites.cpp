@@ -1886,7 +1886,6 @@ void Site::swapIn(Built b) {
         t.um[c] = left.um;
         t.bed[c] = left.bed;
         t.seen.set(c);
-        if (left.open) t.surfaced.set(c); // (#6776) no rock over generated water: its surface is bed + um
         past.generated += left.um;
     }
     // columns whose ground rose under their stored water, or whose rock has no room for it: what leaves each, and the surface it had
