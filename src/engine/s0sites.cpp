@@ -9330,8 +9330,9 @@ void RestAfter6588(Site& s) {
             const int x = i - s.originX() - w.boxX(b), y = j - s.originY() - w.boxY(b);
             for (int k = 0; k < c.nz(); ++k) {
                 if (c.solid(x, y, k)) continue;
-                const int64_t lo = c.cellFloorUm(x, y, k), top = c.floorUm(k) + c.capUm();
-                const int64_t want = level >= top ? c.openUm(x, y, k) + (level - top) / 50 : std::max<int64_t>(0, level - lo);
+                const int64_t lo = c.cellFloorUm(x, y, k);
+                // no cell is capped once the slab is gone: no overfill
+                const int64_t want = std::clamp<int64_t>(level - lo, 0, c.openUm(x, y, k));
                 cells.push_back({ b, x, y, k, want - c.fillUm(x, y, k) });
                 delta += cells.back().add;
             }
@@ -9350,6 +9351,8 @@ void RestAfter6588(Site& s) {
         if (q.add) c.editFillUm(q.x, q.y, q.k, q.add);
         for (int a = 0; a < 3; ++a) c.setVelE9(q.x, q.y, q.k, a, 0);
     }
+    for (int j = 0; j < s.config().window; ++j)
+        for (int i = 0; i < s.config().window; ++i) { w.g.setFaceVelE9(0, i, j, 0); w.g.setFaceVelE9(1, i, j, 0); }
     std::printf("W total before %.6f after %.6f massError %lld\n", before * 1e-6, s.totalUm() * 1e-6, (long long)s.massErrorUm());
 }
 
