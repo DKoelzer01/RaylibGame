@@ -81,9 +81,10 @@ if [ -f "$BUILD/CMakeCache.txt" ]; then
     fi
 fi
 if [ -n "${RAYLIBGAME_DL_CACHE:-}" ]; then
-    # Opus only (raylib behaviour unchanged): prefetch into the cache and point FetchContent at it.
-    FETCH_DEPS_NAMES=opus bash "$REPO/tools/ci/fetch_deps.sh" "$RAYLIBGAME_DL_CACHE"
-    CMAKE_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_OPUS="$RAYLIBGAME_DL_CACHE/opus")
+    # Prefetch the whole DL cache (raylib, googletest, tracy, opus) and point FetchContent at it.
+    bash "$REPO/tools/ci/fetch_deps.sh" "$RAYLIBGAME_DL_CACHE"
+    read -r -a DL_ARGS <<< "$(bash "$REPO/tools/ci/fetch_deps.sh" --cmake "$RAYLIBGAME_DL_CACHE")"
+    CMAKE_ARGS+=("${DL_ARGS[@]}")
 fi
 # FetchContent keeps its raylib checkout in the build folder: a re-run does not download it again.
 cmake -S "$REPO" -B "$BUILD" -G "Unix Makefiles" "${CMAKE_ARGS[@]}"

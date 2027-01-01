@@ -372,13 +372,13 @@ public:
     static Int3 SingleCellOrigin(const Part& p, Int3 cell);
     // A beam as the single cubes it is placed as (#200): one per cell of its footprint, same material.
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
-    bool canPlace(const Part& p) const;
-    int place(const Part& p);           // part index, or -1 if blocked
+    bool canPlace(const Part& p, bool existing = false) const; // existing: re-placing a part already there skips the conduit refusal
+    int place(const Part& p, bool existing = false);           // part index, or -1 if blocked
     // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
     // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
     bool restore(int idx, const Part& p);
     bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
-    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    int placeFree(const Part& p, const FreeXform& x, bool existing = false); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
     // against such a cell. Collision and picking stay on the grid cell.
     const FreeXform* freeMovedAt(Int3 cell) const;

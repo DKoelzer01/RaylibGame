@@ -102,6 +102,7 @@ float Combat_ParryHoldSec(int pingMs);
 std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r);
 
 // One sim step of a player's combat state: the block (RMB with a shield in the off hand), stamina back at rest.
+float Combat_WalkSpeedFactor(const SurvivalState& sv); // (#5840) status effects x stagger slow, shared by Combat_Step and the host
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);
 void Combat_CurePoison(PlayerSession& s); // (#1215) what bitterroot does (#1374: eating it cures through Survival_UseItemFor)
 inline bool gDoubleTapDodge = true; // (#1218) double-tapping a direction dodges (Settings, on by default)

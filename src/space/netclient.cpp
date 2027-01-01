@@ -199,6 +199,11 @@ namespace {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
     }
+    // (#5840) The host broke our poise: stagger outright for the host's duration, so the predicted walk
+    // speed matches the host's x0.3 (never recompute wear from the damage: the host's roll is the truth).
+    static void NetClient_ApplyHitStagger(SurvivalState& sv, uint8_t stagger) {
+        if (stagger != 0) Poise_Stagger(sv.poise, PoiseTune::kPlayerStaggerTime);
+    }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
     static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
         if (outcome & 1) return resists ? "You parry the " + name : "Parried! The " + name + " staggers"; // (#3686, GUESS wording) a resister may hold, and the wire does not say
@@ -354,6 +359,16 @@ namespace {
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
     }
+    // (#3134) A from-0 "[team] <name>: <text>" line from a blocked roster session is hidden on this client only.
+    bool TeamChatFromBlocked(const NetClient& c, const std::string& text) {
+        if (text.rfind("[team] ", 0) != 0) return false;
+        uint32_t bestSession = 0; size_t bestLen = 0; bool have = false; // the longest roster name this line starts with
+        for (const auto& [session, rosterName] : c.roster) {
+            const std::string prefix = "[team] " + rosterName + ": ";
+            if (text.rfind(prefix, 0) == 0 && rosterName.size() > bestLen) { bestSession = session; bestLen = rosterName.size(); have = true; }
+        }
+        return have && NetClient_SessionBlocked(c, bestSession);
+    }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
@@ -427,6 +442,8 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from != 0 && NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked player: drop on this client only
+                if (m.from == 0 && TeamChatFromBlocked(c, m.text)) return; // (#3134) blocked teammate's [team] line: drop on this client only
                 if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
                     size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
                     m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
@@ -435,6 +452,7 @@ namespace {
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked voice is neither queued nor counted
                 ++c.voiceMsgs;
                 c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
                 return;
@@ -499,7 +517,7 @@ namespace {
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
                 MsgContraption x;
-                if (c.state != NetClient::State::Joined || !NetRead(r, x)) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, x)) { ++c.contraptionDropped; printf("contraption: dropped %d\n", c.contraptionDropped); return; } // (#5967)
                 if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
                 if (c.keepContraptionLog) c.contraptionLog.push_back(x);
                 if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, x);
@@ -666,6 +684,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
+                NetClient_ApplyHitStagger(sv, dm.stagger); // (#5840) the host's stagger byte: 1 broke our poise
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -1684,6 +1703,8 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
     return true;
 }
 
+static int dropped = 0; // (#5967) progress/landing messages with no known lift
+
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
     static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
@@ -1692,7 +1713,7 @@ void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#38
     c.parts.assign(m.parts.begin(), m.parts.end());
     if (c.parts.empty()) // a progress or landing message: the parts are the lift's
         if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
-    if (c.parts.empty()) return;
+    if (c.parts.empty()) { ++dropped; printf("contraption: dropped %d\n", dropped); return; } // (#5967)
     Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
@@ -2245,6 +2266,51 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "  ab");
 }
+// (#3134) A blocked player's chat and voice are dropped on this client only; system and unblocked lines still arrive.
+TEST(NetClientBlock, BlockedChatAndVoiceDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.rosterPublicIds[7] = "pub-bad";
+    c.rosterPublicIds[8] = "pub-good";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 7, "hi" });
+    deliver(MsgChat{ 0, "system line" });
+    deliver(MsgChat{ 8, "hello" });
+    deliver(MsgVoiceChat{ 7, 1, kNetVoiceContinue, { 1, 2, 3 } });
+    deliver(MsgVoiceChat{ 8, 1, kNetVoiceContinue, { 4, 5, 6 } });
+    EXPECT_EQ(c.chat.size(), 2u);
+    EXPECT_EQ(c.voice.size(), 1u);
+    EXPECT_EQ(c.voiceMsgs, 1);
+    ASSERT_FALSE(c.voice.empty());
+    EXPECT_EQ(c.voice.back().from, 8u);
+    settings = savedSettings;
+}
+// (#3134) A blocked teammate's [team] line is dropped; an unblocked teammate's [team] line and a join line naming the blocked player are shown.
+TEST(NetClientBlock, TeamChatBlockedDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.roster[7] = "badname"; c.roster[8] = "goodname";
+    c.roster[9] = "a: b"; c.roster[10] = "x: y"; c.roster[11] = "x";
+    c.rosterPublicIds[7] = "pub-bad"; c.rosterPublicIds[8] = "pub-good";
+    c.rosterPublicIds[9] = "pub-a-b"; c.rosterPublicIds[10] = "pub-x-y"; c.rosterPublicIds[11] = "pub-x";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    BlockList_Block(settings, 0, "pub-a-b", "a: b");
+    BlockList_Block(settings, 0, "pub-x", "x");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 0, "[team] badname: secret" });
+    deliver(MsgChat{ 0, "[team] goodname: hello" });
+    deliver(MsgChat{ 0, "badname joined the team" });
+    deliver(MsgChat{ 0, "[team] a: b: hidden" });
+    deliver(MsgChat{ 0, "[team] x: y: shown" });
+    deliver(MsgChat{ 0, "[team] x: hidden" });
+    EXPECT_EQ(c.chat.size(), 3u);
+    ASSERT_EQ(c.chat.size(), 3u);
+    EXPECT_EQ(c.chat[0].text, "[team] goodname: hello");
+    EXPECT_EQ(c.chat[1].text, "badname joined the team");
+    EXPECT_EQ(c.chat[2].text, "[team] x: y: shown");
+    settings = savedSettings;
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -2374,6 +2440,34 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(c.lastDamageOutcome, 4);
     EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+TEST(NetClientDamage, StaggerFlagStaggersAndSlowsWalk) { // (#5840)
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv; Poise_Init(sv.poise, 20.0f);
+    NetClient_ApplyHitStagger(sv, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    SurvivalState plain; Poise_Init(plain.poise, 20.0f);
+    NetClient_ApplyHitStagger(plain, 0);
+    EXPECT_FALSE(Poise_Staggered(plain.poise));
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(plain), 1.0f);
+}
+
+// (#5840) Through the real handler: a MsgDamage with stagger=1 staggers the joined client's local player.
+TEST(NetClientDamage, StaggerByteThroughOnMessageStaggersLocalPlayer) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Client;
+    SurvivalState& sv = LocalSession().survival;
+    Poise_Init(sv.poise, 20.0f); sv.poise.stagger = 0.0f;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 5.0f; dm.hitFx = 0; dm.stagger = 1;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
 }
 
 // (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
@@ -2585,6 +2679,14 @@ MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
 }
 } // namespace
 
+#endif
+
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session) {
+    const auto it = c.rosterPublicIds.find(session);
+    return it != c.rosterPublicIds.end() && BlockList_IsBlocked(settings, 0, it->second);
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
 TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     const NetRole was = gNetRole;
     const DVec3 playerWas = player.position;

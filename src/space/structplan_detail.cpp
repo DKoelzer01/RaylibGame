@@ -318,6 +318,7 @@ void StructPlan_PropsV2(const StructPlan& p, const SpLayout& L, unsigned seed, c
         }
         if (floorBus.empty()) continue;
         for (const RoomProp& rp : entry->props) {
+            if (brief.decor == "low" && rp.part == "decor") continue; // decor low skips decor props only
             // Candidate order: a seeded Fisher-Yates of the room's interior bus; "centre" props try the bu nearest
             // the room centre first, "wall" props only the bus along the room's outer bu ring.
             std::vector<size_t> order(floorBus.size());

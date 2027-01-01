@@ -11,6 +11,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "dockaid.h"
 #include "buildtool.h"
 #include "gameui.h"
+#include "menus.h" // (#6734) settings.hudPos[kHudHotbar] for the info block's clearance
 #include "inventory.h"
 #include "audio.h"
 #include "spacesounds.h"
@@ -1156,6 +1157,17 @@ RocketTelemetry Rocket_Telemetry(Scene& world) {
     return t;
 }
 
+// (#6734) pure: join parts with three spaces, breaking to a new line before a part that would exceed maxW.
+std::vector<std::string> OrbitInfoLines(const std::vector<std::string>& parts, float maxW, const std::function<float(const std::string&)>& measure) {
+    std::vector<std::string> lines; std::string cur;
+    for (const auto& p : parts) {
+        if (p.empty()) continue;
+        const std::string cand = cur.empty() ? p : cur + "   " + p;
+        if (!cur.empty() && measure(cand) > maxW) { lines.push_back(cur); cur = p; } else cur = cand;
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
+}
 // The orbit map (M): the orbit in its own plane around the dominant body, drawn from its elements.
 static void DrawOrbitMap(Scene& world) {
     FlightState& fs = Flight();
@@ -1270,18 +1282,19 @@ static void DrawOrbitMap(Scene& world) {
     const Vector2 me = toScreen(rl * cos(theta), rl * sin(theta));
     DrawCircleV(me, 6.0f, WHITE);
     DrawText("you", (int)me.x + 8, (int)me.y + 4, 14, WHITE);
-    std::string info = TextFormat("MAP (M)   %s   warp %.0fx (, .)   %.0f C", b->name.c_str(), Rocket_Warp(), fs.temperature);
+    std::vector<std::string> parts;
+    parts.push_back(TextFormat("MAP (M)   %s   warp %.0fx (, .)   %.0f C", b->name.c_str(), Rocket_Warp(), fs.temperature));
     if (e < 1.0 && e > 1e-4) {
         const double a = semiLatus / (1.0 - e * e), n = sqrt(mu / (a * a * a));
         const double E = 2.0 * atan(sqrt((1.0 - e) / (1.0 + e)) * tan(theta * 0.5));
         double M = E - e * sin(E);
         double tAp = (PI - M) / n;
         if (tAp < 0) tAp += 2.0 * PI / n;
-        info += TextFormat("   apoapsis in %.0f s   period %.0f min", tAp, 2.0 * PI / n / 60.0);
+        parts.push_back(TextFormat("apoapsis in %.0f s   period %.0f min", tAp, 2.0 * PI / n / 60.0));
     }
-    info += plannedDvPrograde != 0.0
-        ? TextFormat("   planned burn %+.0f m/s (PgUp/PgDn step, Bsp clears)", plannedDvPrograde)
-        : "   PgUp/PgDn: plan a burn";
+    parts.push_back(plannedDvPrograde != 0.0
+        ? TextFormat("planned burn %+.0f m/s (PgUp/PgDn step, Bsp clears)", plannedDvPrograde)
+        : "PgUp/PgDn: plan a burn");
     // (#1279) Hohmann-style transfer toward the planned target: a YELLOW arc and the time of flight.
     Planetoid* target = nullptr;
     for (auto& obj : world.objects) {
@@ -1305,10 +1318,20 @@ static void DrawOrbitMap(Scene& world) {
                 if (i > 0 && (tprev.x != 0.0f || tprev.y != 0.0f)) DrawLineEx(tprev, sp, 2.0f, Fade(YELLOW, 0.85f));
                 tprev = sp;
             }
-            info += TextFormat("   TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str());
+            parts.push_back(TextFormat("TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str()));
         }
     }
-    DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
+    // (#6734) wrap at the screen's width instead of running past the right edge; grow upward from H-70, and when
+    // wrapped, lift the block above the hotbar so no line crosses it.
+    const int fontSize = 20;
+    const auto lines = OrbitInfoLines(parts, (float)GetScreenWidth() - 40.0f, [fontSize](const std::string& s) { return (float)MeasureText(s.c_str(), fontSize); });
+    int y = GetScreenHeight() - 70 - (int)(lines.size() - 1) * (fontSize + 2);
+    if (lines.size() > 1 && settings.showHotbar) {
+        const float top = settings.hudPos[kHudHotbar][1] * GetScreenHeight() - (64.0f * GameUI_HudScale()) * 0.5f;
+        const int bottom = y + (int)(lines.size() - 1) * (fontSize + 2) + fontSize;
+        if (bottom > (int)top - 2) y = (int)top - 2 - (int)(lines.size() - 1) * (fontSize + 2) - fontSize;
+    }
+    for (size_t i = 0; i < lines.size(); ++i) DrawText(lines[i].c_str(), 20, y + (int)i * (fontSize + 2), fontSize, RAYWHITE);
 }
 
 // (#1275) Docking: Rocket_Dock joins within kDockRange m of the station's nearest part and kDockSpeed m/s relative speed; the
@@ -1709,6 +1732,16 @@ double Rocket_TestStationGap() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+TEST(OrbitInfoWrap, PlannedBurnAndTOFWrapAt960) {
+    auto measure = [](const std::string& s) { return (float)s.size() * 11.0f; }; // fs 20, ~11 px per char
+    const auto lines = OrbitInfoLines({"MAP (M)   Earth   warp 1x (, .)   20 C", "planned burn +12 m/s (PgUp/PgDn step, Bsp clears)", "TOF 42 min -> Moon"}, 920.0f, measure);
+    EXPECT_EQ(lines.size(), 2u);
+    for (const auto& l : lines) EXPECT_LE(measure(l), 920.0f);
+    EXPECT_NE(lines[1].find("planned burn"), std::string::npos);
+    EXPECT_NE(lines[1].find("TOF"), std::string::npos);
+    EXPECT_EQ(OrbitInfoLines({"MAP (M)   Earth   warp 1x (, .)   20 C", "PgUp/PgDn: plan a burn"}, 1880.0f, measure).size(), 1u);
+}
 
 TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {
     // not ready -> false in all cases
