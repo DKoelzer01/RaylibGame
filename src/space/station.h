@@ -24,7 +24,7 @@ void Station_Update(Scene& world);             // before the player and the rock
 bool Station_Is(const Planetoid& body);
 
 struct KeplerOrbit { double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0; DVec3 P, Q; };
-// Bound-orbit elements from parent-relative state (r, v) at time now; false when unbound or degenerate (energy >= 0, |r| < 1, |h| < 1e-9). e clamped to 0.99.
+// Bound-orbit elements from parent-relative state (r, v) at time now; false when unbound or degenerate (energy >= 0, |r| < 1, |h| < 1e-9). e is unclamped (bound orbits have e < 1); the station wrapper clamps it to 0.99.
 bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, KeplerOrbit& out);
 // Parent-relative state at absolute time t, by Kepler's equation (10 Newton iterations, as today).
 void Kepler_State(const KeplerOrbit& o, double t, DVec3& r, DVec3& v);

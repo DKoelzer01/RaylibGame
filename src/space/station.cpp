@@ -352,7 +352,7 @@ bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, Kepl
     const double hl = h.length();
     if (hl < 1e-9) return false;
     const DVec3 ev = Scale(Cross(v, h), 1.0 / mu) - Scale(r, 1.0 / rl);
-    out.e = std::min(ev.length(), 0.99);
+    out.e = ev.length();
     out.a = -mu / (2.0 * energy);
     out.P = out.e > 1e-7 ? Scale(ev, 1.0 / ev.length()) : Scale(r, 1.0 / rl);
     out.Q = Cross(Scale(h, 1.0 / hl), out.P);
@@ -367,8 +367,12 @@ bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, Kepl
 
 void Kepler_State(const KeplerOrbit& o, double t, DVec3& r, DVec3& v) {
     const double M = o.M0 + o.n * (t - o.t0);
-    double E = M;
-    for (int k = 0; k < 10; ++k) E -= (E - o.e * sin(E) - M) / (1.0 - o.e * cos(E));
+    double E = o.e > 0.8 ? M_PI : M; // from M, Newton diverges at high e (derivative near 0); pi converges there
+    for (int k = 0; k < 50; ++k) {
+        const double step = (E - o.e * sin(E) - M) / (1.0 - o.e * cos(E));
+        E -= step;
+        if (fabs(step) < 1e-12) break;
+    }
     const double b = o.a * sqrt(1.0 - o.e * o.e);
     const double x = o.a * (cos(E) - o.e), y = b * sin(E);
     const double f = o.n * o.a / (1.0 - o.e * cos(E));
@@ -382,6 +386,12 @@ namespace {
         KeplerOrbit tmp;
         if (!Kepler_Elements(s.mu, r, v, now, tmp)) return false;
         s.a = tmp.a; s.e = tmp.e; s.n = tmp.n; s.M0 = tmp.M0; s.t0 = tmp.t0; s.P = tmp.P; s.Q = tmp.Q;
+        if (s.e > 0.99) { // stations keep the old 0.99 clamp; recompute M0 at the clamped e
+            s.e = 0.99;
+            const double nu = atan2(Dot(r, s.Q), Dot(r, s.P));
+            const double E = 2.0 * atan(sqrt((1.0 - 0.99) / (1.0 + 0.99)) * tan(nu / 2.0));
+            s.M0 = E - 0.99 * sin(E);
+        }
         return true;
     }
 
@@ -660,6 +670,18 @@ TEST(Kepler, EllipticalPeriapsisAndApoapsis) {
     DVec3 r, v;
     Kepler_State(o, M_PI * sqrt(o.a * o.a * o.a / 1e6), r, v);
     EXPECT_LT((r - DVec3(-1428.5714285714287, 0, 0)).length(), 1e-3);
+}
+
+TEST(Kepler, HighEccentricityStartReproduced) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(13.4, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.998);
+    EXPECT_LT(o.e, 1.0);
+    EXPECT_NEAR(o.a, 51440.5, 1.0);
+    DVec3 r, v;
+    Kepler_State(o, 0.0, r, v);
+    EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
+    EXPECT_LT((v - DVec3(13.4, 1, 0)).length(), 1e-4);
 }
 
 TEST(Kepler, EscapeIsNotBound) {
