@@ -1052,13 +1052,6 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-    if (open && !toSea.empty()) // (#6916) a mouth window: the columns sinkSea() takes from, for the settle
-        for (size_t q = 0; q < col.size(); ++q) {
-            const Column& c = col[q];
-            if (b.wall[q] || b.river[q] || changed.count(q) || c.cutUm != 0 || c.depthUm <= 0 || std::abs(c.bedUm + c.depthUm - cfg.seaUm) > 10000 ||
-                b.trueUm[q] != std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
-            b.sea.push_back((int32_t)q);
-        }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
