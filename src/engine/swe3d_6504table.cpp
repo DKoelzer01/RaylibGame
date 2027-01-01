@@ -57,7 +57,7 @@ struct Sample {
     double over = 0;                    // supported cell over capacity, um: largest
     int overN = 0;                      // supported cells over by more than 1 mm
     double fallOver = 0, fallOverV = 0; // falling cells over capacity: largest um, and all of it m3
-    double E = 0, room = 0, v = 0, Eface = 0;
+    double E = 0, room = 0, v = 0, Eface = 0, v50 = 0;
 };
 
 Sample Measure(const Scene& sc) {
@@ -81,6 +81,7 @@ Sample Measure(const Scene& sc) {
                 double v2 = 0;
                 for (int a = 0; a < 3; ++a) { const double v = (double)c.momentum(i, j, k, a) / (double)f * 1e-9; v2 += v * v; }
                 m.v = std::max(m.v, std::sqrt(v2));
+                if (fm >= 0.5) m.v50 = std::max(m.v50, std::sqrt(v2));
                 m.E += fm * (z + 0.5 * std::min(fm, cc)) + o * cc * 0.5 + 0.5 * K * o * o + fm * v2 / kTwoG;
                 m.Eface -= fm * v2 / kTwoG;
                 if (!sc.room.empty() && sc.room[sc.at(i, j, k)]) m.room += fm;
@@ -107,6 +108,7 @@ struct Result {
     int overTicks = 0, eTicks = 0;
     double eWorst = -1e9, eAt = 0, efWorst = -1e9;
     int efTicks = 0;
+    double lateV = 0, lateLo = 1e9, lateHi = -1e9; // 50-60 s: fastest cell holding 0.5 m or more, and the top of such cells over the lake
     int64_t rej = 0, unc = 0;      // largest (energy change - head x volume let in) of a tick, m3 x m
     double roomEnd = 0, room95 = -1, vmax = 0;
     std::vector<double> ms;
@@ -156,6 +158,7 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
         r.fallOver = std::max(r.fallOver, m.fallOver);
         r.fallOverV = std::max(r.fallOverV, m.fallOverV);
         r.vmax = std::max(r.vmax, m.v);
+        if (q > 2000) r.lateV = std::max(r.lateV, m.v50), r.lateLo = std::min(r.lateLo, m.top50), r.lateHi = std::max(r.lateHi, m.top50);
         const double de = m.E - e0 - (sc.c->diagSupply - sup0);
         if (de > r.eWorst) r.eWorst = de, r.eAt = t;
         r.eTicks += de > kETol;
@@ -180,6 +183,7 @@ Result Play(Scene& sc, double seconds, const char* dump = nullptr) { return Play
 
 void Print(const char* name, bool grp, const Scene& sc, const Result& r) {
     std::printf("[ G ] %s %s: rejected box substeps %lld, unconverged %lld | energy with face speed head: worst tick %+.4f, %d ticks\n", name, SideName(grp), (long long)r.rej, (long long)r.unc, r.efWorst, r.efTicks);
+    if (r.lateHi > -1e9) std::printf("[ G ] %s %s: 50-60 s: fastest cell >= 0.5 m %.3f m/s, top of such cells over the lake %.3f..%.3f m\n", name, SideName(grp), r.lateV, r.lateLo, r.lateHi);
     std::printf("[ G ] %s %s: splash %.3f m (at %.2f s; cells >= 0.5 m: %.3f), after 5 s %.3f (%.3f) | head over lake %.2f | room %.2f of %.0f = %+.2f %%, 95 %% at %.2f s | mass %lld\n",
                 name, SideName(grp), r.first5, r.firstAt, r.first5b, r.after5, r.after5b, r.head, r.roomEnd, sc.roomCap,
                 sc.roomCap > 0 ? 100 * (r.roomEnd / sc.roomCap - 1) : 0.0, r.room95, (long long)r.mass);
