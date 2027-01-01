@@ -69,6 +69,39 @@ void LeafCard(TreeProtoMesh& m, Vec3 centre, float yaw, float hw, float hh, unsi
     for (const Vec3& p : { a, c, b, a, d, c }) Emit(m, p, n * -1.0f, true, shade, true);
 }
 
+// Near-only card: writes the shader-mask encoding in col (g = v, b = card flag, a = u) instead of a flat shade.
+void EmitCard(TreeProtoMesh& m, Vec3 p, Vec3 n, float u, float v) {
+    m.pos.insert(m.pos.end(), { p.x, p.y, p.z });
+    m.nrm.insert(m.nrm.end(), { n.x, n.y, n.z });
+    m.col.insert(m.col.end(), { (unsigned char)255, (unsigned char)(v * 255.0f), (unsigned char)128, (unsigned char)(u * 255.0f) });
+}
+
+// Near broadleaf card: tilted and randomly turned, with the normal bent outward from the trunk axis so it
+// keeps a y component from most angles; both windings carry their corner's mask encoding.
+void LeafCardNear(TreeProtoMesh& m, std::mt19937& r, Vec3 centre, float yaw, float hw, float hh, unsigned char shade) {
+    (void)shade; // mask encoding replaces the flat shade in col
+    const float yawEff = yaw + (U(r) * 1.2f - 0.6f);
+    float tilt = 0.35f + 0.3f * U(r); // rad
+    if (U(r) < 0.5f) tilt = -tilt;
+    const Vec3 dir{ std::cos(yawEff), 0.0f, std::sin(yawEff) };
+    // Tilt the up axis toward the horizontal axis perpendicular to dir (the plane normal's axis): rotating
+    // toward dir itself would keep the normal horizontal, so this is what gives the normal a y component.
+    const Vec3 perp{ -dir.z, 0.0f, dir.x };
+    const Vec3 up = normalize(Vec3{ 0.0f, 1.0f, 0.0f } * std::cos(tilt) + perp * std::sin(tilt));
+    const Vec3 a = centre - dir * hw - up * hh, b = centre + dir * hw - up * hh;
+    const Vec3 c = centre + dir * hw + up * hh, d = centre - dir * hw + up * hh;
+    const Vec3 planeNormal = normalize(cross(b - a, d - a));
+    Vec3 outward = (std::hypot(centre.x, centre.z) < 0.1f) ? Vec3{ 0.0f, 1.0f, 0.0f }
+                                                          : normalize(Vec3{ centre.x, 0.25f, centre.z });
+    const Vec3 n = normalize(planeNormal * 0.75f + outward * 0.25f);
+    auto enc = [](float off, float half) { return 0.02f + 0.96f * ((off + half) / (2.0f * half)); };
+    const float ua = enc(-hw, hw), ub = enc(hw, hw), va = enc(-hh, hh), vc = enc(hh, hh);
+    EmitCard(m, a, n, ua, va); EmitCard(m, b, n, ub, va); EmitCard(m, c, n, ub, vc);
+    EmitCard(m, a, n, ua, va); EmitCard(m, c, n, ub, vc); EmitCard(m, d, n, ua, vc);
+    EmitCard(m, a, n * -1.0f, ua, va); EmitCard(m, c, n * -1.0f, ub, vc); EmitCard(m, b, n * -1.0f, ub, va);
+    EmitCard(m, a, n * -1.0f, ua, va); EmitCard(m, d, n * -1.0f, ua, vc); EmitCard(m, c, n * -1.0f, ub, vc);
+}
+
 struct Plan { float H, reach, trunkW; unsigned char shade; };
 
 // Drawn in this fixed order; every leaf vertex uses this one shade.
@@ -111,8 +144,7 @@ void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, 
     Prism(m, start, end, width, width * 0.6f, U(r), shade);
     if (depth == 0) {
         const float yaw0 = std::atan2(dir.z, dir.x);
-        LeafCard(m, end, yaw0, 0.85f, 1.0f, shade);
-        LeafCard(m, end, yaw0 + 3.14159265f / 2.0f, 0.85f, 1.0f, shade);
+        for (float off : {0.0f, 2.1f, 4.2f}) LeafCardNear(m, r, end, yaw0 + off, 0.55f, 0.65f, shade);
     } else {
         const float yaw = std::atan2(dir.z, dir.x);
         const float pitch = std::asin(std::max(-1.0f, std::min(1.0f, dir.y)));
@@ -125,8 +157,7 @@ void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, 
     }
     if (depth == 1) {
         const float yaw1 = std::atan2(dir.z, dir.x);
-        LeafCard(m, end, yaw1, 0.65f, 0.75f, shade);
-        LeafCard(m, end, yaw1 + 3.14159265f / 2.0f, 0.65f, 0.75f, shade);
+        LeafCardNear(m, r, end, yaw1, 0.5f, 0.6f, shade);
     }
 }
 
@@ -230,10 +261,22 @@ TEST(TreeProto, NearBroadleaf) {
 TEST(TreeProto, NearCrownsDense) {
     TreeProtoMesh oak; ProtoNear(oak, 43, false);
     EXPECT_LE(Tris(oak), 600u);
-    EXPECT_GE(CardVerts(oak), 576u); // 48 crossed cards: 12 per branch root
+    EXPECT_GE(CardVerts(oak), 672u); // 56 near cards: 3 per depth-0 end, 1 per depth-1 end
     TreeProtoMesh pine; ProtoNear(pine, 42, true);
     EXPECT_LE(Tris(pine), 600u);
     EXPECT_GE(CardVerts(pine), 480u); // 40 cards: 4 per tier, both sides of the trunk
+}
+TEST(TreeProto, CardsTilted) {
+    TreeProtoMesh m; ProtoNear(m, 43, false);
+    size_t cards = 0, tilted = 0;
+    for (size_t v = 0; v < m.pos.size() / 3; ++v) {
+        if (m.col[4 * v + 2] != 128) continue;
+        ++cards;
+        if (std::fabs(m.nrm[3 * v + 1]) > 0.2f) ++tilted;
+    }
+    EXPECT_GT(cards, 0u);
+    EXPECT_GE((float)tilted / (float)cards, 0.8f);
+    EXPECT_LE(Tris(m), 600u);
 }
 TEST(TreeProto, MidBudgets) {
     for (unsigned seed : {44u, 45u}) for (bool c : {true, false}) {
