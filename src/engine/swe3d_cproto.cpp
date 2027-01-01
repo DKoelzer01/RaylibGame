@@ -764,7 +764,8 @@ public:
     void probeCell(size_t c, int64_t had) {
         auto xyz = [&](size_t e) { static char s[4][40]; static int r = 0; char* o = s[r++ & 3]; std::snprintf(o, 40, "%d,%d,%d", (int)(e % st[1]) - 1, (int)(e % st[2] / st[1]) - 1, (int)(e / st[2]) - 1); return o; };
         const std::vector<double> keep = Y;
-        const double res = sol[c] ? 0 : relaxFixed(c, 1); Y = keep;
+        const int64_t now = f[c]; f[c] = had;                              // the equation is about the fill the substep started with
+        const double res = sol[c] ? 0 : relaxFixed(c, 1); Y = keep; f[c] = now;
         double pred = (double)had, z;
         int64_t raw = had, cut = had;
         for (int a = 0; a < 3; ++a) {
