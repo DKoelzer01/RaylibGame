@@ -616,7 +616,8 @@ void Dam(Ctx& c, s0world::World& w, const Pick& pk, P home) {
     const float len = std::hypot(b.x - a.x, b.y - a.y);
     const float fx = (b.x - a.x) / len, fy = (b.y - a.y) / len; // along the river
     std::vector<Col> cols;
-    for (float t = -40.0f; t <= 40.0f; t += 0.5f)
+    const float half = getenv("S0DAM_W") ? (float)atoi(getenv("S0DAM_W")) : 40.0f;
+    for (float t = -half; t <= half; t += 0.5f)
         for (float s = -1.5f; s <= 1.5f; s += 0.5f) {
             const Col k{ kMid + (int)std::floor(at.x - fy * t + fx * s), kMid + (int)std::floor(at.y + fx * t + fy * s) };
             if (std::none_of(cols.begin(), cols.end(), [&](const Col& o) { return o.i == k.i && o.j == k.j; })) cols.push_back(k);
