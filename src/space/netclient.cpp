@@ -45,6 +45,7 @@
 #include "textsafe.h"
 #include "inflate_safe.h"
 #include "world.h"
+#include "rocktug.h"
 #include "inventory.h"
 #include "voxel.h"
 #include "erosion.h"
@@ -813,6 +814,12 @@ namespace {
             case NetMsg::Wallet: { // (#5643) our copper and the traders' purses, as the host has them
                 MsgWallet t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.wallet = t; ++c.wallets; return;
+            }
+            case NetMsg::RockTugState: { // (#1279) the host's held rocks: RockTug::Update mirrors them (a host in this process has the real ones)
+                MsgRockTugState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.rockTugMsgs; c.lastRockTug = t;
+                if (gNetRole == NetRole::Client) RockTug::SetMirror(t);
+                return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;

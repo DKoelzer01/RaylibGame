@@ -5,6 +5,7 @@
 #include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
+#include "rocktug.h"
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
@@ -1029,6 +1030,19 @@ namespace {
     }
     void SendWallets() {
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendWallet(conn, it->second);
+    }
+    // (#1279) The rocks the tugs hold: the whole set when it changes and once a second (which also covers a ring rock a
+    // client had not built yet); a joining client gets it at once.
+    std::vector<std::pair<uint64_t, bool>> rockTugSent;
+    long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
+    void SendRockTugs(Scene& world) {
+        const MsgRockTugState m = RockTug::State(world.objects);
+        std::vector<std::pair<uint64_t, bool>> now;
+        for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -3049,6 +3063,7 @@ namespace {
         SendRiftChanges(world); // (#3859) the others are up to date first,
         SendRiftEnds(riftSent, true, conn); // then the whole set to the newcomer
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -4970,6 +4985,7 @@ void Host_Update(Scene& world) {
     SendSettlers(world);       // (#5576) and the settlers near each player
     SendContraptions();        // (#3839) lifted bodies' progress
     SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
+    SendRockTugs(world);  // (#1279)
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -5027,6 +5043,7 @@ void Host_Stop() {
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
+    rockTugSent.clear(); rockTugForce = false;
     gNetRole = NetRole::Offline;
 }
 
