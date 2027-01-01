@@ -36,3 +36,9 @@ bool LeyGrid_AnchorFromLocal(const ManaField& field, Vector3 local, LeyAnchor& o
 LeyGridState LeyGrid_Rebuild(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals); // body-local points of placed AnchorStone parts
 LeyGridState LeyGrid_Get(uint64_t body); // stored state, else {0,0}
 void LeyGrid_Clear(); // drop every stored state (host stop: a new world starts empty)
+
+// Grid-mana stock (#3794): host-only, integer, unsaved. Filled per anchor by node strength, spent by glyph works.
+uint32_t LeyGridMana_Stock(uint64_t body); // current stock, else 0
+uint32_t LeyGridMana_Fill(uint64_t body, const std::vector<LeyAnchor>& anchors, uint32_t ticks); // adds per anchor per tick max(1, permille/10) when strength > 0, capped at 100000; returns new stock
+uint32_t LeyGridMana_FillFromLocals(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals, uint32_t ticks); // derives anchors via LeyGrid_AnchorFromLocal, then fills; returns new stock
+bool LeyGridMana_TrySpend(uint64_t body, uint32_t cost); // deducts iff stock >= cost; false and unchanged otherwise
