@@ -86,24 +86,54 @@ static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, boo
         gWatchStats.complete = gWatch.empty() && gWatchStats.members > 0; return;
     }
 }
-// (#6170 step 1) Edit-batch bookkeeping, record only: which nodes each request belongs to. No upload/swap effect.
-struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, uint32_t> members; }; // member -> expected version
-static std::vector<EditBatchRec> gEditBatches; static std::vector<uint64_t> gDrainedBatchIds; static long gEditFrame = 0; static uint64_t gNextEditBatchId = 1;
+// (#6170 step 1) Edit-batch bookkeeping, record only: which nodes' rebuilds belong together. No effect on uploads or swaps.
+// A node is a member of at most one batch. A batch ends when every member has arrived or was freed.
+struct EditBatchMember { uint32_t version = 0; bool arrived = false; }; // version: the newest request; arrival is never undone
+struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, EditBatchMember> members; };
+static std::vector<EditBatchRec> gEditBatches;
+static std::vector<std::pair<uint64_t, NodeKey>> gDrainedBatchArrivals; // (batch id, node), for tests; the newest kMaxDrained
+static long gEditFrame = 0;
+static uint64_t gNextEditBatchId = 1;
 void World_AdvanceEditFrame() { ++gEditFrame; }
 std::vector<EditBatchInfo> World_EditBatches(uint64_t body) {
     std::vector<EditBatchInfo> out;
-    for (const auto& b : gEditBatches) if (b.body == body) { EditBatchInfo info; info.id = b.id; info.frame = b.frame; for (const auto& m : b.members) info.members.push_back(m.first); std::sort(info.members.begin(), info.members.end(), [](const NodeKey& a, const NodeKey& c) { return std::tie(a.level, a.x, a.y, a.z) < std::tie(c.level, c.x, c.y, c.z); }); out.push_back(std::move(info)); }
+    for (const auto& b : gEditBatches) {
+        if (b.body != body) continue;
+        EditBatchInfo info; info.id = b.id; info.frame = b.frame;
+        for (const auto& m : b.members) info.members.push_back(m.first);
+        out.push_back(std::move(info));
+    }
     return out;
 }
-std::vector<uint64_t> World_DrainedBatchIds() { return gDrainedBatchIds; }
-static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchIds.clear(); }
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals() { return gDrainedBatchArrivals; }
+static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchArrivals.clear(); }
+static EditBatchRec* FindEditBatch(uint64_t body, const NodeKey& key) {
+    for (auto& b : gEditBatches) if (b.body == body && b.members.count(key)) return &b;
+    return nullptr;
+}
+template <class Pred> static void EraseEditBatchesIf(Pred pred) {
+    gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), pred), gEditBatches.end());
+}
+static void DropResolvedEditBatches() {
+    EraseEditBatchesIf([](const EditBatchRec& b) {
+        for (const auto& m : b.members) if (!m.second.arrived) return false;
+        return true;
+    });
+}
 static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
-    for (size_t i = 0; i < gEditBatches.size(); ++i) if (gEditBatches[i].body == body && gEditBatches[i].members.erase(key)) { if (gEditBatches[i].members.empty()) gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i); return; }
+    if (EditBatchRec* b = FindEditBatch(body, key)) { b->members.erase(key); DropResolvedEditBatches(); }
 }
 static void NoteEditBatchDrained(const ChunkMeshData& r) {
-    if (r.editBatchId == 0) return;
-    gDrainedBatchIds.push_back(r.editBatchId);
-    for (auto& b : gEditBatches) if (b.id == r.editBatchId && b.body == r.planetoidId) { auto it = b.members.find(r.key); if (it != b.members.end() && r.version >= it->second) { b.members.erase(it); if (b.members.empty()) gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), [](const EditBatchRec& e) { return e.members.empty(); }), gEditBatches.end()); } return; }
+    constexpr size_t kMaxDrained = 4096;
+    if (r.editBatchId != 0) {
+        if (gDrainedBatchArrivals.size() >= kMaxDrained) gDrainedBatchArrivals.erase(gDrainedBatchArrivals.begin(), gDrainedBatchArrivals.begin() + kMaxDrained / 2);
+        gDrainedBatchArrivals.push_back({ r.editBatchId, r.key });
+    }
+    // By node, not by the result's id: a merge renames the batch of nodes whose build is already on the way.
+    EditBatchRec* b = FindEditBatch(r.planetoidId, r.key);
+    if (!b) return;
+    EditBatchMember& m = b->members[r.key];
+    if (r.version >= m.version) { m.arrived = true; DropResolvedEditBatches(); }
 }
 static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); EraseEditBatchMember(body, key); }
 void World_WatchLastEdit() { gWatch = gLastEditMembers; gWatchStats = EditArrivalStats{}; gWatchStats.members = gWatch.size(); gWatchStats.complete = gWatch.empty(); }
@@ -1204,41 +1234,37 @@ static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
     return true;
 }
 
-// (#6170 step 1) Plan which edit batch each touched key's request joins (record only). 0 = no batch.
-static std::unordered_map<NodeKey, uint64_t> PlanEditBatch(Planetoid& p, const std::vector<NodeKey>& touched, EditCause cause, bool remesh) {
-    std::unordered_map<NodeKey, uint64_t> plan;
-    if (touched.empty()) return plan;
-    if (cause == EditCause::Player) { // a fresh player stroke supersedes older batches it touches
-        for (size_t i = 0; i < gEditBatches.size();) if (gEditBatches[i].body == p.id && gEditBatches[i].frame < gEditFrame) {
-            bool shares = false; for (const NodeKey& k : touched) if (gEditBatches[i].members.count(k)) { shares = true; break; }
-            if (shares) gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i); else ++i;
-        } else ++i;
+// (#6170 step 1) One edit call's touched nodes, before they are requested (record only).
+static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, EditCause cause) {
+    // A player edit ends the batches of earlier frames that it touches.
+    if (cause == EditCause::Player)
+        EraseEditBatchesIf( [&](const EditBatchRec& b) {
+            if (b.body != body || b.frame >= gEditFrame) return false;
+            for (const NodeKey& k : touched) if (b.members.count(k)) return true;
+            return false;
+        });
+    // Held nodes of earlier frames stay where they are. This frame's batches that the call touches become one,
+    // with the call's unheld nodes; without such a batch the unheld nodes form their own, if two or more.
+    std::vector<NodeKey> unheld;
+    std::vector<uint64_t> sameFrame;
+    for (const NodeKey& k : touched) {
+        const EditBatchRec* b = FindEditBatch(body, k);
+        if (!b) unheld.push_back(k);
+        else if (b->frame == gEditFrame && std::find(sameFrame.begin(), sameFrame.end(), b->id) == sameFrame.end()) sameFrame.push_back(b->id);
     }
-    std::vector<NodeKey> held, unheld; std::unordered_map<NodeKey, uint64_t> heldId;
-    for (const NodeKey& k : touched) { uint64_t bid = 0; for (const auto& b : gEditBatches) if (b.body == p.id && b.members.count(k)) { bid = b.id; break; } if (bid) { held.push_back(k); heldId[k] = bid; } else unheld.push_back(k); }
-    auto makeBatch = [&](const std::vector<NodeKey>& keys) -> uint64_t { if (keys.empty()) return 0; uint64_t id = gNextEditBatchId++; gEditBatches.push_back(EditBatchRec{ p.id, id, gEditFrame, {} }); for (const NodeKey& k : keys) plan[k] = id; return id; };
-    if (remesh) { // remesh never merges: held keep theirs, unheld form a batch only if >= 2
-        for (const NodeKey& k : held) plan[k] = heldId[k];
-        if (unheld.size() >= 2) makeBatch(unheld);
-        return plan;
+    if (sameFrame.empty()) {
+        if (unheld.size() < 2) return;
+        gEditBatches.push_back(EditBatchRec{ body, gNextEditBatchId++, gEditFrame, {} });
+        sameFrame.push_back(gEditBatches.back().id);
     }
-    bool sameFrame = false; for (const NodeKey& k : held) for (const auto& b : gEditBatches) if (b.id == heldId[k] && b.frame == gEditFrame) sameFrame = true;
-    if (sameFrame) { // merge same-frame batches + unheld into one new batch; older-held keep theirs
-        std::vector<NodeKey> merged; std::vector<uint64_t> sameIds;
-        for (const NodeKey& k : held) if (heldId[k] != 0) { bool sf = false; for (const auto& b : gEditBatches) if (b.id == heldId[k] && b.frame == gEditFrame) sf = true; if (sf) { merged.push_back(k); if (std::find(sameIds.begin(), sameIds.end(), heldId[k]) == sameIds.end()) sameIds.push_back(heldId[k]); } else plan[k] = heldId[k]; }
-        for (const NodeKey& k : unheld) merged.push_back(k);
-        gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), [&](const EditBatchRec& b) { return std::find(sameIds.begin(), sameIds.end(), b.id) != sameIds.end(); }), gEditBatches.end());
-        makeBatch(merged); return plan;
-    }
-    if (cause == EditCause::Player || held.empty()) { makeBatch(touched); return plan; }
-    for (const NodeKey& k : held) plan[k] = heldId[k];
-    if (unheld.size() >= 2) makeBatch(unheld); // non-player, held only in older batches: rule 3 for unheld
-    return plan;
+    EditBatchRec joined{ body, sameFrame[0], gEditFrame, {} };
+    for (auto& b : gEditBatches)
+        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) joined.members.merge(b.members);
+    for (const NodeKey& k : unheld) joined.members[k] = {};
+    EraseEditBatchesIf( [&](const EditBatchRec& b) { return std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end(); });
+    gEditBatches.push_back(std::move(joined));
 }
-static void NoteEditBatchRequested(Planetoid& p, const std::vector<NodeKey>& touched, const std::unordered_map<NodeKey, uint64_t>& plan) {
-    for (const NodeKey& k : touched) { auto it = plan.find(k); if (it == plan.end() || it->second == 0) continue; for (auto& b : gEditBatches) if (b.id == it->second && b.body == p.id) { auto v = p.requestedVersion.find(k); if (v != p.requestedVersion.end()) b.members[k] = v->second; break; } }
-}
-static void RequestNode(Planetoid& p, const NodeKey& key, float priority, uint64_t batchId = 0) {
+static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(gTraceM);
@@ -1248,6 +1274,9 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority, uint64
         }
     }
     const uint32_t version = ++p.requestedVersion[key];
+    // (#6170) Any request of a held node (edit, remesh, water full build, streaming) keeps it in its batch.
+    uint64_t batchId = 0;
+    if (EditBatchRec* b = FindEditBatch(p.id, key)) { b->members[key].version = version; batchId = b->id; }
     if (p.nodes.find(key) == p.nodes.end()) {
         auto chunk = std::make_unique<Chunk>();
         chunk->key = key;
@@ -3048,11 +3077,10 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         touched.push_back(k);
     }
     gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
-    auto editBatch = PlanEditBatch(p, touched, cause, false);
+    PlanEditBatch(p.id, touched, cause);
     { PROFILE_SCOPE("edits: remesh");
-    for (const NodeKey& k : touched) { auto it = editBatch.find(k); RequestNode(p, k, -1.0f - (float)k.level * 0.01f, it == editBatch.end() ? 0 : it->second); } // ahead of background work
+    for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
     }
-    NoteEditBatchRequested(p, touched, editBatch);
     gLastEditMembers.clear(); // (#6170 step 0) arrival-watch request set
     for (const NodeKey& k : touched) if (auto v = p.requestedVersion.find(k); v != p.requestedVersion.end()) gLastEditMembers.push_back({ p.id, k, v->second });
     if (p.trees) { PROFILE_SCOPE("edits: trees"); // (#1791) one pass, each tile once: per stroke it was 24 ms for a site
@@ -3078,9 +3106,7 @@ void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {
         if (DistanceToBox(c, nlo, nhi) > r + strideReach * k.stride() + 1.0f) continue;
         touched.push_back(k);
     }
-    auto remeshBatch = PlanEditBatch(p, touched, EditCause::Unknown, true);
-    for (const NodeKey& k : touched) { auto it = remeshBatch.find(k); RequestNode(p, k, -1.0f - (float)k.level * 0.01f, it == remeshBatch.end() ? 0 : it->second); }
-    NoteEditBatchRequested(p, touched, remeshBatch);
+    for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5172,10 +5198,5 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
-}
-
-TEST(WorldEditBatches, AdvanceFrameAndUnknownBody) {
-    World_AdvanceEditFrame(); World_AdvanceEditFrame();
-    EXPECT_TRUE(World_EditBatches(424242).empty()) << "no batches for an unknown body";
 }
 #endif

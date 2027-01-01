@@ -217,7 +217,7 @@ EditArrivalStats World_EditArrivalStats();
 struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
 void World_AdvanceEditFrame();
 std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
-std::vector<uint64_t> World_DrainedBatchIds();
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
 double World_ArrivalNowMs();
 long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
