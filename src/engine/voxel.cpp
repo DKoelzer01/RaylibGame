@@ -96,9 +96,13 @@ void DensityField::baseDensityBlock(Vector3 o, float stride, int S, float fp, fl
 }
 
 float DensityField::density(Vector3 p, const TerrainDeltas* deltas, float footprint) const {
-    const float base = footprint > 0.0f ? baseDensityLod(p, footprint) : baseDensity(p);
-    return deltas ? base + deltas->sample(p) : base; // edits never reach a planet's mantle (folding skips it)
+    const float edit = deltas ? deltas->sample(p) : 0.0f;
+    const bool lod = footprint > 0.0f && !(edit != 0.0f && detailAtEdits()); // #2516
+    const float base = lod ? baseDensityLod(p, footprint) : baseDensity(p);
+    return deltas ? base + edit : base; // edits never reach a planet's mantle (folding skips it)
 }
+
+bool PlanetField::detailAtEdits() const { return preview && gBakedPreviewRockDetail; }
 
 float DensityField::probeDensity(Vector3 p, const TerrainDeltas* deltas, float footprint) const {
     return density(p, deltas, footprint);
@@ -5450,8 +5454,10 @@ static const bool gDeltaPointSample = [] { const char* e = getenv("RAYLIBGAME_DE
 // positive fill delta, mirrored. Off-vertical columns pay the base's drift (1 - cos) per step. A sample keeps its own
 // delta when nothing in reach goes further. The result is exact for flat floors and walls a stride from a sample
 // (the samples bracketing them read the floor plane), and unedited ground is never touched.
+// (#2516) detailBase (null: not asked for): a sample with an edit in reach reads its base again with the finest detail,
+// into ext and into detailBase.
 static void AddDeltasColumnFiltered(const DensityField& field, const std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>>& near,
-                                    float* ext, int E, int st, Vector3 eo) {
+                                    float* ext, int E, int st, Vector3 eo, float* detailBase) {
     std::unordered_map<TerrainDeltas::Key, const DeltaChunk*> chunks;
     chunks.reserve(near.size() * 2);
     for (const auto& c : near) chunks.emplace(c.first, c.second);
@@ -5501,7 +5507,12 @@ static void AddDeltasColumnFiltered(const DensityField& field, const std::vector
                 int v0 = 0;
                 float dneg = 1e30f, dpos = -1e30f;
                 int idx3[3]; idx3[a] = k; idx3[b] = ib; idx3[c] = ic;
-                float& e = ext[(size_t)idx3[0] * strides[0] + (size_t)idx3[1] * strides[1] + (size_t)idx3[2] * strides[2]];
+                const size_t at = (size_t)idx3[0] * strides[0] + (size_t)idx3[1] * strides[1] + (size_t)idx3[2] * strides[2];
+                float& e = ext[at];
+                if (detailBase && first < col.size() && col[first].pos <= pk + W) { // #2516
+                    const float step = st * kVoxelSize;
+                    e = detailBase[at] = field.baseDensity({ eo.x + idx3[0] * step, eo.y + idx3[1] * step, eo.z + idx3[2] * step });
+                }
                 for (size_t q = first; q < col.size() && col[q].pos <= pk + W; ++q) if (col[q].pos == pk) { v0 = col[q].v; break; }
                 const bool solid = e + v0 * kDeltaStep >= ISO_LEVEL;
                 for (size_t q = first; q < col.size() && col[q].pos <= pk + W; ++q) {
@@ -5729,12 +5740,19 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
     std::vector<std::pair<TerrainDeltas::Key, const DeltaChunk*>> near;
     deltas.chunksIn(eo, Vector3AddValue(eo, (E - 1) * stride), near);
     const int stEdit = out.key.latticeStride();
+    // (#2516) A block coarser than 1 m has no rock detail: where an edit lies it is read again with it, as density() does,
+    // and the materials judge against that base too.
+    std::vector<float> detailed;
+    if (!near.empty() && stride > 1.0f && field.detailAtEdits()) {
+        detailed.assign(base, base + (size_t)E * E * E);
+        base = detailed.data();
+    }
     if (!near.empty() && stEdit > 1 && !gDeltaPointSample) {
         // Coarse nodes (#679): the column filter below, not a point sample. Needs the deltas a column filter reaches.
         near.clear();
         const float reach = 2.0f * stEdit * kVoxelSize;
         deltas.chunksIn(Vector3AddValue(eo, -reach), Vector3AddValue(eo, (E - 1) * stride + reach), near);
-        AddDeltasColumnFiltered(field, near, ext.data(), E, stEdit, eo);
+        AddDeltasColumnFiltered(field, near, ext.data(), E, stEdit, eo, detailed.empty() ? nullptr : detailed.data());
     } else if (!near.empty()) {
         // Lattice indices (kVoxelSize apart): a node of level L samples every 2^L-th lattice point.
         const int st = stEdit, ox = (int)lroundf(eo.x / kVoxelSize), oy = (int)lroundf(eo.y / kVoxelSize), oz = (int)lroundf(eo.z / kVoxelSize);
@@ -5755,7 +5773,9 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                     if (cx != lastCx) { lastCx = cx; c = chunkAt(cx, cy, cz); }
                     if (!c) continue;
                     const int lx = wx - cx * kDeltaChunk, ly = wy - cy * kDeltaChunk, lz = wz - cz * kDeltaChunk;
-                    ext[k] += c->get((lz * kDeltaChunk + ly) * kDeltaChunk + lx) * kDeltaStep;
+                    const int v = c->get((lz * kDeltaChunk + ly) * kDeltaChunk + lx);
+                    if (v && !detailed.empty()) ext[k] = detailed[k] = field.baseDensity({ eo.x + x * stride, eo.y + y * stride, eo.z + z * stride });
+                    ext[k] += v * kDeltaStep;
                 }
             }
     }

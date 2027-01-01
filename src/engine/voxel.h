@@ -199,6 +199,8 @@ public:
     float density(Vector3 p, const TerrainDeltas* deltas, float footprint = 0.0f) const;
     // What a sky-light probe of a chunk build reads: density(), unless a field leaves fine detail out there.
     virtual float probeDensity(Vector3 p, const TerrainDeltas* deltas, float footprint) const;
+    // (#2516) Where an edit lies, the base is read with its finest detail at every footprint (the edit was stored against it).
+    virtual bool detailAtEdits() const { return false; }
     // Outward surface normal: negative density gradient, by central differences.
     Vector3 normal(Vector3 p, const TerrainDeltas* deltas, float step = 0.5f, float footprint = 0.0f) const;
 };
@@ -433,6 +435,7 @@ public:
     float baseDensityLod(Vector3 p, float footprint) const override;
     void baseDensityBlock(Vector3 origin, float stride, int S, float footprint, float* out) const override;
     float probeDensity(Vector3 p, const TerrainDeltas* deltas, float footprint) const override;
+    bool detailAtEdits() const override; // the preview's rock detail, switched on
     VoxelMaterial material(Vector3 p, float base) const override { return materialLod(p, base, 0.0f, fallbackUp(p)); }
     VoxelMaterial materialLod(Vector3 p, float base, float footprint, Vector3 normal) const override {
         float sky;

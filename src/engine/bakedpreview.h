@@ -20,7 +20,8 @@ extern bool gBakedPreviewNoTrees;     // --preview-no-trees: bushes and stones s
 
 // Rock detail up to 0.5 m on marked rock faces (stack/rock_detail.h), worked out per chunk block. Default OFF; on by
 // RAYLIBGAME_ROCK_DETAIL=1. Chunk blocks (the mesh) and solid() (collision, digging) give the same bits at a footprint
-// of 1 m and finer; from 2 m both are the plain ground. Sky-light probes read the plain ground where no edit lies.
+// of 1 m and finer; from 2 m both are the plain ground, except where an edit lies (density() and the chunk lattice read the
+// detail there at every footprint). Sky-light probes read the plain ground where no edit lies.
 #define RAYLIBGAME_ROCK_DETAIL_HOOK 1
 extern bool gBakedPreviewRockDetail;
 extern int gBakedPreviewRockBroken; // permille; the file stores no fault fields yet, so 0 except in measurements

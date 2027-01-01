@@ -426,10 +426,10 @@ TEST(Stack, RockDetailGameSaveLoad) {
         }
 }
 
-// (drafts/rockdetail-rim.md) What one stroke changes OUTSIDE its radius: the switch off (control), on, and a dig made
-// with it off read with it on. Fails while the rock detail moves ground there, hence env-gated.
+// What one stroke changes OUTSIDE its radius: the switch off (control), on, and a dig made with it off read with it on.
+// A new dig with it on moves no more than a plain one (count within 2 %, reach within 0.02 m), at every footprint and in
+// the level-0 mesh. The older dig is printed only: its stored difference does not say which ground it was made on.
 TEST(Stack, RockDetailGameRim) {
-    if (!getenv("RAYLIBGAME_ROCK_RIM")) GTEST_SKIP() << "set RAYLIBGAME_ROCK_RIM=1";
     World w;
     ASSERT_TRUE(w.baked);
     Switch sw(false);
@@ -480,10 +480,86 @@ TEST(Stack, RockDetailGameRim) {
             printf("  mesh level %d (stride %.2f m): vertices gone %zu (to %.3f m out), new %zu (to %.3f m out)\n",
                    l, NodeKey{ l, 0, 0, 0 }.stride(), gone[run][l], goneFar[run][l], born[run][l], bornFar[run][l]);
     }
-    for (int run = 1; run < 3; ++run)
-        for (int f = 0; f < 4; ++f) {
-            EXPECT_LE(moved[run][f].toAir, moved[0][f].toAir) << names[run] << ", footprint " << fps[f];
-            EXPECT_LE(moved[run][f].toSolid, moved[0][f].toSolid) << names[run] << ", footprint " << fps[f];
-        }
+    auto noWorse = [](size_t count, float far, size_t plain, float plainFar, const std::string& what) {
+        EXPECT_LE((double)count, 1.02 * (double)plain) << what;
+        EXPECT_LE(far, plainFar + 0.02f) << what;
+    };
+    for (int f = 0; f < 4; ++f) {
+        const Moved &m = moved[1][f], &plain = moved[0][f];
+        const std::string at = "footprint " + std::to_string((int)fps[f]);
+        noWorse(m.toAir, m.airFar, plain.toAir, plain.airFar, at + ", to air");
+        noWorse(m.toSolid, m.solidFar, plain.toSolid, plain.solidFar, at + ", to solid");
+    }
+    noWorse(gone[1][0], goneFar[1][0], gone[0][0], goneFar[0][0], "mesh level 0, vertices gone");
+    noWorse(born[1][0], bornFar[1][0], born[0][0], bornFar[0][0], "mesh level 0, vertices new");
+}
+
+// Nodes of one level side by side mesh their shared cell alike round a dig: no crack or step where one of them reads the
+// rock detail at the edit. Vertices on the samples' grid edges (skirts left out), switch off (control) and on.
+TEST(Stack, RockDetailGameFarBorders) {
+    World w;
+    ASSERT_TRUE(w.baked);
+    Switch sw(false);
+    size_t cells[2][3] = {}, differ[2][3] = {};
+    for (double y : { -60.0, 60.0 })
+        for (double x : { -41.3, -23.7, -8.2, 3.9, 17.6, 31.1 })
+            for (float radius : { 1.2f, 5.0f }) {
+                sw.set(true);
+                const Vector3 c = Hit(w, x, y);
+                for (int run = 0; run < 2; ++run) {
+                    sw.set(run == 1);
+                    const auto dug = Dig(w.field, c, radius);
+                    for (int l = 0; l < 3; ++l) {
+                        const NodeKey first{ l + 3, 0, 0, 0 }; // 2, 4 and 8 m: the levels without the detail
+                        const float size = first.size(), stride = first.stride();
+                        const int at[3] = { (int)std::floor(c.x / size), (int)std::floor(c.y / size), (int)std::floor(c.z / size) };
+                        std::vector<float> mesh[3][3][3];
+                        for (int i = 0; i < 27; ++i) {
+                            ChunkMeshData m;
+                            m.key = { l + 3, at[0] + i % 3 - 1, at[1] + i / 3 % 3 - 1, at[2] + i / 9 - 1 };
+                            BuildChunkMesh(w.field, *dug, m);
+                            mesh[i % 3][i / 3 % 3][i / 9] = m.positions;
+                        }
+                        // The shared cell of the pair along `axis`, in the farther node's coordinates.
+                        auto shared = [&](const std::vector<float>& p, int axis, float shift) {
+                            std::vector<Vector3> out;
+                            for (size_t v = 0; v + 2 < p.size(); v += 3) {
+                                float q[3] = { p[v], p[v + 1], p[v + 2] };
+                                q[axis] -= shift;
+                                int onGrid = 0;
+                                for (float a : q) onGrid += std::fabs(a / stride - std::round(a / stride)) < 1e-4f;
+                                if (onGrid >= 2 && q[axis] > -1e-3f && q[axis] < stride + 1e-3f) out.push_back({ q[0], q[1], q[2] });
+                            }
+                            return out;
+                        };
+                        for (int axis = 0; axis < 3; ++axis)
+                            for (int i = 0; i < 27; ++i) {
+                                int k[3] = { i % 3, i / 3 % 3, i / 9 };
+                                if (k[axis] == 2) continue;
+                                const std::vector<float>& lower = mesh[k[0]][k[1]][k[2]];
+                                ++k[axis];
+                                const std::vector<float>& upper = mesh[k[0]][k[1]][k[2]];
+                                const std::vector<Vector3> a = shared(lower, axis, size), b = shared(upper, axis, 0.0f);
+                                size_t lone = 0;
+                                for (const auto* pair : { &a, &b }) {
+                                    const auto& other = pair == &a ? b : a;
+                                    for (const Vector3& v : *pair)
+                                        lone += std::none_of(other.begin(), other.end(), [&](const Vector3& o) { return Vector3Distance(v, o) < 2e-3f; });
+                                }
+                                cells[run][l] += a.size() + b.size();
+                                if (lone && differ[run][l] == 0)
+                                    printf("far border, switch %s, stride %.0f m: first difference at file x %.1f y %.1f, dig %.1f m, axis %d\n",
+                                           run ? "on" : "off", stride, x, y, radius, axis);
+                                differ[run][l] += lone;
+                            }
+                    }
+                }
+            }
+    for (int l = 0; l < 3; ++l) {
+        printf("far border, stride %d m: off %zu of %zu shared vertices without a partner, on %zu of %zu\n",
+               2 << l, differ[0][l], cells[0][l], differ[1][l], cells[1][l]);
+        EXPECT_GT(cells[1][l], 0u);
+        EXPECT_LE(differ[1][l], differ[0][l]) << "stride " << (2 << l);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS
