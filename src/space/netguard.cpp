@@ -26,6 +26,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::RiftRequest: return { 2, 4 };    // (#3859: E at a rift end)
         case NetMsg::RitualRequest: return { 2, 4 };  // (#5443: a click on Start)
         case NetMsg::GlyphCast: return { 2, 4 };      // (#5443: a click on Cast; the client waits for the answer)
+        case NetMsg::Recruit: return { 2, 4 };        // (#5576: an E press at a survivor)
         case NetMsg::BedUse: return { 2, 4 };         // (#800: a right-click on a bed)
         case NetMsg::CraftRequest: return { 4, 10 };  // (#338: a click, or a few)
         case NetMsg::AssembleRequest: return { 4, 10 }; // (#5589: an Assemble click)
@@ -49,6 +50,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::BarterRequest: return { 2, 6 }; // (#3781) a barter click
         case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
         case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
+        case NetMsg::PickupRules: return { 4, 8 };   // (#5637: a change of the rules; the client sends at most two a second)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }

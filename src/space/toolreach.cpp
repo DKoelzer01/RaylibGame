@@ -19,9 +19,9 @@
 #include <vector>
 
 // (#5530) Every tool and weapon, stone to steel, can be had by a new survival player: raw materials the world gives (no
-// loot), hand recipes and machines, then the Crafting screen's cell (RecipeBook_Known) and the assembly window's own
+// loot), hand recipes and machines, then the Crafting screen's shape cell (AssemblyWin_Known) and the assembly window's own
 // options, fill and Assemble. No head, handle or binding is assumed. The tiers are walked in order, and a tier's step may
-// use no higher metal (a stone pickaxe that needs a titanium recipe to show its cell is not reachable). Not modelled:
+// use no higher metal (a stone head that needs a titanium recipe is not reachable). Not modelled:
 // which tool mines which ore, research on machines and intermediates, fuel and power.
 
 namespace {
@@ -82,9 +82,8 @@ struct Player {
     std::string Assemble(const std::string& cls, const std::string& material) {
         inventory = Inventory{};
         for (const std::string& id : have) inventory.noteObtained(id, 1.0); // discovered, not held
-        bool cell = false; // the Crafting screen draws a clickable cell for a known recipe of the class (gameui.cpp DrawCrafting)
-        for (const Recipe& r : itemDB.recipes()) cell = cell || (r.output == cls && RecipeBook_Known(r));
-        if (!cell) return "no cell on the Crafting screen (no known recipe puts out " + cls + ")";
+        // The Crafting screen draws a clickable cell for a known shape (gameui.cpp DrawCrafting): the only way into the window.
+        if (!AssemblyWin_Known(cls)) return "no cell on the Crafting screen (no head had, or " + cls + " is locked or has no slots)";
         std::string headPart;
         int counts[3] = {};
         if (!AssemblyWin_SlotDef(cls, headPart, counts[0], counts[1], counts[2])) return "no assembly_slots.txt row";

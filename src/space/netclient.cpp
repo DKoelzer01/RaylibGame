@@ -3,6 +3,8 @@
 #include "contraption.h" // (#3839)
 #include "composed.h"
 #include "caravan.h" // (#3781) the mirror of the host's caravan
+#include "settlerarrival.h" // (#5576) Arrival_Hear
+#include "settlerbody.h"    // (#5576) the mirror of the host's settlers
 #include "focusbooks.h"
 #include "mana.h"
 #include "spellfx.h"
@@ -134,6 +136,7 @@ namespace {
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
+        if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576) and the settlers
         c.conn = 0;
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
@@ -243,6 +246,17 @@ namespace {
         DVec3 src{}; bool has = dm.hasSource;
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
+    }
+    // (#5637) The host's saved rules replace ours once; then every change of ours goes to it, two a second at most.
+    void SyncPickupRules(NetClient& c) {
+        if (!c.inventory || !c.pickupSynced) return;
+        auto& mine = c.inventory->pickup.keepUpTo;
+        if (c.pickupPending) { mine = c.pickupSent; c.pickupPending = false; return; }
+        if (c.state != NetClient::State::Joined || mine == c.pickupSent || GetTime() - c.pickupSentAt < 0.5) return;
+        c.pickupSent = mine; c.pickupSentAt = GetTime();
+        MsgPickupRules m;
+        for (const auto& [item, n] : mine) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
+        SendMsg(c, m);
     }
     void FlushGround(NetClient& c) { // (#5621)
         if (c.ground.empty()) return;
@@ -356,6 +370,7 @@ namespace {
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
+                if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576)
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
@@ -448,6 +463,15 @@ namespace {
                 ++c.inventoryDeltas;
                 if (c.inventory) ApplyInventoryDelta(*c.inventory, d);
                 else c.pendingInventory.push_back(d); // (#803) before the game attached its inventory: kept for then
+                return;
+            }
+            case NetMsg::PickupRules: { // (#5637) the rules the host has saved for us, at the join
+                MsgPickupRules m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                c.pickupSent.clear();
+                for (const auto& [item, n] : m.rules) c.pickupSent[item] = (int)n;
+                c.pickupSynced = c.pickupPending = true;
+                SyncPickupRules(c);
                 return;
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
@@ -772,6 +796,20 @@ namespace {
                 if (gNetRole == NetRole::Client) Caravan_ApplyMirror(t);
                 return;
             }
+            case NetMsg::SettlerState: { // (#5576) the host's settlers near us: a client mirrors them (a host in this process has the real ones)
+                MsgSettlerState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.settlerMsgs;
+                c.lastSettlers = t;
+                if (gNetRole == NetRole::Client) Settlers_ApplyMirror(t, SimTime());
+                return;
+            }
+            case NetMsg::RecruitResult: { // (#5576) the host's answer to our E at a survivor: the same subtitle as the host's player gets
+                MsgRecruitResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.recruitResults;
+                c.lastRecruit = t;
+                if (gNetRole == NetRole::Client) Arrival_Hear(t.code, Planetoid::findNet(t.body), t.pos);
+                return;
+            }
             case NetMsg::Wallet: { // (#5643) our copper and the traders' purses, as the host has them
                 MsgWallet t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.wallet = t; ++c.wallets; return;
@@ -994,6 +1032,7 @@ const char* NetClient_StateName(NetClient::State s) {
 bool NetClient_Connect(NetClient& c, const char* address, const std::string& name, const std::string& password) {
     if (!Host_Listening()) { std::string err; if (!Net_Init(err)) { c.state = NetClient::State::Closed; return false; } }
     c.name = name; c.password = password;
+    c.pickupSynced = c.pickupPending = false; c.pickupSent.clear(); // (#5637)
     c.conn = Net_Connect(address);
     if (!c.conn) { c.state = NetClient::State::Closed; return false; }
     if (Host_Listening()) Host_SetLocalClient(c.conn); // a host in this process receives for us
@@ -1008,6 +1047,7 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
+    SyncPickupRules(c);
     if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
@@ -1581,7 +1621,7 @@ std::vector<uint8_t> Plots_Blob(const PlotSet& plots, uint64_t bodyNetId) {
     std::vector<uint8_t> out;
     FILE* f = fopen(kTemp, "w");
     if (!f) return out;
-    plots.save(f, bodyNetId, false, true); // (#5422) without the founded mark: only the host reads it. (#5927) Emptied plots too.
+    plots.save(f, bodyNetId, true, true); // (#5576) with the founding numbers (#5422). (#5927) Emptied plots too.
     fclose(f);
     if ((f = fopen(kTemp, "rb"))) {
         uint8_t buf[4096];
@@ -1765,6 +1805,10 @@ void NetClient_Trade(NetClient& c, uint32_t reqId, uint8_t side, const std::stri
     if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0 || price <= 0) return;
     MsgTradeRequest q; q.reqId = reqId; q.side = side; q.item = item; q.qty = qty; q.price = price;
     SendMsg(c, q);
+}
+void NetClient_Recruit(NetClient& c, uint64_t netId) { // (#5576)
+    if (c.state != NetClient::State::Joined || !netId) return;
+    SendMsg(c, MsgRecruit{ netId });
 }
 void NetClient_Barter(NetClient& c, uint32_t reqId, uint8_t side, const std::string& item, int64_t qty) { // (#3781)
     if (c.state != NetClient::State::Joined || item.empty() || side > 1 || qty <= 0) return;
@@ -2332,6 +2376,16 @@ TEST(NetClientDamage, HitResultSetsDealtDamageAndFloatsTheHostsNumber) {
 
 // (#4325) A joiner hears a change twice at worst (hostserver.cpp:632-633): the TreePlants apply path must leave
 // the store alone on a double delivery, so a snapshot and a change are each applied twice here.
+TEST(NetClientPickup, TheHostsSavedRulesReplaceOurs) { // (#5637)
+    NetClient c; c.state = NetClient::State::Joined;
+    NetMessage msg; NetWriter w; NetWrite(w, MsgPickupRules{ { { "stone", 200 }, { "dirt", 0 } } }); msg.data = w.bytes;
+    OnMessage(c, msg); // heard before an inventory is attached
+    Inventory inv; inv.pickup.leave("iron_ore");
+    c.inventory = &inv;
+    SyncPickupRules(c);
+    EXPECT_EQ(inv.pickup.keepUpTo, (std::unordered_map<std::string, int>{ { "stone", 200 }, { "dirt", 0 } }));
+}
+
 TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     const NetRole savedRole = gNetRole; // the apply half runs only for a client (netclient.cpp:636)
     TreePlants_Reset(); gNetRole = NetRole::Client;
@@ -2402,6 +2456,21 @@ TEST(NetClientFlare, TheServersFlareThrowSpawnsAReplica) {
     EXPECT_EQ(Flares_Count(), 1);
     Flares_Clear();
 }
+TEST(NetClientPlots, TheJoinBlobCarriesTheFoundingNumbers) { // (#5576)
+    PlotSet set;
+    Plot* plot = set.plotFor({ 0.0f, 100.0f, 0.0f }, 0.0f, true);
+    ASSERT_NE(plot, nullptr);
+    PlotSet::MarkFounded(*plot);
+    plot->place(Part{ PartType::Bed, { 0, 0, 0 }, 0, 0 });
+    const uint32_t founded = plot->founded;
+    ASSERT_NE(founded, 0u);
+    Planetoid& body = *new Planetoid("blob5576", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    ASSERT_TRUE(Plots_Install(body, Plots_Blob(set)));
+    ASSERT_EQ(body.plots->plots.size(), 1u);
+    EXPECT_EQ(body.plots->plots[0]->founded, founded);
+    delete &body;
+}
+
 
 // (#2708) The old filter's floor rose 2 ms a pong: a link going from 30 to 570 ms left the clock unfollowed for over 200 pongs.
 TEST(NetClockFilter, SkipsAStallAndFollowsASlowerLink) {

@@ -889,7 +889,11 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
             if (inventory.addInstance(st.id, st.data, st.heat) < 0) Combat_Drop(LocalSession(), st); // no room: as the gear above
             continue;
         }
-        if (dropsTo) { dropsTo->push_back({ st.id, n }); continue; }
+        if (dropsTo) { // (#5637) returned goods are not loot: the gear list, which a server credits unfiltered
+            if (gearTo) gearTo->push_back(st);
+            else dropsTo->push_back({ st.id, n });
+            continue;
+        }
         takeOrDrop(st, n);
     }
     // (#4024) The fall reads by its death caption (subtitles.txt creature_death*) and the pickup feed (#208): no toast.
@@ -1304,6 +1308,18 @@ bool Animals_HitEvent(int i, const DamageEvent& e, float* dealtOut) {
 
 const StatusState* Animals_Status(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].status : nullptr; } // (#1215 tests)
 const PoiseState* Animals_Poise(int i) { return i >= 0 && i < (int)animals.size() ? &animals[i].poise : nullptr; } // (#1217 tests)
+
+void Animals_NoteRemoteStrike(uint64_t netId, const RemoteHit& rh, float raw) { // (#3685) a held strike, resolved: as the strike site does
+    const int i = Animals_FindNet(netId);
+    if (i < 0 || !rh.known) return;
+    Animal& a = animals[i];
+    LoadSpecies();
+    if (a.species < 0 || a.species >= (int)species.size()) return;
+    const Species& s = species[a.species];
+    const CreatureSpec* cs = Creature_Spec(s.id);
+    if (cs && Creature_HasMoves(*cs)) Move_NoteBite(a.brain.mem, rh.parried, rh.dodged, rh.blocked, rh.dealt, raw);
+    if (a.elite && rh.dealt > 0.0f) a.health = std::min(s.health, a.health + Elite_Leech(a.elite, rh.dealt, s.health, a.leeched));
+}
 
 bool Animals_StaggerNet(uint64_t netId, float seconds) { // (#3433) a joined player's parry staggers the attacker, as the local path does
     const int i = Animals_FindNet(netId);
@@ -2734,6 +2750,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (cs && bo.heavy) { e.amount *= cs->heavyDamage; e.poise *= 1.5f; e.knockback *= 1.3f; e.heavy = true; } // (#3092) a heavy blow
                     if (chargeHit) e.knockback *= 1.5f; // (#3250) GUESS: a charge throws further than a standing ram
                     e.sourceId = a.netId;
+                    e.creatureStrike = true; // (#3685)
                     e.status = Elite_StrikeStatus(a.elite, e.status); // (#3355) Venomous: every landed hit poisons (the player's Status_Apply path in Combat_Damage reads e.status)
                     if (cs) e.faction = (uint8_t)std::max(0, cs->factionIdx);
                     if (!atPlayer) creatureHits.push_back({ animals[preyIdx].netId, a.netId, curPos, e }); // (#1223) applied after the loop
@@ -5440,6 +5457,14 @@ TEST(AnimalThief, ServerKillCarriesTheRecordToGear) {
     for (const InvSlot& g : gear) if (g.id == "stone" && g.data == "unit-record-3") inGear = true;
     EXPECT_TRUE(inGear) << "the record must come back whole in the gear list";
     for (const auto& d : drops) EXPECT_NE(d.first, "stone") << "a record-less copy in the drops";
+    makeThief(); // (#5637) plain goods ride to the gear list too: a player's pickup rules filter the drops only
+    animals.back().carried = { InvSlot{ "stone", 300 } };
+    gear.clear(); drops.clear();
+    Kill(0, &drops, false, 0, 0, &gear);
+    int64_t returned = 0;
+    for (const InvSlot& g : gear) if (g.id == "stone") returned += g.centi;
+    EXPECT_EQ(returned, 300);
+    for (const auto& d : drops) EXPECT_NE(d.first, "stone");
     makeThief(); // a second thief: the same kill with no gear list
     std::vector<std::pair<std::string, int>> drops2;
     Kill(0, &drops2, false, 0, 0, nullptr); // no gear list: the record lies where the thief fell
