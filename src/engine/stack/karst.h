@@ -39,6 +39,35 @@ inline bool KarstHolder(const KarstGrid& g, size_t c) {
     return g.area[c] >= 500 && !KarstSoluble(g, c);
 }
 
+struct KarstWaterContact { bool found = false; int rockCell = -1, waterCell = -1; int32_t runTop = 0, bed = 0; int depthMm = 0; bool meets = false; }; // print only: best rock/water contact for a component
+
+inline KarstWaterContact KarstBestWaterContact(const KarstGrid& g, const std::vector<int>& waterId, const std::vector<size_t>& comp, const std::vector<size_t>& nodeCell, const std::vector<int32_t>& nodeTop) { // nodeTop indexed by node id; all heights mm
+    KarstWaterContact best;
+    const size_t n = (size_t)g.w * (size_t)g.d;
+    if (g.w <= 0 || g.d <= 0 || waterId.size() < n || g.h.size() < n) return best;
+    for (const size_t nd : comp) if (nd >= nodeCell.size() || nd >= nodeTop.size()) return best; // node id out of range: no trustworthy contact
+    int64_t bestDiff = 0; bool have = false;
+    for (const size_t nd : comp) {
+        const size_t c = nodeCell[nd];
+        if (c >= n) continue;
+        const int x = (int)(c % (size_t)g.w), y = (int)(c / (size_t)g.w);
+        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= g.w || ny >= g.d) continue;
+            const size_t t = (size_t)ny * (size_t)g.w + (size_t)nx;
+            if (waterId[t] < 0) continue;
+            const int32_t bed = g.h[t], runTop = nodeTop[nd];
+            const int64_t diff = (int64_t)runTop - (int64_t)bed;
+            if (!have || diff > bestDiff) { have = true; bestDiff = diff; best.rockCell = (int)c; best.waterCell = (int)t; best.runTop = runTop; best.bed = bed; }
+        }
+    }
+    if (!have) return best;
+    best.found = true;
+    best.depthMm = best.bed - best.runTop;
+    best.meets = best.runTop >= best.bed; // 0 tolerance
+    return best;
+}
+
 struct KarstResult {
     struct Node { // one (column, run); parent is a node id: -1 outlet, -2 unreached. top/bot are the run's mm
         int32_t cell = -1, run = -1, top = -1, bot = -1, parent = -2;
@@ -498,6 +527,9 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     if (getenv("KARST_ENTRIES")) {
         auto wx = [&](size_t c) { return (int)(c % (size_t)w) * g.cell; };
         auto wz = [&](size_t c) { return (int)(c / (size_t)w) * g.cell; };
+        std::vector<int32_t> nodeTop(totalNodes);
+        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) nodeTop[nd] = runs[nodeCell[nd]][nodeRun[nd]].top;
+        int ksubMeet = 0, ksubContact = 0; // print only: entries with a water contact / whose best runTop reaches its bed
         for (const int e : r.entries) {
             const size_t ec = (size_t)e;
             const bool noRun = entryRun[ec] < 0;
@@ -557,9 +589,18 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             }
             printf(" body %d compNodes %zu edgeNodes %d waterNodes %d waterOpenNodes %d springNodes %d minOpenDepth %d outletsMade %d refused %d\n",
                    nodeBody[entryNode(e)], comp.size(), edgeNodes, waterNodes, waterOpen, springNodes, minOpenDepth, made, ban);
+            {
+                const KarstWaterContact contact = KarstBestWaterContact(g, waterId, comp, nodeCell, nodeTop);
+                if (!contact.found) printf("ksub: entry %d %d no water contact\n", wx(ec), wz(ec));
+                else {
+                    ++ksubContact; if (contact.meets) ++ksubMeet;
+                    printf("ksub: entry %d %d rock %d %d water %d %d runTop %d bed %d depth %d meets %d\n", wx(ec), wz(ec), wx((size_t)contact.rockCell), wz((size_t)contact.rockCell), wx((size_t)contact.waterCell), wz((size_t)contact.waterCell), contact.runTop, contact.bed, contact.depthMm, contact.meets ? 1 : 0);
+                }
+            }
             for (const size_t nd : comp) if (outletIsNode[nd] && banned[nd])
                 printf("krefused: entry %d %d outlet %d %d level %d entryGround %d aboveBy %d edge %d\n", wx(ec), wz(ec), wx(nodeCell[nd]), wz(nodeCell[nd]), levelOf(nodeCell[nd]), g.h[ec], levelOf(nodeCell[nd]) - g.h[ec], isEdge(nodeCell[nd]) ? 1 : 0);
         }
+        printf("ksub: total %d with contact, %d meet runTop >= bed\n", ksubContact, ksubMeet);
     }
     // Chamber causes: a join (two children with flow, smaller at least a third of the larger), or a fault zone.
     std::vector<std::vector<size_t>> children((size_t)totalNodes);
