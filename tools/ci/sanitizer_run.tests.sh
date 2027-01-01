@@ -23,6 +23,7 @@ for arg in "$@"; do
     mkdir -p "$build_dir/bin"
     cat > "$build_dir/bin/game_tests_san" <<'FAKE'
 #!/bin/bash
+for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
   printf 'FakeSuite.\n  One\n  Two\n'
   exit 0
@@ -74,7 +75,7 @@ check "shard 1 of 2: env 2/1, filter=*" 'grep -qx "TOTAL=2 INDEX=1 args:--gtest_
 # (5) Timing/count lines: build/tests start+end, count from --gtest_list_tests, no --gtest_brief.
 run_case 2 1
 check "timing: build/tests start and end" 'grep -q "^sanitizer: build start " "$case_dir/stdout.log" && grep -q "^sanitizer: build end " "$case_dir/stdout.log" && grep -q "^sanitizer: tests start " "$case_dir/stdout.log" && grep -q "^sanitizer: tests end " "$case_dir/stdout.log"'
-check "timing: shard test count" 'grep -qx "sanitizer: shard 1 of 2: 2 test(s) to run" "$case_dir/stdout.log"'
+check "timing: shard test count" 'grep -qx "sanitizer: shard 1 of 2: 2 test(s) in the suite before sharding" "$case_dir/stdout.log"'
 check "timing: no --gtest_brief in invocations" '! grep -q -- "--gtest_brief" "$case_fake"'
 
 # (3) No env: defaults to one shard, main run plus child-process re-run.
@@ -99,6 +100,7 @@ make_fake_binary() {
   mkdir -p "$case_dir/build/bin"
   cat > "$case_dir/build/bin/game_tests_san" <<'FAKE'
 #!/bin/bash
+for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
   printf 'FakeSuite.\n  One\n  Two\n'
   exit 0

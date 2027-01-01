@@ -90,8 +90,8 @@ if [ "${#EXCLUDE[@]}" -gt 0 ]; then
 fi
 echo "sanitizer: excluding ${#EXCLUDE[@]} known gtest(s): $FILTER"
 
-test_count=$(nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_list_tests --gtest_filter="$FILTER" --gtest_shard_index="$SHARD_INDEX" --gtest_total_shards="$TOTAL_SHARDS" 2>/dev/null | grep -c '^  ' || true)
-echo "sanitizer: shard $SHARD_INDEX of $TOTAL_SHARDS: $test_count test(s) to run"
+test_count=$(nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_list_tests --gtest_filter="$FILTER" 2>/dev/null | grep -c '^  ' || true)
+echo "sanitizer: shard $SHARD_INDEX of $TOTAL_SHARDS: $test_count test(s) in the suite before sharding"
 rc=0
 echo "sanitizer: tests start $(stamp)"
 nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_filter="$FILTER" 2>&1 | tee "$TEST_LOG" || rc=$?
