@@ -1178,7 +1178,13 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (!in.enabled) return;
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
-        if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
+        if (const Blueprint* bp = Blueprint_Active()) {
+            if (!aim.plot) { GameUI_Toast("Aim at an existing plot to place a blueprint on a server"); return; }
+            const int n = gNetClient ? NetClient_QueueBlueprintParts(*gNetClient, *body, *aim.plot, bp->parts, aim.part.origin) : 0;
+            GameUI_Toast(TextFormat("Sending %d parts of %s (the server places and charges each)", n, bp->name.c_str()));
+            Audio_Play(Sfx::Build, 0.5f, 1.2f);
+            return;
+        }
         if (const std::string mix = aim.plot ? Alchemy_PlaceRefusal(body->id, *aim.plot, aim.part) : std::string(); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return; } // (#3682)
         gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
