@@ -9794,6 +9794,15 @@ TEST(S0Sites, Diag6825Flow) {
                     else other += w + c;
                 }
             if (surfMin == INT64_MAX) surfMin = 0;
+            int64_t onTop = 0, inRoom = 0, mid3 = 0;
+            for (const auto& [i, j] : roof) {
+                const int x = i - s.originX(), y = j - s.originY();
+                const int64_t col = s.window()->columnWaterUm(x, y), a6 = s.window()->columnWaterAboveUm(x, y, 6 * kM),
+                              a10 = s.window()->columnWaterAboveUm(x, y, 10 * kM);
+                onTop += a10; inRoom += col - a6; mid3 += a6 - a10;
+            }
+            printf("Z68 %s n=%d %s t=%d onRoofTop=%lld belowCeiling=%lld between=%lld boxed=%d\n", v.name, v.roofN, v.rain ? "rain" : "stream",
+                   tick, (long long)onTop, (long long)inRoom, (long long)mid3, boxed);
             const auto mid = roof[roof.size() / 2];
             printf("F68 %s n=%d %s t=%d fed=%lld roofW=%lld roofCellar=%lld side=%lld up=%lld down=%lld other=%lld total-cols=%lld bed=%lld..%lld w=%lld..%lld surf=%lld..%lld wet=%d/%zu boxed=%d groundMid=%lld massErr=%lld\n",
                    v.name, v.roofN, v.rain ? "rain" : "stream", tick, (long long)fed, (long long)r, (long long)cel, (long long)sd, (long long)up,
