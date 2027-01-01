@@ -26,6 +26,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "researchgate.h"
 #include "deltav.h"
 #include "manoeuvre.h"
+#include "rendezvous.h"
 #include "subtitles.h"
 
 #include <raymath.h>
@@ -1372,6 +1373,19 @@ void Rocket_DrawHUD(Scene& world) {
     if (dvLeft > 0.0f) { DrawText(TextFormat("delta-v left ~%.0f m/s", dvLeft), x, y, 16, RAYWHITE); y += 20; }
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (fs.state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
+    // (#1012) Rendezvous readout for the selected target (plannedTarget): range, relative speed and
+    // closest approach if neither accelerates. Drawn under the flight box, above the docking aid.
+    int rendH = 0;
+    if (fs.state == RocketState::Flying && plannedTarget != 0) {
+        if (Planetoid* tgt = Planetoid::find(plannedTarget); tgt && tgt->id != fs.vehicleId) {
+            const Rendezvous r = ComputeRendezvous(fs.com, DVec3(fs.vel), tgt->worldPos, DVec3(tgt->linearVelocity));
+            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
+            DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
+            DrawText(TextFormat("TARGET  %s  range %.0f m   relative %.1f m/s (closing %+.1f)", tgt->name.c_str(), r.range, r.relativeSpeed, r.closingSpeed), x, by, 16, RAYWHITE);
+            DrawText(TextFormat("closest %.0f m in %.0f s", r.closestApproach, r.timeToClosest), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
+            rendH = 50;
+        }
+    }
     // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
     // changes. Green when Rocket_Dock would join now.
     if (fs.state == RocketState::Flying) {
@@ -1382,7 +1396,7 @@ void Rocket_DrawHUD(Scene& world) {
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
             const bool noPort = Station_DockPort(*st, fs.com, kDockRange) == DockPortCheck::Refused;
             const bool ready = aid.range <= kDockRange && rel <= kDockSpeed && !noPort;
-            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
+            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0) + rendH; // under the flight box (and any TARGET block)
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
