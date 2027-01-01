@@ -1328,12 +1328,12 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' && needs.plan.outputs.sha != ''
       && needs.package.result == 'success'
+      && (github.event_name != 'workflow_dispatch' || (inputs.regression_filter == '' && !inputs.no_render))
       && (needs.plan.outputs.tier == 'batch'
       || (github.event_name != 'schedule'
       && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
       && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
-      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
-      && (github.event_name != 'workflow_dispatch' || (inputs.regression_filter == '' && !inputs.no_render))) }}
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -35,6 +35,12 @@ case "$reg_if" in *matrix.shard*) echo "FAIL: regression job if uses matrix.shar
 gate="&& (github.event_name != 'workflow_dispatch' || (inputs.regression_filter == '' && !inputs.no_render))"
 count=$(grep -cF "$gate" "$f")
 if [ "$count" -ge 2 ]; then echo "ok: passed gate clause occurs $count times (>= 2)"; else echo "FAIL: passed gate clause occurs $count times (< 2)"; fail=1; fi
+# Placement: in the passed job's if: (up to runs-on:) the gate must precede the batch arm,
+# or a batch dispatch with a filter/no_render still reaches Record the fifth result.
+passed_if=$(awk '/^  passed:/ { injob = 1 } injob && /^    runs-on:/ { exit } injob { print }' "$f")
+gate_pos=$(printf '%s\n' "$passed_if" | grep -nF "$gate" | head -1 | cut -d: -f1)
+batch_pos=$(printf '%s\n' "$passed_if" | grep -nF "needs.plan.outputs.tier == 'batch'" | head -1 | cut -d: -f1)
+if [ -n "$gate_pos" ] && [ -n "$batch_pos" ] && [ "$gate_pos" -lt "$batch_pos" ]; then echo "ok: gate precedes batch arm in passed job if"; else echo "FAIL: gate does not precede batch arm (gate=$gate_pos batch=$batch_pos)"; fail=1; fi
 check "REGRESSION_FILTER env" grep -qF "REGRESSION_FILTER: \${{ github.event_name == 'workflow_dispatch' && inputs.regression_filter || '' }}" "$f"
 check "NO_RENDER env" grep -qF "NO_RENDER: \${{ github.event_name == 'workflow_dispatch' && inputs.no_render && '1' || '0' }}" "$f"
 check "RAYLIBGAME_NO_RENDER wiring" grep -qF 'RAYLIBGAME_NO_RENDER="$NO_RENDER"' "$f"
