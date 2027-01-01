@@ -109,8 +109,12 @@ float trialSheet(out float white, out float onset, out float d, out float streak
     film *= smoothstep(-0.15, 0.35, fragUV.y + 0.3 * (d - 0.5)) * step(-0.05, fragUV.y);
     // no streams run in the outer metre of a side, and the film alone stood there as one flat dark panel with a ruled
     // edge: below the lip it thins out raggedly towards the sides, with the moving pattern
-    float ragged = smoothstep(0.1, 1.0, side / clamp(0.14 * width, 0.4, 1.5) + 1.4 * (d - 0.5) + 0.9 * (streak - 0.5));
-    film *= mix(1.0, ragged, smoothstep(0.2, 1.5, fragUV.y));
+    float zone = clamp(0.2 * width, 0.5, 2.2);
+    float ragged = smoothstep(0.1, 1.0, side / zone + 1.4 * (d - 0.5) + 0.9 * (streak - 0.5));
+    // and further in, it is uneven in thin upright threads, not one shade
+    float thread = 1.0 - 0.6 * (1.0 - smoothstep(0.7 * zone, 1.7 * zone, side)) *
+                             (1.0 - smoothstep(0.35, 0.65, streak + 0.6 * (d - 0.5)));
+    film *= mix(1.0, ragged * thread, smoothstep(0.2, 1.5, fragUV.y));
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
