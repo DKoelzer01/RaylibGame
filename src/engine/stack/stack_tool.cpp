@@ -3663,6 +3663,15 @@ struct PondFillFixture {
     std::vector<int32_t> fill() const { return PondFillPerNode(h, water, pondWater, pondGroup, pondLevel, riverWater, n, 0); }
 };
 
+TEST(Stack, PondNodeWaterSteepOutlet) {
+    EXPECT_EQ(PondNodeWater(1800, 2000, 1500, 1500), 1800);
+}
+
+TEST(Stack, PondNodeWaterAbovePond) {
+    EXPECT_EQ(PondNodeWater(2500, 2000, 2000, 1500), 2000);
+    EXPECT_EQ(PondNodeWater(bakedfile::kNoLevel, 2000, 1800, 1000), 1800);
+}
+
 TEST(Stack, PondFillSlope) {
     PondFillFixture f(5);
     f.pond(1, 2, 0, 0, 2000); f.pond(3, 2, 0, 0, 2000);

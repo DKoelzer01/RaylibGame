@@ -149,6 +149,16 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
     return out;
 }
 
+// Per-node pond water (mm): a source's level survives below the pond level, the
+// pond fill only raises to min(pondLevel, fill), and nothing stays above the pond level.
+inline int32_t PondNodeWater(int32_t own, int32_t pondLevel, int32_t fill, int32_t ground) {
+    int32_t w = own;
+    const int32_t level = std::min(pondLevel, fill);
+    if (level > ground && level > w) w = level;
+    if (w != bakedfile::kNoLevel && w > pondLevel) w = pondLevel;
+    return w;
+}
+
 inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int64_t side) {
     OutGrid o;
     const int n = (int)(side / cell) + 1;
@@ -258,8 +268,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 if (groupCount[gid] >= Lakes::kNodes || groupCut[gid] || borderGids.count(gid)) {
                     if (pondLevelAt[k] > o.h[k]) { o.water[k] = pondLevelAt[k]; } // pond wins (old rule)
                 } else {
-                    const int32_t level = std::min(pondLevelAt[k], fill[k]);
-                    if (level > o.h[k] && level > o.water[k]) { o.water[k] = level; }
+                    o.water[k] = PondNodeWater(o.water[k], pondLevelAt[k], fill[k], o.h[k]);
                 }
             }
     }
@@ -306,7 +315,15 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 const size_t k = (size_t)j * n + i;
                 const int64_t x = x0 + (int64_t)i * cell, y = y0 + (int64_t)j * cell;
                 if (o.water[k] == bakedfile::kNoLevel && o.h[k] > 0 && area.sample(x, y) < 1000 && creek->sample(x, y) < 0) { o.water[k] = o.h[k] + 150; }
-            }
+    }
+    // Final pond clamp: later side-stream joins can still lift a small pond's node above the pond level.
+    if (pondFill)
+        for (size_t k = 0; k < N; ++k) {
+            if (!pondWater[k]) continue;
+            const int32_t gid = pondGroup[k];
+            if (groupCount[gid] >= Lakes::kNodes || groupCut[gid] || borderGids.count(gid)) continue;
+            if (o.water[k] != bakedfile::kNoLevel && o.water[k] > pondLevelAt[k]) o.water[k] = pondLevelAt[k];
+        }
     return o;
 }
 
