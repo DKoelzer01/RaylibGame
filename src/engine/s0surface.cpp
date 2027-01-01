@@ -208,8 +208,16 @@ void AddCellars(Mesh& m, const s0snap::Snapshot& s, const std::vector<std::pair<
 
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only,
            const std::vector<fallstrands::Sheet>* sheets, int originX, int originY) {
-    const bool dump = gDumpShaftValues;
+    bool dump = gDumpShaftValues;
     const int nx = s.nx, ny = s.ny;
+    if (dump) { // (#6471) Build runs every rebuild: print each distinct shaft snapshot once, at most 3 in all.
+        static std::set<std::string> seen; static int shown = 0;
+        std::string key = std::to_string(nx) + "x" + std::to_string(ny);
+        char buf[80];
+        for (const s0snap::Column& c : s.col) { std::snprintf(buf, sizeof buf, " %.3f/%.3f/%.3f", (double)c.bedM, (double)c.surfM, (double)c.depthM); key += buf; }
+        for (const int64_t g : groundUm) { std::snprintf(buf, sizeof buf, " %lld", (long long)g); key += buf; }
+        if (seen.count(key) || shown >= 3) dump = false; else { seen.insert(key); ++shown; }
+    }
     Mesh out;
     out.drawn.assign((size_t)nx * ny, 0);
     out.ground.resize((size_t)nx * ny);
@@ -2124,6 +2132,34 @@ TEST(S0Surface, ShaftValuesDumpDoesNotChangeTheMesh) {
         EXPECT_FLOAT_EQ(on.verts[v].x, off.verts[v].x);
         EXPECT_FLOAT_EQ(on.verts[v].y, off.verts[v].y);
         EXPECT_FLOAT_EQ(on.verts[v].z, off.verts[v].z);
+    }
+}
+
+// (#6471) The dump's wall test fires when the dry ring's drawn ground stands over the wet level, and printing is bounded: building the same shaft twice with the dump on gives the same mesh as with it off.
+TEST(S0Surface, ShaftValuesDumpBoundDoesNotChangeTheMesh) {
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 5.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    std::vector<int64_t> ground(25, 5000000);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) ground[(size_t)j * 5 + i] = 1000000;
+    s0surface::gDumpShaftValues = false;
+    const s0surface::Mesh off = s0surface::Build(s, ground);
+    s0surface::gDumpShaftValues = true;
+    const s0surface::Mesh on1 = s0surface::Build(s, ground);
+    const s0surface::Mesh on2 = s0surface::Build(s, ground);
+    s0surface::gDumpShaftValues = false;
+    ASSERT_EQ(on1.verts.size(), off.verts.size());
+    ASSERT_EQ(on2.verts.size(), off.verts.size());
+    for (size_t v = 0; v < off.verts.size(); ++v) {
+        EXPECT_FLOAT_EQ(on1.verts[v].x, off.verts[v].x);
+        EXPECT_FLOAT_EQ(on1.verts[v].y, off.verts[v].y);
+        EXPECT_FLOAT_EQ(on1.verts[v].z, off.verts[v].z);
+        EXPECT_FLOAT_EQ(on2.verts[v].x, off.verts[v].x);
+        EXPECT_FLOAT_EQ(on2.verts[v].y, off.verts[v].y);
+        EXPECT_FLOAT_EQ(on2.verts[v].z, off.verts[v].z);
     }
 }
 
