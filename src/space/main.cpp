@@ -14069,21 +14069,8 @@ int main(int argc, char** argv)
         // world in, so a gate on idle every frame never stopped the walk nor reported (the runner's clients hung to the host's end).
         // --test-contraption (#5967, with --host): place a piston row and a bearing row on the first Planetoid, feed
         // both chests, then watch the drives move and land.
-        // Idle once, then every frame (#2261): a loaded box is hardly ever idle, so a gate on idle every frame never ran.
-        static bool contraptionIdleSeen = false;
-        if (benchContraption && Host_Listening()) { // what holds the host part up, every 10 s until the drives are placed
-            static double since = GetTime(); static int frames = 0, idle = 0; static bool told = false;
-            const bool now = WorldIdle();
-            ++frames; idle += now;
-            if (gameState == 1 && !loading && now) contraptionIdleSeen = true;
-            if (!told && GetTime() - since >= 10.0) {
-                printf("contraption: host gate: gameState %d loading %d, world idle in %d of %d frames, idle seen %d\n",
-                       (int)gameState, (int)loading, idle, frames, (int)contraptionIdleSeen);
-                since = GetTime(); frames = idle = 0;
-                told = contraptionIdleSeen;
-            }
-        }
-        if (benchContraption && gameState == 1 && !loading && Host_Listening() && contraptionIdleSeen) {
+        // Not gated on WorldIdle(): on a loaded box the host's world was idle in none of its frames, so nothing was ever placed.
+        if (benchContraption && gameState == 1 && !loading && Host_Listening()) {
             static bool placed = false;
             static bool skipLogged = false;
             static std::map<std::pair<uint64_t, std::pair<uint32_t, int>>, std::array<int, 3>> lastSeen; // (netId, plot, anchor) -> (state, progress, moved)
