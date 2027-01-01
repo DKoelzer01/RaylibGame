@@ -91,7 +91,7 @@ on:
         default: false
         type: boolean
       regression_filter:
-        description: "tools/regression.sh --filter value: comma-separated test-argument tokens; empty runs all tests"
+        description: "tools/regression.sh --filter value: comma-separated test-argument tokens; empty runs all tests; a filtered dispatch on a commit that already has a run is skipped unless force=true"
         required: false
         default: ""
         type: string
@@ -1292,7 +1292,11 @@ jobs:
             NF { s = ($0 in state) ? state[$0] : "never started"; if (s != "done") print "- " s ": `" $0 "`" }' "$seen" <(printf '%s\n' "$planned"))
           rc=0 # 1 when a failure is not in tools/regression_known.txt; `||`: the shell's -e must not end the step here
           {
-            echo "## Regression --only headless, shard $SHARD/8 ($SETS, $RAYLIBGAME_VERSION)"
+            if [ -n "${REGRESSION_FILTER:-}" ]; then
+              echo "## Regression --only headless, filter $REGRESSION_FILTER (all, $RAYLIBGAME_VERSION)"
+            else
+              echo "## Regression --only headless, shard $SHARD/8 ($SETS, $RAYLIBGAME_VERSION)"
+            fi
             echo "no_render: $NO_RENDER"
             echo "regression_filter: ${REGRESSION_FILTER:-<none>}"
             if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
