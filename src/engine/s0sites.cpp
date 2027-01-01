@@ -500,7 +500,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     bool anyCrossOut = false;
     for (int s = 0; s < 4; ++s)
         for (int p = 1; p < W - 1; ++p) anyCrossOut |= crosses(col[at(s, p, 0)], out[s]);
-    if (!anyCrossOut && cfg.seaUm != INT64_MIN) {
+    const char* noFeed = getenv("S0NOFEED"); // diag: staging's behaviour, for an A/B in one process
+    if (!anyCrossOut && cfg.seaUm != INT64_MIN && !(noFeed && *noFeed == '1')) {
         toSea.assign(col.size(), 0);
         std::vector<size_t> open;
         auto surface = [&](size_t q) { return col[q].bedUm + col[q].depthUm; };
@@ -1052,7 +1053,8 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-    if (open && !toSea.empty()) // (#6916) a mouth window: the columns sinkSea() takes from, for the settle
+    const char* noSink = getenv("S0NOSINK"); // diag: #6897 as before the fix
+    if (open && !toSea.empty() && !(noSink && *noSink == '1')) // (#6916) a mouth window: the columns sinkSea() takes from, for the settle
         for (size_t q = 0; q < col.size(); ++q) {
             const Column& c = col[q];
             if (b.wall[q] || b.river[q] || changed.count(q) || c.cutUm != 0 || c.depthUm <= 0 || std::abs(c.bedUm + c.depthUm - cfg.seaUm) > 10000 ||
