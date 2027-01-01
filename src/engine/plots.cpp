@@ -1053,18 +1053,19 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
-bool Plot::canPlace(const Part& p) const {
+bool Plot::canPlace(const Part& p, bool existing) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     // (#6786) A cell a conduit run occupies (belt or tube, from the run's own slots) blocks the part too.
+    // Re-placing a part already there (existing) skips only this: new placement still refuses.
     ConduitOccupancy occ;
-    if (!belts.empty())
+    if (!existing && !belts.empty())
         for (const ConduitRun& r : belts) occ.add(r);
     // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
     // part, they refuse it. Removing a part never takes the bits with it.
     for (const auto& c : fp) {
         if (cells.count(c.first)) return false;
-        if (!belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
+        if (!existing && !belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
         if (!micro.empty() && microBlocks(c.first, c.second)) return false;
     }
     return true;
@@ -1081,8 +1082,8 @@ Int3 Plot_RegionOf(Int3 s) {
 }
 Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
-int Plot::place(const Part& p) {
-    if (!canPlace(p)) return -1;
+int Plot::place(const Part& p, bool existing) {
+    if (!canPlace(p, existing)) return -1;
     const int idx = (int)parts.size();
     parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
     restore(idx, p);
@@ -1090,7 +1091,7 @@ int Plot::place(const Part& p) {
 }
 
 bool Plot::restore(int idx, const Part& p) {
-    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p, true)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     ++version; // (#3652) before the touches: ring entries carry the new version
@@ -1101,14 +1102,14 @@ bool Plot::restore(int idx, const Part& p) {
 }
 
 bool Plot::putAt(int idx, const Part& p) {
-    if (idx < 0 || !canPlace(p)) return false;
+    if (idx < 0 || !canPlace(p, true)) return false;
     if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
     return restore(idx, p);
 }
 
-int Plot::placeFree(const Part& p, const FreeXform& x) {
+int Plot::placeFree(const Part& p, const FreeXform& x, bool existing) {
     if (!IsFreePlaceable(p.type)) return -1;
-    const int idx = place(p);
+    const int idx = place(p, existing);
     if (idx < 0) return -1;
     freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
@@ -3676,6 +3677,18 @@ TEST(PlotBelts, CanPlaceRefusesTubeCell) {
     EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the tube is free";
     EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
     EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceExistingSkipsConduit) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    ASSERT_EQ(plot->addBelt(run), 1);
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1) << "new placement still refuses the run cell";
+    ASSERT_GE(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, true), 0) << "re-placing an existing part skips the conduit refusal";
+    auto fresh = std::make_unique<Plot>();
+    ASSERT_EQ(fresh->addBelt(run), 1);
+    EXPECT_TRUE(fresh->putAt(2, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "restore into a run cell";
 }
 
 TEST(PlotBelts, VerticalRunSaveLoad) {
