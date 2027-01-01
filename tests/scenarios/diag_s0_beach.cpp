@@ -755,6 +755,88 @@ void Diag(ScenarioCtx& sc) {
             Report(c, snaps[0], snaps.back(), dried1200);
             River(c, snaps[0], snaps.back());
         }
+        if (getenv("S0DIAG_LAKECAUSE") && cases && n == 0) {
+            // Probe only: why the generated lake water does not stay. Print; change nothing.
+            std::vector<char> isSet((size_t)kN * kN, 0);
+            std::vector<size_t> setQs;
+            std::map<int, int> idCount;
+            double genSurfSum = 0.0, genSurfHi = -1e9, genSurfLo = 1e9, lvlSum = 0.0, lvlHi = -1e9, lvlLo = 1e9;
+            const double base0 = (double)(snaps[0].floorM - f.radius); // m over sea level
+            for (int y = 0; y < kN; ++y)
+                for (int x = 0; x < kN; ++x) {
+                    float level = 0.0f, outside = 0.0f; int id = -1;
+                    const s0sites::Column& g = c.gen(kMid - kHalf + x, kMid - kHalf + y);
+                    if (g.depthUm <= kWet || g.flow != s0sites::Flow::None ||
+                        !f.rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside, id) || outside >= RiverNetwork::kLakeMargin) continue;
+                    const size_t q = (size_t)y * kN + x;
+                    isSet[q] = 1; setQs.push_back(q);
+                    if (id >= 0) ++idCount[id];
+                    const double surf = base0 + (g.bedUm + g.depthUm) * 1e-6;
+                    genSurfSum += surf; genSurfHi = std::max(genSurfHi, surf); genSurfLo = std::min(genSurfLo, surf);
+                    lvlSum += level; lvlHi = std::max(lvlHi, (double)level); lvlLo = std::min(lvlLo, (double)level);
+                }
+            int bestId = -1, bestCnt = 0;
+            for (const auto& kv : idCount) if (kv.second > bestCnt) { bestCnt = kv.second; bestId = kv.first; }
+            const RiverNetwork::LakeInfo* bi = bestId >= 0 ? &f.rivers()->lakeInfo(bestId) : nullptr;
+            printf("LAKECAUSE gen: count %zu, generated surface mean %.4f m, min %.4f, max %.4f; lakeAt level mean %.4f, min %.4f, max %.4f; most common id %d (%d cols) info level %.4f cells %d r %.4f\n",
+                   setQs.size(), setQs.empty() ? 0.0 : genSurfSum / setQs.size(), setQs.empty() ? 0.0 : genSurfLo, setQs.empty() ? 0.0 : genSurfHi,
+                   setQs.empty() ? 0.0 : lvlSum / setQs.size(), setQs.empty() ? 0.0 : lvlLo, setQs.empty() ? 0.0 : lvlHi,
+                   bestId, bestCnt, bi ? bi->level : 0.0f, bi ? bi->cells : 0, bi ? bi->r : 0.0f);
+            int border = 0;
+            for (const size_t q : setQs) { const int x = (int)(q % kN), y = (int)(q / kN); if (x == 0 || x == kN - 1 || y == 0 || y == kN - 1) ++border; }
+            for (const Snap& snap : snaps) {
+                double sum = 0.0, hi = -1e9, lo = 1e9, eSum = 0.0, iSum = 0.0; int eN = 0, iN = 0;
+                double setWater = 0.0, nonSetWetWater = 0.0;
+                for (const size_t q : setQs) {
+                    const double v = SurfM(c, snap, q); sum += v; hi = std::max(hi, v); lo = std::min(lo, v);
+                    setWater += snap.c[q].um * 1e-6;
+                    const int x = (int)(q % kN), y = (int)(q / kN);
+                    if (x < 2 || x >= kN - 2 || y < 2 || y >= kN - 2) { eSum += v; ++eN; }
+                    if (x >= 16 && x < kN - 16 && y >= 16 && y < kN - 16) { iSum += v; ++iN; }
+                }
+                for (int y = 0; y < kN; ++y)
+                    for (int x = 0; x < kN; ++x) {
+                        const size_t q = (size_t)y * kN + x;
+                        if (!isSet[q] && snap.c[q].um > kWet) nonSetWetWater += snap.c[q].um * 1e-6;
+                    }
+                printf("LAKECAUSE t=%d: mean %.4f m, min %.4f, max %.4f; edge mean %.4f m (%d), interior mean %.4f m (%d); border %d; set water %.1f m3, non-set wet %.1f m3; total %.1f m3, sourced %.1f m3, evaporated %.1f m3, err %lld um\n",
+                       snap.tick, setQs.empty() ? 0.0 : sum / setQs.size(), setQs.empty() ? 0.0 : lo, setQs.empty() ? 0.0 : hi,
+                       eN ? eSum / eN : 0.0, eN, iN ? iSum / iN : 0.0, iN, border, setWater, nonSetWetWater,
+                       snap.total * 1e-6, snap.l.sourced * 1e-6, snap.l.evaporated * 1e-6, (long long)snap.err);
+            }
+            // Sill: generated beds around the set, and wet generated surface in the wider scan.
+            double adjIn = 1e9, adjOut = 1e9, ring = 1e9, wetSurfLo = 1e9, wetSurfHi = -1e9;
+            int adjInX = -1, adjInY = -1, adjOutX = -1, adjOutY = -1, ringX = -1, ringY = -1, wetLoX = -1, wetLoY = -1, wetHiX = -1, wetHiY = -1;
+            const int d[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+            for (const size_t q : setQs) {
+                const int x = (int)(q % kN), y = (int)(q / kN);
+                for (const auto& dd : d) {
+                    const int nx = x + dd[0], ny = y + dd[1];
+                    if (nx >= 0 && nx < kN && ny >= 0 && ny < kN && isSet[(size_t)ny * kN + nx]) continue;
+                    const s0sites::Column& g = c.gen(kMid - kHalf + nx, kMid - kHalf + ny);
+                    const double bed = base0 + g.bedUm * 1e-6;
+                    if (nx >= 0 && nx < kN && ny >= 0 && ny < kN) { if (bed < adjIn) { adjIn = bed; adjInX = nx; adjInY = ny; } }
+                    else if (bed < adjOut) { adjOut = bed; adjOutX = nx; adjOutY = ny; }
+                }
+            }
+            for (int y = -70; y < kN + 70; ++y)
+                for (int x = -70; x < kN + 70; ++x) {
+                    const s0sites::Column& g = c.gen(kMid - kHalf + x, kMid - kHalf + y);
+                    if (x >= -8 && x < kN + 8 && y >= -8 && y < kN + 8 && (x < 0 || x >= kN || y < 0 || y >= kN)) {
+                        const double bed = base0 + g.bedUm * 1e-6;
+                        if (bed < ring) { ring = bed; ringX = x; ringY = y; }
+                    }
+                    const bool inSet = x >= 0 && x < kN && y >= 0 && y < kN && isSet[(size_t)y * kN + x];
+                    if (!inSet && g.depthUm > kWet) {
+                        const double surf = base0 + (g.bedUm + g.depthUm) * 1e-6;
+                        if (surf < wetSurfLo) { wetSurfLo = surf; wetLoX = x; wetLoY = y; }
+                        if (surf > wetSurfHi) { wetSurfHi = surf; wetHiX = x; wetHiY = y; }
+                    }
+                }
+            printf("LAKECAUSE sill: adjacent non-set bed inside %.4f m at %d,%d; outside %.4f m at %d,%d; ring 1..8 bed %.4f m at %d,%d; non-set wet generated surface min %.4f m at %d,%d, max %.4f m at %d,%d\n",
+                   adjIn < 1e8 ? adjIn : 0.0, adjInX, adjInY, adjOut < 1e8 ? adjOut : 0.0, adjOutX, adjOutY,
+                   ring < 1e8 ? ring : 0.0, ringX, ringY, wetSurfLo < 1e8 ? wetSurfLo : 0.0, wetLoX, wetLoY, wetSurfHi > -1e8 ? wetSurfHi : 0.0, wetHiX, wetHiY);
+        }
         if (getenv("S0DIAG_FEEDLAKE") && cases && n == 0) {
             // Fed counterpart of the unfed run above: Site::Build reads S0DIAG_FEED at build time.
             setenv("S0DIAG_FEED", "1", 1);
