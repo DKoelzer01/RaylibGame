@@ -5,6 +5,7 @@
 #include "scenario.h"
 #include "player.h"
 #include "playerinput.h"
+#include "survival.h"
 #include "s0_settle.h"
 #include "s0_water_helper.h"
 #include "s0sites.h"
@@ -167,7 +168,7 @@ SCENARIO("fluid/pond-s0") {
     s.world = ScenarioWorld::Planet;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     s.args = { "--day" };
-    s.timeout = 2000.0;
+    s.timeout = 9000.0;
 
     s.step("find a closed pond and stand by it", 240.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -242,6 +243,26 @@ SCENARIO("fluid/pond-s0") {
         c.lt("the old shore reads dry (m)", shore, kDryM);
         c.grab("drained");
         return true;
+    });
+    s.step("diag: idle, watching the player", 4000.0, [](ScenarioCtx& c) {
+        if (!S.ok) return true;
+        S.camera(c);
+        static double next = 0.0;
+        static unsigned spawns = 0;
+        static int deaths = 0;
+        static float health = 100.0f;
+        const Vector3 dp = c.body->toLocal((player.position - c.world.renderOrigin).toFloat());
+        float depth = 0.0f;
+        const bool ok = Depth(*c.body, S.pitS, 0.0f, S.bed - kPitDeepM + 0.3f, depth);
+        const bool changed = (unsigned)player.spawns != spawns || survival.deaths != deaths || (health >= 100.0f && survival.health < 100.0f);
+        if (c.T >= next || changed || !ok) {
+            next = c.T + 100.0;
+            spawns = (unsigned)player.spawns; deaths = survival.deaths; health = survival.health;
+            c.note(TextFormat("DIAG vitals: sim %.0f s, answered %d, health %.1f food %.1f power %.1f oxygen %.1f temp %.1f, deaths %d (%s), spawns %u, height %.1f, fly %d",
+                              c.T, (int)ok, survival.health, survival.food, survival.power, survival.oxygen, survival.temperature,
+                              survival.deaths, survival.lastHarm, spawns, Vector3Length(dp) - S.R, (int)player.flyMode));
+        }
+        return !ok || c.T >= 3200.0;
     });
     s.step("fill the pit to swimming depth", 600.0,[](ScenarioCtx& c) {
         if (!S.ok) return true;
