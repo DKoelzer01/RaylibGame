@@ -27,7 +27,7 @@ hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without i
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, re, subprocess, sys, tempfile, threading
+import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -473,15 +473,29 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
+_REASONS = ("stock", "need", "price", "mood")
+_REASON_GLOSSES = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
+
+
+def _reason_for(row, case):
+    if isinstance(case, dict) and case.get("id"):
+        key = case["id"]
+    elif row.get("id"):
+        key = row.get("id")
+    else:
+        key = row.get("user", "")
+    return _REASONS[int(hashlib.sha256(str(key).encode()).hexdigest()[:8], 16) % 4]
+
+
 def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
-              "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
-              "when the trader sells, whether they want the goods; when the trader buys, whether they will part with "
-              "them, without saying the deal is done or the goods are handed over; counter asks for another price, "
+              "closes the deal; offer shows willingness and asks whether the customer agrees at the decided price, "
+              "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
+              "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
               "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
               "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
@@ -499,19 +513,21 @@ def reply_messages(row, rejected=None, reason="", case=None):
             is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
         if is_sell:
             system += (" On a counter, the customer's offer is too low: make that plain and ask for more, in words "
-                       "fitted to the goods and the customer's line. Do not write 'That price is too low'. No coin or "
+                       "fitted to the goods and the customer's line. No coin or "
                        "number words.")
         else:
             system += (" On a counter, the customer's asking is too high: make that plain and ask them to lower it, in "
-                       "words fitted to the goods and the customer's line. Do not write 'That asking'. No coin or "
+                       "words fitted to the goods and the customer's line. No coin or "
                        "number words.")
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
-                   "Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what "
-                   "the customer said. When you sell, ask whether they want the goods; when you buy, whether they will "
-                   "part with them. Do not write 'Would you like' or 'Will you hand'.")
+                   "Do not say that you take or will take them. End with one short question of your own, built from the goods and what "
+                   "the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
+    if kind in ("offer", "counter"):
+        pick = _reason_for(row, case)
+        system += f" Lean on only this one reason: {pick} - {_REASON_GLOSSES[pick]}. Do not invent goods, counts, prices or feelings beyond the prompt; use no other reason."
     if isinstance(case, dict) and case.get("world"):
         system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
                    "the trader's life, say it does not know what "
