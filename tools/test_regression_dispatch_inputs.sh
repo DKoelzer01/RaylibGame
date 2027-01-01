@@ -41,6 +41,16 @@ passed_if=$(awk '/^  passed:/ { injob = 1 } injob && /^    runs-on:/ { exit } in
 gate_pos=$(printf '%s\n' "$passed_if" | grep -nF "$gate" | head -1 | cut -d: -f1)
 batch_pos=$(printf '%s\n' "$passed_if" | grep -nF "needs.plan.outputs.tier == 'batch'" | head -1 | cut -d: -f1)
 if [ -n "$gate_pos" ] && [ -n "$batch_pos" ] && [ "$gate_pos" -lt "$batch_pos" ]; then echo "ok: gate precedes batch arm in passed job if"; else echo "FAIL: gate does not precede batch arm (gate=$gate_pos batch=$batch_pos)"; fail=1; fi
+# Parentheses in the passed job's if: must balance (an unbalanced expression makes
+# the whole run fail to start); scan the block character by character.
+paren_status=$(printf '%s\n' "$passed_if" | awk '{
+  for (i = 1; i <= length($0); i++) {
+    c = substr($0, i, 1)
+    if (c == "(") depth++
+    else if (c == ")") { depth--; if (depth < 0) { print "unbalanced"; exit } }
+  }
+} END { if (depth != 0) print "unbalanced"; else print "balanced" }')
+if [ "$paren_status" = "balanced" ]; then echo "ok: passed job if parentheses balance"; else echo "FAIL: passed job if parentheses do not balance"; fail=1; fi
 check "REGRESSION_FILTER env" grep -qF "REGRESSION_FILTER: \${{ github.event_name == 'workflow_dispatch' && inputs.regression_filter || '' }}" "$f"
 check "NO_RENDER env" grep -qF "NO_RENDER: \${{ github.event_name == 'workflow_dispatch' && inputs.no_render && '1' || '0' }}" "$f"
 check "RAYLIBGAME_NO_RENDER wiring" grep -qF 'RAYLIBGAME_NO_RENDER="$NO_RENDER"' "$f"
