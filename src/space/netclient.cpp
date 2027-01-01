@@ -354,7 +354,7 @@ namespace {
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
     }
-    void OnMessage(NetClient& c, const NetMessage& m) {
+void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
         if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds)
@@ -427,6 +427,7 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from != 0 && NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked player: drop on this client only
                 if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
                     size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
                     m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
@@ -435,6 +436,7 @@ namespace {
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked voice is neither queued nor counted
                 ++c.voiceMsgs;
                 c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
                 return;
@@ -2247,6 +2249,26 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "  ab");
 }
+// (#3134) A blocked player's chat and voice are dropped on this client only; system and unblocked lines still arrive.
+TEST(NetClientBlock, BlockedChatAndVoiceDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.rosterPublicIds[7] = "pub-bad";
+    c.rosterPublicIds[8] = "pub-good";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 7, "hi" });
+    deliver(MsgChat{ 0, "system line" });
+    deliver(MsgChat{ 8, "hello" });
+    deliver(MsgVoiceChat{ 7, 1, kNetVoiceContinue, { 1, 2, 3 } });
+    deliver(MsgVoiceChat{ 8, 1, kNetVoiceContinue, { 4, 5, 6 } });
+    EXPECT_EQ(c.chat.size(), 2u);
+    EXPECT_EQ(c.voice.size(), 1u);
+    EXPECT_EQ(c.voiceMsgs, 1);
+    ASSERT_FALSE(c.voice.empty());
+    EXPECT_EQ(c.voice.back().from, 8u);
+    settings = savedSettings;
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -2586,6 +2608,11 @@ MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
     return m;
 }
 } // namespace
+
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session) {
+    const auto it = c.rosterPublicIds.find(session);
+    return it != c.rosterPublicIds.end() && BlockList_IsBlocked(settings, 0, it->second);
+}
 
 TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     const NetRole was = gNetRole;
