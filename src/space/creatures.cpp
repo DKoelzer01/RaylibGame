@@ -312,6 +312,11 @@ bool Creatures_ParseLine(const std::string& line, CreatureSpec& c, std::string* 
         else if (k == "chargewind") ok = num(c.chargeWindUp);
         else if (k == "chargespeed") ok = num(c.chargeSpeed) && c.chargeSpeed > 0.0f;
         else if (k == "chargecooldown") ok = num(c.chargeCooldown);
+        else if (k == "pounce") ok = num(c.pounce); // (#3250)
+        else if (k == "pouncemin") ok = num(c.pounceMin);
+        else if (k == "pouncewind") ok = num(c.pounceWindUp);
+        else if (k == "pouncespeed") ok = num(c.pounceSpeed) && c.pounceSpeed > 0.0f;
+        else if (k == "pouncecooldown") ok = num(c.pounceCooldown);
         else if (k == "poise") ok = num(c.poise);
         else if (k == "parry_resist") c.parryResist = v == "1" || v == "yes";
         else if (k == "bite") c.bite = v == "1" || v == "yes";
@@ -2862,6 +2867,20 @@ TEST(Creatures, ThornbackAsBefore) {
     // Badly hurt (under 35%): it runs for 5 s.
     BrainState r;
     EXPECT_EQ(Step(r, c, 0.0, { Player(3.0f) }, true, 0.3f).mood, Mood::Retreat);
+}
+
+// (#3250) The dusk stalker's pounce data parses, and a bare row defaults to no pounce.
+TEST(Creatures, DuskStalkerPounceData) {
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("dusk_stalker | beast | aggro=predator pounce=9 pouncemin=3.5 pouncewind=0.8 pouncespeed=12 pouncecooldown=6", c, &err)) << err;
+    EXPECT_EQ(c.pounce, 9.0f);
+    EXPECT_EQ(c.pounceMin, 3.5f);
+    EXPECT_EQ(c.pounceWindUp, 0.8f);
+    EXPECT_EQ(c.pounceSpeed, 12.0f);
+    EXPECT_EQ(c.pounceCooldown, 6.0f);
+    CreatureSpec bare;
+    ASSERT_TRUE(Creatures_ParseLine("dusk_stalker | beast |", bare, &err)) << err;
+    EXPECT_EQ(bare.pounce, 0.0f); // no pounce by default
 }
 
 // (#1851) A target taken within the range is chased out to the chase range: it gave up at the range.
