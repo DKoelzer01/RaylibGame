@@ -2683,6 +2683,9 @@ The user saw the pictures and clips and answered seven questions.
   near-area rule for ALL loading screens, not one for F9 alone; the user gets a clip before far ground may stream in after the screen closes.
 - #6170, 2027-01-01: the lines above were met (median 32 ms, worst 79 ms), so it is being built. The wait ends at 215 ms, which is 1.5 x the worst
   spread over all kinds of edits.
+- #5668, 2027-01-01, steps: (A) the loading screen closes when the ground within 2000 m is there without holes, behind a switch; the user decides on
+  ON after frame times and a clip. (B) the screen is drawn before the 6.6 s of blocking work starts. (C) keeping unedited ground on F9 is first measured
+  as an upper bound, and built only if it saves at least 8 s with A on; bodies with simulated water load in full for now.
 
 ## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
 
@@ -2848,6 +2851,10 @@ The user saw the pictures and clips and answered seven questions.
 
 - In the new water, 5 of 5 river mouths got no inflow and ran dry in about two minutes; fed ones hold. The user gave this top priority (P0).
 - Planner, revertible: S0 does not become the default before it is cured. Ends in a lake or a sink are measured first.
+- Later the same day (Planner, revertible, PR #6897): with the cure the mouths are full instead of dry, but two of its lines were missed and stay missed.
+  It is merged anyway, because S0 is still off and the state before was worse. New conditions before S0 becomes the default: the first window at a mouth
+  takes at most 1.25 times the time of a window at a crossing (measured 57 / 32 s against 15 to 21 s); the cause is known of the columns that are up to
+  0.82 m off after a walk; and ends in a lake or a sink are settled.
 
 ## Rock overhangs: the ribs (Planner, revertible, 2027-01-01, #2516)
 
@@ -2860,3 +2867,19 @@ The user saw the pictures and clips and answered seven questions.
 
 - Moving the game's text generation onto the scheduler (#6694) and its throttle (#3214) wait for the first background caller (#4124): no gain before.
 - Caves get no outlets under lakes or rivers (#2516): none of 11 candidates on seed 42 met the rule.
+- Regression runs without drawing (#4058, PR #6840) are dropped: under 1 hour a week saved, against the loss of the scene, shadow, flat-view and HUD checks.
+
+## Tubes are drawn inside the floor layer (Planner, revertible, 2027-01-01, #5387, PR #6762)
+
+- Accepted over the line, after the result: the shells cost 0.72 ms (line 0.5), the line for the items was undecided, and the total is 0.8 ms over today.
+  Cheaper drawing of the tubes is its own issue (#6863).
+
+## Dig grid: small overlaps at cube corners (Planner, revertible, 2027-01-01, #1722)
+
+- Dig tiles stay true squares and may overlap: up to 0.39 of a tile across a cube seam at a corner, 1/3 elsewhere. Gaps are not allowed, they would leave
+  ribs of rock that can't be aimed at. Shared rock is paid for once, and both sides of a seam pick the same tile.
+
+## Promotion and regression (Planner, revertible, 2027-01-01, #6890, #6889)
+
+- `promote.yml` gets a hold switch and only opens the pull request; a person merges it, after the user's OK.
+- A test that reaches the 600 s limit fails only if it was not finished. The full regression runs on Thursdays.
