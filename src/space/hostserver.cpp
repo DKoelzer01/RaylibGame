@@ -1917,6 +1917,17 @@ namespace {
             if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
         }
     }
+    // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
+    // since the last tick scan. The SyncDone site sends these to that connection only.
+    std::vector<MsgLeyGrid> LeyGrid_SnapshotMessages() {
+        std::vector<MsgLeyGrid> out;
+        for (const auto& [body, locals] : leyGridSeen) {
+            (void)locals;
+            const LeyGridState s = LeyGrid_Get(body);
+            out.push_back(MsgLeyGrid{ body, s.permille, s.anchorCount });
+        }
+        return out;
+    }
 
     // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
@@ -3951,7 +3962,7 @@ namespace {
             }
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
-                SendLeyGridChanges(world); // (#3808) after sync: the joiner's stored grid cannot be wiped by the load
+                for (const MsgLeyGrid& m : LeyGrid_SnapshotMessages()) SendMsg(it->first, m); // (#6727) after sync: the joiner gets the current grid, changed or not
                 HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
                 if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
                     HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
@@ -5441,6 +5452,20 @@ TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     EXPECT_EQ(locals[1].y, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).y);
     EXPECT_EQ(locals[1].z, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).z);
 }
+TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
+    leyGridSeen.clear();
+    leyGridSeen[77] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    leyGridSeen[78] = {};
+    const std::vector<MsgLeyGrid> msgs = LeyGrid_SnapshotMessages();
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_EQ(msgs[0].body, 77u);
+    EXPECT_EQ(msgs[0].permille, LeyGrid_Get(77).permille);
+    EXPECT_EQ(msgs[0].anchorCount, LeyGrid_Get(77).anchorCount);
+    EXPECT_EQ(msgs[1].body, 78u);
+    EXPECT_EQ(msgs[1].anchorCount, LeyGrid_Get(78).anchorCount);
+    leyGridSeen.clear();
+}
+
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
