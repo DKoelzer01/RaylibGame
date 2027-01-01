@@ -21,8 +21,8 @@
 #include <vector>
 
 namespace {
-    // (#1275) The rooms of one plot and their air (atm), rebuilt when the plot's version changes. Air is not saved: a loaded
-    // station's rooms start at 1 atm; a wall that is gone is the breach (stationvolumes.h).
+    // (#1275) The rooms of one plot and their air (atm), rebuilt when the plot's version changes. Air is not saved: a first
+    // scan starts at 1 atm only when the station's reserve is positive; a wall that is gone is the breach (stationvolumes.h).
     struct PlotAir {
         bool seen = false;
         uint32_t version = 0, damageVersion = 0;
@@ -124,7 +124,7 @@ namespace {
         PlotAir& pa = s.air[plot.id];
         if (!pa.seen || pa.version != plot.version || pa.damageVersion != plot.damageVersion) {
             std::vector<AirRoom> rooms = Station_FindRooms(plot);
-            std::vector<float> pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen);
+            std::vector<float> pressure = Station_CarryPressure(pa.rooms, pa.pressure, rooms, !pa.seen && s.reserve > 0.0f); // a first scan invents no air for an empty reserve
             const int vented = pa.seen ? SpaceSound_VentedRoom(pa.rooms, pa.pressure, rooms, pressure) : -1;
             if (Planetoid* b = vented >= 0 ? Body(s.body) : nullptr) SpaceSound_PlayAt(SpaceCue::Vent, RoomPos(*b, plot, pa.rooms[vented]));
             pa.pressure = std::move(pressure);
@@ -469,6 +469,7 @@ TEST(StationAirStep, EnsureAirScansRoomsAndCore) {
             for (int x = 0; x < 5; ++x)
                 if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
     Station s;
+    s.reserve = 1.0f; // a loaded station with reserve: the fresh scan starts at 1 atm
     PlotAir& pa = EnsureAir(s, p); // fresh scan
     EXPECT_TRUE(pa.seen);
     EXPECT_FALSE(pa.hasCore); // no StationCore: not supplied
@@ -477,6 +478,28 @@ TEST(StationAirStep, EnsureAirScansRoomsAndCore) {
     ASSERT_GE(p.place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }), 0); // 2x2x2 core inside the room
     PlotAir& again = EnsureAir(s, p); // version bumped: rescanned
     EXPECT_TRUE(again.hasCore);
+}
+
+TEST(StationAirStep, FreshScanIsEmptyWithEmptyReserve) {
+    auto shell = [] {
+        Plot p;
+        for (int z = 0; z < 5; ++z)
+            for (int y = 0; y < 5; ++y)
+                for (int x = 0; x < 5; ++x)
+                    if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+        return p;
+    };
+    Plot p = shell();
+    Station s; // reserve 0.0f: a newly founded station
+    PlotAir& pa = EnsureAir(s, p);
+    ASSERT_EQ(pa.rooms.size(), 1u);
+    EXPECT_FLOAT_EQ(pa.pressure[0], 0.0f); // no air invented
+    Plot p2 = shell();
+    Station s2;
+    s2.reserve = 10.0f; // a load with a positive reserve
+    PlotAir& pa2 = EnsureAir(s2, p2);
+    ASSERT_EQ(pa2.rooms.size(), 1u);
+    EXPECT_FLOAT_EQ(pa2.pressure[0], 1.0f);
 }
 
 TEST(StationAirStep, ADestroyedWallBreachesAndRepairBringsAnEmptyRoomThatRefills) {

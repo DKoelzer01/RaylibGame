@@ -86,7 +86,8 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
 // The pressure (atm) of each room of `now` after the plot changed from `before` (with `beforeP`): a room keeps the volume-
 // weighted mean pressure of the old rooms its cells were in; cells that were outside or in no old room count as vacuum, so
 // a room sealed off a vented space starts empty and a room split by a new wall keeps its air on both sides. `fresh`: the
-// first scan of a loaded plot, where every room starts at 1 atm (air is derived, not saved: only breaches are, as walls).
+// first scan of a plot whose station has a positive reserve, where every room starts at 1 atm (air is derived, not saved:
+// only breaches are, as walls); a first scan with an empty reserve starts at 0.
 inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& before, const std::vector<float>& beforeP, const std::vector<AirRoom>& now, bool fresh) {
     std::vector<float> out(now.size(), fresh ? 1.0f : 0.0f);
     if (fresh) return out;
