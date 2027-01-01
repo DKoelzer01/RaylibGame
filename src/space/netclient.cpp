@@ -1924,7 +1924,36 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
     SendMsg(c, a);
 }
 
+bool SlowLoop_IsSlow(double totalSeconds) { return totalSeconds > kSlowLoopSeconds; }
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame) {
+    if (state == NetClient::State::Connecting || state == NetClient::State::AwaitingWelcome) return "connecting";
+    if (bake == NetClient::Bake::Fetching) return "bake download";
+    if (loading) return "loading screen";
+    if (inGame) return "in game";
+    return "world generation";
+}
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double draw) {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "slow loop: %s %.2f s (net %.2f s, world %.2f s, draw %.2f s, other %.2f s)",
+                  phase.c_str(), total, net, world, draw, std::max(0.0, total - net - world - draw));
+    return buf;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(SlowLoop, ThresholdAndPhaseAndLine) { // (#2720)
+    EXPECT_FALSE(SlowLoop_IsSlow(5.0));
+    EXPECT_TRUE(SlowLoop_IsSlow(5.01));
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Connecting, NetClient::Bake::None, false, false), "connecting");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::Fetching, false, false), "bake download");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, true), "in game");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false), "world generation");
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw 1.00 s, other 0.50 s)");
+    EXPECT_EQ(SlowLoop_Line("connecting", 6.0, 9.0, 0.0, 0.0),
+              "slow loop: connecting 6.00 s (net 9.00 s, world 0.00 s, draw 0.00 s, other 0.00 s)");
+}
 // ---- Unit tests (#1446): a client follows the server's items with their own data ----
 #include "unit_helpers.h"
 

@@ -259,6 +259,10 @@ struct NetClient {
     FILE* bakeFile = nullptr;
     uint64_t bakeGot = 0, bakeTotal = 0;
 };
+constexpr double kSlowLoopSeconds = 5.0; // (#2720) a joined client's iteration over this gets one log line
+bool SlowLoop_IsSlow(double totalSeconds);
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame);
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double draw);
 // (#998) Ask the server for its erosion bake (the Welcome's bakeHash), into `path`; false if it has none to send.
 bool NetClient_FetchBake(NetClient& c, const std::string& path);
 
