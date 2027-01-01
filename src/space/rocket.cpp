@@ -1741,6 +1741,7 @@ double Rocket_TestStationGap() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {
     // not ready -> false in all cases
@@ -1835,6 +1836,20 @@ TEST(MapShowsBody, VehiclesHiddenStationsShown) {
     EXPECT_TRUE(MapShowsBody(body));
     body.vehicle = true;
     EXPECT_FALSE(MapShowsBody(body)); // a plain vehicle is not a station
+
+    Scene& world = UnitTest::FieldOnlyScene(); world.objects.clear();
+    auto parentOwned = std::make_unique<Planetoid>("mapparent", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Planetoid* parent = parentOwned.get();
+    world.objects.push_back(std::move(parentOwned));
+    const double R = parent->gravityRadius > 0 ? parent->gravityRadius : parent->radius * parent->scale;
+    const double mu = parent->surfaceGravity * R * R;
+    Planetoid* st = Station_Create(world, *parent, DVec3(10000, 0, 0), Vector3{ 0.0f, (float)std::sqrt(mu / 10000.0), 0.0f }, Quaternion{ 0, 0, 0, 1 }, 6.0f);
+    ASSERT_NE(st, nullptr);
+    ASSERT_TRUE(st->vehicle);
+    ASSERT_TRUE(Station_Is(*st));
+    EXPECT_TRUE(MapShowsBody(*st)); // a station is a vehicle body but belongs on the map
+    Station_Reset();
+    world.objects.clear();
 }
 
 TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
