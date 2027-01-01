@@ -46,6 +46,16 @@ SCENARIO("water/ssr-views") {
         c.metric("nearest shore from the start (m)", best, "m");
         return true;
     });
+    s.step("facing inland, built", 60.0, [](ScenarioCtx& c) {
+        if (!S.found) return true;
+        const float R = c.field->radius;
+        const Vector3 up = Vector3Normalize(S.up);
+        const Vector3 out = Vector3Normalize(Vector3Subtract(S.sea, S.up));
+        const Vector3 wl = Vector3Normalize(Vector3Add(Vector3Scale(S.up, R), Vector3Scale(out, 4.0f)));
+        c.camera(Vector3Scale(wl, R + 0.6f), Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(wl, R), Vector3Scale(out, -30.0f))), R + 0.3f), up);
+        c.waitingFor("the view built (an idle world), 3 s at least");
+        return c.t > 3.0 && WorldIdle();
+    });
     s.step("turn from inland to the lake", 10.0, [](ScenarioCtx& c) {
         // The turn from facing inland (away from the lake) to the low-over-water view, so the capture holds the whole
         // turn: the eye stays at the waterline and only the look target sweeps, set on every frame.
@@ -60,6 +70,7 @@ SCENARIO("water/ssr-views") {
         const Vector3 final = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(wl, R), Vector3Add(Vector3Scale(along, 30.0f), Vector3Scale(out, -3.0f)))), R + 0.3f);
         const double f = std::clamp(c.t / 3.0, 0.0, 1.0);   // 3 s turn, about 180 frames
         const Vector3 target = Vector3Lerp(inland, final, (float)f);
+        if (c.t < 0.02) c.cue(); // --record-on-cue: the capture starts at the turn
         c.camera(eye, target, up);
         c.waitingFor("the turn from inland to the lake");
         return c.t >= 3.0;

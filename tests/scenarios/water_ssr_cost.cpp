@@ -25,10 +25,18 @@ void InlandView(ScenarioCtx& c) {
     c.camera(eye, Vector3Add(eye, Vector3Scale(out, -20.0f)), up);
 }
 
+// The eye 3 m over the chamber's centre, looking sideways (as caves/chamber-view).
 void CaveView(ScenarioCtx& c) {
-    const float R = c.field->radius;
-    const Vector3 dir = Vector3Normalize(S.caveAt);
-    c.camera(Vector3Scale(dir, R - 10.0f), Vector3Scale(dir, R - 30.0f), dir);
+    const Vector3 up = Vector3Normalize(S.caveAt);
+    const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, fabsf(up.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 }));
+    const Vector3 eye = Vector3Add(S.caveAt, Vector3Scale(up, 3.0f));
+    c.camera(eye, Vector3Add(eye, Vector3Scale(side, 20.0f)), up);
+}
+
+// The chunks hasWaterToDraw's mesh branch counts: above 0 the resolve is not skipped, whatever the camera sees.
+double WaterChunks(const ScenarioCtx& c) {
+    return (double)std::count_if(c.body->drawList.begin(), c.body->drawList.end(),
+        [](const Chunk* ch) { return ch->waterMesh.vaoId != 0 && !ch->fadeOut; });
 }
 }
 
@@ -72,6 +80,7 @@ SCENARIO("water/ssr-cost") {
         c.waitingFor("5 s of the timed window");
         if (c.t <= 5.0) return false;
         S.inlandFrames.report(c);
+        c.metric("inland water chunks in the draw list", WaterChunks(c), "chunks");
         c.metric("inland gpu:water mean", std::max(0.0, Profiler_ZoneMeanMs("gpu:water")), "ms");
         c.metric("inland gpu:water max", std::max(0.0, Profiler_ZoneMaxMs("gpu:water")), "ms");
         return true;
@@ -98,6 +107,7 @@ SCENARIO("water/ssr-cost") {
         c.waitingFor("5 s of the timed window");
         if (c.t <= 5.0) return false;
         S.caveFrames.report(c);
+        c.metric("cave water chunks in the draw list", WaterChunks(c), "chunks");
         c.metric("cave gpu:water mean", std::max(0.0, Profiler_ZoneMeanMs("gpu:water")), "ms");
         c.metric("cave gpu:water max", std::max(0.0, Profiler_ZoneMaxMs("gpu:water")), "ms");
         return true;
