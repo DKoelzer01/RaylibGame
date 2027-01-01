@@ -983,7 +983,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
     if (open) c2.river = Roughness(col);
-    if (open && cfg.settleMaxTicks > 0) {
+    const char* skipEnv = getenv("S0SKIP"); // diag: 0 settle, 1 profile start, 2 generated start
+    const int skip = !toSea.empty() && Fresh(known) ? (skipEnv ? atoi(skipEnv) : 1) : 0;
+    if (open && cfg.settleMaxTicks > 0 && skip != 2) {
         std::vector<int> outlets;
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
@@ -1052,7 +1054,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    if (open && cfg.settleMaxTicks > 0 && skip == 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
