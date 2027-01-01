@@ -9150,6 +9150,70 @@ TEST(S0Sites, Probe6588LidThirtyMetresUnder) {
     }
 }
 
+// (#6588 measurement) print only
+void Dump6588(const Site& s, const char* tag) {
+    const swe::Hybrid* w = s.window();
+    double sum = 0;
+    int n = 0, nb = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) {
+            const int64_t um = s.countedUm(i, j);
+            if (um == 0) continue;
+            bool boxed = false;
+            for (int b = 0; w && b < w->boxCount(); ++b) {
+                const int x = i - s.originX() - w->boxX(b), y = j - s.originY() - w->boxY(b);
+                if (x >= 0 && y >= 0 && x < w->cells(b)->nx() && y < w->cells(b)->ny()) boxed = true;
+            }
+            sum += um * 1e-6; ++n; nb += boxed;
+            std::printf("C %s column %d,%d slab %d counted %.4f water %.4f boxed %d\n", tag, i, j, (int)(i >= 24 && i < 28 && j >= 24 && j < 28),
+                        um * 1e-6, s.waterUm(i, j) * 1e-6, (int)boxed);
+        }
+    std::printf("C %s TOTAL counted %.4f m3 in %d columns, %d boxed; window %p boxes %d\n", tag, sum, n, nb, (const void*)w, w ? w->boxCount() : -1);
+}
+// the rest overfill (level - lid) / 50 written into the cells under the slab, the water taken from far columns
+void Rest6588(Site& s) {
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    struct Cell { int b, x, y, k; int64_t add; };
+    std::vector<Cell> lid;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        swe::Cells& c = *w.cells(b);
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i) {
+                const int x = i - s.originX() - w.boxX(b), y = j - s.originY() - w.boxY(b);
+                if (x < 0 || y < 0 || x >= c.nx() || y >= c.ny()) continue;
+                for (int k = 0; k < c.nz(); ++k)
+                    if (!c.solid(x, y, k) && c.floorUm(k) < 3 * kM && c.floorUm(k) >= kM) lid.push_back({ b, x, y, k, 0 });
+            }
+    }
+    double mean = 0;
+    std::vector<std::pair<int, int>> far;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) {
+            if (!(i >= 24 && i < 28 && j >= 24 && j < 28)) mean += (kM + s.waterUm(i, j)) * 1e-6;
+            if (std::max(std::abs(2 * i - 51), std::abs(2 * j - 51)) >= 16) far.push_back({ i, j });
+        }
+    const double open = kLakeCols - 16, n = (double)lid.size();
+    const double level = (mean / open + n * 3.0 / 50 / open) / (1 + n / 50 / open);
+    const int64_t over = (int64_t)std::llround((level - 3.0) / 50 * 1e6);
+    int64_t need = 0, got = 0, fmin = INT64_MAX, fmax = 0;
+    for (Cell& q : lid) {
+        swe::Cells& c = *w.cells(q.b);
+        const int64_t f = c.fillUm(q.x, q.y, q.k);
+        fmin = std::min(fmin, f); fmax = std::max(fmax, f);
+        q.add = c.openUm(q.x, q.y, q.k) + over - f;
+        need += q.add;
+    }
+    std::printf("R lid cells %zu fill before %.4f..%.4f level %.4f over %.4f need %.3f m3 far columns %zu\n", lid.size(), fmin * 1e-6,
+                fmax * 1e-6, level, over * 1e-6, need * 1e-6, far.size());
+    ASSERT_GT(need, 0);
+    for (size_t k = 0; k < far.size(); ++k)
+        got += s.takeUm(far[k].first, far[k].second, need / (int64_t)far.size() + (k < (size_t)(need % (int64_t)far.size()) ? 1 : 0));
+    ASSERT_EQ(got, need);
+    int64_t put = 0;
+    for (const Cell& q : lid) put += w.cells(q.b)->editFillUm(q.x, q.y, q.k, q.add);
+    ASSERT_EQ(put, need);
+}
+
 // (#6562) Rock that leaves a column less room than its water: the rest goes to the water round it. Where all the lake is under
 // such rock it is counted, and comes back when the rock goes
 TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
@@ -9180,9 +9244,16 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         else EXPECT_EQ(counted(s), 0) << "the water round it has room";
         EXPECT_EQ(Squeezed(s).first, 0);
         EXPECT_EQ(s.massErrorUm(), 0);
+        Dump6588(s, all ? "all-entry" : "part-entry");
+        if (!all && std::getenv("M6588_REST")) {
+            Rest6588(s);
+            ASSERT_EQ(s.totalUm(), total);
+            ASSERT_EQ(s.massErrorUm(), 0);
+        }
         Measure6588(s, all ? "noroom-all" : "noroom-part", -1);
         for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); Measure6588(s, all ? "noroom-all" : "noroom-part", t); }
         EXPECT_EQ(s.totalUm(), total);
+        Dump6588(s, all ? "all-before-removal" : "part-before-removal");
         SaveFile file;
         s0sites::SaveSite from(s, 1, 1);
         ASSERT_TRUE(s0save::Save(file.path, from));
@@ -9196,6 +9267,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         for (Site* a : { &s, &l }) { // the loaded one knows what waits as well
             SCOPED_TRACE(a == &l ? "loaded" : "live");
             a->setColumns(swe::RockOf::Ground, rock(false));
+            Dump6588(*a, a == &l ? "removed-loaded" : "removed-live");
             EXPECT_EQ(counted(*a), 0);
             EXPECT_EQ(a->totalUm(), total);
             for (int t = 0; t < 100; ++t) {
@@ -9203,6 +9275,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
                 ASSERT_EQ(a->totalUm(), total) << "tick " << t;
                 ASSERT_EQ(a->massErrorUm(), 0) << "tick " << t;
             }
+            Dump6588(*a, a == &l ? "after-100-loaded" : "after-100-live");
         }
         EXPECT_EQ(l.window()->stateHash(), s.window()->stateHash());
     }
