@@ -3721,10 +3721,11 @@ int main(int argc, char** argv)
                     }
                     benchPaint = false;
                 } else if (WorldIdle() && benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && benchFlySeconds <= 0.0) {
-                    const int editsBefore = GetWorldStats().edits;
+                    const auto countEdits = [&]() { int n = 0; for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get())) if (p->edits) n += (int)p->edits->strokes; return n; };
+                    const int editsBefore = countEdits();
                     const int itemsBefore = inventory.count("stone") + inventory.count("regolith");
                     const bool ok = SaveWorld(world) && LoadWorldSave(world); // restores camera + player from the file
-                    const int editsAfter = GetWorldStats().edits;
+                    const int editsAfter = countEdits();
                     const int itemsAfter = inventory.count("stone") + inventory.count("regolith");
                     const bool pass = ok && editsAfter == editsBefore && itemsAfter == itemsBefore;
                     printf("bench: save/load %s (%d edits, %d stone+regolith before / %d edits, %d after) -> %s\n", ok ? "ok" : "FAILED",
