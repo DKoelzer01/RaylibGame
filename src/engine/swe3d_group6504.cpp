@@ -217,7 +217,7 @@ void Cells::openings6504() {
                 x = y;
             }
         };
-        auto gap = [&](const Opening6504& o) { return std::llabs(o.h - L) / 2; };
+        auto gap = [&](const Opening6504& o) { return (int64_t)std::llabs(o.h - L) / 2; };
         auto column = [](const Opening6504& o) { return o.col; };
         cut(&Opening6504::in, column, gap);
         cut(&Opening6504::ou, column, gap);
@@ -453,7 +453,7 @@ struct Scene {
     double roomCap = 0;                 // m3
     int sliceJ = 0;                     // the row drawn
     void step() { if (s) s->step(25000); else c->step(25000); }
-    int64_t massErr() const { return s ? std::max(std::llabs(s->massErrorUm()), std::llabs(s->seamErrorUm())) : std::llabs(c->massErrorUm()); }
+    int64_t massErr() const { return s ? std::max<int64_t>(std::llabs(s->massErrorUm()), std::llabs(s->seamErrorUm())) : std::llabs(c->massErrorUm()); }
     size_t at(int i, int j, int k) const { return ((size_t)k * c->ny() + j) * c->nx() + i; }
 };
 
