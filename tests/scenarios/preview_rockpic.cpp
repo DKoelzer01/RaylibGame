@@ -21,6 +21,7 @@ namespace {
 struct Place { const char* name; double x, y; };
 const Place kPlaces[] = { { "quiet", 16250, 17140 }, { "mixed", 18710, 16700 }, { "broken", 18030, 16700 },
                           { "bedded", 16844, 18036 }, { "bedded5", 18560, 17380 } };
+Place gSpots[5]; // per place, where the detail changes most ground within 15 m (worked out from the file, not the switch)
 struct View { Vector3 eye{}, target{}, up{}; float fovy = 0; };
 View view;
 float gFovy = 0;
@@ -198,6 +199,25 @@ void Dig(ScenarioCtx& c, const Place& p) {
     ApplyTerrainEdits(*c.body, e.data(), e.size(), EditCause::Test);
 }
 
+void Spot(ScenarioCtx& c, int i) {
+    const PlanetField& f = *c.field;
+    const Place& p = kPlaces[i];
+    int best = -1;
+    for (int dy = -15; dy <= 15; ++dy)
+        for (int dx = -15; dx <= 15; ++dx) {
+            const Vector3 at = At(f, p.x + dx, p.y + dy, Ground(f, p.x + dx, p.y + dy));
+            int n = 0;
+            for (int k = 0; k < 9 * 9 * 9; ++k) {
+                const Vector3 q = { at.x + 0.4f * (k % 9 - 4), at.y + 0.4f * (k / 9 % 9 - 4), at.z + 0.4f * (k / 81 - 4) };
+                n += (f.preview->solid(q, f.radius, 0.0f) > 0) != (f.preview->solid(q, f.radius, 2.0f) > 0);
+            }
+            if (n > best) { best = n; gSpots[i] = { p.name, p.x + dx, p.y + dy }; }
+        }
+    char line[160];
+    snprintf(line, sizeof line, "spot %s at %.0f %.0f: %d of 729 samples round it change", p.name, gSpots[i].x, gSpots[i].y, best);
+    c.note(line);
+}
+
 // One step per picture: fly there, wait for the world, note what is drawn over the place, grab.
 void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string tag, bool numbers) {
     s.step("view " + tag, 240.0, [p, dist, fovy, tag, numbers](ScenarioCtx& c) {
@@ -244,6 +264,13 @@ SCENARIO("preview/rockpic") {
         const std::string n = p.name;
         Picture(s, &p, 8.0f, 0, n + "-near", false);
         Picture(s, &p, 50.0f, 0, n + "-50m", true);
+    }
+    for (int i = 0; i < 5; ++i) {
+        s.step("spot " + std::to_string(i), 60.0, [i](ScenarioCtx& c) {
+            if (c.field->preview) Spot(c, i);
+            return true;
+        });
+        Picture(s, &gSpots[i], 8.0f, 0, std::string(kPlaces[i].name) + "-spot", false);
     }
     for (int i : { 0, 3 }) { // a massive and a bedded face, dug: near, 50 m, and from where the dug node is coarse
         const Place* p = &kPlaces[i];
