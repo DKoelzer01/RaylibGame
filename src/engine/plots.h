@@ -485,7 +485,7 @@ private:
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
     // Worker-mesh generation state: edit ++gen | snapshot dirty=false,pending=true,erase dirtyKeys | drain one per key, newer replaces, drop gen<=drawnGen | upload only gen>drawnGen, drawnGen=gen, pending=(drawnGen!=gen) | rebuildNow/inline/empty ++gen first, drawnGen=gen, pending=false.
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; uint32_t version = 0; uint32_t gen = 0; uint32_t drawnGen = 0; bool pending = false; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; bool built = false; std::vector<Int3> cells; uint32_t version = 0; uint32_t gen = 0; uint32_t drawnGen = 0; bool pending = false; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
     struct SectionDone { Int3 key; uint32_t gen; std::shared_ptr<SectionMeshOut> out; };
     std::unordered_map<Int3, Section> sections;
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
@@ -518,6 +518,8 @@ private:
 
 // (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
 constexpr double kPlotMeshBudgetMs = 12.0;
+// First-build cap per meshDirty call (#6693); remeshes of built sections are not counted.
+constexpr int kPlotFirstBuildsPerFrame = 4;
 // What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
 // kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
 constexpr double kPlotMeshNoBudget = 1e30;

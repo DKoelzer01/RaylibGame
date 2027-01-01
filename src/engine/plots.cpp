@@ -1576,11 +1576,13 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
                     SectionMeshOut out;
                     Section_Mesh(in, out);
                     j.plot->uploadSectionMesh(j.key, s, out, s.gen);
+                    s.built = true;
                 } else { // empty: unload/reset, drawn current
                     if (s.mesh.vaoId) UnloadMesh(s.mesh);
                     if (s.glass.vaoId) UnloadMesh(s.glass);
                     s.mesh = Mesh{}; s.glass = Mesh{};
                     s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+                    s.built = true;
                     j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
                 }
             } else {
@@ -1597,10 +1599,14 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
         std::vector<Job> jobs = collectNearest();
         if (jobs.empty()) return;
         std::unordered_set<Plot*> built;
+        int firstBuilds = 0;
         for (const Job& j : jobs) {
             Plot::Section& s = j.plot->sections[j.key];
+            const bool first = !s.built;
+            if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // leave dirty for a later call
             j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
             s.drawnGen = s.gen; s.pending = false;
+            if (first) ++firstBuilds;
             built.insert(j.plot);
             if (elapsedMs() >= budgetMs) break;
         }
@@ -1611,7 +1617,10 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
     std::vector<Job> jobs = collectNearest();
     if (jobs.empty()) return;
     bool submittedAny = false;
+    int firstBuilds = 0;
     for (const Job& j : jobs) {
+        const bool first = !j.plot->sections[j.key].built;
+        if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // before any snapshot/submit: leave dirty
         if (!j.plot->sectionJobs) j.plot->sectionJobs = std::make_shared<Plot::SectionJobState>();
         {
             std::lock_guard<std::mutex> l(j.plot->sectionJobs->m);
@@ -1624,10 +1633,14 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
             if (s.glass.vaoId) UnloadMesh(s.glass);
             s.mesh = Mesh{}; s.glass = Mesh{};
             ++s.gen; s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+            s.built = true;
+            if (first) ++firstBuilds;
             j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
         } else {
             Plot::Section& s = j.plot->sections[j.key];
             s.dirty = false; s.pending = true;
+            s.built = true;
+            if (first) ++firstBuilds;
             j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
             const uint32_t gen = s.gen;
             auto st = j.plot->sectionJobs;
@@ -1954,6 +1967,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     s.mesh = Mesh{};
     s.glass = Mesh{};
     s.dirty = false;
+    s.built = true;
     // (#2581) Glass cells go to their own mesh, drawn in the translucent queue: [first, end) vertex ranges in pos.
     const bool splitGlass = Translucent_Enabled();
     std::vector<std::pair<size_t, size_t>> glassRanges;
@@ -4530,6 +4544,7 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
 // (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
 // sections are emptied first, so no mesh is uploaded (no GL here).
 TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4547,6 +4562,32 @@ TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
     EXPECT_TRUE(p->sectionDirtyAt(far));
     plots.meshDirty(body, origin, eye, 0.0);
     EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+
+// (#6693) First builds are capped per call, nearest first; remeshes are not capped.
+TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(p->sectionDirtyAt({ 5 + i * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 4 * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 7 * kSectionCells, 5, 5 }));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5690) An art swap dirties only the sections holding a part whose answer changed.
@@ -5297,6 +5338,27 @@ TEST(PlotSectionJobs, WorkerDrainsToClean) {
         std::this_thread::yield(); // workers run below normal priority: let them run
     }
     EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+// (#6693) First builds are capped per call on the worker path too; submitted sections leave dirtyKeys, pending.
+TEST(PlotSectionJobs, FirstBuildsCappedPerCall) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    plots.meshDirty(body, origin, eye, 1e9);
     EXPECT_EQ(p->dirtySectionCount(), 0);
     unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
