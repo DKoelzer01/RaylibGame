@@ -3049,7 +3049,7 @@ void Site::flush(int id) {
     b.raised = false;
     for (size_t n = 0; n < b.cells.size(); ++n)
         if (b.level > b.at[n]) {
-            write(id, n, b.level - b.at[n]);
+            gDiagWhy = "flush-raise"; write(id, n, b.level - b.at[n]);
             b.at[n] = b.level;
         }
 }
@@ -3069,6 +3069,7 @@ void Site::merge(int into, int from) {
     basins[(size_t)from].reset();
 }
 
+static const char* gDiagWhy = "?"; // diag (#6913): who writes the store
 // um more (or less) in a basin's n-th column, in the store. Its first change visits a column that never was.
 void Site::write(int id, size_t n, int64_t um) {
     Basin& b = *basins[(size_t)id];
@@ -3085,6 +3086,13 @@ void Site::write(int id, size_t n, int64_t um) {
         t.bed[c] = o.bed; // no lower than before, or no water was on it: what it holds stays where it is
         unplain(t, c);    // (#6244) it differs from now on (a basin's later writes go through this pointer)
         b.um[n] = &t.um[c];
+    }
+    if (std::llabs(um) > 80000) {
+        static std::map<std::string, int> seen;
+        const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
+        if (++seen[gDiagWhy] <= 25)
+            printf("JUMP store %s: %+.3f m at (%d, %d), held %.3f m, basin level %.3f cells %zu, river %d, window (%d, %d)\n", gDiagWhy, um * 1e-6,
+                   ox + k % L - kEdgeReach - 512, oy + k / L - kEdgeReach - 512, *b.um[n] * 1e-6, b.level * 1e-6, b.cells.size(), (int)land[(size_t)k].river, ox, oy);
     }
     *b.um[n] += um;
     past.edits += um;
@@ -3139,7 +3147,7 @@ void Site::pour(int id, int64_t um) {
             }
             join(id, k);
             if (const int64_t fill = std::min(um, basins[(size_t)id]->level - s); fill > 0) {
-                write(id, basins[(size_t)id]->cells.size() - 1, fill);
+                gDiagWhy = "pour-fill"; write(id, basins[(size_t)id]->cells.size() - 1, fill);
                 um -= fill;
             }
             continue;
@@ -3148,7 +3156,7 @@ void Site::pour(int id, int64_t um) {
         int64_t room = um;
         if (grows && b.next.top().first > b.level) room = std::min(um, (b.next.top().first - b.level) * n);
         const int64_t each = room / n, rest = room % n;
-        for (int64_t c = 0; c < rest; ++c) write(id, (size_t)c, 1);
+        for (int64_t c = 0; c < rest; ++c) gDiagWhy = "pour-rest", write(id, (size_t)c, 1);
         b.level += each;
         b.raised |= each > 0;
         um -= room;
@@ -3189,7 +3197,7 @@ int64_t Site::drain(int id, int64_t um) {
         }
         join(id, k);
         if (over > kEvenUm) {
-            write(id, b.cells.size() - 1, -over);
+            gDiagWhy = "drain-level-down"; write(id, b.cells.size() - 1, -over);
             got += over;
         }
     }
@@ -3217,7 +3225,7 @@ int64_t Site::drain(int id, int64_t um) {
     for (const auto& [n, w] : wet) {
         const int64_t take = std::min({ w, each, um - got });
         if (take <= 0) break;
-        write(id, n, -take);
+        gDiagWhy = "drain-take"; write(id, n, -take);
         got += take;
         dried |= take == w;
     }

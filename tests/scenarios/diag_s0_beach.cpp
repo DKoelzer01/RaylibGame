@@ -624,25 +624,19 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     }
     prev = now;
     }
-    if (getenv("S0CTRL")) { // a window that never walked, at the origin the walk ended on; and one standing at home as long
+    if (getenv("S0CTRL")) { // (#6913) the walk's end window reached by one straight step off home, never away from the mouth
         const int dx = w.view().originX - ox0, dy = w.view().originY - oy0;
-        std::vector<Lv> ctrl, home;
-        for (int which = 0; which < 2; ++which) {
-            const P at = which ? P{} : P{ (float)dx, (float)dy };
-            auto v = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
-            Ready(c, *v, at);
-            std::vector<Lv> a;
-            Levels(c, *v, cols, a);
-            printf("WIN %s %s built: origin (%d, %d) want shift (%d, %d)\n", c.tag.c_str(), which ? "nowalk" : "fresh-at-end", v->view().originX, v->view().originY, dx, dy);
-            for (int t = 0; t < (which ? 11200 : 4800); ++t) Step(c, *v, at);
-            std::vector<Lv>& out = which ? home : ctrl;
-            Levels(c, *v, cols, out);
-            if (!which) {
-                OffReport(c, *v, cols, a, out, u, "fresh-at-end-own-drift");
-                OffReport(c, *v, cols, first, out, u, "fresh-at-end-vs-start");
-                OffReport(c, *v, cols, out, now, u, "walkend-vs-fresh-at-end");
-            } else OffReport(c, *v, cols, first, out, u, "nowalk-vs-start");
-        }
+        const P to{ dx > 0 ? 12.0f : dx < 0 ? -36.0f : 0.0f, dy < 0 ? -36.0f : dy > 0 ? 36.0f : 0.0f };
+        auto v = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+        Ready(c, *v, {});
+        const float far = std::hypot(to.x, to.y);
+        for (float d = 0.125f; d < far; d += 0.125f) Step(c, *v, { to.x * d / far, to.y * d / far });
+        for (int t = 0; t < 4800; ++t) Step(c, *v, to);
+        std::vector<Lv> ctrl;
+        Levels(c, *v, cols, ctrl);
+        printf("WIN %s shifted built: origin (%d, %d), walk ended (%d, %d)\n", c.tag.c_str(), v->view().originX, v->view().originY, w.view().originX, w.view().originY);
+        OffReport(c, *v, cols, first, ctrl, u, "shifted-vs-start");
+        OffReport(c, *v, cols, ctrl, now, u, "walkend-vs-shifted");
     }
     Hashes(c, w, "end of walk");
 }
