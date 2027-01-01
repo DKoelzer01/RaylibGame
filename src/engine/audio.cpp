@@ -37,6 +37,7 @@
 namespace {
     constexpr int kRate = 44100;
     bool ready = false;
+    bool captionOnly = false;
     float masterVolume = 0.35f;
 
     // ---- The old engine: one Sound per effect (a replay restarts it) ----
@@ -911,6 +912,8 @@ namespace {
         if (sound < 0 || sound >= (int)table.size() || table[sound].missing) return;
         if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return; // out of earshot: no voice spent
         SoundDef& d = table[sound];
+        Subtitles_OnSound(d.name, pos, listener); // caption before voice allocation: a dropped one-shot still captions
+        if (captionOnly) return;
         float len = d.seconds;
         const std::vector<float>* variantPcm = PickVariantPcm(d, len); // before mixer.play: the pick sets the voice length
         const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, len);
@@ -921,10 +924,10 @@ namespace {
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
         ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch, OwnSpatial(v),
                    pos ? hrtfPick.startWeight(v) : hrtfPick.weight(v));
-        Subtitles_OnSound(d.name, pos, listener); // (#1244)
     }
 
     bool V2Ready() { return ready && Audio_V2(); }
+    bool CaptionsReady() { return Audio_V2() && (ready || captionOnly); }
 }
 
 // (#1003) The procedural dispatch, opened up so Audio_HasProcedural can ask it (the anonymous namespace above
@@ -974,6 +977,7 @@ AudioPriority Audio_SfxPriority(Sfx s) {
 }
 
 void Audio_Init() {
+    captionOnly = false;
 #if RAYLIBGAME_HEADLESS_PLATFORM
     if (!failDevice) return; // the Linux dedicated server build: no audio device at all (#1238)
 #endif
@@ -982,6 +986,17 @@ void Audio_Init() {
     if (failDevice || !IsAudioDeviceReady()) {
         ++deviceFailures;
         LOG_WARN("Audio", "no audio device: no sound\n");
+        if (Audio_V2()) { // caption-only: names only, so sounds still caption without a device
+            Subtitles_Load();
+            captionOnly = true;
+            table.clear();
+            for (int i = 0; i < (int)Sfx::Count; ++i) {
+                SoundDef d;
+                d.name = Audio_SfxName((Sfx)i);
+                d.missing = false;
+                table.push_back(std::move(d));
+            }
+        }
         return;
     }
     std::vector<float> pcm[(int)Sfx::Count];
@@ -1030,6 +1045,7 @@ void Audio_Init() {
 }
 
 void Audio_Shutdown() {
+    if (captionOnly) { captionOnly = false; table.clear(); return; }
     if (!ready) return;
     if (Audio_V2()) {
         for (int v = 0; v < AudioMixer::kVoices; ++v) { StopVoiceRaw(v); UnloadAudioStream(voiceStream[v]); }
@@ -1138,7 +1154,7 @@ bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, con
 }
 
 void Audio_PlayOn(Sfx s, AudioBus bus, AudioPriority priority, float volume, float pitch) {
-    if (!ready || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
+    if ((!ready && !captionOnly) || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
     if (!Audio_V2()) {
         Sound& snd = sounds[(int)s];
         SetSoundVolume(snd, volume);
@@ -1166,9 +1182,17 @@ const AudioListener& Audio_GetListener() { return listener; }
 void Audio_SetMuffle(float cutoffHz) { listener.muffleHz = std::max(0.0f, cutoffHz); }
 
 int Audio_Sound(const char* name) {
-    if (!V2Ready() || !name || !*name) return -1;
+    if (!Audio_V2() || !name || !*name) return -1;
     for (int i = 0; i < (int)table.size(); ++i)
         if (table[i].name == name) return table[i].missing ? -1 : i;
+    if (captionOnly) { // name only: captions need the name, not PCM
+        SoundDef d;
+        d.name = name;
+        d.missing = false;
+        table.push_back(std::move(d));
+        return (int)table.size() - 1;
+    }
+    if (!ready) return -1;
     SoundDef d;
     d.name = name;
     LoadFromFile(d, true);
@@ -1187,7 +1211,7 @@ bool Audio_HasProcedural(const char* name) {
 }
 
 void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume, float pitch, const AudioAttenuation& att) {
-    if (!ready || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
+    if ((!ready && !captionOnly) || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
     if (!Audio_V2()) { // the old engine: 2D, quieter with distance
         const float g = AudioDistanceGain((float)(posGlobal - listener.pos).length(), att);
         if (g > 0.0f) Audio_PlayOn(s, Audio_SfxBus(s), Audio_SfxPriority(s), volume * g, pitch);
@@ -1198,11 +1222,11 @@ void Audio_PlayAt(Sfx s, const DVec3& posGlobal, float volume, float pitch, cons
 }
 
 void Audio_PlaySound(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch) {
-    if (V2Ready()) PlayOneShot(sound, bus, priority, volume, pitch, nullptr, {});
+    if (CaptionsReady()) PlayOneShot(sound, bus, priority, volume, pitch, nullptr, {});
 }
 
 void Audio_PlaySoundAt(int sound, const DVec3& posGlobal, AudioBus bus, AudioPriority priority, float volume, float pitch, const AudioAttenuation& att) {
-    if (V2Ready()) PlayOneShot(sound, bus, priority, volume, pitch, &posGlobal, att);
+    if (CaptionsReady()) PlayOneShot(sound, bus, priority, volume, pitch, &posGlobal, att);
 }
 
 int Audio_EmitterCreate(int sound, AudioBus bus, AudioPriority priority, const AudioAttenuation& att, bool positional) {
@@ -1692,7 +1716,7 @@ TEST(AudioNoDevice, InitFailureLeavesEverythingOff) {
     EXPECT_EQ(before + 1, deviceFailures);
     EXPECT_FALSE(ready);
     EXPECT_FALSE(Audio_Active());
-    EXPECT_EQ(-1, Audio_Sound("water"));
+    EXPECT_GE(Audio_Sound("water"), 0);
     EXPECT_EQ(-1, Audio_EmitterCreate(0, AudioBus::Ambience, AudioPriority::Low));
     EXPECT_EQ(-1, Audio_PcmSourceCreate(AudioBus::Effects, AudioPriority::Normal));
     Audio_Play(Sfx::Dig);
@@ -1705,6 +1729,19 @@ TEST(AudioNoDevice, InitFailureLeavesEverythingOff) {
     Audio_Shutdown();
     EXPECT_EQ(0, Audio_Stats().active);
     EXPECT_STREQ(Audio_V2() ? "off (no audio device)" : "off (the old engine)", Audio_SpatialBackend());
+}
+
+TEST(AudioNoDevice, OneShotCaptionWithoutDevice) {
+    Subtitles_SetLevel(SubtitleLevel::All);
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    const int id = Audio_Sound("machine_stall");
+    ASSERT_GE(id, 0);
+    Audio_PlaySound(id, AudioBus::Effects, AudioPriority::Normal, 1.0f, 1.0f);
+    EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
+    Audio_Shutdown();
+    Subtitles_SetLevel(SubtitleLevel::Important);
 }
 
 // Steam Audio's library missing: Load is pointed at a name that does not exist, so it takes its real failure path even
