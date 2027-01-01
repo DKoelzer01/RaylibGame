@@ -5,6 +5,7 @@
 #include "player.h"
 #include "profiler.h"
 #include "scene.h"
+#include "spacesounds.h"
 #include "weather.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -73,8 +74,8 @@ void Ambience_Targets(const AmbienceTable& t, const AmbienceInputs& in, std::vec
     const float outside = 1.0f - under;
     const float lowEnough = 1.0f - Smooth(60.0f, 400.0f, in.heightAboveGround); // the ground's sounds thin out high up
     const float air = std::clamp(in.air, 0.0f, 1.0f);
-    const float wet = in.underwater ? 0.15f : 1.0f;
-    const float bedGain = outside * lowEnough * air * wet * (1.0f - 0.5f * std::clamp(in.snow, 0.0f, 1.0f)); // snow hushes
+    const float wet = in.underwater ? SpaceSound_Level("soundscape_underwater", 0.15f) : 1.0f;
+    const float bedGain = outside * lowEnough * air * wet * (1.0f - SpaceSound_Level("soundscape_snow_hush", 0.5f) * std::clamp(in.snow, 0.0f, 1.0f)); // snow hushes
     const AmbienceTable::VariantBed* vb = nullptr; // (#1987) the listener's variant bed, if the table has one
     for (const auto& v : t.variant) if (v.variant == in.variant) { vb = &v; break; }
     for (int b = 0; b < (int)Biome::Count; ++b) {
@@ -85,11 +86,11 @@ void Ambience_Targets(const AmbienceTable& t, const AmbienceInputs& in, std::vec
     }
     const float leafy = in.biomeWeight[(int)Biome::Forest] + in.biomeWeight[(int)Biome::Jungle] +
                         in.biomeWeight[(int)Biome::Taiga] + in.biomeWeight[(int)Biome::Swamp];
-    const float rain = std::clamp(in.rain, 0.0f, 1.0f) * outside * air * wet * 0.8f;
-    add(t.rain, rain * (1.0f - 0.6f * leafy));
+    const float rain = std::clamp(in.rain, 0.0f, 1.0f) * outside * air * wet * SpaceSound_Level("soundscape_rain", 0.8f);
+    add(t.rain, rain * (1.0f - SpaceSound_Level("soundscape_leaf_split", 0.6f) * leafy));
     add(t.leaves, rain * leafy);
-    const float wind = air * outside * wet * std::clamp(0.15f + in.wind / 15.0f, 0.0f, 1.0f) * (0.35f + 0.65f * Smooth(30.0f, 300.0f, in.heightAboveGround));
-    add(t.wind, wind * 0.6f);
+    const float wind = air * outside * wet * std::clamp(SpaceSound_Level("soundscape_wind_base", 0.15f) + in.wind / 15.0f, 0.0f, 1.0f) * (0.35f + 0.65f * Smooth(30.0f, 300.0f, in.heightAboveGround));
+    add(t.wind, wind * SpaceSound_Level("soundscape_wind", 0.6f));
 }
 
 float Ambience_Muffle(const AmbienceInputs& in) {
@@ -400,5 +401,23 @@ TEST(Soundscape, RainOnLeavesInForestsAndWindWithHeight) {
     Ambience_Targets(t, in, out);
     EXPECT_GT(TargetOf(out, "w"), windLow);
     EXPECT_FLOAT_EQ(TargetOf(out, "c"), 0.0f);
+}
+
+TEST(Soundscape, BedLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("soundscape_underwater"), 0.15f);
+    EXPECT_FLOAT_EQ(find("soundscape_snow_hush"), 0.5f);
+    EXPECT_FLOAT_EQ(find("soundscape_rain"), 0.8f);
+    EXPECT_FLOAT_EQ(find("soundscape_leaf_split"), 0.6f);
+    EXPECT_FLOAT_EQ(find("soundscape_wind_base"), 0.15f);
+    EXPECT_FLOAT_EQ(find("soundscape_wind"), 0.6f);
 }
 #endif
