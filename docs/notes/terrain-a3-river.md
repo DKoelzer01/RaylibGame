@@ -266,6 +266,7 @@ The Planner's decisions: the rule opens up to flood + 1 m, the fade is 10 m, one
 2. Done 01-01: the Planner's word on the upper limit (flood + 1 m), the changes above in the prototype, the lines repaired (section 10).
 3. Done 01-01: the **one** run of the three sites (section 11). Stopped; next is the Planner's word.
 4. The bumps in the bed (section 9).
+5. Done 01-01: the ribs' test and the **one** second round (sections 13 and 14). Stopped; next is the Planner's word.
 
 ## Open
 - Why the bed moved 0.45 m and not 0.31 m (point 1).
@@ -342,3 +343,49 @@ Planner's order (board 17392). Same three sites, seed 42, same constants. One ru
 - **Cause: the 0.5 m levels**, at 0.75 folded by the 0.5 m samples into a slanting wave. The shade would give 2 m along the contour at 0.75 too; that is not there. On ground that lies along the grid the folded wave is 2 m again, which is why gorge and bend looked alike [I].
 - Not explained: the 2.69 m row on the upper part of the 0.75 slope.
 - The cure takes the two waves away (to 0.02 m or less where they were read), but the ripple halves at neither slope as a whole, new blotches come in where its 0.25 m limit sets in, and the river-worn foot of the 0.75 slope stays as it was. `Set::even` stays off. A real cure would store where a face stands inside its cell, which changes the wear itself: not small.
+
+## 14. The second round, read
+**Run once, 01-01, at 5ce8bff11, `RAYLIBGAME_ROCK3D_RIVER=2`.** 21 parts, longest 600 s. Gorge side-right was cut off when the machine's session ended and left no result; that part alone was started again. No finished part was rerun. Every part of a site gave the same brick hash: gorge 2eebb4279329a8f9, bend b592393e022c2a1f, chute 6786d96a754905b9. Cameras: the 12-31 state, hashes as before. Nothing was tuned. Stopped here.
+
+### The new lines
+| Line | Gorge | Bend | Chute |
+|---|---|---|---|
+| 1 Stairs: underside off the bed's boundary, middle (1/16 m) | 0.02 m (was 0.12): met | 0.02 m (0.13): met | not read |
+| 1 the same at 95 % (0.10 m) | **0.14 m** (0.34): MISSED | **0.11 m** (0.33): MISSED | not read |
+| 2 Ends: no jump over 2 m at the named place | left 45-60: none: met | right 5-30: none: met | - |
+| 4 Lowered columns left as they were by the 0.25 m rule | 2,782 of 10,417 (27 %) | 2,446 of 6,944 (35 %) | 1,035 of 1,147 (90 %) |
+| 4 Roofs lost by it (same state with and without it) | none | none | none there |
+| 4 Bench at the water, last run to this one | 692 to 621 m2 | 517 to 433 m2 | 21 to 14 m2 |
+
+- **Stairs, why 95 % is missed:** 96 of 1,522 undersides in the gorge and 23 of 395 in the bend are over 0.10 m off. Most (80 and 23) lie up in the hard bed: there the hard cell itself is gone, and the rule only speaks where it stays [I].
+- **Ends, a second reading** from the bricks on my rebuilt river line (off by up to 3 m): gorge still 2.4 m at metre 58, high on the face (2.5 in the last run); bend 1.5 m at most (2.4).
+- **Bench:** no bench is gone as a whole, so the line holds only in that sense. Of what was lost, 20, 60 and 5 m2 are the old ground again, a strip along the water that stood little over it. The rest is worn less.
+
+### The firm lines
+| Line | Gorge | Bend | Chute |
+|---|---|---|---|
+| Three roofs of 15 m, both banks | **35, 19, 17 m long: met** (34, 16, 20) | - | - |
+| Jumps over 2 m in the whole site, left; right | **5; 5** (was 6; 2) | 0; **21** (0; 9) | 0; 0: met |
+| Step at the edge (0.25 m), most; sides over | **0.62 m**; 274 of 1,004 (0.50; 49 of 1,093) | **0.88 m**; 251 of 483 (1.02; 192 of 1,800) | **0.75 m**; 12 of 24 (0.25: met) |
+| left out as walls and roof lips | 28 % (10) | 42 % (8) | 37 % (7) |
+| Stripes (0.03 m), stretches over, left; right | **7 of 7; 10 of 10** | closed; **11 of 11** | nothing to read |
+| Upright water edge, not worse than before | **3.0** against 2.0 m (4.5) | 1.5 against 1.5: met | 20.0 against 20.0: met (21.0) |
+| Time (20 s per km), **loaded machine, load 62 to 71** | 19.3 (23.7) | 11.1 (14.4) | 24.4 (30.2) |
+
+- Met at all three: closed banks 0 samples lost, rock under the water 0.00 m, room for the flow 1.00, water on the worn floor 0 m2, steps between wet neighbours 0, level never rises, no floating pieces, one hardness, same bytes over threads and tilings, at most 0.89 MB per km raw, peak 390, 278 and 496 MB (line 500).
+- Time neither passes nor fails: the line asks for a quiet machine, and this one was not.
+- The jump line now leaves out a bar in the channel: bend right metres 84, 85, 89, 90.
+
+### What got worse, and by which change
+- **The 0.25 m rule trades one fault for two.** It compares column by column, and the ribs carry neighbouring columns to either side of 0.25 m. So the upper edge frays: loose flecks in the gorge 82 patches before, 236 now (2.7 to 6.8 per 10 m). Between 0.25 and 0.5 m it doubles the slope of the wear, so edge steps grow [I].
+- **The new jumps in the bend** are all 0.2 to 0.9 m over the water, with one of the two neighbours hardly worn at all (19 of 20 in my own reading): tongues of old ground left standing at the edge of the bench. On a slope of 0.25 a few decimetres of height are metres along the ground [I: the 0.25 m rule].
+- **The ramp takes most of the bend's cave.** Steep ground there is a metre or two long, so the ramp never passes 0.1. Dry wear falls to 137 cells. The roof goes from 3.0 m deep and 6 m long (where 2 m deep) to 2.3 and 3 m. Its set-back falls from 6.6 to 4.5 m at most. Accepted beforehand; the loss of the cave is its price.
+
+### What the pictures show (river-run2, same places)
+- **Gorge, left:** the roof runs on evenly and its left end closes softly. Its lower edge still goes down in steps, smaller than before: thin brown slabs every few metres. The upper edge is clearly worse, a wide fringe of loose bare flecks in the green. A broken green line along the water, as before.
+- **Gorge, right:** deep clean roof over a flat bench. Strong even ribs up the sandstone, as bad as before; a few upright ridges reach down to the lip.
+- **Bend, right:** the square cave with its sharp side wall is gone. Now one long low roof, more natural in outline. The sandstone's upper edge is saw-toothed, and a green strip stands between bench and water.
+- **Bend, left:** untouched.
+- **Chute:** the rows of flecks up the slope are gone (bare columns turned green: 143, now 4). Over the hole, a flecked patch of about 10 m is left where grass was whole before. Water as before: a calm lake on a slope.
+- No floating pieces and no see-through holes seen.
+- **No picture with the game's rock detail:** that code is on another branch and would have needed a build.
