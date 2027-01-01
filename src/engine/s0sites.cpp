@@ -9993,7 +9993,7 @@ void Scene6504(char scene) {
     }
     ASSERT_NE(s.window(), nullptr);
     const char* solver = std::getenv("RAYLIBGAME_6504_SOLVER");
-    std::printf("SC %s START threads %d solver %s C=%s\n", name, threads, solver ? solver : "today",
+    std::printf("SC %s START threads %d norecv %d solver %s C=%s\n", name, threads, ScEnv("RAYLIBGAME_6504_NORECV", 0), solver ? solver : "today",
                 std::getenv("RAYLIBGAME_6504_C") ? std::getenv("RAYLIBGAME_6504_C") : "unset");
     ScBox(s, name, 0, lid);
     ScRun r{ name, s, s.totalUm() };
