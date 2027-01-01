@@ -34,6 +34,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::Contraption: return "contraption"; // (#3839)
+        case NetMsg::LeyGrid: return "ley grid"; // (#6727)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -449,6 +450,12 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
 }
 void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
 bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
+void NetWrite(NetWriter& w, const MsgLeyGrid& m) { Id(w, NetMsg::LeyGrid); w.u64(m.body); w.u32(m.permille); w.u32(m.anchorCount); }
+bool NetRead(NetReader& r, MsgLeyGrid& m) {
+    m.body = r.u64(); m.permille = r.u32(); m.anchorCount = r.u32();
+    if (m.permille > 1000) r.ok = false; // permille is a fraction of a whole: 0-1000
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgContraption& m) { // (#3839)
     Id(w, NetMsg::Contraption); w.u8(m.landed); w.varu(m.body); w.u32(m.plot); w.u32(m.anchor); w.u8(m.axis); w.u8(m.forward); w.u8(m.state);
     w.u32(m.progress); w.u32(m.from); w.vari(m.rate); w.varu(m.vehicle);
@@ -747,6 +754,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
         case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
+        case NetMsg::LeyGrid: { MsgLeyGrid m; return NetRead(r, m); } // (#6727)
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -1385,18 +1393,18 @@ void NetWrite(NetWriter& w, const MsgDamage& m) {
     w.f32(m.amount); w.u8(m.kind); w.boolean(m.hasSource); w.varu(m.body); w.pos(m.local); w.f32(m.knockback); w.varu(m.sourceId);
     w.f32(m.dealt); w.u8(m.type); w.u8(m.extraType); w.f32(m.extraAmount); w.u8(m.outcome);
     w.f32(m.knockX); w.f32(m.knockY); w.f32(m.knockZ); w.u8(m.hitFx);
-    w.u8(m.status); w.u8(m.shot);
+    w.u8(m.status); w.u8(m.shot); w.u8(m.stagger);
 }
 bool NetRead(NetReader& r, MsgDamage& m) {
     m.amount = r.f32(); m.kind = r.u8(); m.hasSource = r.boolean(); m.body = r.varu(); m.local = r.pos(); m.knockback = r.f32(); m.sourceId = r.varu();
     m.dealt = r.f32(); m.type = r.u8(); m.extraType = r.u8(); m.extraAmount = r.f32(); m.outcome = r.u8();
     m.knockX = r.f32(); m.knockY = r.f32(); m.knockZ = r.f32(); m.hitFx = r.u8();
-    m.status = r.u8(); m.shot = r.u8();
+    m.status = r.u8(); m.shot = r.u8(); m.stagger = r.u8();
     if (!(m.amount >= 0.0f && m.amount < 1000.0f) || !(m.knockback >= 0.0f && m.knockback < 100.0f)
         || !(m.dealt >= 0.0f && m.dealt < 1000.0f) || !(m.extraAmount >= 0.0f && m.extraAmount < 1000.0f)
         || m.type > 6 || m.extraType > 6 || m.outcome > 7
         || !(m.knockX > -100.0f && m.knockX < 100.0f) || !(m.knockY > -100.0f && m.knockY < 100.0f)
-        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3) r.ok = false;
+        || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3 || m.stagger > 1) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgHitResult& m) { // (#3391)
@@ -2453,6 +2461,16 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     EXPECT_EQ((int32_t)back.progress, -5120);
 }
 
+TEST(NetProto, LeyGridRoundTripAndPermilleCap) { // (#6727)
+    MsgLeyGrid good, back;
+    good.body = 42; good.permille = 1000; good.anchorCount = 7;
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ(back.body, 42u); EXPECT_EQ(back.permille, 1000u); EXPECT_EQ(back.anchorCount, 7u);
+    MsgLeyGrid bad = good; bad.permille = 1001;
+    EXPECT_FALSE(RoundTrip(bad, back));
+    EXPECT_EQ(std::string(NetMsgName(NetMsg::LeyGrid)), "ley grid");
+}
+
 TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
     const std::string ya = "\xD0\xAF"; // Cyrillic Ya, 2 bytes
     MsgTeamState m, back;
@@ -3305,6 +3323,19 @@ TEST(NetProto, DamageKnockAndHitFxRoundTrip) { // (#3907)
     MsgDamage g, h;
     g.amount = 4.0f; g.hitFx = 5;
     EXPECT_FALSE(RoundTrip(g, h)) << "hit kind 5 is refused";
+}
+
+TEST(NetProto, DamageStaggerRoundTrip) { // (#5840)
+    MsgDamage a, b;
+    a.amount = 6.0f; a.hitFx = 1; a.stagger = 1;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ((int)b.stagger, 1);
+    MsgDamage c, d;
+    c.amount = 4.0f;
+    EXPECT_TRUE(RoundTrip(c, d));
+    EXPECT_EQ((int)d.stagger, 0);
+    a.stagger = 2; // no such value
+    EXPECT_FALSE(RoundTrip(a, b));
 }
 
 TEST(NetProto, DamageShotAndMissRoundTrip) { // (#3907)

@@ -74,6 +74,7 @@
 #include <raylib.h>
 #include <cstdio>
 #include <vector>
+#include <map>
 #include <set>
 #include <random>
 
@@ -133,7 +134,17 @@ namespace {
         } else { whole = false; remove(c.bakeTmp.c_str()); }
         c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
     }
+    // The host's ley grid per body: the client never computes a grid.
+    using LeyGridStore = std::map<uint64_t, MsgLeyGrid>;
+    void LeyGridStorePut(LeyGridStore& store, const MsgLeyGrid& m) { store[m.body] = m; } // (keyed by body: body X never overwrites body Y)
+    MsgLeyGrid LeyGridStoreGet(const LeyGridStore& store, uint64_t body) {
+        auto it = store.find(body);
+        return it == store.end() ? MsgLeyGrid{} : it->second; // (permille/anchorCount 0 for an unknown body)
+    }
+    void LeyGridStoreClear(LeyGridStore& store) { store.clear(); }
+    LeyGridStore gLeyGridStore;
     void End(NetClient& c, NetClient::State s) {
+        LeyGridStoreClear(gLeyGridStore); // (covers leaving, Bye, Reject, disconnect)
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
@@ -187,6 +198,11 @@ namespace {
     static void NetClient_ApplyHitStatus(SurvivalState& sv, uint8_t status) {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
+    }
+    // (#5840) The host broke our poise: stagger outright for the host's duration, so the predicted walk
+    // speed matches the host's x0.3 (never recompute wear from the damage: the host's roll is the truth).
+    static void NetClient_ApplyHitStagger(SurvivalState& sv, uint8_t stagger) {
+        if (stagger != 0) Poise_Stagger(sv.poise, PoiseTune::kPlayerStaggerTime);
     }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
     static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
@@ -369,12 +385,19 @@ namespace {
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
+                LeyGridStoreClear(gLeyGridStore); // (a new world load: the host sends the grid only after SyncDone)
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576)
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
+                return;
+            }
+            case NetMsg::LeyGrid: { // (#6727) the host's ley grid for one body: stored, never computed here
+                MsgLeyGrid m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                LeyGridStorePut(gLeyGridStore, m);
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -648,6 +671,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
+                NetClient_ApplyHitStagger(sv, dm.stagger); // (#5840) the host's stagger byte: 1 broke our poise
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -2360,6 +2384,34 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_TRUE(c.lastDamageBlocked);
 }
 
+TEST(NetClientDamage, StaggerFlagStaggersAndSlowsWalk) { // (#5840)
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv; Poise_Init(sv.poise, 20.0f);
+    NetClient_ApplyHitStagger(sv, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    SurvivalState plain; Poise_Init(plain.poise, 20.0f);
+    NetClient_ApplyHitStagger(plain, 0);
+    EXPECT_FALSE(Poise_Staggered(plain.poise));
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(plain), 1.0f);
+}
+
+// (#5840) Through the real handler: a MsgDamage with stagger=1 staggers the joined client's local player.
+TEST(NetClientDamage, StaggerByteThroughOnMessageStaggersLocalPlayer) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Client;
+    SurvivalState& sv = LocalSession().survival;
+    Poise_Init(sv.poise, 20.0f); sv.poise.stagger = 0.0f;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 5.0f; dm.hitFx = 0; dm.stagger = 1;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
+}
+
 // (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
 TEST(NetClientDamage, ShotAndMissCaptions) {
     Player pl; MsgDamage dm; dm.kind = (uint8_t)DamageKind::Projectile; dm.hitFx = 1; dm.shot = 2;
@@ -2633,5 +2685,20 @@ TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     world.objects.clear();
     player.position = playerWas;
     gNetRole = was;
+}
+
+TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
+    LeyGridStore s;
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 250, 2 });
+    LeyGridStorePut(s, MsgLeyGrid{ 9, 500, 3 });
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 250u);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).anchorCount, 2u);
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).permille, 0u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).anchorCount, 0u);
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 100, 1 });
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
+    LeyGridStoreClear(s);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
 }
 #endif

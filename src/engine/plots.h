@@ -108,6 +108,7 @@ enum class PartType : uint8_t {
     SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
+    AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
     StorageController, StorageDrive, StorageInterface, StorageTerminal, // (#3815) storage-network parts: data only, not machines yet
     Count
 };
@@ -155,6 +156,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Shrine: case PartType::TransmutationCircle: case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat:
         case PartType::Arch: case PartType::Column: case PartType::WindowFrame: case PartType::Decor: case PartType::DecorTall: case PartType::LaunchPad:
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort:
+        case PartType::AnchorStone:
             return S0Water::AsBefore;
         case PartType::Count: break;
     }

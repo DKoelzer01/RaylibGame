@@ -175,7 +175,7 @@ void DebugUI_Draw(Scene& world) {
             ImGui::SliderFloat("Strokes / s", &terrainTool.strokesPerSecond, 1.0f, 30.0f, "%.0f");
             if (ImGui::Button("Save (F5)")) SaveWorld(world);
             ImGui::SameLine();
-            if (ImGui::Button("Load (F9)")) LoadWorldSave(world);
+            if (ImGui::Button("Load (F9)")) { if (!gInGameLoadRequested) gInGameLoadRequested = true; } // (#5668) enterGame's loading screen, via main.cpp
         }
 
         // --- World generation ---
