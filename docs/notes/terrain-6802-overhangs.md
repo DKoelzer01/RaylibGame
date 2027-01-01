@@ -55,7 +55,7 @@ Whole worlds of 24 x 24 km, still rivers, ice on, stored 5 m ground, the same th
 - Under 2 % of the ground over 60 degrees reaches 70 [M]. Heights 5 m apart can't hold an upright wall.
 - On seeds 42 and 1234 most ground over 60 degrees (91 and 77 %) is massive rock without beds [M]. It can't have these shelters.
 
-**Which pass makes the steep ground [M]:** the two river passes at 50 and 25 m. Seed 7, ground over 45 degrees after each layer, read over 20 m: 0.02 % after the ice, 0.4 % at 100 m, 4.4 % at 50 m, 6.1 % at 25 m; then the 10 m passes and weathering bring it to 5.1 %. On seed 42 much is there before them (2.9 % after the ice). Shale that stands too steep is a fault of its own and not cured here: **propose an issue.**
+**Which pass makes the steep ground [M]:** the two river passes at 50 and 25 m. Seed 7, ground over 45 degrees after each layer, read over 20 m: 0.02 % after the ice, 0.4 % at 100 m, 4.4 % at 50 m, 6.1 % at 25 m; then the 10 m passes and weathering bring it to 5.1 %. On seed 42 much is there before them (2.9 % after the ice). Shale that stands too steep is a fault of its own and not cured here: **its own issue, #6833.** Its cure comes after this trial, and then the count in b is run again: soft beds would lie back and hard ones stand up, so there would be real steps, but other places over 45 degrees.
 
 ## c. Size: what the rock gives
 **All places with a hard floor have a limestone roof** [M, from the bed table: of the contacts over 3 to 8 m of soft rock, 68 are limestone, 0 sandstone].
@@ -91,7 +91,7 @@ The support rule: reach x reach = 7 m x (hardness / 650)^2 x bed thickness, **wi
 - **Against the 5 minutes:** the limit is the time until play. 10 km2 round the start cost 10 to 20 s of one thread. The rest is done per region in the background before the player gets there, same bits in any order.
 - **Whole planet, upper bound:** about 19,800 km2 (from the 26 minutes in decisions.md), all counted as land, 0.6 places per km2: 12,000 places, 4 to 7 hours of one thread, never needed at once.
 - **Storage:** at the line of 1.5 MB per km about 0.09 MB per place, **at most about 1.1 GB per planet**, on top of 2 to 4 GB for rivers. The river trial measured a third of its line or less.
-- With rock detail at a rough 8 GB (Planner, 16138) the sum is 11 to 13 GB, over the 5 to 10 GB allowed. Open, and not for this page to settle.
+- **Rock detail takes no storage:** it is worked out in the game, not stored (user, 12-31). So the sum is 2 to 4 GB for rivers and at most about 1.1 GB here, **3 to 5 GB: within the 5 to 10 GB allowed** [E]. (Corrected; this page first counted a rough 8 GB for it.)
 
 ## f. The trial
 **Step 1, 2D first:** the rule on one cross-section per site (`rock3d_wall.py`). If the roof stays under 5 m on two of three, stop and report. Only then step 2, one 3D run, one constant set, nothing tuned after it.
@@ -119,6 +119,33 @@ Sites picked from the count, by bed, dip and length; no picture was looked at:
 - **Reported, no line:** depth over 5 m, scree and where it stops, how much roof edge fell.
 - **Expected trouble:** the river run missed stripes, edge step and jumps. The same cells are used here, so they may be missed again. On these slopes scree runs far; the trial's 76 m tile halo may be too small.
 - **Pictures:** per site before and after from the same place, near with the 2 m pole, from 50 m, and from inside looking out; for one site a small house of 4 x 6 x 3 m under the roof. **The user judges the pictures.**
+
+## g. The 2D sums: rule and constants
+**Written and pushed before the first sum.** Known beforehand: the sites' ground, beds, slopes and dips (the table in f). No wear had been worked out. Code: `rock3d_seep.py`, on the wall step's sections and its support and scree code.
+
+**Strength = four parts multiplied; each runs in a straight line, none switches:**
+
+| Part | 0 at | Whole from | Why there |
+|---|---|---|---|
+| Soft bed's thickness | 3 m and 8 m | 5 to 6 m | 2 m of run on both sides |
+| Dip out of the hill | 10 permille | 20 | the 10 are the doubt about which way the water goes; at 20 it is out of doubt |
+| Slope, steepest 10 m with the contact in it | 1000 permille (45 degrees) | 1200 (50) | the next step of the count |
+| Distance to water | 50 m | 100 m | the same width again; all sites are past it |
+
+- The rule's other limit, 4 m of hard rock over the place 5 m in, is **gone as a switch**: the support rule does that.
+- No part for how much water the bed gathers. It is not needed here, and it would be one more free number.
+
+**Wear:** every wet side face of that soft bed goes back 1125 mm x strength a round in shale, 8 rounds, the same at every depth: 9 m at whole strength. **The 9 m come from the wanted 5 m roof (section c), not from nature.** Harder rock in the bed wears less, by the old w. Nothing else wears: no dry weathering, no river.
+
+**Support:** the old formula; the thickness is the bed's rock standing in that column at that moment, without the 4 m limit for hard rock. At the lip that is the thin wedge.
+
+**Loose rock:** worn shale is mud and leaves with the water. What breaks becomes scree by the wall step's rule (700 permille). Check, not the rule: worn shale stays as scree.
+
+**Which limit sets the depth:** the same sum with 16 rounds. 1 m more or better: seepage set it. Less: support did.
+
+**Lines:** 5 m deep with 3 m clear at the lip, in cells of 0.5 m. **Under 5 m on two of the three sites: stop.** Control site and "no seepage": no cut. All rock 650: no roof over 1.5 m. Checks that decide nothing: whole strength, a roof that never breaks, cells of 0.25 m.
+
+**Expected [E]:** site 1 just over 5 m. Site 2 about 5 m, either side of the line. **Site 3 misses:** its dip of 13 permille gives 0.3 of the strength, so 2 to 3 m of shale go back.
 
 ## Decisions
 1. **Cause and where it opens** (a): seepage with the four conditions. Recommended: yes.
