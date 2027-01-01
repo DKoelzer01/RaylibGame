@@ -17,8 +17,10 @@
 #include <cstdlib>
 #include <deque>
 #include <set>
+#include <cstring>
 #include <thread>
 
+namespace swe { extern bool g6588Print; }
 // (#6588 measurement) print only
 static bool g6588On = false;
 static int g6588Events = 0;
@@ -9332,6 +9334,77 @@ void Line6588(const Site& s, int t, const char* why) {
                 "swaps %d | water max %.2f cols>40m %d\n", t, why, sum * 1e-6, n, nb, mi, mj, maxc * 1e-6, g6588Cap * 1e-6, g6588Down * 1e-6,
                 g6588Up * 1e-6, g6588Stay * 1e-6, g6588Edit * 1e-6, g6588Swap * 1e-6, g6588Swaps, wmax * 1e-6, over40);
 }
+// (#6588 measurement) energy / (rho g) in m^4, printed in MJ (x 9.81e-3). Height z on the grid datum.
+// 3D cell: fp = min(f, open), o = f - fp, z0 = cell floor (with share). gravity fp (z0 + fp/2) + o (z0 + open); overfill K o^2/2
+// (so dE/df = the solver's head); kinetic f |v|^2 / (2 g); suction D d^2 / (2 t) for a supported underfilled cell under water
+// (d = open - f, D from its head, t = its suction limit). 2D column: h (bed + h/2) + h (u^2 + v^2) / (2 g). Counted water:
+// volume x 41 m (bed 1 m + cap 40 m: the lowest it can have been when set aside), no velocity.
+struct En6588 { double g3 = 0, k3 = 0, ov = 0, su = 0, g2 = 0, k2 = 0, cn = 0; double sim() const { return g3 + k3 + ov + g2 + k2; } };
+void Energy6588(const Site& s, int t, const char* why) {
+    const swe::Hybrid& w = *s.window();
+    static En6588 e0;
+    En6588 e;
+    const double K = 50, G = 9.81;
+    double level = 0, vmax3 = 0, vmax2 = 0, over = 0, unsup = 0, cellsM3 = 0, colsM3 = 0;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k)) continue;
+                    const double f = c.fillUm(i, j, k) * 1e-6, cc = c.openUm(i, j, k) * 1e-6, z0 = c.cellFloorUm(i, j, k) * 1e-6;
+                    if (f <= 0) continue;
+                    const double fp = std::min(f, cc), o = f - fp;
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double q = c.velE9(i, j, k, a) * 1e-9; v2 += q * q; }
+                    cellsM3 += f;
+                    e.g3 += fp * (z0 + fp / 2) + o * (z0 + cc);
+                    e.ov += 0.5 * K * o * o;
+                    e.k3 += f * v2 / (2 * G);
+                    over += o;
+                    if (!c.supported(i, j, k)) unsup += f;
+                    const double d = cc - f, h = c.headUm(i, j, k) * 1e-6 - z0 - f;
+                    if (c.supported(i, j, k) && d > 0 && h > 1e-3) {
+                        double tl = 0.05 * cc, D = d < tl ? h * tl / (tl - d) : 0;
+                        if (D / (K - 1) > tl || d >= tl) { D = h + (K - 1) * d; tl = std::min(D / (K - 1), cc / 2); }
+                        if (d < tl) e.su += D * d * d / (2 * tl);
+                    }
+                    if (f > 0.01) {
+                        vmax3 = std::max(vmax3, std::sqrt(v2));
+                        level = std::max(level, z0 + fp);
+                    }
+                }
+    }
+    const int W = s.config().window;
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            if (w.boxAt(i, j) >= 0) continue;
+            const double h = w.g.depthUm(i, j) * 1e-6, bed = w.g.bedUm(i, j) * 1e-6;
+            if (h <= 0) continue;
+            const double u = w.g.velXMmS(i, j) * 1e-3, v = w.g.velYMmS(i, j) * 1e-3;
+            colsM3 += h;
+            e.g2 += h * (bed + h / 2);
+            e.k2 += h * (u * u + v * v) / (2 * G);
+            if (h > 0.01) {
+                vmax2 = std::max(vmax2, std::sqrt(u * u + v * v));
+                level = std::max(level, w.g.surfaceUm(i, j) * 1e-6);
+            }
+        }
+    double counted = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) counted += s.countedUm(i, j) * 1e-6;
+    int n = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) n += s.countedUm(i, j) > 0;
+    e.cn = counted * 41;
+    if (!std::strcmp(why, "removed")) e0 = e;
+    const double m = 9.81e-3; // MJ per m^4 of water
+    std::printf("EN %s tick %d counted %.1f cols %d level %.2f v3 %.2f v2 %.2f | MJ g3 %.3f k3 %.3f over %.3f suct %.3f g2 %.3f k2 %.3f "
+                "counted41 %.3f | dEsim %+.3f dEtot %+.3f dEtot+s %+.3f | overfill %.3f unsup %.3f cellsm3 %.3f colsm3 %.3f masserr %lld returned %.2f\n",
+                why, t, counted, n, level, vmax3, vmax2, e.g3 * m, e.k3 * m, e.ov * m, e.su * m, e.g2 * m, e.k2 * m, e.cn * m,
+                (e.sim() - e0.sim()) * m, (e.sim() + e.cn - e0.sim() - e0.cn) * m,
+                (e.sim() + e.su + e.cn - e0.sim() - e0.su - e0.cn) * m, over, unsup, cellsM3, colsM3, (long long)s.massErrorUm(), g6588Up * 1e-6);
+}
 // at rest again: every lake column to one surface, no velocity. Boxed cells by edit, the rest through the site
 void RestAfter6588(Site& s) {
     swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
@@ -9434,31 +9507,33 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
             g6588Cap = g6588Down = g6588Up = g6588Stay = g6588Edit = g6588Swap = 0;
             g6588Swaps = g6588Events = 0;
             g6588On = true;
-            Line6588(*a, -1, "pre-removal");
+            swe::g6588Print = true;
+            Energy6588(*a, -1, "pre");
             a->setColumns(swe::RockOf::Ground, rock(false));
-            std::string boxes = Boxes6588(*a);
-            std::printf("B after removal boxes %s\n", boxes.c_str());
-            Line6588(*a, -1, "removed");
-            if (std::getenv("M6588_REST2")) RestAfter6588(*a);
-            bool first = true;
-            int64_t was = counted(*a);
-            int swaps = 0, climbs = 0;
-            const void* win = a->window();
-            for (int t = 0; t < 600; ++t) {
-                a->update(32, 32); a->tick();
+            Energy6588(*a, -1, "removed");
+            auto over = [&]() {
+                int64_t o = 0;
+                const swe::Hybrid& w = *a->window();
+                for (int b = 0; b < w.boxCount(); ++b) {
+                    const swe::Cells& c = *w.cells(b);
+                    for (int k = 0; k < c.nz(); ++k)
+                        for (int j = 0; j < c.ny(); ++j)
+                            for (int i = 0; i < c.nx(); ++i)
+                                if (!c.solid(i, j, k)) o += std::max(0, c.fillUm(i, j, k) - c.openUm(i, j, k));
+                }
+                return o * 1e-6;
+            };
+            for (int t = 0; t < 2400; ++t) {
+                const double was = over();
+                const int sw = g6588Swaps;
+                a->update(32, 32);
+                if (sw != g6588Swaps) std::printf("SW tick %d window swap overfill before %.4f after %.4f m3\n", t, was, over());
+                a->tick();
                 ASSERT_EQ(a->totalUm(), total) << "tick " << t;
                 EXPECT_EQ(a->massErrorUm(), 0) << "tick " << t;
-                const std::string now = Boxes6588(*a);
-                const bool changed = now != boxes || swaps != g6588Swaps || win != a->window();
-                if (changed) std::printf("B tick %d boxes %s swaps %d window %s\n", t, now.c_str(), g6588Swaps, win != a->window() ? "new" : "same");
-                boxes = now; swaps = g6588Swaps; win = a->window();
-                Speed6588(*a, t, first);
-                const int64_t c = counted(*a);
-                const bool started = c > was + kM && climbs < 8;
-                climbs += started;
-                if (started || t % 20 == 19 || t == 0) Line6588(*a, t, started ? "climb" : "-");
-                was = c;
+                if (t < 600 ? t % 10 == 9 : t % 100 == 99) Energy6588(*a, t + 1, "-");
             }
+            swe::g6588Print = false;
             Dump6588(*a, "after-600-live");
             g6588On = false;
         }

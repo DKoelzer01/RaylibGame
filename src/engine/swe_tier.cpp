@@ -12,6 +12,9 @@
 
 namespace swe {
 
+// (#6588 measurement) print only
+bool g6588Print = false;
+
 namespace {
 uint64_t Mix(uint64_t x, uint64_t v) { x ^= v; x *= 0x100000001b3ull; x ^= x >> 29; return x; }
 int64_t Abs64(int64_t v) { return v < 0 ? -v : v; }
@@ -1629,6 +1632,25 @@ void Hybrid::evaluate() {
 
 void Hybrid::rebuild(const std::vector<Rect>& n) {
     const int nx = g.nx(), ny = g.ny();
+    auto over6588 = [&](const char* when) { // (#6588 measurement) print only
+        if (!g6588Print) return;
+        int64_t o = 0;
+        double e = 0;
+        int cells = 0;
+        for (const Box& b : boxes) {
+            const Cells& c = *b.c;
+            for (int k = 0; k < c.nz(); ++k)
+                for (int j = 0; j < c.ny(); ++j)
+                    for (int i = 0; i < c.nx(); ++i) {
+                        if (c.solid(i, j, k)) continue;
+                        const int64_t d = c.fillUm(i, j, k) - c.openUm(i, j, k);
+                        if (d > 0) o += d, e += 0.5 * c3.slotK * (d * 1e-6) * (d * 1e-6), ++cells;
+                    }
+        }
+        std::printf("RB %s tick %lld boxes %zu overfill %.4f m3 cells %d Eover %.4f MJ\n", when, (long long)tickN, boxes.size(), o * 1e-6, cells,
+                    e * 9.81e-3);
+    };
+    over6588("before");
     // boxes whose rectangle stays are kept as they are (cells, ports, port velocities); the others are torn down
     std::fill(waterT.begin(), waterT.end(), 1);   // (#4903) water moved between the grid and boxes: every tile
     std::vector<uint8_t> newKept(n.size(), 0);
@@ -1757,6 +1779,7 @@ void Hybrid::rebuild(const std::vector<Rect>& n) {
     ++nRebuild;
     probesOk = false;   // (#4901) columns changed box: the next evaluate probes every column
     applySources();
+    over6588("after");
 }
 
 std::unique_ptr<Cells> Hybrid::boxCells(const Rect& r) const {
