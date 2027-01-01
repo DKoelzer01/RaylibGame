@@ -455,4 +455,84 @@ TEST(HistoryDb, PruningAFactKeepsOtherIdsAndChangesHash) {
   EXPECT_NE(db.ContentHash(), hashBefore);
 }
 
+TEST(HistoryDb, RelationsAndGrievancesAreNotInterchangeable) {
+  auto MakeDb = [](bool relationForm) {
+    HistoryDb db;
+    HistoryFaction faction;
+    if (relationForm) {
+      faction.relations = {{1, 7}};
+      faction.grievanceFacts = {};
+    } else {
+      faction.relations = {};
+      faction.grievanceFacts = {1, 7};
+    }
+    db.AddFaction(faction);
+    return db;
+  };
+  EXPECT_NE(MakeDb(true).ContentHash(), MakeDb(false).ContentHash());
+}
+
+TEST(HistoryDb, HashChangesWhenAnyFieldChanges) {
+  auto BuildDb = [](int caseId) {
+    HistoryDb db;
+    HistoryRegion region;
+    region.fertility = 5;
+    region.neighbours.push_back(HistoryNeighbour{1, 4});
+    if (caseId == 0) region.fertility = 6;
+    if (caseId == 1) region.neighbours[0].region = 2;
+    if (caseId == 2) region.neighbours[0].travelCost = 5;
+    db.AddRegion(region);
+    HistoryCulture culture;
+    culture.values[0] = 3; culture.religion = 2; culture.era = 1;
+    if (caseId == 3) culture.values[0] = 4;
+    if (caseId == 4) culture.religion = 3;
+    if (caseId == 5) culture.era = 2;
+    db.AddCulture(culture);
+    HistoryFaction faction;
+    faction.kind = 1; faction.capitalSite = 0; faction.leaderFigure = 0;
+    faction.goals[0] = 1;
+    faction.relations.push_back(HistoryRelation{1, 7});
+    faction.grievanceFacts = {3};
+    faction.wealth = 9;
+    if (caseId == 6) faction.kind = 2;
+    if (caseId == 7) faction.capitalSite = 1;
+    if (caseId == 8) faction.leaderFigure = 1;
+    if (caseId == 9) faction.goals[0] = 2;
+    if (caseId == 10) faction.relations[0].other = 2;
+    if (caseId == 11) faction.relations[0].value = 8;
+    if (caseId == 12) faction.grievanceFacts[0] = 4;
+    if (caseId == 13) faction.wealth = 10;
+    db.AddFaction(faction);
+    HistorySite site;
+    site.population = 42; site.stock[0] = 5; site.ruined = false;
+    if (caseId == 14) site.population = 43;
+    if (caseId == 15) site.stock[0] = 6;
+    if (caseId == 16) site.ruined = true;
+    db.AddSite(site);
+    HistoryFigure figure;
+    figure.born = 7; figure.traits[0] = 1; figure.notable = false;
+    if (caseId == 17) figure.born = 8;
+    if (caseId == 18) figure.traits[0] = 2;
+    if (caseId == 19) figure.notable = true;
+    db.AddFigure(figure);
+    HistoryFact fact;
+    fact.date = 20; fact.kind = 1; fact.actors[0] = 0; fact.site = 0;
+    fact.causeFact = kHistNone;
+    if (caseId == 20) fact.date = 21;
+    if (caseId == 21) fact.actors[0] = 1;
+    if (caseId == 22) fact.site = 1;
+    if (caseId == 23) fact.causeFact = 0;
+    db.AddFact(fact);
+    return db;
+  };
+  const uint64_t baseHash = BuildDb(-1).ContentHash();
+  for (int caseId = 0; caseId <= 23; ++caseId) {
+    EXPECT_NE(BuildDb(caseId).ContentHash(), baseHash) << "case " << caseId;
+  }
+}
+
+TEST(HistoryDb, SyntheticGraphGoldenHash) {
+  EXPECT_EQ(BuildSyntheticGraph().ContentHash(), 14859219978009283509ull);
+}
+
 #endif  // RAYLIBGAME_UNIT_TESTS
