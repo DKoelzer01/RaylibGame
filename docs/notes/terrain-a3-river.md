@@ -391,7 +391,7 @@ Planner's order (board 17392). Same three sites, seed 42, same constants. One ru
 - No floating pieces and no see-through holes seen.
 - **No picture with the game's rock detail:** that code is on another branch and would have needed a build.
 
-## 15. Ribs: storing where a face stands inside its cell (design, 01-01; nothing built, nothing run)
+## 15. Ribs: storing where a face stands inside its cell (design, 01-01; 2D test run, result at the end)
 The Planner's order (board 17573): ribs are the worst thing left and the **condition before the overhang switch goes ON**. **[R]** read in code, **[M]** measured earlier, **[E]** estimate, **[I]** inferred. Code: `rock3d_bricks.h`.
 
 **First, change 4 (the 0.25 m rule) is dropped.** It frays the gorge's upper edge (82 patches to 236). The price: at the chute it did cure the flecks (bare columns turned green: 143 to 4), so **they come back there**. Changes 1 and 2 **without** 4 have **never been run**: no line may be called met for that state, and section 14's figures are not its figures. It is read once, against the same lines, when the rule goes into the real bake. The code still holds change 4; taking it out comes later.
@@ -458,3 +458,51 @@ Code: `src/engine/stack/rock3d_ribs.py` (new; the two old scripts only gain an e
 **First start (dc810c349): stopped at line 5, nothing else was worked out or printed.** The wear was the same as today's cell for cell; forwards and backwards were the same everywhere. The stored samples differed on the upright wall. Mended before the second start:
 - **The fault:** the blend looked only at the new tops. At the foot of the old wall these are level, so the top was written directly where today's rule still spreads the loss. Now the larger of the old and the new difference counts. On an even slope the two are equal, so lines 0 to 2 can't gain by it.
 - **My check was stricter than the line.** I had also asked for the same bytes with scree lying at the wall. Three samples differ there: scree leaves a step of one cell at the wall's top, and the design writes the top directly at exactly 0.5 m. The line speaks of the wall alone, so with scree the wear must be the same and differing samples are only counted.
+
+### The 2D test, read (01-01)
+**Line 1 met, line 2 missed. So the idea holds for river-worn slopes only, and the condition for the switch ON is not met.** Run at 34486bff3, one full run after the stopped start; nothing tuned. Stopped here: no 3D test, no bake code, no scree work.
+
+| Line | Result |
+|---|---|
+| 0 The test can see ribs | **met**: today's rule 0.115 m (0.06 asked) |
+| 1 Ribs, no scree | **met**: worst 0.016 m, 0 of 48 cases over 0.03 |
+| 2 Dry wear with scree, 0.75 | **MISSED**: 0.079 to 0.084 m |
+| 3 Fringe | met, 16 of 16, **but today's rule passes all 16 too: says nothing about the fringe** |
+| 4 Edge | met: never over the exact step (today's rule: up to 0.09 m over) |
+| 5 Nothing else moved | met, after one mend (above) |
+
+**Ripple without scree, worst of the four places, m [M]**
+
+| Slope | Today, cuts 0.1 / 0.3 / 1 / 3 m | New |
+|---|---|---|
+| 0.25 | 0.000 / 0.041 / 0.121 / 0.106 | 0.000 in all four |
+| 0.75 | 0.021 / 0.046 / 0.132 / 0.064 | 0.000 in all four |
+| 1.5 | 0.012 / 0.046 / 0.089 / 0.067 | 0.000 / 0.016 / 0.016 / 0.016 |
+| 0.263, 0.737, 1.471 (beside the lines) | 0.017 to 0.116 | 0.016 to 0.023 |
+
+- **The zeros are too kind,** as said beforehand: on an even slope the rule is exact by design, and steps of whole sixteenths hide the rounding. 0.016 to 0.023 m is the honest figure. Still under 0.03.
+- **The blend on its own** (every column at 1.5 and 1.471): 0.023 m at most. It holds. Its price is in the height, not in ribs: a thin cut comes out too shallow. At 1.5 the 0.1 m cut should take 0.156 m off the top and takes 0.06 (today's rule 0.05).
+
+**River-worn foot and dry-worn slope apart** (valley, new rule; today's in brackets), m
+
+| Slope | Foot, river-worn | Slope, dry, no scree | Slope, dry, with scree |
+|---|---|---|---|
+| 0.25 | 0.000 (0.070) | no dry wear | - |
+| 0.75 | 0.000 (0.064) | 0.000 (0.052) | **0.079 to 0.084 (0.052)** |
+| 1.5 | 0.000 (0.033) | 0.015 (0.007) | 0.015 (0.007) |
+
+- **The foot is read 2.5 m short of its upper end, chosen after the run.** My first window ran into the cut's upper end and read up to 0.069, 0.060 and 0.220 m there with the new rule. Column by column the foot is even, and the whole excess sits in the last 2 to 7 columns. The cases were worked out once more for that, rule unchanged. No line hangs on it.
+- **Scree's share of what is left at 0.75: all of it** (0.000 without, 0.084 with). No scree lies there at the end. It comes to rest after rounds 2 and 4 on about one column in four, shelters the rock under it and then rolls on. That leaves ribs 2 m apart, about 0.2 m high.
+- **With scree the new rule is worse than today's at 0.75** (0.084 against 0.052). In this test today's scree never stops on the slope; in section 13's 3D test it did. How thin strips are gathered into whole scree cells was my choice, and may be part of it [I]. At 1.5 scree does not stop and changes nothing.
+
+**Counts (no clock)**
+
+| Slope | Open sides at a round's start, today / new | Sides worked per cell of rock worn (1 m cut), today / new | Factor | Passes a round, both rules |
+|---|---|---|---|---|
+| 0.25 | 21 / 86 | 4.5 / 18.0 | 4.0 | 1.1, 2 at most |
+| 0.75 | 64 / 128 | 4.5 / 8.9 | 2.0 | 1.1, 2 at most |
+| 1.5 | 128 / 171 | 4.5 / 6.0 | 1.3 | 1.1, 2 at most |
+
+The factor is the same at every cut; at 3 m both rules need 1.6 passes. **The wear loop's share of the whole time is unknown:** no old log has it.
+
+**Not shown:** the fringe (line 3 can't see it), ground off the grid, edges along the river. **New for the design:** the starting tops must be kept for the shade, memory section 15 did not count (the chute is at 496 of 500 MB).
