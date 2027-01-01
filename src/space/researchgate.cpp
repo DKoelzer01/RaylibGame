@@ -480,6 +480,14 @@ bool ResearchGate_HasKillLine() {
     return false;
 }
 
+bool ResearchGate_HasSiteLine() {
+    for (const auto& [tier, m] : milestones)
+        for (const MilestoneLine& l : m.lines)
+            for (const MilestoneOption& o : l.options)
+                if (o.kind == "site") return true;
+    return false;
+}
+
 void ResearchGate_MarkKill(const std::string& species, bool hostile, std::vector<std::string>* doneLines) {
     if (!ResearchGate_HasKillLine()) return;
     ResearchState& s = TeamMut();
@@ -1376,6 +1384,16 @@ TEST(ResearchGate, DepthKindParsesValidatesAndLabels) {
     ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | depth 0 | Reach 0 m deep and come back | EXP\n", error)) << error;
     EXPECT_NE(ResearchGate_ValidateMilestones().find("depth how deep?"), std::string::npos);
     ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+TEST(ResearchGate, HasSiteLine) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | depth 100 | Deep | EXP\n", error)) << error;
+    EXPECT_FALSE(ResearchGate_HasSiteLine());
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | site enter ruin | Enter a ruin | EXP\n", error)) << error;
+    EXPECT_TRUE(ResearchGate_HasSiteLine());
     ResearchGate_LoadMilestones(); // (the shipped table back)
 }
 

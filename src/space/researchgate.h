@@ -102,6 +102,7 @@ std::string ResearchGate_KillProgress(const MilestoneLine& l, const ResearchStat
 constexpr float kDepthSurfaceM = 5.0f; // "back at the surface" = depth under this (m)
 void ResearchGate_MarkDepth(int metres); // (dormant) go that deep and return: every depth line with count <= metres is marked done
 bool ResearchGate_HasDepthLine(); // any loaded milestone option has kind == "depth"
+bool ResearchGate_HasSiteLine(); // any loaded milestone option has kind == "site"
 std::vector<int> ResearchGate_DepthTargets(); // the distinct depth counts of all loaded depth options, sorted ascending
 bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target); // pure tracker: reached target, then back under kDepthSurfaceM
 // (#3770) One player's depth milestone, in memory only. Step(dead, flying, key, hasDepth, depth, target) clears on
