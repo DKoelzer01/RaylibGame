@@ -438,6 +438,7 @@ struct Machine {
     uint64_t deposit = 0;
     long long depositPool = 0;              // the deposit's full pool (its first drill seeds what is left with it)
     int depBudget = 0, depGrade = 100, gradeCarry = 0;
+    uint32_t leyGrant = 0; // (#3794) ley mana granted this tick from its body's stock (GrantLeyMana); spent in TickPlot, never a shared stock
     Vector3 drillHead{};
     float drillSpacing = 8.0f;
     MachineStatus status = MachineStatus::Idle;
@@ -630,7 +631,6 @@ struct PlotSim {
     std::vector<SteamUser> steamUsers;
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
-    uint32_t leyMana = 0, leyAnchors = 0;   // (#3794) host-fed ley grid state (unsaved): mana stock and anchor count
     bool nearPlayer = true;
     std::vector<Machine> machines;
     // (#4876 step 1) Derived region index: rebuilt in ApplyLayout, read-only otherwise.
@@ -851,6 +851,9 @@ std::map<std::tuple<uint64_t, uint32_t, int>, Machine> pendingMoved;
 // (#2071) What is left of each deposit a drill has touched, by (body, Deposits_Id): seeded with its pool by its first drill
 // (or a save), then drawn by the drills' grants (GrantDeposits). Sim thread (under simMutex).
 std::map<std::pair<uint64_t, uint64_t>, long long> depositLeft;
+// (#3794) One ley stock per body, host-fed anchor counts (unsaved): sim thread only.
+struct LeyBody { uint32_t mana = 0, anchors = 0; };
+std::map<uint64_t, LeyBody> leyBodies;
 MachineStatus DrillBlocked(uint64_t body, const Machine& m); // (below)
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingBelts;  // (#1735 PR 3) from a load: by belt run id, "item gap ..."
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingTubes;  // (#1695) by tube run id: "rr srcRR", then "item gap dest ..."
@@ -3090,8 +3093,9 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         // (#1214) asleep (nothing could start, nothing changed since): the same answer as a search, without one
         if (m.dirty) m.asleep = false;
         if (m.asleep && sleepOn) { m.status = m.drill ? DrillBlocked(ps.body, m) : MachineStatus::Idle; continue; } // (#2071: why a drill waits)
-        if (m.type == PartType::GlyphCrusher) { // (#3794) no anchor, or stock cannot cover the job's cost: no work at all
-            if (ps.leyAnchors == 0 || ps.leyMana < (uint32_t)GlyphCrusherManaCost(m)) { m.status = MachineStatus::NoAnchor; continue; }
+        if (m.type == PartType::GlyphCrusher) { // (#3794) no anchor, or grant cannot cover the job's cost: no work at all
+            const auto lb = leyBodies.find(ps.body); // (#3794) read-only during parallel TickPlots
+            if ((lb == leyBodies.end() || lb->second.anchors == 0) || m.leyGrant < (uint32_t)GlyphCrusherManaCost(m)) { m.status = MachineStatus::NoAnchor; continue; }
         }
         // Inputs are only checked when a craft starts and taken when it finishes (#193): take an input out
         // meanwhile and the craft is cancelled, its progress lost. Fuel has its own slot (#194).
@@ -3209,8 +3213,9 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (!fits) { m.status = MachineStatus::OutputFull; continue; }
             if (m.type == PartType::GlyphCrusher) { // (#3794) pay the job's grid mana once its outputs fit
                 const int cost = GlyphCrusherManaCost(m);
-                if (ps.leyAnchors == 0 || ps.leyMana < (uint32_t)cost) { m.status = MachineStatus::NoAnchor; continue; }
-                ps.leyMana -= (uint32_t)cost;
+                const auto lb = leyBodies.find(ps.body); // (#3794) read-only during parallel TickPlots
+                if ((lb == leyBodies.end() || lb->second.anchors == 0) || m.leyGrant < (uint32_t)cost) { m.status = MachineStatus::NoAnchor; continue; }
+                m.leyGrant -= (uint32_t)cost;
             }
             if (m.drill) {
                 m.depBudget = std::max(0, m.depBudget - 1); m.gradeCarry = gradeCarry;
@@ -3404,6 +3409,30 @@ void GrantDeposits() {
         it->second -= take;
         m.depBudget += (int)take;
         m.dirty = true;
+    }
+}
+// (#3794) Host-fed anchor count for a body: sets anchors only, never restores mana; wakes every GlyphCrusher on the body. Sim thread.
+void ApplyLeyAnchors(uint64_t body, uint32_t anchors) {
+    leyBodies[body].anchors = anchors;
+    for (PlotSim& ps : plots) if (ps.body == body) for (Machine& m : ps.machines) if (m.type == PartType::GlyphCrusher) { m.dirty = true; m.asleep = false; }
+}
+// (#3794) Refill each body's stock by 100 per anchor per tick (cap 100000), then hand grants to GlyphCrushers in
+// (body, plot, part) order, deducting from that body's stock. Serial, deterministic, before TickPlots.
+void GrantLeyMana() {
+    for (auto& [body, lb] : leyBodies) if (lb.anchors > 0) lb.mana = std::min(100000u, lb.mana + lb.anchors * 100u);
+    struct Ref { uint64_t body; uint32_t plot; int part; Machine* m; };
+    static std::vector<Ref> refs;
+    refs.clear();
+    for (PlotSim& ps : plots) for (Machine& m : ps.machines) if (m.type == PartType::GlyphCrusher) refs.push_back({ ps.body, ps.plot, m.part, &m });
+    std::sort(refs.begin(), refs.end(), [](const Ref& a, const Ref& b) { return std::tie(a.body, a.plot, a.part) < std::tie(b.body, b.plot, b.part); });
+    for (const Ref& r : refs) {
+        Machine& m = *r.m;
+        bool hasInput = false; for (const Stack& s : m.in) if (s.count > 0) hasInput = true; // a crusher with nothing to crush gets no grant
+        auto it = leyBodies.find(r.body);
+        const uint32_t grant = !hasInput || it == leyBodies.end() ? 0 : std::min<uint32_t>((uint32_t)GlyphCrusherManaCost(m), it->second.mana);
+        if (it != leyBodies.end()) it->second.mana -= grant;
+        m.leyGrant = grant;
+        m.dirty = true; m.asleep = false;
     }
 }
 // What a drill shows when it can't mine: no deposit in reach, too close to another, its deposit used up (Idle: it can).
@@ -4455,6 +4484,7 @@ void SimLoop() {
                     if (p && c != p->byPart.end() && p->machines[c->second].type == PartType::RuinCache) p->machines[c->second].energy = 0;
                     continue;
                 }
+                if (im.kind == 17) { ApplyLeyAnchors(im.body, (uint32_t)im.item); continue; } // (#3794) host-fed anchor count
                 auto it = p ? p->byPart.find(im.part) : decltype(p->byPart.end()){};
                 if (!p || it == p->byPart.end()) {
                     if (im.kind == 0 || im.kind == 6 || im.kind == 9) { ItemOut o{ im.item, im.count, im.to, im.centi }; o.data = im.data; o.fresh = im.fresh; back.push_back(o); } // (#5546) fuel too; (#1849) and its fraction; (#3802) freshness; (#3471) an item's record comes back whole
@@ -4583,6 +4613,7 @@ void SimLoop() {
                 if (const int step = StepOf(ps, i, t)) jobs.push_back({ &ps, step });
             }
             GrantDeposits(); // (#2071) serial: the shared pools
+            GrantLeyMana(); // (#3794) serial: the shared ley stocks
             TickPlots(jobs, workerCount, made, active);
             gCount = nullptr;
             if ((t + 1) % kTicksPerSecond == 0) { for (PlotSim& ps : plots) RollStats(ps.stats); ++statSeconds; } // (#1199) a second of factory time
@@ -5171,17 +5202,19 @@ void Factory::SetMode(uint64_t body, uint32_t plot, int part, int mode) { // (#1
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 14, body, plot, part, -1, mode });
 }
-void Factory::SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors) { // (#3794) host-fed; wakes glyph crushers
-    std::lock_guard<std::mutex> lock(simMutex);
-    PlotSim* p = FindPlot(body, plot);
-    if (!p) return;
-    p->leyMana = stock; p->leyAnchors = anchors;
-    for (Machine& m : p->machines) if (m.type == PartType::GlyphCrusher) { m.dirty = true; m.asleep = false; }
+void Factory::SetLeyAnchors(uint64_t body, uint32_t anchors) { // (#3794) host-fed; applied on the sim thread
+    std::lock_guard<std::mutex> q(queueMutex);
+    itemQueue.push_back(ItemMsg{ 17, body, 0, -1, (int)anchors, 0 });
 }
-uint32_t Factory::LeyGridMana(uint64_t body, uint32_t plot) { // (#3794) host reads this before topping up, so factory deductions survive
+void Factory::SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors) { // (#3794) legacy caller: anchor count only; stock is granted per tick
+    (void)plot; (void)stock;
+    SetLeyAnchors(body, anchors);
+}
+uint32_t Factory::LeyGridMana(uint64_t body, uint32_t plot) { // (#3794) legacy caller: the body's stock, read under simMutex
+    (void)plot;
     std::lock_guard<std::mutex> lock(simMutex);
-    PlotSim* p = FindPlot(body, plot);
-    return p ? p->leyMana : 0;
+    auto it = leyBodies.find(body);
+    return it == leyBodies.end() ? 0u : it->second.mana;
 }
 void Factory::SetPick(uint64_t body, uint32_t plot, int part, const std::string& item) { // (#1271 L6c)
     std::lock_guard<std::mutex> q(queueMutex);
@@ -10072,10 +10105,11 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
     for (int item : wanted) wants[item] = 0;
     plots.clear(); plotIndexDirty = true; pendingStates.clear();
 }
-// (#3794) A glyph crusher needs an anchor and enough grid mana; it pays per completed job, never per tick.
-TEST(Factory, GlyphCrusherNeedsAnchorAndMana) {
+// (#3794) Two glyph crushers on one body share one stock: grants go in (body, plot, part) order, and an
+// anchor message never restores spent mana.
+TEST(Factory, GlyphCrusherSharesOneBodyStock) {
     LoadRecipes();
-    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); plotIndexDirty = true;
+    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); leyBodies.clear(); plotIndexDirty = true;
     const size_t nRecipes = tables.recipes.size();
     decltype(tables.recipes)::value_type r; r.machine = PartType::GlyphCrusher; r.ticks = 20; r.eu = 1;
     r.in = { Stack{ tables.item("iron_ore"), 2 } };
@@ -10087,29 +10121,44 @@ TEST(Factory, GlyphCrusherNeedsAnchorAndMana) {
     std::vector<int> wanted;
     for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
     ApplyLayout(OracleLayout(7, { { PartType::GlyphCrusher, 0, 0 } }, {}, {}));
-    PlotSim* ps = FindPlot(9, 7);
-    ASSERT_TRUE(ps);
-    Machine& m = ps->machines[ps->byPart.at(0)];
-    int b = 0; InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    ApplyLayout(OracleLayout(8, { { PartType::GlyphCrusher, 0, 0 } }, {}, {}));
+    PlotSim* ps7 = FindPlot(9, 7);
+    PlotSim* ps8 = FindPlot(9, 8);
+    ASSERT_TRUE(ps7); ASSERT_TRUE(ps8);
+    Machine& m7 = ps7->machines[ps7->byPart.at(0)];
+    Machine& m8 = ps8->machines[ps8->byPart.at(0)];
+    int b = 0;
+    InsertInto(m7, tables.item("iron_ore"), 2, false, b);
+    InsertInto(m8, tables.item("iron_ore"), 2, false, b);
     long long made = 0; int active = 0;
-    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(m.status, MachineStatus::NoAnchor);
-    EXPECT_EQ(m.progress, 0);
-    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 0);
-    Factory::SetLeyGrid(9, 7, 100, 1);
-    EXPECT_EQ(Factory::LeyGridMana(9, 7), 100u);
-    EXPECT_EQ(Factory::LeyGridMana(9, 99), 0u);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 3);
-    EXPECT_EQ(ps->leyMana, 0u);
-    EXPECT_EQ(Factory::LeyGridMana(9, 7), 0u);
-    InsertInto(m, tables.item("iron_ore"), 2, false, b);
-    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
-    EXPECT_EQ(m.status, MachineStatus::NoAnchor);
+    GrantLeyMana(); // (a) no anchors: no refill, no grants
+    for (int t = 0; t < 30; ++t) TickPlot(*ps7, 1, made, active);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    EXPECT_EQ(m7.status, MachineStatus::NoAnchor);
+    EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
+    EXPECT_EQ(m7.progress, 0);
+    EXPECT_EQ(m8.progress, 0);
+    ApplyLeyAnchors(9, 1); GrantLeyMana(); // (b) stock 100: plot 7 first in order
+    for (int t = 0; t < 30; ++t) TickPlot(*ps7, 1, made, active);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    EXPECT_EQ(CountItems(m7.out, kSlots, tables.item("iron_crushed")), 3);
+    EXPECT_EQ(m7.leyGrant, 0u);
+    EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
+    EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 0);
+    ApplyLeyAnchors(9, 1); // (c) same count again: no grant, spent mana stays spent
+    EXPECT_EQ(leyBodies[9].mana, 0u);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    EXPECT_EQ(m8.status, MachineStatus::NoAnchor);
+    EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 0);
+    GrantLeyMana(); // (d) refill +100, handed to plot 8 as its grant
+    EXPECT_EQ(leyBodies[9].mana, 0u);
+    EXPECT_EQ(m8.leyGrant, 100u);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps8, 1, made, active);
+    EXPECT_EQ(CountItems(m8.out, kSlots, tables.item("iron_crushed")), 3);
     tables.recipes.resize(nRecipes);
     recipesOf[(int)r.machine].pop_back();
     for (int item : wanted) wants[item] = 0;
-    plots.clear(); plotIndexDirty = true;
+    plots.clear(); plotIndexDirty = true; leyBodies.clear();
 }
 // (#3897) The summary places a composed output one copy a slot with its record, the maker's own slots first, the chests the overflow.
 TEST(Factory, ASummarySimMakesComposedOutputsWithRecords) {
