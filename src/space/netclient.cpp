@@ -2645,11 +2645,14 @@ MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
 }
 } // namespace
 
+#endif
+
 bool NetClient_SessionBlocked(const NetClient& c, uint32_t session) {
     const auto it = c.rosterPublicIds.find(session);
     return it != c.rosterPublicIds.end() && BlockList_IsBlocked(settings, 0, it->second);
 }
 
+#ifdef RAYLIBGAME_UNIT_TESTS
 TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     const NetRole was = gNetRole;
     const DVec3 playerWas = player.position;
