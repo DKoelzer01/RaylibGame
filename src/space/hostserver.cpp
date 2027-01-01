@@ -2276,6 +2276,15 @@ namespace {
         if (!gAnimalKillInsight) gAnimalKillInsight = [](uint32_t session, int tier) { // (#3666)
             if (const int team = TeamOfSession(session)) Research_AddInsight(Research_Team(team), tier * kInsightPerKillTier);
         };
+        if (!gAnimalKillMilestone) gAnimalKillMilestone = [](uint32_t session, const std::string& species, bool hostile) { // (#3770)
+            const int team = TeamOfSession(session);
+            if (!team) return;
+            std::vector<std::string> done;
+            ResearchGate_SelectTeam(team);
+            ResearchGate_MarkKill(species, hostile, &done);
+            ResearchGate_SelectTeam(0);
+            if (const uint32_t conn = ConnOf(session)) for (const std::string& line : done) SendMsg(conn, MsgChat{ 0, line }); // as kMachineActHandIn (:1597)
+        };
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
         if (!gAnimalSessionName) gAnimalSessionName = [](uint32_t session) { for (const Session& s : sessions) if (s.id == session) return s.name; return std::string(); };
