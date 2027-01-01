@@ -2783,6 +2783,13 @@ namespace {
     constexpr int kMaxTeam = 8;
     constexpr double kInviteSeconds = 120.0;
     const Session* SessionOfUuid(const std::string& uuid) { for (const Session& s : sessions) if (s.uuid == uuid && s.online) return &s; return nullptr; }
+    // (#2358) a member's health when online: a joined session's remote, or a listen host's own player (no session,
+    // its health is the local survival). A dedicated (headless) host has no local player.
+    bool OnlineMemberHealth(const std::string& uuid, float& health) {
+        if (const Session* o = SessionOfUuid(uuid)) { auto it = remotes.find(o->id); health = it != remotes.end() ? it->second.survival.health : 0.0f; return true; }
+        if (!Headless() && uuid == PlayerId_Local()) { health = LocalSession().survival.health; return true; }
+        return false;
+    }
     const Session* OnlineNamed(const std::string& name) { for (const Session& s : sessions) if (s.online && SameName(s.name, name)) return &s; return nullptr; }
     std::string NameOfUuid(const std::string& uuid) {
         for (const Session& s : sessions) if (s.uuid == uuid) return s.name;
@@ -2811,7 +2818,7 @@ namespace {
             for (const std::string& u : t->members) {
                 MsgTeamState::Member x;
                 x.name = NameOfUuid(u); x.owner = u == owner; x.you = u == s.uuid;
-                if (const Session* o = SessionOfUuid(u)) { x.online = true; x.session = o->id; auto it = remotes.find(o->id); x.health = it != remotes.end() ? it->second.survival.health : 0.0f; }
+                if (OnlineMemberHealth(u, x.health)) { x.online = true; if (const Session* o = SessionOfUuid(u)) x.session = o->id; }
                 else x.lastSeen = SecondsSinceRecord(u); // (#828) their record is written when they leave
                 m.members.push_back(x);
             }
@@ -5562,6 +5569,15 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
+    const float before = LocalSession().survival.health;
+    LocalSession().survival.health = 42.0f;
+    float health = 0.0f;
+    EXPECT_TRUE(OnlineMemberHealth(PlayerId_Local(), health)) << "a listen host's own player is online";
+    EXPECT_FLOAT_EQ(health, 42.0f) << "with the local survival's health";
+    EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
+    LocalSession().survival.health = before;
+}
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
     p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
