@@ -1956,6 +1956,8 @@ void Site::swapIn(Built b) {
                             surface = std::min(surface, t->bed[c] + storedUm + (rock == t->rockUnder.end() ? 0 : rock->second));
                         }
                     }
+                    if (seen && um - h->openRoomUm(i, j, surface) - deep > 0 && wall.size() < 5000)
+                        printf("DBG shed %d,%d um %.3f stored %.3f surf %.3f room %.3f deep %.3f bed %.3f tbed %.3f lid %d whole %d\n", ox + i, oy + j, um * 1e-6, storedUm * 1e-6, surface > 1e15 ? -1 : surface * 1e-6, h->openRoomUm(i, j, surface) * 1e-6, deep * 1e-6, h->bedUm(i, j) * 1e-6, t->bed[c] * 1e-6, (int)h->hasLid(i, j), (int)b.whole);
                     if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
