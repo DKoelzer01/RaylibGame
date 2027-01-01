@@ -16,6 +16,8 @@ check() { # $1 = description, $2 = grep -F pattern, $3 = text
 
 # Extract the sanitizer jobs (from `  sanitizer-build:` to end of file).
 job="$(awk '/^  sanitizer-build:/ {found=1} found' .github/workflows/selfhosted.yml)"
+build_job="$(awk '/^  sanitizer-build:/ {found=1} /^  sanitizer:/ {found=0} found' .github/workflows/selfhosted.yml)"
+shard_job="$(awk '/^  sanitizer:/ {found=1} found' .github/workflows/selfhosted.yml)"
 if [[ -z "$job" ]]; then
   echo "FAIL: sanitizer-build job not found" >&2
   exit 1
@@ -24,7 +26,8 @@ fi
 check "build-only" "--build-only" "$job"
 check "upload-artifact" "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2" "$job"
 check "artifact name" 'name: game-tests-san-${{ needs.plan.outputs.sha }}' "$job"
-check "timeout" "timeout-minutes: 90" "$job"
+check "build timeout" "timeout-minutes: 120" "$build_job"
+check "shard timeout" "timeout-minutes: 90" "$shard_job"
 check "artifact retention" "retention-days: 1" "$job"
 check "needs" "needs: [plan, sanitizer-build]" "$job"
 check "max-parallel" "max-parallel: 2" "$job"
