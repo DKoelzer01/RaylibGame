@@ -629,6 +629,33 @@ void Diag(ScenarioCtx& sc) {
             Report(c, snaps[0], snaps.back(), dried1200);
             River(c, snaps[0], snaps.back());
         }
+        if (getenv("S0DIAG_FEEDLAKE") && cases && n == 0) {
+            // Fed counterpart of the unfed run above: Site::Build reads S0DIAG_FEED at build time.
+            setenv("S0DIAG_FEED", "1", 1);
+            auto w2 = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+            Run(c, *w2, home, 4800);
+            Snap fed = Take(c, *w2, 4800);
+            unsetenv("S0DIAG_FEED");
+            const Snap& unfed = snaps.back();
+            int lakeCols = 0;
+            double sum = 0.0, maxDelta = 0.0, minDelta = 0.0;
+            for (int y = 0; y < kN; ++y)
+                for (int x = 0; x < kN; ++x) {
+                    float level = 0.0f, outside = 0.0f;
+                    if (!f.rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside) ||
+                        outside >= RiverNetwork::kLakeMargin) continue;
+                    const size_t q = (size_t)y * kN + x;
+                    const double delta = SurfM(c, fed, q) - SurfM(c, unfed, q);
+                    if (lakeCols == 0 || delta > maxDelta) maxDelta = delta;
+                    if (lakeCols == 0 || delta < minDelta) minDelta = delta;
+                    sum += delta;
+                    ++lakeCols;
+                }
+            if (lakeCols == 0) printf("FEEDLAKE: no lake columns in window\n");
+            else printf("FEEDLAKE: lake cols %d, mean surface delta %.4f m, max delta %.4f m, min delta %.4f m; unfed err %lld um fed err %lld um\n",
+                        lakeCols, sum / lakeCols, maxDelta, minDelta, (long long)unfed.err, (long long)fed.err);
+            sc.check("feedlake diagnostic printed", true);
+        }
         Inflow(c, *w, "t=4800");
         if (cases) Mids(c, picks[n], snaps);
         Detail(c, snaps, dried1200);
