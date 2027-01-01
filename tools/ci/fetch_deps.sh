@@ -1,10 +1,10 @@
 #!/bin/bash
 # CI (#1016): the FetchContent sources (raylib, googletest, tracy) cloned once into a cacheable folder, so a build passes
-# -DFETCHCONTENT_SOURCE_DIR_<NAME>=DIR/<name> and downloads nothing. Repositories and tags are read from CMakeLists.txt,
-# so a version bump there changes the cache key and the clone. Clones are by commit SHA, HEAD-verified against the tag.
+# -DFETCHCONTENT_SOURCE_DIR_<NAME>=DIR/<name> and downloads nothing. Repositories and commit SHAs are read from CMakeLists.txt,
+# so a version bump there changes the cache key and the clone. Clones are by commit SHA, HEAD-verified against the commit SHA.
 #
-#   tools/ci/fetch_deps.sh --key        prints "raylib@5.5 googletest@v1.15.2 tracy@..." (the cache key's input)
-#   tools/ci/fetch_deps.sh DIR          clones each one missing or at another tag into DIR/<name>
+#   tools/ci/fetch_deps.sh --key        prints "raylib@<commit SHA> googletest@<commit SHA> tracy@<commit SHA>" (the cache key's input)
+#   tools/ci/fetch_deps.sh DIR          clones each one missing or at another commit SHA into DIR/<name>
 #   tools/ci/fetch_deps.sh --cmake DIR  prints the -DFETCHCONTENT_SOURCE_DIR_... arguments for DIR
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -16,7 +16,7 @@ decls() {
     tr -d '\r' < "$CMAKE_FILE" | awk '
         /FetchContent_Declare\(/ { s = $0; sub(/.*FetchContent_Declare\(/, "", s); split(s, w, /[ \t)]/); cur = w[1]; next }
         cur != "" && /GIT_REPOSITORY/ { if (!(cur in repo)) repo[cur] = $2 }
-        cur != "" && /GIT_TAG/ { if (!(cur in tag)) tag[cur] = $2 }
+        cur != "" && /GIT_TAG/ { if (!(cur in tag)) { t = $2; sub(/\)$/, "", t); tag[cur] = t } }
         /\)/ { cur = "" }
         END { for (n in repo) print n, repo[n], tag[n] }'
 }
@@ -62,7 +62,7 @@ case "${1:-}" in
             ok=0
             for attempt in 1 2 3; do
                 rm -rf "$DIR/$n"
-                if git -c advice.detachedHead=false clone -q "$url" "$DIR/$n" && git -C "$DIR/$n" checkout -q "$tag" && [ "$(git -C "$DIR/$n" rev-parse HEAD 2>/dev/null || true)" = "$tag" ]; then
+                if git init -q "$DIR/$n" && git -C "$DIR/$n" fetch -q --depth 1 "$url" "$tag" && git -c advice.detachedHead=false -C "$DIR/$n" checkout -q FETCH_HEAD && [ "$(git -C "$DIR/$n" rev-parse HEAD 2>/dev/null || true)" = "$tag" ]; then
                     echo "$url $tag" > "$DIR/$n/.ci-tag"
                     ok=1
                     break

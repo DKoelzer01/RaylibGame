@@ -48,8 +48,7 @@ write_fixture() {
   cat > "$1" <<EOF
 FetchContent_Declare(demo
     GIT_REPOSITORY $repo
-    GIT_TAG $sha1
-    GIT_SHALLOW TRUE)
+    GIT_TAG $sha1)
 FetchContent_Declare(opus
     URL $opus_url
     URL_HASH SHA256=$opus_hash)
@@ -107,6 +106,16 @@ if run_fetch "$tmp/deps-refused" && head_is "$tmp/deps-refused/demo" "$sha1" && 
   echo "ok   wrong-tag-refused"
 else
   echo "FAIL wrong-tag-refused"
+  fails=$((fails + 1))
+fi
+
+# Case 5: shallow fetch (one commit) and real --key has no ")"
+cases=$((cases + 1))
+real_key="$(bash "$SCRIPT" --key 2>/dev/null || true)"
+if [ "$(git -C "$tmp/deps/demo" rev-list --count HEAD 2>/dev/null || true)" = "1" ] && [ -n "$real_key" ] && ! grep -q ')' <<< "$real_key"; then
+  echo "ok   shallow-and-key"
+else
+  echo "FAIL shallow-and-key"
   fails=$((fails + 1))
 fi
 
