@@ -9141,6 +9141,21 @@ M6588 Take6588(const Site& s, double slabTop) {
     m.openMean /= open;
     return m;
 }
+// (#6588 measurement) the 16 slab columns, boxed or not: 2D bed and water of each, and what stands over the slab top
+void Slab2d6588(const char* name, int t, const Site& s, double top) {
+    const swe::Hybrid& w = *s.window();
+    double bedLo = 1e9, bedHi = -1e9, dLo = 1e9, dHi = -1e9, cnt = 0, over = 0;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) {
+            const double bed = w.bedUm(i - s.originX(), j - s.originY()) * 1e-6;
+            const double d = (s.waterUm(i, j) - s.countedUm(i, j)) * 1e-6;
+            bedLo = std::min(bedLo, bed); bedHi = std::max(bedHi, bed); dLo = std::min(dLo, d); dHi = std::max(dHi, d);
+            cnt += s.countedUm(i, j) * 1e-6;
+            over = std::max(over, bed + d - top);
+        }
+    std::printf("M %s tick %d SLAB top %.0f boxes %d bed2d %.3f..%.3f depth %.3f..%.3f counted %.2f m3 bed+depth-top %.3f\n", name, t, top,
+                w.boxCount(), bedLo, bedHi, dLo, dHi, cnt, over);
+}
 std::vector<swe::ColumnRock> Slab6588(int64_t from, int64_t to) {
     std::vector<swe::ColumnRock> cols;
     for (int j = 24; j < 28; ++j)
@@ -9161,12 +9176,14 @@ TEST(S0Sites, M6588Lid30) {
     s.setColumns(swe::RockOf::Ground, Slab6588(7 * kM, 51 * kM));
     s.update(32, 32);
     Print6588("lid30", -1, Take6588(s, 51), s);
+    Slab2d6588("lid30", -1, s, 51);
     M6588 pk;
     int first1 = -1, first5 = -1;
     for (int t = 0; t < 120; ++t) {
         s.update(32, 32); s.tick();
         const M6588 m = Take6588(s, 51);
         if (t % 5 == 0 || t == 119) Print6588("lid30", t, m, s);
+        if (t == 119) Slab2d6588("lid30", t, s, 51);
         pk.vmax = std::max(pk.vmax, m.vmax); pk.vfull = std::max(pk.vfull, m.vfull); pk.hmax = std::max(pk.hmax, m.hmax);
         pk.counted = std::max(pk.counted, m.counted);
         if (first1 < 0 && m.vmax >= 1) first1 = t;
