@@ -288,6 +288,8 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
     constexpr unsigned char kTubeAlpha = 90; // 8-bit alpha: near tube faces are see-through
     const Color tube = Color{ (unsigned char)(kTube.r * kTubeAlpha / 255), (unsigned char)(kTube.g * kTubeAlpha / 255),
                               (unsigned char)(kTube.b * kTubeAlpha / 255), kTubeAlpha }; // premultiplied, for the flush's blend
+    std::vector<std::pair<Vector3, Vector3>> near; // (#5387) this run's near boxes, submitted as one item
+    float nearestSq = 0.0f;
     for (const TubeBox& t : TubeBoxes(run)) {
         const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
         const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
@@ -296,25 +298,31 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
         if (dist > kDrawRange) continue;
         if (dist <= kItemRange && Translucent_Enabled()) {
             const float distanceSq = Vector3DistanceSqr(Vector3Transform(centre, model), camera);
-            Translucent_Submit(distanceSq, [model, lo, hi, tube] {
-                rlPushMatrix();
-                rlMultMatrixf(MatrixToFloat(model));
-                const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
-                                       { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
-                                       { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
-                                       { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
-                static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
-                                                       { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
-                for (const auto& f : kFaces) {
-                    DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
-                    DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
-                }
-                rlPopMatrix();
-            });
+            if (near.empty() || distanceSq < nearestSq) nearestSq = distanceSq;
+            near.push_back({ lo, hi });
         } else {
             SlotBox(lo, hi, kTube);
         }
         stats.segments++;
+    }
+    if (!near.empty()) {
+        Translucent_Submit(nearestSq, [model, boxes = std::move(near), tube] {
+            rlPushMatrix();
+            rlMultMatrixf(MatrixToFloat(model));
+            static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
+                                                   { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
+            for (const auto& [lo, hi] : boxes) {
+                const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
+                                       { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
+                                       { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
+                                       { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
+                for (const auto& f : kFaces) {
+                    DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
+                    DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
+                }
+            }
+            rlPopMatrix();
+        });
     }
     // (#5387) Opaque frame (alpha 255, kTube): lit/shadowed like other conduits, instead of translucent edges.
     for (const TubeFrameBox& f : TubeFrameBoxes(run)) {
@@ -533,5 +541,17 @@ TEST(BeltModels, TubeFrameBoxesCornerRingDoesNotCrossOpening) {
     boxes = TubeFrameBoxes(run);
     EXPECT_FALSE(anyContains(boxes, 8.0f, 7.1f, 0.0f));
     EXPECT_TRUE(anyContains(boxes, 8.0f, 8.9f, 0.0f));
+}
+TEST(BeltModels, OneTranslucentSubmitPerTubeRun) {
+    ConduitRun run;
+    run.kind = ConduitKind::Tube;
+    run.size = 2;
+    run.points = { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 0, 8 }, { 16, 0, 8 } }; // 3 segments
+    const int before = Translucent_Pending();
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 });
+    EXPECT_EQ(Translucent_Pending(), before + 1);
+    run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } };
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 });
+    EXPECT_EQ(Translucent_Pending(), before + 2);
 }
 #endif
