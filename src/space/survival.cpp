@@ -1,5 +1,4 @@
 #include "survival.h"
-#include "../engine/gear.h" // (#3668) cold_share per worn piece, capped in Survival_ColdShare
 #include "../engine/factory.h"
 #include "uipalette.h"
 #include "colourcues.h"
@@ -289,15 +288,8 @@ float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, c
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
-float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) each valid piece cuts the share by its cold_share, floored at 0.5: never immunity
-    float share = 1.0f;
-    for (int s = 0; s < kArmourSlots; ++s) {
-        if (worn.id[s].empty()) continue;
-        const ArmourStatBlock b = ArmourStatsOf(worn.id[s], worn.data[s]);
-        if (!b.valid || b.broken()) continue;
-        share -= Gear_ModsOf(worn.id[s], worn.data[s]).get("cold_share");
-    }
-    return std::min(stats.cold, std::max(0.5f, share));
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) the smaller of the suit's share and worn armour's capped coldShare (floor 0.5, never immunity)
+    return std::min(stats.cold, Armour_Totals(worn).coldShare);
 }
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
@@ -519,7 +511,8 @@ void Survival_DrawHUD() {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
         const SuitStats st = Survival_HudSuit();
-        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
+        const float cold = Survival_ColdShare(st, survival.worn); // (#3668) worn cold_share armour counts in the note, as in the hunger drain
+        const char* note = band < 0 ? (cold <= 0.0f ? "  cold: regulated" : cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
     const int tx = x + std::max(wO2, wPwr) + (int)(20 * s), fs = (int)(16 * s);
