@@ -308,4 +308,121 @@ TEST(HistoryDb, HashCoversAllEntitiesAndPruning) {
   EXPECT_NE(a.ContentHash(), b.ContentHash());
 }
 
+static HistoryDb BuildSyntheticGraph(int32_t costToRegion2 = 7) {
+  HistoryDb db;
+  HistoryRegion r0;
+  r0.fertility = 40; r0.coast = true;
+  r0.neighbours.push_back(HistoryNeighbour{1, 4});
+  HistoryRegion r1;
+  r1.fertility = 55;
+  r1.neighbours.push_back(HistoryNeighbour{0, 4});
+  r1.neighbours.push_back(HistoryNeighbour{2, costToRegion2});
+  HistoryRegion r2;
+  r2.fertility = 30;
+  r2.neighbours.push_back(HistoryNeighbour{1, 7});
+  EXPECT_EQ(db.AddRegion(r0), 0u);
+  EXPECT_EQ(db.AddRegion(r1), 1u);
+  EXPECT_EQ(db.AddRegion(r2), 2u);
+  HistoryCulture culture;
+  culture.values[0] = 60; culture.values[1] = 20; culture.values[2] = 30;
+  culture.values[3] = 80; culture.values[4] = 50; culture.values[5] = 40;
+  culture.era = 2;
+  EXPECT_EQ(db.AddCulture(culture), 0u);
+  HistoryFaction faction;
+  faction.culture = 0; faction.kind = 0; faction.capitalSite = 0; faction.leaderFigure = 0;
+  faction.goals[0] = 1; faction.goals[1] = 2; faction.goals[2] = 3;
+  faction.relations.push_back(HistoryRelation{1, -40});
+  faction.wealth = 120; faction.strength = 55;
+  EXPECT_EQ(db.AddFaction(faction), 0u);
+  HistorySite site;
+  site.region = 1; site.kind = 0; site.ownerFaction = 0; site.population = 900;
+  site.stock[0] = 50; site.stock[1] = 30; site.stock[2] = 20; site.stock[3] = 10; site.stock[4] = 5;
+  site.founded = 12;
+  EXPECT_EQ(db.AddSite(site), 0u);
+  HistoryFigure figure;
+  figure.culture = 0; figure.faction = 0; figure.born = 3; figure.died = 0;
+  figure.traits[0] = 70; figure.traits[1] = 40; figure.traits[2] = 50; figure.traits[3] = 60;
+  figure.notable = true;
+  EXPECT_EQ(db.AddFigure(figure), 0u);
+  HistoryFact first;
+  first.date = 12; first.kind = 1;
+  first.actors[0] = 0; first.actors[1] = 1; first.actors[2] = 2;
+  first.site = 0; first.region = 1; first.flags = kHistFactPublic;
+  EXPECT_EQ(db.AddFact(first), 0u);
+  HistoryFact second;
+  second.date = 15; second.kind = 2; second.causeFact = 0; second.flags = kHistFactLegend;
+  EXPECT_EQ(db.AddFact(second), 1u);
+  return db;
+}
+
+TEST(HistoryDb, SyntheticGraphRoundTrips) {
+  HistoryDb db = BuildSyntheticGraph();
+  EXPECT_EQ(db.RegionCount(), 3u);
+  EXPECT_EQ(db.CultureCount(), 1u);
+  EXPECT_EQ(db.FactionCount(), 1u);
+  EXPECT_EQ(db.SiteCount(), 1u);
+  EXPECT_EQ(db.FigureCount(), 1u);
+  EXPECT_EQ(db.FactCount(), 2u);
+  const HistoryRegion* r1 = db.Region(1);
+  ASSERT_NE(r1, nullptr);
+  EXPECT_EQ(r1->fertility, 55);
+  ASSERT_EQ(r1->neighbours.size(), 2u);
+  EXPECT_EQ(r1->neighbours[0].region, 0u);
+  EXPECT_EQ(r1->neighbours[0].travelCost, 4);
+  EXPECT_EQ(r1->neighbours[1].region, 2u);
+  EXPECT_EQ(r1->neighbours[1].travelCost, 7);
+  ASSERT_NE(db.Region(0), nullptr);
+  EXPECT_TRUE(db.Region(0)->coast);
+  EXPECT_FALSE(db.Region(1)->coast);
+  const HistoryCulture* culture = db.Culture(0);
+  ASSERT_NE(culture, nullptr);
+  const int32_t expectedValues[6] = {60, 20, 30, 80, 50, 40};
+  for (int i = 0; i < 6; ++i) EXPECT_EQ(culture->values[i], expectedValues[i]);
+  EXPECT_EQ(culture->era, 2);
+  const HistoryFaction* faction = db.Faction(0);
+  ASSERT_NE(faction, nullptr);
+  ASSERT_EQ(faction->relations.size(), 1u);
+  EXPECT_EQ(faction->relations[0].other, 1u);
+  EXPECT_EQ(faction->relations[0].value, -40);
+  EXPECT_EQ(faction->wealth, 120);
+  EXPECT_EQ(faction->strength, 55);
+  const HistorySite* site = db.Site(0);
+  ASSERT_NE(site, nullptr);
+  const int32_t expectedStock[5] = {50, 30, 20, 10, 5};
+  for (int i = 0; i < 5; ++i) EXPECT_EQ(site->stock[i], expectedStock[i]);
+  EXPECT_EQ(site->population, 900);
+  EXPECT_EQ(site->founded, 12);
+  const HistoryFigure* figure = db.Figure(0);
+  ASSERT_NE(figure, nullptr);
+  const int32_t expectedTraits[4] = {70, 40, 50, 60};
+  for (int i = 0; i < 4; ++i) EXPECT_EQ(figure->traits[i], expectedTraits[i]);
+  EXPECT_TRUE(figure->notable);
+  const HistoryFact* fact1 = db.Fact(1);
+  ASSERT_NE(fact1, nullptr);
+  EXPECT_EQ(fact1->causeFact, 0u);
+  EXPECT_EQ(fact1->flags, kHistFactLegend);
+  EXPECT_EQ(fact1->date, 15);
+  EXPECT_EQ(fact1->kind, 2);
+}
+
+TEST(HistoryDb, IdenticalGraphsHashEqualAndCostChangeHashesDifferent) {
+  HistoryDb a = BuildSyntheticGraph();
+  HistoryDb b = BuildSyntheticGraph();
+  EXPECT_EQ(a.ContentHash(), b.ContentHash());
+  HistoryDb changed = BuildSyntheticGraph(8);
+  EXPECT_NE(a.ContentHash(), changed.ContentHash());
+}
+
+TEST(HistoryDb, PruningAFactKeepsOtherIdsAndChangesHash) {
+  HistoryDb db = BuildSyntheticGraph();
+  const uint64_t hashBefore = db.ContentHash();
+  ASSERT_NE(db.Fact(0), nullptr);
+  const int32_t dateBefore = db.Fact(0)->date;
+  EXPECT_TRUE(db.PruneFact(1));
+  EXPECT_EQ(db.Fact(1), nullptr);
+  ASSERT_NE(db.Fact(0), nullptr);
+  EXPECT_EQ(db.Fact(0)->date, dateBefore);
+  EXPECT_NE(db.ContentHash(), hashBefore);
+}
+
 #endif  // RAYLIBGAME_UNIT_TESTS
