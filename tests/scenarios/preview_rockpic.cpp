@@ -65,7 +65,18 @@ bool Camera(ScenarioCtx& c, const Place& p, float dist, View& out) {
 void Trees(ScenarioCtx& c, const Place& p, Vector3 at) {
     if (!c.body->trees) { c.note("no tree system"); return; }
     std::vector<Plant> plants;
-    c.body->trees->plantsNear(at, 60.0f, plants);
+    c.body->trees->plantsNear(at, 200.0f, plants);
+    // How many stand where the ground at footprint 0 is not the ground at footprint 2 (switch on: on the rock detail).
+    int onDetail = 0;
+    for (const Plant& pl : plants) {
+        const Vector3 up = Vector3Normalize(pl.base);
+        float top[2] = { -100.0f, -100.0f };
+        for (int k = 0; k < 2; ++k)
+            for (float h = 3.0f; h > -4.0f; h -= 0.02f)
+                if (c.field->density(Vector3Add(pl.base, Vector3Scale(up, h)), c.body->edits.get(), 2.0f * k) >= ISO_LEVEL) { top[k] = h; break; }
+        onDetail += std::fabs(top[0] - top[1]) > 0.03f;
+    }
+    c.note(std::string("plants ") + p.name + " on ground that differs between footprint 0 and 2: " + std::to_string(onDetail) + " of " + std::to_string(plants.size()));
     for (float fp : { 0.0f, 2.0f }) {
         int n = 0, over = 0, under = 0, none = 0; float worst = -100.0f, deepest = 100.0f; int trees = 0;
         for (const Plant& pl : plants) {
@@ -79,7 +90,7 @@ void Trees(ScenarioCtx& c, const Place& p, Vector3 at) {
             over += gap > 0.05f; under += gap < -1.0f;
         }
         char line[240];
-        snprintf(line, sizeof line, "plants %s footprint %.0f: %d (%d trees) within 60 m; base over the ground by more than 0.05 m: %d (largest %+.2f m); "
+        snprintf(line, sizeof line, "plants %s footprint %.0f: %d (%d trees) within 200 m; base over the ground by more than 0.05 m: %d (largest %+.2f m); "
                  "more than 1 m under: %d (deepest %+.2f); no ground within 4 m under: %d", p.name, fp, n, trees, over, n ? worst : 0.0f, under, n ? deepest : 0.0f, none);
         c.note(line);
     }
@@ -155,6 +166,7 @@ void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string
         }
         gScenarioCamera = true;
         c.camera(view.eye, view.target, view.up);
+        player.forward = c.body->dirToWorld(view.up); // (aim at the sky: no aim marker over the place)
         c.world.camera.fovy = fovy > 0 ? fovy : gFovy;
         c.waitingFor("the terrain round the view");
         if (++frames < 180 || c.t < 4.0 || !WorldIdle()) return false;
