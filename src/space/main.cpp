@@ -6,6 +6,7 @@
 #include <sstream>
 #include <cstring>
 #include <raylib.h>
+#include "external/glad.h" // glFinish for the #4058 probe (as probegl.h did)
 #include <string>
 #include <vector>
 #include <random>
@@ -1776,9 +1777,17 @@ int main(int argc, char** argv)
     // A long world-generation step (the erosion bake, #362) runs on a thread; meanwhile draw the loading screen with its
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
-    gWorldGenWait = [bench](float progress, const char* what) {
+    // (#4058 probe, never merged) RAYLIBGAME_PROBE_LOAD: unset = as before; F = glFinish after each loading frame;
+    // S = at most 10 loading frames a second (skip the draw, return at once: the bake thread is independent).
+    const char* probeLoadMode = getenv("RAYLIBGAME_PROBE_LOAD");
+    const bool probeLoadF = probeLoadMode && probeLoadMode[0] == 'F';
+    const bool probeLoadS = probeLoadMode && probeLoadMode[0] == 'S';
+    int probeLoadDrawn = 0; // loading frames actually drawn (both loading screens); printed at the end of loading
+    double probeLoadLastDraw = -10.0;
+    gWorldGenWait = [bench, &probeLoadF, &probeLoadS, &probeLoadDrawn, &probeLoadLastDraw](float progress, const char* what) {
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
+        if (probeLoadS && GetTime() - probeLoadLastDraw < 0.1) return; // (#4058) skip the draw only; generation is on its own thread
         static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
@@ -1795,7 +1804,10 @@ int main(int argc, char** argv)
         ShaderProgress_Draw(); // (#2240)
         if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
-        EndDrawing(); FramePacer_Wait(); // (#1583) the cap raylib held before
+        EndDrawing();
+        ++probeLoadDrawn; probeLoadLastDraw = GetTime();
+        if (probeLoadF && glFinish) glFinish(); // (#4058) after the frame, before the cap wait
+        FramePacer_Wait(); // (#1583) the cap raylib held before
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
@@ -15734,12 +15746,16 @@ int main(int argc, char** argv)
                     if (barTarget - barShown < 0.002f) barShown = barTarget;
                     barLowest = std::min(barLowest, barShown - before);
                     if (!barClosing) barJump = std::max(barJump, barShown - before); // the biggest one-frame step while loading (a jump)
-                    DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), BLACK);
-                    Slideshow_Draw(0.5f); // screenshots behind the loading bar (#386), carrying on from the menu
-                    const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
-                    DrawText(preparing ? "Preparing spawn" : "Building the world", bx, by - 40, 28, RAYWHITE);
-                    DrawRectangle(bx, by, bw, 14, Fade(RAYWHITE, 0.15f));
-                    DrawRectangle(bx, by, (int)(bw * std::clamp(barShown, 0.02f, 1.0f)), 14, SKYBLUE);
+                    if (!probeLoadS || GetTime() - probeLoadLastDraw >= 0.1) { // (#4058) S: skip the draw only, logic below still runs
+                        DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), BLACK);
+                        Slideshow_Draw(0.5f); // screenshots behind the loading bar (#386), carrying on from the menu
+                        const int bw = GetScreenWidth() / 3, bx = (GetScreenWidth() - bw) / 2, by = GetScreenHeight() / 2;
+                        DrawText(preparing ? "Preparing spawn" : "Building the world", bx, by - 40, 28, RAYWHITE);
+                        DrawRectangle(bx, by, bw, 14, Fade(RAYWHITE, 0.15f));
+                        DrawRectangle(bx, by, (int)(bw * std::clamp(barShown, 0.02f, 1.0f)), 14, SKYBLUE);
+                        ++probeLoadDrawn; probeLoadLastDraw = GetTime();
+                        if (probeLoadF && glFinish) glFinish(); // (#4058) after the loading draw
+                    }
                     // Entering the game holds it half a second; a spawn only until the streamer has had a few
                     // frames to queue the new place and has built it (where it is built already: at once).
                     ++loadFrames;
@@ -15775,6 +15791,8 @@ int main(int argc, char** argv)
                         if (bench) printf("bench: loading screen after a spawn: %d frames, %.2f s; the bar never went back: %s (worst step %.4f), biggest one-frame step %.3f\n",
                                           loadFrames, GetTime() - loadStart, barLowest >= 0.0f ? "yes" : "NO", barLowest, barJump);
                         Slideshow_Unload(); // (#1603) its textures (4 MB each) until the next menu or loading screen loads one again
+                        printf("probe: loading frames drawn: %d\n", probeLoadDrawn); // (#4058) same line for unset, F and S
+                        probeLoadDrawn = 0;
                         // (#2433) The world-start phase line on a non-scenario start too: the same [Load] line a scenario
                         // prints (scenario.cpp's Scenario_Frame), so every start leaves a timing line in the log.
                         if (entryLoad && !Scenario_Active()) {
