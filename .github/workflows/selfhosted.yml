@@ -85,6 +85,16 @@ on:
         required: false
         default: false
         type: boolean
+      no_render:
+        description: "Set RAYLIBGAME_NO_RENDER=1 for the regression tests (world drawing skipped)"
+        required: false
+        default: false
+        type: boolean
+      regression_filter:
+        description: "tools/regression.sh --filter value: comma-separated test-argument tokens; empty runs all tests"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -1162,10 +1172,12 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'schedule' && 4 || 1 }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.regression_filter != '' && '[1]' || '[1,2,3,4,5,6,7,8]') }}
     env:
       SETS: ${{ inputs.regression_sets || 'multiplayer planet' }} # (#1367) the net tests too: they had not run since they moved to their own set
       SHARD: ${{ matrix.shard }}
+      REGRESSION_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.regression_filter || '' }}
+      NO_RENDER: ${{ github.event_name == 'workflow_dispatch' && inputs.no_render && '1' || '0' }}
     steps:
       - name: Job start (the regression step's time limit counts from here)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -1217,6 +1229,10 @@ jobs:
         if: ${{ env.LATE != '1' }}
         timeout-minutes: 100
         run: |
+          echo "no_render: $NO_RENDER, regression_filter: ${REGRESSION_FILTER:-<none>}"
+          shard_args=("--shard" "$SHARD/8")
+          filter_args=()
+          if [ -n "${REGRESSION_FILTER:-}" ]; then filter_args=(--filter "$REGRESSION_FILTER"); shard_args=(); fi
           # The run folder keeps saves/ (the erosion bake of seed 42 is cached there after the first night).
           for s in $SETS; do
             case "$s" in planet|eroded|multiplayer) ;; *) echo "::error::unknown regression set '$s'"; exit 2 ;; esac
@@ -1241,7 +1257,7 @@ jobs:
           start=$SECONDS
           for s in $SETS; do
             [ ! -f "$log.at-limit" ] || break
-            RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/8"
+            RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 RAYLIBGAME_NO_RENDER="$NO_RENDER" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless "${shard_args[@]}" "${filter_args[@]}"
           done 2>&1 | tee "$log"
           echo "$(( (SECONDS - start) / 60 ))" > "$RUN/regression-minutes-$SHARD"
           # past the limit the watchdog still has its KILL pass to do; before it, it is only waiting
@@ -1259,7 +1275,10 @@ jobs:
           # What the shard was to run (--list), against the log: at the time limit, if it fired. A test finished when its
           # "--- N s" line is there; a tools/ script when a PASS, FAIL or SKIP line followed its name.
           seen="$log"; [ ! -f "$log.at-limit" ] || seen="$log.at-limit"
-          planned=$(for s in $SETS; do bash tools/regression.sh "$s" --only headless --shard "$SHARD/8" --list; done |
+          shard_args=("--shard" "$SHARD/8")
+          filter_args=()
+          if [ -n "${REGRESSION_FILTER:-}" ]; then filter_args=(--filter "$REGRESSION_FILTER"); shard_args=(); fi
+          planned=$(for s in $SETS; do RAYLIBGAME_NO_RENDER="$NO_RENDER" bash tools/regression.sh "$s" --only headless "${shard_args[@]}" "${filter_args[@]}" --list; done |
             sed -E 's/^[a-z]+ +(RAYLIBGAME_[A-Z0-9_]*=[^ ]* )*//; s/--host [^ ]+/--host SAV/')
           unrun=$(awk '
             FILENAME == ARGV[1] { sub(/--host [^ ]+/, "--host SAV"); sub(/\r$/, "")
@@ -1270,6 +1289,8 @@ jobs:
           rc=0 # 1 when a failure is not in tools/regression_known.txt; `||`: the shell's -e must not end the step here
           {
             echo "## Regression --only headless, shard $SHARD/8 ($SETS, $RAYLIBGAME_VERSION)"
+            echo "no_render: $NO_RENDER"
+            echo "regression_filter: ${REGRESSION_FILTER:-<none>}"
             if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
             else echo "**the run was cut off (the step's timeout or a crash): the results below are what finished**"; fi
             if [ -n "$unrun" ]; then printf '\n**Did not run to the end:**\n\n%s\n' "$unrun"; fi
@@ -1311,7 +1332,8 @@ jobs:
       || (github.event_name != 'schedule'
       && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
       && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
-      && (needs.regression.result == 'success' || needs.regression.result == 'skipped'))) }}
+      && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
+      && (github.event_name != 'workflow_dispatch' || (inputs.regression_filter == '' && !inputs.no_render))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1368,7 +1390,8 @@ jobs:
           && needs.package.result == 'success'
           && (needs.linux-cpu.result == 'success' || (needs.linux-cpu.result == 'failure' && needs.linux-cpu.outputs.new == '0' && needs.linux-cpu.outputs.known != '0' && needs.linux-cpu.outputs.known != ''))
           && (needs.linux-gpu.result == 'success' || needs.linux-gpu.result == 'skipped' || (needs.linux-gpu.result == 'failure' && needs.linux-gpu.outputs.new == '0' && needs.linux-gpu.outputs.known != '0' && needs.linux-gpu.outputs.known != ''))
-          && (needs.regression.result == 'success' || needs.regression.result == 'skipped') }}
+          && (needs.regression.result == 'success' || needs.regression.result == 'skipped')
+          && (github.event_name != 'workflow_dispatch' || (inputs.regression_filter == '' && !inputs.no_render)) }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
