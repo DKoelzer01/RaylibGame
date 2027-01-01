@@ -247,6 +247,8 @@ void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, floa
 std::vector<TerrainDeltas::Key> Regions_List(const TerrainDeltas& deltas);
 std::vector<uint8_t> Region_Encode(const TerrainDeltas& deltas, TerrainDeltas::Key region);
 uint64_t Region_Hash(const std::vector<uint8_t>& bytes);
+// (#3699) One hash per edited region (Region_Hash of its RGN5 bytes), sorted by region key.
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas);
 bool Region_Install(Planetoid& planetoid, TerrainDeltas::Key region, const uint8_t* data, size_t size);
 
 // Physics helpers (render-space points). Distance is approximate: (ISO - density) / |gradient|.
