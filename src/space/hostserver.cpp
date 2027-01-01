@@ -1496,7 +1496,7 @@ namespace {
                 // (#1324) a fraction more, into a chest only, and only if the player has it
                 const int centi = a.action != 3 && type == PartType::Chest && llround(inv.amount(a.item) * 100.0) >= n * 100LL + a.centi ? a.centi : 0;
                 if ((n <= 0 && centi <= 0) || !takes) { refuse("It doesn't take that"); return; }
-                const int64_t fresh = inv.freshOf(a.item); // (#3906) a chest keeps it
+                const int64_t fresh = inv.freshOfAmount(a.item, n + centi / 100.0); // (#3906, #6748) the cells removeAmount takes
                 inv.removeAmount(a.item, n + centi / 100.0);
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
                 else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, centi, {}, fresh);
@@ -4202,7 +4202,7 @@ namespace {
                 if (centi <= 0) return; // (it has none: the client's view was stale; nothing to send)
                 const auto before = AllAmounts(inv);
                 InvSlot drop{ q.item, centi };
-                drop.freshLeft = inv.freshOf(q.item); // (#3906) a dropped stack keeps its age
+                drop.freshLeft = inv.freshOfAmount(q.item, centi / 100.0); // (#3906, #6748) the cells removeAmount takes
                 if (!inv.removeAmount(q.item, centi / 100.0)) return;
                 std::string name;
                 for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;

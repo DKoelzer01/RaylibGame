@@ -357,6 +357,37 @@ int64_t Inventory::freshOf(const std::string& id) const { // (#3906)
     return fresh;
 }
 
+int64_t Inventory::freshOfAmount(const std::string& id, double amount) const { // (#6748) removeAmount's take order, no mutation
+    const int64_t want = ToCenti(amount);
+    if (want <= 0) return -1;
+    int64_t left = want, centi = 0, fresh = -1;
+    auto takeFrom = [&](const InvSlot& s) {
+        if (left <= 0 || s.empty() || s.hasData() || !ItemMatches(id, s.id)) return;
+        const int64_t take = std::min(left, s.centi);
+        if (s.freshLeft >= 0) { fresh = MixFresh(centi, fresh, take, s.freshLeft); centi += take; }
+        left -= take;
+    };
+    if (preferred >= 0 && preferred < kSlots) takeFrom(slots[preferred]);
+    for (int i = kGrid - 1; i >= 0 && left > 0; --i) takeFrom(slots[i]);
+    for (int i = kSlots - 1; i >= kGrid && left > 0; --i) takeFrom(slots[i]);
+    if (packs && left > 0) {
+        uint32_t open[kActivePacks];
+        const int count = openPacks(open);
+        for (int k = 0; k < count && left > 0; ++k) {
+            std::vector<PackCell>& cells = packs->packs.at(open[k]).cells;
+            for (int i = (int)cells.size() - 1; i >= 0 && left > 0; --i) {
+                const PackCell& cell = cells[i];
+                if (cell.id.empty() || !ItemMatches(id, cell.id)) continue;
+                const int64_t take = std::min(left, cell.centi);
+                if (cell.freshLeft >= 0) { fresh = MixFresh(centi, fresh, take, cell.freshLeft); centi += take; }
+                left -= take;
+            }
+        }
+    }
+    takeFrom(slots[kOffHand]);
+    return left > 0 ? -1 : fresh; // (not fully held: removeAmount would take nothing)
+}
+
 void Inventory::setFresh(const std::string& id, int64_t ticks) { // (#3906)
     for (InvSlot& s : slots) if (!s.empty() && !s.hasData() && s.id == id) s.freshLeft = ticks;
 }
@@ -902,6 +933,37 @@ TEST_F(InventoryTest, RemoveTakesThePreferredCellFirstThenTheLastStacks) {
     EXPECT_EQ(inv.grid()[0].centi, 1000);
     EXPECT_FALSE(inv.removeAmount("stone", 16)) << "not enough: nothing is taken";
     EXPECT_EQ(inv.count("stone"), 15);
+}
+
+TEST(Inventory, FreshOfAmountMatchesTheCellsRemoveAmountTakes) {
+    Inventory inv;
+    inv.grid()[0] = { "berries", 500 };
+    inv.grid()[0].freshLeft = 5000;
+    inv.grid()[Inventory::kGrid - 1] = { "berries", 500 };
+    inv.grid()[Inventory::kGrid - 1].freshLeft = 100;
+    EXPECT_EQ(inv.freshOfAmount("berries", 3.0), 100) << "only the last grid stack is taken, not the all-stacks average";
+    EXPECT_EQ(inv.freshOfAmount("berries", 0.0), -1);
+    ASSERT_TRUE(inv.removeAmount("berries", 3.0));
+    EXPECT_EQ(inv.grid()[Inventory::kGrid - 1].centi, 200);
+    EXPECT_EQ(inv.grid()[0].centi, 500);
+    EXPECT_EQ(inv.freshOfAmount("berries", 2.0), 100) << "the rest of the last stack still ages at 100";
+}
+
+TEST_F(InventoryTest, FreshOfAmountTakesOpenPackCellsLastFirst) {
+    PackTable table;
+    Inventory inv;
+    inv.packs = &table;
+    const uint32_t n = table.create(0);
+    inv.grid()[Inventory::kGrid] = { "pouch", 100 };
+    inv.grid()[Inventory::kGrid].data = "pk=" + std::to_string(n);
+    Pack& pack = table.packs.at(n);
+    pack.cells[0] = { "berries", 500, 5000 };
+    pack.cells[1] = { "berries", 500, 100 };
+    EXPECT_EQ(inv.freshOfAmount("berries", 3.0), 100) << "removeAmount takes the pack's last cell first";
+    EXPECT_NEAR(inv.freshOfAmount("berries", 6.0), 916, 1) << "500 centi at 100 plus 100 centi at 5000: (500*100+100*5000)/600";
+    ASSERT_TRUE(inv.removeAmount("berries", 3.0));
+    EXPECT_EQ(pack.cells[1].centi, 200);
+    EXPECT_EQ(pack.cells[0].centi, 500);
 }
 
 TEST_F(InventoryTest, SwapMergesSameItemsUpToTheLimit) {
