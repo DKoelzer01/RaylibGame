@@ -12009,6 +12009,13 @@ int main(int argc, char** argv)
                         printf("join: the player starts at the server's state (session %u)\n", gJoin.welcome.session);
                         if (!gJoin.welcome.motd.empty()) { GameUI_Toast(gJoin.welcome.motd.c_str()); printf("join: motd: %s\n", gJoin.welcome.motd.c_str()); } // (#326)
                     }
+                // (#2708) --test-join barrier: announce readiness as soon as this client is synced and joined, every frame
+                // (not only in the WorldIdle-gated bench block below), so a peer that never idles still announces.
+                if (benchJoin && gJoinSynced && !gJoin.syncing && gJoin.state == NetClient::State::Joined &&
+                    getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0) {
+                    static double readyAt = -10.0;
+                    if (GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
+                }
                 // Tests (#326): RAYLIBGAME_JOIN_CHAT="line|/command|..." - sent one a second, starting 2 s after the player synced.
                 if (gJoinSynced && gJoin.state == NetClient::State::Joined && getenv("RAYLIBGAME_JOIN_CHAT")) {
                     static double chatT0 = GetTime(); static size_t sentLines = 0;
@@ -14346,13 +14353,12 @@ int main(int argc, char** argv)
                 if (it == seen.end()) seen[kv.first] = { v, 0.0 };
                 else it->second.second = std::max(it->second.second, (v - it->second.first).length());
             }
-            // (#797, #2708) With another test client wanted: each says "ready" once its world is in (every 2 s, on into its walk, for one
-            // that is later) and walks when it has heard the other, so neither walk is over before the other can see it. 150 s cap.
-            static double readyAt = -10.0;
+            // (#797, #2708) With another test client wanted, walk only once the other has announced itself ready
+            // (announced above, every 2 s, once synced), so neither walk is over before the other can see it. 150 s cap:
+            // past it the walk proceeds and the others-moved check below fails by name.
             const bool wantPeer = getenv("RAYLIBGAME_JOIN_OTHERS") && atoi(getenv("RAYLIBGAME_JOIN_OTHERS")) > 0;
-            if (wantPeer && gJoin.state == NetClient::State::Joined && GetTime() - readyAt > 2.0) { readyAt = GetTime(); NetClient_SendChat(gJoin, "test_join ready"); }
             if (benchJoinPhase == 0) {
-                if (wantPeer && !benchJoinPeerReady && GetTime() - phase0At < 150.0) { /* (#2708) wait for the other client */ }
+                if (!TestJoin_ShouldStart(wantPeer, benchJoinPeerReady, GetTime() - phase0At, 150.0)) { /* (#2708) wait for the other client */ }
                 else {
                     fpOk = WorldFingerprint(world) == gJoin.welcome.fingerprint;
                     if (b) start = b->toLocalD(player.position);
