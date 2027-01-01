@@ -445,7 +445,28 @@ bool Spot::At(Vector3 local, Sample& out) const {
         out.surfM = NAN; // (#6092) the dry side of a wall that crosses the column
     out.bedM = c.bedM;
     out.heightM = z;
-    out.underwater = c.depthM > 0 && z < out.surfM && z >= c.bedM;
+    bool onBed = z >= c.bedM;
+    if (!onBed && in.groundUm.size() == (size_t)snap.nx * (size_t)snap.ny) {
+        // (#6256) The bed is one snapped height per column; real (edited) ground under it can be lower. A point
+        // below the bed counts as on the bed when it is at or above the lowest ground of the column's corners
+        // and middle, and at or above the ground at its own x, y minus the 0.10 m slack (no seating tolerance
+        // exists in the code to take it from).
+        constexpr float kOnBedSlackM = 0.10f;
+        const auto groundAt = [&](int i, int j) { return (float)in.groundUm[(size_t)j * snap.nx + i] * 1e-6f; };
+        const int i = (int)x, j = (int)y;
+        float lowest = groundAt(i, j);
+        for (const int di : { -1, 1 })
+            for (const int dj : { -1, 1 })
+                if (i + di >= 0 && i + di < snap.nx && j + dj >= 0 && j + dj < snap.ny)
+                    lowest = std::min(lowest, groundAt(i + di, j + dj));
+        const int i0 = std::clamp((int)std::floor(x - 0.5f), 0, snap.nx - 1), j0 = std::clamp((int)std::floor(y - 0.5f), 0, snap.ny - 1);
+        const int i1 = std::min(i0 + 1, snap.nx - 1), j1 = std::min(j0 + 1, snap.ny - 1);
+        const float tx = std::clamp(x - (float)i0 - 0.5f, 0.0f, 1.0f), ty = std::clamp(y - (float)j0 - 0.5f, 0.0f, 1.0f);
+        const float here = (1 - tx) * (1 - ty) * groundAt(i0, j0) + tx * (1 - ty) * groundAt(i1, j0)
+                         + (1 - tx) * ty * groundAt(i0, j1) + tx * ty * groundAt(i1, j1);
+        onBed = z >= lowest && z >= here - kOnBedSlackM;
+    }
+    out.underwater = c.depthM > 0 && z < out.surfM && onBed;
     if (out.underwater) out.velocity = Vector3Add(Vector3Scale(in.east, c.velX), Vector3Scale(in.north, c.velY));
     return true;
 }
@@ -1072,6 +1093,30 @@ TEST(S0Spot, AScanBatchGivesEveryColumnOnceInOrder) {
         EXPECT_EQ(scans.load(), 200);
         for (int k = 0; k < 200; ++k) EXPECT_EQ(cols[(size_t)k].i, k);
     }
+}
+
+TEST(S0Spot, BelowTheBedOnTheGround) {
+    s0spot::Inputs in = TestInputs();
+    in.groundUm = in.bedUm;
+    for (int64_t& um : in.groundUm) um -= 30000; // real ground 3 cm under the snapped bed
+    in.groundUm[(size_t)24 * 48 + 11] = 2600000; // a steep bank column beside the lake
+    s0spot::Spot spot(std::move(in));
+    for (int t = 0; t < 40; ++t) spot.Tick();
+    s0spot::Sample s;
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.48f), s)); // 2 cm under the 1.5 m bed, on the 1.47 m ground
+    EXPECT_TRUE(s.underwater) << "an intake in a hollow draws";
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.2f), s)); // under the ground itself
+    EXPECT_FALSE(s.underwater) << "a pipe in a cave under the river stays dry";
+    const Vector3 dip = Vector3Scale(Vector3Normalize({ (10.4f + 0.5f - 24) / kR, 1.0f, -(24 + 0.5f - 24) / kR }), kFloor + 1.48f);
+    ASSERT_TRUE(spot.At(dip, s)); // 0.6 m west of the bank column's centre, ground there ~1.9 m
+    EXPECT_FALSE(s.underwater) << "inside a steep bank beside deep water stays dry";
+    ASSERT_TRUE(spot.At(Over(30, 8, 4.98f), s)); // on the ground under a dry bed
+    EXPECT_FALSE(s.underwater) << "dry bed is dry";
+    spot.SetColumns(swe::RockOf::Ground, { { 10, 24, { { 0, 1900000 } } } }); // dug: ground 1.9, bed snaps to 2.0
+    for (int t = 0; t < 5; ++t) spot.Tick();
+    EXPECT_EQ(spot.inputs().groundUm[(size_t)24 * 48 + 10], 1900000);
+    ASSERT_TRUE(spot.At(Over(10, 24, 1.95f), s));
+    EXPECT_TRUE(s.underwater) << "the dug ground counts, not the generated one";
 }
 
 TEST(S0Spot, TheDrawnGroundFollowsADig) {
