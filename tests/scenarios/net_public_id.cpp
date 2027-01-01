@@ -6,6 +6,7 @@
 #include "net.h"
 #include "netproto.h"
 #include "playerrecord.h"
+#include "world.h"
 #include "utils/logger.h"
 #include <chrono>
 #include <cstdio>
