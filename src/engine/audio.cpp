@@ -518,6 +518,7 @@ namespace {
     int PickVariant(SoundDef& d) {
         if (d.variants.empty()) return -1;
         if (d.variants.size() == 1) { d.lastVariant = 0; return 0; }
+        if (d.lastVariant < 0) { d.lastVariant = 0; return 0; } // first pick: base variant, before the RNG runs
         uint32_t x = d.variantRand;
         x ^= x << 13; x ^= x >> 17; x ^= x << 5;
         if (x == 0) x = 0x9E3779B9u;
@@ -1440,6 +1441,84 @@ TEST(AudioRegistry, PickVariantSingleAndNone) {
     d.variants.assign(1, std::vector<float>(1, 0.0f));
     EXPECT_EQ(PickVariant(d), 0);
     EXPECT_EQ(PickVariant(d), 0);
+}
+
+TEST(AudioRegistry, VariantPoolLoadAndPick) {
+    const std::string dir = UnitTest::ScratchDir();
+    auto writeWav = [&](const std::string& path, int samples, int16_t value) {
+        FILE* fp = fopen(path.c_str(), "wb");
+        ASSERT_NE(fp, nullptr);
+        const uint32_t dataBytes = (uint32_t)samples * 2;
+        char hdr[44] = {};
+        std::memcpy(hdr, "RIFF", 4);
+        uint32_t u32 = 36 + dataBytes; std::memcpy(hdr + 4, &u32, 4);
+        std::memcpy(hdr + 8, "WAVEfmt ", 8);
+        u32 = 16; std::memcpy(hdr + 16, &u32, 4);
+        uint16_t u16 = 1; std::memcpy(hdr + 20, &u16, 2); // PCM
+        u16 = 1; std::memcpy(hdr + 22, &u16, 2);           // mono
+        u32 = 44100; std::memcpy(hdr + 24, &u32, 4);
+        u32 = 44100 * 2; std::memcpy(hdr + 28, &u32, 4);
+        u16 = 2; std::memcpy(hdr + 32, &u16, 2);
+        u16 = 16; std::memcpy(hdr + 34, &u16, 2);
+        std::memcpy(hdr + 36, "data", 4);
+        u32 = dataBytes; std::memcpy(hdr + 40, &u32, 4);
+        ASSERT_EQ(fwrite(hdr, 1, 44, fp), 44u);
+        for (int i = 0; i < samples; ++i) ASSERT_EQ(fwrite(&value, 2, 1, fp), 1u);
+        fclose(fp);
+    };
+    writeWav(dir + "/dig.wav", 441, 8192);
+    writeWav(dir + "/dig_1.wav", 882, 16384);
+    writeWav(dir + "/dig_2.wav", 1323, -24576);
+    SoundDef d;
+    d.name = "dig";
+    ASSERT_TRUE(LoadPcmFile(dir + "/dig.wav", d.pcm));
+    ASSERT_TRUE(LoadVariantPool(dir, "dig", &d.pcm, d.variants, d.variantSeconds));
+    ASSERT_EQ(d.variants.size(), 3u);
+    ASSERT_EQ(d.variantSeconds.size(), 3u);
+    EXPECT_EQ(d.variants[0].size(), 441u);
+    EXPECT_EQ(d.variants[1].size(), 882u);
+    EXPECT_EQ(d.variants[2].size(), 1323u);
+    EXPECT_FLOAT_EQ(d.variantSeconds[0], 441.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[1], 882.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[2], 1323.0f / kRate);
+    EXPECT_NEAR(d.variants[0][0], 0.25f, 1e-3f);
+    EXPECT_NEAR(d.variants[1][0], 0.5f, 1e-3f);
+    EXPECT_NEAR(d.variants[2][0], -0.75f, 1e-3f);
+    const float amp[3] = { 0.25f, 0.5f, -0.75f };
+    int prev = -1;
+    bool seen[3] = {};
+    for (int i = 0; i < 200; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(d, len);
+        ASSERT_NE(picked, nullptr);
+        int idx = -1;
+        for (int k = 0; k < 3; ++k) if (picked == &d.variants[k]) idx = k;
+        ASSERT_GE(idx, 0) << "pick must be a pool entry, not d.pcm";
+        EXPECT_FLOAT_EQ(len, d.variantSeconds[idx]);
+        EXPECT_NEAR((*picked)[0], amp[idx], 1e-3f);
+        EXPECT_NE(idx, prev);
+        seen[idx] = true;
+        prev = idx;
+    }
+    EXPECT_TRUE(seen[0] && seen[1] && seen[2]);
+    // Only dig_1 added beside a base: the pool is base + dig_1 and the picks alternate.
+    const std::string only = dir + "/only";
+    std::filesystem::create_directories(only);
+    writeWav(only + "/dig_1.wav", 882, 16384);
+    SoundDef e;
+    e.name = "dig";
+    e.pcm.assign(100, 0.125f);
+    ASSERT_TRUE(LoadVariantPool(only, "dig", &e.pcm, e.variants, e.variantSeconds));
+    ASSERT_EQ(e.variants.size(), 2u);
+    EXPECT_EQ(e.variants[0], e.pcm);
+    EXPECT_EQ(e.variants[1].size(), 882u);
+    for (int i = 0; i < 20; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(e, len);
+        ASSERT_NE(picked, nullptr);
+        EXPECT_EQ(picked, &e.variants[i % 2]);
+        EXPECT_FLOAT_EQ(len, e.variantSeconds[i % 2]);
+    }
 }
 
 TEST(AudioRegistry, RecordedFilesLoad) {
