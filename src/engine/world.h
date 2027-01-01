@@ -207,6 +207,8 @@ void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause c
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
 // Last revision in a body's edit log (0: none yet).
 uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#6170) Existing nodes the most recent AfterTerrainEdits call requested a rebuild of (0 before any edit). Measurement only.
+size_t World_LastEditTouchedNodes();
 // (#3679) Test helper: draw-list nodes over one body-local point.
 struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
 DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);

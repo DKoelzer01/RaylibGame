@@ -2867,6 +2867,8 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
 void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { ApplyTerrainEdits(p, &edit, 1, cause); }
 
 uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
+static size_t gLastEditTouchedNodes = 0; // (#6170) measurement only
+size_t World_LastEditTouchedNodes() { return gLastEditTouchedNodes; }
 
 DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
     DrawnOver d;
@@ -2967,6 +2969,7 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         if (count == 1 && DistanceToBox(edits[0].center, nlo, nhi) > margin) continue;
         touched.push_back(k);
     }
+    gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
     { PROFILE_SCOPE("edits: remesh");
     for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
     }
