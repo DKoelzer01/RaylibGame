@@ -108,6 +108,7 @@ struct Result {
     int overTicks = 0, eTicks = 0;
     double eWorst = -1e9, eAt = 0, efWorst = -1e9;
     int efTicks = 0;
+    double last1 = 0, after5At = 0, w10v = 0, w10lo = 1e9, w10hi = -1e9; // last time over 1 m after 5 s, and of the max; the running 10 s window
     double lateV = 0, lateLo = 1e9, lateHi = -1e9; // 50-60 s: fastest cell holding 0.5 m or more, and the top of such cells over the lake
     int64_t rej = 0, unc = 0;      // largest (energy change - head x volume let in) of a tick, m3 x m
     double roomEnd = 0, room95 = -1, vmax = 0;
@@ -151,7 +152,7 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
         const double t = q * 0.025;
         const Sample m = Measure(sc);
         if (q <= 200) { if (m.top > r.first5) r.first5 = m.top, r.firstAt = t; r.first5b = std::max(r.first5b, m.top50); }
-        else { r.after5 = std::max(r.after5, m.top); r.after5b = std::max(r.after5b, m.top50); }
+        else { if (m.top > 1) r.last1 = t; if (m.top > r.after5) r.after5At = t; r.after5 = std::max(r.after5, m.top); r.after5b = std::max(r.after5b, m.top50); }
         r.head = std::max(r.head, m.head);
         if (m.over > r.over) r.over = m.over, r.overAt = t;
         r.overTicks += m.overN > 0;
@@ -170,6 +171,11 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
         r.roomEnd = m.room;
         if (r.room95 < 0 && m.room >= 0.95 * sc.roomCap) r.room95 = t;
         if (df && q <= 200 && q % 4 == 0) DumpSlice(sc, df, t);
+        r.w10v = std::max(r.w10v, m.v50); r.w10lo = std::min(r.w10lo, m.top50); r.w10hi = std::max(r.w10hi, m.top50);
+        if (q % 400 == 0) {
+            std::printf("[ W ] %.0f-%.0f s: fastest cell >= 0.5 m %.3f m/s, top of such cells %.3f..%.3f m | last over 1 m at %.2f s, the after-5 s max at %.2f s\n", t - 10, t, r.w10v, r.w10lo, r.w10hi, r.last1, r.after5At);
+            r.w10v = 0; r.w10lo = 1e9; r.w10hi = -1e9;
+        }
         if (q % 200 == 0) {
             std::printf("[ P ] t %.0f s: splash %.3f after5 %.3f over %.1f um (%d ticks) eworst %+.4f (%d) room %.2f of %.0f, rej %lld, load %.0f, tick ms %.0f\n", t, r.first5, r.after5, r.over, r.overTicks, r.eWorst, r.eTicks, r.roomEnd, sc.roomCap, (long long)(GateNow().rej - g0.rej), Load(), r.ms.back());
             std::fflush(stdout);
