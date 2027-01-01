@@ -4,5 +4,4 @@
 # From the m84-integration 114ad5a regression (2026-11-19, #868); #939-#942 and #875, failing there, pass on the m84 tip
 # 2267880 (their fixes merged) and are not listed.
 --seed 42 --bench 3 --test-persist 100000 | #943
---seed 42 --bench 3 --test-progression | #372 (flaky)
 --seed 42 --bench 3 --test-animals | #373 (flaky)
