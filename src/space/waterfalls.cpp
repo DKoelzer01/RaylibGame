@@ -488,13 +488,15 @@ namespace {
                 RebuildS0Falls(f.src, *f.sheets);
             }
         }
-        if (s0Falls.empty() || !BindFallShader(world)) return;
+        if (s0Falls.empty() || fallstrands::gFallDebug.load() == 2 || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
         const int s0 = 1, trial = fallstrands::TrialOn() ? 1 : 0;
         SetShaderValue(shader.shader, locS0Sheet, &s0, SHADER_UNIFORM_INT);
         SetShaderValue(shader.shader, locFallTrial, &trial, SHADER_UNIFORM_INT);
+        const int dbg = fallstrands::gFallDebug.load();
+        SetShaderValue(shader.shader, GetShaderLocation(shader.shader, "fallDebug"), &dbg, SHADER_UNIFORM_INT);
         bool vao = false; // (#6033)
         if (trial) {
             BindTrialNoise();

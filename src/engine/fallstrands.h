@@ -36,6 +36,8 @@ constexpr float kDropStepM = 1.0f;     // ground this far under a landing is ano
 
 // (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs). The river's own
 // water (s0surface) runs on under it only to kTrialApronM fallen past the lip; below that the gaps show what is behind.
+inline std::atomic<int> gFallDebug{ 0 }, gFallDump{ 0 }; // scratch
+inline char gFallDumpPath[512]{};
 inline std::atomic<int> gTrialForce{ -1 }; // -1: the switch; 0, 1: a scenario's off and on in one run
 inline bool TrialOn() {
     static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';

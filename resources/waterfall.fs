@@ -23,6 +23,7 @@ uniform vec4 fogShell;    // atmosphere: centre + outer radius (w = 0: fog the w
 uniform int s0Sheet;
 // (#6033) 1: the trial's S0 sheets (RAYLIBGAME_FALL_TRIAL): fragUV.y is metres fallen, below 0 metres before the lip.
 uniform int fallTrial;
+uniform int fallDebug; // scratch
 
 #include "skyphys_haze.glsl" // (#4844) the fog colour of the terrain
 
@@ -156,6 +157,11 @@ void trialMain()
 }
 
 void main() {
+    if (fallDebug == 1 && s0Sheet != 0) { // scratch: old-look sheets magenta, their bands yellow, trial sheets orange-brown
+        if (fragColor.a > 0.5) finalColor = fragFlow.x >= 0.0 && fallTrial != 0 ? vec4(0.8, 0.4, 0.0, 0.5) : vec4(1.0, 0.0, 1.0, 1.0);
+        else finalColor = vec4(1.0, 1.0, 0.0, 0.5);
+        return;
+    }
     if (fallTrial != 0 && s0Sheet != 0 && fragColor.a > 0.5 && fragFlow.x >= 0.0) {
         trialMain();
         return;

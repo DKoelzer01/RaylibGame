@@ -1433,6 +1433,44 @@ Built Prepare(const Input& in) {
         }
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
+    if (fallstrands::gFallDump.exchange(0)) { // scratch
+        FILE* f = fopen(fallstrands::gFallDumpPath, "w");
+        if (f) {
+            fprintf(f, "grid %d %d %.3f\n", filled.nx, filled.ny, filled.cellM);
+            std::vector<std::pair<float, float>> lipsAt;
+            for (const auto& sh : out.sheets) {
+                fprintf(f, "sheet face %d faces %d width %.2f drop %.2f trial %d\n", sh.face, sh.faces, sh.widthM, sh.dropM, (int)fallstrands::TrialSheet(sh));
+                for (int k = 0; k <= sh.faces; ++k) fprintf(f, " d %.3f vx %.3f vy %.3f\n", sh.depth[k], sh.velX[k], sh.velY[k]);
+                for (const auto& c : sh.lipColumn) fprintf(f, " lip %d %d\n", c.first, c.second);
+                for (size_t q = 0; q < sh.v.size(); ++q) fprintf(f, " v %.3f %.3f %.3f %.2f\n", sh.v[q].x, sh.v[q].y, sh.v[q].z, sh.fallen[q]);
+                for (int k = 0; k <= sh.faces; ++k) lipsAt.push_back({ sh.v[sh.faces + 1 + k].x, sh.v[sh.faces + 1 + k].y });
+            }
+            for (const auto& d : filled.drop) fprintf(f, "drop %d %d %d %d face %d q %.3f lipd %.3f bed %.3f land %.3f\n", d.i, d.j, d.li, d.lj, d.face, d.q, d.lipDepthM, d.lipBedM, d.landM);
+            const auto nearLip = [&](float x, float y) {
+                for (const auto& l : lipsAt)
+                    if (std::fabs(l.first - x) < 6 && std::fabs(l.second - y) < 6) return true;
+                return false;
+            };
+            for (int j = 0; j < filled.ny; ++j)
+                for (int i = 0; i < filled.nx; ++i) {
+                    if (!nearLip((i + 0.5f) * filled.cellM, (j + 0.5f) * filled.cellM)) continue;
+                    const size_t q = (size_t)j * filled.nx + i;
+                    const auto& c = filled.col[q];
+                    fprintf(f, "col %d %d surf %.3f d %.3f bed %.3f gnd %.3f drawn %d cov %d\n", i, j, c.surfM, c.depthM, c.bedM,
+                            in.ground.empty() ? 0.0 : in.ground[q] * 1e-6, (int)m.drawn[q], (int)covered[q]);
+                }
+            for (const auto& t : m.tiles)
+                for (int v = t.first; v + 2 < t.first + t.top + t.walls * 6; v += 3) {
+                    bool in3 = false;
+                    for (int k = 0; k < 3; ++k) in3 |= nearLip(m.verts[v + k].x, m.verts[v + k].y);
+                    if (!in3) continue;
+                    fprintf(f, v < t.first + t.top ? "top" : "wall");
+                    for (int k = 0; k < 3; ++k) { const auto& a = m.verts[v + k]; fprintf(f, " %.3f %.3f %.3f %.3f", a.x, a.y, a.z, a.depth); }
+                    fprintf(f, "\n");
+                }
+            fclose(f);
+        }
+    }
     out.merged = MergeFlat(m, filled);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
     Snap(m, ox, oy);
