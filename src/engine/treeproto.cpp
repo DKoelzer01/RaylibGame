@@ -170,22 +170,24 @@ void ProtoNear(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProt
     const Plan plan = MakePlan(r, conifer);
     const float H = plan.H;
     if (conifer) {
+        // Cone of tiered branches: lowest tier at 0.32H leaves the bottom third of the trunk bare,
+        // and reach shrinks ~7x from bottom to top so the crown narrows toward the tip.
         Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.92f * H, 0.0f }, plan.trunkW, 0.12f, 0.0f, plan.shade);
-        for (int k = 0; k < 10; ++k) {
-            const float f = static_cast<float>(k) / 9.0f;
-            const float y = H * (0.15f + 0.75f * f);
+        for (int k = 0; k < 12; ++k) {
+            const float f = static_cast<float>(k) / 11.0f;
+            const float y = H * (0.32f + 0.58f * f);
             const float yaw = U(r) * 2.0f * 3.14159265f;
-            const float reach = 0.55f * plan.reach * (1.0f - 0.4f * f);
-            const Vec3 end{ std::cos(yaw) * reach, y + 0.3f, std::sin(yaw) * reach };
+            const float reach = plan.reach * (0.5f * (1.0f - 0.85f * f) + 0.06f);
+            const Vec3 end{ std::cos(yaw) * reach, y + 0.25f, std::sin(yaw) * reach };
             const Vec3 opp{ -end.x, end.y, -end.z };
             Prism(m, { 0.0f, y, 0.0f }, end, 0.18f, 0.1f, 0.0f, plan.shade);
-            const float hw = 0.55f * plan.reach * (1.0f - 0.55f * f);
-            LeafCard(m, end, yaw, hw, 1.15f, plan.shade);
-            LeafCard(m, end, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
-            LeafCard(m, opp, yaw, hw, 1.15f, plan.shade);
-            LeafCard(m, opp, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
+            const float hw = reach * 0.55f;
+            LeafCardNear(m, r, end, yaw, hw, 0.65f, plan.shade);
+            LeafCardNear(m, r, end, yaw + 3.14159265f / 2.0f, hw, 0.65f, plan.shade);
+            LeafCardNear(m, r, opp, yaw, hw, 0.65f, plan.shade);
+            LeafCardNear(m, r, opp, yaw + 3.14159265f / 2.0f, hw, 0.65f, plan.shade);
         }
-        Prism(m, { 0.0f, 0.92f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.3f, 0.05f, 0.0f, plan.shade);
+        Prism(m, { 0.0f, 0.9f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.3f, 0.05f, 0.0f, plan.shade);
     } else {
         Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.35f * H, 0.0f }, plan.trunkW, 0.7f * plan.trunkW, 0.0f, plan.shade);
         Prism(m, { 0.0f, 0.35f * H, 0.0f }, { 0.0f, 0.7f * H, 0.0f }, 0.7f * plan.trunkW, 0.5f * plan.trunkW, 0.0f, plan.shade);
@@ -264,7 +266,23 @@ TEST(TreeProto, NearCrownsDense) {
     EXPECT_GE(CardVerts(oak), 672u); // 56 near cards: 3 per depth-0 end, 1 per depth-1 end
     TreeProtoMesh pine; ProtoNear(pine, 42, true);
     EXPECT_LE(Tris(pine), 600u);
-    EXPECT_GE(CardVerts(pine), 480u); // 40 cards: 4 per tier, both sides of the trunk
+    EXPECT_GE(CardVerts(pine), 576u); // 48 cards: 4 per tier, both sides of the trunk
+}
+TEST(TreeProto, PineConeShape) {
+    TreeProtoMesh m; ProtoNear(m, 42, true);
+    const float top = Top(m);
+    float lowest = 1e30f, rLow = 0.0f, rHigh = 0.0f;
+    for (size_t v = 0; v < m.pos.size() / 3; ++v) {
+        if (m.col[4 * v] != 255) continue; // leaf vertices only
+        const float y = m.pos[3 * v + 1];
+        lowest = std::min(lowest, y);
+        const float rad = std::hypot(m.pos[3 * v], m.pos[3 * v + 2]);
+        if (y < 0.4f * top) rLow = std::max(rLow, rad);
+        if (y > 0.7f * top) rHigh = std::max(rHigh, rad);
+    }
+    EXPECT_GT(lowest, 0.15f * top); // bare bottom third
+    EXPECT_GT(rLow, 1.5f * rHigh); // cone narrows toward the top
+    EXPECT_LE(Tris(m), 600u);
 }
 TEST(TreeProto, CardsTilted) {
     TreeProtoMesh m; ProtoNear(m, 43, false);
