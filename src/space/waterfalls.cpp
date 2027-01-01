@@ -488,7 +488,7 @@ namespace {
                 RebuildS0Falls(f.src, *f.sheets);
             }
         }
-        if (s0Falls.empty() || !BindFallShader(world)) return;
+        if (s0Falls.empty() || fallstrands::gFallDebug.load() == 7 || !BindFallShader(world)) return;
         rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask(); // translucent: tested against the ground, writes no depth
@@ -545,7 +545,7 @@ namespace {
                 rlTexCoord2f(v.u, v.v);
                 rlVertex3f(q.x, q.y, q.z);
             }
-            PutFootBand(world, *p, fall);
+            if (fallstrands::gFallDebug.load() != 6) PutFootBand(world, *p, fall);
             ++drawnLast;
             s0WindowDrawn += window;
         }

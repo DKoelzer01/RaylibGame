@@ -196,15 +196,16 @@ SCENARIO("visual/s0-fall-look") {
         return true;
     });
     struct Shot { const char* name; int dbg; bool noTiles; float d, h, td, th; };
-    static const Shot shots[] = { { "t_all", 0, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "t_nosheet", 2, false, -2.5f, 4.0f, 0.8f, -0.8f },
-        { "t_cut", 5, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "t_notiles", 2, true, -2.5f, 4.0f, 0.8f, -0.8f },
-        { "t_down", 2, false, -0.3f, 3.0f, 0.4f, -1.0f }, { "t_downsheet", 1, false, -0.3f, 3.0f, 0.4f, -1.0f },
-        { "t_wide", 2, false, -6.0f, 9.0f, 0.8f, -1.0f }, { "t_front", 2, false, 4.0f, 5.0f, 0.0f, -0.5f } };
+    static const Shot shots[] = { { "u_nosheet", 2, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "u_noband", 6, false, -2.5f, 4.0f, 0.8f, -0.8f },
+        { "u_nofall", 7, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "u_down_nofall", 7, false, -0.3f, 3.0f, 0.4f, -1.0f },
+        { "u_down_noband", 6, false, -0.3f, 3.0f, 0.4f, -1.0f }, { "u_down_notiles", 7, true, -0.3f, 3.0f, 0.4f, -1.0f },
+        { "u_left", 7, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "u_back", 7, false, -4.0f, 2.0f, 0.8f, -0.8f } };
     for (const Shot& sh : shots) {
         s.step(sh.name, 120.0, [&sh](ScenarioCtx& c) {
             fallstrands::gFallDebug = sh.dbg;
             s0surface::gNoWindowTilesForTest = sh.noTiles;
-            Cam(c, { At(c, sh.d, 0.0f, sh.h), At(c, sh.td, 0.0f, sh.th) });
+            const float side = std::string(sh.name) == "u_left" ? 3.0f : 0.0f;
+            Cam(c, { At(c, sh.d, side, sh.h), At(c, sh.td, side, sh.th) });
             static double from = -1.0;
             if (from < 0.0) { Force(1); from = c.t; return false; }
             if (c.t < from + 3.0 || !Ready(c, 0.0)) return false;
