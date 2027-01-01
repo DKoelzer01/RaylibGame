@@ -54,61 +54,6 @@ namespace {
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
-    // (#6782) Trickle streaks for the spot: one faces==1 sheet per wet trickle lip, trial only. Mirrors the
-    // window's TrickleSheets (s0surface.cpp); the spot has no other path to its trickle lips.
-    std::vector<fallstrands::Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm) {
-        if (!fallstrands::TrialOn()) return {};
-        const auto lift = [&](int i, int j) {
-            const s0snap::Column& c = s.at(i, j);
-            return groundUm.empty() ? 0.0f : fallstrands::DrawnLift((float)groundUm[(size_t)j * s.nx + i] * 1e-6f, c.bedM, c.depthM);
-        };
-        std::vector<fallstrands::Sheet> out;
-        for (const s0snap::Drop& d : s.trickle) {
-            if (!(d.q > 0 && d.lipDepthM > 0)) continue;
-            const bool alongY = d.face == s0snap::kWest || d.face == s0snap::kEast;
-            const int sign = d.face == s0snap::kEast || d.face == s0snap::kNorth ? 1 : -1;
-            const float faceAt = ((alongY ? d.i : d.j) + (sign > 0 ? 1 : 0)) * s.cellM;
-            const float lipZ = d.lipBedM + d.lipDepthM + lift(d.i, d.j);
-            const float landZ = std::min(lipZ, d.landM + lift(d.li, d.lj));
-            fallstrands::Sheet sh;
-            sh.face = d.face;
-            sh.faces = 1;
-            sh.widthM = s.cellM;
-            for (int r = 0; r <= fallstrands::kRows; ++r) {
-                const float t = r == 0 ? -1.0f : (float)(r - 1) / (float)(fallstrands::kRows - 1);
-                const float flow = t < 0 ? faceAt - sign * fallstrands::kOverlapM
-                                         : faceAt + sign * fallstrands::kWallRun * s.cellM * t;
-                const float z = t < 0 ? lipZ - fallstrands::LipBend(fallstrands::kOverlapM, d.lipDepthM, s.cellM)
-                                      : lipZ + (landZ - lipZ) * t;
-                for (int k = 0; k <= 1; ++k) {
-                    const float along = ((alongY ? d.j : d.i) + k) * s.cellM;
-                    sh.v.push_back(alongY ? fallstrands::Vertex{ flow, along, z } : fallstrands::Vertex{ along, flow, z });
-                    sh.fallen.push_back(std::max(0.0f, lipZ - z));
-                }
-            }
-            const s0snap::Column& water = s.at(d.i, d.j);
-            sh.depth = { d.lipDepthM, d.lipDepthM };
-            sh.velX = { water.velX, water.velX };
-            sh.velY = { water.velY, water.velY };
-            sh.lipColumn = { { d.i, d.j } };
-            sh.lips = { fallstrands::LipKey(d.i, d.j, d.face) };
-            sh.band.assign(fallstrands::kBandAtM.size() * 2, landZ);
-            for (int r = 0; r <= fallstrands::kRows; ++r)
-                for (int k = 0; k <= 1; ++k) {
-                    const auto& a = sh.v[(size_t)std::max(0, r - 1) * 2 + k];
-                    const auto& b = sh.v[(size_t)std::min(fallstrands::kRows, r + 1) * 2 + k];
-                    const float ahead = sign * (alongY ? b.x - a.x : b.y - a.y), rise = b.z - a.z, len = std::hypot(ahead, rise);
-                    const float o = len > 0 ? -rise / len * sign : 0.0f, up = len > 0 ? ahead / len : 1.0f;
-                    sh.n.push_back(alongY ? fallstrands::Vertex{ o, 0.0f, up } : fallstrands::Vertex{ 0.0f, o, up });
-                }
-            sh.dropM = sh.fallen.back();
-            sh.foot = { 0.5f * (sh.v[(size_t)fallstrands::kRows * 2].x + sh.v[(size_t)fallstrands::kRows * 2 + 1].x),
-                        0.5f * (sh.v[(size_t)fallstrands::kRows * 2].y + sh.v[(size_t)fallstrands::kRows * 2 + 1].y), landZ };
-            out.push_back(std::move(sh));
-        }
-        return out;
-    }
-
     // A fall's frame (body-local): up at the lip, downstream along the ground, across the river.
     struct Frame { DVec3 lip; Vector3 up, down, across; float width, drop, pool; }; // pool: the plunge pool's radius (m; 0 none)
     Frame FrameOf(const PlanetField& pf, const RiverNetwork::Fall& f) {
@@ -530,7 +475,7 @@ namespace {
                 const fallstrands::GroundAt ground = // (#6014) as the surface's (s0surface::Pass)
                     s0surface::DrawnGround(spot, std::dynamic_pointer_cast<const PlanetField>(p->field), p->edits);
                 s0Sheets = fallstrands::Build(*spot.snap, spot.groundUm ? *spot.groundUm : none, s0Landed, nullptr, &ground);
-                const auto streaks = TrickleSheets(*spot.snap, spot.groundUm ? *spot.groundUm : none);
+                const auto streaks = fallstrands::TrickleSheets(*spot.snap, spot.groundUm ? *spot.groundUm : none);
                 s0Sheets.insert(s0Sheets.end(), streaks.begin(), streaks.end());
                 RebuildS0Falls(spot, s0Sheets);
             }
