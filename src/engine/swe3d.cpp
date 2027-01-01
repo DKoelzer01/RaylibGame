@@ -1096,6 +1096,8 @@ void Cells::passDonor(int j) {
 // the fill whose pressure equals the highest total head pushing on the cell, H + v^2 / 2g of a neighbour with water (v
 // toward the cell; a port: the 2D surface and velocity). A falling cell has no pressure: it is never overfilled.
 void Cells::passRoom(int j) {
+    // (#6504 scenes, diag) RAYLIBGAME_6504_NORECV=1: nothing is cut, so the sweeps solver is staging's (no receiver rule). Default: on.
+    static const bool noRecv = [] { const char* e = std::getenv("RAYLIBGAME_6504_NORECV"); return e && e[0] == '1'; }();
     const int nx = cfg.nx, ny = cfg.ny, nz = cfg.nz;
     const int64_t K = cfg.slotK;
     int cut = 0;
@@ -1104,7 +1106,7 @@ void Cells::passRoom(int j) {
         for (int i = 0; i < nx; ++i) {
             const size_t c = idx(i, j, k);
             qDen[c] = 0;
-            if (sol[c]) continue;
+            if (noRecv || sol[c]) continue;
             const int64_t t[6] = { tx[fxi(i, j, k)], -(int64_t)tx[fxi(i + 1, j, k)], ty[fyi(i, j, k)],
                                    -(int64_t)ty[fyi(i, j + 1, k)], tz[fzi(i, j, k)], -(int64_t)tz[fzi(i, j, k + 1)] }; // + in
             int64_t in = 0, out = 0;
