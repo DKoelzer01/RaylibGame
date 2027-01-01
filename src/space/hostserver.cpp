@@ -4819,7 +4819,18 @@ bool Host_Start(uint16_t port, std::string& status) {
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data, int64_t fresh) { // (#1102: an amount)
         auto rit = remotes.find(to);
         if (rit == remotes.end() || count <= 0) return;
-        if (!data.empty()) { rit->second.inventory.addInstance(item, data, heat); return; } // (#1446) one item with its record: the journal tells its client
+        if (!data.empty()) { // (#1446) one item with its record: the journal tells its client
+            if (rit->second.inventory.addInstance(item, data, heat) < 0) { // a full inventory: drop it at their feet, not lose it
+                uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+                Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr;
+                if (body) {
+                    std::string who;
+                    for (const Session& s : sessions) if (s.id == to) who = s.name;
+                    Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who);
+                }
+            }
+            return;
+        }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
         rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
