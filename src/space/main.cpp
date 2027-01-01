@@ -15735,7 +15735,10 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
+                    // (#5668) Diagnostic only: first-true elapsed s (-1.0 = never) per enter-world term, reset per screen.
+                    static double f9FirstPreparingDone = -1.0, f9FirstIdle = -1.0, f9FirstMinWait = -1.0, f9FirstPreloadDone = -1.0, f9FirstLod0 = -1.0, f9FirstR100 = -1.0, f9FirstR500 = -1.0, f9FirstR2000 = -1.0;
+                    static bool firstScreenSeen = false; // never reset: first screen is entry, later screens f9
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); f9FirstPreparingDone = f9FirstIdle = f9FirstMinWait = f9FirstPreloadDone = f9FirstLod0 = f9FirstR100 = f9FirstR500 = f9FirstR2000 = -1.0; }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -15760,6 +15763,18 @@ int main(int argc, char** argv)
                     // frames to queue the new place and has built it (where it is built already: at once).
                     ++loadFrames;
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
+                    { // (#5668) Sample each enter-world term once per loading frame; first true wins.
+                        const double f9Now = GetTime() - loadStart;
+                        if (f9FirstPreparingDone < 0.0 && !preparing) f9FirstPreparingDone = f9Now;
+                        if (f9FirstIdle < 0.0 && WorldIdle()) f9FirstIdle = f9Now;
+                        if (f9FirstMinWait < 0.0 && (spawnLoad ? loadFrames >= 3 : f9Now > 0.5)) f9FirstMinWait = f9Now;
+                        if (f9FirstPreloadDone < 0.0 && !SpawnPreloadPending()) f9FirstPreloadDone = f9Now;
+                        if (f9FirstLod0 < 0.0 && GetWorldStats().lodUncovered == 0) f9FirstLod0 = f9Now;
+                        int f9Ready = 0, f9Total = 0;
+                        if (f9FirstR100 < 0.0) { World_DiagReadyWithin(world, 100.0f, f9Ready, f9Total); if (f9Total > 0 && f9Ready == f9Total) f9FirstR100 = f9Now; }
+                        if (f9FirstR500 < 0.0) { World_DiagReadyWithin(world, 500.0f, f9Ready, f9Total); if (f9Total > 0 && f9Ready == f9Total) f9FirstR500 = f9Now; }
+                        if (f9FirstR2000 < 0.0) { World_DiagReadyWithin(world, 2000.0f, f9Ready, f9Total); if (f9Total > 0 && f9Ready == f9Total) f9FirstR2000 = f9Now; }
+                    }
                     const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
                     if (built) barClosing = true; // fill to the end first (a few frames), then close
                     // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
@@ -15799,6 +15814,19 @@ int main(int argc, char** argv)
 #ifdef RAYLIBGAME_O1_BUILD
                             printf("[Load] (timings not valid: -O1 build)\n");
 #endif
+                        }
+                        { // (#5668) Diagnostic only: where each enter-world term first became true, and measured phases/counts.
+                            const char* kind = firstScreenSeen ? "f9" : "entry"; firstScreenSeen = true;
+                            const F9Diag& f9 = LastF9Diag(); const LoadPhases& ph = LastLoadPhases();
+                            auto msOrNA = [](const F9Diag& d, double v) -> std::string { return d.valid && v >= 0.0 ? TextFormat("%.0fms", v) : std::string("n/a"); };
+                            auto countOrNA = [&f9](int v) -> std::string { return f9.valid ? std::to_string(v) : std::string("n/a"); };
+                            printf("F9WHERE kind=%s screen=%.2fs\n", kind, GetTime() - loadStart);
+                            printf("F9WHERE kind=%s phases: unload=%s regen=%.0fms regions=%.0fms plots=%.0fms fluid=%.0fms plants=%s loadTotal=%s\n",
+                                   kind, msOrNA(f9, f9.unloadMs).c_str(), ph.regenMs, ph.regionsMs, ph.plotsMs, ph.fluidMs, msOrNA(f9, f9.plantsMs).c_str(), msOrNA(f9, f9.loadTotalMs).c_str());
+                            printf("F9WHERE kind=%s counts: nodesBeforeUnload=%s requestsBeforeUnload=%s edits=%s plantRecords=%s bakesBefore=%s bakesAfter=%s\n",
+                                   kind, countOrNA(f9.nodesBeforeUnload).c_str(), countOrNA(f9.requestsBeforeUnload).c_str(), countOrNA(f9.edits).c_str(), countOrNA(f9.plantRecords).c_str(), countOrNA(f9.bakesBefore).c_str(), countOrNA(f9.bakesAfter).c_str());
+                            printf("F9WHERE kind=%s terms: preparingDone=%.2fs idle=%.2fs minWait=%.2fs preloadDone=%.2fs lodUncovered0=%.2fs r100=%.2fs r500=%.2fs r2000=%.2fs\n",
+                                   kind, f9FirstPreparingDone, f9FirstIdle, f9FirstMinWait, f9FirstPreloadDone, f9FirstLod0, f9FirstR100, f9FirstR500, f9FirstR2000);
                         }
                         loading = false; spawnLoad = false; entryLoad = false;
                     }
