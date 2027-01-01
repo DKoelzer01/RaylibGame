@@ -1,5 +1,5 @@
 // (#6504 time3) DIAG, never merged: the mine dig of diag/s0-6504-gate with nothing else in it, the same file on a plain
-// staging build and on the solver branch. The dig is at window tick RAYLIBGAME_6504_DIGAT (default 1700), so runs of
+// staging build and on the solver branch. The dig is at window tick RAYLIBGAME_6504_DIGAT (default 900), the sealed rooms at window tick 600, so runs of
 // different builds dig at the same tick. Prints come from s0world.cpp (D6504X per tick, D6504U with D6504_HASH=1).
 #include "scenario.h"
 #include "s0sites.h"
@@ -118,7 +118,7 @@ SCENARIO("diag/s0-6504-hash") {
         if (c.frame < 2) g.t0 = c.t;
         const s0world::World* w = s0world::Active();
         c.waitingFor("the window");
-        if (!w || !w->view().now || c.t - g.t0 < 15.0 || !WorldIdle()) return false;
+        if (!w || !w->view().now || c.t - g.t0 < 15.0 || !WorldIdle() || WindowTick() < 600) return false; // the rooms at a fixed tick too
         s0world::Wait();
         const PlanetField& f = *c.field;
         g.reg = s0source::FitRegion(f, w->view().anchor.up, s0world::kPlanetRegion, s0world::kPlanetRegion);
@@ -137,7 +137,7 @@ SCENARIO("diag/s0-6504-hash") {
     s.step("sealed", 900.0, [](ScenarioCtx& c) {
         LookAtHole(c);
         const char* e = std::getenv("RAYLIBGAME_6504_DIGAT");
-        const long long at = e ? std::atoll(e) : 1700, now = WindowTick();
+        const long long at = e ? std::atoll(e) : 900, now = WindowTick();
         const s0world::World* w = s0world::Active();
         c.waitingFor("the dig tick");
         if (Tick() - g.mark0 < 200 || now < at || w->waitingBlocks() > 0) return false;
