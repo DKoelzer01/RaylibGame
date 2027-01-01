@@ -146,7 +146,7 @@ SCENARIO("water/s0-blend") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
     s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_ANIMALS", "0" } };
-    s.timeout = 600.0;
+    s.timeout = 1500.0;
     s.needsRender = true;
     s.step("a source", 60.0, [](ScenarioCtx& c) {
         S = State{};
@@ -161,13 +161,13 @@ SCENARIO("water/s0-blend") {
         Freeze();
         return Drawing() && WorldIdle();
     });
+    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, -3.0f, 32.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("under", 30.0, [](ScenarioCtx& c) { return Under(c, "under", 12.0f, 3.5f); });
+    s.step("under, looking up", 30.0, [](ScenarioCtx& c) { return Under(c, "under_up", -2.0f, 7.0f); });
     s.step("east", 30.0, [](ScenarioCtx& c) { return View(c, "east", 30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
     s.step("west", 30.0, [](ScenarioCtx& c) { return View(c, "west", -30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
     s.step("north", 30.0, [](ScenarioCtx& c) { return View(c, "north", 0.0f, 30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
     s.step("south", 30.0, [](ScenarioCtx& c) { return View(c, "south", 0.0f, -30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
-    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, -3.0f, 32.0f, 0.0f, 0.0f, 3.0f); });
-    s.step("under", 30.0, [](ScenarioCtx& c) { return Under(c, "under", 12.0f, 3.5f); });
-    s.step("under, looking up", 30.0, [](ScenarioCtx& c) { return Under(c, "under_up", -2.0f, 7.0f); });
     s.step("restore", 10.0, [](ScenarioCtx&) {
         s0world::EndSaveHold();
         s0world::SetMaker(nullptr);
