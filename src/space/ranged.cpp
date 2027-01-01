@@ -1,6 +1,8 @@
 // The player's ranged weapons (#1221): see ranged.h.
 #include "ranged.h"
 
+#include "creatures.h"
+#include "simclock.h"
 #include "animals.h"
 #include "audio.h"
 #include "playercues.h"
@@ -243,6 +245,8 @@ int Ranged_RemoteHits() { return gRemoteHits; }
 uint32_t Ranged_Spawn(const ProjSpawn& s) {
     Listen();
     const uint32_t id = Projectiles_Spawn(s);
+    if (const Launcher* l = Launcher_ForItem(s.launcher); l && (l->cls == LauncherClass::Firearm || l->cls == LauncherClass::Energy))
+        Noise_Emit(s.body, s.pos.toFloat(), NoiseTune::kShot, SimTime(), kPlayerSource | s.owner); // (#3690) gunfire and energy fire scare the cave
     Animals_FxShot(id, s.body, s.pos, s.vel, s.kind, s.owner); // (a host's clients fly it too)
     return id;
 }

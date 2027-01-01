@@ -61,6 +61,7 @@ bool Animals_Clinging(int index);  // (#1224 tests) on a cave ceiling
 Vector3 Animals_ClingFloor(int index); // (#1224 tests) the floor under where it hangs (where it climbed from)
 int Animals_LurkerDrops();         // (#1224 tests) ceiling drops that landed on a player
 double Animals_Clock();            // (#1224 tests) the animals' sim clock (noise events are stamped with it)
+float Animals_MenaceLevel(uint32_t session, double now); // (#3690 tests) the menace level for a session, with decay; 0.0f if unseen
 // (#1225) Torches creatures carry (lights for the frame, after Events_AddLights); thrown projectiles and thefts (tests).
 void Animals_AddLights(Scene& world);
 // (#1343, #1364) Creature shots and events for clients: the host takes what happened since its last call; a client applies a

@@ -36,6 +36,14 @@ TEST(Menace, NoiseRaisesAndQuietLowers) {
     EXPECT_FLOAT_EQ(Menace_Level(m, 100.0), 0.0f);
 }
 
+TEST(Menace, NewLoudnessValuesArePinned) {
+    EXPECT_FLOAT_EQ(NoiseTune::kShot, 3.0f);
+    EXPECT_FLOAT_EQ(NoiseTune::kExplosion, 4.0f);
+    Menace m;
+    Menace_Noise(m, NoiseTune::kShot, 10.0);
+    EXPECT_FLOAT_EQ(Menace_Level(m, 10.0), 15.0f);
+}
+
 TEST(Menace, NoisesCloseTogetherCountOnce) {
     Menace m;
     Menace_Noise(m, 1.0f, 10.0);
