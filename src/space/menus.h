@@ -148,6 +148,8 @@ bool Menu_IsWorldSave(const std::string& path);
 void Menu_MultiplayerFailed(bool host, const std::string& why);
 void Menu_RememberServer(const std::string& address); // a server joined: first in the recent list
 void MpRecent_Add(std::vector<std::string>& recent, const std::string& address); // put address newest-first, no duplicates, at most 5; an empty address is ignored.
+// A recent address's button label, shortened with "..." to fit maxWidth (measured at fontSize); the full address is kept for the click.
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int));
 // Tests (--test-mp-menu): open a multiplayer page (0 the Multiplayer page, 1 Join, 2 Host).
 void Menu_TestMultiplayer(int page);
 // (#2238) One frame of keys for a menu text field (name, address, password, port): what was typed, and the shortcuts.

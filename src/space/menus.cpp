@@ -1153,13 +1153,18 @@ namespace {
             const Rectangle rr = row(i++);
             const int fs = (int)(rr.height * 0.4f);
             DrawText("Recent", (int)rr.x, (int)(rr.y + (rr.height - fs) * 0.5f), fs, Fade(kText, 0.8f));
-            float x = rr.x + rr.width * 0.34f;
-            for (size_t k = 0; k < settings.mpRecent.size() && k < 5; ++k) {
+            const size_t shown = std::min(settings.mpRecent.size(), size_t{5});
+            const int lines = (int)((shown + 1) / 2); // 2 per line, up to 3 lines
+            const float gap = 8 * s;
+            const float bw = (rr.width * 0.66f - gap) * 0.5f;
+            for (size_t k = 0; k < shown; ++k) {
                 const std::string& a = settings.mpRecent[k];
-                const float bw = std::min(rr.width * 0.66f / (float)std::min(settings.mpRecent.size(), size_t{5}) - 8 * s, (float)MeasureText(a.c_str(), fs) + 24 * s);
-                if (Button({ x, rr.y + rr.height * 0.1f, bw, rr.height * 0.8f }, a.c_str())) settings.mpAddress = a;
-                x += bw + 8 * s;
+                const float x = rr.x + rr.width * 0.34f + (float)(k % 2) * (bw + gap);
+                const float y = rr.y + (float)(k / 2) * (rr.height + 14 * s);
+                const std::string label = MpRecent_Label(a, bw, fs, [](const char* t, int sz) { return MeasureText(t, sz); });
+                if (Button({ x, y + rr.height * 0.1f, bw, rr.height * 0.8f }, label.c_str())) settings.mpAddress = a; // full address, not the shortened label
             }
+            i += lines - 1; // Message and the Join/Back rows move below the grid
         }
         const Rectangle go = row(i + 1);
         Message(row(i).y + 8 * s);
@@ -1201,6 +1206,12 @@ void Menu_HostAnswer(bool host, MenuResult& r) {
     hostAsk = {};
 }
 void Menu_MultiplayerFailed(bool host, const std::string& why) { mainPage = host ? Page::Host : Page::Join; mpMessage = why; mpMessageBad = true; }
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int)) {
+    if (measure(address.c_str(), fontSize) <= maxWidth) return address;
+    std::string out = address;
+    while (!out.empty() && measure((out + "...").c_str(), fontSize) > maxWidth) out.pop_back();
+    return out + "...";
+}
 void MpRecent_Add(std::vector<std::string>& recent, const std::string& address) {
     if (address.empty()) return;
     recent.erase(std::remove(recent.begin(), recent.end(), address), recent.end());
@@ -1951,5 +1962,11 @@ TEST(Menus, RecentServersSettingsRoundTrip) {
     settings = saved; Settings_Save(); // leave a clean file
     fs::current_path(old);
     fs::remove_all(dir);
+}
+TEST(Menus, RecentLabelShortensWithDots) {
+    auto fake = [](const char* t, int) { return (int)strlen(t) * 10; }; // 10 px per byte
+    EXPECT_EQ(MpRecent_Label("a:1", 1000.0f, 20, fake), std::string("a:1"));
+    EXPECT_EQ(MpRecent_Label("192.168.100.200:27015", 120.0f, 20, fake), std::string("192.168.1..."));
+    EXPECT_EQ(MpRecent_Label("host.example.com:27015", 10.0f, 20, fake), std::string("..."));
 }
 #endif
