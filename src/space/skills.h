@@ -50,6 +50,7 @@ struct SkillState {
     // Anti-farming (not saved): ground this player filled (a cell key) and when, so filling a hole and digging it out again
     // pays little (digging on into the same spot, a hole going down, pays in full).
     std::unordered_map<uint64_t, double> filledCells;
+    std::map<int, int> machineRemovals; // (#3361) PartType cast to int -> unused removal credits for that type
 };
 
 // The tables (resources/data/skills.txt), loaded once. Tests may load their own text.
@@ -94,6 +95,9 @@ std::string Skills_RangedSkill(const std::string& itemId);
 // 0.1 of its XP in a cell this player filled within the last 10 minutes, else all of it.
 void Skills_NoteFill(SkillState& s, uint64_t cell, double now);
 double Skills_DigShare(const SkillState& s, uint64_t cell, double now);
+// (#3361) A removal earns a credit for that part type; the next place of the same type spends it and pays no XP.
+void Skills_NoteMachineRemoved(SkillState& s, int partType);
+bool Skills_MachinePlacePays(SkillState& s, int partType);
 // Death (Q2): loses `share` of the progress toward the next level in every skill, never a level.
 void Skills_OnDeath(SkillState& s, double share = 0.25);
 

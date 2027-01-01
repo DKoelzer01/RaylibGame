@@ -284,6 +284,15 @@ double Skills_DigShare(const SkillState& s, uint64_t cell, double now) {
     return it != s.filledCells.end() && now - it->second < kFillWindow ? 0.1 : 1.0;
 }
 
+void Skills_NoteMachineRemoved(SkillState& s, int partType) { s.machineRemovals[partType] += 1; }
+
+bool Skills_MachinePlacePays(SkillState& s, int partType) {
+    auto it = s.machineRemovals.find(partType);
+    if (it == s.machineRemovals.end() || it->second <= 0) return true;
+    if (--it->second == 0) s.machineRemovals.erase(it); // one credit per removal, spent
+    return false;
+}
+
 double Skills_TeamShare(double n, double distance) {
     static const double range = getenv("RAYLIBGAME_TEAM_XP_RANGE") ? atof(getenv("RAYLIBGAME_TEAM_XP_RANGE")) : -1.0;
     return n > 0.0 && distance <= (range >= 0.0 ? range : teamXpRange) ? n * kTeamXpShare : 0.0;
@@ -530,6 +539,7 @@ std::string Skills_SaveText(const SkillState& s) {
     for (const auto& [id, r] : s.ranks) if (r > 0) { snprintf(buf, sizeof(buf), "perk %s %d\n", id.c_str(), r); out += buf; }
     for (int l = 0; l < 2; ++l) for (const std::string& id : s.slotted[l]) { snprintf(buf, sizeof(buf), "keystone_slot %s %s\n", l == 0 ? "combat" : "work", id.c_str()); out += buf; }
     for (const auto& [fam, id] : s.abilityBind) if (!id.empty()) { snprintf(buf, sizeof(buf), "ability_bind %s %s\n", fam.c_str(), id.c_str()); out += buf; }
+    for (const auto& [partType, count] : s.machineRemovals) if (count > 0) { snprintf(buf, sizeof(buf), "machine_removed %d %d\n", partType, count); out += buf; }
     return out;
 }
 
@@ -560,6 +570,8 @@ bool Skills_LoadLine(SkillState& s, const char* line) {
     }
     char fam[64] = {};
     if (sscanf(line, "ability_bind %63s %95s", fam, id) == 2) { if (id[0]) s.abilityBind[fam] = id; else s.abilityBind.erase(fam); return true; }
+    int partType = 0, count = 0;
+    if (sscanf(line, "machine_removed %d %d", &partType, &count) == 2) { if (count > 0) s.machineRemovals[partType] = std::max(0, count); return true; }
     return false;
 }
 
@@ -662,6 +674,46 @@ TEST_F(SkillsTest, GroundYouFilledPaysLittleWhenDugOutAgain) {
     EXPECT_DOUBLE_EQ(Skills_DigShare(s, 42, 70.0), 0.1) << "ground you filled, dug out again within 10 minutes";
     EXPECT_DOUBLE_EQ(Skills_DigShare(s, 43, 70.0), 1.0) << "another cell";
     EXPECT_DOUBLE_EQ(Skills_DigShare(s, 42, 700.0), 1.0) << "after 10 minutes it is ground like any other";
+}
+
+TEST_F(SkillsTest, EngineeringPlaceRemovePaysOnce) {
+    ASSERT_TRUE(Skills_LoadText("skill engineering \"Engineering\"\nxp engineering machine_place 5\n"));
+    auto place = [](SkillState& s, int partType) {
+        if (!Skills_MachinePlacePays(s, partType)) return;
+        Skills_Event(s, "machine_place");
+    };
+    auto xpOf = [](const SkillState& s) { auto it = s.xp.find("engineering"); return it == s.xp.end() ? 0.0 : it->second; };
+    SkillState s;
+    double before = xpOf(s);
+    place(s, 7);
+    EXPECT_NEAR(xpOf(s) - before, 5.0 * WorldLengthFactor(), 1e-9) << "first place of type 7 pays 5 XP";
+    Skills_NoteMachineRemoved(s, 7);
+    before = xpOf(s);
+    place(s, 7);
+    EXPECT_NEAR(xpOf(s) - before, 0.0, 1e-9) << "re-placing a removed type 7 pays 0";
+    before = xpOf(s);
+    place(s, 9);
+    EXPECT_NEAR(xpOf(s) - before, 5.0 * WorldLengthFactor(), 1e-9) << "a place of type 9 still pays 5";
+    Skills_NoteMachineRemoved(s, 7);
+    before = xpOf(s);
+    place(s, 7);
+    EXPECT_NEAR(xpOf(s) - before, 0.0, 1e-9) << "a second removal of type 7 pays 0 again";
+    before = xpOf(s);
+    place(s, 7);
+    EXPECT_NEAR(xpOf(s) - before, 5.0 * WorldLengthFactor(), 1e-9) << "one credit used per removal";
+    SkillState credit;
+    Skills_NoteMachineRemoved(credit, 7);
+    SkillState loaded;
+    std::istringstream in(Skills_SaveText(credit));
+    std::string line;
+    while (std::getline(in, line)) EXPECT_TRUE(Skills_LoadLine(loaded, line.c_str()));
+    before = xpOf(loaded);
+    place(loaded, 7);
+    EXPECT_NEAR(xpOf(loaded) - before, 0.0, 1e-9) << "the saved credit survives the round trip";
+    before = xpOf(loaded);
+    place(loaded, 7);
+    EXPECT_NEAR(xpOf(loaded) - before, 5.0 * WorldLengthFactor(), 1e-9);
+    ASSERT_TRUE(Skills_LoadText(kTestSkills));
 }
 
 TEST_F(SkillsTest, DeathCostsProgressNeverALevel) {
