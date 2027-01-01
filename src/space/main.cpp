@@ -15512,7 +15512,11 @@ int main(int argc, char** argv)
             }
             if (gInGameLoadRequested && pendingMenu.action == MenuAction::None) { // (#5668) an in-game load (F9, debug menu): the same LoadGame path as the menu
                 gInGameLoadRequested = false;
-                pendingMenu.action = MenuAction::LoadGame; pendingMenu.path = WorldSavePath(); requestedLoad = true;
+                if (!InGameLoadAllowed(gNetRole)) { // (#6823) a joined client drops the load with a toast
+                    GameUI_Toast("Loading is not available while in multiplayer");
+                } else {
+                    pendingMenu.action = MenuAction::LoadGame; pendingMenu.path = WorldSavePath(); requestedLoad = true;
+                }
             }
             if (pendingMenu.action == MenuAction::None && gMenuRequest.action != MenuAction::None) { // (#2249) a scenario's click
                 pendingMenu = gMenuRequest; gMenuRequest = MenuResult{}; requestedLoad = true;
