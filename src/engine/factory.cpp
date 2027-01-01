@@ -2855,7 +2855,7 @@ void StepStorage(PlotSim& ps, int dt) {
         for (size_t ni = 0; ni < ps.storageNets.size(); ++ni) {
             if (ni >= ps.storageCtrl.size() || ps.storageCtrl[ni] < 0 || ps.storageCtrl[ni] >= (int)ps.machines.size()) continue;
             const Machine& ctrl = ps.machines[ps.storageCtrl[ni]];
-            if (ctrl.powerNet < 0 || ctrl.powerNet >= (int)ps.powerNets.size() || VoltsOf(ctrl) < ps.powerNets[ctrl.powerNet].voltage) continue;
+            if (ctrl.powerNet < 0 || ctrl.powerNet >= (int)ps.powerNets.size() || VoltsOf(ctrl) < ps.powerNets[ctrl.powerNet].voltage || ctrl.received <= 0) continue; // (#3815) unfuelled: no share this tick, move nothing
             StorageNetwork& net = ps.storageNets[ni];
             for (const auto& [ifaceNet, ifaceMi] : ps.storageIfaces) {
                 if (ifaceNet != (int)ni || ifaceMi < 0 || ifaceMi >= (int)ps.machines.size()) continue;
@@ -3051,6 +3051,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 } else if (def.power == Power::Battery) sources.push_back({ node, (long long)std::min(m.energy, kBatteryRate * dt) }), srcMachine.push_back(-1);
                 else if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) { sinks.push_back({ node, (long long)JobEu(m) * dt }); sinkMachine.push_back(mi); }
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) { sinks.push_back({ node, (long long)Rotation::kMotorEuPerTick * dt }); sinkMachine.push_back(mi); }
+                else if (m.type == PartType::StorageController && VoltsOf(m) >= net.voltage) { long long want = 0; for (size_t ni = 0; ni < ps.storageCtrl.size() && ni < ps.storageNets.size(); ++ni) if (ps.storageCtrl[ni] == mi) want += (long long)Storage_EuDraw(ps.storageNets[ni]) * dt; if (want > 0) { sinks.push_back({ node, want }); sinkMachine.push_back(mi); } } // (#3815) a real power sink, not just demand
                 else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) { sinks.push_back({ node, std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy) }); sinkMachine.push_back(mi); } // (#2072) a cache's lock on the cables
             }
             std::vector<int64_t> flowKey{ dt };
@@ -3131,7 +3132,14 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         for (int mi : net.machines) {
             Machine& m = ps.machines[mi];
             const MachineDef& def = Def(m.type);
-            if (PowerOf(m) == Power::Eu && JobEu(m) >= 0 && VoltsOf(m) >= net.voltage) {
+            if (m.type == PartType::StorageController && VoltsOf(m) >= net.voltage) { // (#3815) its share: sum over its networks
+                long long need = 0;
+                for (size_t ni = 0; ni < ps.storageCtrl.size() && ni < ps.storageNets.size(); ++ni)
+                    if (ps.storageCtrl[ni] == mi) need += (long long)Storage_EuDraw(ps.storageNets[ni]) * dt;
+                const long long cap = m.reach >= 0 ? std::min(need, m.reach) : need;
+                m.received = (int)(capped <= avail ? cap : cap * avail / std::max(1LL, capped));
+                if (m.received > 0) ps.stats.euUsed[(int)m.type].add(m.received);
+            } else if (PowerOf(m) == Power::Eu && JobEu(m) >= 0 && VoltsOf(m) >= net.voltage) {
                 const long long need = (long long)JobEu(m) * dt;
                 const long long cap = m.reach >= 0 ? std::min(need, m.reach) : need; // (#1620 C2b) what its cables bring it
                 m.received = (int)(capped <= avail ? cap : cap * avail / std::max(1LL, capped));
@@ -13130,5 +13138,31 @@ TEST(Factory, StorageInterfacePushPull) { // (#3815) chest -> interface -> netwo
     EXPECT_EQ(usource, 5);
     EXPECT_EQ(uinNet, 0);
     EXPECT_EQ(uinMac, 0);
+}
+TEST(Factory, StorageUnfuelledGeneratorMovesNothing) { // (#3815) cables + voltage but generator unfuelled: no share, nothing moves
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    MbReset();
+    LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+    const std::vector<PartType> types{ PartType::Chest, PartType::StorageInterface, PartType::StorageDrive,
+                                       PartType::StorageController, PartType::StorageInterface, PartType::Macerator, PartType::Generator };
+    for (size_t i = 0; i < types.size(); ++i) {
+        L.machines.push_back({ (int)i, types[i] });
+        L.machineCells.push_back({ { (int)i * 2, 0, 0 }, { (int)i * 2 + 1, 0, 0 } });
+        L.machineVariant.push_back("");
+    }
+    ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+    r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+    L.belts = { r };
+    for (int x = 6; x <= 13; ++x) L.cables.push_back({ x, 0, -1 });
+    ApplyLayout(L);
+    PlotSim& ps = *FindPlot(9, 7);
+    AddItems(ps.machines[0].in.data(), kChestSlots, stone, 5);
+    long long made = 0; int active = 0; // machine 6 NOT fuelled (no coal)
+    for (int t = 0; t < 20; ++t) TickPlot(ps, 1, made, active);
+    EXPECT_EQ(CountItems(ps.machines[0].in.data(), kChestSlots, stone), 5);
+    EXPECT_EQ(ps.storageNets.empty() ? 0 : Storage_Count(ps.storageNets[0], stone), 0);
+    EXPECT_EQ(CountItems(ps.machines[5].in.data(), kSlots, stone), 0);
+    MbReset();
 }
 #endif
