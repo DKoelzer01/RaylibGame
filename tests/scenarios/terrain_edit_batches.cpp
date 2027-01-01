@@ -75,8 +75,9 @@ SCENARIO("terrain/edit-batches") {
     s.step("same frame, fluid and player in both orders: one batch; a later player edit drops it", 60.0, [](ScenarioCtx& c) {
         if (!Settled(c)) return false;
         Dig(c, ground, 1.5f, EditCause::Fluid);
+        const uint64_t fluidId = Batches(c).empty() ? 0 : Batches(c)[0].id;
         Dig(c, ground, 1.5f, EditCause::Player);
-        if (!c.check("fluid then player: one batch", Batches(c).size() == 1)) return true;
+        if (!c.check("fluid then player: the same one batch", Batches(c).size() == 1 && Has(Batches(c), fluidId))) return true;
         World_AdvanceEditFrame();
         const uint64_t old = Batches(c)[0].id;
         Dig(c, ground, 1.5f, EditCause::Player);
