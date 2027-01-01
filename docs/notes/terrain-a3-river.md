@@ -623,3 +623,34 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 **Any line missed: stop, no second try.** Not looked at by a: the fringe, the edge where the attack ends, more than one place on the grid along it.
 
 **What I expect [I]:** along the grid as in 2D, 0.000 to 0.016 m. Turned, 0.015 to 0.022 m, nearly all of it rounding to 1/16 m (an even spread of that is 0.018). Memory about 460 MB. Time is the line most likely to be missed: the chute read 24 s per km without the cure on a loaded machine.
+
+### Read (01-01, both at 21fc229dd, each run once)
+**a: line 1 MISSED by one reading of nine, 0.034 m against 0.03. b: met. So c was not run, and nothing was tuned or tried again.** Changes 1 + 2 without 4 stay unread.
+
+| a. Ripple, m (line 0.03) | Today's rule | With the cure | An exact plane, only stored in 1/16 m |
+|---|---|---|---|
+| 0.25 along the grid, foot | 0.069 | 0.000 | 0.000 |
+| 0.75 along the grid, foot; dry slope | 0.064; 0.052 | 0.000; 0.000 | 0.000 |
+| 1.5 along the grid, foot; dry slope | 0.033; 0.009 | 0.000; 0.004 | 0.000 |
+| 0.25 turned 20 degrees, foot | 0.079 | 0.018 | 0.018 |
+| 0.75 turned 20 degrees, foot; dry slope | 0.061; 0.058 | 0.019; 0.025 | 0.019 |
+| 0.75 turned 30 degrees, foot; dry slope | 0.043; 0.051 | 0.021; **0.034** | 0.020 |
+
+- Line 0 met (today's rule over 0.03 at 0.25 and 0.75 everywhere). Line 2 met: same bytes in all twelve builds.
+- **My expectation was wrong there:** 0.015 to 0.022 m, and the dry slope gave 0.025 and 0.034.
+- **What is left** (from the stored output, no new run): with the rounding taken off, about 0.027 m at 30 degrees and 0.017 at 20 [E]. It is the same over the whole window and on both banks, so no edge of the cut. Strongest wave 0.98 m long and 0.025 m high: two cells, grain rather than ribs. 97 % of the columns lie within one storage step (1/16 m) of each other. Today's strongest wave there: 3.75 m long, 0.042 m high. Picture: `cure/slope-ripple.png`, upper row today, lower row the cure.
+- **Why the dry slope and not the foot: not found.**
+- The cut is shallower than asked on turned slopes, with both rules: 2.39 m of 2.81 at 30 degrees (today 2.32). Wear goes along the grid only.
+
+| b. Cost, load 46 to 66 | Gorge | Bend | Chute |
+|---|---|---|---|
+| Time, cure, s per km (line 20): **met** | 11.2 | 8.5 | 15.4 |
+| Time, today's rule, in turns | 12.5 | 7.9 | 16.5 |
+| Of it wear: cure; today | 0.6; 0.3 | 0.4; 0.2 | 0.2; 0.2 |
+| Process peak, cure (line 500): **met** | 359 MB | 265 MB | **467 MB** |
+| Arrays, cure (starting tops in them); today | 275; 297 MB | 181; 185 MB | 383 (401,136,384 bytes); 405 MB |
+
+- **The wear was never the dear part:** columns and filling take half to three quarters. Today's rule read 19.3, 11.1 and 24.4 s per km before; the look only where air can lie beside rock saved that. Its bricks are the same as in section 14 (2eebb4279329a8f9, b592393e022c2a1f, 6786d96a754905b9).
+- With the cure the sites were built for time and memory only. No line, picture or ripple was read on them.
+
+**Not shown:** anything about the sites' looks, the fringe, scree with the new tops, the edge where the attack ends, other positions of the grid. **The condition for the switch ON is not met.**
