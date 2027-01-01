@@ -528,6 +528,15 @@ namespace {
         return pick;
     }
 
+    // The PCM and voice length for the next play of a one-shot: the picked variant, or nullptr when there
+    // is no pool (the caller then uses d.pcm / d.seconds). Pure selection: no device, no allocation.
+    const std::vector<float>* PickVariantPcm(SoundDef& d, float& seconds) {
+        const int pick = PickVariant(d);
+        if (pick < 0) return nullptr;
+        seconds = d.variantSeconds[pick];
+        return &d.variants[pick];
+    }
+
     // The variant pool for one entry: the base PCM first (when given), then name_1, name_2, ... from
     // AudioFindVariants (audiomixer.cpp). Returns false, leaving both outputs untouched, when no numbered
     // file loads, so a name without numbered files keeps its single base sound.
@@ -827,11 +836,11 @@ namespace {
         if (sound < 0 || sound >= (int)table.size() || table[sound].missing) return;
         if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return; // out of earshot: no voice spent
         SoundDef& d = table[sound];
-        const int picked = PickVariant(d); // before mixer.play: the picked variant sets the voice length
-        const float len = picked >= 0 ? d.variantSeconds[picked] : d.seconds;
+        float len = d.seconds;
+        const std::vector<float>* variantPcm = PickVariantPcm(d, len); // before mixer.play: the pick sets the voice length
         const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, len);
         if (v < 0) return; // dropped: every voice holds a higher priority
-        StartVoice(v, sound, false, pitch, picked >= 0 ? &d.variants[picked] : nullptr);
+        StartVoice(v, sound, false, pitch, variantPcm);
         vs[v].emitter = -1;
         vs[v].positional = pos != nullptr;
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
@@ -846,8 +855,6 @@ namespace {
 // otherwise hides it from the rest of the file).
 namespace {
     bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
-    struct SoundDef;
-    int PickVariant(SoundDef& d);
 }
 
 namespace { bool forceQueries = false, failDevice = false; int inactiveCount = 0, deviceFailures = 0; }
