@@ -1,6 +1,6 @@
 # Plan A3: rock overhangs only where hard rock lies over soft rock at the river (#2516)
 
-Design page. Nothing here is built or run. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
+Design page. The rule is not built or run; sections 7 to 9 are counts from stored fields and the 12-31 state. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
 
 **The user's answer (A):** keep the rule, but only where hard rock lies over soft rock at the river. Banks of soft rock alone stay as the bake makes them. Small or missing overhangs at bends and chutes are accepted.
 
@@ -19,7 +19,7 @@ Marks: **[R]** read in code or in the run's logs, **[M]** measured, **[E]** work
 
 **Strength s.** s is 0 at every closed place. Inside an open stretch it rises in a straight line to 1 over the first 10 m of river from each end. Both attacks, the river's and the dry one, are multiplied by s after the cap, in 1/1024.
 - So where the soft bed thins out, dips under the water or rises over flood level, the overhang gets shallower over 10 m and ends. Nothing outside the open stretch is touched.
-- **The 10 m are a new number.** Reason: the river's width, fall and level are known every 10 m, no closer. 5 m (the wall step's fade) was tried on paper first and is too short: at full attack the first metre would already go back about 2.5 m [E]. With 10 m it is about 1.4 m [E].
+- **The 10 m are a new number** (the Planner: yes). Reason: the river's width, fall and level are known every 10 m, no closer. 5 m (the wall step's fade) was tried on paper first and is too short: at full attack the first metre would already go back about 2.5 m [E]. With 10 m it is about 1.4 m [E].
 
 **What opens, going by the 12-31 run.** Its "ledge" measure counts metres with harder rock on shale between water and flood. It skips some places, so these are low counts [M]:
 
@@ -46,7 +46,8 @@ The first does not reach 0.45 m in the scratch sum. That the second makes up the
 **Does the river still carry the same flow?**
 - The flow itself cannot change: it is the upstream area, 1 m3/s per km2, and the cut does not touch it [R].
 - **Whether the channel carries that flow at the drawn level was never checked, before the cut or after.** The still river's level is not worked out from the flow. It is the ground plus half of what weathering cut from the bed (`export.h`) [R]. Example, gorge metre 64: the cut picture shows about 4 m of water; the depth for that flow is 1.3 m [M, read off the picture].
-- At flood the channel is wider after the cut, so the flood stands lower, by roughly 0.4 m in the gorge [E]. The attack does not take that into account.
+- At flood the channel is wider after the cut, so the flood stands a little lower: 0.07 m in the gorge, 0.11 m at the bend, in the middle [M, section 8]. The attack does not take that into account.
+- The fault of the export is filed apart: #6809.
 
 | Line | Pass | How measured |
 |---|---|---|
@@ -66,7 +67,7 @@ The level also **rises downstream** in places [M]: bend, metre 0 to 20, from 140
 3. The worn floor ends at the level or up to 1/16 m over it, rounded up, so it is a dry bench at normal water.
 4. Water is drawn where the new ground lies under the level and is joined to the channel.
 
-At the bend this raises the water by up to 1.20 m at metre 0, at the gorge by up to 0.29 m [E, from the 10 m places inside the sites only]. It moves the band the river works on, so the results there will differ from 12-31.
+Inside the sites this raises the water by up to 1.20 m at the bend and 0.80 m in the gorge, not at all in the chute [M]. It moves the band the river works on, so the results there will differ from 12-31. **Over whole worlds it raises far more (section 9).**
 
 | Line | Pass | How measured |
 |---|---|---|
@@ -96,7 +97,7 @@ In the game, S0 works out a river's surface itself from bed and flow (`s0profile
 ## 4. The frayed upper edge of bare rock
 **Cause [R]:** it is the picture's paint. A point is green if its surface lies within 0.2 m of the old ground and is flatter than 44 degrees. Near the upper edge the loss fades through 0.2 m on ground stored in half-metre samples, so single samples fall on either side. That it also shows with one hardness fits this.
 
-**Change, in the picture only:** the loss is averaged over 2 m before it is compared with 0.2 m. What the game will draw there (soil, grass, rock) is not decided anywhere I found: open.
+**Change, in the picture only:** the loss is averaged over 2 m before it is compared with 0.2 m. The 0.25 m step line is read on the ground itself, not on the averaged loss. What the game will draw there (soil, grass, rock) is open (below).
 
 | Line | Pass | How measured |
 |---|---|---|
@@ -114,21 +115,91 @@ In the game, S0 works out a river's surface itself from bed and flow (`s0profile
 **Test of the line itself, before any new wear:** read on the stored bricks of 12-31 (`bend.bricks`), it must say MISSED on the bend's left bank, and "met" on the same bank before the cut. **If not, the line is dropped** and a person judges stripes from the low-sun pictures. The limit is not moved to make it fit.
 
 ## 6. Time
+The 3D work is done per region, in the background, before the player gets near, and gives the same bits in whatever order the regions are done. So the number that counts is seconds per km against how fast a player travels along a river: at 20 s per km one thread makes 50 m of river a second [E].
+
 **Line: 20 s per km of river worked, one thread, on a quiet machine** (load under 2 before the start, median of three runs, each site). 500 MB peak, as before.
 - From the busy machine on 12-31, no measurement: gorge 25.4, bend 22.2, chute 45.2 s per km [M, load about 90].
-- At 20 s, the old page's 1,300 to 2,700 km of gorge (its guess) would take 7 to 15 hours of one thread. So this has to be background work per region, or much faster.
+- Not measured. A whole world's gorges at once (the old page's guess of 1,300 to 2,700 km: 7 to 15 hours of one thread) is never needed.
 
 ## Lines kept from the old page
 One hardness, no floating pieces, same bytes over threads and tilings, 1.5 MB per km, seam at the rim 0.5 m, switch off = same bits, no discharge. The bend's ratio of outer to inner bank goes: its inner bank is no longer worked.
 
+## 7. Where the rule opens (counted 01-01, seed 42, no wear)
+Per metre and bank: a hard cell on a soft one, the hard cell one of the two uppermost of its column, their boundary between the stored water level and the upper limit [M]. A "gap" is closed bank between two open stretches.
+
+| Site, bank (m) | Flood: open, gaps | Flood + 1 m | Flood + 2 m |
+|---|---|---|---|
+| Gorge left (121) | 64, 0 | 87, 1 (16 m) | 91, 1 (16 m) |
+| Gorge right (121) | 121, 0 | 121, 0 | 121, 0 |
+| Bend left (141) | **0** | **0** | **0** |
+| Bend right (141) | 117, 1 (17 m) | 117, 1 (17 m) | 117, 1 (17 m) |
+| Chute left (71) | 2, 0 | 8, 0 | 10, 0 |
+| Chute right (71) | 4, 0 | 5, 0 | 5, 0 |
+
+- The bend's left bank stays closed in all three: its lowest contacts lie more than 4 m over the flood, or there is none.
+- The never-rising level of section 2 gives the same counts.
+- With the hard cell as the surface cell only, counts are up to 4 m lower; with the top four, the same as above.
+- The chute stays short: 10 m at most, which the 10 m fade never brings to full strength.
+
+**Recommendation: flood + 1 m.** From the rock:
+- Soft rock left above the flood hangs over the worn notch. By the code's own support rule it stands out only 0.6 m as 1 m of shale, 1.4 m as 1 m of weak sandstone or limestone [R]. Over a notch deeper than that it falls, and the hard bed above is the first that holds [I: not run].
+- The old bank steps back 1.0 to 1.4 m for each metre of height (35 to 45 degrees) [E]. Of a 3 to 4 m notch, a bed 1 m over the flood still overhangs most; 2 m over, much less is left.
+- Flood = 10 x bankfull is chosen, not measured. A switch exactly on it rests on that number.
+- The second metre adds little anyway: 4 m of the gorge's left bank, 2 m of the chute's.
+
+## 8. The new lines on the 12-31 state (rebuilt 01-01: export and brick hashes the same)
+| Line | Gorge | Bend | Chute | Says |
+|---|---|---|---|---|
+| Bricks beside places closed at flood + 1 m (left; right) | 69 of 318; 0 of 238 | 299 of 299; 25 of 245 | 278 of 322; 251 of 265 | what the rule has to remove |
+| Rock under the water, most (0.10 m) | 1.35 m | 1.19 m | 0.77 m | MISSED |
+| Room for the flow, metres outside 0.98 to 1.02 | 0 of 121 | 6 of 126 | 1 of 71 | 12-31's cut, level as stored |
+| Flow carried / area x 1 m3/s, middle | 4.3 | 1.4 | 79 | reported; same before and after |
+| Flood over the water, middle: before, after | 1.65, 1.58 m | 3.00, 2.89 m | -1.22, -1.22 m | reported; the rule takes 3.92, 4.99, 0.89 m |
+| Level rises downstream (never) | 15 of 120 m | 50 of 140 m | 0 of 70 m | MISSED, MISSED, met |
+| Water on the worn floor (0 m2) | 545 m2 | 300 m2 | 30 m2 | MISSED |
+| Upright water edge (0 m): before the cut, after | 18, 65 m | 98, 177 m | 97, 123 m | MISSED, also before |
+| Steps between wet neighbours: before, after | 1033, 1099 | 3956, 4018 | 1375, 1377 | MISSED, also before |
+| Jumps over 2 m, inside the site (left, right) | 13, 9 | 4, 15 | 5, 0 | MISSED; the chute's hard end shows |
+| Loose flecks per 10 m of edge: before the cut, as painted, averaged | 7.1, 2.1, 1.7 | 3.5, 1.4, 1.4 | 11.5, 5.7, 4.5 | MISSED, **unfit** |
+| Step at the edge, 95 % and most, as painted (0.25 m) | 0.26, 3.31 m | 0.44, 3.70 m | 0.21, 0.56 m | MISSED |
+| Stripes: 10 m stretches over 0.03 m, left; right | 9 of 10; 11 of 12 | 14 of 14; 10 of 11 | 3 of 7; 2 of 5 | MISSED |
+
+- **Stripes: the line passes its own test.** On the bend's left bank it says MISSED after the cut (0.105 m middle) and met on the same ground before it (0.013 m at most). It also says MISSED on every cut bank, up to 0.58 m in the gorge; it may read the notch's own shape as a stripe [I].
+- **Flecks: the line is unfit as written.** It is missed on untouched ground, where the paint's 44 degrees alone makes the flecks.
+- **Step at the edge:** the "most" figures are probably real walls and roof lips at the edge [I], which the line does not set apart.
+- Level: the water lines take each column's own stored level; the cross-section, rise and jump lines take the highest within 6 m across.
+- **Not measurable without the new rule's run:** the closed-bank line itself, the gorge's overhang line with the fade, rock under the water after its change, the water lines after the export's change, jumps, flecks, steps and stripes after the new cut. **Not measured:** 20 s per km.
+
+## 9. One never-rising level over whole worlds (all still rivers of 1 km2 or more)
+Raised by more than 0.10 m [M]. "Across" = the highest stored level within 6 m across the river, as the prototype reads it; it takes in bank ground, which makes its worst values too large. "Lowest" = the stored level at the lowest ground there. "Bed" = that ground alone.
+
+| Seed, reading | Length raised | Median | 95 % | Worst | More dry land under water |
+|---|---|---|---|---|---|
+| 42 across | 85 of 337 km (25 %) | 0.66 m | 3.9 m | 28 m | 72 ha |
+| 42 lowest | 75 of 324 km (23 %) | 0.73 m | 3.2 m | 17 m | 54 ha |
+| 42 bed | 132 of 400 km (33 %) | 0.95 m | 3.1 m | 20 m | - |
+| 7 across | 69 of 237 km (29 %) | 0.64 m | 4.9 m | 24 m | 96 ha |
+| 7 lowest | 67 of 227 km (29 %) | 0.67 m | 3.3 m | 18 m | 78 ha |
+| 7 bed | 132 of 331 km (40 %) | 0.92 m | 4.3 m | 18 m | - |
+| 1234 across | 34 of 141 km (24 %) | 0.41 m | 1.7 m | 12 m | 23 ha |
+| 1234 lowest | 34 of 135 km (25 %) | 0.49 m | 1.9 m | 3.5 m | 21 ha |
+| 1234 bed | 66 of 179 km (37 %) | 0.71 m | 2.5 m | 12 m | - |
+
+- **Far over the Planner's measure** (a few per cent of length, worst under about 2 m). The cause is in the ground: the bed alone rises on a third or more of the length. So the bed's bumps are looked at first, before one level is built. Which layer makes them (course, fine erosion, weathering) was not looked at.
+- It is not a few big sills: on each seed the 10 places that hold most hold 3 to 8 km of the 34 to 85.
+- Dry land: a still level per place, followed 100 m from the channel; up to 0.2 % of the land.
+- 38 to 94 km of river per world have no stored water at all (#6809).
+
 ## Order of work
-1. Measures only: the new lines, read on the 12-31 state. Lines 2, 3 and 4 must also say MISSED where its pictures show the fault; one that does not is reported as unfit. The chute's end is not in the stored bricks (they hold the site's own metres only), so that state is built again and its hash compared.
-2. Count open places and gaps from the stored ground. No wear.
+1. Done 01-01: the new lines on the 12-31 state (section 8), the open places and gaps (section 7), the level count (section 9).
+2. The bumps in the bed (section 9), and the Planner's word on the upper limit.
 3. The changes above, then **one** run of the three sites with the same views, after the Planner's word. Then stop.
 
 ## Open
 - Why the bed moved 0.45 m and not 0.31 m (point 1).
-- The still river's level does not come from its flow. That is a fault of the export, not of A3.
+- What the game draws at the upper edge of bare rock. Averaging in the pictures is fine as long as the 0.25 m step line is read on the ground itself.
+- What makes the bed rise downstream (section 9).
+- The still river's level does not come from its flow. That is a fault of the export, not of A3: #6809.
 - The gorge's drop of 1.9 m between metre 70 and 80: a real sill, or another product of that level.
 - Valleys of soft rock alone are left as the bake makes them. The even steps the wall step gives there are avoided, not cured, and may still show in soft beds above a hard one.
 - Inside tight bends neighbouring columns can belong to places far apart, so s can jump there.
