@@ -8,7 +8,7 @@ sources: [src/engine/fallstrands.h:TrialOn, src/space/waterfalls.cpp:BakeTrialTi
 paths: [src/space/waterfalls.cpp, resources/waterfall.fs, resources/waterfall.vs, src/engine/fallstrands.h, src/engine/s0surface.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-31 f5da35a39 coordinator-17
+verified: 2026-12-31 bb349e693 coordinator-17
 status: draft
 ---
 **Name:** `RAYLIBGAME_FALL_TRIAL`, read once by `fallstrands::TrialOn()`. **Default: off**; only a value starting with `1`
@@ -28,7 +28,10 @@ dotted dark line. Alpha writes are held from then to the translucent pass (`Scen
 things drawn after the falls keep theirs. The lip's path is rounded
 as water leaving at 2.2 m/s (`kTrialLipMps`). Towards a side the clear water thins out in ragged threads. The S0 water
 tiles are not stencil-claimed against each other (`s0surface.cpp` `Pass::draw`): claimed, the pool drawn first took the
-lip water's pixels and from above the sheet and the pool showed there as a panel with ruled edges. **Off:** today's sheet.
+lip water's pixels and from above the sheet and the pool showed there as a panel with ruled edges. A diagonal lip drops
+over two faces of each column: the one-column sheets beside a trial sheet are marked `Sheet::covered` and are not drawn,
+nor is water under them (`fallstrands.cpp` `Build`). The river's run past the lip comes up from nothing over
+`kTrialApronEndColumns` (2) from a sheet's side: at full width it stood out as a tongue. **Off:** today's sheet.
 
 **Tests that set it:** `world/s0-window-falls` sets `fallstrands::gTrialForce` for one off/on pair at the real fall and
 counts changed pixels, and white and dark ones in the middle of the sheet; its other steps run with the switch as the environment has it.
