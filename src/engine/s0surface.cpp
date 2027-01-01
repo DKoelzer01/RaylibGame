@@ -571,7 +571,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 const size_t o = col[m];
                 const bool mine = label[m] == l;
                 bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) && !s.cutAt((int)(o % nx), (int)(o / nx)) &&
-                           std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z;
+                           std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z && s.col[o].bedM <= v.z;
                 for (int w = 0; run && w < 4; ++w)
                     if (label[w] == l && lipBetween(o, col[w])) run = false;
                 if (!mine && !run) continue;
@@ -2023,6 +2023,29 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+TEST(S0Surface, ShaftCornersStayAtWaterLevel) {
+    // (#6471) A 3 x 3 wet block in a dry ring of high columns, ground as Site::groundUm reports it for a 1.5 m box carve:
+    // the ring's solver bed stays 3 m, but the dug spans' top is the carve floor, 1 m, below the 2 m water. A wall
+    // column is not open ground, so every wet column's four corners stay at the water level.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 3.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    const std::vector<int64_t> ground(25, 1000000);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i)
+            EXPECT_EQ(m.drawn[j * 5 + i] != 0, i >= 1 && i <= 3 && j >= 1 && j <= 3) << i << "," << j;
+    int corners = 0;
+    for (const s0surface::Vertex& v : m.verts) {
+        if (v.x < 0.99f || v.x > 4.01f || v.y < 0.99f || v.y > 4.01f) continue;
+        ++corners;
+        EXPECT_NEAR(v.z, 2.0f, 0.01f) << "corner at " << v.x << "," << v.y;
+    }
+    EXPECT_GT(corners, 0);
 }
 
 // (#6427) a cellar under an 8 x 8 roof at 4 m, its floor at 1 m, under columns 2..5 both ways
