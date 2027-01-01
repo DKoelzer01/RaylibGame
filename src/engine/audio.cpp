@@ -897,10 +897,6 @@ namespace {
             float pitch = mixer.voice(v).pitch;
             if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
             ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch, OwnSpatial(v), hrtfPick.weight(v));
-            // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
-            if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
-                if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
-                    Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
         }
         // The next frame starts here: a sound played before the next update casts from a full budget, and that update's
         // refreshes get what is left.
@@ -928,6 +924,15 @@ namespace {
 
     bool V2Ready() { return ready && Audio_V2(); }
     bool CaptionsReady() { return Audio_V2() && (ready || captionOnly); }
+    // (#1244) A playing loop keeps its caption up (it has no start to report), decided by distance alone: not by whether
+    // a voice was won, the buses or the master, so a loop still captions without a device. Not when nearly silent.
+    void CaptionEmitters() {
+        for (int e = 0; e < AudioEmitters::kMax; ++e) {
+            const AudioEmitters::Emitter* em = emitters.get(e);
+            if (em && em->playing && em->volume * em->spatial.gain > 0.02f && em->sound >= 0 && em->sound < (int)table.size())
+                Subtitles_OnSound(table[em->sound].name, em->positional ? &em->pos : nullptr, listener);
+        }
+    }
 }
 
 // (#1003) The procedural dispatch, opened up so Audio_HasProcedural can ask it (the anonymous namespace above
@@ -1066,6 +1071,18 @@ void Audio_Shutdown() {
 }
 
 void Audio_Update() {
+    if (captionOnly) { // no device: resolve places and caption by distance alone; no mixer, voices, occlusion or Steam Audio
+        for (int e = 0; e < AudioEmitters::kMax; ++e) {
+            AudioEmitters::Emitter* em = emitters.get(e);
+            if (!em) continue;
+            DVec3 pg, vg;
+            if (emFramed[e]) { if (Frames_ToGlobal(emFrame[e], pg, vg)) em->pos = pg; }
+            else if (emAnchor[e].body) em->pos = Audio_AnchorPos(emAnchor[e], em->pos);
+            em->spatial = em->positional ? Audio_Spatialize(listener, em->pos, em->att) : Audio_Spatialize2D(listener);
+        }
+        CaptionEmitters();
+        return;
+    }
     if (!V2Ready()) return;
     PROFILE_SCOPE("audio:update");
     const double now = GetTime();
@@ -1098,6 +1115,7 @@ void Audio_Update() {
     }
     actions.clear();
     emitters.update(mixer, listener, now, dt, actions);
+    CaptionEmitters();
     for (const AudioEmitters::Action& a : actions) {
         if (a.kind == AudioEmitters::Action::Stop) { if (vs[a.voice].emitter == a.emitter) StopVoiceRaw(a.voice); }
         else if (const AudioEmitters::Emitter* em = emitters.get(a.emitter)) {
@@ -1230,25 +1248,25 @@ void Audio_PlaySoundAt(int sound, const DVec3& posGlobal, AudioBus bus, AudioPri
 }
 
 int Audio_EmitterCreate(int sound, AudioBus bus, AudioPriority priority, const AudioAttenuation& att, bool positional) {
-    if (!V2Ready() || sound < 0 || sound >= (int)table.size() || table[sound].missing) return -1;
+    if (!CaptionsReady() || sound < 0 || sound >= (int)table.size() || table[sound].missing) return -1;
     const int e = emitters.create(sound, bus, priority, att, positional && !table[sound].stream); // streams play centred
     if (e >= 0) { emFramed[e] = false; emAnchor[e] = {}; }
     return e;
 }
 
 void Audio_EmitterDestroy(int e) {
-    if (!V2Ready() || e < 0) return;
+    if (!CaptionsReady() || e < 0) return;
     const int v = emitters.destroy(mixer, e);
     if (v >= 0 && vs[v].emitter == e) StopVoiceRaw(v);
     if (e < AudioEmitters::kMax) { emFramed[e] = false; emAnchor[e] = {}; }
 }
 
 void Audio_EmitterSetPosition(int e, const DVec3& posGlobal) {
-    if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) { em->pos = posGlobal; emFramed[e] = false; emAnchor[e] = Audio_AnchorOf(posGlobal); }
+    if (AudioEmitters::Emitter* em = CaptionsReady() ? emitters.get(e) : nullptr) { em->pos = posGlobal; emFramed[e] = false; emAnchor[e] = Audio_AnchorOf(posGlobal); }
 }
 
 void Audio_EmitterSetFrame(int e, const FramePos& p) {
-    if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) {
+    if (AudioEmitters::Emitter* em = CaptionsReady() ? emitters.get(e) : nullptr) {
         emFrame[e] = p;
         emFramed[e] = true;
         DVec3 pg, vg;
@@ -1257,15 +1275,15 @@ void Audio_EmitterSetFrame(int e, const FramePos& p) {
 }
 
 void Audio_EmitterSetPlaying(int e, bool playing) {
-    if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) em->playing = playing;
+    if (AudioEmitters::Emitter* em = CaptionsReady() ? emitters.get(e) : nullptr) em->playing = playing;
 }
 
 void Audio_EmitterSetVolume(int e, float volume) {
-    if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) em->volume = std::clamp(volume, 0.0f, 4.0f);
+    if (AudioEmitters::Emitter* em = CaptionsReady() ? emitters.get(e) : nullptr) em->volume = std::clamp(volume, 0.0f, 4.0f);
 }
 
 void Audio_EmitterSetPitch(int e, float pitch) {
-    if (AudioEmitters::Emitter* em = V2Ready() ? emitters.get(e) : nullptr) em->pitch = std::clamp(pitch, 0.05f, 8.0f);
+    if (AudioEmitters::Emitter* em = CaptionsReady() ? emitters.get(e) : nullptr) em->pitch = std::clamp(pitch, 0.05f, 8.0f);
 }
 
 void Audio_EmitterStats(int& count, int& voiced) {
@@ -1717,7 +1735,9 @@ TEST(AudioNoDevice, InitFailureLeavesEverythingOff) {
     EXPECT_FALSE(ready);
     EXPECT_FALSE(Audio_Active());
     EXPECT_GE(Audio_Sound("water"), 0);
-    EXPECT_EQ(-1, Audio_EmitterCreate(0, AudioBus::Ambience, AudioPriority::Low));
+    const int ec = Audio_EmitterCreate(0, AudioBus::Ambience, AudioPriority::Low);
+    EXPECT_GE(ec, 0);
+    if (ec >= 0) Audio_EmitterDestroy(ec);
     EXPECT_EQ(-1, Audio_PcmSourceCreate(AudioBus::Effects, AudioPriority::Normal));
     Audio_Play(Sfx::Dig);
     Audio_PlayAt(Sfx::Build, DVec3{});
@@ -1729,6 +1749,22 @@ TEST(AudioNoDevice, InitFailureLeavesEverythingOff) {
     Audio_Shutdown();
     EXPECT_EQ(0, Audio_Stats().active);
     EXPECT_STREQ(Audio_V2() ? "off (no audio device)" : "off (the old engine)", Audio_SpatialBackend());
+}
+
+TEST(AudioNoDevice, LoopCaptionWithoutDeviceAndWithoutVoice) {
+    Subtitles_SetLevel(SubtitleLevel::All);
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    const int id = Audio_Sound("hum_lv");
+    const int e = Audio_EmitterCreate(id, AudioBus::Machines, AudioPriority::Low, {}, true);
+    ASSERT_GE(e, 0);
+    Audio_EmitterSetPlaying(e, true);
+    Audio_Update();
+    EXPECT_TRUE(Subtitles_DebugLine("Machine humming", nullptr, nullptr));
+    Audio_EmitterDestroy(e);
+    Audio_Shutdown();
+    Subtitles_SetLevel(SubtitleLevel::Important);
 }
 
 TEST(AudioNoDevice, OneShotCaptionWithoutDevice) {
