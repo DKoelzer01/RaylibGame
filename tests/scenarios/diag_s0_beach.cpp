@@ -9,6 +9,7 @@
 #include "s0source.h"
 #include "s0world.h"
 #include "voxel.h"
+#include "detmath.h"
 #include "bodies.h"
 #include "worldtypes.h"
 #include <raymath.h>
@@ -20,6 +21,7 @@
 #include <map>
 #include <queue>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <thread>
@@ -580,7 +582,89 @@ void Hollow(Ctx& c, const Snap& a) {
            "highest ground on the lowest way there %.2f m\n", c.tag.c_str(), n, sim, lowest, sea ? "reaches" : "does NOT reach", ridge);
 }
 
+void WindowCensus(ScenarioCtx& sc) {
+    const PlanetField& f = *sc.field;
+    const unsigned int seed = sc.body->seed;
+    std::vector<Vector3> dirs;
+    {
+        std::mt19937 rng(seed ^ 0x5eed);
+        std::uniform_real_distribution<float> unit(0, 1);
+        for (int attempt = 0; (int)dirs.size() < 30 && attempt < 4000; ++attempt) {
+            const float lat = (25.0f + 20.0f * unit(rng)) * DEG2RAD * (unit(rng) < 0.5f ? 1.0f : -1.0f);
+            const float lon = unit(rng) * 2.0f * PI;
+            const Vector3 dir = { det::Cosf(lat) * det::Cosf(lon), det::Sinf(lat), det::Cosf(lat) * det::Sinf(lon) };
+            const float e = f.elevation(dir);
+            if (e < 8.0f || e > 400.0f) continue;
+            const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(dir, { 0, 1, 0 }));
+            const Vector3 t2 = Vector3CrossProduct(t1, dir);
+            const float step = 4.0f, ang = step / (f.radius + e);
+            const float e1 = f.elevation(Vector3Normalize(Vector3Add(dir, Vector3Scale(t1, ang))));
+            const float e2 = f.elevation(Vector3Normalize(Vector3Add(dir, Vector3Scale(t2, ang))));
+            const Vector3 normal = Vector3Normalize(Vector3Subtract(dir, Vector3Add(Vector3Scale(t1, (e1 - e) / step), Vector3Scale(t2, (e2 - e) / step))));
+            if (1.0f - Vector3DotProduct(normal, dir) > 0.05f) continue;
+            if (f.materialLod(Vector3Scale(dir, f.radius + e - 0.3f), 1.0f, 0.0f, normal) != VoxelMaterial::Grass) continue;
+            bool solid = true;
+            for (float depth : { 1.0f, 3.0f, 6.0f, 12.0f })
+                if (f.baseDensity(Vector3Scale(dir, f.radius + e - depth)) < ISO_LEVEL) { solid = false; break; }
+            if (solid) dirs.push_back(dir);
+        }
+    }
+    std::vector<Vector3> riverDirs;
+    {
+        std::vector<std::pair<Vector3, Vector3>> links;
+        f.rivers()->forEachLink([&](const RiverNetwork::Link& l) { if (!l.inLake) links.push_back({ l.a, l.b }); });
+        std::mt19937 rng(seed ^ 0x9e37);
+        std::uniform_int_distribution<int> pick(0, (int)links.size() - 1);
+        std::vector<char> used(links.size(), 0);
+        for (int n = 0; n < 30 && n < (int)links.size();) {
+            const int idx = pick(rng);
+            if (used[(size_t)idx]) continue;
+            used[(size_t)idx] = 1;
+            riverDirs.push_back(Vector3Normalize(Vector3Add(links[(size_t)idx].first, links[(size_t)idx].second)));
+            ++n;
+        }
+    }
+    auto census = [&](const char* label, const std::vector<Vector3>& places) {
+        int scanned = 0, withRiver = 0, noLeave = 0, nomake = 0;
+        std::shared_ptr<const PlanetField> pf = std::dynamic_pointer_cast<const PlanetField>(sc.body->field);
+        for (const Vector3& dir : places) {
+            const s0world::Anchor an = s0world::AnchorAt(Vector3Scale(dir, f.radius), f.radius);
+            const s0source::Region reg = s0source::FitRegion(f, an.up, kRegion, kRegion);
+            std::string why;
+            auto src = s0source::Make(pf, sc.body->edits, reg, &why);
+            if (!src) { ++nomake; continue; }
+            ++scanned;
+            std::map<std::pair<int, int>, std::vector<s0sites::Column>> cache;
+            auto colAt = [&](int i, int j) -> const s0sites::Column& {
+                auto& c = cache[{ i / s0sites::kChunk, j / s0sites::kChunk }];
+                if (c.empty()) { c.resize((size_t)s0sites::kChunk * s0sites::kChunk); src->chunk(i / s0sites::kChunk, j / s0sites::kChunk, c.data()); }
+                return c[(size_t)(j % s0sites::kChunk) * s0sites::kChunk + i % s0sites::kChunk];
+            };
+            bool river = false, leave = false;
+            for (int y = 0; y < 256; ++y)
+                for (int x = 0; x < 256; ++x) {
+                    const s0sites::Column& c = colAt(kMid - kHalf + x, kMid - kHalf + y);
+                    if (c.flow != s0sites::Flow::None) river = true;
+                }
+            using F = s0sites::Flow;
+            const F out[4] = { F::West, F::East, F::South, F::North };
+            for (int s = 0; s < 4; ++s)
+                for (int p = 1; p < 255; ++p) {
+                    const int x = s == 0 ? 0 : s == 1 ? 255 : p, y = s == 2 ? 0 : s == 3 ? 255 : p;
+                    const s0sites::Column& c = colAt(kMid - kHalf + x, kMid - kHalf + y);
+                    if (c.flow == out[s] || c.cross == out[s]) leave = true;
+                }
+            if (river) ++withRiver;
+            if (river && !leave) ++noLeave;
+        }
+        printf("WINDOWS %s: %d scanned, %d with river, %d river-no-leave, %d nomake\n", label, scanned, withRiver, noLeave, nomake);
+    };
+    census("spawn", dirs);
+    census("river", riverDirs);
+}
+
 void Diag(ScenarioCtx& sc) {
+    if (getenv("S0DIAG_WINDOWS")) { WindowCensus(sc); sc.check("window census printed", true); return; }
     const PlanetField& f = *sc.field;
     JobSystem js(8);
     const char* cases = getenv("S0DIAG_CASES");
