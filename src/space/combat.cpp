@@ -25,6 +25,8 @@
 #include "melee.h"
 #include "menus.h" // (#3684) settings.hitStop and settings.shakeIntensity
 #include "plantedfault.h"
+#include "audio.h"
+#include "subtitles.h"
 
 #include "raymath.h"
 #include "rlgl.h"
@@ -325,7 +327,17 @@ DamageResult Combat_DamageFor(SurvivalState& sv, Player& p, const DamageEvent& e
     sv.lastHitAt = SimTime();
     sv.lastHitStrength = std::min(1.0f, amount / 20.0f);
     r.dealt = amount;
-    if (r.dealt > 0.0f && e.kind != DamageKind::Other) Armour_AddWear(sv.worn, 1); // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+    if (r.dealt > 0.0f && e.kind != DamageKind::Other) { // (#1220) every worn piece wears a point per hit; a worn-out piece protects nothing
+        bool wasBroken[kArmourSlots] = {};
+        for (int i = 0; i < kArmourSlots; ++i) wasBroken[i] = !sv.worn.id[i].empty() && ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken();
+        if (Armour_AddWear(sv.worn, 1)) { // (#4024) a break is a sound and a caption, not a toast
+            for (int i = 0; i < kArmourSlots; ++i) if (!wasBroken[i] && !sv.worn.id[i].empty() && ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).broken()) {
+                Audio_Play(Sfx::Error, 0.6f, 0.7f);
+                Subtitles_Event(TextFormat("Your %s armour breaks", ArmourSlot_Name((ArmourSlot)i)), true, nullptr, Audio_GetListener());
+                break;
+            }
+        }
+    }
     r.killed = sv.health <= 0.0f; // Survival_Update turns this into a death on its next step
     if (push > 0.0f && Vector3LengthSqr(away) > 0.0f && !p.flyMode)
         p.pendingPush = Vector3Add(p.pendingPush, Vector3Add(Vector3Scale(away, push), Vector3Scale(p.up, kKnockLift)));
@@ -1997,6 +2009,27 @@ TEST(Combat, ArmourWearsOnHitsAndBreaks) {
 }
 
 // (#3684) The hit-stop length: floor, damage and mass add, cap, intensity factors.
+TEST(Combat, ArmourBreakIsCaptionedAndSoundedNotToasted) {
+    ASSERT_TRUE(Armour_Load());
+    SurvivalState sv;
+    Player p;
+    Armour_Dress(sv.worn, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        sv.worn.data[i] = ItemData::SetInt(sv.worn.data[i], "w", ArmourStatsOf(sv.worn.id[i], sv.worn.data[i]).durability - 1);
+    Combat_RefreshArmour(sv, 0.0f);
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int t0 = GameUI_TestToastCount();
+    const int p0 = Audio_TestPlayCount();
+    DamageEvent e; e.amount = 10.0f; e.type = DamageType::Blunt; e.kind = DamageKind::Melee;
+    Combat_DamageFor(sv, p, e);
+    EXPECT_EQ(GameUI_TestToastCount(), t0);
+    EXPECT_EQ(Audio_TestPlayCount(), p0 + 1);
+    float ang = 0.0f; bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("Your head armour breaks", &ang, &dir));
+    Subtitles_SetLevel(lvl);
+}
+
 TEST(Combat, HitStopScalesWithDamageAndMass) {
     EXPECT_NEAR(HitStopSeconds(0.0f, 0.0f, 2), 0.040f, 1e-6f);      // dagger tap: the floor
     EXPECT_NEAR(HitStopSeconds(3.0f, 0.5f, 2), 0.0535f, 1e-6f);     // knife: 40 + 6 + 7.5 ms
