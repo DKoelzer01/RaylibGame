@@ -1204,6 +1204,7 @@ int Audio_Sound(const char* name) {
     for (int i = 0; i < (int)table.size(); ++i)
         if (table[i].name == name) return table[i].missing ? -1 : i;
     if (captionOnly) { // name only: captions need the name, not PCM
+        if (AudioFindAsset("resources/audio", name).empty() && !Audio_HasProcedural(name)) return -1;
         SoundDef d;
         d.name = name;
         d.missing = false;
@@ -1778,6 +1779,15 @@ TEST(AudioNoDevice, OneShotCaptionWithoutDevice) {
     EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
     Audio_Shutdown();
     Subtitles_SetLevel(SubtitleLevel::Important);
+}
+
+TEST(AudioNoDevice, RowOnlyNameWithoutDeviceReturnsMinusOne) {
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    EXPECT_GE(Audio_Sound("machine_stall"), 0); // captioned control: has a procedural synth
+    EXPECT_EQ(-1, Audio_Sound("scav_shout")); // row-only name: no file, no procedural synth
+    Audio_Shutdown();
 }
 
 // Steam Audio's library missing: Load is pointed at a name that does not exist, so it takes its real failure path even
