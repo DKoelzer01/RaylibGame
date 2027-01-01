@@ -1966,6 +1966,8 @@ void Site::swapIn(Built b) {
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setStackedUm(i, j, (int32_t)(um - deep));
+                    if (seen && ox + i == 27 && oy + j == 27)
+                        printf("DBG col um %.3f deep %.3f set %.3f got %.3f box %d room %.3f stored %.3f tbed %.3f bed %.3f\n", um * 1e-6, deep * 1e-6, (um - deep) * 1e-6, h->columnWaterUm(i, j) * 1e-6, h->boxAt(i, j), h->openRoomUm(i, j, surface) * 1e-6, storedUm * 1e-6, t->bed[c] * 1e-6, h->bedUm(i, j) * 1e-6);
                     loadedUm += um - deep;
                 }
         }
@@ -9345,6 +9347,7 @@ TEST(S0Sites, AStoredSlabKeepsItsWaterSurface) {
                 ASSERT_FALSE(s.loaded(25, 25));
                 EXPECT_EQ(s.rockScans() - scans, 16) << "the lidded columns only";
                 come(32);
+                printf("DBG now27 %.3f %.3f ox %d\n", s.waterUm(27, 27) * 1e-6, s.countedUm(27, 27) * 1e-6, s.originX());
                 dbg("back");
                 ExpectNoWaterMoved(s, was);
                 EXPECT_EQ(s.totalUm(), total);
