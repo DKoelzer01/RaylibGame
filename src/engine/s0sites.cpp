@@ -9158,6 +9158,33 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         EXPECT_EQ(l.window()->stateHash(), s.window()->stateHash());
     }
 }
+// (#6588) Rock already in the lake when the window is built: over a lid a column holds water only up to the surface it had
+// without the rock. A slab to over the surface has none on top, a low one keeps the lake standing over it
+TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
+    for (const int64_t top : { 51 * kM, 38 * kM, 19 * kM }) { // over the cap, between surface and cap, under the surface
+        SCOPED_TRACE(top / kM);
+        std::vector<swe::ColumnRock> slab;
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { top - (top == 19 * kM ? kM : top - 3 * kM), top } } });
+        Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+        s.setColumns(swe::RockOf::Ground, slab); // before the first window
+        s.update(32, 32);
+        ASSERT_NE(s.window(), nullptr);
+        const int64_t total = s.totalUm(), want = top == 19 * kM ? 34900000 : 2 * kM;
+        EXPECT_EQ(total, (int64_t)kLakeCols * 35900000);
+        for (const swe::ColumnRock& r : slab) {
+            EXPECT_EQ(s.waterUm(r.i, r.j), want) << r.i << ", " << r.j;
+            EXPECT_EQ(s.countedUm(r.i, r.j), 0) << "the lake has room for it";
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+        for (int t = 0; t < 20; ++t) {
+            s.update(32, 32); s.tick();
+            ASSERT_EQ(s.totalUm(), total) << "tick " << t;
+            ASSERT_EQ(s.massErrorUm(), 0) << "tick " << t;
+        }
+    }
+}
+
 TEST(S0Sites, ASaveWhileALakeRunsIntoAMineLoadsTheSame) {
     for (const int ticks : { 2, 30, 100, 200 }) {
         SCOPED_TRACE(ticks);
