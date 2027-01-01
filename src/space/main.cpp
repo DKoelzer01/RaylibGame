@@ -3737,17 +3737,19 @@ int main(int argc, char** argv)
                    ws.preloadNodes, GetTime() - preloadT0, TerrainArena_Stats().vertices / 1048576.0, ws.nodes);
             preloadT0 = -1.0;
         }
+        static bool benchStallLogged300 = false; // one 300 s line per run, loading or not (#6892)
+        static double testFirstAt = -1.0; // first frame a test branch ran (#6892)
+        if (bench && !benchStallLogged300 && benchStart < 0.0 && GetTime() >= 300.0) {
+            benchStallLogged300 = true;
+            const bool idle = WorldIdle();
+            const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
+            const std::string where = loading ? TextFormat("still in the loading screen for %.1f s", GetTime() - loadStart) : "timed window not started";
+            printf("bench: still pending at 300 s: %s, test started: %s, world idle: %s, %s, frames in last 10 s: %d\n",
+                   where.c_str(), testFirstAt >= 0.0 ? "yes" : "no", idle ? "yes" : "no", pending.empty() ? "nothing pending" : pending.c_str(), (int)capFrameTimes.size());
+        }
         if (bench && loading) Scenario_Loading(); // (#1422) a run held in a loading screen still beats and times out
         if (bench && !loading) { // scripted tests wait out the loading screen (a half-built world is no game state)
-            static bool benchStallLogged300 = false; // once per run (#6892)
-            if (!benchStallLogged300 && benchStart < 0.0 && GetTime() >= 300.0) {
-                benchStallLogged300 = true;
-                const bool idle = WorldIdle();
-                const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
-                printf("bench: still pending at 300 s: timed window not started, world idle: %s, %s, frames in last 10 s: %d\n",
-                       idle ? "yes" : "no", pending.empty() ? "nothing pending" : pending.c_str(), (int)capFrameTimes.size());
-            }
-            bool noBranch = false; static double testFirstAt = -1.0; // first frame a test branch ran (#6892)
+            bool noBranch = false;
             if (benchStart < 0.0 && preloadT0 >= 0.0) {
                 // --preload-spawn: the timed window starts after the spawn preload, as play does
             } else if (benchStart < 0.0) {
