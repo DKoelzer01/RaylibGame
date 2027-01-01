@@ -368,8 +368,8 @@ int64_t Inventory::freshOfAmount(const std::string& id, double amount) const { /
         left -= take;
     };
     if (preferred >= 0 && preferred < kSlots) takeFrom(slots[preferred]);
-    for (int i = kGrid - 1; i >= 0 && left > 0; --i) takeFrom(slots[i]);
-    for (int i = kSlots - 1; i >= kGrid && left > 0; --i) takeFrom(slots[i]);
+    for (int i = kGrid - 1; i >= 0 && left > 0; --i) if (i != preferred) takeFrom(slots[i]);
+    for (int i = kSlots - 1; i >= kGrid && left > 0; --i) if (i != preferred) takeFrom(slots[i]);
     if (packs && left > 0) {
         uint32_t open[kActivePacks];
         const int count = openPacks(open);
@@ -947,6 +947,16 @@ TEST(Inventory, FreshOfAmountMatchesTheCellsRemoveAmountTakes) {
     EXPECT_EQ(inv.grid()[Inventory::kGrid - 1].centi, 200);
     EXPECT_EQ(inv.grid()[0].centi, 500);
     EXPECT_EQ(inv.freshOfAmount("berries", 2.0), 100) << "the rest of the last stack still ages at 100";
+}
+
+TEST(Inventory, FreshOfAmountCountsPreferredCellOnce) {
+    Inventory inv;
+    inv.grid()[0] = { "berries", 500 };
+    inv.grid()[0].freshLeft = 5000;
+    inv.grid()[5] = { "berries", 100 };
+    inv.grid()[5].freshLeft = 100;
+    inv.preferred = 5;
+    EXPECT_NEAR(inv.freshOfAmount("berries", 3.0), 3367, 1) << "100 centi at 100 from preferred, then 200 at 5000 from grid 0";
 }
 
 TEST_F(InventoryTest, FreshOfAmountTakesOpenPackCellsLastFirst) {
