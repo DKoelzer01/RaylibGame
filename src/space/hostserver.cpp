@@ -2537,7 +2537,7 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 
@@ -2634,7 +2634,8 @@ namespace {
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
         rm.joinedAt = GetTime();
         Teams_Join(s.uuid, s.name, 0); // a team of one to start with (#604 forms bigger ones)
-        HostLog("%s (%s): %s", s.name.c_str(), s.uuid.c_str(), loaded ? "their record loaded" : "a new player");
+        HostLog("%s (%s): %s", s.name.c_str(), PlayerPublicId(s.uuid).c_str(), // (#3134) never the uuid: the host player reads this
+                loaded ? "their record loaded" : "a new player");
         return loaded;
     }
     bool SaveRecord(uint32_t session) {

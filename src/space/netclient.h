@@ -192,6 +192,7 @@ struct NetClient {
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
     std::map<uint32_t, std::string> roster;      // everyone online by session (us too), from the server's roster
+    std::map<uint32_t, std::string> rosterPublicIds; // public id by session, from the server's roster (never the uuid)
     std::map<uint32_t, MsgLoadout> loadouts;     // the others' held item, headlamp, suit tier
     int rosters = 0;                             // rosters received
     MsgLoadout loadout; bool loadoutSent = false; // ours, as last sent (NetClient_SetLoadout sends a change)

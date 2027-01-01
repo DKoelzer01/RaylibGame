@@ -1,0 +1,1 @@
+Roster entries carry a public id: the first 128 bits of SHA-256 over a fixed label and the player's uuid, so clients can key a block list on it without ever seeing the uuid.
