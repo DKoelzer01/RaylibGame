@@ -161,8 +161,7 @@ SCENARIO("water/s0-blend") {
         Freeze();
         return Drawing() && WorldIdle();
     });
-    s.step("under", 30.0, [](ScenarioCtx& c) { return Under(c, "under", 12.0f, 3.5f); });
-    s.step("under, looking up", 30.0, [](ScenarioCtx& c) { return Under(c, "under_up", -2.0f, 7.0f); });
+    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, -3.0f, 32.0f, 0.0f, 0.0f, 3.0f); });
     s.step("restore", 10.0, [](ScenarioCtx&) {
         s0world::EndSaveHold();
         s0world::SetMaker(nullptr);
