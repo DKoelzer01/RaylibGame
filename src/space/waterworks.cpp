@@ -182,7 +182,7 @@ void Waterworks_Update(Scene& world, float dt) {
                     oldNets = sc.nets;
                     for (auto& net : oldNets) {
                         auto it = net.runIds.empty() ? netTanks.end() : netTanks.find({ body->id, pl->id, net.runIds.front() });
-                        if (it != netTanks.end()) { net.tank = it->second.tank; net.residue = it->second.residue; oldStates.push_back(it->second); }
+                        if (it != netTanks.end()) { net.tank.fluid = it->second.tank.fluid; net.tank.amount = it->second.tank.amount; net.residue = it->second.residue; oldStates.push_back(it->second); } // (#3682) keep the capacity built from the pipe cells: the held tank's INT64_MAX/1024 pass-through capacity would overflow PipeTank_Split on a split with 1025+ cells
                         else oldStates.push_back(NetTank{});
                     }
                 }
@@ -374,6 +374,7 @@ void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
 #include "voxel.h"
 #include <chrono>
 #include <cstdlib>
+#include <future>
 #include <thread>
 
 TEST(Waterworks, UnchangedPlotIsNotRescanned) {
@@ -674,6 +675,46 @@ TEST(Waterworks, SplitCarriesBothDestinations) { // (#3682)
     for (const auto& [key, n] : entries) { ASSERT_GT(n.tank.amount, 0); sum += n.tank.amount * kPipeTankFillUnitsPerCell + n.residue; }
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })); }) != entries.end());
     EXPECT_TRUE(std::find_if(entries.begin(), entries.end(), [&](const auto& e) { return e.first == std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, -2 })); }) != entries.end());
+    EXPECT_EQ(sum, saved);
+}
+
+TEST(Waterworks, LargeSplitCarriesContentExactly) { // (#3682) a split side of 1025+ cells must not overflow on the held tank's pass-through capacity
+    PumpRig rig(1);
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    for (int z = -1; z >= -1026; --z) ASSERT_GE(pl->place({ PartType::Pipe, { 2, 0, z }, 0, 0 }), 0); // 1026-pipe tail on {2,0,0}
+    rig.Step();
+    rig.Step();
+    auto mine = [&] {
+        std::vector<std::pair<std::tuple<uint64_t, uint32_t, int64_t>, NetTank>> v;
+        for (const auto& [key, n] : netTanks)
+            if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) v.push_back({ key, n });
+        return v;
+    };
+    auto entries = mine();
+    ASSERT_EQ(entries.size(), 1u);
+    ASSERT_GT(entries[0].second.tank.amount, 0);
+    EXPECT_EQ(entries[0].second.tank.capacity, INT64_MAX / 1024) << "the pass set the pass-through capacity the carry must not copy";
+    const int64_t saved = entries[0].second.tank.amount * kPipeTankFillUnitsPerCell + entries[0].second.residue;
+    int target = -1;
+    for (int i = 0; i < (int)pl->parts.size(); ++i)
+        if (pl->parts[i].type == PartType::Pipe && pl->parts[i].origin == Int3{ 2, 0, -1 }) target = i;
+    ASSERT_GE(target, 0);
+    ASSERT_TRUE(pl->remove(target)); // split off the 1026-cell tail
+    // Without the fix this hangs in PipeTank_Split's capacity remainder loop: fail on timeout instead.
+    std::future<void>* update = new std::future<void>(std::async(std::launch::async, [&] { Waterworks_Update(rig.world, 0.5f); }));
+    if (update->wait_for(std::chrono::seconds(10)) == std::future_status::timeout) {
+        EXPECT_TRUE(false) << "the split did not finish: the carry copied the pass-through capacity into PipeTank_Split";
+        return; // leaked future: its thread is stuck in the overflowed remainder loop
+    }
+    update->get();
+    delete update;
+    entries = mine();
+    ASSERT_EQ(entries.size(), 2u);
+    int64_t sum = 0;
+    for (const auto& [key, n] : entries) { ASSERT_GT(n.tank.amount, 0); sum += n.tank.amount * kPipeTankFillUnitsPerCell + n.residue; }
     EXPECT_EQ(sum, saved);
 }
 
