@@ -780,7 +780,6 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         return false;
     }
     BuildTool_ApplyPart(body, plot, part);
-    if (charge && !terrainTool.creative && IsMachine(part.type) && gSkillEvent && Skills_MachinePlacePays(LocalSession().skills, (int)part.type)) gSkillEvent("machine_place", 1.0, Vector3{}); // (#3361) charged, non-creative machine placement pays Engineering XP; scripted/blueprint placements (charge false) pay nothing
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
@@ -1208,6 +1207,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             target = body->plots->found(aim.newOrigin, aim.facing);
         }
         if (BuildTool_Place(*body, *target, aim.part, true)) {
+            if (!terrainTool.creative && IsMachine(aim.part.type) && gSkillEvent && Skills_MachinePlacePays(LocalSession().skills, (int)aim.part.type)) gSkillEvent("machine_place", 1.0, Vector3{}); // (#3361) a hand-placed machine pays Engineering XP; blueprint, ghost and scripted placements go through BuildTool_Place without this
             if (aim.isFree) BuildTool_SetPlacedFree(*target, aim.part, aim.free); // (#3289)
             Audio_Play(Sfx::Build, 0.5f, 1.2f);
             BuildTool_NotePlacedByPlayer(*body, *target, aim.part);
