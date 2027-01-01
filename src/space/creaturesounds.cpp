@@ -1,6 +1,7 @@
 #include "creaturesounds.h"
 
 #include "audio.h"
+#include "spacesounds.h"
 #include "music.h"
 #include "worldtypes.h"
 #include "playersession.h"
@@ -85,9 +86,9 @@ float CreatureSound_Pitch(const std::string& species) {
 float CreatureSound_Danger(CreatureEvent e, float dist) {
     float level = 0.0f, range = 0.0f;
     switch (e) {
-        case CreatureEvent::Telegraph: level = 1.0f; range = 30.0f; break; // an attack winding up near you
-        case CreatureEvent::Hurt: level = 0.8f; range = 30.0f; break;      // a fight
-        case CreatureEvent::Alert: level = 0.6f; range = 40.0f; break;     // it has noticed something
+        case CreatureEvent::Telegraph: level = SpaceSound_Level("creature_danger_telegraph", 1.0f); range = 30.0f; break; // an attack winding up near you
+        case CreatureEvent::Hurt: level = SpaceSound_Level("creature_danger_hurt", 0.8f); range = 30.0f; break;      // a fight
+        case CreatureEvent::Alert: level = SpaceSound_Level("creature_danger_alert", 0.6f); range = 40.0f; break;     // it has noticed something
         default: return 0.0f;
     }
     if (dist >= range) return 0.0f;
@@ -124,7 +125,7 @@ namespace {
         att.maxDistance = e == CreatureEvent::Idle ? 30.0f : e == CreatureEvent::Telegraph ? 50.0f : 45.0f;
         att.lowpassDistance = 35.0f;
         static const float kVolume[5] = { 0.5f, 0.8f, 1.0f, 0.8f, 0.9f }; // idle, alert, telegraph, hurt, death
-        Audio_PlaySoundAt(snd, at, AudioBus::Creatures, CreatureSound_Priority(e), kVolume[(int)e] * (passive && e == CreatureEvent::Idle ? 0.6f : 1.0f), CreatureSound_Pitch(species), att); // (#5255) wildlife calls quietly
+        Audio_PlaySoundAt(snd, at, AudioBus::Creatures, CreatureSound_Priority(e), SpaceSound_Level((std::string("creature_") + CreatureEvent_Name(e)).c_str(), kVolume[(int)e]) * (passive && e == CreatureEvent::Idle ? 0.6f : 1.0f), CreatureSound_Pitch(species), att); // (#5255) wildlife calls quietly
     }
 }
 
@@ -207,6 +208,13 @@ TEST(CreatureSounds, FootfallsForLargeCreaturesOnePerCycleAndCapped) { // (#5255
     EXPECT_FALSE(CreatureSound_FootfallAllowed(10.05, last));
     EXPECT_TRUE(CreatureSound_FootfallAllowed(10.2, last));
     EXPECT_TRUE(CreatureSound_FootfallAllowed(1.0, last));
+}
+
+TEST(CreatureSounds, DangerUsesFileLevels) {
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Telegraph, 5.0f), 1.0f);
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Hurt, 5.0f), 0.8f);
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Alert, 10.0f), 0.6f);
+    EXPECT_FLOAT_EQ(CreatureSound_Danger(CreatureEvent::Alert, 40.0f), 0.0f);
 }
 
 TEST(CreatureSounds, DangerNearOnly) {
