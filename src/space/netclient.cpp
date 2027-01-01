@@ -357,14 +357,14 @@ namespace {
     // (#3134) A from-0 "[team] <name>: <text>" line from a blocked roster session is hidden on this client only.
     bool TeamChatFromBlocked(const NetClient& c, const std::string& text) {
         if (text.rfind("[team] ", 0) != 0) return false;
-        const size_t sep = text.find(": ", 7);
-        if (sep == std::string::npos) return false;
-        const std::string name = text.substr(7, sep - 7);
-        for (const auto& [session, rosterName] : c.roster)
-            if (rosterName == name && NetClient_SessionBlocked(c, session)) return true;
-        return false;
+        uint32_t bestSession = 0; size_t bestLen = 0; bool have = false; // the longest roster name this line starts with
+        for (const auto& [session, rosterName] : c.roster) {
+            const std::string prefix = "[team] " + rosterName + ": ";
+            if (text.rfind(prefix, 0) == 0 && rosterName.size() > bestLen) { bestSession = session; bestLen = rosterName.size(); have = true; }
+        }
+        return have && NetClient_SessionBlocked(c, bestSession);
     }
-void OnMessage(NetClient& c, const NetMessage& m) {
+    void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
         if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds)
@@ -2285,16 +2285,24 @@ TEST(NetClientBlock, TeamChatBlockedDroppedOthersShown) {
     const GameSettings savedSettings = settings;
     NetClient c; c.state = NetClient::State::Joined;
     c.roster[7] = "badname"; c.roster[8] = "goodname";
+    c.roster[9] = "a: b"; c.roster[10] = "x: y"; c.roster[11] = "x";
     c.rosterPublicIds[7] = "pub-bad"; c.rosterPublicIds[8] = "pub-good";
+    c.rosterPublicIds[9] = "pub-a-b"; c.rosterPublicIds[10] = "pub-x-y"; c.rosterPublicIds[11] = "pub-x";
     BlockList_Block(settings, 0, "pub-bad", "badname");
+    BlockList_Block(settings, 0, "pub-a-b", "a: b");
+    BlockList_Block(settings, 0, "pub-x", "x");
     auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
     deliver(MsgChat{ 0, "[team] badname: secret" });
     deliver(MsgChat{ 0, "[team] goodname: hello" });
     deliver(MsgChat{ 0, "badname joined the team" });
-    EXPECT_EQ(c.chat.size(), 2u);
-    ASSERT_EQ(c.chat.size(), 2u);
+    deliver(MsgChat{ 0, "[team] a: b: hidden" });
+    deliver(MsgChat{ 0, "[team] x: y: shown" });
+    deliver(MsgChat{ 0, "[team] x: hidden" });
+    EXPECT_EQ(c.chat.size(), 3u);
+    ASSERT_EQ(c.chat.size(), 3u);
     EXPECT_EQ(c.chat[0].text, "[team] goodname: hello");
     EXPECT_EQ(c.chat[1].text, "badname joined the team");
+    EXPECT_EQ(c.chat[2].text, "[team] x: y: shown");
     settings = savedSettings;
 }
 #endif
