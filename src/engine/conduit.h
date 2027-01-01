@@ -19,6 +19,7 @@
 struct CInt3 {
     int x = 0, y = 0, z = 0;
     bool operator==(const CInt3& o) const { return x == o.x && y == o.y && z == o.z; }
+    bool operator!=(const CInt3& o) const { return !(*this == o); }
     bool operator<(const CInt3& o) const {
         if (x != o.x) return x < o.x;
         if (y != o.y) return y < o.y;
@@ -160,7 +161,8 @@ CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& por
 // (#2559) A part's ports from its cells: each declared port on every cell whose outward neighbour on that face is not in
 // the part (cell and face order N E S W U D). `declared` empty: an item_in on each of the four side faces (the default
 // until a machine declares its own). The one place the game, the belt tool and the factory take their ports from.
-std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared);
+// `facing` 0..3 (default 0) turns the declared side faces N E S W around +y (1: N becomes E); U and D stay.
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing = 0);
 
 // "run <id> <cable|pipe|belt|tube> <material> <size> <n> x y z x y z ..." one run per line.
 std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs);

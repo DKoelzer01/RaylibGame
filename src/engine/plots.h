@@ -228,6 +228,13 @@ int BuildMaterialForItem(const char* item);  // index, or -1
 // The 24 axis-aligned rotations (index 0 = identity).
 const int* Orientation(int index);          // 3x3 integer matrix, row-major
 int RotateOrientation(int index, int axis); // turn a further 90 degrees about plot axis 0/1/2
+// (#3064) A part's conduit facing 0..3 from its orient: the world face of its local -z (N E S W), 0 when -z points up or down.
+inline int PartFacing(uint8_t orient) {
+    const int* M = Orientation(orient);
+    if (M[5] != 0) return 0;
+    const int dx = -M[2], dz = -M[8];
+    return dx == 1 ? 1 : dz == 1 ? 2 : dx == -1 ? 3 : 0;
+}
 
 struct Part {
     PartType type;
