@@ -716,8 +716,24 @@ static void fmaProbeGpu() {
     bin.destroy(); bout.destroy(); prog.unload();
 }
 
+// SCRATCH (#5374): stack of the main thread every 45 s, with the loop's frame count
+#include <execinfo.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#include <atomic>
+static std::atomic<long> gTraceFrames{0};
+static void TraceSig(int) { void* a[64]; const int n = backtrace(a, 64); backtrace_symbols_fd(a, n, 2); if (write(2, "TRACE end\n", 10) < 0) return; }
+static void TraceStart() {
+    void* warm[2]; backtrace(warm, 2);
+    signal(SIGUSR2, TraceSig);
+    const pthread_t mt = pthread_self();
+    std::thread([mt] { for (int k = 1;; ++k) { std::this_thread::sleep_for(std::chrono::seconds(k < 6 ? 15 : 45)); fprintf(stderr, "TRACE %d frames=%ld clock=%ld\n", k, gTraceFrames.load(), (long)time(nullptr)); pthread_kill(mt, SIGUSR2); } }).detach();
+}
+
 int main(int argc, char** argv)
 {
+    TraceStart();
     if (!CpuAffinity_ApplyFromEnv()) return 1; // (#3123) pin before any thread pool starts
     if (const int rc = CliFlags_Check(argc, argv); rc >= 0) return rc; // (#4819) --help, unknown flags: before any window or log
     if (const int rc = StructPlan_ToolMain(argc, argv); rc >= 0) return rc; // the plan tools leave before any window or log
@@ -3583,7 +3599,8 @@ int main(int argc, char** argv)
     double playStepAt = 0.0;
     std::string playSave;
     double playLoadStart = -2.0; // --play-load (#509): -2 load not issued yet, -1 loading, else the walk's start
-    while (windowKeepAlive && !WindowShouldClose())
+    fprintf(stderr, "TRACE loop reached clock=%ld\n", (long)time(nullptr));
+    while (windowKeepAlive && !WindowShouldClose() && ++gTraceFrames)
     {
         Steam_RunCallbacks(); // (#323) once per frame
 
