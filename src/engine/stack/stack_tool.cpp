@@ -3746,5 +3746,69 @@ TEST(Stack, PondFillOriginCorner) {
     EXPECT_EQ(r[f.at(2, 0)], 900);
 }
 
+// CarryLevels fixtures: ground 3000 mm everywhere except where set, water kNoLevel.
+// The river node is wet at level 2000; the shore tolerance is level - 1500 = 500.
+struct CarryFixture {
+    int n;
+    std::vector<int32_t> h, water;
+    CarryFixture(int n_) : n(n_), h((size_t)n_ * n_, 3000), water((size_t)n_ * n_, bakedfile::kNoLevel) {}
+    size_t at(int i, int j) const { return (size_t)j * (size_t)n + (size_t)i; }
+    void ground(int i, int j, int32_t g) { h[at(i, j)] = g; }
+    void level(int i, int j, int32_t l) { water[at(i, j)] = l; }
+    void run(bool carryWet) { CarryLevels(water, h, n, carryWet); }
+};
+
+TEST(Stack, CarryWetStopsAtDryBank) {
+    // River at (1,2), dry bank one node wide at (2,2) with ground over the level,
+    // low ground behind it at (3,2) and (4,2): with the wet rule the water stops at the bank.
+    CarryFixture f(6);
+    f.level(1, 2, 2000); f.ground(1, 2, 1000);
+    f.ground(2, 2, 2500); f.ground(3, 2, 1000); f.ground(4, 2, 1000);
+    f.run(true);
+    EXPECT_EQ(f.water[f.at(2, 2)], 2000);
+    EXPECT_EQ(f.water[f.at(3, 2)], bakedfile::kNoLevel);
+    EXPECT_EQ(f.water[f.at(4, 2)], bakedfile::kNoLevel);
+}
+
+TEST(Stack, CarryOldRuleCrossesDryBank) {
+    // The same ground with the old rule: the bank takes a level (ground over level - 1500)
+    // and the next pass carries on from it, so the low ground behind goes wet.
+    CarryFixture f(6);
+    f.level(1, 2, 2000); f.ground(1, 2, 1000);
+    f.ground(2, 2, 2500); f.ground(3, 2, 1000); f.ground(4, 2, 1000);
+    f.run(false);
+    EXPECT_EQ(f.water[f.at(3, 2)], 2000);
+    EXPECT_EQ(f.water[f.at(4, 2)], 2000);
+}
+
+TEST(Stack, CarryWetWithoutBank) {
+    // No bank: low ground from the river out gets wet over 3 nodes, as today.
+    CarryFixture f(6);
+    f.level(1, 2, 2000); f.ground(1, 2, 1000);
+    f.ground(2, 2, 1000); f.ground(3, 2, 1000); f.ground(4, 2, 1000);
+    f.run(true);
+    EXPECT_EQ(f.water[f.at(2, 2)], 2000);
+    EXPECT_EQ(f.water[f.at(3, 2)], 2000);
+    EXPECT_EQ(f.water[f.at(4, 2)], 2000);
+}
+
+TEST(Stack, CarryWetOnlyOn25mGrid) {
+    // At 5 and 2 m the old rule stays, even with the switch on.
+    EXPECT_TRUE(CarryWetForCell(25, true));
+    EXPECT_FALSE(CarryWetForCell(5, true));
+    EXPECT_FALSE(CarryWetForCell(2, true));
+    EXPECT_FALSE(CarryWetForCell(25, false));
+}
+
+TEST(Stack, CarryWetShoreKeepsLevel) {
+    // The first dry node beside wet water still takes the level (the shore needs it),
+    // even with its ground above the level.
+    CarryFixture f(5);
+    f.level(2, 2, 2000); f.ground(2, 2, 1000);
+    f.ground(3, 2, 2500);
+    f.run(true);
+    EXPECT_EQ(f.water[f.at(3, 2)], 2000);
+}
+
 } // namespace
 #endif
