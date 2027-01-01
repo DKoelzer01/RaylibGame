@@ -1254,7 +1254,6 @@ TEST(ItemDBPartCost, StoragePartsHaveOwnBlockItems) {
         ASSERT_NE(db.find(r.second), nullptr) << r.second;
         EXPECT_EQ(db.find(r.second)->kind, ItemKind::Block) << r.second << " is a placeable block";
     }
-    }
 }
 
 TEST(ItemDBData, RecipeLineWithoutEqualsIsRejected) {
