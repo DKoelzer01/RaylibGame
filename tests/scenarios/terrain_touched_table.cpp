@@ -201,7 +201,7 @@ SCENARIO("terrain/touched-table") {
             advance();
             return false;
         }
-        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count() > 30.0) {
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count() > 30.0) { // wall-clock: 30 s give-up on a lost arrival
             ArrivalSample s; s.complete = false; s.members = st.members;
             samples[kind][place].push_back(s);
             advance();
