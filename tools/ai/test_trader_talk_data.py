@@ -746,8 +746,10 @@ class Data(unittest.TestCase):
                 if x == 1:
                     raise RuntimeError("boom")
 
-            with self.assertRaises(td.WorkerError) as cm:
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(td.WorkerError) as cm:
                 t.each([0, 1, 2], fn)
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("boom", err.getvalue())
             self.assertEqual(seen, [0, 1, 2])
             self.assertEqual(len(cm.exception.errors), 1)
             self.assertEqual(cm.exception.errors[0][0], 1)
@@ -796,12 +798,13 @@ class Data(unittest.TestCase):
             real = td.Teacher
             td.Teacher = self._dying_teacher("lines:a1")
             try:
-                with self.assertRaises(SystemExit) as cm:
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
                     quiet("lines", run, "--stand-in", os.path.join(run, "unused.jsonl"))
             finally:
                 td.Teacher = real
-            self.assertIn("1", str(cm.exception))
-            self.assertIn("missing", str(cm.exception))
+            self.assertIn("1 line(s) missing", str(cm.exception))
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("dead", err.getvalue())
 
     def test_replies_bare_string_answer_is_no_answer(self):
         with tempfile.TemporaryDirectory() as run:
@@ -825,12 +828,33 @@ class Data(unittest.TestCase):
             real = td.Teacher
             td.Teacher = self._dying_teacher("replies:r1")
             try:
-                with self.assertRaises(SystemExit) as cm:
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
                     quiet("replies", run, "--stand-in", os.path.join(run, "unused.jsonl"))
             finally:
                 td.Teacher = real
-            self.assertIn("1", str(cm.exception))
-            self.assertIn("missing", str(cm.exception))
+            self.assertIn("1 replie(s) missing", str(cm.exception))
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("dead", err.getvalue())
+
+    def test_judge_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            class FakeTeacher:
+                def __init__(self, a):
+                    pass
+
+                def each(self, items, fn):
+                    raise td.WorkerError([("j1", RuntimeError("dead"))])
+
+            real_teacher, real_passed = td.Teacher, td.passed
+            td.Teacher = FakeTeacher
+            td.passed = lambda run: {"j1": {"id": "j1", "attempt": 0}}
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    quiet("judge", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher, td.passed = real_teacher, real_passed
+            self.assertIn("1 judgement(s) missing", str(cm.exception))
+            self.assertIn("j1", str(cm.exception))
 
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:

@@ -27,7 +27,7 @@ hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without i
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading
+import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -276,6 +276,9 @@ class Teacher:
         for w in ws:
             w.join()
         if errors:
+            for item, exc in errors:
+                print(f"worker failed for {item!r}:", file=sys.stderr)
+                traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
             raise WorkerError(errors)
 
 
@@ -1307,7 +1310,14 @@ def cmd_judge(a):
                 row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
             append(path, row, lock)
 
-    teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
+    todo = [r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done]
+    try:
+        teacher.each(todo, one)
+    except WorkerError:
+        judged_now = {(r["id"], r["attempt"]) for r in jsonl(path)}
+        missing = [r for r in todo if (r["id"], r["attempt"]) not in judged_now]
+        sys.exit(f"worker failed: {len(missing)} judgement(s) missing: "
+                 f"{', '.join(sorted(r['id'] for r in missing))}")
     rows = jsonl(path)
     latest = {}
     for r in rows:  # latest attempt per id only, over all judged rows, not only this run
