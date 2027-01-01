@@ -185,7 +185,7 @@ bool Farm_Plant(Planetoid& body, Vector3 ground, const std::string& seed) {
     if (gFarmRequest) { // joined (#335): the server sows from the inventory it keeps; its fields come back
         if (!OnFarmland(body, ground)) { GameUI_Toast("Till the ground first (a shovel or hoe, right mouse)"); return false; }
         gFarmRequest(body, Snap(ground), false, seed);
-        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
         return true;
     }
     std::string why;
@@ -196,7 +196,7 @@ bool Farm_Plant(Planetoid& body, Vector3 ground, const std::string& seed) {
     }
     QuestBook_Count("plant");
     if (gSkillEvent) gSkillEvent("plant", 1.0, Vector3{}); // (#919) Farming XP
-    Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+    Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
     return true;
 }
 int Farm_HarvestFor(Inventory& inv, Planetoid& body, Vector3 ground, std::string* why, const std::function<float(const char*)>& stat) {

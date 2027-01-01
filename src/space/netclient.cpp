@@ -74,6 +74,7 @@
 #include <raylib.h>
 #include <cstdio>
 #include <vector>
+#include <map>
 #include <set>
 #include <random>
 
@@ -133,7 +134,17 @@ namespace {
         } else { whole = false; remove(c.bakeTmp.c_str()); }
         c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
     }
+    // The host's ley grid per body: the client never computes a grid.
+    using LeyGridStore = std::map<uint64_t, MsgLeyGrid>;
+    void LeyGridStorePut(LeyGridStore& store, const MsgLeyGrid& m) { store[m.body] = m; } // (keyed by body: body X never overwrites body Y)
+    MsgLeyGrid LeyGridStoreGet(const LeyGridStore& store, uint64_t body) {
+        auto it = store.find(body);
+        return it == store.end() ? MsgLeyGrid{} : it->second; // (permille/anchorCount 0 for an unknown body)
+    }
+    void LeyGridStoreClear(LeyGridStore& store) { store.clear(); }
+    LeyGridStore gLeyGridStore;
     void End(NetClient& c, NetClient::State s) {
+        LeyGridStoreClear(gLeyGridStore); // (covers leaving, Bye, Reject, disconnect)
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
@@ -142,7 +153,7 @@ namespace {
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
     }
-    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dismantle, 0 = silent.
     // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
     // own edit; NewPlot is silent. `formed`: Form formed, or Micro adding (mode 0). NetPartOp: netproto.h.
     static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
@@ -374,12 +385,19 @@ namespace {
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
+                LeyGridStoreClear(gLeyGridStore); // (a new world load: the host sends the grid only after SyncDone)
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576)
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
+                return;
+            }
+            case NetMsg::LeyGrid: { // (#6727) the host's ley grid for one body: stored, never computed here
+                MsgLeyGrid m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                LeyGridStorePut(gLeyGridStore, m);
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -430,7 +448,11 @@ namespace {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
                 c.roster.clear();
-                for (const auto& e : ro.players) c.roster[e.session] = e.name;
+                c.rosterPublicIds.clear();
+                for (const auto& e : ro.players) {
+                    c.roster[e.session] = e.name;
+                    if (!e.publicId.empty()) c.rosterPublicIds[e.session] = e.publicId;
+                }
                 // Gone: forget their states and loadout (a reconnect starts them fresh).
                 for (auto it = c.others.begin(); it != c.others.end();) it = c.roster.count(it->first) ? std::next(it) : c.others.erase(it);
                 for (auto it = c.loadouts.begin(); it != c.loadouts.end();) it = c.roster.count(it->first) ? std::next(it) : c.loadouts.erase(it);
@@ -482,7 +504,7 @@ namespace {
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
                 MsgContraption x;
-                if (c.state != NetClient::State::Joined || !NetRead(r, x)) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, x)) { ++c.contraptionDropped; printf("contraption: dropped %d\n", c.contraptionDropped); return; } // (#5967)
                 if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
                 if (c.keepContraptionLog) c.contraptionLog.push_back(x);
                 if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, x);
@@ -521,7 +543,7 @@ namespace {
                 // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
                 // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
                 if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
-                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dismantle, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -1668,6 +1690,8 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
     return true;
 }
 
+static int dropped = 0; // (#5967) progress/landing messages with no known lift
+
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
     static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
@@ -1676,8 +1700,19 @@ void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#38
     c.parts.assign(m.parts.begin(), m.parts.end());
     if (c.parts.empty()) // a progress or landing message: the parts are the lift's
         if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
-    if (c.parts.empty()) return;
+    if (c.parts.empty()) { ++dropped; printf("contraption: dropped %d\n", dropped); return; } // (#5967)
     Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
+}
+
+uint64_t NetSync_TerrainFingerprintOf(const std::vector<NetSyncEntry>& entries) {
+    uint64_t h = 14695981039346656037ull;
+    for (const NetSyncEntry& e : entries) {
+        if (e.kind != NetSyncKind::Region) continue;
+        h = (h ^ e.body) * 1099511628211ull;
+        h = (h ^ e.key) * 1099511628211ull;
+        h = (h ^ e.hash) * 1099511628211ull;
+    }
+    return h;
 }
 
 uint64_t NetSync_TerrainFingerprint(Scene& world) {
@@ -2028,6 +2063,33 @@ TEST(FuzzNet, DamagedSyncEntriesStayBounded_3550) {
         ASSERT_EQ(why, "") << "iteration " << i << ", seed " << seed;
         ASSERT_TRUE(plain.empty() || plain.size() == stored) << "iteration " << i << ", seed " << seed;
     }
+}
+
+TEST(NetSyncFingerprint, SnapshotFoldMatchesWorld) {
+    auto body = std::make_unique<Planetoid>("unit", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 100.0f);
+    body->netId = 4242;
+    auto makeEdits = [](const std::vector<std::pair<TerrainDeltas::Key, int16_t>>& chunks) {
+        auto d = std::make_shared<TerrainDeltas>();
+        for (const auto& [k, v] : chunks) { auto c = std::make_shared<DeltaChunk>(); c->set(5, v); d->chunks[k] = c; }
+        return d;
+    };
+    auto entriesOf = [](const TerrainDeltas& d, uint64_t bodyId) {
+        std::vector<NetSyncEntry> out{ { NetSyncKind::Plots, bodyId, 0, 99, 3 } }; // skipped by the fold
+        for (TerrainDeltas::Key k : Regions_List(d)) { const auto b = Region_Encode(d, k); out.push_back({ NetSyncKind::Region, bodyId, k, Region_Hash(b), (uint32_t)b.size() }); }
+        return out;
+    };
+    Scene& world = UnitTest::FieldOnlyScene();
+    const size_t before = world.objects.size();
+    body->edits = makeEdits({ { TerrainDeltas::KeyOf(0, 0, 0), 100 }, { TerrainDeltas::KeyOf(1, 0, 0), 200 }, { TerrainDeltas::KeyOf(16, 0, 0), 300 } });
+    world.objects.push_back(std::move(body));
+    const uint64_t first = NetSync_TerrainFingerprint(world);
+    Planetoid* p = static_cast<Planetoid*>(world.objects.back().get());
+    EXPECT_EQ(NetSync_TerrainFingerprintOf(entriesOf(*p->edits, 4242)), first);
+    p->edits = makeEdits({ { TerrainDeltas::KeyOf(0, 0, 0), 100 }, { TerrainDeltas::KeyOf(1, 0, 0), 200 }, { TerrainDeltas::KeyOf(16, 0, 0), 300 }, { TerrainDeltas::KeyOf(32, 0, 0), 50 } });
+    const uint64_t second = NetSync_TerrainFingerprint(world);
+    EXPECT_NE(second, first);
+    EXPECT_EQ(NetSync_TerrainFingerprintOf(entriesOf(*p->edits, 4242)), second);
+    world.objects.resize(before);
 }
 #endif
 
@@ -2623,5 +2685,20 @@ TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     world.objects.clear();
     player.position = playerWas;
     gNetRole = was;
+}
+
+TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
+    LeyGridStore s;
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 250, 2 });
+    LeyGridStorePut(s, MsgLeyGrid{ 9, 500, 3 });
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 250u);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).anchorCount, 2u);
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).permille, 0u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).anchorCount, 0u);
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 100, 1 });
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
+    LeyGridStoreClear(s);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
 }
 #endif

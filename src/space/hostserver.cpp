@@ -80,6 +80,7 @@
 #include "forbiddenmagic.h"
 #include "burden.h"
 #include "magic.h"
+#include "leygrid.h"
 #include "manafield.h"
 #include "potions.h"
 #include "shrine.h"    // (#5327) a joined player's night cure
@@ -1898,6 +1899,46 @@ namespace {
     }
     static void MagicMarkSent(Remote& rm) { rm.magicSeen = rm.magic; rm.potionsSeen = rm.potions; rm.magicSynced = true; }
     int magicStatesSent = 0; // (#2400 tests)
+    // (#3808) The body-local centres of a plot's placed AnchorStone parts; other part types never anchor the grid.
+    static std::vector<Vector3> LeyGrid_StoneLocals(const Plot& plot) {
+        std::vector<Vector3> locals;
+        for (const Part& part : plot.parts) {
+            if (part.type != PartType::AnchorStone) continue;
+            const Int3 o = part.origin;
+            locals.push_back(plot.toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize }));
+        }
+        return locals;
+    }
+    // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
+    // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
+    std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    void SendLeyGridChanges(Scene& world) {
+        (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        for (Planetoid* b : Planetoid::All()) {
+            std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
+            if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
+            const ManaField* f = Magic_FieldFor(*b);
+            if (!f) continue; // no field: no rebuild, no send
+            if (leyGridSeen[b->id] == locals) continue; // unchanged since the last scan
+            leyGridSeen[b->id] = locals;
+            const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+            bool anyJoined = false;
+            for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
+            if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+        }
+    }
+    // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
+    // since the last tick scan. The SyncDone site sends these to that connection only.
+    std::vector<MsgLeyGrid> LeyGrid_SnapshotMessages() {
+        std::vector<MsgLeyGrid> out;
+        for (const auto& [body, locals] : leyGridSeen) {
+            (void)locals;
+            const LeyGridState s = LeyGrid_Get(body);
+            out.push_back(MsgLeyGrid{ body, s.permille, s.anchorCount });
+        }
+        return out;
+    }
+
     // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
         for (const auto& [conn, p] : peers) {
@@ -2549,7 +2590,7 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 
@@ -2646,7 +2687,8 @@ namespace {
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
         rm.joinedAt = GetTime();
         Teams_Join(s.uuid, s.name, 0); // a team of one to start with (#604 forms bigger ones)
-        HostLog("%s (%s): %s", s.name.c_str(), s.uuid.c_str(), loaded ? "their record loaded" : "a new player");
+        HostLog("%s (%s): %s", s.name.c_str(), PlayerPublicId(s.uuid).c_str(), // (#3134) never the uuid: the host player reads this
+                loaded ? "their record loaded" : "a new player");
         return loaded;
     }
     bool SaveRecord(uint32_t session) {
@@ -3070,6 +3112,8 @@ namespace {
             const uint32_t sid = s->id;
             remotes[sid].inventory.onAdded = [sid](const std::string& id, double n) { TeamEvent(sid, "obtained", id, n); };
             remotes[sid].inventory.journal = true; // (#1446) its items with data reach the player through FlushInstanceDeltas
+            // (#5638) Joined players keep inventory.packs unset: packs do not work for them yet (slice 3).
+            SendMsg(conn, MsgChat{ 0, "Pouches and backpacks don't work for joined players yet." });
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
@@ -3664,6 +3708,7 @@ namespace {
         double statusAt = 0.0; // (#1836) when its transport queue was last printed
         std::future<std::vector<SyncItem>> regions; // the worker encoding and hashing the regions
         bool indexed = false;
+        uint64_t fingerprint = 0; // of the snapshot sent (SendIndex), not of the live world
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
@@ -3855,6 +3900,10 @@ namespace {
     void SendIndex(uint32_t conn, SyncJob& job) {
         std::vector<SyncItem> regions = job.regions.get();
         for (SyncItem& r : regions) job.items.push_back(std::move(r));
+        std::vector<NetSyncEntry> entries;
+        entries.reserve(job.items.size());
+        for (const SyncItem& s : job.items) entries.push_back(s.e);
+        job.fingerprint = NetSync_TerrainFingerprintOf(entries);
         job.indexed = true;
         const size_t n = job.items.size();
         size_t raw = 0;
@@ -3933,9 +3982,8 @@ namespace {
             }
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
-                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
-                if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
-                    HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
+                for (const MsgLeyGrid& m : LeyGrid_SnapshotMessages()) SendMsg(it->first, m); // (#6727) after sync: the joiner gets the current grid, changed or not
+                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s, terrain fingerprint %016llx", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started, (unsigned long long)job.fingerprint);
                 ++syncsDone;
                 it = syncs.erase(it);
             } else ++it;
@@ -4981,16 +5029,12 @@ void Host_Update(Scene& world) {
             }
         }
     }
-    for (auto& [session, r] : remotes) { // (#3668) a hit broke a worn piece (any hit path): its client's armour, for the HUD
-        if (!r.survival.armourBroke) continue;
-        r.survival.armourBroke = false;
-        if (const uint32_t conn = ConnOf(session)) SendArmourWorn(conn, r);
-    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
+    SendLeyGridChanges(world); // (#3808) and the ley grid, rebuilt from placed AnchorStones when they changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
@@ -5058,6 +5102,7 @@ void Host_Stop() {
     treePlantChanges.clear();
     caravanSentRev = 0;
     rockTugSent.clear(); rockTugForce = false;
+    leyGridSeen.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
     gNetRole = NetRole::Offline;
 }
 
@@ -5411,10 +5456,43 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
+    Plot p;
+    p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::Chest, { 4, 0, 4 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
+    const std::vector<Vector3> locals = LeyGrid_StoneLocals(p);
+    ASSERT_EQ(locals.size(), 2u);
+    EXPECT_EQ(locals[0].x, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).x);
+    EXPECT_EQ(locals[0].y, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).y);
+    EXPECT_EQ(locals[0].z, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).z);
+    EXPECT_EQ(locals[1].x, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).x);
+    EXPECT_EQ(locals[1].y, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).y);
+    EXPECT_EQ(locals[1].z, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).z);
+}
+TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
+    leyGridSeen.clear();
+    leyGridSeen[77] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    leyGridSeen[78] = {};
+    const std::vector<MsgLeyGrid> msgs = LeyGrid_SnapshotMessages();
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_EQ(msgs[0].body, 77u);
+    EXPECT_EQ(msgs[0].permille, LeyGrid_Get(77).permille);
+    EXPECT_EQ(msgs[0].anchorCount, LeyGrid_Get(77).anchorCount);
+    EXPECT_EQ(msgs[1].body, 78u);
+    EXPECT_EQ(msgs[1].anchorCount, LeyGrid_Get(78).anchorCount);
+    leyGridSeen.clear();
+}
+
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
     EXPECT_TRUE(gInterestCentres.empty());
+}
+TEST(HostServer, StoppingClearsLeyGridSeen) {
+    leyGridSeen[42] = { Vector3{ 1.0f, 2.0f, 3.0f } };
+    Host_Stop();
+    EXPECT_TRUE(leyGridSeen.empty());
 }
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {

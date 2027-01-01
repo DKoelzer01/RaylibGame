@@ -34,6 +34,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
         case NetMsg::Resync: return "resync"; // (#3699)
         case NetMsg::Contraption: return "contraption"; // (#3839)
+        case NetMsg::LeyGrid: return "ley grid"; // (#6727)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
@@ -449,6 +450,12 @@ bool NetRead(NetReader& r, MsgSyncData& m) {
 }
 void NetWrite(NetWriter& w, const MsgResync&) { Id(w, NetMsg::Resync); }
 bool NetRead(NetReader& r, MsgResync&) { return Done(r); }
+void NetWrite(NetWriter& w, const MsgLeyGrid& m) { Id(w, NetMsg::LeyGrid); w.u64(m.body); w.u32(m.permille); w.u32(m.anchorCount); }
+bool NetRead(NetReader& r, MsgLeyGrid& m) {
+    m.body = r.u64(); m.permille = r.u32(); m.anchorCount = r.u32();
+    if (m.permille > 1000) r.ok = false; // permille is a fraction of a whole: 0-1000
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgContraption& m) { // (#3839)
     Id(w, NetMsg::Contraption); w.u8(m.landed); w.varu(m.body); w.u32(m.plot); w.u32(m.anchor); w.u8(m.axis); w.u8(m.forward); w.u8(m.state);
     w.u32(m.progress); w.u32(m.from); w.vari(m.rate); w.varu(m.vehicle);
@@ -663,12 +670,16 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
 void NetWrite(NetWriter& w, const MsgShower& m) { Id(w, NetMsg::Shower); w.f64(m.start); w.f64(m.end); w.u32(m.id); }
 bool NetRead(NetReader& r, MsgShower& m) { m.start = r.f64(); m.end = r.f64(); m.id = r.u32(); return Done(r); }
 
-constexpr size_t kMaxRoster = 64, kMaxNameLen = 32, kMaxItemLen = 48;
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid) {
+    MsgRoster::Entry e; e.session = session; e.name = name; e.publicId = PlayerPublicId(uuid); return e;
+}
+
+constexpr size_t kMaxRoster = 64, kMaxNameLen = 32, kMaxItemLen = 48, kMaxPublicIdLen = 32;
 void NetWrite(NetWriter& w, const MsgRoster& m) {
     Id(w, NetMsg::Roster);
     const size_t n = std::min(m.players.size(), kMaxRoster);
     w.varu(n);
-    for (size_t i = 0; i < n; ++i) { w.varu(m.players[i].session); w.str(m.players[i].name.substr(0, kMaxNameLen)); }
+    for (size_t i = 0; i < n; ++i) { w.varu(m.players[i].session); w.str(m.players[i].name.substr(0, kMaxNameLen)); w.str(m.players[i].publicId.substr(0, kMaxPublicIdLen)); }
 }
 bool NetRead(NetReader& r, MsgRoster& m) {
     const uint64_t n = r.varu();
@@ -678,7 +689,7 @@ bool NetRead(NetReader& r, MsgRoster& m) {
         MsgRoster::Entry e;
         const uint64_t s = r.varu();
         if (s == 0 || s > 0xFFFFFFFFull) r.ok = false;
-        e.session = (uint32_t)s; e.name = r.str(kMaxNameLen);
+        e.session = (uint32_t)s; e.name = r.str(kMaxNameLen); e.publicId = r.str(kMaxPublicIdLen);
         m.players.push_back(e);
     }
     return Done(r);
@@ -743,6 +754,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::SyncDone: { MsgSyncDone m; return NetRead(r, m); }
         case NetMsg::Resync: { MsgResync m; return NetRead(r, m); }
         case NetMsg::Contraption: { MsgContraption m; return NetRead(r, m); } // (#3839)
+        case NetMsg::LeyGrid: { MsgLeyGrid m; return NetRead(r, m); } // (#6727)
         case NetMsg::BakeWant: { MsgBakeWant m; return NetRead(r, m); }
         case NetMsg::BakeData: { MsgBakeData m; return NetRead(r, m); }
         case NetMsg::PlayerSnapshot: { MsgPlayerSnapshot m; return NetRead(r, m); }
@@ -1175,7 +1187,7 @@ bool NetProto_Test() {
         MsgFarmFields fa, fb; fa.body = 5; fa.fields = { { 1.5f, 60000.25f, -2.0f, "grain", 0.5f }, { 2.0f, 60000.3f, -2.0f, "roots", 1.0f } }; std::vector<uint8_t> s15;
         check(RoundTrip(fa, fb, &s15) && fb.fields.size() == 2 && fb.fields[1].crop == "roots" && fb.fields[1].growth == 1.0f && fabsf(fb.fields[0].growth - 0.5f) < 1e-4f && fb.fields[0].y == 60000.25f, "farm fields"); samples.push_back(s15);
     }
-    { MsgRoster a, b; a.players = { { 1, "alice" }, { 7, "bob" } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob", "roster"); samples.push_back(s); }
+    { MsgRoster a, b; a.players = { { 1, "alice", PlayerPublicId("uuid-alice") }, { 7, "bob", PlayerPublicId("uuid-bob") } }; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.players.size() == 2 && b.players[1].session == 7 && b.players[1].name == "bob" && b.players[0].publicId == PlayerPublicId("uuid-alice") && b.players[1].publicId == PlayerPublicId("uuid-bob"), "roster"); samples.push_back(s); }
     { MsgSkillState a{ "skill_xp mining 2478.5\nperk quick_pick 2\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "skill state (#920)"); samples.push_back(s); }
     { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
     { // (#2592) tome pages: the round trip, and the malformed cases (an empty or over-long page id, too many pages)
@@ -2449,6 +2461,16 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     EXPECT_EQ((int32_t)back.progress, -5120);
 }
 
+TEST(NetProto, LeyGridRoundTripAndPermilleCap) { // (#6727)
+    MsgLeyGrid good, back;
+    good.body = 42; good.permille = 1000; good.anchorCount = 7;
+    ASSERT_TRUE(RoundTrip(good, back));
+    EXPECT_EQ(back.body, 42u); EXPECT_EQ(back.permille, 1000u); EXPECT_EQ(back.anchorCount, 7u);
+    MsgLeyGrid bad = good; bad.permille = 1001;
+    EXPECT_FALSE(RoundTrip(bad, back));
+    EXPECT_EQ(std::string(NetMsgName(NetMsg::LeyGrid)), "ley grid");
+}
+
 TEST(NetProto, TeamStateCutKeepsUtf8) { // (#3105) a byte cut must not split a multi-byte character
     const std::string ya = "\xD0\xAF"; // Cyrillic Ya, 2 bytes
     MsgTeamState m, back;
@@ -3442,5 +3464,27 @@ TEST(NetProto, SettlerMessagesRoundTripAndRefuseGarbage) { // (#5576)
     c.code = 4; EXPECT_FALSE(RoundTrip(c, cb));
     for (size_t cut = 1; cut < cs.size(); ++cut) { NetReader r(cs.data() + 1, cut - 1); EXPECT_FALSE(NetRead(r, cb)) << "cut " << cut; }
 }
+#ifdef RAYLIBGAME_GNS // (publicid.cpp: no id without it)
+TEST(NetProto, RosterPublicId) {
+    const std::string uuid1 = "11111111-2222-3333-4444-555555555555";
+    const std::string uuid2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const std::string id1 = PlayerPublicId(uuid1);
+    EXPECT_EQ(id1, PlayerPublicId(uuid1));
+    EXPECT_NE(id1, PlayerPublicId(uuid2));
+    EXPECT_EQ(id1.size(), 32u);
+    EXPECT_NE(id1, uuid1);
+    for (char c : id1) EXPECT_TRUE((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) << c;
+    EXPECT_TRUE(PlayerPublicId("").empty());
+    MsgRoster a, b; a.players = { RosterEntryFor(1, "alice", uuid1) }; std::vector<uint8_t> bytes;
+    ASSERT_TRUE(RoundTrip(a, b, &bytes));
+    EXPECT_EQ(b.players[0].session, 1u);
+    EXPECT_EQ(b.players[0].name, "alice");
+    EXPECT_EQ(b.players[0].publicId, PlayerPublicId(uuid1));
+    EXPECT_NE(b.players[0].publicId, uuid1);
+    const std::string wire((const char*)bytes.data(), bytes.size());
+    EXPECT_EQ(wire.find(uuid1), std::string::npos);
+    { NetWriter w; Id(w, NetMsg::Roster); w.varu(1); w.varu(1); w.str("alice"); w.str(std::string(33, 'a')); NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); MsgRoster out; EXPECT_FALSE(NetRead(r, out)); }
+}
+#endif
 
 #endif

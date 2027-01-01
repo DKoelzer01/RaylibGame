@@ -348,6 +348,17 @@ std::vector<CarriedMaterial> CarriedMaterials(const std::unordered_map<std::stri
     return out;
 }
 
+int MaterialIndexForItem(const char* item, int current) {
+    if (!item || !*item) return -1;
+    if (current >= 0 && current < BuildMaterialCount() && std::strcmp(GetBuildMaterial(current).item, item) == 0) return current;
+    return BuildMaterialForItem(item);
+}
+
+void PickMaterial(const char* item) {
+    const int idx = MaterialIndexForItem(item, buildTool.material);
+    if (idx >= 0) buildTool.material = idx;
+}
+
 void Draw() {
     if (!IsOpen()) return;
 
@@ -428,13 +439,17 @@ void Draw() {
     {
         const std::vector<CarriedMaterial> carried = CarriedMaterials(inventory.all());
         if (!carried.empty()) {
-            std::string line;
-            for (size_t i = 0; i < carried.size(); ++i) {
-                if (!line.empty()) line += ", ";
-                line += carried[i].name + " x" + std::to_string(carried[i].count);
-            }
             ImGui::Separator();
-            ImGui::Text("Carrying: %s", line.c_str());
+            ImGui::Text("Carrying:");
+            ImGui::SameLine();
+            for (size_t i = 0; i < carried.size(); ++i) {
+                const bool selected = MaterialIndexForItem(carried[i].item.c_str(), buildTool.material) == buildTool.material;
+                const std::string label = carried[i].name + " x" + std::to_string(carried[i].count) + "##mat" + carried[i].item;
+                if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.25f, 0.5f, 0.25f, 1.0f));
+                if (ImGui::SmallButton(label.c_str())) PickMaterial(carried[i].item.c_str());
+                if (selected) ImGui::PopStyleColor();
+                if (i + 1 < carried.size()) ImGui::SameLine();
+            }
         }
     }
 
@@ -744,5 +759,27 @@ TEST(ShapePickerMaterials, CapsAtFiveEntries) {
     EXPECT_EQ(result[2].name, "Iron");
     EXPECT_EQ(result[3].name, "Maple");
     EXPECT_EQ(result[4].name, "Oak");
+}
+
+TEST(ShapePickerMaterials, MaterialIndexForItemKeepsCurrentForSharedItem) {
+    EXPECT_EQ(MaterialIndexForItem("stone_brick", 4), 4); // shared item: keep current slot
+    EXPECT_EQ(MaterialIndexForItem("brick", 40), 40); // second brick slot kept
+    EXPECT_EQ(MaterialIndexForItem("stone_brick", 2), 0); // other item: first stone_brick slot
+    EXPECT_EQ(MaterialIndexForItem("brick", 0), 16); // first brick slot
+    EXPECT_EQ(MaterialIndexForItem("glass", 99), 3); // out-of-range current
+    EXPECT_EQ(MaterialIndexForItem("glass", -1), 3);
+    EXPECT_EQ(MaterialIndexForItem("no_such_item", 0), -1);
+    EXPECT_EQ(MaterialIndexForItem(nullptr, 0), -1);
+}
+
+TEST(ShapePickerMaterials, PickMaterialSetsBuildToolMaterial) {
+    buildTool.material = 2; // iron_plate
+    PickMaterial("stone_brick");
+    EXPECT_EQ(buildTool.material, 0);
+    buildTool.material = 4; // a stone_brick slot
+    PickMaterial("stone_brick");
+    EXPECT_EQ(buildTool.material, 4); // kept
+    PickMaterial("no_such_item");
+    EXPECT_EQ(buildTool.material, 4); // unknown: unchanged
 }
 #endif

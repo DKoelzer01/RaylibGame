@@ -34,7 +34,7 @@ namespace {
         { "space_impact",     kFx, kHigh,     0.8f, Sfx::Dig,   0.8f, 0.5f },
         { "space_deploy",     kFx, kNormal,   0.7f, Sfx::Build, 0.7f, 0.7f },
         { "space_dock",       kFx, kNormal,   0.7f, Sfx::Build, 0.6f, 0.8f },
-        { "space_overheat",   kFx, kHigh,     0.6f, Sfx::Count, 0.0f, 1.0f },
+        { "space_overheat",   kFx, kHigh,     0.6f, Sfx::Error, 0.6f, 0.5f }, // (#4024) no toast any more: a low buzz
         { "space_hatch_open", kFx, kNormal,   0.5f, Sfx::Pickup, 0.4f, 0.8f },
         { "space_hatch_shut", kFx, kNormal,   0.5f, Sfx::Pickup, 0.4f, 0.6f },
         { "space_pressurise", kFx, kNormal,   0.6f, Sfx::Count, 0.0f, 1.0f },

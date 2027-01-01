@@ -2634,6 +2634,19 @@ The user saw the pictures and clips and answered seven questions.
   No opening stays shut because of a limit.
 - Every step is its own PR behind a switch that is off. If the coarse solver stays more than 1.5 x slower than today's on mine 42 after its one
   round of speeding up, it ends in this form and the way is decided again.
+- Result, same day: the coarse solver missed that line (3.28 x) and ended in this form. The next way, one shared level for joined full parts without
+  the slot spring, failed its one test round (splash at least 10 m against 3 m, a river 19 % slower) and is ended too; record: branch
+  `diag/s0-6504-group`. Don't restart either as it was.
+- Next, no solver code: the coarse solver runs through the same table of tests, and its time outside the solve (about 90 % of the box step) is taken
+  apart. Then the way is decided; if the only correct way is a slow one, or there is none, the user is asked.
+- Late 2026-12-31: the coarse solver was first reported as inside the time line (1.08 x on mine 42) and its port was ordered. Both are WITHDRAWN: the
+  "today's solver" in that comparison very likely ran with a rule that staging does not have, so the time is unknown and is measured again.
+- The port is on hold. Of the three scenes below, the two with a slab in the lake are calm; when the slab is taken out, the box rejects every
+  substep and stands still. Nothing is ported before the cause is known and all three pass.
+- Before the first port PR: three scenes (a lid 30 m under the surface, a slab up to 51 m, a slab taken out of a resting lake) and a one-page plan.
+- Settling is judged by what real water does. The old settling lines came from today's over-damped solver and are void. No drag on slow water.
+- A box never stops stepping, also with a source in a closed full room.
+- Line for the finished port: not slower than today's over 200 ticks and at most 1.25 x over ticks 1 to 100.
 
 ## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
 
@@ -2651,8 +2664,13 @@ The user saw the pictures and clips and answered seven questions.
   all are ready; then they swap in one frame. No partial tiles, no shader change.
 - Only where nothing is drawn yet: ground that is kept from the last frame wins, so walking and edits look as before. A drawn parent is kept by
   the retention that exists, not by a second set of rules.
-- #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
-  small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+- #6170 (pieces of one edit appear one by one), changed 2027-01-01: no limit between small and large edits. The pieces of EVERY edit are swapped together.
+  A player's next dig, place or remove on the same pieces ends the wait and shows what has arrived, so digging is not held back; other edits (lava
+  crust, foundations) don't end it. The wait ends by itself at 1.5 x the measured worst spread, and never over 2 s from the edit. It is built only if
+  a single dig stroke waits at most 50 ms (median) and 150 ms (worst). A player who joined another's game is a known limit (#6799). The upload is
+  kept apart from the swap.
+- #5668, later the same day: the cover way above is ENDED (PR #6766, not merged). "Only the parent" made the near ground come later, and the mix with
+  coarser covers missed two of its lines. Instead, a load inside the game (F9) shows the loading screen until the ground is in, as the menu's load does.
 
 ## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
 
@@ -2662,6 +2680,21 @@ The user saw the pictures and clips and answered seven questions.
   places reach 3 to 3.5 m.
 - Not chosen: keeping roofs up to about 1.5 m, or placing the overhangs.
 - Planner's order, revertible: one run, then a stop with pictures; the second set of the older prototype (attack weighted by height) is dropped.
+- The even steps could not be cured: the one cure tried (reading the scree from the true slope) made two of the real river banks less even, so it was
+  taken out again. Asked: may the 3D trial run now, with the even steps in soft banks still uncured? User, 2026-12-31, 20:18 CST: "Yes to all".
+  The steps stay a named open fault of the rule.
+- Result of the trial: three roofs 3 to 4 m deep in the gorge; at the bend 3.0 m deep but short, at the chute 1.6 m; the river bed moved by up to
+  0.45 m (line 0.10). Asked, with pictures: A = keep the rule only where hard rock lies over soft at the river, banks of soft rock alone stay as they
+  are; B = one more round for bend and chute first; C = none from the bake. User, 2027-01-01, 00:16 CST: "A".
+- Before it goes into the game: the river bed stays as it was, the water follows the new ground, no hard end along the river, no frayed upper edge.
+
+## Overhangs away from water, to build under (user, 2027-01-01, 00:16 CST, #6802)
+
+- User: "What about overhangs away from water? I want some around to be able to build around and under, not just near water."
+- They come out of the bake like all landforms, never pasted on. First a design page, then an offline trial at dry places with pictures, then the user
+  decides.
+- Planner's starting values, revertible: at least 5 m deep, 3 m clear at the lip and 15 m long, with a floor that can be built on; about one per km2 in
+  hilly land with layered rock, none forced into plains.
 
 ## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
 
@@ -2692,6 +2725,13 @@ The user saw the pictures and clips and answered seven questions.
 - Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
 - Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
   user's OK first; the user hears synth and recording back to back before the first batch is merged.
+- Asked: may the audio lane search OpenGameArt and freesound with the web page reader, only to make a list of free sounds? User, 2026-12-31, 20:18
+  CST: "Yes to all". A list only; nothing is downloaded from it before the Planner has read it.
+- A site that refuses automated access (403, robots rule, login) is left alone, with every tool and client name. kenney.nl refuses it: its packs come
+  in only if the user downloads them.
+- The user put four Kenney packs in place (all CC0) and heard the clip of 13 sounds, synth beside recorded. User, 2026-12-31, 20:51 CST: "Yes to both.
+  Ill judge the audio in game later." All 13 go in; it is not a final verdict on each, so every swap stays easy to take back and the synth files stay.
+- Planner's conditions, revertible: explosions, meteors and water keep the synth under names of their own; recorded steps only with variants (#6769).
 
 ## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
 
@@ -2708,6 +2748,10 @@ The user saw the pictures and clips and answered seven questions.
   type and how broken it is. Deep overhangs stay stored in the bake.
 - Condition put to the user with A: it may add at most a quarter to today's time for building a near piece of ground, measured before it is switched
   on. If it misses that, the question goes back to the user.
+- Measured 2026-12-31: 5 to 14 % on near pieces with rock, in the ground as the game has it, so the condition is met there. The layer stays off until
+  the same table is run on the finished code and the user has seen pictures.
+- Open: mixed ground forced to "broken" took 19 to 27 %. Nothing is marked broken today; the bake may not start marking broken rock before that case is
+  measured under the line.
 
 ## Waterfalls: the look with separate streams (user, 2026-12-31, 14:21 CST, #6033)
 
@@ -2715,3 +2759,20 @@ The user saw the pictures and clips and answered seven questions.
   way I want it."
 - So the trial's look (distinct white streams over dark water) is the aim. The next round cures its close-up faults (flat hard-edged streams, the dotted
   line at the lip, the gap at the foot) without changing that character.
+
+## Death loss counts the total carried (Planner, revertible, 2026-12-31, #5638)
+
+- On normal, a death takes a tenth of everything carried of each resource kind, rounded down once on the total. How it is spread over cells or packs
+  does not matter, and closed packs count too; else a full closed pack would be a safe.
+- Taken from inventory cells first, then open packs, then closed ones. Merged before or together with the first pack recipe.
+
+## Text written by players gets a fallback font (Planner, revertible, 2026-12-31, #6706)
+
+- Chat, player names, map pins and other player-written text: a letter the built-in font lacks is drawn with DejaVu Sans, if its licence text allows
+  shipping it. Now Latin Extended-A, Greek and Cyrillic. Chinese, Japanese and Korean are a later issue; right-to-left and joined scripts are out.
+- A letter that is still missing shows an empty box, not "?". All other text stays as it is.
+
+## Plan hints fill only empty fields (Planner, revertible, 2026-12-31, #4124)
+
+- A hint for a building plan (model or fallback) fills only an empty roof, windows or decor. What the caller set always wins; building, era,
+  size, storeys and purpose never come from a hint. The seed comes from the site. Off by default.

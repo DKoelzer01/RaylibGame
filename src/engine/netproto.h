@@ -136,6 +136,7 @@ enum class NetMsg : uint8_t {
     Recruit = 104,       // client -> server (#5576): ask a waiting survivor to join; the host checks state, body and distance
     RecruitResult = 105, // server -> the asker (#5576): the line to show and where it was asked
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
+    LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -526,7 +527,12 @@ inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
 struct MsgFire { uint64_t body = 0; DVec3 pos{}; Vector3 dir{ 0, 0, 1 }; float draw = 0.0f; std::string item, data; };
 struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world seconds; id 0 none (events.h)
 
-struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; }; std::vector<Entry> players; }; // everyone online
+// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "", and so does
+// a build without GameNetworkingSockets (no networking, no roster).
+std::string PlayerPublicId(const std::string& uuid);
+struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
+// Fills one roster entry, deriving publicId from uuid via PlayerPublicId; the uuid itself is never copied into the entry.
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid);
 struct MsgLoadout { // session: 0 from a client
     uint32_t session = 0; std::string held; bool headlamp = false; uint8_t suitTier = 0;
     uint32_t suitColor = 0;          // 0xRRGGBB, picked when joining (#341); 0: the default suit
@@ -678,6 +684,8 @@ constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
 struct MsgBakeWant { uint64_t hash = 0; };
 struct MsgBakeData { uint64_t hash = 0, offset = 0, total = 0; std::vector<uint8_t> bytes; };
+// (#6727) A body's ley grid: strength in permille (0-1000) and how many anchor stones link on it.
+struct MsgLeyGrid { uint64_t body = 0; uint32_t permille = 0, anchorCount = 0; };
 
 void NetWrite(NetWriter& w, const MsgHello& m);
 void NetWrite(NetWriter& w, const MsgWelcome& m);
@@ -735,6 +743,8 @@ void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);
 bool NetRead(NetReader& r, MsgBakeData& m);
+void NetWrite(NetWriter& w, const MsgLeyGrid& m);
+bool NetRead(NetReader& r, MsgLeyGrid& m);
 void NetWrite(NetWriter& w, const MsgAnimals& m);
 bool NetRead(NetReader& r, MsgAnimals& m);
 void NetWrite(NetWriter& w, const MsgAnimalHit& m);

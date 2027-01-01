@@ -21,7 +21,7 @@ The area owns six parts. Each has its own cards; start with the one you touch.
 
 **4. The scenario harness** (`src/space/scenario.h/.cpp`, scenarios in `tests/scenarios/*.cpp`): `SCENARIO("area/name")` blocks of steps with checks, run by `game.exe --scenario NAME`. Every area writes scenarios; this area owns the harness code path together with Tools and CI (`^harness/` scenarios route to Tools). See `ui-ux.scenario-harness`, `ui-ux.recipe-write-a-scenario`.
 
-**5. Audio** (plan #1003): `src/engine/audio.*` plus mixer, spatial, scene, synth, Steam Audio, subtitles in `src/engine`; music, soundscape, footsteps, machine and creature sounds in `src/space`. The v2 engine is off unless `RAYLIBGAME_AUDIO_V2=1`. See `ui-ux.audio`.
+**5. Audio** (plan #1003): `src/engine/audio.*` plus mixer, spatial, scene, synth, Steam Audio, subtitles in `src/engine`; music, soundscape, footsteps, machine and creature sounds in `src/space`. The v2 engine is on unless `RAYLIBGAME_AUDIO_V2=0`. See `ui-ux.audio`.
 
 **6. Spells** (the spell grammar, #2578; all magic is behind `RAYLIBGAME_MAGIC`): data tokens -> graph text -> compiled plan -> interpreter -> effects, with a server-side cast host and a client gate. See `ui-ux.spell-pipeline`, `ui-ux.spell-cast-flow`, `ui-ux.focus-books`, `ui-ux.magic-player-state`. Crafting, machines and essence logistics of magic belong to Progression (`ui-ux.contract-magic-split`).
 
