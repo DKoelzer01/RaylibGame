@@ -1491,9 +1491,9 @@ struct Plot::SectionJobState {
     std::unordered_set<Int3> inflight;
 };
 
-static bool SectionJobsEnabled() { // (#3405) worker section jobs: off unless RAYLIBGAME_SECTION_JOBS is set and not '0'
+static bool SectionJobsEnabled() { // (#3405) worker section jobs: on by default; RAYLIBGAME_SECTION_JOBS='0' is the A/B switch back to the synchronous path
     const char* v = std::getenv("RAYLIBGAME_SECTION_JOBS");
-    return v && v[0] && v[0] != '0';
+    return !(v && v[0] == '0');
 }
 
 void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
@@ -4592,6 +4592,7 @@ TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
 
 // (#5690) An art swap dirties only the sections holding a part whose answer changed.
 TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
     Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4608,6 +4609,7 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_EQ(p->dirtySectionCount(), 1);
     EXPECT_TRUE(p->sectionDirtyAt(chest));
     EXPECT_FALSE(p->sectionDirtyAt(cube));
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
@@ -5324,6 +5326,17 @@ TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionJobs, DefaultOnWithoutEnv) {
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending on the worker path, not built synchronously
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
 TEST(PlotSectionJobs, WorkerDrainsToClean) {
     setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
