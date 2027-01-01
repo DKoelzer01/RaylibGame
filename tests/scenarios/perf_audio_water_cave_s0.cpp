@@ -4,6 +4,7 @@
 // 150 m off), so water is expected within reach. A point S0 does not hold fails: its 0 would not be a dry 0.
 // No old-against-new comparison: there is no old answer under S0 to compare with.
 #include "perf_budget.h"
+#include "audio.h"
 #include "profiler.h"
 #include "rivers.h"
 #include "s0_settle.h"
@@ -62,6 +63,7 @@ SCENARIO("perf/audio-water-cave-s0") {
     s.timeout = 900.0;
 
     s.step("settle", 60.0, [](ScenarioCtx& c) {
+        Audio_DebugForceQueries(true); // no device on this build: run the queries anyway, so their zones are timed
         c.waitingFor("2 s of play and an idle world (30 s at most)");
         if (c.T >= 30.0 && !WorldIdle()) { c.note("settle: the world was not idle after 30 s; going on"); return true; }
         return c.T >= 2.0 && WorldIdle();
@@ -188,6 +190,7 @@ SCENARIO("perf/audio-water-cave-s0") {
         if (c.t <= kBudgetMeasure) return false;
         S.frames.report(c);
         c.check("S0 held the spot every timed frame", S.unheld == 0, std::to_string(S.unheld) + " frames not held");
+        Audio_DebugForceQueries(false);
         c.metric("Around(16 m) per-frame max", S.aroundMax, "ms");
         c.metric("audio:water and caves zone mean", std::max(0.0, Profiler_ZoneMeanMs("audio:water and caves")), "ms");
         c.metric("audio:flow zone mean", std::max(0.0, Profiler_ZoneMeanMs("audio:flow")), "ms", false);

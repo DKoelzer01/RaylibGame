@@ -45,6 +45,7 @@
 #include "textsafe.h"
 #include "inflate_safe.h"
 #include "world.h"
+#include "rocktug.h"
 #include "inventory.h"
 #include "voxel.h"
 #include "erosion.h"
@@ -141,7 +142,7 @@ namespace {
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
     }
-    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dismantle, 0 = silent.
     // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
     // own edit; NewPlot is silent. `formed`: Form formed, or Micro adding (mode 0). NetPartOp: netproto.h.
     static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
@@ -424,7 +425,11 @@ namespace {
                 MsgRoster ro;
                 if (c.state != NetClient::State::Joined || !NetRead(r, ro)) return;
                 c.roster.clear();
-                for (const auto& e : ro.players) c.roster[e.session] = e.name;
+                c.rosterPublicIds.clear();
+                for (const auto& e : ro.players) {
+                    c.roster[e.session] = e.name;
+                    if (!e.publicId.empty()) c.rosterPublicIds[e.session] = e.publicId;
+                }
                 // Gone: forget their states and loadout (a reconnect starts them fresh).
                 for (auto it = c.others.begin(); it != c.others.end();) it = c.roster.count(it->first) ? std::next(it) : c.others.erase(it);
                 for (auto it = c.loadouts.begin(); it != c.loadouts.end();) it = c.roster.count(it->first) ? std::next(it) : c.loadouts.erase(it);
@@ -515,7 +520,7 @@ namespace {
                 // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
                 // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
                 if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
-                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dismantle, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -813,6 +818,12 @@ namespace {
             case NetMsg::Wallet: { // (#5643) our copper and the traders' purses, as the host has them
                 MsgWallet t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
                 c.wallet = t; ++c.wallets; return;
+            }
+            case NetMsg::RockTugState: { // (#1279) the host's held rocks: RockTug::Update mirrors them (a host in this process has the real ones)
+                MsgRockTugState t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
+                ++c.rockTugMsgs; c.lastRockTug = t;
+                if (gNetRole == NetRole::Client) RockTug::SetMirror(t);
+                return;
             }
             case NetMsg::TradeResult: { // (#4032) the host's answer to a trade command
                 MsgTradeResult t; if (c.state != NetClient::State::Joined || !NetRead(r, t)) return;
@@ -1667,6 +1678,17 @@ void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#38
     Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
+uint64_t NetSync_TerrainFingerprintOf(const std::vector<NetSyncEntry>& entries) {
+    uint64_t h = 14695981039346656037ull;
+    for (const NetSyncEntry& e : entries) {
+        if (e.kind != NetSyncKind::Region) continue;
+        h = (h ^ e.body) * 1099511628211ull;
+        h = (h ^ e.key) * 1099511628211ull;
+        h = (h ^ e.hash) * 1099511628211ull;
+    }
+    return h;
+}
+
 uint64_t NetSync_TerrainFingerprint(Scene& world) {
     uint64_t h = 14695981039346656037ull;
     for (auto& o : world.objects) {
@@ -2015,6 +2037,33 @@ TEST(FuzzNet, DamagedSyncEntriesStayBounded_3550) {
         ASSERT_EQ(why, "") << "iteration " << i << ", seed " << seed;
         ASSERT_TRUE(plain.empty() || plain.size() == stored) << "iteration " << i << ", seed " << seed;
     }
+}
+
+TEST(NetSyncFingerprint, SnapshotFoldMatchesWorld) {
+    auto body = std::make_unique<Planetoid>("unit", DVec3{0, 0, 0}, Vector3{0, 0, 0}, 1.0f, 42u, 100.0f);
+    body->netId = 4242;
+    auto makeEdits = [](const std::vector<std::pair<TerrainDeltas::Key, int16_t>>& chunks) {
+        auto d = std::make_shared<TerrainDeltas>();
+        for (const auto& [k, v] : chunks) { auto c = std::make_shared<DeltaChunk>(); c->set(5, v); d->chunks[k] = c; }
+        return d;
+    };
+    auto entriesOf = [](const TerrainDeltas& d, uint64_t bodyId) {
+        std::vector<NetSyncEntry> out{ { NetSyncKind::Plots, bodyId, 0, 99, 3 } }; // skipped by the fold
+        for (TerrainDeltas::Key k : Regions_List(d)) { const auto b = Region_Encode(d, k); out.push_back({ NetSyncKind::Region, bodyId, k, Region_Hash(b), (uint32_t)b.size() }); }
+        return out;
+    };
+    Scene& world = UnitTest::FieldOnlyScene();
+    const size_t before = world.objects.size();
+    body->edits = makeEdits({ { TerrainDeltas::KeyOf(0, 0, 0), 100 }, { TerrainDeltas::KeyOf(1, 0, 0), 200 }, { TerrainDeltas::KeyOf(16, 0, 0), 300 } });
+    world.objects.push_back(std::move(body));
+    const uint64_t first = NetSync_TerrainFingerprint(world);
+    Planetoid* p = static_cast<Planetoid*>(world.objects.back().get());
+    EXPECT_EQ(NetSync_TerrainFingerprintOf(entriesOf(*p->edits, 4242)), first);
+    p->edits = makeEdits({ { TerrainDeltas::KeyOf(0, 0, 0), 100 }, { TerrainDeltas::KeyOf(1, 0, 0), 200 }, { TerrainDeltas::KeyOf(16, 0, 0), 300 }, { TerrainDeltas::KeyOf(32, 0, 0), 50 } });
+    const uint64_t second = NetSync_TerrainFingerprint(world);
+    EXPECT_NE(second, first);
+    EXPECT_EQ(NetSync_TerrainFingerprintOf(entriesOf(*p->edits, 4242)), second);
+    world.objects.resize(before);
 }
 #endif
 

@@ -118,6 +118,14 @@ SCENARIO("net/status-hit") {
         S.t0 = c.clock;
         return true;
     });
+    s.step("bob walks again, unchilled", 30.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (c.clock - S.t0 <= 1.5) { Drive(c, false); return false; } // >3.5 s since the hit: past the 3 s chill
+        double recovered = 0.0;
+        if (!Walk(c, recovered)) return false;
+        c.check(TextFormat("unchilled he covers plain ground again (%.2f m, plain %.2f m)", recovered, S.plain), recovered >= 0.85 * S.plain);
+        return true;
+    });
     s.step("a bite; its poison keeps hurting", 30.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
         Drive(c, false);

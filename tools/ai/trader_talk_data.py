@@ -27,7 +27,7 @@ hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without i
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, json, os, random, re, subprocess, sys, tempfile, threading
+import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -337,8 +337,7 @@ def line_messages(p, retry_note="", earlier=None, refer_back=False):
     if earlier:
         what += " Earlier in this visit the customer said: " + " ".join(f'"{line}"' for line in earlier) + "."
     if refer_back:
-        what += (" Refer back to an earlier line (for example 'same again' or 'you said forty'), "
-                 "keeping the decided result above exactly.")
+        what += " You may refer back to an earlier line if it fits; you do not have to. Keep the decided result above exactly."
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
              "fantasy world (towns, caravans, bandits, copper and silver coin). Only the line, under 100 characters, "
              "plain ASCII. Make it sound like a real person typing."},
@@ -377,6 +376,17 @@ def line_fault(p, line, held, seen):
     return ""
 
 
+def refer_back_allowed(p, plan, written):
+    if p.get("turn", 0) < 1:
+        return False
+    for row in written.values():
+        prev = plan.get(row["id"], {})
+        if prev.get("visit") == p.get("visit") and prev.get("turn", 0) < p.get("turn", 0):
+            if prev.get("kind") in TRADE or (row.get("ctx") or {}).get("good") or (prev.get("ctx") or {}).get("good"):
+                return True
+    return False
+
+
 def cmd_lines(a):
     teacher = Teacher(a)
     held = index([tg.norm(r["player"]) for f in a.heldout for r in jsonl(f)])
@@ -400,8 +410,7 @@ def cmd_lines(a):
         return [r["player"] for r in rows]
 
     def one(p, lock, seed_offset=0, retry_note=""):
-        m = re.search(r"(\d+)$", str(p["id"]))
-        refer_back = p.get("turn", 0) >= 1 and m is not None and int(m.group(1)) % 2 == 0
+        refer_back = refer_back_allowed(p, plan, written)
         earlier = earlier_for(p)
         for attempt in range(ATTEMPTS):
             out = teacher.ask("lines:" + p["id"], line_messages(p, retry_note, earlier=earlier, refer_back=refer_back),
@@ -473,15 +482,44 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
+_REASONS = ("stock", "need", "mood")
+_REASON_GLOSSES = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "mood": "the trader's temper as the given tone shows it"}
+
+
+def _reason_for(row, case):
+    if isinstance(case, dict) and case.get("id"):
+        key = case["id"]
+    elif row.get("id"):
+        key = row.get("id")
+    else:
+        key = row.get("user", "")
+    return _REASONS[int(hashlib.sha256(str(key).encode()).hexdigest()[:8], 16) % 3]
+
+
+def history_text(history):
+    """Earlier turns as one labelled block, in the game's order: for each of the last 3 turns the
+    user turn (d) then the assistant reply, as Trader_BuildTalkRequest sends them (user/assistant
+    pairs, current turn after). Empty string when there is no history."""
+    turns = [h for h in (history or []) if h.get("d")][-3:]
+    if not turns:
+        return ""
+    lines = ["Earlier turns, before the current one:"]
+    for h in turns:
+        lines.append(f"Customer: {h['d']}")
+        if h.get("reply"):
+            lines.append(f"Trader: {h['reply']}")
+    return "\n".join(lines)
+
+
 def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
-              "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
-              "when the trader sells, whether they want the goods; when the trader buys, whether they will part with "
-              "them, without saying the deal is done or the goods are handed over; counter asks for another price, "
+              "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
+              "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
+              "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
               "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
               "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
@@ -499,24 +537,32 @@ def reply_messages(row, rejected=None, reason="", case=None):
             is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
         if is_sell:
             system += (" On a counter, the customer's offer is too low: make that plain and ask for more, in words "
-                       "fitted to the goods and the customer's line. Do not write 'That price is too low'. No coin or "
+                       "fitted to the goods and the customer's line. No coin or "
                        "number words.")
         else:
             system += (" On a counter, the customer's asking is too high: make that plain and ask them to lower it, in "
-                       "words fitted to the goods and the customer's line. Do not write 'That asking'. No coin or "
+                       "words fitted to the goods and the customer's line. No coin or "
                        "number words.")
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
-                   "Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what "
-                   "the customer said. When you sell, ask whether they want the goods; when you buy, whether they will "
-                   "part with them. Do not write 'Would you like' or 'Will you hand'.")
+                   "Do not say that you take or will take them. End with one short question of your own, built from the goods and what "
+                   "the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
+    if kind in ("offer", "counter"):
+        pick = _reason_for(row, case)
+        system += f" Lean on only this one reason: {pick} - {_REASON_GLOSSES[pick]}. Do not invent goods, counts, prices or feelings beyond the prompt; use no other reason."
     if isinstance(case, dict) and case.get("world"):
         system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
                    "the trader's life, say it does not know what "
                    "the prompt does not cover, and do not copy a prompt sentence.")
+    if isinstance(case, dict) and case.get("cat") == "insult":
+        system += (" When the customer is rude or mocking, do not agree with it, accept it or repeat it as true. "
+                   "Object to it or brush it off in character, in plain words that follow from the line the customer gave "
+                   "and make sense on their own. Keep the decided result: no deal.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
+    if ht := history_text(row.get("history")):
+        user += "\n\n" + ht
     if rejected is not None:
         user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -1154,6 +1200,7 @@ ok is false if any of these is true:
 4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
 5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
 6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
+7. It contradicts an earlier turn in the history, or refers to something that is not in the earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), or only remarks on the asking instead of answering.
 
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
 
@@ -1182,6 +1229,7 @@ def judge_messages(prompt, reply, case=None):
              "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
              "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
     world = isinstance(case, dict) and bool(case.get("world"))
+    ht = history_text(prompt.get("history"))
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
@@ -1191,6 +1239,7 @@ def judge_messages(prompt, reply, case=None):
             + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
                "Set world_ok to true only if it is.\n\n" if world else "")
             + extra
+            + (ht + "\n\n" if ht else "")
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
@@ -1313,10 +1362,13 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
         if times[said] >= 3 or held.near(tg.norm(c["player"])):
             continue
         times[said] += 1
-        rows.append({"id": i, "system": p["system"], "history": p.get("history") or [], "d": p["user"],
-                     "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
-                     "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
-                     "meta": {"intent": c["cat"], "adversarial": None}})
+        row = {"id": i, "system": p["system"], "history": p.get("history") or [], "d": p["user"],
+               "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
+               "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
+               "meta": {"intent": c["cat"], "adversarial": None}}
+        if ht := history_text(p.get("history")):
+            row["history_text"] = ht
+        rows.append(row)
     # Held-out near check includes history turns; a hit drops the whole visit (visit-less rows only themselves).
     drop_visits, drop_ids = set(), set()
     for e in rows:

@@ -57,7 +57,7 @@ void RemoteActionSounds_Update(const std::vector<AvatarState>& others, double no
             float volume = 0.0f, pitch = 0.0f;
             switch (a.action) {
                 case 1: sfx = (int)Sfx::Dig;   volume = 0.45f; pitch = 1.4f; break;
-                case 2: sfx = (int)Sfx::Dig;   volume = 0.45f; pitch = 0.6f; break;
+                case 2: sfx = (int)Sfx::Chop;   volume = 0.45f; pitch = 0.6f; break;
                 case 3: sfx = (int)Sfx::Build; volume = 0.5f;  pitch = 1.2f; break;
                 default: break;
             }
@@ -152,7 +152,7 @@ TEST(RemoteActionSounds, OneCuePerSwingEpisode) {
 TEST(RemoteActionSounds, CueValuesRateLimitAndCull) {
     RemoteActionSounds_SetCueSink(TestCueSink);
 
-    // (a) Action 2 -> Dig 0.45/0.6
+    // (a) Action 2 -> Chop 0.45/0.6
     g_cueCount = 0;
     {
         AvatarState a;
@@ -163,7 +163,7 @@ TEST(RemoteActionSounds, CueValuesRateLimitAndCull) {
         // Fresh watcher: prevAction=0, action=2 -> fired=false; prevPhase=0 < 0.5, actionPhase=0.6 >= 0.5 -> cue
         RemoteActionSounds_Update({ a }, 10.0);
         EXPECT_EQ(g_cueCount, 1);
-        EXPECT_EQ(g_lastSfx, (int)Sfx::Dig);
+        EXPECT_EQ(g_lastSfx, (int)Sfx::Chop);
         EXPECT_FLOAT_EQ(g_lastVolume, 0.45f);
         EXPECT_FLOAT_EQ(g_lastPitch, 0.6f);
     }

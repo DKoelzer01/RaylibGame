@@ -69,3 +69,6 @@ world/s0-window-dam-angled # ~700 (GUESS from the straight one)
 world/s0-window-dig        # ~370 (sandbox -O1)
 world/s0-window-parts-cost # ~120 (sandbox -O1)
 world/s0-dam-walk          # ~460 (sandbox -O3); -O1 did not finish in 900 s at load 50-90
+
+# (#1279) the rock tug join: full tier; scenario_map.txt names it, so a change to the tug still runs it
+net/rock-tug

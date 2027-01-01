@@ -218,6 +218,9 @@ struct VoiceFx {
     float occ = 1.0f, trans[3] = { 1, 1, 1 };
 };
 
+namespace { const char* debugLibraryName = nullptr; }
+void DebugLibraryName(const char* name) { debugLibraryName = name; }
+
 bool Load(bool offline) {
     if (active) return true;
 #if RAYLIBGAME_HEADLESS_PLATFORM
@@ -226,12 +229,13 @@ bool Load(bool offline) {
 #endif
     if (const char* e = getenv("RAYLIBGAME_STEAM_AUDIO"); !offline && e && e[0] == '0') { status = "off (RAYLIBGAME_STEAM_AUDIO=0)"; return false; }
 #if defined(_WIN32)
-    lib = DynLib_Open("phonon.dll");
-    if (!lib) { status = "not found (phonon.dll: tools/fetch_steamaudio.sh)"; return false; }
+    const char* libName = "phonon.dll";
 #else
-    lib = DynLib_Open("libphonon.so");
-    if (!lib) { status = "not found (libphonon.so: tools/fetch_steamaudio.sh)"; return false; }
+    const char* libName = "libphonon.so";
 #endif
+    if (debugLibraryName) libName = debugLibraryName;
+    lib = DynLib_Open(libName);
+    if (!lib) { status = std::string("not found (") + libName + ": tools/fetch_steamaudio.sh)"; return false; }
     std::string missing;
 #define SA_LOAD(n) fn.n = reinterpret_cast<decltype(fn.n)>(DynLib_Symbol(lib, #n)); if (!fn.n) missing += " " #n;
     SA_FUNCS(SA_LOAD)
