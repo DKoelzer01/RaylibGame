@@ -5198,6 +5198,35 @@ TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
     }
 }
 
+// (#6916) The same mouth with the first window settled: the sea goes live at its level, and live it takes no more than the
+// river brings (4800 ticks are 120 s). The same bytes on any worker count.
+TEST(S0Sites, AMouthWindowSettlesWithASeaSink) {
+    Config c = Small();
+    c.seaUm = 4500000;
+    c.settleMaxTicks = 72000;
+    const auto src = std::make_shared<FnSource>(SeaRiver(100, 512, 100));
+    auto open = [&](unsigned threads) {
+        JobSystem js(threads);
+        Site s(c, src, &js);
+        while (!s.window() && !s.unsteadyBuilds()) { s.update(100, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        int64_t high = 0;
+        for (int j = 64; j < 128; ++j)
+            for (int i = 64; i < 100; ++i) high = std::max(high, s.waterUm(i, j) - 1500000);
+        const int64_t river = s.waterUm(101, 100) - 500000;
+        for (int t = 0; t < 960; ++t) s.tick();
+        const int64_t sunk = s.ledger().seaSunk, in = s.ledger().sourced;
+        std::printf("s0sites mouth settle, %u workers: %d ticks, sea live %+.3f m, river %+.3f m, in 960 ticks %.1f m^3 sunk, %.1f m^3 in\n",
+                    threads, s.lastSettleTicks(), (double)high / 1e6, (double)river / 1e6, (double)sunk / 1e6, (double)in / 1e6);
+        EXPECT_GT(s.lastSettleTicks(), 0);
+        EXPECT_LE(high, 50000);
+        EXPECT_LE(sunk - in, 5000000) << "more sinks than the river brings";
+        EXPECT_EQ(s.massErrorUm(), 0);
+        return s.savedHash();
+    };
+    const uint64_t one = open(1);
+    for (const unsigned threads : { 4u, 16u }) EXPECT_EQ(open(threads), one) << threads << " workers";
+}
+
 TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
     Site s(Small(), std::make_shared<FnSource>(River(100, 512))); // enters the window and ends inside it
     s.update(100, 100);
