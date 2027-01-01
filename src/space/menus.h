@@ -37,6 +37,8 @@ void Menu_HostAnswer(bool host, MenuResult& r);
 
 enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
 
+struct BlockEntry { int kind = 0; std::string id; std::string lastName; }; // (#3134) kind 0 = public id, 1 = Steam id (reserved)
+
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
     float fov = 65.0f;              // degrees (vertical; narrow views are a motion-sickness trigger)
@@ -101,6 +103,7 @@ struct GameSettings {
     std::vector<std::string> mpRecent; // servers joined, newest first (at most 5)
     int mpPort = 27015, mpMaxPlayers = 8;
     std::string playerUuid;          // (#346) this install's player id on every server (made once; a name is only what others see)
+    std::vector<BlockEntry> mpBlocked; // (#3134) blocked players, by id
 };
 extern GameSettings settings;
 // (#5170) The minimum graphics preset, which perf runs measure: every quality option at its lowest or off. A new quality knob
@@ -116,6 +119,9 @@ void Settings_PrintInEffect();   // one line: the graphics values the run draws 
 std::string Settings_LocalNameOrDefault(const std::string& n); // (#3105) n unchanged if acceptable, else "player"
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
+bool BlockList_IsBlocked(const GameSettings& s, int kind, const std::string& id);
+void BlockList_Block(GameSettings& s, int kind, const std::string& id, const std::string& lastName = "");
+void BlockList_Unblock(GameSettings& s, int kind, const std::string& id);
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
 int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate (the fastest monitor's if it reads nothing; logged)
 
