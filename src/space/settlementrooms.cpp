@@ -571,4 +571,69 @@ TEST(SettlementRooms, ClusterBoxesMatchWholeBoxScan) { // (#5346)
     }
 }
 
+TEST(SettlementRooms, VisitedCellsDoNotGrowWithTheGap) { // (#5346)
+    // Two gated 5x5x5 shells: the gap between them is empty cells in neither cluster box, so widening it must
+    // not change the number of cells visited, nor the rooms found.
+    auto scan = [](int secondX, long long& visited) {
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, secondX, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, secondX, 0, 0);
+        return Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+    };
+    long long visitedNear = 0;
+    long long visitedFar = 0;
+    const std::vector<SettlementRoom> nearRooms = scan(12, visitedNear);
+    const std::vector<SettlementRoom> farRooms = scan(40, visitedFar);
+    EXPECT_EQ(visitedFar, visitedNear);
+    EXPECT_EQ(nearRooms.size(), 2u);
+    EXPECT_EQ(farRooms.size(), 2u);
+    // Each room's cells/doors, in the same (cells, doors) order in both scans.
+    auto byCellsDoors = [](const std::vector<SettlementRoom>& rooms) {
+        std::vector<std::pair<int, int>> out;
+        for (const SettlementRoom& r : rooms) out.emplace_back(r.cells, r.doors);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    EXPECT_EQ(byCellsDoors(farRooms), byCellsDoors(nearRooms));
+    // The x=40 whole box is mostly gap: the scan must visit under a third of it (the old flood visited ~all).
+    Plot far;
+    BuildShellAt(far, 0, 0, 0, 5, 5, 5);
+    AddGateDoorAt(far, 0, 0, 0);
+    BuildShellAt(far, 40, 0, 0, 5, 5, 5);
+    AddGateDoorAt(far, 40, 0, 0);
+    const auto [lo, hi] = Settlement_ScanBox(far.cells);
+    const long long volume = (long long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+    EXPECT_LT(visitedFar * 3, volume);
+}
+
+TEST(SettlementRooms, VisitedCellsSparseVsDense) { // (#5346)
+    { // (sparse) two gated 5x5x5 shells with a 30-cell gap in x (second at x=35): only the two small
+      // cluster boxes are visited, far below the whole-box volume.
+        Plot p;
+        BuildShellAt(p, 0, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 0, 0, 0);
+        BuildShellAt(p, 35, 0, 0, 5, 5, 5);
+        AddGateDoorAt(p, 35, 0, 0);
+        long long visited = 0;
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+        const auto [lo, hi] = Settlement_ScanBox(p.cells);
+        const long long volume = (long long)(hi.x - lo.x + 1) * (hi.y - lo.y + 1) * (hi.z - lo.z + 1);
+        EXPECT_EQ(rooms.size(), 2u);
+        EXPECT_LT(visited, 500);
+        EXPECT_LT(visited * 4, volume);
+    }
+    { // (dense) one gated 21x21x21 shell at the origin (interior 19^3 cells): one connected structure keeps
+      // one big box, by design, so the visit count is large but the room count is one.
+        Plot p;
+        BuildShell(p, 21, 21, 21);
+        AddGateDoor(p);
+        long long visited = 0;
+        const std::vector<SettlementRoom> rooms = Settlement_FindRooms(p.cells, p.parts, p.damage, &visited);
+        EXPECT_GT(visited, 5000);
+        EXPECT_EQ(rooms.size(), 1u);
+    }
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS
