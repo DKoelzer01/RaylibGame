@@ -29,6 +29,7 @@ bool Audio_Active();
 void Audio_DebugForceQueries(bool on); // test hook: Audio_Active with no device (a scenario timing those queries)
 void Audio_DebugFailDevice(bool on);   // test hook: Audio_Init takes its "no device opened" path (any platform)
 int Audio_DebugInactiveCount();        // how often Audio_Active has said no
+int Audio_TestPlayCount();             // (#4024) Audio_PlayOn requests since process start, for tests
 void Audio_Update();     // once a frame: emitters, ducking, finished voices, gains, panning (v2; nothing in the old engine)
 class Scene;
 // (#1293) Once a frame, before Audio_Update: the world for occlusion (a snapshot of the ground and parts around the
