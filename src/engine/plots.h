@@ -109,6 +109,7 @@ enum class PartType : uint8_t {
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
     AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
+    GlyphCrusher,                                                      // (#3794) a glyph crusher machine (appended)
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -136,7 +137,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Dynamo: case PartType::Motor: case PartType::SteamLab: case PartType::Bloomery: case PartType::SteamAssembler: case PartType::LvAssembler:
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
-        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug:
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug: case PartType::GlyphCrusher:
         // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
         case PartType::Piston:
             return S0Water::Wall;
@@ -170,7 +171,7 @@ inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController &&
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug || t == PartType::GlyphCrusher; }
 // (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
 // the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
 inline bool PartHoldsItems(PartType t) { return IsMachine(t); }

@@ -25,6 +25,10 @@ mana_siphon 1 = iron_plate 2, glass 2, quartz 1
 mana_dynamo 1 = iron_plate 4, basic_circuit 1, quartz 2
 anchor_stone | Anchor stone          | block | 130,130,135 | An anchor stone: place it near a ley node.
 anchor_stone 1 = stone 4, quartz 2
+glyph_crusher | Glyph crusher         | block | 110,90,170  | Crushes glyphs on the ley grid, paid in grid mana.
+glyph_crusher 1 = stone 4, quartz 2
+glyph_crusher 1 = oak_planks 4, quartz 2
+glyph_crusher 1 = resonant_crystal 2, quartz 2
 
 # Alchemy (#1254). Essences, full phials and potions are made from aspects.txt and alchemy.txt at load (alchemy.cpp).
 distillery       | Distillery             | block | 160,120,80  | LV: boils an item into essences by its aspects. Pipe them to an essence tank or a cauldron, or fill phials from it (RMB with phials in hand).
