@@ -577,6 +577,11 @@ void Cells::substep(int64_t dtUs) {
     forRows([this](int j) { passRoom(j); });
     forRows([this](int j) { passLimit(j); });
     forRows([this](int j) { passCells(j); });
+    { // (#6504 count, never merge) what today's passes walked
+        size_t walked = 0, wet = 0;
+        for (int j : proc) { walked += (size_t)cfg.nx * (size_t)std::max(0, bandHi[j] - bandLo[j]); for (int k = bandLo[j]; k < bandHi[j]; ++k) for (int i = 0; i < cfg.nx; ++i) wet += f[idx(i, j, k)] > 0; }
+        std::printf("D6504M box %dx%dx%d rows %zu walked %zu wet %zu ports %zu\n", cfg.nx, cfg.ny, cfg.nz, proc.size(), walked, wet, ports.size());
+    }
     for (int j : proc) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep

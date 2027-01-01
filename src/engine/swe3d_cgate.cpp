@@ -91,7 +91,9 @@ namespace {
 std::shared_ptr<CGateState> Make(const Config3& c) { std::printf("D6504B box %d x %d x %d, %d array entries\n", c.nx, c.ny, c.nz, (c.nx + 2) * (c.ny + 2) * (c.nz + 2)); return std::shared_ptr<CGateState>(new CGateState{ CGatePorts(c.nx, c.ny, c.nz, c.cellMm) }); }
 }
 
+static inline double NowC() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); } // (#6504 count, never merge)
 void CGate::substep(Cells& c, int64_t dtUs) {
+    double cnt[7] = {}; size_t cntWalk = 0, cntKeptGrew = 0; double m0_ = NowC();
     if (!c.gate) c.gate = Make(c.cfg);
     std::optional<d6504::Time> t6504;
     t6504.emplace(d6504::cin);
@@ -137,6 +139,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         if (b.sol[cell] || (a == 2 ? e.bed >= c.floorUm(pt.k) : e.bed >= c.floorUm(pt.k) + cap)) continue;
         b.ghostList.push_back((uint32_t)(far ? cell + P.st(a) : cell - P.st(a)));
     }
+    cnt[0] = NowC() - m0_; m0_ = NowC(); // terrain compare, ghosts
     std::vector<uint32_t> walk;
     if (whole) b.everything(walk);
     else {
@@ -154,8 +157,10 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         std::set_union(now.begin(), now.end(), b.U.begin(), b.U.end(), std::back_inserter(walk));
     }
     b.U = walk; P.touched = walk;
+    cnt[1] = NowC() - m0_; m0_ = NowC(); cntWalk = walk.size(); // find water, near2, union
     if (b.guard) { P.keepStart(); P.keep(walk); } // before anything below writes q or u
-    b.grew = [&] { P.touch(b.P); if (b.guard) P.keep(b.P); };
+    cnt[2] = NowC() - m0_; m0_ = NowC(); // guard save
+    b.grew = [&] { const double g0 = NowC(); P.touch(b.P); if (b.guard) P.keep(b.P); cnt[5] += NowC() - g0; };
     auto inBox = [&](size_t q, int& i, int& j, int& k) {
         i = (int)(q % P.st(1)) - 1; j = (int)(q % P.st(2) / P.st(1)) - 1; k = (int)(q / P.st(2)) - 1;
         return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz;
@@ -173,6 +178,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         if (!inBox(q, i, j, k)) continue;
         if (!b.sol[q] && b.q[q] == 0) b.q[q] = b.f[q] < b.cc[q] ? b.sh[q] + (double)b.f[q] : b.cap + (b.sol[t] ? 0 : b.q[t]);
     }
+    cnt[3] = NowC() - m0_; // copy fill, first guess
     tp.emplace(d6504::pPortsSet);
     // 2. the ports: a cell beyond the face, its head the 2D column's surface as it was before this substep
     for (int n = 0; n < (int)c.ports.size(); ++n) {
@@ -203,6 +209,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         P.gs.push_back({ g, face, a, in, n, f, sup });
     }
     tp.emplace(d6504::pIn);
+    m0_ = NowC();
     // 3. what someone else did to a cell's velocity since the last substep (a pour, a column entering, a new box) goes to its faces
     auto delta = [&](int a, int i, int j, int k) {
         const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
@@ -219,6 +226,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             if (d != 0) b.u[a][b.at(i, j, k)] += d;
         }
     }
+    cnt[4] = NowC() - m0_; // copy velocity (delta)
     tp.emplace(d6504::pPortsSet);
     // 4. step, the ports put back before and limited after each of the prototype's own substeps
     P.left.assign(c.exts.size(), 0); P.in.assign(c.ports.size(), 0); P.out.assign(c.ports.size(), 0);
@@ -414,6 +422,11 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         c.led.ports += pt.lastIn;
     }
     for (size_t e = 0; e < c.exts.size(); ++e) for (int a = 0; a < 2; ++a) c.exts[e].mOut[a] = P.mom[a][e];
+    {
+        size_t wet = 0; for (const uint32_t q : b.P) wet += b.f[q] > 0;
+        std::printf("D6504N tick %lld box %dx%d walk %zu P %zu U %zu out %zu touched %zu wet %zu solved %zu ghosts %zu thin %zu keptEntries %zu cellsF %zu ms terrain %.3f find %.3f save %.3f copyf %.3f delta %.3f grew %.3f\n",
+                    (long long)gCGate.atTick, nx, ny, cntWalk, b.P.size(), b.U.size(), out_.size(), P.before.size(), wet, b.solCells, P.gs.size(), b.thin.size(), P.keptAt.size(), c.f.size(), cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5]);
+    }
     tp.emplace(d6504::pRows);
     // 7. every row changed and stays awake; the window's substep from the fastest wet face
     for (int j = 0; j < ny; ++j) {
