@@ -93,10 +93,13 @@ std::vector<std::string> Wrap(const char* text, int maxWidth, int fontSize, cons
         std::string word(text + start, i - start);
         if (!word.empty()) {
             const std::string cand = current.empty() ? word : current + " " + word;
-            if (current.empty() && Measure(word.c_str(), fontSize, primary, fallback) > maxWidth)
-                lines.push_back(Truncate(word.c_str(), maxWidth, fontSize, primary, fallback));
-            else if (Measure(cand.c_str(), fontSize, primary, fallback) <= maxWidth) current = cand;
-            else { lines.push_back(current); current = word; }
+            if (Measure(cand.c_str(), fontSize, primary, fallback) <= maxWidth) current = cand;
+            else {
+                if (!current.empty()) { lines.push_back(current); current.clear(); }
+                if (Measure(word.c_str(), fontSize, primary, fallback) > maxWidth)
+                    lines.push_back(Truncate(word.c_str(), maxWidth, fontSize, primary, fallback));
+                else current = word;
+            }
         }
         start = i + 1;
     }
@@ -221,6 +224,15 @@ TEST(PlayerText, WrapUsesSameMeasure) {
     const auto lines = PlayerText::Wrap("AA BB", 35, 10, &primary, &fallback); // "AA BB" is 45 px
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0], "AA"); EXPECT_EQ(lines[1], "BB");
+}
+TEST(PlayerText, WrapCutsLongWordAfterShortLine) {
+    std::vector<GlyphInfo> pStore, fStore;
+    Font primary = MakeFont({ { 'A', 10 }, { ' ', 5 } }, pStore);
+    Font fallback = MakeFont({}, fStore);
+    const auto lines = PlayerText::Wrap("AA AAAAAAAAAA", 35, 10, &primary, &fallback); // 'A' = 11 px, so "AA" = 22 px, the 10-A word = 110 px
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], "AA");
+    EXPECT_EQ(lines[1], "AAA"); // 3 A's = 33 px <= 35; 4 would be 44 px
 }
 TEST(PlayerText, FallbackCodepointsCoverCyrillic) {
     const std::vector<int> codepoints = PlayerText::FallbackCodepoints();
