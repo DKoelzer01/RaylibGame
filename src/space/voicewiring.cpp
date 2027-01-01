@@ -28,6 +28,8 @@ double g_clock = 0.0;
 const NetClient* g_client = nullptr; // for the position callback, set by Update
 bool g_runtime = false, g_runtimeFailed = false;
 bool g_mic = false, g_micFailed = false, g_ptt = false;
+int g_openedDevice = -2; // device index the open mic is on; -2 = not open
+bool g_meterReopened = false; // the meter-only reopen for this continuous mic-on run has happened
 bool g_incoming = true;
 std::set<uint32_t> g_muted; // sessions; the host gives a rejoining player the same one
 std::map<uint32_t, int> g_volume; // session -> percent; absent: 100
@@ -113,10 +115,23 @@ bool VoiceWiring_Speaking(uint32_t session) {
 
 void VoiceWiring_SetMic(bool want, bool pttHeld) {
     if (!want) g_micFailed = false; // turning the setting off and on tries the device again
+    // No getter exposes the stored device selection, so a mic-on call that is not
+    // push-to-talk (meter-only) reopens the device once per run: a changed
+    // selection takes effect at the next open, and the open below restarts it.
+    if (want && g_mic && !pttHeld && !g_meterReopened) {
+        VoiceDevice_Stop();
+        g_mic = false;
+        g_openedDevice = -2;
+        if (g_runtime) VoiceCodec_Init(); // Stop shut the codec down: playback still needs the decoder
+        std::lock_guard<std::mutex> lock(g_outMutex);
+        g_out.clear();
+        g_meterReopened = true;
+    }
     if (want && !g_mic && !g_micFailed) {
         VoiceCapture_SetSendCallback(OnCaptured);
         g_mic = VoiceDevice_Start();
         g_micFailed = !g_mic;
+        g_openedDevice = g_mic ? -1 : -2; // a successful start is on the selected device
         // A failed open shut the codec down, and playback decodes with it.
         if (g_micFailed && g_runtime) VoiceCodec_Init();
     }
@@ -126,10 +141,13 @@ void VoiceWiring_SetMic(bool want, bool pttHeld) {
     if (!want && g_mic) {
         VoiceDevice_Stop(); // (joins the capture thread)
         g_mic = false;
+        g_openedDevice = -2;
+        g_meterReopened = false;
         if (g_runtime) VoiceCodec_Init(); // Stop shut the codec down: playback still needs the decoder
         std::lock_guard<std::mutex> lock(g_outMutex);
         g_out.clear();
     }
+    if (pttHeld) g_meterReopened = false;
 }
 
 bool VoiceWiring_Transmitting() { return g_ptt; }
@@ -158,6 +176,8 @@ void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listen
     if (!joined) {
         Stop();
         c.voice.clear();
+        // Meter only: push-to-talk false drops captured frames in the core, but the device still measures the level.
+        if (micAllowed && micOn && pttKey > 0) VoiceWiring_SetMic(true, false);
         return;
     }
     g_client = &c;
@@ -183,9 +203,14 @@ namespace {
 
 int g_opens = 0, g_closes = 0;
 bool g_openFails = false;
+int g_lastIndex = -1;
 bool FakeOpen(void**) { ++g_opens; return !g_openFails; }
 void FakeClose(void*) { ++g_closes; }
+int FakeIndexedCount() { return 2; }
+const char* FakeIndexedName(int index) { return index == 0 ? "Fake A" : index == 1 ? "Fake B" : nullptr; }
+bool FakeIndexedOpen(void** state, int index) { ++g_opens; g_lastIndex = index; *state = nullptr; return !g_openFails; }
 const VoiceDeviceBackend kFake = { FakeOpen, FakeClose };
+const VoiceDeviceBackend kFakeIndexed = { FakeOpen, FakeClose, FakeIndexedCount, FakeIndexedName, FakeIndexedOpen };
 
 void Reset() {
     VoiceWiring_Shutdown();
@@ -215,9 +240,32 @@ TEST(VoiceWiring, DeviceStaysClosedUnlessAllowedAndOn) {
     NetClient c;
     VoiceWiring_Update(c, true, 0.02f, DVec3{}, false, true, 5, true); // headless or a test run
     VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, 5, true); // the setting off (the default)
-    VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, true, 5, true); // not on a server
+    VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, true, 5, true); // not on a server: meter-only open
+    EXPECT_EQ(1, g_opens);
+    VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, false, 5, true); // not joined and off: closes the meter
+    EXPECT_EQ(1, g_closes);
     VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, true, 0, true);  // no push-to-talk key bound
-    EXPECT_EQ(0, g_opens);
+    EXPECT_EQ(1, g_opens);
+    VoiceWiring_Shutdown();
+    VoiceDevice_SetBackend(nullptr);
+}
+
+TEST(VoiceWiring, DeviceChangeReopensWhileMicOn) {
+    Reset();
+    VoiceDevice_SetBackend(&kFakeIndexed);
+    VoiceDevice_SetSelectedDevice(0);
+    g_lastIndex = -1;
+    VoiceWiring_SetMic(true, false);
+    EXPECT_EQ(1, g_opens);
+    EXPECT_EQ(0, g_lastIndex);
+    VoiceDevice_SetSelectedDevice(1);
+    VoiceWiring_SetMic(true, false);
+    EXPECT_EQ(1, g_closes);
+    EXPECT_EQ(2, g_opens);
+    EXPECT_EQ(1, g_lastIndex);
+    VoiceWiring_SetMic(false, false);
+    EXPECT_EQ(2, g_closes);
+    VoiceDevice_SetSelectedDevice(-1);
     VoiceWiring_Shutdown();
     VoiceDevice_SetBackend(nullptr);
 }
