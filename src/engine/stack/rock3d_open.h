@@ -44,6 +44,18 @@ inline void Open(const Ground& gr, River& rv, const Set& s) {
     }
 }
 
+// The dry wear's ramp, 0 on a place whose own way out is not steep, full s.steepFade m inside a steep stretch. It only ever lessens: a column
+// still needs steep ground on its own way. The line's ends count as not steep.
+inline void Ramp(const Ground& gr, River& rv, const Set& s) {
+    const int n = (int)rv.line.size(); auto h = [&](int64_t X, int64_t Y) -> int64_t { return gr.height(X, Y); };
+    for (int side = 0; side < 2; ++side) {
+        std::vector<int> d((size_t)n);
+        for (int k = 0; k < n; ++k) { const Place& t = rv.line[(size_t)k]; d[(size_t)k] = SteepBank(h, t.p, side ? t.uy : -t.uy, side ? -t.ux : t.ux, s.bank).first >= 0 ? s.steepFade : 0; }
+        for (int k = 0; k < n; ++k) d[(size_t)k] = std::min(d[(size_t)k], (k ? d[(size_t)k - 1] : 0) + 1);
+        for (int k = n; k--;) { d[(size_t)k] = std::min(d[(size_t)k], (k + 1 < n ? d[(size_t)k + 1] : 0) + 1); rv.line[(size_t)k].steep[(size_t)side] = d[(size_t)k] * 1024 / s.steepFade; }
+    }
+}
+
 // The water of the one level: every column whose top lies under the level of its nearest place and that is joined to the middle line by such
 // columns. Beyond 45 m from the line the file's water stays.
 inline void OneWater(Look& l) {
@@ -88,7 +100,7 @@ inline std::vector<double> Asked(const Look& l, int k, int side, const WallLook:
                 x += 0.05; a -= 50 / f;
             }
         };
-        for (int r = 0; r < s.wall; ++r) { const int64_t q = (int64_t)(x * 1000); if (w.bank.first >= 0 && q >= steepFirst && q < steepEnd) eat((double)((int64_t)s.dry * std::min<int64_t>(s.fade, steepEnd - q) / s.fade * t.open[(size_t)side] / 1024)); }
+        for (int r = 0; r < s.wall; ++r) { const int64_t q = (int64_t)(x * 1000); if (w.bank.first >= 0 && q >= steepFirst && q < steepEnd) eat((double)((int64_t)s.dry * std::min<int64_t>(s.fade, steepEnd - q) / s.fade * t.open[(size_t)side] / 1024 * t.steep[(size_t)side] / 1024)); }
         from = x;
         for (int r = 0; r < s.rounds; ++r) {
             if (x > REACH) break;
@@ -96,6 +108,7 @@ inline std::vector<double> Asked(const Look& l, int k, int side, const WallLook:
         }
         for (int i = (int)std::ceil(x * 10 - 1e-6); i < n; ++i) if (old[(size_t)i] >= z) out[(size_t)i] = std::min(old[(size_t)i], std::max(out[(size_t)i], z + 0.05));
     }
+    if (s.thin) for (size_t i = 0; i < out.size(); ++i) out[i] = old[i] - Thinned(s, (int64_t)((old[i] - out[i]) * 1000)) / 1000.0;
     return out;
 }
 

@@ -46,6 +46,11 @@ struct Set {
     bool river = false;     // works only beside open places (Place::open), never on rock under the one level
     int openOver = 1000;    // mm over flood: the highest contact that opens a bank
     int openFade = 10;      // m of river from a closed place to full strength
+    // The second round of the river page (its section 13), all off by default: then every bit is the first river run's
+    bool bedEdge = false;   // the underside of a hard bed that stays lies at the bed's own boundary (stored samples only)
+    int steepFade = 0;      // m of river from a place without steep ground to the full dry wear, inside the steep stretch; 0 = on or off
+    int thin = 0;           // mm: a top that came down by less is the old ground again, full wear from twice that (stored samples only)
+    bool even = false;      // the top's loss by its mean over 2 m where the two differ by what whole cells can make (stored samples only)
 };
 
 // Rock codes: 0 air, 1..6 the stack's rocks + 1 (the file's numbers), 7 and 8 the weak sandstone and limestone members.
@@ -149,6 +154,7 @@ struct Place { // every metre of the river's middle line
     int32_t rate = 0;  // of 1024; > 0: against the bank right of the flow
     bool wet = true;
     std::array<int32_t, 2> open{ 1024, 1024 }; // strength on the left and the right bank, of 1024 (the river page's s)
+    std::array<int32_t, 2> steep{ 1024, 1024 }; // the same for the dry wear alone: the ramp of the steep test (Ramp)
     int32_t factor(const Set& s, bool right) const { return std::clamp(1024 + (right ? rate : -rate), s.bLeast, s.bMost); }
     int64_t flood(const Set&) const { return level + depth * 2981 / 1000; } // 10^(3/5) - 1
     // mm a round before the weakness: K x (10 x flow x fall / width) x B

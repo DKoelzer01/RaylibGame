@@ -12,7 +12,7 @@
 // bank), beside rock3d_wall.py's section mode; not the site. counts: the river page's counts (terrain-a3-river.md): where its rule would open,
 // and its new lines read on the state of set 1 with the wall step (RAYLIBGAME_ROCK3D_WALL=1), whose brick hash is printed.
 // RAYLIBGAME_ROCK3D_RIVER=1 (with the wall step): the river page's rule, flood + 1 m, fade 10 m, one never-rising level, 100 m worked past
-// each end; pictures without the view down the river (along: that alone); side-left, side-right: one valley side. The cameras stay those of the 12-31 run: they are chosen on its state, built again. time: seconds per km, three runs.
+// each end. =2: with the river page's second round (section 13): bed edge, ramp of the steep test, no wear under 0.25 m. Pictures without the view down the river (along: that alone); side-left, side-right: one valley side. The cameras stay those of the 12-31 run: they are chosen on its state, built again. time: seconds per km, three runs.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
@@ -227,6 +227,67 @@ TEST(Rock3dWall, StripeNumberAndStrictFaces) {
     for (int slope : { 700, 1400, 2500 }) { const Made m(9000, 0, slope, 12000); const Built none; const Look l(m.gr, m.rv, m.s, m.all, none); EXPECT_EQ(WallLook::upright(l, WallLook(l, l).way(100, 1), false).high >= 2, slope == 2500) << slope; }
 }
 
+// ---- the second round (section 13) ----
+Set Second(Set s) { s.bedEdge = true; s.steepFade = 10; s.thin = 250; return s; }
+struct MadeSecond : MadeRiver { explicit MadeSecond(int32_t level = 100190) : MadeRiver(level) { s = Second(s); Ramp(gr, rv, s); } };
+
+TEST(Rock3dSecond, SameBytesInAnyTilesAndThreads) {
+    MadeSecond m; for (bool even : { false, true }) {
+        m.s.even = even; const std::vector<uint8_t> a = Bytes(m.build().bricks); EXPECT_GT(a.size(), 10000u);
+        EXPECT_EQ(a, Bytes(m.build(8, 128).bricks)); EXPECT_EQ(a, Bytes(m.build(3, 128, 0, true).bricks)); EXPECT_EQ(a, Bytes(m.build(8, 96, 32).bricks));
+    }
+}
+
+TEST(Rock3dSecond, NothingUnderAQuarterMetreAndNothingFromAClosedBank) {
+    const MadeSecond m; const Built none, b = m.build(); const Look before(m.gr, m.rv, m.s, m.all, none), l(m.gr, m.rv, m.s, m.all, b); ASSERT_FALSE(b.bricks.empty()); EXPECT_EQ(l.floating(), 0);
+    int64_t closed = 0; int lowered = 0, film = 0;
+    for (int64_t Y = m.all.y0; Y < m.all.y1; ++Y) for (int64_t X = m.all.x0; X < m.all.x1; ++X) {
+        const int k = l.near[l.col(X, Y)]; if (k < 0) continue;
+        if (!m.rv.line[(size_t)k].open[l.right(X, Y, k)]) for (int64_t Z = 180; Z < 260; ++Z) closed += l.dist(X, Y, Z) < before.dist(X, Y, Z);
+        else lowered += WallLook::surface(before, X, Y) - WallLook::surface(l, X, Y) > 0.03;
+    }
+    Set thick = m.s; thick.thin = 0; const Built q0 = Build(m.gr, m.rv, thick, m.all, thick.rounds); const Look t(m.gr, m.rv, m.s, m.all, q0);
+    for (int64_t Y = m.all.y0; Y < m.all.y1; ++Y) for (int64_t X = m.all.x0; X < m.all.x1; ++X) { const double a = WallLook::surface(before, X, Y), q = a - WallLook::surface(t, X, Y); film += q > 0.03 && q < 0.2 && a - WallLook::surface(l, X, Y) > 0.07; }
+    EXPECT_EQ(closed, 0); EXPECT_GT(lowered, 1000); EXPECT_EQ(film, 0);
+}
+
+TEST(Rock3dSecond, UndersideLiesAtTheBedsBoundary) { // the hard bed's foot is 3.5 m over the water, 0.31 m over a sample
+    Made m(3500, 70000, 1000, 14000); m.s.wall = 8; m.s.river = true; for (int32_t& v : m.gr.bed) v += 310; Open(m.gr, m.rv, m.s);
+    for (bool on : { false, true }) {
+        m.s.bedEdge = on; const Built b = m.build(); const Look l(m.gr, m.rv, m.s, m.all, b); std::vector<double> off;
+        for (int64_t Y = m.all.y0; Y < m.all.y1; ++Y) for (int64_t X = m.all.x0; X < m.all.x1; ++X) for (int64_t Z = 204; Z < 210; ++Z)
+            if (l.dist(X, Y, Z) <= 0 && l.dist(X, Y, Z + 1) > 0) off.push_back(std::abs((Z + (double)-l.dist(X, Y, Z) / (l.dist(X, Y, Z + 1) - l.dist(X, Y, Z))) * 0.5 - 103.81));
+        ASSERT_GT(off.size(), 100u); std::sort(off.begin(), off.end()); printf("underside off the boundary, %s: middle %.3f, 95 %% %.3f m, %zu points\n", on ? "on" : "off", off[off.size() / 2], off[off.size() * 95 / 100], off.size());
+        if (on) EXPECT_LE(off[off.size() / 2], 0.0625);
+        EXPECT_EQ(l.floating(), 0);
+    }
+}
+
+TEST(Rock3dSecond, RampStartsInsideTheSteepStretch) { // steep up to x = 140 m, then a gentle bank
+    Made m(3500, 70000, 1000, 14000); m.s = Second(Walled()); for (int j = 0; j < 141; ++j) for (int i = 70; i < 141; ++i) m.gr.h[(size_t)j * 141 + i] = 98000 + std::max(0, std::abs(j * 2 - 140) - 9) * 300;
+    const Place flat; EXPECT_EQ(flat.steep[0], 1024); Ramp(m.gr, m.rv, m.s);
+    for (int side = 0; side < 2; ++side) { int last = -1; for (int k = 0; k < (int)m.rv.line.size(); ++k) if (m.rv.line[(size_t)k].steep[(size_t)side]) last = k; ASSERT_GT(last, 90); EXPECT_LE(last, 101); for (int d = 0; d < 20; ++d) EXPECT_EQ(m.rv.line[(size_t)(last - d)].steep[(size_t)side], std::min(10, d + 1) * 1024 / 10); }
+}
+
+// The ribs' one test (section 13): RAYLIBGAME_ROCK3D_RIBS=<folder> game_tests --gtest_filter=Rock3dRibs.Slope. An even slope of shale alone
+// beside a straight river that runs 20 degrees off the grid, so that crests along the contour and crests along the grid differ. Writes how far the
+// top came down, mm, by column: <slope>-<wall: the wall step alone, both>-<now, even>.i32, 320 x 320 from cell 120 120.
+TEST(Rock3dRibs, Slope) {
+    const char* to = getenv("RAYLIBGAME_ROCK3D_RIBS"); if (!to) GTEST_SKIP() << "a study";
+    for (int slope : { 250, 750 }) {
+        Made m(3500); m.s = Walled(); m.s.river = true; m.all = { 64, 64, 496, 496 }; constexpr double C = 0.9396926, S = 0.3420201;
+        for (int j = 0; j < 141; ++j) for (int i = 0; i < 141; ++i) { const size_t k = (size_t)j * 141 + i; const double d = std::abs((j * 2 - 140) * C - (i * 2 - 140) * S); m.gr.h[k] = 98000 + (int32_t)std::lround(std::max(0.0, d - 9) * slope); m.gr.massive[k] = SHALE; }
+        for (int k = 0; k <= 200; ++k) { Place& p = m.rv.line[(size_t)k]; p.p = { 140000 + (int64_t)std::lround((k - 100) * 1000 * C), 140000 + (int64_t)std::lround((k - 100) * 1000 * S) }; p.ux = 962; p.uy = 350; p.depth = 2500; }
+        m.rv.first = 50; m.rv.last = 150; const Built none; const Look before(m.gr, m.rv, m.s, m.all, none);
+        for (bool even : { false, true }) for (int rounds : { 0, m.s.rounds }) {
+            m.s.even = even; const Built b = Build(m.gr, m.rv, m.s, m.all, rounds); const Look l(m.gr, m.rv, m.s, m.all, b); std::vector<int32_t> v;
+            for (int64_t Y = 120; Y < 440; ++Y) for (int64_t X = 120; X < 440; ++X) v.push_back((int32_t)std::lround((WallLook::surface(before, X, Y) - WallLook::surface(l, X, Y)) * 1000));
+            if (FILE* f = fopen(TextFormat("%s/%d-%s-%s.i32", to, slope, rounds ? "both" : "wall", even ? "even" : "now"), "wb")) { fwrite(v.data(), 4, v.size(), f); fclose(f); }
+            printf("R3 ribs slope %d %s %s: worn %lld, dry %lld, lying %lld, attack %lld mm a round, flood %.2f m over the water\n", slope, rounds ? "both" : "wall", even ? "even" : "now", (long long)b.n.worn, (long long)b.n.dry, (long long)b.n.lying, (long long)m.rv.line[100].attack(m.s, true), (m.rv.line[100].flood(m.s) - 100000) / 1000.0);
+        }
+    }
+}
+
 const char* Env(const char* n) { const char* v = getenv(n); return v ? v : ""; }
 const SiteSpec kSites[] = { // chain nodes of rivers25 whose nearest places are the page's ends
     { "gorge", { 8500, 13350 }, { 8450, 13425 }, false, {}, {} },
@@ -279,11 +340,11 @@ TEST(Rock3d, Site) {
     const SiteSpec* site = nullptr; for (const SiteSpec& q : kSites) if (name == q.name) site = &q;
     const SiteSpec made{ name.c_str(), {}, {}, false, {}, {} }; const bool isMade = name == "made" || name == "made-bend"; if (isMade) site = &made;
     ASSERT_NE(site, nullptr);
-    Ground gr; Fields f; River rv; Set s; const bool wall = mode == "section" || std::string(Env("RAYLIBGAME_ROCK3D_WALL")) == "1", river = wall && std::string(Env("RAYLIBGAME_ROCK3D_RIVER")) == "1"; if (wall) s.wall = 8;
+    Ground gr; Fields f; River rv; Set s; const bool wall = mode == "section" || std::string(Env("RAYLIBGAME_ROCK3D_WALL")) == "1", second = std::string(Env("RAYLIBGAME_ROCK3D_RIVER")) == "2", river = wall && (second || std::string(Env("RAYLIBGAME_ROCK3D_RIVER")) == "1"); if (wall) s.wall = 8;
     if (isMade) { Made m(3500, 70000, 1000, 14000); gr = m.gr; rv = m.rv; if (name == "made-bend") for (Place& p : rv.line) p.rate = 512; }
     else { ASSERT_TRUE(gr.load(Env("RAYLIBGAME_ROCK3D_EXPORT"))); ASSERT_TRUE(f.load(Env("RAYLIBGAME_ROCK3D_FIELDS"))); ASSERT_TRUE(rv.find(f, gr, *site, s)) << rv.error; }
     const River rv0 = rv; const Set set0 = s; // the 12-31 run's: its cameras are used again
-    if (river) { s.river = true; s.runout = 100; OneLevel(rv); Open(gr, rv, s); }
+    if (river) { s.river = true; s.runout = 100; OneLevel(rv); Open(gr, rv, s); if (second) { s = Second(s); Ramp(gr, rv, s); } }
     printf("R3 %s: constant set 1%s; flood = 10 x bankfull, chosen, not measured\n", site->name, wall ? " with the wall step, 8 rounds of 886 mm before the river's" : "");
     for (int k = rv.first; k <= rv.last; k += 10) {
         const Place& p = rv.line[k];
@@ -293,6 +354,7 @@ TEST(Rock3d, Site) {
     if (river) {
         printf("R3 %s the river page's rule: opens up to flood + %d mm, fade %d m, one level that never rises (raised by %.2f m at most in the site), %d m worked past each end\n", site->name, s.openOver, s.openFade, [&] { int64_t d = 0; for (int k = rv.first; k <= rv.last; ++k) d = std::max(d, rv.line[k].level - rv0.line[k].level); return d / 1000.0; }(), s.runout);
         for (int side = 0; side < 2; ++side) { std::string row; int open = 0; for (int k = rv.first; k <= rv.last; ++k) { const int v = rv.line[k].open[(size_t)side]; open += v > 0; if ((k - rv.first) % 5 == 0) row += TextFormat(" %.1f", v / 1024.0); } printf("R3 %s strength, %s bank: open on %d of %d m; every 5 m:%s\n", site->name, Side(side), open, rv.last - rv.first + 1, row.c_str()); }
+        if (second) for (int side = 0; side < 2; ++side) { std::string row; for (int k = rv.first; k <= rv.last; ++k) if ((k - rv.first) % 5 == 0) row += TextFormat(" %.1f", rv.line[k].steep[(size_t)side] / 1024.0); printf("R3 %s second round: bed edge, steep ramp %d m, nothing under %d mm, even %s; ramp, %s bank, every 5 m:%s\n", site->name, s.steepFade, s.thin, s.even ? "on" : "off", Side(side), row.c_str()); }
     }
     if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, (rv.footLevel + rv.drop) / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
     if (mode == "b") return;
@@ -352,6 +414,12 @@ TEST(Rock3d, Site) {
 
     const Built none; const Look before(gr, rv, s, all, none); Look after(gr, rv, s, all, b); if (river) OneWater(after);
     auto meets = [&](const Look& l, bool cut = false) { std::array<int, 2> n{}; for (const Roof& r : l.overhangs(clear, cut)) if (r.depth >= 2 && r.depth <= 5 && (name == "gorge" || r.length >= 10)) ++n[(size_t)r.side]; return n; };
+    if (second && numbers) { // what the rule against thin wear leaves out: the same state without it
+        Set t = s; t.thin = 0; const Built q = Build(gr, rv, t, all, t.rounds); const Look l(gr, rv, s, all, q); int low = 0, dropped = 0, less = 0;
+        for (int64_t Y = all.y0; Y < all.y1; ++Y) for (int64_t X = all.x0; X < all.x1; ++X) { const int k = l.near[l.col(X, Y)]; if (k < rv.first || k > rv.last) continue; const double a = WallLook::surface(before, X, Y), u = a - WallLook::surface(l, X, Y), v = a - WallLook::surface(after, X, Y); if (u > 0.03) { ++low; dropped += v <= 0.03; less += v > 0.03 && u - v > 0.03; } }
+        printf("R3 %s thin wear: %d columns lowered without the rule, %d of them (%.0f %%) left as they were by it, %d more lowered less\n", site->name, low, dropped, 100.0 * dropped / std::max(1, low), less);
+        for (const Look* o : { &l, (const Look*)&after }) for (const Roof& r : o->overhangs(clear)) if (r.depth >= 1) printf("R3 %s roofs %s the thin rule: %s, river metre %.0f-%.0f: depth %.1f m, %d m long where 2 m deep, %zu columns\n", site->name, o == &l ? "without" : "with", Side(r.side), r.from, r.to, r.depth, r.length, r.columns);
+    }
     double st = 0, tall = 0; const auto s0 = before.steep(&st, &tall);
     printf("R3 %s steep bank (> 60 degrees, >= 2 m) BEFORE: left %d right %d of %d m each; steepest over that width %.0f degrees\n", site->name, s0[0], s0[1], m + 1, st);
     int64_t was = 0;
@@ -471,7 +539,7 @@ TEST(Rock3d, Site) {
     printf("R3 %s camera %.1f %.1f %.1f to %.1f %.1f %.1f: river metre %d, %s bank, sees %d of 90 points (before + after)", site->name, eye.at[0], eye.at[1], eye.at[2], to[0], to[1], to[2], k - rv.first, Side(side), most);
     for (int q = 0; q < 3; ++q) { const Rays r(*looks[q], light, foot); printf(", %s: rock at %.1f m, in rock %s", names[q], r.hit(eye.at, Unit(eye.to - eye.at), 100), r.rock(eye.at) > 0 ? "YES" : "no"); }
     printf("\n");
-    const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", river ? "AFTER: OPEN BANKS ONLY, TO FLOOD + 1 M, FADE 10 M" : wall ? "AFTER: WALL STEP, THEN THE RIVER" : "AFTER: SET 1, 8 ROUNDS", wall ? "CONTROL: ALL ROCK 650 HARD, WALL STEP AND RIVER" : "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
+    const char* what[3] = { "BEFORE: THE EXPORT'S GROUND", second ? "AFTER, 2ND ROUND: OPEN BANKS ONLY, TO FLOOD + 1 M" : river ? "AFTER: OPEN BANKS ONLY, TO FLOOD + 1 M, FADE 10 M" : wall ? "AFTER: WALL STEP, THEN THE RIVER" : "AFTER: SET 1, 8 ROUNDS", wall ? "CONTROL: ALL ROCK 650 HARD, WALL STEP AND RIVER" : "CONTROL: ALL ROCK 650 HARD, SET 1, 8 ROUNDS" };
     std::vector<Pic> views, cuts;
     for (int q = 0; nearby && q < 3; ++q) {
         const Rays r = rays(q, light); Pic a = r.shoot(eye, 1280, 760, 8);

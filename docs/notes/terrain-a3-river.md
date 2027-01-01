@@ -311,3 +311,22 @@ Read from the run's bricks and logs and the sites' exported ground, rebuilt with
 - **Change:** in `store()` (`:377`), where a patch's wear never reaches 0.25 m, leave the ground untouched. Fade it in from 0.25 m, or its rim is a new step. [I] It would also drop about 9 in 10 of the chute's lowered columns; the deep hole stays. Gorge and bend were not counted.
 
 **One change for several?** No. 1 touches only the undersides, 2 only where dry wear acts, 4 only thin wear. 4 might also lessen thin ribs [I], not the gorge's deep ones.
+
+## 13. The second round: changes and lines, written before it ran (01-01)
+Planner's order (board 17392). Same three sites, seed 42, same constants. One run, then stop. Switch: `RAYLIBGAME_ROCK3D_RIVER=2`; with `=1` everything is section 11's run.
+
+| Change | Rule | Line |
+|---|---|---|
+| 1 Stairs | In `store()`: where a soft cell is worn away under a hard cell that stays, the surface lies at the bed's true boundary, in either cell. Samples only. | Underside off the boundary: 1/16 m in the middle, 0.10 m at 95 % (was 0.12 and 0.34); read as in section 12 |
+| 2 Ends | The dry wear times a 10 m ramp along the river, inside the steep stretch: 1/10 at its first metre, full 10 m in. A column still needs steep ground on its own way, so no gentle bank gains any. | No jump over 2 m per metre along the face at gorge left 45-60 and bend right 5-30, a bar in the channel left out |
+| 4 Flecks | A top that came down less than 0.25 m is the old ground again; from there it fades in and is whole at 0.5 m. Per column; the underside of a roof is not touched. | Share of lowered columns dropped at all three sites; no roof, cave or bench of the last run lost by it |
+| 5 Ribs | Only if the ribs' test finds the cause and its cure holds there (below). | none |
+
+- All firm lines of section 10 stay, and the gorge's three roofs of 15 m. If the ramp makes one too short, that is a miss with a reason.
+- **A bar left out** (new in the reading): at that height the first rock began inside the channel's half width, had open air behind it, and is gone altogether.
+- The stripe line's "shape the rule asks for" has the ramp and the 0.25 m in it, since the rule asks for both.
+
+**The ribs' test.** An even slope of 0.25 and of 0.75, shale alone, beside a straight river 20 degrees off the grid. Written down before it ran:
+- **If the 0.5 m levels make the ribs,** the floor of whole cells is a staircase with a step every 0.5 m / slope: 2.0 m at 0.25, 0.67 m at 0.75. The samples stand 0.5 m apart, so 0.67 m cannot be stored: it comes back as a longer wave. Straight along the grid that wave is again 2.0 m, so **the spacing alone cannot tell levels from "always 2 m"; the crests' direction can.** With 20 degrees: at 0.25 2.0 m with crests along the contour; at 0.75 **1.28 m with crests 61 degrees off the contour**.
+- **If the shade's half length makes them:** 2 m with crests along the contour at both. The export's nodes cannot show here: between them an even slope is exact.
+- **A cure tried in the same test** (`Set::even`): the top's loss is replaced by its mean over 2 m, by no more than 0.25 m, which is the most whole cells can be off; real steps stay. It holds if the ribs' depth at least halves at both slopes.

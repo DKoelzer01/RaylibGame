@@ -45,6 +45,7 @@ struct Rect { int64_t x0, y0, x1, y1; }; // cells, [x0, x1)
 inline int8_t Quant(int64_t mm) { return (int8_t)(mm > 0 ? std::min<int64_t>(7, (mm * 2 + 124) / 125) : std::max<int64_t>(-8, -((-mm * 2) / 125))); }
 inline int32_t Weakness(int32_t hard) { const int64_t v = 1100 - hard; return (int32_t)(v * v * v * 1024 / 857375000); }
 inline int32_t Shade(int n) { constexpr int32_t f[4] = { 1024, 861, 724, 609 }; return f[n & 3] >> std::min(n >> 2, 12); }
+inline int64_t Thinned(const Set& s, int64_t loss) { return !s.thin || loss >= 2 * s.thin ? loss : std::max<int64_t>(0, 2 * (loss - s.thin)); } // mm a top came down -> mm it does come down (Set::thin)
 // The joint block a cell belongs to, along one axis: planes every `every` cells, each moved by -1, 0 or 1.
 inline int64_t Joint(int64_t c, int axis, int every) {
     auto plane = [&](int64_t k) { return k * every + (int64_t)(Hash32(0xA3010ull + axis + ((uint64_t)k << 20)) % 3) - 1; };
@@ -117,7 +118,7 @@ private:
             const int32_t own = s.river ? bakedfile::kNoLevel : gr.level(p.x, p.y); // nothing goes from under the stored level; the river page's rule has one level
             const bool right = t.ux * (p.y - t.p.y) - t.uy * (p.x - t.p.x) < 0;
             o.water = (int32_t)std::max<int64_t>(t.level, own == bakedfile::kNoLevel ? INT32_MIN : own); o.open = t.open[right];
-            if (s.wall && o.open && (o.dry = (int32_t)((int64_t)dryAt(t.p, p, best) * o.open / 1024))) { any = true; most = std::max<int64_t>(most, high[c] + 2 * CELL); }
+            if (s.wall && o.open && (o.dry = (int32_t)((int64_t)dryAt(t.p, p, best) * o.open / 1024 * t.steep[right] / 1024))) { any = true; most = std::max<int64_t>(most, high[c] + 2 * CELL); }
             if (best > reach) continue;
             o.attack = (int32_t)t.attack(s, right); o.flood = (int32_t)t.flood(s);
             o.stays = (int32_t)(t.depth * 3981 / 1000 * t.fall / 1000 / s.shields); o.cascade = t.fall >= s.cascade;
@@ -370,6 +371,51 @@ private:
         return (int8_t)(Z == L ? a : b);
     }
 
+    // ---- the second round's changes to the stored samples; nothing of the wear reads them ----
+    struct Top { int32_t loss = 0, goal = 0; int z = -1; }; // mm the column's top came down, and what of it stays; the level of its highest rock sample; -1: left alone
+    std::vector<Top> tops(const std::vector<int16_t>& move) const {
+        std::vector<Top> t(area); std::vector<uint8_t> stirred(area, 0);
+        for (int32_t c : list) { const int x = c % nx, y = c / nx; for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) if (x + u >= 0 && y + v >= 0 && x + u < nx && y + v < ny) stirred[(size_t)(y + v) * nx + x + u] = 1; }
+        for (size_t c = 0; c < area; ++c) if (stirred[c]) {
+            auto now = [&](int z) { return std::clamp<int64_t>(high[c] - mm(z), -CELL, CELL) + FloorDiv(move[(size_t)z * area + c], 32); };
+            int z = nz - 2; while (z > 1 && now(z) <= 0) --z;
+            const int64_t a = now(z), b = now(z + 1), loss = high[c] - mm(z) - a * CELL / std::max<int64_t>(1, a - b);
+            if (b <= 0 && loss > 0 && !(cell[(size_t)z * area + c] & BLOCK) && !(cell[(size_t)(z + 1) * area + c] & BLOCK)) t[c] = { (int32_t)loss, (int32_t)loss, z };
+        }
+        std::vector<int32_t> goal(area, 0);
+        for (size_t c = 0; c < area; ++c) if (t[c].z >= 0) {
+            const int x = (int)(c % nx), y = (int)(c / nx); int64_t d = 0;
+            if (s.even && x > 1 && y > 1 && x + 2 < nx && y + 2 < ny && mm(t[c].z) > (int64_t)col[c].water + CELL) { // the worn floor at the water is even already
+                static constexpr int w[5] = { 1, 2, 2, 2, 1 };
+                for (int v = -2; v <= 2; ++v) for (int u = -2; u <= 2; ++u) d += (int64_t)t[c + (ptrdiff_t)v * nx + u].loss * w[u + 2] * w[v + 2];
+                d = d / 64 - t[c].loss; const int64_t far = std::abs(d); // a whole cell is half a metre: the top is off by half of that at most
+                if (far > CELL / 2) d = far >= CELL ? 0 : (d > 0 ? 1 : -1) * (int64_t)(CELL - far);
+            }
+            goal[c] = (int32_t)Thinned(s, std::max<int64_t>(0, t[c].loss + d));
+        }
+        for (size_t c = 0; c < area; ++c) t[c].goal = goal[c];
+        return t;
+    }
+    int8_t second(size_t c2, int64_t Z, int8_t v, const std::vector<Top>& t, const std::vector<int16_t>& move) const {
+        const Column& c = col[c2]; if (!c.open || c.water == INT32_MAX) return v;
+        const int64_t z = Z - z0, own = std::clamp<int64_t>(high[c2] - Z * CELL, -CELL, CELL), L = FloorDiv(c.water, CELL); if (z < 1 || z + 1 >= nz) return v;
+        const size_t e = (size_t)z * area + c2;
+        if (!t.empty() && t[c2].z >= 0 && t[c2].goal != t[c2].loss && z >= t[c2].z - (cell[e] ? 1 : 0)) { // the top alone, never the air of a hollow under it
+            if (!t[c2].goal) v = Quant(own);
+            else if (Z > L + 1) v = std::min(Quant(own), Quant(own + FloorDiv(move[e], 32) + t[c2].loss - t[c2].goal));
+        }
+        if (s.bedEdge && Z > L + 1) for (int up = 0; up < 2; ++up) { // this sample is the worn soft one, or the hard one over it
+            const size_t a = e - (up ? area : 0); const int64_t za = z - up;
+            if (Z - up <= L + 1 || cell[a] || za >= g0[c2] || !cell[a + area] || cell[a + area] & BLOCK || kHard[cell[a + area]] < 500) continue;
+            const Ground::Col k = gr.column(at.x0 + (int64_t)(c2 % nx), at.y0 + (int64_t)(c2 / nx)); if (kHard[gr.code(k, mm((int)za))] >= 500) continue;
+            const int64_t over = (FloorDiv(mm((int)za) - k.bed, 1000) + 1) * 1000 + k.bed - mm((int)za); // the boundary over the worn sample, 1 to 500 mm
+            const int up16 = (int)std::clamp<int64_t>((over * 2 + 62) / 125, 1, 7);
+            if (!up) return (int8_t)-up16;
+            if (Quant(own) > 0) return std::min<int8_t>((int8_t)(8 - up16), Quant(own));
+        }
+        return v;
+    }
+
     bool mine(int x, int y) const { return at.x0 + x >= in.x0 && at.x0 + x < in.x1 && at.y0 + y >= in.y0 && at.y0 + y < in.y1; }
 
     // The bricks: the ground's own distance (up and down), moved by how much fuller or emptier the cells round a sample have
@@ -385,6 +431,7 @@ private:
             if (!d || x < 1 || y < 1 || x + 1 >= nx || y + 1 >= ny) continue;
             for (int w = -1; w <= 1; ++w) for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) move[c + (ptrdiff_t)w * (ptrdiff_t)area + v * nx + u] += (int16_t)(d * (2 - std::abs(u)) * (2 - std::abs(v)) * (2 - std::abs(w)));
         }
+        const std::vector<Top> top = s.river && (s.thin || s.even) ? tops(move) : std::vector<Top>{};
         std::map<std::array<int64_t, 3>, Brick3> made;
         for (int z = 0; z < nz; ++z) for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) {
             const size_t c = id(x, y, z);
@@ -397,7 +444,7 @@ private:
                 const int64_t own = std::clamp<int64_t>(high[(size_t)(by * nx + bx)] - (k[0] * 8 + (q >> 6)) * CELL, -CELL, CELL);
                 const size_t e = bz >= 0 && bz < nz ? id((int)bx, (int)by, (int)bz) : SIZE_MAX;
                 b.dist[(size_t)q] = Quant(own + (e == SIZE_MAX ? 0 : FloorDiv(move[e], 32)));
-                if (s.river) b.dist[(size_t)q] = kept((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move);
+                if (s.river) b.dist[(size_t)q] = second((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), kept((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move), top, move);
                 if (e != SIZE_MAX && cell[e] & BLOCK) b.rock[(size_t)q] = cell[e] & 15;
                 differs = differs || b.dist[(size_t)q] != Quant(own) || b.rock[(size_t)q];
             }

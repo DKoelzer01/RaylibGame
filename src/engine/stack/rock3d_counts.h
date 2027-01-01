@@ -144,23 +144,32 @@ inline void NewLines(const Ground& gr, const River& rv, const Set& s, const Rect
     {
         const int from = std::max(0, rv.first - s.runout - 5), to = std::min((int)rv.line.size() - 1, rv.last + s.runout + 5);
         for (int side = 0; side < 2; ++side) {
-            int inside = 0, beyond = 0, apart = 0; double most = 0; std::string where; std::map<int64_t, std::array<double, 2>> last; std::map<int64_t, uint8_t> was;
+            int inside = 0, beyond = 0, apart = 0; double most = 0; std::string where, bars; std::map<int64_t, std::array<double, 2>> last; std::map<int64_t, uint8_t> was; std::set<int64_t> lastBar;
+            const std::string nm = name; const int namedA = nm == "gorge" && !side ? 45 : nm == "bend" && side ? 5 : -1, namedB = nm == "gorge" ? 60 : 30; double named = 0; int namedAt = 0; // the two places of section 13, written before the run
             for (int k = from; k <= to; ++k) {
-                const WallLook::Way w = wl.way(k, side); std::map<int64_t, std::array<double, 2>> now; std::map<int64_t, uint8_t> rock;
+                const WallLook::Way w = wl.way(k, side); std::map<int64_t, std::array<double, 2>> now; std::map<int64_t, uint8_t> rock; std::set<int64_t> bar;
                 for (int64_t Z = FloorDiv(rv.line[k].level, CELL) + 1; Z < FloorDiv(rv.line[k].level, CELL) + 61; ++Z) { // 30 m up at most
                     const double q0 = WallLook::first(before, w, Z, 160); if (q0 < 0) break;
                     const double q1 = WallLook::first(after, w, Z, 160); if (q1 < 0) continue;
+                    if (q0 * 1000 / 2 <= rv.line[k].half * 100) { // it began in the channel (half its width; `half` is in dm). A bar: open again behind it before, and gone altogether now
+                        bool open = false; for (int c = (int)std::ceil(q0); c <= q1 && !open; ++c) open = c > q0 && WallLook::mix(w, c, [&](int64_t X, int64_t Y) { return (double)before.dist(X, Y, Z); }) <= 0;
+                        if (open) bar.insert(Z);
+                    }
                     now[Z] = { q0 / 2, (q1 - q0) / 2 }; rock[Z] = gr.code(gr.column(WallLook::atX(w, std::ceil(q0)), WallLook::atY(w, std::ceil(q0))), Z * CELL);
                 }
-                bool jump = false, other = false;
+                bool jump = false, other = false, gone = false;
                 for (const auto& [Z, v] : now) if (const auto it = last.find(Z); it != last.end() && std::abs(v[1] - it->second[1]) > 2.0) {
+                    if (bar.count(Z) || lastBar.count(Z)) { gone = true; continue; }
+                    if (const int at = k - rv.first; namedA >= 0 && at >= namedA && at <= namedB && std::abs(v[1] - it->second[1]) > named) { named = std::abs(v[1] - it->second[1]); namedAt = at; }
                     if (rock[Z] != was[Z] || std::abs(v[0] - it->second[0]) > 2.0) other = true; else { jump = true; most = std::max(most, std::abs(v[1] - it->second[1])); }
                 }
                 if (jump) { (site(k) ? inside : beyond)++; where += " " + std::to_string(k - rv.first); }
-                apart += other && !jump;
-                last = now; was = rock;
+                apart += other && !jump; if (gone) bars += " " + std::to_string(k - rv.first);
+                last = now; was = rock; lastBar = bar;
             }
             printf("R3 %s line jump along the river (0 places over 2.0 m), %s bank, metres %d to %d: %d inside the site, %d past its ends, %.1f m at most; listed apart (rock or old ground changes) %d; at metres:%s\n", name, side ? "right" : "left", from - rv.first, to - rv.first, inside, beyond, most, apart, where.c_str());
+            printf("R3 %s jumps left out of that line because a bar in the channel is gone, %s bank, metres:%s\n", name, side ? "right" : "left", bars.c_str());
+            if (namedA >= 0) printf("R3 %s line named place, %s bank, metres %d to %d (no jump over 2.0 m, whatever the rock): %s, most %.1f m at metre %d\n", name, side ? "right" : "left", namedA, namedB, named > 2 ? "MISSED" : "met", named, namedAt);
         }
     }
 
