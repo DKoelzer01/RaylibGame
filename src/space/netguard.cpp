@@ -51,6 +51,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
         case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
         case NetMsg::PickupRules: return { 4, 8 };   // (#5637: a change of the rules; the client sends at most two a second)
+        case NetMsg::InvLayout: return { 2, 6 };    // (#6929: a whole cell layout, sent rarely)
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
@@ -205,6 +206,7 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
     EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
+    EXPECT_EQ((int)NetMsg::InvLayout, 108);                                                    // (#6929)
 }
 
 TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
