@@ -2515,8 +2515,9 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     g.h = { 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
     for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; }
-    g.col[0].bed = 0;     // runs [-3000,-1000], [-100000,-51000]
-    g.col[1].bed = 64000; // runs [-22000,-17000], [-100000,-51000]
+    g.col[0].seq = 65535; g.col[1].seq = 65535;
+    g.col[0].bed = 30000; // runs [250,-13750], [-50750,-99750] mm
+    g.col[1].bed = 43000; // runs [125,-875], [-37875,-99875] mm
     g.col[2].karst = 20000; // sea column
     g.area[0] = 600; g.area[1] = 600;
     const KarstResult r = BuildKarst(g);
@@ -2524,12 +2525,14 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     const int n00 = karstNodeOfRun(r, 0, 0), n01 = karstNodeOfRun(r, 0, 1);
     const int n10 = karstNodeOfRun(r, 1, 0), n11 = karstNodeOfRun(r, 1, 1);
     ASSERT_GE(n00, 0); ASSERT_GE(n01, 0); ASSERT_GE(n10, 0); ASSERT_GE(n11, 0);
-    EXPECT_EQ(r.nodes[(size_t)n00].top, -1000);
-    EXPECT_EQ(r.nodes[(size_t)n01].top, -51000);
-    EXPECT_EQ(r.nodes[(size_t)n10].top, -17000);
-    EXPECT_EQ(r.nodes[(size_t)n11].top, -51000);
-    EXPECT_EQ(r.nodes[(size_t)n00].bot, -3000);
-    EXPECT_EQ(r.nodes[(size_t)n10].bot, -22000);
+    EXPECT_EQ(r.nodes[(size_t)n00].top, 250);
+    EXPECT_EQ(r.nodes[(size_t)n01].top, -50750);
+    EXPECT_EQ(r.nodes[(size_t)n10].top, 125);
+    EXPECT_EQ(r.nodes[(size_t)n11].top, -37875);
+    EXPECT_EQ(r.nodes[(size_t)n00].bot, -13750);
+    EXPECT_EQ(r.nodes[(size_t)n01].bot, -99750);
+    EXPECT_EQ(r.nodes[(size_t)n10].bot, -875);
+    EXPECT_EQ(r.nodes[(size_t)n11].bot, -99875);
     EXPECT_EQ(r.passableNodes, 5); // two runs each plus the sea column's run
     // Every node parent walk terminates at -1 or -2 (strictly lower cost: no cycle, whatever the runs do).
     for (size_t i = 0; i < r.nodes.size(); ++i) {
@@ -2538,8 +2541,8 @@ TEST(Stack, KarstPerNodeTwoRunsKeepOwnRoofAndChain) {
     }
     // The two entry nodes are distinct and keep their own runs.
     EXPECT_NE(karstEntryNode(r, 0), karstEntryNode(r, 1));
-    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 0)].run, 1);
-    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 1)].run, 1);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 0)].run, 0);
+    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 1)].run, 0);
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
