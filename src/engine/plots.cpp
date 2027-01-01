@@ -1574,7 +1574,10 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
                 SectionInput in;
                 if (j.plot->sectionSnapshot(j.key, field, in)) {
                     SectionMeshOut out;
+                    const auto buildT0 = std::chrono::steady_clock::now();
                     Section_Mesh(in, out);
+                    Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                    ++Plot_Stats().sectionBuilds;
                     j.plot->uploadSectionMesh(j.key, s, out, s.gen);
                     s.built = true;
                 } else { // empty: unload/reset, drawn current
@@ -1594,7 +1597,7 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
         for (Plot* p : touched) pruneDirty(p);
         return;
     }
-    // 4. Switch off: old behaviour exactly (build nearest-first until budget, one at least).
+    // 4. Switch off: build nearest-first until budget, one at least. The first-build cap applies here too, as in the worker path below.
     if (!SectionJobsEnabled()) {
         std::vector<Job> jobs = collectNearest();
         if (jobs.empty()) return;
@@ -1651,7 +1654,10 @@ void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector
             }
             WorldJobs().submit(-1.0f, [st, key = j.key, gen, inPtr] {
                 SectionMeshOut out;
+                const auto buildT0 = std::chrono::steady_clock::now();
                 Section_Mesh(*inPtr, out);
+                Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                ++Plot_Stats().sectionBuilds;
                 std::lock_guard<std::mutex> l(st->m);
                 st->done.push_back({ key, gen, std::make_shared<SectionMeshOut>(std::move(out)) });
             }, false, JobTag::SectionMesh);
@@ -5400,8 +5406,13 @@ TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
     ASSERT_NE(p, nullptr);
     ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
     plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
-    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 }));
-    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending, not built synchronously
+    for (int i = 0; i < 50 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) { // drain until the worker result lands
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
     EXPECT_EQ(p->dirtySectionCount(), 0);
     unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
@@ -5410,6 +5421,25 @@ TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
 // plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionJobs, WorkerPathCountsBuilds) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    const long buildsBefore = Plot_Stats().sectionBuilds;
+    const double msBefore = Plot_Stats().buildMs;
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0); // submits a worker build
+    for (int i = 0; i < 50 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_GE(Plot_Stats().sectionBuilds, buildsBefore + 1);
+    EXPECT_GT(Plot_Stats().buildMs, msBefore);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
 TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
     Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
     for (int x = 0; x < 10; ++x)
