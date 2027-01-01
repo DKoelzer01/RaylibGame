@@ -1318,7 +1318,7 @@ void Rocket_DrawHUD(Scene& world) {
         DrawText(TextFormat("%d engine(s), %d tank(s), %d landing leg(s)", s.engines, s.tanks, s.legs), x, y, 16, RAYWHITE); y += 24;
         if (s.damagedParts > 0) { DrawText(TextFormat("DAMAGE: %d part(s), %.0f%% overall%s - repair kits mend them (hotbar)", s.damagedParts, s.damage * 100.0f, s.leak > 0.0f ? ", tanks leaking" : ""), x, y, 16, ORANGE); y += 22; }
         if (s.airCapacity > 0.0f) { DrawText(TextFormat("Air: %.0f of %.0f min (oxygen canisters, I) - %d seat(s)", plot->air, s.airCapacity, s.seats), x, y, 16, plot->air > 0.0f ? RAYWHITE : ORANGE); y += 22; }
-        if (stationCore) { const float r = Station_AirReserve(*body); DrawText(TextFormat("Station air reserve: %.0f of %.0f m3 (oxygen canisters, I)", r, Rocket_StationAirCapacity()), x, y, 16, r > 0.0f ? RAYWHITE : ORANGE); y += 22; }
+        if (stationCore) { const float r = Station_AirReserve(*body); if (Station_NoAir(*body)) { DrawText("NO AIR: station air reserve empty - load oxygen canisters (I)", x, y, 16, ORANGE); } else { DrawText(TextFormat("Station air reserve: %.0f of %.0f m3 (oxygen canisters, I)", r, Rocket_StationAirCapacity()), x, y, 16, RAYWHITE); } y += 22; }
         if (s.ready) { DrawText("READY", x, y, 18, Ui().good); y += 22; }
         for (const std::string& m : s.missing) { DrawText(TextFormat("needs %s", m.c_str()), x, y, 16, ORANGE); y += 20; }
         DrawText(aimCockpit ? "E board   I load fuel" : "I load fuel (look at the cockpit to board)", x, y + 4, 16, Fade(RAYWHITE, 0.8f));
@@ -1565,7 +1565,7 @@ bool Rocket_DeployStation() {
     if (vp->fuel > cap) { plot->fuel = std::min(1500.0f, vp->fuel - cap); vp->fuel = cap; }
     st->plots->adopt(std::move(plot));
     QuestBook_Count("station");
-    GameUI_Toast("Station founded: K docks (within 40 m, under 2 m/s); docked, T takes fuel and Shift+T gives it");
+    GameUI_Toast("Station founded: K docks (within 40 m, under 2 m/s); docked, T takes fuel and Shift+T gives it; the station starts with no air: load oxygen canisters (I) to fill its reserve");
     SpaceSound_Play(SpaceCue::Deploy);
     return true;
 }
