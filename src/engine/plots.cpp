@@ -2119,6 +2119,8 @@ bool PartsProbe_On() {
 }
 
 void Plot::draw(const Planetoid& body, const RenderContext& ctx, Shader shader) {
+    // Grey-line diagnosis: hide every near plot draw, but only in the rift-arch dusk scenario.
+    if (getenv("RAYLIBGAME_RIFT_ARCH_DUSK") && getenv("RAYLIBGAME_RIFT_ARCH_HIDE_MESH")) return;
     static Material material = LoadMaterialDefault();
     material.shader = shader;
     const Texture2D tiles = PartTiles();
@@ -2922,6 +2924,8 @@ void PlotSet::farUpdate(const Planetoid& body, const RenderContext& ctx) {
 // (#3564 B) Main thread, after the per-plot draw loop of Planetoid::draw: every far tile whose remembered LOD says it is
 // the far one of its plot draws its merged mesh once, in place of the sections Plot::draw skipped this frame.
 void PlotSetFarDraw(const PlotSet& set, const Planetoid& body, const RenderContext& ctx) {
+    // Grey-line diagnosis: hide the far LOD tiles only, but only in the rift-arch dusk scenario.
+    if (getenv("RAYLIBGAME_RIFT_ARCH_DUSK") && getenv("RAYLIBGAME_RIFT_ARCH_HIDE_FAR")) return;
     const FarTileCache* far = set.far.get(); // nullptr until farUpdate has made the cache for this set
     if (!far) return;
     // The material exactly as the top of Plot::draw: the parts shader with the tile atlas on its diffuse map.
