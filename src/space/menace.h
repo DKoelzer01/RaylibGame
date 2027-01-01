@@ -6,6 +6,9 @@
 // it and the host alone decides. Not saved. Every number is a GUESS.
 namespace MenaceTune {
     constexpr float kCap = 100.0f;
+    constexpr float kMiddle = 60.0f;      // band start (below kCap): a cave creature drifts toward a heard noise and calls
+    constexpr float kDriftSpeed = 0.3f;   // walk speed (BrainOut speed 0..1) for the middle-band drift
+    constexpr double kCallGap = 4.0;      // s between middle-band calls
     constexpr float kPerLoudness = 5.0f;    // menace per unit of noise loudness (a dig stroke 6, a melee hit 10, a walking step 2)
     constexpr float kDecay = 3.0f;          // menace lost per second
     constexpr double kBatch = 0.4;          // s: noises this close together count once, as the loudest
@@ -22,6 +25,7 @@ struct Menace {
 };
 
 inline bool Menace_Withdrawing(const Menace& m, double now) { return now < m.withdrawUntil; }
+inline bool Menace_Middle(float level) { return level >= MenaceTune::kMiddle && level < MenaceTune::kCap; }
 float Menace_Level(const Menace& m, double now);              // with the decay up to now
 void Menace_Noise(Menace& m, float loudness, double now);
 bool Menace_On();                                             // RAYLIBGAME_MENACE=0: off (A/B)

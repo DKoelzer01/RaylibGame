@@ -1,5 +1,6 @@
 // Creature framework (#1223): see creatures.h.
 #include "creatures.h"
+#include "menace.h"
 #include "rangedweapons.h"
 #include "underground.h"
 
@@ -899,9 +900,11 @@ BrainOut Brain_Step(BrainState& s, const CreatureSpec& c, const BrainInput& in, 
         if (c.memory && s.tmem.has && in.now - s.tmem.lastSeenAt >= kTargetMemFresh) s.tmem = TargetMemory{}; // stale
         if (c.memory && s.tmem.has && s.mood != Mood::Alert) { s.mood = Mood::Alert; s.timer = kTargetMemSearch; s.goal = s.tmem.lastSeen; }
         if (in.heardNoise && c.aggro != Aggro::Passive && !(c.sleepsByDay && in.daylight)) { s.mood = Mood::Alert; s.timer = 6.0f; s.goal = in.noiseAt; }
+        const bool middle = in.cave && Menace_Middle(in.menace); // middle band: drift to the noise at walk speed, throttled call
         if (s.mood == Mood::Alert && s.timer > 0.0f) {
             s.timer -= dt;
-            o.mood = Mood::Alert; o.move = true; o.goal = s.goal; o.speed = 0.35f;
+            o.mood = Mood::Alert; o.move = true; o.goal = s.goal; o.speed = middle ? std::min(0.35f, MenaceTune::kDriftSpeed) : 0.35f;
+            if (middle && in.now - s.menaceCallAt >= MenaceTune::kCallGap) { o.callStarted = true; s.menaceCallAt = in.now; }
             return o;
         }
         if (c.memory) s.tmem = TargetMemory{}; // gave up: the search (or a noise alert) expired
@@ -2920,6 +2923,29 @@ TEST(Creatures, NightHunterFireAndDay) {
     in.nearFire = true; in.fire = { 5, 0, 0 };
     const BrainOut o = Brain_Step(s, c, in, 0.1f);
     EXPECT_EQ(o.mood, Mood::Flee); EXPECT_TRUE(o.away);      // a fire within 14 m: it backs off
+}
+
+TEST(Creatures, MiddleBandDriftAndThrottledCall) {
+    if (Faction_Player() < 0) FAIL() << "factions.txt not found";
+    CreatureSpec c; std::string err;
+    ASSERT_TRUE(Creatures_ParseLine("x | lurker | aggro=predator range=24 sight=30 damage=9 reach=1.5 windup=0.4 habitat=cave", c, &err)) << err;
+    c.factionIdx = Factions().find(c.faction);
+    EXPECT_FALSE(Menace_Middle(59.9f));
+    EXPECT_TRUE(Menace_Middle(60.0f));
+    EXPECT_FALSE(Menace_Middle(100.0f));
+    BrainState s;
+    BrainInput in; in.now = 1.0; in.cave = true; in.menace = 70.0f; in.heardNoise = true; in.noiseAt = { 5, 0, 0 };
+    const BrainOut o = Brain_Step(s, c, in, 0.1f);
+    EXPECT_EQ(o.mood, Mood::Alert); EXPECT_TRUE(o.move);
+    EXPECT_EQ(o.goal, in.noiseAt); EXPECT_LE(o.speed, MenaceTune::kDriftSpeed); EXPECT_TRUE(o.callStarted);
+    in.now = 2.0;
+    EXPECT_FALSE(Brain_Step(s, c, in, 0.1f).callStarted);
+    in.now = 5.1;
+    EXPECT_TRUE(Brain_Step(s, c, in, 0.1f).callStarted);
+    BrainState fresh;
+    BrainInput low; low.now = 1.0; low.cave = true; low.menace = 30.0f; low.heardNoise = true; low.noiseAt = { 5, 0, 0 };
+    const BrainOut lo = Brain_Step(fresh, c, low, 0.1f);
+    EXPECT_EQ(lo.mood, Mood::Alert); EXPECT_FLOAT_EQ(lo.speed, 0.35f); EXPECT_FALSE(lo.callStarted);
 }
 
 TEST(Creatures, InfightingAndAlert) {

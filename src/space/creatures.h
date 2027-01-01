@@ -310,6 +310,7 @@ struct BrainInput {
     SquadRole role = SquadRole::None; // (#3252) from Squad_Assign; used only when the species has squad=1
     bool attackDenied = false;        // (#3252) no attack token free: it may not start an attack (used only when squad=1)
     bool cave = false;                // (#3690) under the menace director: it warns a player before it attacks
+    float menace = 0.0f;              // (#3690) director level, 0 when none
     bool withdraw = false;            // (#3690) the menace cap is reached: go to `home`
     Vector3 home{};
 };
@@ -433,6 +434,7 @@ struct BrainState {
     double warnUntil = -1.0;   // (#3690) the warning runs until then (-1 none)
     uint64_t warnedIds[4] = {}; int warnedN = 0; // (#3690) the players warned (or who hit it); once full nobody else is; forgotten after WarnTune::kForget without a target
     double targetAt = -1e9;    // (#3690) when it last had a target
+    double menaceCallAt = -1e9; // (#3690) last middle-band call
     double corneredUntil = -1.0; // (#3690) hit while withdrawing: it fights until then
     Knobs knobs; bool personaSet = false; // (#3249) from the creature's id, never saved
     int8_t forceMove = -1; char reason[160] = {}; // (#3267) forceMove: a MoveKind the picker is made to choose (-1 none; debug, never saved); reason: why the last pick went so (empty unless Creatures_Reasons())
@@ -454,6 +456,7 @@ struct BrainOut {
     float speed = 0.0f;        // 0..1 of its run (walk ~0.3)
     bool windUpStarted = false;// the telegraph (a sound, a toast)
     bool warnStarted = false;  // (#3690) the warning begins (a sound, a caption)
+    bool callStarted = false;  // (#3690) a middle-band call begins (the caller plays it)
     bool strike = false;       // the attack lands now (if the target is still in reach + 0.4 m)
     uint64_t target = 0;
     MoveKind moveKind = MoveKind::Approach; bool picked = false, heavy = false, feint = false; int strafe = 0; float windUp = 0.0f; // moveKind: the circle/back-off running, or the attack that just started; picked: a pick this step; feint: a feint broke off this step; strafe -1/0/1
