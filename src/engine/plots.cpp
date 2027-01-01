@@ -4054,7 +4054,7 @@ TEST(AnchorStone, PartAndSaveName) {
 }
 
 TEST(GlyphCrusher, PartAndData) { // (#3794)
-    EXPECT_EQ((int)PartType::GlyphCrusher, (int)PartType::AnchorStone + 1);
+    EXPECT_EQ((int)PartType::GlyphCrusher, (int)PartType::StorageTerminal + 1);
     EXPECT_STREQ(PartSaveName(PartType::GlyphCrusher), "GlyphCrusher");
     EXPECT_EQ(PartFromSaveName("GlyphCrusher"), PartType::GlyphCrusher);
     EXPECT_STREQ(PartName(PartType::GlyphCrusher), "glyph crusher");
