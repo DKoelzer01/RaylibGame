@@ -83,7 +83,7 @@ Box BoxFromId(double radius, const Id& id) {
     const DVec3 c01 = CornerPoint(radius, id.face, a0, b1);
     const DVec3 c10 = CornerPoint(radius, id.face, a1, b0);
     const DVec3 c11 = CornerPoint(radius, id.face, a1, b1);
-    const DVec3 centre = (c00 + c01 + c10 + c11) * 0.25;
+    DVec3 centre = (c00 + c01 + c10 + c11) * 0.25;
 
     const DVec3 uDir = Normalize(CornerPoint(radius, id.face, a1, midB) -
                                  CornerPoint(radius, id.face, a0, midB));
@@ -91,11 +91,16 @@ Box BoxFromId(double radius, const Id& id) {
     const DVec3 vRaw = CornerPoint(radius, id.face, midA, b1) - CornerPoint(radius, id.face, midA, b0);
     const DVec3 vDir = Normalize(vRaw - uDir * Dot(vRaw, uDir));
 
+    // Corner average lies inside the shell sphere by the chord sag; lift the
+    // centre along axisUp onto radius + 0.25 m so the top reaches radius + 0.5 m.
+    const DVec3 upDir = Normalize(Cross(uDir, vDir));
+    centre += upDir * ((radius + kShellMetres) - Dot(centre, upDir));
+
     Box box;
     box.centre = centre;
     box.axisU = ToF(uDir);
     box.axisV = ToF(vDir);
-    box.axisUp = ToF(Normalize(Cross(uDir, vDir)));
+    box.axisUp = ToF(upDir);
     // Half extent is the largest corner offset along either tangent axis: the
     // box then covers the whole spherical quad, neighbours included, with no widening.
     double h = 0.0;
@@ -103,6 +108,9 @@ Box BoxFromId(double radius, const Id& id) {
         const DVec3 d = *c - centre;
         h = std::max(h, std::max(std::abs(Dot(d, uDir)), std::abs(Dot(d, vDir))));
     }
+    // Tangential offsets grow with radius, so scale the shell-corner extent
+    // to the top face (radius + 0.5 m) or aims near the top edge fall outside.
+    h *= (radius + 2.0 * kShellMetres) / (radius + kShellMetres);
     box.halfU = h;
     box.halfV = h;
     box.halfUp = kShellMetres;
@@ -251,6 +259,56 @@ TEST(DigShape, NeighbourOverlapPrintedAndCornerAtMostThird) {
         std::printf("digshape overlap %s: %.4f\n", c.label, fraction);
         if (c.i == 0 && c.j == 0) EXPECT_LE(fraction, 0.36);
     }
+}
+
+TEST(DigShape, AimToIdTileAngleRangeContainsAim) {
+    const double radius = 100.0;
+    const double da = (kTestPi / 2.0) / digshape::TilesPerEdge(radius); // radians per tile
+    auto dotV = [](const DVec3& d, const Vector3& v) {
+        return d.x * (double)v.x + d.y * (double)v.y + d.z * (double)v.z;
+    };
+    for (const DVec3 aim : {DVec3(100.2, 1, 0), DVec3(100.2, 99, 0), DVec3(100.2, 101, 0),
+                            DVec3(100.2, -3, 4), DVec3(-100.2, 2, -1), DVec3(0, 100.2, 3),
+                            DVec3(0, 0, -100.2)}) {
+        const digshape::Id id = digshape::AimToId(radius, aim, 1);
+        const DVec3 dir = aim * (1.0 / aim.length());
+        int face = 0;
+        double best = dotV(dir, kTestNormal[0]);
+        for (int f = 1; f < 6; ++f) {
+            const double d = dotV(dir, kTestNormal[f]);
+            if (d > best) { best = d; face = f; }
+        }
+        EXPECT_EQ(id.face, (uint8_t)face) << "aim " << aim.x << "," << aim.y << "," << aim.z;
+        const double a = std::atan(dotV(dir, kTestU[face]) / dotV(dir, kTestNormal[face]));
+        const double b = std::atan(dotV(dir, kTestV[face]) / dotV(dir, kTestNormal[face]));
+        EXPECT_GE(a, -kTestPi / 4.0 + (double)id.i * da - 1e-12);
+        EXPECT_LT(a, -kTestPi / 4.0 + (double)(id.i + 1) * da + 1e-6);
+        EXPECT_GE(b, -kTestPi / 4.0 + (double)id.j * da - 1e-12);
+        EXPECT_LT(b, -kTestPi / 4.0 + (double)(id.j + 1) * da + 1e-6);
+    }
+}
+
+TEST(DigShape, AimToIdDepthFollowsHalfMetreSlabs) {
+    // Depth counts whole 0.5 m slabs above the surface radius.
+    for (const double h : {0.1, 0.4, 0.5, 0.6, 1.2, 2.3}) {
+        EXPECT_EQ(digshape::AimToId(100.0, DVec3(100.0 + h, 1.0, 0.0), 1).depth,
+                  (int)std::floor(h / 0.5)) << "h=" << h;
+    }
+    EXPECT_EQ(digshape::AimToId(100.0, DVec3(99.8, 1, 0), 1).depth, 0); // clamped: aim inside surface
+}
+
+TEST(DigShape, BoxTopReachesAimUpToHalfMetre) {
+    // Box top sits at radius + 0.5 m in axisUp, so aims up to 0.5 m above the
+    // surface are contained; beyond that a lip is left.
+    for (const double h : {0.1, 0.4}) {
+        const DVec3 aim(100.0 + h, 0, 0);
+        EXPECT_TRUE(digshape::Contains(digshape::BoxFromId(100.0, digshape::AimToId(100.0, aim, 1)), aim, 1e-4))
+            << "h=" << h;
+    }
+    const DVec3 aim(100.6, 0, 0);
+    const digshape::Id id = digshape::AimToId(100.0, aim, 1);
+    EXPECT_EQ(id.depth, 1);
+    EXPECT_FALSE(digshape::Contains(digshape::BoxFromId(100.0, id), aim, 1e-4));
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS
