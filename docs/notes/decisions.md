@@ -2852,16 +2852,38 @@ The user saw the pictures and clips and answered seven questions.
 - In the new water, 5 of 5 river mouths got no inflow and ran dry in about two minutes; fed ones hold. The user gave this top priority (P0).
 - Planner, revertible: S0 does not become the default before it is cured. Ends in a lake or a sink are measured first.
 - Later the same day (Planner, revertible, PR #6897): with the cure the mouths are full instead of dry, but two of its lines were missed and stay missed.
-  It is merged anyway, because S0 is still off and the state before was worse. New conditions before S0 becomes the default: the first window at a mouth
+  They don't hold it up, because S0 is still off and the state before was worse. New conditions before S0 becomes the default: the first window at a mouth
   takes at most 1.25 times the time of a window at a crossing (measured 57 / 32 s against 15 to 21 s); the cause is known of the columns that are up to
-  0.82 m off after a walk; and ends in a lake or a sink are settled.
+  0.82 m off after a walk; and the lake rule below is in.
+- The review of #6897 found that the first settle has no sink at the sea, so water piles up there (#6916). That cure goes onto the same branch, with a
+  test that runs with settling on, and the whole PR gets a fresh review before it is merged. Times and the 0.82 m are read again after it.
+- Lakes: every lake column is held at its level the way the sea is, with the same exceptions (enclosed water is not refilled). A lake that is cut open
+  keeps flowing. Order: the sink in the settle, then the cause of a lake level that is 0.335 m too high if it is still there, then the hold, then rivers
+  feed lakes. Needed before the S0 default; rivers that end on the polar ice shelf are not.
 
 ## Rock overhangs: the ribs (Planner, revertible, 2027-01-01, #2516)
 
 - Overhangs are not switched on before the ribs on the rock are cured or the user accepts them on pictures.
 - The cure met nine of ten ripple readings; one missed (0.034 m, line 0.03) and stays missed. The rule "any miss = no run on the real sites" was lifted
   after that result, for one run of the three sites, because only real pictures let the user judge. No tuning and no second run.
+- That run: the ribs are gone by eye in the gorge and the bend, the measured lines were missed and stay missed. The user judges from four picture pairs.
+  Whatever the answer, overhangs stay off until the flecks, the floating samples and the jump in the gorge are settled (#6910).
 - Overhangs over dry ground (#6802) wait for upright walls in the bake (#6875): seepage and old river banks did not give roofs that hold.
+
+## Rock detail: build time and materials (Planner, revertible, 2027-01-01, #2516)
+
+- The line of 25 % more build time was missed for one dug-out room (26 to 32 %). Accepted after the result, without tuning; it stays missed on record.
+- Ledges were painted as gravel and grass and looked like cracks. One bounded fix: the material follows the slope of the surface without the detail.
+  If the relief still does not read, the lane writes up cost against gain and the user decides whether it is worth having.
+- Before it is switched on: off / on pictures for the user, and the time from a dig stroke to the new ground being seen in such a room (median 50 ms,
+  worst 150 ms).
+
+## Trader: talk about things outside the world (Planner, revertible, 2027-01-01, #3087)
+
+- Training rows for this kind missed their line under two wordings, so there are none. The line for shipping the model stays at 60 of 120 cases.
+- Instead a word list spots such lines and a written reply answers, without a model call; what it misses goes to the model. On paper the list caught
+  44 of 54 such lines and none of 122 others. A deal or a price question in the same line goes first. The user reads the replies before they go in.
+- 22 rows that were clearly wrong on a full read were left out of the training, although the sample had passed.
 
 ## Parked or ended (Planner, revertible, 2027-01-01)
 
