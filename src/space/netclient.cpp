@@ -354,6 +354,16 @@ namespace {
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
     }
+    // (#3134) A from-0 "[team] <name>: <text>" line from a blocked roster session is hidden on this client only.
+    bool TeamChatFromBlocked(const NetClient& c, const std::string& text) {
+        if (text.rfind("[team] ", 0) != 0) return false;
+        const size_t sep = text.find(": ", 7);
+        if (sep == std::string::npos) return false;
+        const std::string name = text.substr(7, sep - 7);
+        for (const auto& [session, rosterName] : c.roster)
+            if (rosterName == name && NetClient_SessionBlocked(c, session)) return true;
+        return false;
+    }
 void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
@@ -428,6 +438,7 @@ void OnMessage(NetClient& c, const NetMessage& m) {
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
                 if (m.from != 0 && NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked player: drop on this client only
+                if (m.from == 0 && TeamChatFromBlocked(c, m.text)) return; // (#3134) blocked teammate's [team] line: drop on this client only
                 if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
                     size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
                     m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
@@ -2267,6 +2278,23 @@ TEST(NetClientBlock, BlockedChatAndVoiceDroppedOthersShown) {
     EXPECT_EQ(c.voiceMsgs, 1);
     ASSERT_FALSE(c.voice.empty());
     EXPECT_EQ(c.voice.back().from, 8u);
+    settings = savedSettings;
+}
+// (#3134) A blocked teammate's [team] line is dropped; an unblocked teammate's [team] line and a join line naming the blocked player are shown.
+TEST(NetClientBlock, TeamChatBlockedDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.roster[7] = "badname"; c.roster[8] = "goodname";
+    c.rosterPublicIds[7] = "pub-bad"; c.rosterPublicIds[8] = "pub-good";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 0, "[team] badname: secret" });
+    deliver(MsgChat{ 0, "[team] goodname: hello" });
+    deliver(MsgChat{ 0, "badname joined the team" });
+    EXPECT_EQ(c.chat.size(), 2u);
+    ASSERT_EQ(c.chat.size(), 2u);
+    EXPECT_EQ(c.chat[0].text, "[team] goodname: hello");
+    EXPECT_EQ(c.chat[1].text, "badname joined the team");
     settings = savedSettings;
 }
 #endif
