@@ -153,6 +153,12 @@ void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, 
     }
 }
 
+float Combat_WalkSpeedFactor(const SurvivalState& sv) {
+    float f = (Combat1_On() && !sv.dead) ? Status_SpeedFactor(sv.status) : 1.0f;
+    if (Combat3_On() && Poise_Staggered(sv.poise)) f *= PoiseTune::kPlayerStaggerSlow;
+    return f;
+}
+
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
     SurvivalState& sv = s.survival;
     const auto& h = s.inventory.grid()[Inventory::kGrid + s.hotbar.selected];
@@ -173,13 +179,10 @@ void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in) {
             sv.health -= dot;
             sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed"; // (#844 logs)
         }
-        s.player.statusSpeed = Status_SpeedFactor(sv.status);
-    } else s.player.statusSpeed = 1.0f;
-    // (#1217) Poise comes back after a rest; a stagger slows the walk.
-    if (Combat3_On()) {
-        Poise_Step(sv.poise, dt);
-        if (Poise_Staggered(sv.poise)) s.player.statusSpeed *= PoiseTune::kPlayerStaggerSlow;
     }
+    // (#1217) Poise comes back after a rest; a stagger slows the walk.
+    if (Combat3_On()) Poise_Step(sv.poise, dt);
+    s.player.statusSpeed = Combat_WalkSpeedFactor(sv);
     Combat_MoveStepFor(sv, s.player, s.skills, s.inventory.offHand().id, dt, in);
     PickUpGraves(s);
 }
@@ -1777,6 +1780,17 @@ TEST(Combat, ParryTowerBlockedOnly) { // the tower's window is 0 (data file): no
     Combat_BlockStepFor(sv, sk, "steel_tower_shield", true, true, SimDt(), false);
     EXPECT_TRUE(sv.blocking);
     gSimTick = saved;
+}
+
+TEST(Combat, WalkSpeedFactorStagger) {
+    ASSERT_TRUE(Combat1_On());
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv;
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), 1.0f);
+    sv.poise.stagger = 0.5f;
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    sv.status.chill = 1.0f;
+    EXPECT_NEAR(Combat_WalkSpeedFactor(sv), 0.7f * PoiseTune::kPlayerStaggerSlow, 1e-6f);
 }
 
 TEST(Combat, DefenceMoveStep) {

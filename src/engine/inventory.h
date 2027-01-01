@@ -169,6 +169,7 @@ public:
     // (#3906) A joined client's copy: it ages in step with the host's but never rots (the host's deltas say what did).
     void ageMirror(int64_t dtTicks);
     int64_t freshOf(const std::string& id) const;        // (#3906) the plain tracked stacks' freshness, by amount; -1 none
+    int64_t freshOfAmount(const std::string& id, double amount) const; // (#6748) as freshOf, over only the cells removeAmount would take for `amount`
     void setFresh(const std::string& id, int64_t ticks); // (#3906) every plain stack of `id` takes it
     void add(const std::string& id, int count) { if (count > 0) addAmount(id, count); }
     bool remove(const std::string& id, int count) { return removeAmount(id, count); }

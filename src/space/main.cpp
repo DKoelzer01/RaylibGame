@@ -1113,6 +1113,7 @@ int main(int argc, char** argv)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
     double progStart = 0.0;
+    double progWaitStart = -1.0, progWaitLog = 0.0; // (#5374) idle-wait diagnostics for --test-progression
     int factPhase = 0, factSamples = 0;
     uint32_t factPlot = 0;
     double factStart = 0.0, factSum = 0.0, factMax = 0.0;
@@ -4238,6 +4239,17 @@ int main(int argc, char** argv)
                         const int got = inventory.count("iron_ingot") + inventory.count("iron_plate") - factRefundBefore;
                         printf("bench: factory: removed the chest: %d iron ingots or plates back in the inventory -> %s\n", got, got > 0 ? "PASS" : "FAIL");
                         benchFactory = 0;
+                    }
+                } else if (benchProgression && progPhase == 0 && !WorldIdle()) {
+                    if (progWaitStart < 0.0) progWaitStart = progWaitLog = GetTime();
+                    const WorldIdleWait w = WorldIdleWaitInfo();
+                    const char* cond = w.generationActive ? "generation still streaming" : w.foregroundBuilds ? "foreground builds" : w.foregroundJobsBusy ? "foreground jobs busy" : w.foregroundResults ? "foreground results waiting for upload" : w.foregroundPendingUploads ? "foreground pending uploads" : "idle check false";
+                    if (GetTime() - progWaitStart >= 600.0) {
+                        printf("bench: progression: FAIL waiting for an idle world after 600 s: %s\n", cond);
+                        benchProgression = false; // progressionExit stays 1: non-zero exit
+                    } else if (GetTime() - progWaitLog >= 30.0) {
+                        progWaitLog = GetTime();
+                        printf("bench: progression: waiting for an idle world (%.0f s): %s\n", GetTime() - progWaitStart, cond);
                     }
                 } else if (benchProgression && (progPhase > 0 || WorldIdle())) {
                     // --test-progression (milestone 5 gate): bare hands to a working LV machine.
@@ -11687,6 +11699,8 @@ int main(int argc, char** argv)
                         if (!loading) heldFor = -1.0; // released: this frame's step goes on from here
                     } else heldFor = -1.0;
                 }
+                static DepthTracker depthTracker;
+                if (joinAddr.empty() && (!alive || loading)) depthTracker.Reset(); // (#3770) a load sets position directly without changing spawns; the tracker runs before Survival_Update kills
                 if (alive && !loading) {
                     // Benches drive the player through the same input struct as the keyboard (#312): autoWalk holds W,
                     // autoJump presses Space once.
@@ -11704,6 +11718,27 @@ int main(int argc, char** argv)
                     RenderOriginScope frame(world, player.position);
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
+                    if (joinAddr.empty() && !loading && ResearchGate_HasDepthLine()) { // (#3770) depth milestone: once a second, in memory only
+                        static double depthNext = 0.0;
+                        if (GetTime() >= depthNext) {
+                            depthNext = GetTime() + 1.0;
+                            const std::vector<int> targets = ResearchGate_DepthTargets();
+                            if (!targets.empty()) {
+                                bool hasDepth = false; float depth = 0.0f;
+                                if (Planetoid* body = player.nearest) {
+                                    if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                        const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
+                                        if (Vector3Length(p) > 0.0f) {
+                                            depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                            hasDepth = true;
+                                        }
+                                    }
+                                }
+                                const int peak = depthTracker.Step(survival.dead, player.flyMode, player.spawns, hasDepth, depth, (float)targets.front());
+                                if (peak >= 0) ResearchGate_MarkDepth(peak);
+                            }
+                        }
+                    }
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
                         // --test-load-hold (#901): from the first step after the pause menu's Load (its loading screen), 20 s
                         // walking mode where the record put the player (body-local, from the record itself): never 0.5 m under or

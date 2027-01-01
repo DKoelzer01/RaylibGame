@@ -226,6 +226,7 @@ namespace {
         bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
+        int staggersSent = 0;       // (#5840) poise.staggers last reported to its client (StepRemotes / ApplyRemoteHit)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
         double walked = 0.0;        // (#5648) m walked on the ground toward its next walk_10m
@@ -237,6 +238,7 @@ namespace {
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
+        DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -405,6 +407,7 @@ namespace {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
     uint32_t ConnOf(uint32_t session); // (below)
+    int TeamOfSession(uint32_t session); // (below)
     std::map<std::string, double> AllAmounts(Inventory& inv); // (below)
     void SendChangedItems(uint32_t conn, Inventory& inv, std::map<std::string, double> before); // (below)
     // (#3906) An online joined player's food ages on the server's copy, at the rate of the local player's (main.cpp).
@@ -416,12 +419,21 @@ namespace {
         r.inventory.spoil(ticks);
         SendChangedItems(conn, r.inventory, before);
     }
+    template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     void Host_StepRemotePoise(Remote& r, float dt) { // (#5840) as Combat_Step does for the local player: a stagger ends, poise comes back
         if (Combat3_On()) Poise_Step(r.survival.poise, dt);
+    }
+    // (#5840) A stagger from any source that did not go through ApplyRemoteHit (dungeon traps, the methane blast,
+    // Survival_StepFor on a remote): report it once with a zero-damage MsgDamage. hitFx 0 / dealt 0 shows no hit.
+    void Host_SendMissedStagger(uint32_t session, Remote& r) {
+        if (r.survival.poise.staggers <= r.staggersSent) return;
+        r.staggersSent = r.survival.poise.staggers;
+        if (const uint32_t conn = ConnOf(session); conn) { MsgDamage m; m.stagger = 1; SendMsg(conn, m); }
     }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             Host_StepRemotePoise(r, (float)(SimTick() - r.tick) * SimDt()); // (#5840) by the sim time passed, inputs or none
+            Host_SendMissedStagger(session, r); // (#5840) staggers from traps / methane / future sources, once each
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
@@ -464,7 +476,7 @@ namespace {
                     const std::string offHand = r.inventory.offHand().id;
                     const bool rmbBlocks = Host_BlocksWith(m.held, HeldItem(session)) && Combat_IsShield(offHand);
                     Combat_BlockStepFor(r.survival, r.skills, offHand, rmbBlocks, in.down(Act::Secondary), SimDt(), false); // (#3433) no status bar on the host
-                    r.player.statusSpeed = Combat1_On() ? Status_SpeedFactor(r.survival.status) : 1.0f; // (#4021) chilled, frozen: as Combat_Step
+                    r.player.statusSpeed = Combat_WalkSpeedFactor(r.survival); // (#5840) chilled, frozen and staggered: as Combat_Step
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
                 if (!m.aboard) EndRide(r);
@@ -481,6 +493,32 @@ namespace {
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
+            }
+            // (#3770) depth milestone: once a second per joined player, in memory only.
+            if (ResearchGate_HasDepthLine()) {
+                if (r.survival.dead) r.depthTracker.Reset();
+                else if (SimTick() >= r.depthNextTick) {
+                    r.depthNextTick = SimTick() + llround(1.0 / SimDt());
+                    const std::vector<int> targets = ResearchGate_DepthTargets();
+                    if (!targets.empty()) {
+                        bool hasDepth = false; float depth = 0.0f;
+                        if (Planetoid* body = r.player.nearest) {
+                            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                const Vector3 p = body->toLocalOf(r.player.position, world.renderOrigin);
+                                if (Vector3Length(p) > 0.0f) {
+                                    depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                    hasDepth = true;
+                                }
+                            }
+                        }
+                        const int peak = r.depthTracker.Step(false, r.player.flyMode, r.player.spawns, hasDepth, depth, (float)targets.front());
+                        if (peak >= 0) {
+                            ResearchGate_SelectTeam(TeamOfSession(session));
+                            ResearchGate_MarkDepth(peak);
+                            ResearchGate_SelectTeam(0);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1497,7 +1535,7 @@ namespace {
                 // (#1324) a fraction more, into a chest only, and only if the player has it
                 const int centi = a.action != 3 && type == PartType::Chest && llround(inv.amount(a.item) * 100.0) >= n * 100LL + a.centi ? a.centi : 0;
                 if ((n <= 0 && centi <= 0) || !takes) { refuse("It doesn't take that"); return; }
-                const int64_t fresh = inv.freshOf(a.item); // (#3906) a chest keeps it
+                const int64_t fresh = inv.freshOfAmount(a.item, n + centi / 100.0); // (#3906, #6748) the cells removeAmount takes
                 inv.removeAmount(a.item, n + centi / 100.0);
                 if (a.action == 3) Factory::InsertFuel(b->id, plot->id, a.part, a.item, n, session);
                 else if (a.action == 8) Factory::InsertSlot(b->id, plot->id, a.part, a.item, n, a.slot, session, centi, {}, fresh);
@@ -2093,6 +2131,7 @@ namespace {
         m.outcome = (dr.parried ? 1 : 0) | (dr.dodged ? 2 : 0) | (dr.blocked ? 4 : 0); // 1 parried, 2 dodged, 4 blocked
         m.hitFx = (dr.parried || dr.dodged) ? 3 : (dr.blocked ? 2 : 1);
         m.shot = e.shot; // (#3907) which shot, for the victim's caption
+        m.stagger = dr.staggered ? 1 : 0; // (#5840) this hit broke the victim's poise: the client staggers too
         const float len = Vector3Length(pushDelta);
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
@@ -2113,6 +2152,7 @@ namespace {
         MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
         m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
         m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+        rit->second.staggersSent = rit->second.survival.poise.staggers; // (#5840) StepRemotes must not resend this stagger
         SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
         ++animalBites;
         return rh;
@@ -4246,7 +4286,7 @@ namespace {
                 if (centi <= 0) return; // (it has none: the client's view was stale; nothing to send)
                 const auto before = AllAmounts(inv);
                 InvSlot drop{ q.item, centi };
-                drop.freshLeft = inv.freshOf(q.item); // (#3906) a dropped stack keeps its age
+                drop.freshLeft = inv.freshOfAmount(q.item, centi / 100.0); // (#3906, #6748) the cells removeAmount takes
                 if (!inv.removeAmount(q.item, centi / 100.0)) return;
                 std::string name;
                 for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;
@@ -5749,6 +5789,44 @@ TEST(HostDefence, RemoteStaggerEndsAndPoiseRecovers) {
     remotes.erase(id);
 }
 
+// (#5840) A staggered remote walks at the stagger slow on the host, as the local path does.
+TEST(HostDefence, RemoteStaggerSlowsHostWalk) {
+    ASSERT_TRUE(Combat1_On());
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5841u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    auto walk = [&] {
+        MsgInput m; m.held = 1ull << (int)Act::Forward; m.tick = (uint32_t)SimTick();
+        r.inputs.push_back(m);
+        r.tick = SimTick() - 1;
+        StepRemotes(world);
+    };
+    walk();
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    walk(); // one tick: the stagger is still on
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, PoiseTune::kPlayerStaggerSlow);
+    remotes.erase(id);
+}
+
+TEST(HostDefence, RemoteStaggerSentOnceFromStepRemotes) { // (#5840) a stagger from a non-ApplyRemoteHit source is reported once
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5842u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    StepRemotes(world);
+    EXPECT_EQ(r.staggersSent, 1);
+    StepRemotes(world); // no new stagger: not sent again
+    EXPECT_EQ(r.staggersSent, 1);
+    remotes.erase(id);
+}
+
 // (#5300) A remote's strain and taint fade on the server by the sim time passed, with no input from it.
 TEST(HostMagic, RemoteStrainAndTaintDrainOnTheServer) {
     ASSERT_TRUE(Magic_Enabled());
@@ -6060,6 +6138,32 @@ TEST(HostDefence, HeldHitWaitsForTheDefender) {
     EXPECT_LT(r.survival.health, health);
     remotes.erase(id);
 }
+// (#3685) Disconnect: Drop resolves only the leaving session's held hits (due far ahead), then erases it; the other player's hit stays held.
+TEST(HostDefence, DropResolvesOnlyTheLeavingPlayersHeldHits) {
+    if (!Combat4_On()) return;
+    const uint32_t id1 = 0xD9001, id2 = 0xD9002, conn = 0xD9001;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    remotes.erase(id1); remotes.erase(id2);
+    Remote& r1 = remotes[id1]; Remote& r2 = remotes[id2];
+    const float health2 = r2.survival.health;
+    Session s1; s1.id = id1; s1.name = "leaver"; s1.conn = conn; s1.online = true;
+    Session s2; s2.id = id2; s2.name = "stayer"; s2.conn = 0xD9002; s2.online = true;
+    sessions.push_back(s1); sessions.push_back(s2);
+    Peer p; p.session = id1; p.joined = true; peers[conn] = p;
+    HoldRemoteHit(id1, e, nullptr, now + 60.0);
+    HoldRemoteHit(id2, e, nullptr, now + 60.0);
+    ASSERT_EQ(heldHits.size(), 2u);
+    Drop(conn, NetBye::Quit);
+    EXPECT_EQ(heldHits.size(), 1u) << "only the leaver's held hit was resolved";
+    EXPECT_EQ(heldHits[0].session, id2);
+    EXPECT_EQ(remotes.find(id1), remotes.end()) << "the leaver is erased after its hits land";
+    EXPECT_FLOAT_EQ(remotes[id2].survival.health, health2) << "the stayer's hit has not landed";
+    remotes.erase(id2);
+    sessions.erase(std::remove_if(sessions.begin(), sessions.end(), [&](const Session& s) { return s.id == id1 || s.id == id2; }), sessions.end());
+    peers.erase(conn);
+    heldHits.clear();
+}
 
 // (#3685) A held hit takes a dodge or a block from the strike or from the judging time (Planner, board 16480).
 TEST(HostDefence, HeldHitKeepsEarlyDodgeAndBlock) {
@@ -6359,6 +6463,15 @@ TEST(HostGraves, ResendWhenAPlayerWalksIntoRange) {
     remotes.erase(id); sessions.pop_back();
     Combat_Reset();
     gSameTeam = prev;
+}
+
+TEST(HostDamage, FeedbackCarriesStagger) { // (#5840) the host tells the client when a hit broke poise
+    DamageEvent e; e.amount = 12.0f; e.type = DamageType::Blunt;
+    Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 20.0f);
+    DamageResult broke; broke.dealt = 12.0f; broke.staggered = true;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, broke, body, Vector3{ 0, 0, 0 }).stagger, 1);
+    DamageResult held; held.dealt = 12.0f;
+    EXPECT_EQ(Host_DamageMsgFeedback(e, held, body, Vector3{ 0, 0, 0 }).stagger, 0);
 }
 
 // (#3907) The feedback message carries the server's roll and the shove the hit added.
