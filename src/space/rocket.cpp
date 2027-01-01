@@ -925,7 +925,7 @@ bool Rocket_Exit(Scene& world) {
 void Rocket_SetThrottle(float t) { Flight().throttle = std::clamp(t, 0.0f, 1.0f); }
 void Rocket_SetAutopilot(RocketAutopilot mode, double target) { Flight().autopilot = mode; Flight().autoTarget = target; }
 
-// (#1279) Cycle the transfer target: non-vehicle, non-ring-rock bodies within 10x the dominant body's SOI,
+// (#1279) Cycle the transfer target: non-ring-rock bodies within 10x the dominant body's SOI (stations included, other vehicles excluded),
 // nearest first; wraps, and restarts at the nearest when the current target is not among them.
 void CyclePlannedTarget(FlightState& fs, Scene& world) {
     DVec3 p = fs.com;
@@ -940,7 +940,7 @@ void CyclePlannedTarget(FlightState& fs, Scene& world) {
     std::vector<Planetoid*> cands;
     for (auto& obj : world.objects) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
-        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if (!o || o == b || (o->vehicle && !Station_Is(*o)) || o->ringRock >= 0) continue;
         if ((o->worldPos - b->worldPos).length() <= soi * 10.0) cands.push_back(o);
     }
     if (cands.empty()) { plannedTarget = 0; return; }
@@ -1289,7 +1289,7 @@ static void DrawOrbitMap(Scene& world) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
         if (o && o != b && o->id == plannedTarget) { target = o; break; }
     }
-    if (target) {
+    if (target && !Station_Is(*target)) {
         const DVec3 d = target->worldPos - b->worldPos;
         const double r2 = d.length();
         if (r2 > 1.0 && rl > 1.0) {
@@ -1330,7 +1330,8 @@ static DVec3 StationNearestPart(FlightState& fs, Planetoid& st) {
 void Rocket_DrawHUD(Scene& world) {
     FlightState& fs = Flight();
     const int x = 20, w = 470;
-    int y = 290;
+    int y = 240;
+    const int hudTop = y; // flight-box top: the TARGET/STATION bases anchor here, not the advanced y
     if (fs.state == RocketState::None) {
         if (!aimPlot) return;
         Planetoid* body = Planetoid::find(aimBody);
@@ -1362,7 +1363,7 @@ void Rocket_DrawHUD(Scene& world) {
         const RocketStats st = Rocket_Stats(*vp, FlightBody(fs, world));
         if (st.isp > 0.0f) dvLeft = StageDeltaV(st.dryMass, t.fuel, st.isp);
     }
-    DrawRectangle(x - 8, y - 8, w, 190 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
+    DrawRectangle(x - 8, y - 8, w, 165 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
     DrawText(fs.state == RocketState::OnPad ? "ROCKET  on the ground" : "ROCKET  flying", x, y, 20, SKYBLUE); y += 26;
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
@@ -1377,13 +1378,26 @@ void Rocket_DrawHUD(Scene& world) {
     // closest approach if neither accelerates. Drawn under the flight box, above the docking aid.
     int rendH = 0;
     if (fs.state == RocketState::Flying && plannedTarget != 0) {
-        if (Planetoid* tgt = Planetoid::find(plannedTarget); tgt && tgt->id != fs.vehicleId) {
-            const Rendezvous r = ComputeRendezvous(fs.com, DVec3(fs.vel), tgt->worldPos, DVec3(tgt->linearVelocity));
-            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
-            DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
-            DrawText(TextFormat("TARGET  %s  range %.0f m   relative %.1f m/s (closing %+.1f)", tgt->name.c_str(), r.range, r.relativeSpeed, r.closingSpeed), x, by, 16, RAYWHITE);
-            DrawText(TextFormat("closest %.0f m in %.0f s", r.closestApproach, r.timeToClosest), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
-            rendH = 50;
+        if (Planetoid* tgt = Planetoid::find(plannedTarget); tgt && tgt->id != fs.vehicleId && Station_Is(*tgt)) {
+            Planetoid* parent = Dominant(world, tgt->worldPos);
+            if (parent && parent != tgt) {
+                const double R = parent->gravityRadius > 0.0f ? parent->gravityRadius : parent->radius * parent->scale;
+                const double mu = parent->surfaceGravity * R * R;
+                const Rendezvous r = ComputeRendezvousOrbit(mu, fs.com - parent->worldPos, DVec3(fs.vel) - DVec3(parent->linearVelocity), tgt->worldPos - parent->worldPos, DVec3(tgt->linearVelocity) - DVec3(parent->linearVelocity));
+                const int by = hudTop + 165 + (dvLeft > 0.0f ? 20.0 : 0.0); // under the flight box
+                if (!r.propagated) {
+                    DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
+                    DrawText(TextFormat("TARGET %s  range %.0f m", tgt->name.c_str(), r.range), x, by, 16, RAYWHITE);
+                    DrawText(TextFormat("relative %.1f m/s (closing %+.1f)", r.relativeSpeed, r.closingSpeed), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
+                    rendH = 50;
+                } else {
+                    DrawRectangle(x - 8, by - 4, w, 66, Fade(BLACK, 0.55f));
+                    DrawText(TextFormat("TARGET %s  range %.0f m", tgt->name.c_str(), r.range), x, by, 16, RAYWHITE);
+                    DrawText(TextFormat("relative %.1f m/s (closing %+.1f)", r.relativeSpeed, r.closingSpeed), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
+                    DrawText(TextFormat("closest %.0f m in %.0f s", r.closestApproach, r.timeToClosest), x, by + 40, 16, Fade(RAYWHITE, 0.8f));
+                    rendH = 70;
+                }
+            }
         }
     }
     // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
@@ -1396,7 +1410,7 @@ void Rocket_DrawHUD(Scene& world) {
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
             const bool noPort = Station_DockPort(*st, fs.com, kDockRange) == DockPortCheck::Refused;
             const bool ready = aid.range <= kDockRange && rel <= kDockSpeed && !noPort;
-            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0) + rendH; // under the flight box (and any TARGET block)
+            const int by = hudTop + 165 + (dvLeft > 0.0f ? 20.0 : 0.0) + rendH; // under the flight box (and any TARGET block)
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
