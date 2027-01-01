@@ -1266,15 +1266,27 @@ void BuildTool_Draw3D(Scene& world) {
     }
 }
 
-// Keep the hint block clear of the hotbar: unchanged unless it would intersect it (both axes), then above it (below if no room above).
-std::vector<int> BuildHintYs(int prefFirstY, int count, int step, int fs, float lineW, Rectangle hotbar, int screenH) {
+// Keep the hint block clear of the hotbar and vitals: unchanged unless it would intersect either (both axes), then above the highest x-overlapping obstacle (below if no room above).
+std::vector<int> BuildHintYs(int prefFirstY, int count, int step, int fs, float lineW, Rectangle hotbar, Rectangle vitals, int screenH) {
     std::vector<int> ys;
     if (count <= 0) return ys;
     const int blockH = (count - 1) * step + fs;
     int first = prefFirstY;
-    if (hotbar.width > 0.0f && 10.0f < hotbar.x + hotbar.width && hotbar.x < 10.0f + lineW && (float)first < hotbar.y + hotbar.height && hotbar.y < (float)first + blockH) {
-        const int above = (int)hotbar.y - 2 - fs - (count - 1) * step; // last line ends 2 px above the hotbar
-        first = above < 0 ? (int)(hotbar.y + hotbar.height) + 2 : above; // no room above: below instead
+    const Rectangle obstacles[2] = { hotbar, vitals };
+    bool intersects = false;
+    bool firstX = true;
+    float minTop = 0.0f, maxBottom = 0.0f;
+    for (const Rectangle& o : obstacles) {
+        if (o.width <= 0.0f) continue; // absent
+        if (!(10.0f < o.x + o.width && o.x < 10.0f + lineW)) continue;
+        if (firstX || o.y < minTop) minTop = o.y;
+        if (firstX || o.y + o.height > maxBottom) maxBottom = o.y + o.height;
+        firstX = false;
+        if ((float)first < o.y + o.height && o.y < (float)first + blockH) intersects = true;
+    }
+    if (intersects) {
+        first = (int)minTop - 2 - blockH; // last line ends 2 px above the highest x-overlapping obstacle
+        if (first < 0) first = (int)maxBottom + 2; // no room above: below the lowest instead
         const int maxFirst = std::max(0, screenH - blockH);
         first = std::clamp(first, 0, maxFirst);
     }
@@ -1328,7 +1340,11 @@ void BuildTool_DrawHUD() {
         const float cyHot = settings.hudPos[kHudHotbar][1] * GetScreenHeight();
         hotbar = { cxHot - w * 0.5f, cyHot - size * 0.5f, w, (float)size };
     }
-    const std::vector<int> ys = BuildHintYs(GetScreenHeight() - 54, (int)lines.size(), 24, fs, (float)widestWidth, hotbar, GetScreenHeight());
+    Rectangle vitals{};
+    if (settings.showVitals) { // (#575) top-left anchored at settings.hudPos[kHudVitals] (screen fractions)
+        vitals = { settings.hudPos[kHudVitals][0] * GetScreenWidth(), settings.hudPos[kHudVitals][1] * GetScreenHeight(), 260.0f * GameUI_HudScale(), 110.0f * GameUI_HudScale() };
+    }
+    const std::vector<int> ys = BuildHintYs(GetScreenHeight() - 30 - (int)(lines.size() - 1) * 24, (int)lines.size(), 24, fs, (float)widestWidth, hotbar, vitals, GetScreenHeight());
     for (size_t i = 0; i < lines.size() && i < ys.size(); ++i) DrawText(lines[i].c_str(), 10, ys[i], fs, Fade(RAYWHITE, 0.7f));
 }
 
@@ -2505,15 +2521,21 @@ TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {
 
 TEST(BuildHintLayout, At960x540AboveHotbarAndAt1920Unchanged) {
     const Rectangle hotbar960{ 276.5f, 483.2f, 407.0f, 38.0f };
-    const std::vector<int> ys960 = BuildHintYs(486, 2, 24, 20, 480.0f, hotbar960, 540);
-    ASSERT_EQ(ys960, (std::vector<int>{ 437, 461 }));
-    for (int y : ys960) { // neither line rect intersects the hotbar
+    const Rectangle vitals960{ 10.0f, 444.0f, 156.0f, 66.0f };
+    const std::vector<int> ys960 = BuildHintYs(486, 2, 24, 20, 480.0f, hotbar960, vitals960, 540);
+    ASSERT_EQ(ys960, (std::vector<int>{ 398, 422 }));
+    for (int y : ys960) { // no line rect intersects either rect
         const Rectangle line{ 10.0f, (float)y, 480.0f, 20.0f };
-        EXPECT_FALSE(line.x < hotbar960.x + hotbar960.width && hotbar960.x < line.x + line.width && line.y < hotbar960.y + hotbar960.height && hotbar960.y < line.y + line.height);
+        for (const Rectangle& o : { hotbar960, vitals960 }) {
+            EXPECT_FALSE(line.x < o.x + o.width && o.x < line.x + line.width && line.y < o.y + o.height && o.y < line.y + line.height);
+        }
     }
+    EXPECT_EQ(BuildHintYs(510, 1, 24, 20, 726.0f, hotbar960, vitals960, 540), (std::vector<int>{ 422 }));
     const Rectangle hotbar1920{ 756.5f, 972.8f, 694.0f, 64.0f };
-    EXPECT_EQ(BuildHintYs(1026, 2, 24, 20, 450.0f, hotbar1920, 1080), (std::vector<int>{ 1026, 1050 }));
-    EXPECT_EQ(BuildHintYs(486, 2, 24, 20, 480.0f, Rectangle{}, 540), (std::vector<int>{ 486, 510 }));
+    const Rectangle vitals1920{ 20.0f, 888.77f, 260.0f, 110.0f };
+    EXPECT_EQ(BuildHintYs(1026, 2, 24, 20, 726.0f, hotbar1920, vitals1920, 1080), (std::vector<int>{ 1026, 1050 }));
+    EXPECT_EQ(BuildHintYs(1050, 1, 24, 20, 726.0f, hotbar1920, vitals1920, 1080), (std::vector<int>{ 1050 }));
+    EXPECT_EQ(BuildHintYs(486, 2, 24, 20, 480.0f, Rectangle{}, Rectangle{}, 540), (std::vector<int>{ 486, 510 }));
 }
 
 TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
