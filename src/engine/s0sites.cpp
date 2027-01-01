@@ -9731,5 +9731,53 @@ TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+TEST(S0Sites, DiagRoofEntrance) {
+    using namespace cellar;
+    struct V { const char* name; int64_t rimTop; bool entrance, shaft; };
+    const V vs[] = { { "closed", 0, false, false }, { "rim10+shaft(orig)", 10, true, true }, { "rim13+shaft", 13, true, true },
+                     { "rim10-noshaft", 10, true, false }, { "rim13-noshaft", 13, true, false } };
+    for (const V& v : vs) {
+        const auto src = std::make_shared<FnSource>([](int i, int j) {
+            return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+        });
+        Site s(Cfg(), src);
+        s.update(32, 32);
+        s.setColumns(swe::RockOf::Ground, Room());
+        if (v.entrance) {
+            std::vector<swe::ColumnRock> e = { { 27, 29, { { 0, 4 * kM }, { 6 * kM, v.rimTop * kM } } } };
+            if (v.shaft) e.push_back({ 26, 29, { { 0, 4 * kM } } });
+            s.setColumns(swe::RockOf::Ground, e);
+        }
+        for (int t = 0; t < 20; ++t) s.tick();
+        auto dump = [&](int tick) {
+            int64_t roof = 0, cel = 0, ring = 0, ringCel = 0, wide = 0, wideCel = 0;
+            int boxes = 0;
+            printf("DIAG [%s] tick %d:", v.name, tick);
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    const int64_t w = s.waterUm(i, j), c = s.cellarUm(i, j);
+                    const bool r = i >= 28 && i <= 30 && j >= 28 && j <= 30;
+                    wide += w; wideCel += c;
+                    if (s.window()->boxAt(i - s.originX(), j - s.originY()) >= 0) ++boxes;
+                    if (r) { roof += w; cel += c; }
+                    else if (w || c) { ring += w; ringCel += c; }
+                    if (r || w || c || (j == 29 && (i == 26 || i == 27)))
+                        printf(" (%d,%d)bed=%lld w=%lld c=%lld box=%d;", i, j, (long long)s.window()->bedUm(i - s.originX(), j - s.originY()),
+                               (long long)w, (long long)c, s.window()->boxAt(i - s.originX(), j - s.originY()));
+                }
+            printf("\nDIAGSUM [%s] tick %d: roofW=%lld roofCellar=%lld InRoom=%lld otherW=%lld otherCellar=%lld allW+C=%lld total=%lld boxedCols=%d massErr=%lld\n",
+                   v.name, tick, (long long)roof, (long long)cel, (long long)InRoom(s), (long long)ring, (long long)ringCel,
+                   (long long)(wide + wideCel), (long long)s.totalUm(), boxes, (long long)s.massErrorUm());
+        };
+        dump(-1);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+        int at = 0;
+        for (int stop : { 0, 1, 2, 5, 10, 20, 40, 200 }) {
+            for (; at < stop; ++at) s.tick();
+            dump(stop);
+        }
+    }
+}
+
 } // namespace
 #endif
