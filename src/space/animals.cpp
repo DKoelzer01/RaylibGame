@@ -4061,7 +4061,9 @@ void Animals_DrawHUD() {
     DrawRectangle(x, y + 26, (int)(200 * std::max(0.0f, a.health) / s.health), 6, RED);
     std::string diet;
     for (const auto& d : s.diet) diet += (diet.empty() ? "" : "/") + d;
-    DrawText(TextFormat("I feed (%s)   O %s   LMB attack%s", diet.c_str(), s.product.empty() || s.product == "-" ? "-" : s.product.c_str(), Combat2_On() ? " (hold: heavy)   MMB lock on" : ""), x, y + 40, 15, Fade(RAYWHITE, 0.75f));
+    const std::string lockKey = PlayerInput_KeyName(PlayerInput_Binding(Act::LockOn)); // a copy: the name shares one buffer
+    const std::string lockHint = Combat2_On() ? (PlayerInput_Binding(Act::LockOn) > 0 ? " (hold: heavy)   " + lockKey + " lock on" : " (hold: heavy)") : "";
+    DrawText(TextFormat("I feed (%s)   O %s   LMB attack%s", diet.c_str(), s.product.empty() || s.product == "-" ? "-" : s.product.c_str(), lockHint.c_str()), x, y + 40, 15, Fade(RAYWHITE, 0.75f));
 }
 
 void Animals_Save(FILE* f) {

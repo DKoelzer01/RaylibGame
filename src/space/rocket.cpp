@@ -1267,7 +1267,7 @@ void Rocket_Update(Scene& world, const PlayerInput& in, float dt) {
 void Rocket_View(Scene& world, const PlayerInput& frameIn, float alpha) {
     FlightState& fs = Flight();
     if (fs.state == RocketState::None) return;
-    if (!frameIn.down(Act::FreeLook)) { // the chase camera turns once per frame (smooth at any frame rate, #315)
+    if (!frameIn.down(Act::FreeLook) && !frameIn.down(Act::AltMod)) { // the chase camera turns once per frame (smooth at any frame rate, #315); free look or Alt freezes it
         fs.camYaw -= frameIn.look.x * 0.004f;
         fs.camPitch = std::clamp(fs.camPitch + frameIn.look.y * 0.004f, -1.2f, 1.4f);
     }

@@ -1002,7 +1002,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (in.enabled) {
         const float wheel = in.wheel;
         // The wheel picks the shape (any shape from the selected material); machines come from the hotbar.
-        const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT); // #227: the plain wheel scrolls the hotbar
+        const bool modWheel = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || in.down(Act::AltMod); // #227: the plain wheel scrolls the hotbar; AltMod is the bound Alt (#1722)
         if (modWheel && IsShape((PartType)buildTool.part) && wheel != 0.0f) { // Ctrl/Alt + wheel: step through kShapes
             ShapePicker::CycleList(wheel > 0 ? 1 : -1); // (#3406) Favourites + Recent, every shape when both are empty
         }

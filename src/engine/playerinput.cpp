@@ -13,16 +13,17 @@ constexpr int kDefault[(int)Act::Count] = {
     KEY_E, KEY_I, KEY_O, KEY_R, KEY_V, KEY_G,
     KEY_X, KEY_M, KEY_P, KEY_PERIOD, KEY_COMMA,
     KEY_K, KEY_T, KEY_U, KEY_Z, KEY_C,
-    KEY_LEFT_ALT, KEY_F5, KEY_F9,
+    kMouse + MOUSE_BUTTON_MIDDLE, KEY_F5, KEY_F9, // (#1722) free look on MMB
     KEY_Z,
     KEY_TAB, KEY_C, KEY_K,
     KEY_T, KEY_J, KEY_Q, KEY_N, KEY_B, KEY_MINUS, KEY_EQUAL,
     KEY_Q,
     KEY_ENTER,
     KEY_Q, KEY_F,
-    kMouse + MOUSE_BUTTON_MIDDLE,
+    0, // (#1722) lock-on unbound by default (rebindable); MMB is free look now
     0, // (#1218) the dodge key: unbound
     KEY_Q, // (#3406) hold Q opens the shape picker in build mode
+    KEY_LEFT_ALT, // (#1722) AltMod: wheel modifier / rocket free camera
     KEY_Y,
     KEY_BACKSLASH, // (#1253) cast
     KEY_LEFT_BRACKET, KEY_RIGHT_BRACKET, // (#2596) previous / next spell
@@ -42,7 +43,7 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "rotate", "Rotate a part" }, { "flip", "Flip a part" }, { "build", "Build mode" },
     { "brake", "Rocket brake" }, { "map", "Map" }, { "autopilot", "Rocket autopilot" }, { "warp_up", "Time warp faster" }, { "warp_down", "Time warp slower" },
     { "dock", "Rocket: dock" }, { "transfer", "Rocket: transfer" }, { "undock", "Rocket: undock" }, { "roll_left", "Rocket: roll left" }, { "roll_right", "Rocket: roll right" },
-    { "free_look", "Rocket: free look" }, { "save", "Quick save" }, { "load", "Quick load" },
+    { "free_look", "Free look (hold)" }, { "save", "Quick save" }, { "load", "Quick load" },
     { "prone", "Lie down / get up" },
     { "inventory", "Open the inventory" }, { "crafting", "Open crafting" }, { "skills", "Open skills" },
     { "telescope", "Telescope" }, { "player_list", "Show the players (multiplayer)" }, { "deposit", "Deposit into nearby chests" },
@@ -53,6 +54,7 @@ constexpr ActInfo kActs[(int)Act::Count] = {
     { "lock_on", "Lock on to a creature (toggle)" },
     { "dodge", "Dodge (also: double-tap a direction)" },
     { "shape_picker", "Build: shape picker (hold)" },
+    { "alt_mod", "Alt modifier (wheel actions, rocket free look)" },
     { "magic_sight", "Magic sight: tap to show or hide, hold to study" },
     { "cast", "Cast spell (second key)" },
     { "spell_prev", "Previous spell" }, { "spell_next", "Next spell" },
@@ -229,6 +231,28 @@ TEST(PlayerInputShapePicker, ThePickerKeyIsQAndTheIdRoundTrips) {
     // the pinned tail order is unchanged (menus.cpp:329)
     EXPECT_EQ((int)Act::Ability, (int)Act::Count - 5);
     EXPECT_EQ((int)Act::MagicSight, (int)Act::Count - 9);
+}
+
+TEST(PlayerInputFreeLook, DefaultsAndSavedCustomBinding) { // (#1722) free look on MMB, lock-on unbound, Alt kept via AltMod
+    PlayerInput_ResetBindings();
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::FreeLook), kMouseBinding + MOUSE_BUTTON_MIDDLE);
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::LockOn), 0);
+    EXPECT_STREQ(PlayerInput_KeyName(PlayerInput_DefaultBinding(Act::LockOn)), "Unbound");
+    EXPECT_EQ(PlayerInput_DefaultBinding(Act::AltMod), KEY_LEFT_ALT);
+    EXPECT_EQ(PlayerInput_Binding(Act::FreeLook), kMouseBinding + MOUSE_BUTTON_MIDDLE);
+    EXPECT_EQ(PlayerInput_Binding(Act::LockOn), 0);
+    // A saved custom binding still loads (Settings_Load: ActFromId then SetBinding on bind_<id>).
+    Act a = Act::Forward;
+    ASSERT_TRUE(PlayerInput_ActFromId("lock_on", a));
+    EXPECT_EQ(a, Act::LockOn);
+    PlayerInput_SetBinding(a, kMouseBinding + MOUSE_BUTTON_MIDDLE);
+    EXPECT_EQ(PlayerInput_Binding(Act::LockOn), kMouseBinding + MOUSE_BUTTON_MIDDLE);
+    ASSERT_TRUE(PlayerInput_ActFromId("free_look", a));
+    PlayerInput_SetBinding(a, KEY_LEFT_ALT);
+    EXPECT_EQ(PlayerInput_Binding(Act::FreeLook), KEY_LEFT_ALT);
+    PlayerInput_ResetBindings(); // leave the defaults for the next test
+    EXPECT_EQ(PlayerInput_Binding(Act::FreeLook), kMouseBinding + MOUSE_BUTTON_MIDDLE);
+    EXPECT_EQ(PlayerInput_Binding(Act::LockOn), 0);
 }
 
 TEST(HoldLatch, HeldDiggingIsNeverInterrupted) {
