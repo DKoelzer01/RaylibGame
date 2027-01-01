@@ -729,6 +729,25 @@ void main() {
         h = sc >= 1.0f ? oh : std::max(1, (int)lroundf(oh * sc));
     }
 
+    // (#3712) Colour-grading LUT: a 32x32x32 strip as a 1024x32 RGBA8 PNG; red along x inside a tile, green along y, blue by tile.
+    constexpr int kGradeLutSide = 32;
+    constexpr int kGradeLutWidth = kGradeLutSide * kGradeLutSide; // 1024
+    constexpr int kGradeLutHeight = kGradeLutSide; // 32
+    bool GradeLutSizeOk(int w, int h) { return w == kGradeLutWidth && h == kGradeLutHeight; }
+    // Fills px with the identity strip: kGradeLutWidth*kGradeLutHeight*4 bytes, RGBA, alpha 255; index i maps to (i*255+15)/31.
+    void MakeGradeLutIdentity(std::vector<unsigned char>& px) {
+        px.assign((size_t)kGradeLutWidth * kGradeLutHeight * 4, 0);
+        for (int b = 0; b < kGradeLutSide; ++b)
+            for (int g = 0; g < kGradeLutSide; ++g)
+                for (int r = 0; r < kGradeLutSide; ++r) {
+                    unsigned char* p = &px[((size_t)g * kGradeLutWidth + b * kGradeLutSide + r) * 4];
+                    p[0] = (unsigned char)((r * 255 + 15) / 31);
+                    p[1] = (unsigned char)((g * 255 + 15) / 31);
+                    p[2] = (unsigned char)((b * 255 + 15) / 31);
+                    p[3] = 255;
+                }
+    }
+
     // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers; unknown text (including "knee", nullptr) gives 0.
     int TonemapModeFromName(const char* name) {
         if (!name) return 0;
@@ -1323,6 +1342,25 @@ void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }
 #include "unit_helpers.h"
 
 // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
+TEST(SceneTargetGradeLut, IdentityStripCornersAndMiddle) {
+    std::vector<unsigned char> px;
+    MakeGradeLutIdentity(px);
+    EXPECT_EQ(px.size(), (size_t)1024 * 32 * 4);
+    auto at = [&](int b, int g, int r) { return &px[((size_t)g * 1024 + b * 32 + r) * 4]; };
+    EXPECT_EQ(at(0, 0, 0)[0], 0); EXPECT_EQ(at(0, 0, 0)[1], 0); EXPECT_EQ(at(0, 0, 0)[2], 0); EXPECT_EQ(at(0, 0, 0)[3], 255);
+    EXPECT_EQ(at(31, 31, 31)[0], 255); EXPECT_EQ(at(31, 31, 31)[1], 255); EXPECT_EQ(at(31, 31, 31)[2], 255);
+    EXPECT_EQ(at(0, 0, 31)[0], 255); EXPECT_EQ(at(0, 0, 31)[1], 0); EXPECT_EQ(at(0, 0, 31)[2], 0);
+    EXPECT_EQ(at(0, 31, 0)[1], 255); EXPECT_EQ(at(31, 0, 0)[2], 255);
+    EXPECT_EQ(at(15, 15, 15)[0], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[1], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[2], (15 * 255 + 15) / 31);
+}
+TEST(SceneTargetGradeLut, SizeCheckAcceptsOnly1024By32) {
+    EXPECT_TRUE(GradeLutSizeOk(1024, 32));
+    EXPECT_FALSE(GradeLutSizeOk(1024, 31));
+    EXPECT_FALSE(GradeLutSizeOk(32, 32));
+    EXPECT_FALSE(GradeLutSizeOk(0, 0));
+}
 TEST(SceneTargetTonemap, NamesMapToShaderModes) {
     EXPECT_EQ(TonemapModeFromName("knee"), 0);
     EXPECT_EQ(TonemapModeFromName("neutral"), 1);
