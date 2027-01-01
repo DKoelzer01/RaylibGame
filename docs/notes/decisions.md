@@ -2664,8 +2664,11 @@ The user saw the pictures and clips and answered seven questions.
   all are ready; then they swap in one frame. No partial tiles, no shader change.
 - Only where nothing is drawn yet: ground that is kept from the last frame wins, so walking and edits look as before. A drawn parent is kept by
   the retention that exists, not by a second set of rules.
-- #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
-  small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+- #6170 (pieces of one edit appear one by one), changed 2027-01-01: no limit between small and large edits. The pieces of EVERY edit are swapped together.
+  A player's next dig, place or remove on the same pieces ends the wait and shows what has arrived, so digging is not held back; other edits (lava
+  crust, foundations) don't end it. The wait ends by itself at 1.5 x the measured worst spread, and never over 2 s from the edit. It is built only if
+  a single dig stroke waits at most 50 ms (median) and 150 ms (worst). A player who joined another's game is a known limit (#6799). The upload is
+  kept apart from the swap.
 - #5668, later the same day: the cover way above is ENDED (PR #6766, not merged). "Only the parent" made the near ground come later, and the mix with
   coarser covers missed two of its lines. Instead, a load inside the game (F9) shows the loading screen until the ground is in, as the menu's load does.
 
@@ -2680,6 +2683,18 @@ The user saw the pictures and clips and answered seven questions.
 - The even steps could not be cured: the one cure tried (reading the scree from the true slope) made two of the real river banks less even, so it was
   taken out again. Asked: may the 3D trial run now, with the even steps in soft banks still uncured? User, 2026-12-31, 20:18 CST: "Yes to all".
   The steps stay a named open fault of the rule.
+- Result of the trial: three roofs 3 to 4 m deep in the gorge; at the bend 3.0 m deep but short, at the chute 1.6 m; the river bed moved by up to
+  0.45 m (line 0.10). Asked, with pictures: A = keep the rule only where hard rock lies over soft at the river, banks of soft rock alone stay as they
+  are; B = one more round for bend and chute first; C = none from the bake. User, 2027-01-01, 00:16 CST: "A".
+- Before it goes into the game: the river bed stays as it was, the water follows the new ground, no hard end along the river, no frayed upper edge.
+
+## Overhangs away from water, to build under (user, 2027-01-01, 00:16 CST, #6802)
+
+- User: "What about overhangs away from water? I want some around to be able to build around and under, not just near water."
+- They come out of the bake like all landforms, never pasted on. First a design page, then an offline trial at dry places with pictures, then the user
+  decides.
+- Planner's starting values, revertible: at least 5 m deep, 3 m clear at the lip and 15 m long, with a floor that can be built on; about one per km2 in
+  hilly land with layered rock, none forced into plains.
 
 ## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
 
