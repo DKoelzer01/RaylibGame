@@ -29,6 +29,7 @@
 #include "bugreport.h"
 #include "voicechat.h"
 #include "simclock.h"
+#include "lanaddress.h"
 #include "utils/logger.h"
 
 #include <raylib.h>
@@ -1149,6 +1150,15 @@ namespace {
             TextField(row(i++), "Password (optional)", mpPassword, 3, 32, kPassChars, true);
         }
         SuitPicker(row(i++), settings.mpSuit);
+        if (!join) { // host only: the address friends on this network use; cached, the port follows portText edits
+            static const std::string lan = LanAddress_Best();
+            const Rectangle rr = row(i++);
+            const int fs = (int)(rr.height * 0.4f);
+            const std::string text = lan.empty()
+                ? "No network address found - friends join at 127.0.0.1:" + portText + " (this computer only)"
+                : "Friends on your network join at: " + lan + ":" + portText;
+            DrawText(text.c_str(), (int)(rr.x + (rr.width - MeasureText(text.c_str(), fs)) * 0.5f), (int)(rr.y + (rr.height - fs) * 0.5f), fs, Fade(kText, 0.8f));
+        }
         if (join && !settings.mpRecent.empty()) { // recent addresses: click to fill it in
             const Rectangle rr = row(i++);
             const int fs = (int)(rr.height * 0.4f);
