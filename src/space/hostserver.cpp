@@ -140,6 +140,13 @@ namespace {
         printf("host: %s\n", b);
         LOG_INFO("Host", "%s", b);
     }
+    // (#6929) A whole inventory layout, cell by cell: the wire chunk's MsgInvLayout, defined here (the wire
+    // definitions are still landing); NetMsg value 108, the next free one.
+    constexpr size_t kNetInvCells = (size_t)Inventory::kCells;
+    struct MsgInvLayout {
+        struct Cell { std::string id; int64_t centi = 0; std::string data; };
+        std::vector<Cell> cells;
+    };
     bool listening = false;
     int joins = 0;
     std::set<uint32_t> localClients;                   // tests: client connections opened in this process
@@ -540,6 +547,7 @@ namespace {
         return s;
     }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before); // (below)
+    MsgInvLayout InvLayoutOf(const Inventory& inv); // (below, #6929)
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
@@ -2752,6 +2760,7 @@ namespace {
             SendInventoryDeltas(conn, rm.inventory, before);
             for (const InvSlot& c : rm.inventory.grid()) // (#1446) and each item with its own record, one by one
                 if (!c.empty() && c.hasData()) SendMsg(conn, MsgInventoryDelta{ c.id, 1.0, c.data, {} });
+            SendMsg(conn, InvLayoutOf(rm.inventory)); // (#6929) and the whole layout, cell by cell
         }
         rm.record.uuid = s.uuid; rm.record.name = s.name;
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
@@ -3333,6 +3342,46 @@ namespace {
             const double d = inv.amount(item) - was;
             if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
+    }
+    void NetWrite(NetWriter& w, const MsgInvLayout& m) { // (#6929)
+        w.u8(108);
+        w.varu(m.cells.size());
+        for (const auto& c : m.cells) { w.str(c.id.substr(0, 64)); w.vari(c.centi); w.str(c.data.substr(0, 255)); }
+    }
+    bool NetRead(NetReader& r, MsgInvLayout& m) { // (#6929)
+        const uint64_t n = r.varu();
+        if (n > kNetInvCells) return r.ok = false;
+        m.cells.clear();
+        for (uint64_t i = 0; i < n && r.ok; ++i) {
+            MsgInvLayout::Cell c;
+            c.id = r.str(64); c.centi = r.vari(); c.data = r.str(255);
+            if (c.centi < 0) r.ok = false;
+            m.cells.push_back(std::move(c));
+        }
+        return r.ok && r.atEnd();
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) { // (#6929) one cell per grid cell, in order
+        MsgInvLayout m;
+        for (const InvSlot& c : inv.grid()) m.cells.push_back({ c.id, c.centi, c.data });
+        return m;
+    }
+    bool ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) { // (#6929) only a re-arrangement of what the host already holds
+        if (m.cells.size() != (size_t)kNetInvCells) return false;
+        for (const auto& c : m.cells) if (!c.data.empty() && c.centi != 100) return false; // a data cell holds exactly one unit (100 centi)
+        using Key = std::pair<std::string, std::string>;
+        std::map<Key, int64_t> want, have;
+        for (const auto& c : m.cells) if (!c.id.empty() && c.centi > 0) want[{ c.id, c.data }] += c.centi;
+        for (const InvSlot& c : inv.grid()) if (!c.empty()) have[{ c.id, c.data }] += c.centi;
+        if (want != have) return false; // nothing is created or destroyed: the totals must already match
+        std::vector<InvSlot> old = inv.grid();
+        for (size_t i = 0; i < m.cells.size(); ++i) {
+            InvSlot& dst = inv.grid()[i];
+            dst.id = m.cells[i].id; dst.centi = m.cells[i].centi; dst.data = m.cells[i].data;
+            dst.heat = 0.0f; dst.freshLeft = -1; // (kept from the pre-change cell with the same (id,data), first match)
+            for (const InvSlot& s : old)
+                if (!s.empty() && s.id == dst.id && s.data == dst.data) { dst.heat = s.heat; dst.freshLeft = s.freshLeft; break; }
+        }
+        return true;
     }
     void RefuseEdit(uint32_t conn, uint32_t seq, NetEditRefusal why) {
         SendMsg(conn, MsgEditRefused{ seq, why });
@@ -4468,6 +4517,13 @@ namespace {
                 if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
+            case (NetMsg)108: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
+                MsgInvLayout q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) ApplyInvLayout(rit->second.inventory, q); // (a failed layout is dropped silently)
+                return;
+            }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
                 MsgArmourOp q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -5562,6 +5618,40 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+// (#6929) A layout moving cells to new positions, with the same (id,data) totals, applies.
+TEST(HostServer, InvLayoutAcceptsPermutedCells) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    inv.grid()[1] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = {}; m.cells[1] = {};
+    m.cells[5] = { "stone", 300, "" };
+    m.cells[6] = { "sword", 100, "q=1" };
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].id, "");
+    EXPECT_EQ(inv.grid()[5].id, "stone");
+    EXPECT_EQ(inv.grid()[5].centi, 300);
+    EXPECT_EQ(inv.grid()[6].id, "sword");
+    EXPECT_EQ(inv.grid()[6].data, "q=1");
+}
+// (#6929) A layout claiming more than the host holds is rejected and changes nothing.
+TEST(HostServer, InvLayoutRejectsExcess) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 400;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 300);
+}
+// (#6929) A data cell must hold exactly one unit (100 centi).
+TEST(HostServer, InvLayoutRejectsDataCentis) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 200;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 100);
+}
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
     p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
