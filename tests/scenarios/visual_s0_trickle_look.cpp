@@ -23,8 +23,8 @@ struct TrickleChannel : s0sites::ColumnSource {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
                 const bool wet = y >= -1 && y < 1, upper = x < kFallX; // 2 m wide channel: one thin streak
                 s0sites::Column c;
-                c.bedUm = !wet ? 13000000 : upper ? 9000000 : 5000000; // 4 m ledge to the pool
-                c.depthUm = !wet ? 0 : upper ? 20000 : 500000;         // 0.02 m over the ledge: q near 0.005 m^2/s
+                c.bedUm = !wet ? 9000000 : upper ? 5000000 : 1000000; // 4 m ledge to the pool
+                c.depthUm = !wet ? 0 : upper ? 40000 : 500000;        // 0.04 m over the ledge: q near 0.025 m^2/s
                 out[j * s0sites::kChunk + i] = c;
             }
     }
@@ -40,7 +40,8 @@ static float lastQ = -1; // largest trickle q seen, m^2/s; -1 until one is seen
 void SetSource() {
     s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
         const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
-        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(a.up, a.radius), Vector3Scale(a.east, (float)kFallX)));
+        const float floor = a.radius + pf->elevation(d) - 5.0f; // ground at the ledge (x=40), not the anchor
         if (!S.haveAnchor) S.anchor = a;
         S.haveAnchor = true;
         return [floor](s0world::Region& r, std::string&) {
@@ -69,8 +70,8 @@ void ReportQ(ScenarioCtx& c, float q, const char* when) {
 // x in [kFallX, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a foot at its bottom.
 void CarveLedge(ScenarioCtx& c) {
     TerrainEdit e{};
-    e.center = OnGround(c, kFallX + 5.0f, 0.0f, -2.0f);
-    e.carve = true; e.box = true; e.half = { 5.0f, 3.0f, 3.0f };
+    e.center = OnGround(c, kFallX + 5.0f, 0.0f, -1.5f);
+    e.carve = true; e.box = true; e.half = { 5.0f, 3.0f, 2.5f };
     e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
     e.radius = Vector3Length(e.half);
     ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
@@ -114,13 +115,7 @@ SCENARIO("visual/s0-trickle-look") {
     s.step("the trickle runs", 600.0, [](ScenarioCtx& c) {
         static bool reported = false;
         static float reportedT = 0.0f;
-        c.camera(OnGround(c, kFallX + 8.0f, -4.0f, 6.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
-        if (reported) {
-            if (c.t - reportedT < 2.0f || Waterfalls_WindowSheets() <= 0) return false;
-            if (lastQ >= 0.0f) ReportQ(c, lastQ, "the near shot");
-            c.shot("1_trickle_near", 100.0);
-            return true;
-        }
+        c.camera(OnGround(c, 46.0f, -1.5f, 2.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
         const s0world::World* w = s0world::Active();
         if (w && w->view().now && w->view().now->tick >= 40) {
             float q = -1.0f;
@@ -128,22 +123,27 @@ SCENARIO("visual/s0-trickle-look") {
                 if (d.q > 0.0f && d.q < 0.05f && d.q > q) q = d.q;
             if (q >= 0.0f) {
                 lastQ = q;
-                ReportQ(c, q, "first seen");
-                reported = true;
-                reportedT = c.t;
-                return false;
+                if (!reported) { ReportQ(c, q, "first seen"); reported = true; reportedT = c.t; }
             }
         }
-        if (c.t > 300.0f) {
+        if (reported && c.t - reportedT >= 2.0f && (Waterfalls_WindowSheets() > 0 || c.t > 300.0f)) {
+            if (lastQ >= 0.0f) ReportQ(c, lastQ, "the near shot");
+            c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
+            c.shot("1_trickle_near", 100.0);
+            return true;
+        }
+        if (c.t > 300.0f) { // always take the shot, even if a flow was reported but no sheet appeared
+            c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
             c.shot("1_trickle_near", 100.0);
             return true;
         }
         return false;
     });
     s.step("from 50 m", 60.0, [](ScenarioCtx& c) {
-        c.camera(OnGround(c, kFallX + 50.0f, -8.0f, 10.0f), OnGround(c, kFallX, 0.0f, -1.0f), S.anchor.up);
+        c.camera(OnGround(c, kFallX + 50.0f, -8.0f, 15.0f), OnGround(c, kFallX, 0.0f, -1.0f), S.anchor.up);
         if (c.t < 2.0f) return false;
         if (lastQ >= 0.0f) ReportQ(c, lastQ, "the 50 m shot");
+        c.note(TextFormat("shot 2_trickle_50m: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
         c.shot("2_trickle_50m", 100.0);
         return true;
     });
