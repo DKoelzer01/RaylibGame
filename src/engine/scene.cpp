@@ -451,6 +451,8 @@ void Scene::applyLightingShader() {
 
     const int res = SHADOW_MAP_SIZE;
     SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
+    { const int skip = EnvFlagOr("RAYLIBGAME_SEALED_SHADOW_SKIP", true) ? 1 : 0; // (#4848) sealed / turned-away pixels skip the sun shadow lookups
+      if (const int loc = GetShaderLocation(s, "sealedShadowSkip"); loc >= 0) SetShaderValue(s, loc, &skip, SHADER_UNIFORM_INT); }
 
     terrainMaterial.shader = s;
 }
