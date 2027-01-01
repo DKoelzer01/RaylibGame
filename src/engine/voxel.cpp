@@ -7611,8 +7611,18 @@ TEST(Voxel, DevRiverAlcoveGatherBoxHoldsReach) {
                "lip 0 0.01 -0.5\n"
                "pool 0 0 1 1 3\n";
     }
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_RIVER_SOLVE", path.c_str());
+#else
     setenv("RAYLIBGAME_RIVER_SOLVE", path.c_str(), 1);
-    struct Cleanup { const std::string& path; ~Cleanup() { unsetenv("RAYLIBGAME_RIVER_SOLVE"); std::filesystem::remove(path); } };
+#endif
+    struct Cleanup { const std::string& path; ~Cleanup() {
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_RIVER_SOLVE", ""); // an empty value removes it
+#else
+        unsetenv("RAYLIBGAME_RIVER_SOLVE");
+#endif
+        std::filesystem::remove(path); } };
     const Cleanup cleanup{ path };
     PlanetField f(42u, 16000.0f, false);
     f.bakeErosion("");
