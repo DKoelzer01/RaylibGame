@@ -8289,6 +8289,17 @@ TEST(Factory, MachinePlacerFromLayout) {
     plots.clear(); plotIndexDirty = true;
 }
 
+TEST(Factory, MachinePlacerOldSaveLineLoadsEmpty) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, { "m 3 0 -1 0 0 0 0 0" });
+    ApplyLayout(OracleLayout(3, { { PartType::CokeOven, 0, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "");
+    plots.clear(); plotIndexDirty = true;
+}
+
 TEST(Factory, TheFixtureSaveBytesMatchTheGoldenPinnedBeforeTheNameChange) {
     LoadRecipes();
     plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
