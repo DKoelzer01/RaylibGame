@@ -1,7 +1,7 @@
  // perf/sealed-shadow (#4848): the sealed-shadow skip's A/B. Two held views, 10 s each, reporting frame
  // mean/p95 and the profiler zones gpu:terrain, gpu:parts, Main pass. Run once with the default
  // RAYLIBGAME_SEALED_SHADOW_SKIP=1 and once with =0 (staging's lookups always) and compare the metrics.
- // The cave view is sealed (fragSky == 0); the ground view at night still pays the sun shadow lookups.
+ // The cave view is sealed (fragSky == 0); the ground view at night is also a skipped case (NdotL <= 0).
 #include "profiler.h"
 #include "scenario.h"
 #include "world.h"
@@ -16,7 +16,7 @@ struct State { bool found = false; Vector3 at{}, up{}, e1{}, e2{}; } S;
 struct Timed {
     std::vector<double> ms; std::chrono::steady_clock::time_point last{}; bool started = false;
     void frame() {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now(); // wall-clock: metric: real frame intervals for the frame mean/p95 report, not a wait
         if (started) ms.push_back(std::chrono::duration<double, std::milli>(now - last).count());
         last = now; started = true;
     }
@@ -38,7 +38,7 @@ SCENARIO("perf/sealed-shadow") {
     s.needsRender = true;
     s.record = false;
     s.timeout = 300.0;
-    s.args = { "--sun-elev", "-30" }; // night: the ground view still pays the sun shadow lookups
+    s.args = { "--sun-elev", "-30" }; // night: the ground view is also a skipped case (upward-facing ground has NdotL <= 0)
     s.env = { { "RAYLIBGAME_CAMERA_LIGHT", "1" }, { "RAYLIBGAME_WEATHER_FORCE", "0" }, { "RAYLIBGAME_ANIMALS", "0" } };
 
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
