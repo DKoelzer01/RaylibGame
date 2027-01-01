@@ -823,6 +823,7 @@ int TownBiomeAtPlanet(Vector3 dir, const void* ctx) { const PlanetField* pf = st
 // (#3818) Towns are derived from the seed only (never saved or sent): host and client both build them from the same
 // PlanetField, and TownBiomeAtPlanet reads only its seeded noise fields, so both agree. Cached once per world in a
 // static local, which survives Structures_Reset (keyed by the field's identity, so a new world recomputes).
+bool c8NoTown = false; // scratch
 std::vector<TownSite> TownSites(const PlanetField& pf, Vector3 start) {
     static std::map<std::tuple<uint32_t, bool, unsigned int, float, float, float, float>, std::vector<TownSite>> cache;
     const auto key = std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.terrainSeed(), start.x, start.y, start.z, pf.radius);
@@ -864,7 +865,7 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
         if (nearRing) continue;
         bool nearTown = false;
         for (const TownSite& t : TownSites(pf, start)) if (GroundDistance(t.dir, d, radius) < kTownKeepOutMeters) { nearTown = true; break; }
-        if (nearTown) continue;
+        if (nearTown && !c8NoTown && !getenv("C8_NOTOWN")) continue;
         if (const Site g = GateSite(pf, start, body); g.any && GroundDistance(g.dir, d, radius) < kGateClear) continue; // (#3861)
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), nullptr, h);
         if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr, FootRuleFor(sets[set]).maxRise)) continue;
@@ -5541,6 +5542,48 @@ TEST(Structures, TownKeepOutAndStable) {
             }
         }
     }
+}
+
+TEST(C8, TownCount) {
+    Ensure();
+    for (unsigned int seed : { 42u, 7u }) for (int bake = 0; bake < 2; ++bake) {
+        PlanetField pf(seed, 60000.0f, false);
+        pf.foliageSeed = seed ^ 0x7aee5u;
+        if (bake) { pf.bakeErosion("/tmp/c8bake" + std::to_string(seed)); pf.rivers(); }
+        const Vector3 start = StartOf(pf, seed);
+        const auto towns = TownSites(pf, start);
+        const int n = std::max(1, (int)ceilf(0.5f * PI * pf.radius / kTile));
+        int sites = 0, gone = 0, moved = 0, near = 0;
+        for (int face = 0; face < 6; ++face) for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) {
+            const float u = (i + 0.5f) / n * 2.0f - 1.0f, v = (j + 0.5f) / n * 2.0f - 1.0f;
+            const float sg = face % 2 ? -1.0f : 1.0f;
+            const Vector3 c = Vector3Normalize(face < 2 ? Vector3{ sg, u, v } : face < 4 ? Vector3{ u, sg, v } : Vector3{ u, v, sg });
+            const uint64_t tile = ((uint64_t)face << 48) | ((uint64_t)i << 24) | (uint64_t)j;
+            c8NoTown = true; const Site off = SiteOf(pf, tile, c, pf.radius, start, "terra"); c8NoTown = false;
+            if (!off.any) continue;
+            ++sites;
+            bool close = false;
+            for (const TownSite& t : towns) close = close || GroundDistance(t.dir, off.dir, pf.radius) < kTownKeepOutMeters;
+            if (!close) continue;
+            ++near;
+            const Site on = SiteOf(pf, tile, c, pf.radius, start, "terra");
+            if (!on.any) ++gone; else ++moved;
+        }
+        printf("C8COUNT seed=%u bake=%d towns=%zu tiles=%d sites=%d near=%d gone=%d moved=%d\n", seed, bake, towns.size(), 6 * n * n, sites, near, gone, moved);
+        fflush(stdout);
+    }
+}
+
+TEST(C8, TownTileDispatch) {
+    Ensure();
+    PlanetField pf(42u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = StartOf(pf, 42u);
+    precursorCounts["c8"] = 3;
+    int any = 0;
+    for (int b = 0; b < 12; ++b) any += SiteOf(pf, kTownTile + (uint64_t)b, start, pf.radius, start, "c8").any;
+    printf("C8TILES town tiles giving a site with 3 precursors: %d\n", any);
+    precursorCounts.erase("c8");
 }
 
 // (#3861) A claim or a build at the gate holds it back without using up its tile: it is built once the place is free.
