@@ -264,11 +264,19 @@ std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
         else if (pi + 1 == run.points.size()) { ahi = get(seg.hi, seg.axis); alo = ahi - t; }
         else { const float c = (float)Get(run.points[pi], seg.axis); alo = c - t / 2.0f; ahi = c + t / 2.0f; }
         const float ulo = get(seg.lo, u), uhi = get(seg.hi, u), vlo = get(seg.lo, v), vhi = get(seg.hi, v);
-        strip(seg, alo, ahi, ulo, ulo + t, vlo, vhi); // u-end strips, full width in v
-        strip(seg, alo, ahi, uhi - t, uhi, vlo, vhi);
+        // Interior only: the strip on the face toward a turning next segment would lie inside its
+        // duct (cross-section in the other two axes) and cross the opening, so skip exactly that one.
+        int nextAxis = -1, dir = 0;
+        if (pi > 0 && pi + 1 < run.points.size()) {
+            nextAxis = segs[pi].axis;
+            const int delta = Get(run.points[pi + 1], nextAxis) - Get(run.points[pi], nextAxis);
+            dir = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+        }
+        if (!(nextAxis == u && dir < 0)) strip(seg, alo, ahi, ulo, ulo + t, vlo, vhi); // u-end strips, full width in v
+        if (!(nextAxis == u && dir > 0)) strip(seg, alo, ahi, uhi - t, uhi, vlo, vhi);
         if (uhi - ulo > 2.0f * t) { // middle strips at the v ends, between the u strips; skip if no room
-            strip(seg, alo, ahi, ulo + t, uhi - t, vlo, vlo + t);
-            strip(seg, alo, ahi, ulo + t, uhi - t, vhi - t, vhi);
+            if (!(nextAxis == v && dir < 0)) strip(seg, alo, ahi, ulo + t, uhi - t, vlo, vlo + t);
+            if (!(nextAxis == v && dir > 0)) strip(seg, alo, ahi, ulo + t, uhi - t, vhi - t, vhi);
         }
     }
     return boxes;
@@ -489,7 +497,7 @@ TEST(BeltModels, TubeFrameBoxesBarsRingsAndNoOpeningCrossing) {
     }
     run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // a corner
     boxes = TubeFrameBoxes(run);
-    ASSERT_EQ(boxes.size(), 20u); // 8 bars + 3 rings x 4
+    ASSERT_EQ(boxes.size(), 19u); // 8 bars + 3 rings x 4 - 1 skipped exit strip
     bool firstBarOverCorner = false, secondBarUnderCorner = false;
     for (const TubeFrameBox& b : boxes) {
         if (b.lo.z <= 0.0f + 1e-4f && b.hi.z >= 0.0f - 1e-4f && b.hi.x >= 9.0f) firstBarOverCorner = true; // x-axis bar
@@ -499,5 +507,31 @@ TEST(BeltModels, TubeFrameBoxesBarsRingsAndNoOpeningCrossing) {
     }
     EXPECT_TRUE(firstBarOverCorner);
     EXPECT_TRUE(secondBarUnderCorner);
+}
+
+TEST(BeltModels, TubeFrameBoxesCornerRingDoesNotCrossOpening) {
+    ConduitRun run;
+    run.kind = ConduitKind::Tube;
+    run.size = 2; // slots: t = 0.2
+    auto contains = [](const TubeFrameBox& b, float x, float y, float z) {
+        return x >= b.lo.x && x <= b.hi.x && y >= b.lo.y && y <= b.hi.y && z >= b.lo.z && z <= b.hi.z;
+    };
+    auto anyContains = [&](const std::vector<TubeFrameBox>& boxes, float x, float y, float z) {
+        return std::any_of(boxes.begin(), boxes.end(), [&](const TubeFrameBox& b) { return contains(b, x, y, z); });
+    };
+    run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // corner
+    std::vector<TubeFrameBox> boxes = TubeFrameBoxes(run);
+    EXPECT_FALSE(anyContains(boxes, 8.0f, 8.0f, 0.9f)); // exit strip skipped
+    EXPECT_TRUE(anyContains(boxes, 8.0f, 8.0f, -0.9f)); // entry strip kept
+    ASSERT_EQ(boxes.size(), 19u);
+    EXPECT_TRUE(std::any_of(boxes.begin(), boxes.end(), [](const TubeFrameBox& b) { return b.hi.x >= 9.0f; }));
+    run.points = { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 8, 0 } }; // lift up
+    boxes = TubeFrameBoxes(run);
+    EXPECT_FALSE(anyContains(boxes, 8.0f, 0.9f, 0.0f));
+    EXPECT_TRUE(anyContains(boxes, 8.0f, -0.9f, 0.0f));
+    run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 0, 0 } }; // lift down
+    boxes = TubeFrameBoxes(run);
+    EXPECT_FALSE(anyContains(boxes, 8.0f, 7.1f, 0.0f));
+    EXPECT_TRUE(anyContains(boxes, 8.0f, 8.9f, 0.0f));
 }
 #endif
