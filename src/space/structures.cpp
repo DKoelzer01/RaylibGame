@@ -3628,6 +3628,53 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
            ruin.any ? sets[ruin.set].name.c_str() : "(no ruin)", dr, (unsigned long long)hash, ok && ring ? "ok" : "WRONG");
     return ok && ring;
 }
+RiverFootprintCount Structures_RiverFootprintCount(const Planetoid& body, float range) {
+    RiverFootprintCount r;
+    // Count only (#6764): scan as Structures_TestPlacement, then sample both edges of each site's footprint
+    // (spacing <= 2 m, both ends hit) and count a site once if river or lake water (never sea or ponds) is there.
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || sets.empty()) return r;
+    const Vector3 start = StartOf(*pf, body.seed);
+    Vector3 t1, t2; TangentAxes(start, t1, t2);
+    std::unordered_set<uint64_t> seen;
+    std::vector<Site> found;
+    const int R = (int)ceilf(range / (kTile * 0.5f)) + 1;
+    for (int a = -R; a <= R; ++a)
+        for (int b = -R; b <= R; ++b) {
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+            if (!seen.insert(tile).second) continue;
+            const Site s = SiteOf(*pf, tile, centre, pf->radius, start, body.name);
+            if (s.any && GroundDistance(s.dir, start, pf->radius) <= range) found.push_back(s);
+        }
+    for (int k = 0; k < 2; ++k) { const Site s = RingSite(*pf, start, k); if (s.any) found.push_back(s); }
+    for (const Site& s : found) {
+        ++r.total;
+        const Set& S = sets[s.set];
+        Vector3 u1, u2; TangentAxes(s.dir, u1, u2);
+        const float half = 0.5f * kCellSize * std::max(SiteSize(S).x, SiteSize(S).z);
+        const int n = std::max(1, (int)ceilf(2.0f * half / 2.0f));
+        bool touching = false;
+        for (int i = 0; i <= n && !touching; ++i)
+            for (int j = 0; j <= n && !touching; ++j) {
+                const float u = -half + i * (2.0f * half / n), v = -half + j * (2.0f * half / n);
+                const Vector3 d = Vector3Normalize(Vector3Add(s.dir, Vector3Add(Vector3Scale(u1, u / pf->radius), Vector3Scale(u2, v / pf->radius))));
+                if (const RiverNetwork* net = pf->rivers()) {
+                    float lv = 0.0f, out = 0.0f;
+                    touching = (net->lakeAt(d, lv, out) && out < RiverNetwork::kLakeMargin && lv > pf->elevation(d) - 0.5f) ||
+                               [&] { RiverNetwork::Hit h = net->nearest(d, 60.0f); return h.found && h.dist <= h.halfWidth && h.level > pf->elevation(d) - 0.5f; }();
+                } else {
+                    const PlanetField::WaterSource ws = pf->waterSourceAt(d);
+                    touching = (ws.kind == 1 || ws.kind == 2) && ws.level > pf->elevation(d) - 0.5f;
+                }
+            }
+        if (touching) ++r.touching;
+    }
+    printf("river-footprint-count: %d of %d generated buildings touch river or lake water (range %.0f m)\n", r.touching, r.total, range);
+    return r;
+}
+
 bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out) {
     out = MineshaftInfo{};
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());

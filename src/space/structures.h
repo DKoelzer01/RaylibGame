@@ -45,6 +45,10 @@ const char* Structures_LastSkip();   // tests: why the last site was left out
 // Tests: the world's placement within `range` m of the start (dry, level, none too close, the ring camp and ruin);
 // `hash` fingerprints the layout (two runs must agree).
 bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash);
+// Count only (#6764): how many generated sites within `range` of the start have river or lake water on either edge
+// of their footprint (never sea or ponds).
+struct RiverFootprintCount { int total = 0, touching = 0; };
+RiverFootprintCount Structures_RiverFootprintCount(const Planetoid& body, float range);
 // Tests (#719): a watchtower with its dungeon forced 40 m away; rooms, corridors and ramp open, the rare chest waiting.
 // eye/target (body-local): a view into the first room.
 bool Structures_TestDungeon(Scene& world, Planetoid& body, Vector3 nearLocal, Vector3& eye, Vector3& target);
