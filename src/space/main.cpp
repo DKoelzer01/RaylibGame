@@ -15785,7 +15785,8 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
+                    static uint64_t nearBaseSeq = 0; static double nearReadyAt = -1.0, nearUncoveredZeroAt = -1.0; static bool nearLogged = false;
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; nearBaseSeq = GetWorldStats().statsSeq; nearReadyAt = nearUncoveredZeroAt = -1.0; nearLogged = false; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -15810,7 +15811,21 @@ int main(int argc, char** argv)
                     // frames to queue the new place and has built it (where it is built already: at once).
                     ++loadFrames;
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
-                    const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
+                    const bool minWait = spawnLoad ? loadFrames >= 3 : GetTime() - loadStart > 0.5;
+                    bool nearBuilt = false;
+                    static const bool loadNearOn = getenv("RAYLIBGAME_LOAD_NEAR") && strcmp(getenv("RAYLIBGAME_LOAD_NEAR"), "1") == 0; // (#5668) near-area rule, exactly "1"
+                    if (loadNearOn && !preparing && minWait && player.nearest) {
+                        const WorldStats& st = GetWorldStats();
+                        int nearReady = 0, nearTotal = 0;
+                        World_NearReadyWithin(*player.nearest, player.nearest->toLocalD(world.renderOrigin + world.camera.position).toFloat(), 2000.0f, nearReady, nearTotal);
+                        const bool lodFresh = st.statsSeq > nearBaseSeq; // a stats pass after this screen opened, not a pre-reload value
+                        const double elapsed = GetTime() - loadStart;
+                        if (nearTotal > 0 && nearReady == nearTotal && nearReadyAt < 0.0) nearReadyAt = elapsed;
+                        if (lodFresh && st.lodUncovered == 0 && nearUncoveredZeroAt < 0.0) nearUncoveredZeroAt = elapsed;
+                        nearBuilt = LoadNearReady(nearReady, nearTotal, st.lodUncovered, lodFresh);
+                        if (nearBuilt && !nearLogged) { nearLogged = true; TraceLog(LOG_INFO, "loading: near-area rule (#5668) closed the screen: near nodes ready at %.2f s, lodUncovered reached 0 at %.2f s", nearReadyAt, nearUncoveredZeroAt); }
+                    }
+                    const bool built = !preparing && minWait && (WorldIdle() || nearBuilt);
                     if (built) barClosing = true; // fill to the end first (a few frames), then close
                     // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
                     // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
