@@ -419,6 +419,7 @@ private:
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0, lowRate = -1; }; // lowRate >= 0: the live rate, see Build
         std::vector<Src> srcs;
+        std::vector<int32_t> sea; // (#6916) a mouth window's generated sea: what its settle takes water from, see Settle
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
         std::vector<Section> sections; // only while the window has an inflow

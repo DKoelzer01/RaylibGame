@@ -1052,6 +1052,13 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
+    if (open && !toSea.empty()) // (#6916) a mouth window: the columns sinkSea() takes from, for the settle
+        for (size_t q = 0; q < col.size(); ++q) {
+            const Column& c = col[q];
+            if (b.wall[q] || b.river[q] || changed.count(q) || c.cutUm != 0 || c.depthUm <= 0 || std::abs(c.bedUm + c.depthUm - cfg.seaUm) > 10000 ||
+                b.trueUm[q] != std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
+            b.sea.push_back((int32_t)q);
+        }
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
@@ -1465,6 +1472,23 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             if (j > 0 && flat.faceVelE9(1, i, j) != w.g.faceVelE9(1, i, j)) w.g.setFaceVelE9(1, i, j, flat.faceVelE9(1, i, j));
         }
     };
+    // (#6916) The sea takes what stands over it while the window settles too, as sinkSea() does once it is live; without,
+    // a river's water piled into the sea of the closed window.
+    int64_t seaTick = 0;
+    auto sinkSea = [&](bool boxes) {
+        const int row = (int)(seaTick++ % kSeaSlices);
+        for (const int32_t q : b.sea) {
+            if (q / W % kSeaSlices != row) continue;
+            const int i = q % W, j = q / W;
+            const int64_t in = boxes ? w.columnWaterUm(i, j) : flat.depthUm(i, j);
+            const int64_t surface = b.trueUm[q] + deep[q] + (!boxes ? flat.surfaceUm(i, j) - flat.bedUm(i, j)
+                                                             : w.boxAt(i, j) < 0 ? w.g.surfaceUm(i, j) - w.g.bedUm(i, j) : in);
+            const int64_t got = std::min({ surface - cfg.seaUm, kSeaSinkUm, in });
+            if (surface - cfg.seaUm <= kEvenUm || got <= 0) continue;
+            if (boxes) w.takeUm(i, j, got);
+            else flat.setDepthUm(i, j, (int32_t)(in - got));
+        }
+    };
     bool in3D = false, plain = false; // plain: it asked for no box
     const bool budget = cfg.budget2D > 0 && Fresh(known);
     int ticks2D = 0;
@@ -1477,9 +1501,11 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             if (in3D) {
                 PushSources(w.g, b.srcs, 1);
                 w.tick();
+                sinkSea(true);
             } else {
                 PushSources(flat, b.srcs, kStripTicks);
                 flat.step(25000 * kStripTicks);
+                for (int k = 0; k < kStripTicks; ++k) sinkSea(false);
             }
             if (t % kSettleStep) continue;
             // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
@@ -1511,6 +1537,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                 if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
                 PushSources(w.g, b.srcs, 1);
                 w.tick();
+                sinkSea(true);
             }
             b.settleTicks += kSettleRunIn;
             b.ticks3D += kSettleRunIn;
@@ -5214,7 +5241,7 @@ TEST(S0Sites, AMouthWindowSettlesWithASeaSink) {
             for (int i = 64; i < 100; ++i) high = std::max(high, s.waterUm(i, j) - 1500000);
         const int64_t river = s.waterUm(101, 100) - 500000;
         for (int t = 0; t < 960; ++t) s.tick();
-        const int64_t sunk = s.ledger().seaSunk, in = s.ledger().sourced;
+        const int64_t sunk = s.ledger().seaSunk, in = s.sourceRateMm3s() * 24 / 1000; // um over 1 m^2: the river's 24 s
         std::printf("s0sites mouth settle, %u workers: %d ticks, sea live %+.3f m, river %+.3f m, in 960 ticks %.1f m^3 sunk, %.1f m^3 in\n",
                     threads, s.lastSettleTicks(), (double)high / 1e6, (double)river / 1e6, (double)sunk / 1e6, (double)in / 1e6);
         EXPECT_GT(s.lastSettleTicks(), 0);
