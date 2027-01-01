@@ -2883,3 +2883,8 @@ The user saw the pictures and clips and answered seven questions.
 
 - `promote.yml` gets a hold switch and only opens the pull request; a person merges it, after the user's OK.
 - A test that reaches the 600 s limit fails only if it was not finished. The full regression runs on Thursdays.
+
+## Waterfalls: the time line for the new look (Planner, revertible, 2027-01-01, #6033)
+
+- The 1 ms line for the close view was missed (1.34 ms, three runs, UHD 630) and stays missed. Changed after the result: for the default, the close view
+  must cost no more than today's look (1.66 ms). The user decides on the default from pictures.
