@@ -9860,4 +9860,6 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
+} // namespace
+
 #endif
