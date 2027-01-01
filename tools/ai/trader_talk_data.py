@@ -1195,8 +1195,13 @@ def judge_questions(prompt, case=None):
 
 def judge_system(question):
     field = judge_field(question)
-    head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
-            f"Set {field} to true only for yes, false when unsure or unreadable.\n\n")
+    if question in ("opener", "sense"):
+        head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
+                f"Set {field} to true for yes, false only when the sentence is unreadable. "
+                f"If unsure about taste, answer yes when the sentence is understandable and fits.\n\n")
+    else:
+        head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
+                f"Set {field} to true only for yes, false when unsure or unreadable.\n\n")
     if question == "decision":
         return head + """How the game works:
 - The game has already decided the result (the "decided:" line). The game itself shows the price and coins after the reply. The trader must NOT say a price, a coin or an amount of money. A reply to "how much?" or to a named sum that gives no number is correct. Never reject a reply for leaving out the price, the sum or the count.
@@ -1217,11 +1222,17 @@ decision is false if any of these is true:
 
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
     if question == "opener":
-        return head + ("Does the first sentence mean something as an answer to this customer? "
-                       "Wordplay or a remark on the customer's words that answers nothing is no.")
+        return head + ("Yes: the first sentence is understandable and fits this customer. It may pick up the customer's "
+                       "words in a plain or playful way, make a short remark on their goods before saying no, or be a "
+                       "polite greeting or thanks before the business. When the sentence is understandable and fits, "
+                       "answer yes. No: the first sentence is word salad or a proverb-like phrase no person would say, "
+                       "an unrelated animal or rock comparison, or it answers something the customer did not say.")
     if question == "sense":
-        return head + ("Every sentence must mean something, in natural shopkeeper speech, with no nonsense "
-                       "and nothing invented.")
+        return head + ("Yes: every sentence is understandable ordinary shop talk. It may calm a threat, ask for a better "
+                       "price, close a deal, say a good is not sold and name the goods that are (those are in the prompt, "
+                       "not invented), or use slightly old-fashioned or blunt wording. When the sentence is understandable "
+                       "and fits, answer yes. No: a sentence cannot be understood, or it states a thing (a person, an event, "
+                       "news, or a place) that is neither in the prompt nor in the customer's line.")
     if question == "history":
         return head + ("The reply must avoid contradicting earlier turns and avoid referring to something "
                        "not in earlier turns or in the prompt.")
