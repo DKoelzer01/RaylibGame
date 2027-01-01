@@ -195,24 +195,25 @@ SCENARIO("visual/s0-fall-look") {
             }
         return true;
     });
-    s.step("dump", 30.0, [](ScenarioCtx& c) {
-        static bool asked = false;
-        if (!asked) { Force(1); fallstrands::gFallDump = 1; asked = true; }
-        return c.t > 5.0;
-    });
-    for (int dbg = 0; dbg < 1; ++dbg)
-        for (const char* name : { "near", "lip_top" }) {
-            s.step(std::string(name) + std::to_string(dbg), 120.0, [name, dbg](ScenarioCtx& c) {
-                fallstrands::gFallDebug = dbg;
-                Cam(c, View(c, name));
-                static double from = -1.0;
-                if (from < 0.0) { Force(1); from = c.t; return false; }
-                if (c.t < from + 3.0 || !Ready(c, 0.0)) return false;
-                from = -1.0;
-                Grab(std::string(name) + "_d" + std::to_string(dbg));
-                return true;
-            });
-        }
+    struct Shot { const char* name; int dbg; bool noTiles; float d, h, td, th; };
+    static const Shot shots[] = { { "t_all", 0, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "t_nosheet", 2, false, -2.5f, 4.0f, 0.8f, -0.8f },
+        { "t_cut", 5, false, -2.5f, 4.0f, 0.8f, -0.8f }, { "t_notiles", 2, true, -2.5f, 4.0f, 0.8f, -0.8f },
+        { "t_down", 2, false, -0.3f, 3.0f, 0.4f, -1.0f }, { "t_downsheet", 1, false, -0.3f, 3.0f, 0.4f, -1.0f },
+        { "t_wide", 2, false, -6.0f, 9.0f, 0.8f, -1.0f }, { "t_front", 2, false, 4.0f, 5.0f, 0.0f, -0.5f } };
+    for (const Shot& sh : shots) {
+        s.step(sh.name, 120.0, [&sh](ScenarioCtx& c) {
+            fallstrands::gFallDebug = sh.dbg;
+            s0surface::gNoWindowTilesForTest = sh.noTiles;
+            Cam(c, { At(c, sh.d, 0.0f, sh.h), At(c, sh.td, 0.0f, sh.th) });
+            static double from = -1.0;
+            if (from < 0.0) { Force(1); from = c.t; return false; }
+            if (c.t < from + 3.0 || !Ready(c, 0.0)) return false;
+            from = -1.0;
+            Grab(sh.name);
+            return true;
+        });
+    }
+    s.step("reset", 10.0, [](ScenarioCtx&) { s0surface::gNoWindowTilesForTest = false; return true; });
     s.step("cube", 120.0, [](ScenarioCtx& c) {
         fallstrands::gFallDebug = 0;
         const Vector3 ground = Standing(c, -2.5f, 0.5f * W() + 2.5f);

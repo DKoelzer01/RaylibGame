@@ -130,6 +130,7 @@ void trialMain()
         vec3 c = fragUV.y < 0.0 ? vec3(1,0,0) : fragUV.y < 0.25 ? vec3(0,1,0) : fragUV.y < 2.5 ? vec3(0,0,1) : vec3(1,1,0);
         finalColor = vec4(c, 1.0); return; }
     if (fallDebug == 2) discard;
+    if (fallDebug == 5 && fragUV.y >= 0.25) discard;
     if (fallDebug == 3) { // columns, the sides' outer 1.2 m darker
         float side0 = min(fragColor.b, 1.0 - fragColor.b) * mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
         vec3 c = mod(floor(fragUV.x), 2.0) < 1.0 ? vec3(1,0,1) : vec3(0,1,1);
