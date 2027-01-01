@@ -9928,6 +9928,8 @@ struct ScRun {
     double wall = 860;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     double peak = 0, last10 = 0, peakCounted = 0, peakLevel = 0, maxDE = -1e18, maxDEsim = -1e18;
+    double peakAfter10 = 0;                  // highest column surface from tick 400 of this run on
+    int64_t rej0 = swe::gCGate.rejected.load(), rejUs0 = swe::gCGate.rejectedUs.load();
     int peakTick = 0, firstCount = -1, first1 = -1, peakCols = 0, done = 0;
     Sc6504 end;
     void run(int ticks, const Sc6504& e0) {
@@ -9950,6 +9952,7 @@ struct ScRun {
             if (firstCount < 0 && m.counted > 0) firstCount = t;
             peakCounted = std::max(peakCounted, m.counted); peakCols = std::max(peakCols, m.cols);
             peakLevel = std::max(peakLevel, m.level);
+            if (t >= 400) peakAfter10 = std::max(peakAfter10, m.level);
             maxDE = std::max(maxDE, m.total() - e0.total()); maxDEsim = std::max(maxDEsim, m.sim() - e0.sim());
             iv = std::max(iv, v); il = std::max(il, m.level); ic = std::max(ic, m.counted);
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -9968,6 +9971,13 @@ struct ScRun {
                     name, t, iv, m.v2, m.h2020, m.surf2020, il, m.openMin, m.openMean, m.openMax, m.counted, ic, m.cols, m.total() - e0.total(),
                     m.sim() - e0.sim(), (long long)s.massErrorUm(), (long long)(s.totalUm() - total), bad, s.window()->boxCount(),
                     (unsigned long long)s.window()->stateHash(), secs);
+    }
+    // (all three scenes) no substep without progress: the box's time is the world's
+    void progressLine() const {
+        const int64_t n = swe::gCGate.rejected.load() - rej0, us = swe::gCGate.rejectedUs.load() - rejUs0;
+        std::printf("SC %s LINE progress: substeps without progress %lld | world time %.3f s, box time %.3f s\n", name, (long long)n, done * 0.025,
+                    done * 0.025 - us * 1e-6);
+        EXPECT_EQ(n, 0) << "line: 0 substeps without progress (box time = world time)";
     }
     void sum() const {
         std::printf("SC %s SUM ticks %d peak vmax %.3f at %d, last 10 s %.3f, first over 1 m/s %d | counted end %.2f peak %.2f cols peak %d "
@@ -10010,6 +10020,7 @@ void Scene6504(char scene) {
         ScBox(s, name, 1, lid);
         r.run(ticks - 1, e0); // tick numbers in these lines are one short of the total
         r.sum();
+        r.progressLine();
         ScBox(s, name, ticks, lid);
         EXPECT_LT(r.peak, 1.0) << "line: under 1 m/s";
         EXPECT_EQ(r.peakCounted, 0.0) << "line: 0 m3 counted";
@@ -10079,7 +10090,13 @@ void Scene6504(char scene) {
                 "level off calm %.3f | counted most %.2f | bad mass ticks %d\n",
                 r.maxDE, r.peakLevel, r.peakLevel - pre.level, pre.level - 3, off, r.peakCounted, r.bad);
     EXPECT_LE(r.maxDE, 0.0) << "line: energy never over its value at the removal";
-    EXPECT_LE(r.peakLevel - pre.level, pre.level - 3) << "line: no higher over the lake than the hole is deep";
+    // (#6504 c2, Planner) tightened before any rerun result: never above 51 m (the box ends at 53), and from 10 s on no column
+    // over the calm level by more than half the hole's depth
+    std::printf("SC C LINE highest: peak %.3f m (line 51) | from 10 s on %.3f = %.3f over calm %.3f (line %.3f)\n", r.peakLevel, r.peakAfter10,
+                r.peakAfter10 - calm, calm, (pre.level - 3) / 2);
+    EXPECT_LE(r.peakLevel, 51.0) << "line: never above 51 m";
+    EXPECT_LE(r.peakAfter10 - calm, (pre.level - 3) / 2) << "line: after 10 s no column over calm by more than half the hole's depth";
+    r.progressLine();
     EXPECT_LE(off, 0.1) << "line: level within 0.1 m of calm";
     EXPECT_EQ(r.peakCounted, 0.0) << "line: 0 m3 counted";
     EXPECT_EQ(r.bad, 0) << "line: mass exact";

@@ -36,7 +36,8 @@ struct CGateOrig {
 struct CGateShadow { static void substep(Cells& c, int64_t dtUs); };
 bool CGateShadowOn();
 #endif
-struct CGateTotals { std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 };
+struct CGateTotals { std::atomic<int64_t> rejectedUs{ 0 }; // (#6504 c2, diag) box time the rejected substeps did not advance the water
+    std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 };
     std::atomic<int64_t> openMost{ 0 }, openPpm{ 0 }, films{ 0 }, filmUm{ 0 }, filmSubs{ 0 }, filmDtSubs{ 0 }, filmMmS{ 0 }; std::atomic<int64_t> rejected{ 0 }, mostInRow{ 0 }; // (#6504) box substeps the guard rejected; the longest run of them in one box
     int64_t atTick = -1; int atX = 0, atY = 0; // the window tick and box being stepped, for the guard's log line (-1: no window)
     int force = 0; }; // test hook: 1 the solve counts as unconverged, 2 the mass check fails after the whole substep // largest open decisions, hanging films
