@@ -195,6 +195,16 @@ template <class Node, class Emit> void BakedPreview::detailSamples(double x, dou
     }
 }
 
+bool BakedPreview::rockNear(Vector3 p, float radius) const {
+    const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+    if (d < 1.0f) return false;
+    double x, y;
+    toStack({ p.x / d, p.y / d, p.z / d }, radius, x, y);
+    bool any = false; // (whatever the height: digging asks below the surface)
+    detailSamples(x, y, d - radius, 0.0f, 1000, [&](const Grid& g, int i, int j) { return rockWeight(g, i, j); }, [&](const DetailSample&) { any = true; });
+    return any;
+}
+
 // The rock detail here is the plain rule, solidBlock's the block evaluator: the same bits (Stack.RockDetailV2BlockBitEqual).
 float BakedPreview::solid(Vector3 p, float radius, float footprint) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);

@@ -441,6 +441,10 @@ public:
         float sky;
         return materialSky(p, base, footprint, normal, sky);
     }
+    // (#2516) The normal the material rule judges by. The preview's rock detail shapes the ground but not what it is made
+    // of: with it on, unedited ground takes the slope of the surface without it. Edited ground (`edit` != 0: the density
+    // the edits add at p) keeps `normal`, as does every world without the detail. `h` = the spacing of the differences.
+    Vector3 materialNormal(Vector3 p, Vector3 normal, float edit, float h = 1.0f) const;
     VoxelMaterial materialSky(Vector3 p, float base, float footprint, Vector3 normal, float& sky) const override { return materialSkyHinted(p, base, footprint, normal, sky, nullptr, nullptr); }
     Vector3 fallbackUp(Vector3 p) const override;
     const char* oreItem(Vector3 p) const override; // (#2788)

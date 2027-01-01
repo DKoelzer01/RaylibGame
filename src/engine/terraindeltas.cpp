@@ -243,6 +243,7 @@ void TerrainDeltasBuilder::apply(const TerrainEdit& e, const DensityField& field
                                   field.baseDensity({ p.x, p.y, p.z - h }) - field.baseDensity({ p.x, p.y, p.z + h }) }; // (density grows inward)
                     const float len = sqrtf(n.x * n.x + n.y * n.y + n.z * n.z);
                     n = len > 1e-6f ? Vector3{ n.x / len, n.y / len, n.z / len } : field.fallbackUp(p);
+                    if (const auto* pf = dynamic_cast<const PlanetField*>(&field)) n = pf->materialNormal(p, n, 0.0f); // (#2516)
                     chunk->setMat(i, (uint8_t)(((uint8_t)field.materialLod(p, base, 0.0f, n) + 1) | kMatState));
                 };
                 // Solid ground within two lattice steps of the surface: the corners the foot's vertices take their material from.
