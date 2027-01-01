@@ -1266,6 +1266,22 @@ void BuildTool_Draw3D(Scene& world) {
     }
 }
 
+// Keep the hint block clear of the hotbar: unchanged unless it would intersect it (both axes), then above it (below if no room above).
+std::vector<int> BuildHintYs(int prefFirstY, int count, int step, int fs, float lineW, Rectangle hotbar, int screenH) {
+    std::vector<int> ys;
+    if (count <= 0) return ys;
+    const int blockH = (count - 1) * step + fs;
+    int first = prefFirstY;
+    if (hotbar.width > 0.0f && 10.0f < hotbar.x + hotbar.width && hotbar.x < 10.0f + lineW && (float)first < hotbar.y + hotbar.height && hotbar.y < (float)first + blockH) {
+        const int above = (int)hotbar.y - 2 - fs - (count - 1) * step; // last line ends 2 px above the hotbar
+        first = above < 0 ? (int)(hotbar.y + hotbar.height) + 2 : above; // no room above: below instead
+        const int maxFirst = std::max(0, screenH - blockH);
+        first = std::clamp(first, 0, maxFirst);
+    }
+    for (int i = 0; i < count; ++i) ys.push_back(first + i * step);
+    return ys;
+}
+
 void BuildTool_DrawHUD() {
     {   // The bar under the crosshair: a part breaking (amber, filling) or the swing recovering (white).
         const int bx = GetScreenWidth() / 2 - 30, by = GetScreenHeight() / 2 + 20, bw = 60;
@@ -1289,12 +1305,31 @@ void BuildTool_DrawHUD() {
     const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : IsMetalPart(p) ? TextFormat("%s %s", IsSteelPart(p) ? "steel" : "iron", PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
+    std::vector<std::string> lines;
     if (IsFreePlaceable(t)) // (#3289)
-        DrawText(DecorFreeMode() ? TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip)))
-                                 : "Free placement is single player only, without a blueprint", 10, GetScreenHeight() - 54, 20, Fade(RAYWHITE, 0.7f));
-    DrawText(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
-                        : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar",
-             10, GetScreenHeight() - 30, 20, Fade(RAYWHITE, 0.7f));
+        lines.push_back(DecorFreeMode() ? std::string(TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip))))
+                                        : std::string("Free placement is single player only, without a blueprint"));
+    lines.push_back(IsShape(t) ? "Ctrl+wheel shape   wheel hotbar   R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar"
+                               : "R / V rotate   RMB place   LMB remove   G leave   1-0 hotbar");
+    int fs = 20;
+    while (fs > 12) {
+        int widest = 0;
+        for (const auto& line : lines) widest = std::max(widest, MeasureText(line.c_str(), fs));
+        if (widest <= GetScreenWidth() - 16) break;
+        fs -= 2;
+    }
+    int widestWidth = 0;
+    for (const auto& line : lines) widestWidth = std::max(widestWidth, MeasureText(line.c_str(), fs));
+    Rectangle hotbar{};
+    if (settings.showHotbar) { // (#575) the strip's centre at settings.hudPos[kHudHotbar] (screen fractions)
+        const int size = (int)(64 * GameUI_HudScale());
+        const float w = kHotbarSlots * size + (kHotbarSlots - 1) * (int)(6 * GameUI_HudScale());
+        const float cxHot = settings.hudPos[kHudHotbar][0] * GetScreenWidth();
+        const float cyHot = settings.hudPos[kHudHotbar][1] * GetScreenHeight();
+        hotbar = { cxHot - w * 0.5f, cyHot - size * 0.5f, w, (float)size };
+    }
+    const std::vector<int> ys = BuildHintYs(GetScreenHeight() - 54, (int)lines.size(), 24, fs, (float)widestWidth, hotbar, GetScreenHeight());
+    for (size_t i = 0; i < lines.size() && i < ys.size(); ++i) DrawText(lines[i].c_str(), 10, ys[i], fs, Fade(RAYWHITE, 0.7f));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2466,6 +2501,19 @@ TEST(SpellHost, FocusFilterStripsSecondaryOnlyWithAFocus) {
         const bool magic = (m & 1) != 0, build = (m & 2) != 0, takes = (m & 4) != 0, focus = (m & 8) != 0;
         EXPECT_EQ(Focus_CastsRmbRule(magic, build, takes, focus), magic && !build && !takes && focus) << m;
     }
+}
+
+TEST(BuildHintLayout, At960x540AboveHotbarAndAt1920Unchanged) {
+    const Rectangle hotbar960{ 276.5f, 483.2f, 407.0f, 38.0f };
+    const std::vector<int> ys960 = BuildHintYs(486, 2, 24, 20, 480.0f, hotbar960, 540);
+    ASSERT_EQ(ys960, (std::vector<int>{ 437, 461 }));
+    for (int y : ys960) { // neither line rect intersects the hotbar
+        const Rectangle line{ 10.0f, (float)y, 480.0f, 20.0f };
+        EXPECT_FALSE(line.x < hotbar960.x + hotbar960.width && hotbar960.x < line.x + line.width && line.y < hotbar960.y + hotbar960.height && hotbar960.y < line.y + line.height);
+    }
+    const Rectangle hotbar1920{ 756.5f, 972.8f, 694.0f, 64.0f };
+    EXPECT_EQ(BuildHintYs(1026, 2, 24, 20, 450.0f, hotbar1920, 1080), (std::vector<int>{ 1026, 1050 }));
+    EXPECT_EQ(BuildHintYs(486, 2, 24, 20, 480.0f, Rectangle{}, 540), (std::vector<int>{ 486, 510 }));
 }
 
 TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
