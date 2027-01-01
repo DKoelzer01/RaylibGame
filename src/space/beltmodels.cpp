@@ -14,6 +14,7 @@
 #include <rlgl.h>
 #include <algorithm>
 #include <cmath>
+#include <ostream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -45,8 +46,11 @@ int Get(CInt3 p, int axis) { return axis == 0 ? p.x : axis == 1 ? p.y : p.z; }
 void Set(CInt3& p, int axis, int v) { (axis == 0 ? p.x : axis == 1 ? p.y : p.z) = v; }
 float& At(Vector3& v, int axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
 
+int gItemColourCalls = 0; // test counter: entries into ItemColour
+
 // The icon's mean colour (its opaque pixels), from a copy of the atlas read back once.
 Color ItemColour(const std::string& id) {
+    ++gItemColourCalls;
     static std::unordered_map<std::string, Color> cache;
     static Image atlas{};
     static unsigned atlasId = 0;
@@ -71,6 +75,14 @@ Color ItemColour(const std::string& id) {
         if (n > 0) c = { (unsigned char)(sr / n), (unsigned char)(sg / n), (unsigned char)(sb / n), 255 };
     }
     cache[id] = c;
+    return c;
+}
+
+// One ItemColour call per type per frame: the frame's cache, filled on first use of a type.
+Color CachedItemColour(std::unordered_map<std::string, Color>& frameCache, const std::string& id) {
+    if (auto it = frameCache.find(id); it != frameCache.end()) return it->second;
+    Color c = ItemColour(id);
+    frameCache[id] = c;
     return c;
 }
 
@@ -349,6 +361,7 @@ const BeltDrawStats& Belts_LastStats() { return stats; }
 void Belts_Draw3D(Scene& world) {
     stats = BeltDrawStats{};
     decalPlots.clear();
+    std::unordered_map<std::string, Color> frameColours; // (#5387) ItemColour once per type per frame
     const Vector3 sun = Vector3Normalize(world.sunDirection);
     const double clock = Factory::TickClock();
     static Factory::BeltPlotView view;
@@ -410,7 +423,7 @@ void Belts_Draw3D(Scene& world) {
                         if (run->kind != ConduitKind::Tube) c.y += (kTop * kSlot) + kItemSize * 0.5f; // tubes ride on the path itself: PointAt already returns the centreline
                         const std::string* name = nullptr;
                         for (const auto& nm : view.names) if (nm.first == line.items[k]) { name = &nm.second; break; }
-                        IB_Cube(c, { kItemSize, kItemSize, kItemSize }, name ? ItemColour(*name) : Color{ 150, 150, 150, 255 });
+                        IB_Cube(c, { kItemSize, kItemSize, kItemSize }, name ? CachedItemColour(frameColours, *name) : Color{ 150, 150, 150, 255 });
                         stats.items++;
                         if (name && Vector3Distance(c, camPlot) < kIconRange) pd.decals.push_back({ c, *name, light });
                     }
@@ -456,6 +469,11 @@ void Belts_DrawIcons(Scene&) {
     rlEnableBackfaceCulling();
     decalPlots.clear();
 }
+
+// raylib's Color has no equality; the frame-cache test compares colours by channel.
+// Global scope (not the anonymous namespace above): ADL for a global type would not find it there.
+bool operator==(Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
+std::ostream& operator<<(std::ostream& os, Color c) { return os << "Color{" << (int)c.r << ", " << (int)c.g << ", " << (int)c.b << ", " << (int)c.a << "}"; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -588,5 +606,18 @@ TEST(BeltModels, OneTranslucentSubmitPerPlot) {
     DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending2);
     FlushTubeTranslucent(MatrixIdentity(), std::move(pending2));
     EXPECT_EQ(Translucent_Pending(), before + 2);
+}
+
+TEST(BeltModels, FrameItemColourCachesPerType) {
+    std::unordered_map<std::string, Color> frameCache;
+    gItemColourCalls = 0;
+    const Color first = CachedItemColour(frameCache, "iron");
+    EXPECT_EQ(CachedItemColour(frameCache, "iron"), first);
+    EXPECT_EQ(CachedItemColour(frameCache, "iron"), first);
+    EXPECT_EQ(gItemColourCalls, 1) << "three uses of one type: one ItemColour call";
+    CachedItemColour(frameCache, "copper");
+    EXPECT_EQ(gItemColourCalls, 2) << "a second type: one more call";
+    EXPECT_EQ(CachedItemColour(frameCache, "copper"), CachedItemColour(frameCache, "copper"));
+    EXPECT_EQ(gItemColourCalls, 2) << "repeat use of the second type: no call";
 }
 #endif
