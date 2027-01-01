@@ -25,6 +25,7 @@
 #include <chrono>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <set>
 #include <cmath>
@@ -5346,5 +5347,111 @@ TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
     p.rebuildNow(nullptr);
     EXPECT_GT(Plot_SkyCellReads(), before);
     EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionBuild, ByteForByteAgainstOldPath) {
+    // (#3564) The snapshot + Section_Mesh path must produce exactly what the old buildSection path captured.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // same input for both builds: no sky-probe sampling
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Slope, { 6, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Block, { 5, 6, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap; // old path: buildSection into a capture
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in; // new path: snapshot, then mesh it
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
+    // (#3564) 500 random edits through the worker path converge to byte-equal meshes vs the old path.
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // deterministic sky for both paths
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    std::mt19937 rng(6693);
+    struct Int3Less { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
+    std::map<Int3, int, Int3Less> tracked; // cell -> part index, so a removal frees exactly that part
+    const double budgets[3] = { 0.0, 1.0, 12.0 }; // ms, cycled per edit
+    for (int step = 0; step < 500; ++step) {
+        const Int3 cell{ (int)(rng() % 32), (int)(rng() % 32), (int)(rng() % 32) };
+        if (tracked.count(cell) && (rng() % 2 == 0)) { // remove a tracked part
+            ASSERT_TRUE(p->remove(tracked[cell]));
+            tracked.erase(cell);
+        } else if (!tracked.count(cell)) { // place Cube / Block / Slope, never on an occupied cell
+            const PartType types[3] = { PartType::Cube, PartType::Block, PartType::Slope };
+            const int idx = p->place({ types[rng() % 3], cell, 0, 0 });
+            if (idx >= 0) tracked[cell] = idx;
+        }
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[step % 3]);
+        for (int extra = 0, extraDrains = (int)(rng() % 3); extra < extraDrains; ++extra) {
+            plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[(step + extra + 1) % 3]);
+            std::this_thread::yield(); // workers run below normal priority: let them run
+        }
+    }
+    for (int i = 0; i < 50; ++i) { // drain: no-budget calls until nothing is dirty
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
+        bool clean = p->dirtySectionCount() == 0;
+        for (const auto& kv : tracked) clean = clean && !p->sectionDirtyAt(kv.first);
+        if (clean) break;
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    for (const auto& kv : tracked) EXPECT_FALSE(p->sectionDirtyAt(kv.first));
+    for (const Int3 key : p->testSectionKeys()) {
+        if (p->sectionCellCount(key) <= 0) continue;
+        Plot::SectionMeshCapture cap; // old path
+        p->testBuildSection(key, &cap);
+        SectionInput in; // new path
+        ASSERT_TRUE(p->testSectionSnapshot(key, nullptr, in)) << "key " << key.x << "," << key.y << "," << key.z;
+        SectionMeshOut out;
+        Section_Mesh(in, out);
+        EXPECT_EQ(out.pos, cap.pos) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.nrm, cap.nrm) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.col, cap.col) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.sky, cap.sky) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.glassRanges, cap.glassRanges) << "key " << key.x << "," << key.y << "," << key.z;
+    }
+    gSkyProbes = skyProbes;
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, DragEditEveryFrame60) {
+    // (#3564) A drag placing one cube per frame for 60 frames drains clean under a 12 ms budget.
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    Int3 last{ 0, 5, 5 };
+    for (int frame = 0; frame < 60; ++frame) {
+        const Int3 cell{ frame % 16, 5, 5 };
+        const int existing = p->partAt(cell);
+        if (existing >= 0) ASSERT_TRUE(p->remove(existing)); // revisiting a cell: clear it first
+        ASSERT_GE(p->place({ PartType::Cube, cell, 0, 0 }), 0);
+        last = cell;
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    }
+    for (int i = 0; i < 2000 && (p->dirtySectionCount() != 0 || p->sectionDirtyAt(last)); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif
