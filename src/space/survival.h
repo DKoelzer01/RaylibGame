@@ -132,6 +132,8 @@ struct SuitStats; class Inventory; struct ResearchState;
 // not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale = 1.0f); // cookedScale (#3361): that player's food_value perk
+// (#3907) A joined client's MsgVitals sick flag (32): starts the 60 s sick window the host's raw-meat eat set, only on the not-sick to sick transition. True when newly sick.
+bool Survival_ApplySickFlag(SurvivalState& survival, bool sick);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
 int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food

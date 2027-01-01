@@ -1056,6 +1056,7 @@ namespace {
                 if (dead && !sv.dead) { sv.dead = true; sv.deathTime = SimTime(); }
                 else if (!dead && sv.dead) sv.dead = false; // (respawned: the server put the player at the start; its state carries it)
                 sv.deaths = v.deaths;
+                Survival_ApplySickFlag(sv, (v.flags & 32) != 0); // (#3907) sick from raw meat: the host's flag, the client's drain and SICK indicator follow it
                 if (((v.flags & 128) != 0) != terrainTool.creative) GameMode_SetCreative((v.flags & 128) != 0); // (#823) the server's /gamemode for us
                 return;
             }
