@@ -356,6 +356,7 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
         case PartType::GlyphMover: return "glyph_mover"; // (#3794)
+        case PartType::StorageController: return "storage_controller";
         default: return nullptr;
     }
 }

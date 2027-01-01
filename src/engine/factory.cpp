@@ -2834,6 +2834,58 @@ static bool CanFeed(const Machine& m, int item) {
     return FeedOne(probe, item);
 }
 
+// (#3815) Storage interfaces, dt ticks: per network in build order, interfaces in ps.storageIfaces order, at most one
+// transfer per interface per tick. A network whose controller is unpowered or overvoltage moves nothing.
+void StepStorage(PlotSim& ps, int dt) {
+    const int kDirs[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    auto isStorage = [](PartType t) {
+        return t == PartType::StorageController || t == PartType::StorageDrive || t == PartType::StorageInterface || t == PartType::StorageTerminal;
+    };
+    for (int t = 0; t < dt; ++t) {
+        std::unordered_set<int> touched; // partners already used this tick
+        for (size_t ni = 0; ni < ps.storageNets.size(); ++ni) {
+            if (ni >= ps.storageCtrl.size() || ps.storageCtrl[ni] < 0 || ps.storageCtrl[ni] >= (int)ps.machines.size()) continue;
+            const Machine& ctrl = ps.machines[ps.storageCtrl[ni]];
+            if (ctrl.powerNet < 0 || ctrl.powerNet >= (int)ps.powerNets.size() || VoltsOf(ctrl) < ps.powerNets[ctrl.powerNet].voltage) continue;
+            StorageNetwork& net = ps.storageNets[ni];
+            for (const auto& [ifaceNet, ifaceMi] : ps.storageIfaces) {
+                if (ifaceNet != (int)ni || ifaceMi < 0 || ifaceMi >= (int)ps.machines.size()) continue;
+                const Machine& iface = ps.machines[ifaceMi];
+                int partner = -1; // first face-adjacent non-storage machine by ps.machines index
+                for (int mi = 0; mi < (int)ps.machines.size() && partner < 0; ++mi) {
+                    if (touched.count(mi) || isStorage(ps.machines[mi].type)) continue;
+                    bool adj = false;
+                    for (const Int3& c : iface.cells) {
+                        for (const auto& d : kDirs)
+                            for (const Int3& pc : ps.machines[mi].cells)
+                                if (pc.x == c.x + d[0] && pc.y == c.y + d[1] && pc.z == c.z + d[2]) { adj = true; break; }
+                        if (adj) break;
+                    }
+                    if (adj) partner = mi;
+                }
+                if (partner < 0) continue;
+                touched.insert(partner);
+                Machine& m = ps.machines[partner];
+                const bool chest = m.type == PartType::Chest;
+                bool pushed = false;
+                Stack* from = chest ? m.in.data() : m.out;
+                const int fromN = chest ? kChestSlots : kSlots;
+                for (int i = 0; i < fromN && !pushed; ++i) {
+                    if (from[i].count <= 0 || !Plain(from[i])) continue;
+                    if (Storage_Insert(net, from[i].item, 1) > 0) { TakeItems(from, fromN, from[i].item, 1); m.dirty = true; pushed = true; }
+                    break; // only the first non-empty Plain slot is tried
+                }
+                if (pushed || chest) continue; // chests import-only
+                for (const auto& [item, count] : Storage_Contents(net)) {
+                    if (count <= 0 || !CanFeed(m, item)) continue;
+                    if (Storage_Remove(net, item, 1) > 0) FeedOne(m, item);
+                    break; // first ascending item only
+                }
+            }
+        }
+    }
+}
+
 // (#1695) Tubes, dt ticks, as StepBelts: each loader (line order) sends one item with a destination that takes it now (the
 // nearest; round-robin among ties; never back into its source), else the item waits in the source. Then the lines move.
 // What is already on its way is not counted: a destination that fills up leaves those waiting in the tube.
@@ -2953,6 +3005,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
             if (def.power == Power::Battery) {
                 batteryAvail += std::min(m.energy, kBatteryRate * dt);
                 batteryRoom += std::min(kBatteryCapacity - m.energy, kBatteryRate * dt);
+            } else if (m.type == PartType::StorageController) { // (#3815) storage draw, before Power::Eu
+                if (VoltsOf(m) < net.voltage) { m.status = MachineStatus::Overvoltage; continue; }
+                for (size_t ni = 0; ni < ps.storageCtrl.size() && ni < ps.storageNets.size(); ++ni)
+                    if (ps.storageCtrl[ni] == mi) demand += (long long)Storage_EuDraw(ps.storageNets[ni]) * dt;
             } else if (PowerOf(m) == Power::Eu) {
                 if (VoltsOf(m) < net.voltage) { m.status = MachineStatus::Overvoltage; continue; }
                 if (JobEu(m) >= 0) demand += (long long)JobEu(m) * dt;
@@ -3029,7 +3085,10 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 const Machine& m = ps.machines[mi];
                 if (!m.powerNodes.empty()) continue;
                 const MachineDef& def = Def(m.type);
-                if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) capped += (long long)JobEu(m) * dt;
+                if (m.type == PartType::StorageController && VoltsOf(m) >= net.voltage) { // (#3815)
+                    for (size_t ni = 0; ni < ps.storageCtrl.size() && ni < ps.storageNets.size(); ++ni)
+                        if (ps.storageCtrl[ni] == mi) capped += (long long)Storage_EuDraw(ps.storageNets[ni]) * dt;
+                } else if (PowerOf(m) == Power::Eu && VoltsOf(m) >= net.voltage && JobEu(m) >= 0) capped += (long long)JobEu(m) * dt;
                 else if (def.power == Power::Motor && VoltsOf(m) >= net.voltage && ps.rot.NetHasLoad(m.part)) capped += (long long)Rotation::kMotorEuPerTick * dt;
                 else if (m.type == PartType::RuinCache && m.status == MachineStatus::Working) capped += std::min<long long>((long long)m.lockCap * dt, m.lockEU - m.energy); // (#2072) e.g. on a battery bank
             }
@@ -3328,6 +3387,7 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
     if (!ps.belts.empty()) StepBelts(ps, dt, recs, sums);
     lap(ps.phaseMs[kPhBelts]);
     if (!ps.tubes.empty()) StepTubes(ps, dt, recs, sums); // (#1695)
+    if (!ps.storageNets.empty()) StepStorage(ps, dt); // (#3815)
     for (int t = 0; anyLines && t < dt; ++t) {
         ++ps.beltStep;
         if (!recs.empty()) ps.beltRec.push_back({ ps.beltStep, std::move(recs[t]), sums[t] });
@@ -12952,5 +13012,50 @@ TEST(Factory, StorageBuildFromFiber) { // (#3815) storage networks are built fro
     ApplyLayout(layout({ PartType::Chest, PartType::StorageInterface, PartType::StorageDrive }));
     EXPECT_TRUE(FindPlot(9, 7)->storageNets.empty());
     MbReset();
+}
+
+TEST(Factory, StorageInterfacePushPull) { // (#3815) chest -> interface -> network -> interface -> macerator, only when powered
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto fiberRun = [] {
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        return r;
+    };
+    auto layout = [&](bool powered) {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        const std::vector<PartType> types{ PartType::Chest, PartType::StorageInterface, PartType::StorageDrive,
+                                           PartType::StorageController, PartType::StorageInterface, PartType::Macerator, PartType::Generator };
+        for (size_t i = 0; i < types.size(); ++i) {
+            L.machines.push_back({ (int)i, types[i] });
+            L.machineCells.push_back({ { (int)i * 2, 0, 0 }, { (int)i * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        L.belts = { fiberRun() };
+        if (powered) for (int x = 6; x <= 13; ++x) L.cables.push_back({ x, 0, -1 });
+        return L;
+    };
+    auto run = [&](bool powered) {
+        MbReset();
+        ApplyLayout(layout(powered));
+        PlotSim& ps = *FindPlot(9, 7);
+        AddItems(ps.machines[0].in.data(), kChestSlots, stone, 5);
+        if (powered) { int b = 0; InsertInto(ps.machines[6], tables.item("coal"), 64, true, b); }
+        long long made = 0; int active = 0;
+        for (int t = 0; t < 20; ++t) TickPlot(ps, 1, made, active);
+        const int source = CountItems(ps.machines[0].in.data(), kChestSlots, stone);
+        const int inNet = ps.storageNets.empty() ? 0 : Storage_Count(ps.storageNets[0], stone);
+        const int inMac = CountItems(ps.machines[5].in.data(), kSlots, stone);
+        MbReset();
+        return std::tuple<int, int, int>(source, inNet, inMac);
+    };
+    const auto [source, inNet, inMac] = run(true);
+    EXPECT_EQ(source, 0);
+    EXPECT_EQ(source + inNet + inMac, 5);
+    EXPECT_GT(inMac, 0);
+    const auto [usource, uinNet, uinMac] = run(false);
+    EXPECT_EQ(usource, 5);
+    EXPECT_EQ(uinNet, 0);
+    EXPECT_EQ(uinMac, 0);
 }
 #endif
