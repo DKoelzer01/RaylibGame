@@ -32,6 +32,7 @@
 #include "translucent.h"
 #include "trees.h"
 #include "uniformcache.h"
+#include "probegl.h"
 #include <raylib.h>
 #include <rlgl.h>
 #include <cmath>
@@ -340,6 +341,7 @@ Scene::Scene(std::string name, bool isActive)
     : name(name), isActive(isActive),
       rootObject("root", "root", {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, WHITE, 1.0f)
 {
+    ProbeGl("scene: ctor start");
     // Skybox
     Mesh cube = GenMeshCube(1.0f, 1.0f, 1.0f);
     skybox = LoadModelFromMesh(cube);
@@ -352,7 +354,9 @@ Scene::Scene(std::string name, bool isActive)
     SetShaderValue(sky, GetShaderLocation(sky, "environmentMap"), &kCubemapMap, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "doGamma"), &kZero, SHADER_UNIFORM_INT);
     SetShaderValue(sky, GetShaderLocation(sky, "vflipped"), &kZero, SHADER_UNIFORM_INT);
+    ProbeGl("scene: skybox shader");
     skybox.materials[0].maps[MATERIAL_MAP_CUBEMAP].texture = SkyCubemap_Acquire(); // (#1603) one for both scenes (menu, world)
+    ProbeGl("scene: sky cubemap");
 
     // Materials. LoadMaterialDefault allocates the maps array once; we own it for the scene's lifetime.
     terrainMaterial = LoadMaterialDefault();
@@ -374,6 +378,7 @@ Scene::Scene(std::string name, bool isActive)
     // (#5243) The shadow maps are made at the first draw (ensureShadowMaps), not here: a scene that
     // is never drawn (the main menu) then holds no shadow maps at all.
 
+    ProbeGl("scene: material shaders");
     depth.reloadIfChanged(true);
     // First-load failure leaves depth.shader default (id 0, locs null): do not install it, or
     // ChunkBatch would read null locs. reloadIfChanged keeps the previous program on a failed
@@ -395,6 +400,7 @@ Scene::Scene(std::string name, bool isActive)
     lights.push_back(sun);
     applyLightingShader();
 
+    ProbeGl("scene: depth and lighting shaders");
     std::cout << "Scene created: " << name << std::endl;
 }
 
@@ -474,6 +480,7 @@ static Texture2D UploadFiltered(Image& img) {
 
 void Scene::loadTerrainTextures() {
     if (terrainTexturesLoaded) return;
+    ProbeGl("terrain: start");
 
     Image color = LoadImage("assets/textures/ground_0010_color_2k.jpg");
     ImageFormat(&color, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
@@ -481,12 +488,14 @@ void Scene::loadTerrainTextures() {
     UnloadImage(color);
 
     // The source normal map is 16-bit; 8 bits per channel is plenty and halves VRAM.
+    ProbeGl("terrain: color texture+mips");
     Image normal = LoadImage("assets/textures/ground_0010_normal_opengl_2k.png");
     ImageFormat(&normal, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     terrainMaterial.maps[MATERIAL_MAP_NORMAL].texture = UploadFiltered(normal);
     UnloadImage(normal);
 
     // Pack roughness (R) and ambient occlusion (G) into one texture: one fetch instead of two.
+    ProbeGl("terrain: normal texture+mips");
     Image rough = LoadImage("assets/textures/ground_0010_roughness_2k.jpg");
     Image ao = LoadImage("assets/textures/ground_0010_ao_2k.jpg");
     ImageFormat(&rough, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
@@ -503,7 +512,9 @@ void Scene::loadTerrainTextures() {
     UnloadImage(rough);
     UnloadImage(ao);
 
+    ProbeGl("terrain: rough-ao texture+mips");
     terrainLayers = LoadTerrainLayers(512);
+    ProbeGl("terrain: layer arrays+mips");
 
     terrainTexturesLoaded = true;
 }
