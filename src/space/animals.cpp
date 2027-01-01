@@ -1405,7 +1405,7 @@ bool Animals_Feed(int i) {
         if (inventory.count(food) > 0 && inventory.remove(food, 1)) {
             if (FeedAnimal(a, WorldTime(), SkillStat("breed_speed")) && gSkillEvent) gSkillEvent("animal_feed", 1.0, Vector3{}); // (#3361)
             QuestBook_Count("feed");
-            Audio_Play(Sfx::Pickup, 0.4f, 1.3f);
+            Audio_Play(Sfx::AnimalFeed, 0.4f, 1.3f);
             return true;
         }
     std::string want;

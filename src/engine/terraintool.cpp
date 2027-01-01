@@ -79,7 +79,7 @@ namespace {
         const Plant& p = plantHit.plant;
         if (p.id == pendingFell && GetTime() < pendingFellUntil) return false;
         if (p.id != chopId) { chopId = p.id; chopWork = 0.0f; }
-        Audio_Play(Sfx::Dig, 0.45f, p.tree() ? 0.6f : 1.4f);
+        Audio_Play(Sfx::Chop, 0.45f, p.tree() ? 0.6f : 1.4f);
         ++terrainTool.swings;
         {   // Chips off the trunk (leaves off a bush, grit off a stone).
             ParticleBurst chips;
@@ -126,7 +126,7 @@ namespace {
     }
     void ShowDrops(const PlantDrops& d) {
         if (!d.toast.empty()) Toast(d.toast);
-        if (d.sound == 1) Audio_Play(Sfx::Build, 0.6f, 0.5f);
+        if (d.sound == 1) Audio_Play(Sfx::TreeFall, 0.6f, 0.5f);
         else Audio_Play(Sfx::Pickup, 0.5f, d.sound == 2 ? 0.8f : 1.0f);
     }
 
@@ -282,13 +282,13 @@ bool TerrainTool_Bucket(Scene& world) {
                 // A filled-bucket kind (lava_bucket, #1469): the empty bucket becomes the full one, and RMB pours it.
                 inventory.add(fk.bucketItem, 1);
                 terrainTool.heldTool = fk.bucketItem;
-                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Audio_Play(Sfx::FluidScoop, 0.6f, 0.5f);
                 Toast(TextFormat("Bucket filled with %s (1 m^3): RMB pours it", fk.name.c_str()));
                 if (terrainTool.swapHeld) terrainTool.swapHeld(from, fk.bucketItem, "scoop");
             } else {
                 // A raw-item kind (crude oil): the bucket stays and the item is added.
                 inventory.add(fk.bucketItem, fk.bucketCount);
-                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Audio_Play(Sfx::FluidScoop, 0.6f, 0.5f);
                 Toast(TextFormat("+%d %s", fk.bucketCount, fk.name.c_str()));
             }
         } else Toast("Not enough to scoop here");
@@ -328,7 +328,7 @@ bool TerrainTool_Bucket(Scene& world) {
         Particles_Emit(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.3f)), splash);
         if (inventory.remove(from, 1)) inventory.add("bucket", 1);
         terrainTool.heldTool = "bucket";
-        if (poured > 0) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#5252: the splash is water's)
+        if (poured > 0) Audio_Play(Sfx::FluidPour, 0.5f, 1.6f); // (#5252: the splash is water's)
         else PlayerCue_Play(PlayerCue::WaterPour);
         if (terrainTool.swapHeld) terrainTool.swapHeld(from, "bucket", "pour");
     }

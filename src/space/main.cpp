@@ -11800,7 +11800,7 @@ int main(int argc, char** argv)
                 if (id.empty()) GameUI_Toast("Your off hand is empty: put food or an oxygen canister there (the inventory, beside you)");
                 else if (Survival_IsFood(id) || Survival_IsUsable(id)) { if (!Survival_UseItem(id) && Survival_IsFood(id)) GameUI_Toast("You're not hungry"); }
                 else if (id == "bucket" || Fluid::BucketKind(id) >= 0) TerrainTool_BucketFromOffHand(world); // (#836) scoop or pour where you aim
-                else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
+                else if (id == "telescope" && !ship.piloted) { Telescope_SetActive(world, !telescope.active); Audio_Play(Sfx::Telescope, 0.25f, telescope.active ? 1.6f : 1.3f); } // (#534)
                 else GameUI_Toast(TextFormat("%s uses food, a consumable, a bucket or the telescope from the off hand", PlayerInput_KeyName(PlayerInput_Binding(Act::OffHandUse))));
             }
             // (#3781) RMB beside a visiting caravan opens the barter (part 3 draws the trade UI)
@@ -13517,6 +13517,7 @@ int main(int argc, char** argv)
             static double t0 = 0.0, syncedAt = 0.0;
             static uint64_t bytes0 = 0, bytesDave = 0;
             static double worstFrame = 0.0; // the server's longest frame while dave syncs (the index, compressing, installing)
+            static double worstFrameAll = 0.0; // the server's longest frame over the whole sync window, busy frames included
             static int strokes = 0;
             if (!Host_Listening()) { printf("bench: net sync: needs --host with ENABLE_GNS -> SKIP\n"); benchNetSync = false; }
             else if (phase > 0 || WorldIdle()) {
@@ -13530,6 +13531,7 @@ int main(int argc, char** argv)
                     }
                 if (synced) for (; stepped < SimTick(); ++stepped) { PlayerInput idle; NetClient_Step(bob, world, bobSelf, idle); }
                 if ((phase == 2 || phase == 3) && WorldIdle()) worstFrame = std::max(worstFrame, (double)GetFrameTime());
+                if (phase == 2 || phase == 3) worstFrameAll = std::max(worstFrameAll, (double)GetFrameTime());
                 if (phase == 0) {
                     // The world's edits: strokes scattered over 600 m around the start (every few regions), and a plot.
                     Planetoid* p = nullptr;
@@ -13594,9 +13596,9 @@ int main(int argc, char** argv)
                     const bool ok = all && hashes && bounded && held && resumed && noRefusedSends;
                     printf("bench: net sync (#776, 100 ms round trip, 2%% loss): %d strokes and a plot on the server; dave (nothing cached) got %d of %zu entries, %.2f MB in %.2f s "
                            "(%.0f kB/s; the budget allows %.0f: at least %.2f s), hashes right %d; bob's dig mid-sync held %d, applied after %d; "
-                           "erin (same world) wanted %d entries, %llu bytes; reliable sends refused %d; the server's longest frame during it %.0f ms -> %s\n",
+                           "erin (same world) wanted %d entries, %llu bytes; reliable sends refused %d; the server's longest frame during it %.0f ms, over the whole sync %.0f ms -> %s\n",
                            strokes, dave.syncEntriesDone, dave.syncIndex.size(), dave.syncBytes / 1048576.0, took, took > 0 ? dave.syncBytes / 1024.0 / took : 0.0, rate / 1024.0, floor,
-                           (int)hashes, dave.syncQueued, dave.editsSeen, erin.syncEntriesWanted, (unsigned long long)erin.syncBytes, Net_ReliableSendFailures(), worstFrame * 1000.0, ok ? "PASS" : "FAIL");
+                           (int)hashes, dave.syncQueued, dave.editsSeen, erin.syncEntriesWanted, (unsigned long long)erin.syncBytes, Net_ReliableSendFailures(), worstFrame * 1000.0, worstFrameAll * 1000.0, ok ? "PASS" : "FAIL");
                     NetClient_Disconnect(bob); NetClient_Disconnect(dave); NetClient_Disconnect(erin);
                     Net_SetFakeConditions(0, 0.0f);
                     benchNetSync = false;

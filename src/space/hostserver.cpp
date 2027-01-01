@@ -2578,7 +2578,7 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 
@@ -2675,7 +2675,8 @@ namespace {
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
         rm.joinedAt = GetTime();
         Teams_Join(s.uuid, s.name, 0); // a team of one to start with (#604 forms bigger ones)
-        HostLog("%s (%s): %s", s.name.c_str(), s.uuid.c_str(), loaded ? "their record loaded" : "a new player");
+        HostLog("%s (%s): %s", s.name.c_str(), PlayerPublicId(s.uuid).c_str(), // (#3134) never the uuid: the host player reads this
+                loaded ? "their record loaded" : "a new player");
         return loaded;
     }
     bool SaveRecord(uint32_t session) {
@@ -3693,6 +3694,7 @@ namespace {
         double statusAt = 0.0; // (#1836) when its transport queue was last printed
         std::future<std::vector<SyncItem>> regions; // the worker encoding and hashing the regions
         bool indexed = false;
+        uint64_t fingerprint = 0; // of the snapshot sent (SendIndex), not of the live world
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
@@ -3884,6 +3886,10 @@ namespace {
     void SendIndex(uint32_t conn, SyncJob& job) {
         std::vector<SyncItem> regions = job.regions.get();
         for (SyncItem& r : regions) job.items.push_back(std::move(r));
+        std::vector<NetSyncEntry> entries;
+        entries.reserve(job.items.size());
+        for (const SyncItem& s : job.items) entries.push_back(s.e);
+        job.fingerprint = NetSync_TerrainFingerprintOf(entries);
         job.indexed = true;
         const size_t n = job.items.size();
         size_t raw = 0;
@@ -3963,9 +3969,7 @@ namespace {
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
                 for (const MsgLeyGrid& m : LeyGrid_SnapshotMessages()) SendMsg(it->first, m); // (#6727) after sync: the joiner gets the current grid, changed or not
-                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
-                if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
-                    HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
+                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s, terrain fingerprint %016llx", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started, (unsigned long long)job.fingerprint);
                 ++syncsDone;
                 it = syncs.erase(it);
             } else ++it;

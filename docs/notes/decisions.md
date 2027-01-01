@@ -2639,6 +2639,12 @@ The user saw the pictures and clips and answered seven questions.
   `diag/s0-6504-group`. Don't restart either as it was.
 - Next, no solver code: the coarse solver runs through the same table of tests, and its time outside the solve (about 90 % of the box step) is taken
   apart. Then the way is decided; if the only correct way is a slow one, or there is none, the user is asked.
+- Result of that, late 2026-12-31: the same coarse solver, with the same bits, now meets the time line: mine 42 over 200 ticks 1.08 x today's (line
+  1.5 x). Ticks 1 to 100 take 1.55 x. So it is ported, in steps, each its own PR behind a switch that is off.
+- Before the first port PR: three scenes (a lid 30 m under the surface, a slab up to 51 m, a slab taken out of a resting lake) and a one-page plan.
+- Settling is judged by what real water does. The old settling lines came from today's over-damped solver and are void. No drag on slow water.
+- A box never stops stepping, also with a source in a closed full room.
+- Line for the finished port: not slower than today's over 200 ticks and at most 1.25 x over ticks 1 to 100.
 
 ## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
 
@@ -2658,6 +2664,9 @@ The user saw the pictures and clips and answered seven questions.
   the retention that exists, not by a second set of rules.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+- #5668, reopened the same day (PR #6766): "only the parent" made the near ground come later, because there were too many covers. Now measured against
+  off: parents within 50 m of the player, covers three levels up beyond that. Misses its lines = the cover way stops. Urgent is the ground under the
+  PLAYER, not under the camera.
 
 ## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
 
@@ -2704,6 +2713,9 @@ The user saw the pictures and clips and answered seven questions.
   CST: "Yes to all". A list only; nothing is downloaded from it before the Planner has read it.
 - A site that refuses automated access (403, robots rule, login) is left alone, with every tool and client name. kenney.nl refuses it: its packs come
   in only if the user downloads them.
+- The user put four Kenney packs in place (all CC0) and heard the clip of 13 sounds, synth beside recorded. User, 2026-12-31, 20:51 CST: "Yes to both.
+  Ill judge the audio in game later." All 13 go in; it is not a final verdict on each, so every swap stays easy to take back and the synth files stay.
+- Planner's conditions, revertible: explosions, meteors and water keep the synth under names of their own; recorded steps only with variants (#6769).
 
 ## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
 
@@ -2720,6 +2732,10 @@ The user saw the pictures and clips and answered seven questions.
   type and how broken it is. Deep overhangs stay stored in the bake.
 - Condition put to the user with A: it may add at most a quarter to today's time for building a near piece of ground, measured before it is switched
   on. If it misses that, the question goes back to the user.
+- Measured 2026-12-31: 5 to 14 % on near pieces with rock, in the ground as the game has it, so the condition is met there. The layer stays off until
+  the same table is run on the finished code and the user has seen pictures.
+- Open: mixed ground forced to "broken" took 19 to 27 %. Nothing is marked broken today; the bake may not start marking broken rock before that case is
+  measured under the line.
 
 ## Waterfalls: the look with separate streams (user, 2026-12-31, 14:21 CST, #6033)
 
@@ -2727,3 +2743,20 @@ The user saw the pictures and clips and answered seven questions.
   way I want it."
 - So the trial's look (distinct white streams over dark water) is the aim. The next round cures its close-up faults (flat hard-edged streams, the dotted
   line at the lip, the gap at the foot) without changing that character.
+
+## Death loss counts the total carried (Planner, revertible, 2026-12-31, #5638)
+
+- On normal, a death takes a tenth of everything carried of each resource kind, rounded down once on the total. How it is spread over cells or packs
+  does not matter, and closed packs count too; else a full closed pack would be a safe.
+- Taken from inventory cells first, then open packs, then closed ones. Merged before or together with the first pack recipe.
+
+## Text written by players gets a fallback font (Planner, revertible, 2026-12-31, #6706)
+
+- Chat, player names, map pins and other player-written text: a letter the built-in font lacks is drawn with DejaVu Sans, if its licence text allows
+  shipping it. Now Latin Extended-A, Greek and Cyrillic. Chinese, Japanese and Korean are a later issue; right-to-left and joined scripts are out.
+- A letter that is still missing shows an empty box, not "?". All other text stays as it is.
+
+## Plan hints fill only empty fields (Planner, revertible, 2026-12-31, #4124)
+
+- A hint for a building plan (model or fallback) fills only an empty roof, windows or decor. What the caller set always wins; building, era,
+  size, storeys and purpose never come from a hint. The seed comes from the site. Off by default.

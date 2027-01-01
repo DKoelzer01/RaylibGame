@@ -18,8 +18,8 @@ Several styles are in use; read the line before you set a value:
 - `EnvFlag("X")`: off when unset, "", "0", "false", "off" (e.g. `RAYLIBGAME_CPU_LOD`, `RAYLIBGAME_FLUID_LOCKSTEP`).
 - `EnvFlagOr("X", true)`: on unless set to an off value (`FLUID_COLUMNS`, `RAYLIBGAME_FLUID_PRESSURE`).
 - `!(getenv("X") && getenv("X")[0] == '0')`: on unless the value starts with `0`; "off" does **not** turn it off
-  (`RAYLIBGAME_WATER_SHUT`, most `RAYLIBGAME_RIVER_*`, `RAYLIBGAME_FRAMES` since F8a #2114).
-- `e && e[0] == '1'`: on only when the value starts with `1`; "true" does **not** turn it on (`RAYLIBGAME_AUDIO_V2`, audio.cpp:Audio_V2).
+  (`RAYLIBGAME_WATER_SHUT`, most `RAYLIBGAME_RIVER_*`, `RAYLIBGAME_FRAMES` since F8a #2114, `RAYLIBGAME_AUDIO_V2`).
+- `e && e[0] == '1'`: on only when the value starts with `1`; "true" does **not** turn it on (`RAYLIBGAME_MUSIC_SOON`, music.cpp).
 - `getenv(...) && atoi(...) == 0` turns it off (`RAYLIBGAME_FLUID_LEVEL`, `RAYLIBGAME_FLUID_GROUPS`): "off" or an empty value also turns it off.
 
 Also: some names have no `RAYLIBGAME_` prefix (`FLUID_COLUMNS`, `FLUID_NOADVECT`; `FLUID_CPU` is gone with the GPU sim, #4907); a typo runs the default

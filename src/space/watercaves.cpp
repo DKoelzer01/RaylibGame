@@ -275,7 +275,7 @@ void WaterCaves_Reset() {
 }
 
 void WaterCaves_Update(Scene& world, float dt) {
-    if (!Audio_V2()) return;
+    if (!Audio_Active()) return;
     Planetoid* p = player.nearest;
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     if (!pf) return;

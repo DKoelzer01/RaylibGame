@@ -31,7 +31,7 @@ void Telescope_Update(Scene& world, bool inputEnabled, bool usable) {
     const bool rmbScope = Hotbar_Selected() >= 0 && Hotbar_Slot(Hotbar_Selected()) == "telescope" && (PlayerInput_Frame().pressed >> (int)Act::Secondary & 1u) && !Interact_RmbConsumed(); // (#1716: an aimed chest or machine takes the click; the frame input also carries scripted presses)
     if (inputEnabled && (PlayerInput_BindingPressed(Act::Telescope) || rmbScope)) {
         Telescope_SetActive(world, !telescope.active);
-        Audio_Play(Sfx::Build, 0.25f, telescope.active ? 1.6f : 1.3f);
+        Audio_Play(Sfx::Telescope, 0.25f, telescope.active ? 1.6f : 1.3f);
     }
     if (!telescope.active) return;
     if (inputEnabled) {
