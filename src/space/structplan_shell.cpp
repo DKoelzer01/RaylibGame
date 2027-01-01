@@ -1,6 +1,7 @@
 // v2 shell builder (#3244 E7): walls once per shared line, plinth, module shells, windows, doors with trim.
 // Deterministic: integer maths only, no rand().
 #include "structplan.h"
+#include "support.h" // Support_FindUnsupported (#3728)
 #include "voxel.h" // Int3
 
 #include <algorithm>
@@ -721,6 +722,34 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     return ok;
 }
 
+std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built) {
+    if (built.parts.empty()) return {};
+    // Expand to one single-cell Cube per footprint cell: Support_FindUnsupported indexes pieces by
+    // cell, which overruns for multi-cell parts. A part is unsupported only when every cell is.
+    std::vector<Part> cells;
+    std::vector<int> cellOwner;
+    int groundY = 1 << 30;
+    for (int i = 0; i < (int)built.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(built.parts[i], fp);
+        for (const auto& c : fp) {
+            groundY = std::min(groundY, c.first.y);
+            cells.push_back(Part{ PartType::Cube, c.first, 0, built.parts[i].material });
+            cellOwner.push_back(i);
+        }
+    }
+    if (cells.empty()) return {};
+    const std::vector<int> badCells = Support_FindUnsupported(cells, groundY);
+    std::vector<char> cellBad(cells.size(), 0), supported(built.parts.size(), 0);
+    for (int j : badCells) cellBad[j] = 1;
+    for (int j = 0; j < (int)cellOwner.size(); ++j)
+        if (!cellBad[j]) supported[cellOwner[j]] = 1; // a part with any supported cell is supported
+    std::vector<int> out;
+    for (int i = 0; i < (int)built.parts.size(); ++i)
+        if (!supported[i]) out.push_back(i);
+    return out;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -767,6 +796,48 @@ TEST(StructShell, Skeleton) {
         }
     }
 }
+TEST(StructShell, UnsupportedOverhangInBuilt) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    SpBuilt overhang;
+    overhang.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, oak }, Part{ PartType::Cube, { 0, 1, 0 }, 0, oak } };
+    for (int x = 1; x <= 11; ++x) overhang.parts.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, oak });
+    EXPECT_EQ(StructPlan_UnsupportedParts(overhang), (std::vector<int>{ 12 })); // x = 1..10 hold, the 11th falls
+    SpBuilt supported = overhang;
+    supported.parts.pop_back();
+    EXPECT_TRUE(StructPlan_UnsupportedParts(supported).empty());
+}
+
+TEST(StructShell, GalleryStylesUnsupportedCounts) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            SiteBrief brief;
+            brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
+            SpBuilt out; std::vector<SpIssue> issues;
+            if (!StructPlan_BuildV2(brief, 3u, out, issues)) continue;
+            const std::vector<int> bad = StructPlan_UnsupportedParts(out);
+            int groundY = 1 << 30;
+            for (const Part& p : out.parts) { std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(p, fp); for (const auto& c : fp) groundY = std::min(groundY, c.first.y); }
+            int atGround = 0, multiCell = 0;
+            std::map<int, int> byType;
+            for (int i : bad) {
+                byType[(int)out.parts[i].type]++;
+                std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(out.parts[i], fp);
+                if ((int)fp.size() > 1) ++multiCell;
+                for (const auto& c : fp) if (c.first.y == groundY) ++atGround;
+            }
+            printf("support %s %s unsupported %zu of %zu parts atGround %d multiCell %d types", kindName, culture.c_str(), bad.size(), out.parts.size(), atGround, multiCell);
+            for (const auto& kv : byType) printf(" %d:%d", kv.first, kv.second);
+            printf("\n");
+            EXPECT_LE(bad.size(), out.parts.size());
+        }
+    }
+}
+
 TEST(StructShell, BuildV2AllKinds) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;

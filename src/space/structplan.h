@@ -114,6 +114,9 @@ int StructPlan_DoorsV2(const StructPlan& p, const SpMass& m, const SpLayout& L, 
 bool StructPlan_BuildShellV2(const StructPlan& p, const SpMass& m, const SpLayout& L, const std::vector<SpDoor>& doors, SpBuilt& out, const SiteBrief* brief = nullptr);
 // (#3244 E15) The whole v2 chain from a brief: rule text -> parse -> massing -> layout -> doors -> shell with roofs.
 bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std::vector<SpIssue>& issues);
+// (#3728) Diagnostic only: indices into built.parts with no support, per resources/data/support.txt
+// (load it first with Support_LoadTable). Ground is the lowest footprint cell of the building.
+std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built);
 
 // Building generator styles (#3244 E2 C4-C6); loaded by structstyle.cpp.
 struct SpPalette { std::string plinth, wall, trim, floor, roof, glass, accent; }; // build-material item names
