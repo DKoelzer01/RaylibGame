@@ -1462,6 +1462,17 @@ TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
     EXPECT_TRUE(Conduit_EndAtPort(belt, pts[1], pts[0], w)) << "the belt end docks";
     EXPECT_TRUE(Conduit_EndAtPort(tube, pts[1], pts[0], w)) << "#1695: a floor-level tube end docks like a belt end";
 }
+TEST(Conduit, TubeEndDocksOneSlotAboveTheFloorLayer) { // (#5387) a raised tube end (y = cell.y*8 + 1) docks; a belt at that height does not
+    ConduitPortDef def; def.face = 3; def.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt w; w.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); w.face = 3; w.kind = ConduitPortKind::ItemIn;
+    ConduitRun tube; tube.id = 1; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
+    tube.points = { { 10, 1, 4 }, { 40, 1, 4 } };
+    ConduitRun belt = tube; belt.kind = ConduitKind::Belt; belt.size = kBeltWidth;
+    EXPECT_TRUE(Conduit_EndAtPort(tube, tube.points[1], tube.points[0], w)) << "the tube end one slot above the floor layer docks";
+    EXPECT_FALSE(Conduit_EndAtPort(belt, tube.points[1], tube.points[0], w)) << "a belt only docks at floor level";
+    tube.points = { { 10, 2, 4 }, { 40, 2, 4 } };
+    EXPECT_FALSE(Conduit_EndAtPort(tube, tube.points[1], tube.points[0], w)) << "two slots up is past the port";
+}
 TEST(Conduit, ATubeRunsFilterIsATrailingFieldOnItsSaveLine) { // (#1695)
     std::vector<ConduitRun> back;
     std::string why;

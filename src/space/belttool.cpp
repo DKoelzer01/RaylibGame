@@ -863,6 +863,22 @@ TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubePlaceRaisesFloorDragOneSlotAboveTheFloorLayer) { // (#5387) BeltTool_Place raises a floor-layer tube by 1 slot; a belt stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    for (const CInt3& p : t.plot.belts[0].points) EXPECT_EQ(p.y, 1) << "a floor-dragged tube sits one slot above the floor layer";
+    buildTool.variant = 0;
+    ConduitRun belt; belt.points = { { 0, 0, 40 }, { 40, 0, 40 } };
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, belt, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 2u);
+    for (const CInt3& p : t.plot.belts[1].points) EXPECT_EQ(p.y, 0) << "a belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) Tube mode plans a tube run for the drag ghost; belt mode still plans a belt run.
 TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
@@ -883,6 +899,22 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubeGhostPlansOneSlotAboveTheFloorLayer) { // (#5387) the drag ghost plans a floor-layer tube one slot up; a belt ghost stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 56 }, { 40, 0, 56 }, true);
+    EXPECT_EQ(BeltTool_Planned().kind, ConduitKind::Tube);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 1) << "the ghost tube sits one slot above the floor layer";
+    EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
+    buildTool.variant = 0;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 40 }, { 40, 0, 40 }, true);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 0) << "the ghost belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) The HUD's mode word.
 TEST(BeltTool, ModeLabelSaysTubeOnlyInTubeMode) {
     EXPECT_EQ(std::string(BeltTool_ModeLabel(true)), "TUBE");
