@@ -1951,14 +1951,10 @@ namespace {
         }
         return locals;
     }
-    // (#3794) Only a plot with a glyph crusher or an anchor stone can use grid mana; other plots are never topped up.
-    static bool LeyGrid_PlotUsesMana(const Plot& plot) {
-        for (const Part& part : plot.parts) if (part.type == PartType::GlyphCrusher || part.type == PartType::AnchorStone) return true;
-        return false;
-    }
     // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
     // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
     std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    std::map<uint64_t, uint32_t> leyAnchorsSent; // body id -> anchor count last reported to the factory (#3794)
     void SendLeyGridChanges(Scene& world) {
         (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
         for (Planetoid* b : Planetoid::All()) {
@@ -1970,23 +1966,16 @@ namespace {
             if (changed) {
                 leyGridSeen[b->id] = locals;
                 const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+                if (s.anchorCount != leyAnchorsSent[b->id]) { // (#3794) queued, no simMutex per frame; only when the count changes
+                    leyAnchorsSent[b->id] = s.anchorCount;
+                }
                 bool anyJoined = false;
                 for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
                 if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
             }
-            // (#3794) Fill one tick per scan from the anchors in reach, then top each glyph/anchor plot up by only the
-            // amount just filled, on top of what the factory still holds: the factory deducts per completed job, so
-            // pushing the host stock itself would restore spent mana on the next scan.
-            const uint32_t before = LeyGridMana_Stock(b->id);
-            const uint32_t stock = LeyGridMana_FillFromLocals(b->id, *f, locals, 1);
-            const uint32_t delta = stock > before ? stock - before : 0;
-            if (delta > 0 || changed) {
-                const uint32_t anchors = LeyGrid_Get(b->id).anchorCount;
-                if (b->plots) for (const auto& plot : b->plots->plots)
-                    if (LeyGrid_PlotUsesMana(*plot)) Factory::SetLeyGrid(b->id, plot->id, Factory::LeyGridMana(b->id, plot->id) + delta, anchors);
-            }
         }
     }
+    void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
     // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
     // since the last tick scan. The SyncDone site sends these to that connection only.
     std::vector<MsgLeyGrid> LeyGrid_SnapshotMessages() {
@@ -5564,16 +5553,6 @@ TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     EXPECT_EQ(locals[1].x, 0.25f);
     EXPECT_EQ(locals[1].y, 0.25f);
     EXPECT_EQ(locals[1].z, 0.25f);
-}
-TEST(HostServer, LeyGridPlotUsesManaOnlyForGlyphOrAnchor) {
-    Plot p;
-    p.parts.push_back(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 });
-    EXPECT_FALSE(LeyGrid_PlotUsesMana(p));
-    p.parts.push_back(Part{ PartType::GlyphCrusher, { 1, 0, 0 }, 0, 0 });
-    EXPECT_TRUE(LeyGrid_PlotUsesMana(p));
-    Plot q;
-    q.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
-    EXPECT_TRUE(LeyGrid_PlotUsesMana(q));
 }
 TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
     leyGridSeen.clear();

@@ -134,38 +134,7 @@ LeyGridState LeyGrid_Get(uint64_t body) {
     const auto it = store.find(body);
     return it != store.end() ? it->second : LeyGridState{};
 }
-namespace {
-    std::unordered_map<uint64_t, uint32_t>& LeyGridMana_Store() { static std::unordered_map<uint64_t, uint32_t> stock; return stock; }
-    constexpr uint32_t kLeyManaCap = 100000; // GUESS: a body's grid-mana stock cap
-}
-void LeyGrid_Clear() { LeyGrid_Store().clear(); LeyGridMana_Store().clear(); }
-uint32_t LeyGridMana_Stock(uint64_t body) {
-    const auto it = LeyGridMana_Store().find(body);
-    return it != LeyGridMana_Store().end() ? it->second : 0;
-}
-uint32_t LeyGridMana_Fill(uint64_t body, const std::vector<LeyAnchor>& anchors, uint32_t ticks) {
-    uint32_t total = LeyGridMana_Stock(body);
-    for (const LeyAnchor& a : anchors) {
-        const int permille = LeyGrid_Permille(a.strength);
-        if (permille <= 0) continue;
-        total += std::max(1u, (uint32_t)permille / 10u) * ticks;
-    }
-    total = std::min(total, kLeyManaCap);
-    LeyGridMana_Store()[body] = total;
-    return total;
-}
-uint32_t LeyGridMana_FillFromLocals(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals, uint32_t ticks) {
-    std::vector<LeyAnchor> anchors;
-    for (const Vector3& local : stoneLocals) { LeyAnchor a; if (LeyGrid_AnchorFromLocal(field, local, a)) anchors.push_back(a); }
-    return LeyGridMana_Fill(body, anchors, ticks);
-}
-bool LeyGridMana_TrySpend(uint64_t body, uint32_t cost) {
-    auto& stock = LeyGridMana_Store();
-    auto it = stock.find(body);
-    if (it == stock.end() || it->second < cost) return false;
-    it->second -= cost;
-    return true;
-}
+void LeyGrid_Clear() { LeyGrid_Store().clear(); }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -382,32 +351,6 @@ TEST(LeyGrid, ClearResetsStoredState) {
     EXPECT_EQ(LeyGrid_Get(13).anchorCount, 0u);
 }
 
-TEST(LeyGridMana, FillScalesWithStrengthAndTicks) {
-    LeyGrid_Clear();
-    const std::vector<LeyAnchor> strong{ LeyAnchor{ 1, { 1.0f, 0.0f, 0.0f }, 0, 1.0f } };
-    const std::vector<LeyAnchor> weak{ LeyAnchor{ 2, { 1.0f, 0.0f, 0.0f }, 0, 0.5f } };
-    EXPECT_EQ(LeyGridMana_Fill(21, strong, 1), 100u); // permille 1000 / 10
-    EXPECT_EQ(LeyGridMana_Fill(22, weak, 1), 50u);
-    EXPECT_EQ(LeyGridMana_Fill(22, weak, 2), 150u);
-    EXPECT_EQ(LeyGridMana_Fill(23, {}, 10), 0u); // no anchors: nothing fills
-    EXPECT_EQ(LeyGridMana_Fill(24, { LeyAnchor{ 3, { 1.0f, 0.0f, 0.0f }, 0, 0.0f } }, 10), 0u);
-}
-TEST(LeyGridMana, TrySpendDeductsOnlyWhenCovered) {
-    LeyGrid_Clear();
-    LeyGridMana_Fill(31, { LeyAnchor{ 1, { 1.0f, 0.0f, 0.0f }, 0, 1.0f } }, 1); // 100
-    EXPECT_FALSE(LeyGridMana_TrySpend(31, 101));
-    EXPECT_EQ(LeyGridMana_Stock(31), 100u);
-    EXPECT_TRUE(LeyGridMana_TrySpend(31, 100));
-    EXPECT_EQ(LeyGridMana_Stock(31), 0u);
-    EXPECT_FALSE(LeyGridMana_TrySpend(32, 1)); // never filled
-}
-TEST(LeyGridMana, FillCapsAndClearResets) {
-    LeyGrid_Clear();
-    const std::vector<LeyAnchor> strong{ LeyAnchor{ 1, { 1.0f, 0.0f, 0.0f }, 0, 1.0f } };
-    EXPECT_EQ(LeyGridMana_Fill(41, strong, 100000), 100000u);
-    LeyGrid_Clear();
-    EXPECT_EQ(LeyGridMana_Stock(41), 0u);
-}
 TEST(LeyGrid, PermilleRoundsAndClamps) {
     EXPECT_EQ(LeyGrid_Permille(0.25f), 250);
     EXPECT_EQ(LeyGrid_Permille(1.0f), 1000);
