@@ -513,21 +513,6 @@ namespace {
         return std::filesystem::file_size(path, ec) > (1u << 20) && !ec;
     }
 
-    // Numbered variants of one entry: name_1, name_2, ... in the same extensions AudioFindAsset probes, in order.
-    void AudioFindVariants(const std::string& dir, const char* name, std::vector<std::string>& paths) {
-        static const char* kExt[] = { ".wav", ".ogg", ".flac", ".mp3" };
-        paths.clear();
-        std::error_code ec;
-        for (int i = 1;; ++i) {
-            bool found = false;
-            for (const char* e : kExt) {
-                const std::filesystem::path p = std::filesystem::path(dir) / (std::string(name) + "_" + std::to_string(i) + e);
-                if (std::filesystem::is_regular_file(p, ec)) { paths.push_back(p.generic_string()); found = true; break; }
-            }
-            if (!found) break;
-        }
-    }
-
     // Pick the next variant for a one-shot: own xorshift32 state only, never the game RNG, no lock, no allocation.
     // Avoids repeating lastVariant when there is more than one variant to choose from.
     int PickVariant(SoundDef& d) {
@@ -543,22 +528,42 @@ namespace {
         return pick;
     }
 
+    // The variant pool for one entry: the base PCM first (when given), then name_1, name_2, ... from
+    // AudioFindVariants (audiomixer.cpp). Returns false, leaving both outputs untouched, when no numbered
+    // file loads, so a name without numbered files keeps its single base sound.
+    bool LoadVariantPool(const std::string& dir, const char* name, const std::vector<float>* basePcm,
+                         std::vector<std::vector<float>>& variants, std::vector<float>& variantSeconds) {
+        std::vector<std::string> paths;
+        AudioFindVariants(dir, name, paths);
+        std::vector<std::vector<float>> numbered;
+        for (const std::string& p : paths) {
+            std::vector<float> pcm;
+            if (!LoadPcmFile(p, pcm)) continue; // skip a file that fails to load, keep the rest
+            numbered.push_back(std::move(pcm));
+        }
+        if (numbered.empty()) return false;
+        if (basePcm && !basePcm->empty()) {
+            variants.push_back(*basePcm);
+            variantSeconds.push_back((float)basePcm->size() / kRate);
+        }
+        for (std::vector<float>& pcm : numbered) {
+            variantSeconds.push_back((float)pcm.size() / kRate);
+            variants.push_back(std::move(pcm));
+        }
+        return true;
+    }
+
     // The asset slot for one entry: a file replaces the procedural sound (or makes a sound that has none).
     void LoadFromFile(SoundDef& d, bool allowStream) {
         const std::string path = AudioFindAsset("resources/audio", d.name.c_str());
         if (path.empty()) {
-            // No base file: numbered variants alone still make the sound exist (from variants[0]).
-            std::vector<std::string> paths;
-            AudioFindVariants("resources/audio", d.name.c_str(), paths);
-            for (const std::string& p : paths) {
-                std::vector<float> pcm;
-                if (!LoadPcmFile(p, pcm)) continue; // skip a file that fails to load, keep the rest
-                d.variantSeconds.push_back((float)pcm.size() / kRate);
-                d.variants.push_back(std::move(pcm));
+            // No base file: the numbered variants join any procedural base in the pool; with no base at
+            // all they alone make the sound exist (d.pcm falls back to variants[0]).
+            if (!LoadVariantPool("resources/audio", d.name.c_str(), d.pcm.empty() ? nullptr : &d.pcm, d.variants, d.variantSeconds)) return;
+            if (d.pcm.empty()) {
+                d.pcm = d.variants[0];
+                d.seconds = d.variantSeconds[0];
             }
-            if (d.variants.empty()) return;
-            d.pcm = d.variants[0];
-            d.seconds = d.variantSeconds[0];
             d.fromFile = true;
             return;
         }
@@ -575,14 +580,7 @@ namespace {
             d.pcm = std::move(pcm);
             d.seconds = (float)d.pcm.size() / kRate;
             // Numbered variants belong to PCM one-shots only, never to a stream.
-            std::vector<std::string> paths;
-            AudioFindVariants("resources/audio", d.name.c_str(), paths);
-            for (const std::string& p : paths) {
-                std::vector<float> v;
-                if (!LoadPcmFile(p, v)) continue; // skip a file that fails to load, keep the rest
-                d.variantSeconds.push_back((float)v.size() / kRate);
-                d.variants.push_back(std::move(v));
-            }
+            LoadVariantPool("resources/audio", d.name.c_str(), &d.pcm, d.variants, d.variantSeconds);
         }
         d.fromFile = true;
         LOG_INFO("Audio", "asset slot: %s is '%s'%s\n", path.c_str(), d.name.c_str(), d.stream ? " (streamed)" : "");
