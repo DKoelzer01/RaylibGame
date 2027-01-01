@@ -9,7 +9,8 @@
 // RAYLIBGAME_ROCK3D_SITE=made|made-bend: a made-up valley of a site's size, to try the run itself; it says nothing about the sites.
 // RAYLIBGAME_ROCK3D_WALL=1: with the wall step (page, sections 8 and 9), else set 1. ground: b, and how much steep ground there is, no wear.
 // section, with RAYLIBGAME_ROCK3D_METRE and _BANK=left|right: the wall step on the bricks round ONE section (6 m of river either way, one
-// bank), beside rock3d_wall.py's section mode; not the site.
+// bank), beside rock3d_wall.py's section mode; not the site. counts: the river page's counts (terrain-a3-river.md): where its rule would open,
+// and its new lines read on the state of set 1 with the wall step (RAYLIBGAME_ROCK3D_WALL=1), whose brick hash is printed.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
@@ -17,7 +18,7 @@
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
-#include "rock3d_wall.h"
+#include "rock3d_counts.h"
 
 namespace {
 
@@ -233,6 +234,7 @@ TEST(Rock3d, Site) {
     }
     if (rv.foot >= 0) printf("R3 %s: lip %.2f foot %.2f drop %.2f m; attack whole to %.2f, none from %.2f over the foot; foot at place %d\n", site->name, (rv.footLevel + rv.drop) / 1000.0, rv.footLevel / 1000.0, rv.drop / 1000.0, rv.drop / 4000.0, rv.drop / 2000.0, rv.foot - rv.first);
     if (mode == "b") return;
+    if (mode == "counts") { OpenBanks(gr, rv, site->name); }
     if (mode == "ground") {
         for (int past : { 0, s.runout }) { const Steep g = SteepGround(gr, rv, s, rv.first - past, rv.last + past); printf("R3 %s steep ground beside %d m of river: %.0f m2 worked, ends %.1f m from the middle line at most; %.0f m2 left out, it begins past 40 m (%.1f to %.1f m)\n", site->name, rv.last - rv.first + 2 * past, g.kept, g.end, g.left, g.left ? g.nearest : 0, g.furthest); }
         return;
@@ -244,6 +246,12 @@ TEST(Rock3d, Site) {
     for (int k = std::max(0, rv.first - s.runout); k <= std::min((int)rv.line.size() - 1, rv.last + s.runout); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
     auto low = [](int64_t v) { return stack::FloorDiv(v / CELL, 8) * 8; };
     const Rect all{ low(x0 - 72000), low(y0 - 72000), low(x1 + 76000), low(y1 + 76000) };
+    if (mode == "counts") {
+        const Built state = Build(gr, rv, s, all, s.rounds);
+        printf("R3 %s state: bricks %016llx\n", site->name, (unsigned long long)Hash(Bytes(state.bricks)));
+        NewLines(gr, rv, s, all, state, site->name);
+        return;
+    }
 
     const struct { const char* what; int threads, tile, shift; bool back; } ways[] = { { "one tile, 8 threads", 8, 0, 0, false }, { "64 m, 1 thread", 1, 128, 0, false }, { "64 m, 8 threads, backwards", 8, 128, 0, true }, { "48 m by 16, 8 threads", 8, 96, 32, false }, { "48 m by 16, 1 thread, backwards", 1, 96, 32, true } };
     auto bytes = [&](uint64_t h) { for (const auto& w : ways) { const uint64_t k = Hash(Bytes(Build(gr, rv, s, all, s.rounds, w.threads, w.tile, w.shift, w.back).bricks)); printf("R3 %s bytes: %s %016llx %s\n", site->name, w.what, (unsigned long long)k, k == h ? "same" : "DIFFERENT"); EXPECT_EQ(k, h); } };
