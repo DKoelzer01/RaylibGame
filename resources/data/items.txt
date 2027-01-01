@@ -250,6 +250,7 @@ thermal_regulator  | Thermal regulator  |  tool | 230,120,90  | Suit module: ste
 cooling_vest       | Cooling vest       |  tool | 150,200,220 | Suit module: a vest of coolant lines. Stands the heat of the middle band (250-500 m down).
 ore_scanner        | Ore scanner        |  tool | 255,190,110 | Suit module: shows the nearest ore within 64 m.
 gas_sensor         | Gas sensor         |  tool | 170,220,120 | Suit module: warns of cave gas from 15 m, and where it is.
+gas_filter_module  | Gas filter module  |  tool | 170,220,120 | Suit module: gas no longer drains your oxygen faster; you still need oxygen.
 servo_legs         | Servo legs         |  tool | 150,150,170 | Suit module: +20% walk speed, safer landings.
 grip_boots         | Grip boots         |  tool | 110,90,70   | Suit module: walk up steeper ground.
 food_pouch         | Food pouch         |  tool | 160,120,80  | Suit module: hunger 25% slower.
