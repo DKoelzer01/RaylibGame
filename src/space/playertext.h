@@ -14,4 +14,6 @@ std::vector<Cell> Layout(const char* text, int fontSize, const Font* primary, co
 int Measure(const char* text, int fontSize, const Font* primary, const Font* fallback);
 std::string Truncate(const char* text, int maxWidth, int fontSize, const Font* primary, const Font* fallback);
 std::vector<std::string> Wrap(const char* text, int maxWidth, int fontSize, const Font* primary, const Font* fallback);
+void Draw(const char* text, int x, int y, int fontSize, Color color, const Font* primary, const Font* fallback);
+const Font* Fallback(); // loads once; nullptr when headless or the file is missing
 }

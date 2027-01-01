@@ -1,4 +1,5 @@
 #include "playertext.h"
+#include "headless.h"
 #include <cstring>
 
 namespace PlayerText {
@@ -96,7 +97,36 @@ std::vector<std::string> Wrap(const char* text, int maxWidth, int fontSize, cons
     if (!current.empty()) lines.push_back(current);
     return lines;
 }
+
+void Draw(const char* text, int x, int y, int fontSize, Color color, const Font* primary, const Font* fallback) {
+    const Font* fonts[2] = { primary, fallback };
+    for (const Cell& c : Layout(text, fontSize, primary, fallback)) {
+        if (c.font >= 0) DrawTextCodepoint(*fonts[c.font], c.codepoint, Vector2{ (float)(x + c.x), (float)y }, (float)fontSize, color);
+        else DrawRectangleLines(x + c.x, y, c.advance, fontSize, color); // empty box, never "?"
+    }
 }
+
+const Font* Fallback() {
+    static Font* cached = nullptr;
+    static bool tried = false;
+    if (tried) return cached;
+    tried = true;
+    if (Headless()) return nullptr; // the headless server never loads it
+    const char* path = "resources/fonts/playertext.ttf";
+    if (!FileExists(path)) {
+        TraceLog(LOG_WARNING, "playertext: fallback font %s not found; using built-in font only", path);
+        return nullptr;
+    }
+    int codepoints[] = { 0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x04FF }; // Latin Ext-A, Greek, Cyrillic
+    Font font = LoadFontEx(path, 32, codepoints, 6);
+    if (!font.texture.id) {
+        TraceLog(LOG_WARNING, "playertext: fallback font %s failed to load; using built-in font only", path);
+        return nullptr;
+    }
+    cached = new Font(font);
+    return cached;
+}
+} // namespace PlayerText
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
@@ -148,5 +178,8 @@ TEST(PlayerText, WrapUsesSameMeasure) {
     const auto lines = PlayerText::Wrap("AA BB", 35, 10, &primary, &fallback); // "AA BB" is 45 px
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0], "AA"); EXPECT_EQ(lines[1], "BB");
+}
+TEST(PlayerText, FallbackMissingReturnsNull) {
+    EXPECT_EQ(PlayerText::Fallback(), nullptr); // resources/fonts/playertext.ttf is not on staging yet
 }
 #endif
