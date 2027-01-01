@@ -9703,5 +9703,33 @@ TEST(S0Sites, RoofPuddleClosedRoomSurvivesSaveAndLoad) {
     check(b, "loaded");
 }
 
+TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    std::vector<swe::ColumnRock> filled;
+    for (const auto& [i, j] : kRoom) filled.push_back({ i, j, { { 0, 10 * kM } } });
+    s.setColumns(swe::RockOf::Ground, filled);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 400; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 } // namespace
 #endif
