@@ -110,6 +110,8 @@ int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
+bool Skills_TreePending(const std::string& skill); // true only for the known skills whose perk tree has not arrived yet (arcane, engineering); the single list the level-up text and the tree-coverage test share
+std::string Skills_LevelUpText(const std::string& skill, int level); // "Name level: a point to spend (Skills)", or just "Name level" when Skills_TreePending
 
 // Perks. CanBuy explains why not ("" when it can).
 std::string Skills_CanBuy(const SkillState& s, const std::string& perk);

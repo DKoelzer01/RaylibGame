@@ -328,6 +328,16 @@ int Skills_PointsSpent(const SkillState& s, const std::string& skill) {
 
 int Skills_PointsFree(const SkillState& s, const std::string& skill) { return std::max(0, Skills_Level(s, skill) - Skills_PointsSpent(s, skill)); }
 
+bool Skills_TreePending(const std::string& skill) { // (#3675) arcane's tree comes with #2407; (#3361) engineering's tree is a later slice. Explicit, not "no perks": a skill that lost its tree by mistake must still fail the coverage test.
+    return skill == "arcane" || skill == "engineering";
+}
+
+std::string Skills_LevelUpText(const std::string& skill, int level) {
+    const std::string name = Skills_Find(skill) ? Skills_Find(skill)->name : skill;
+    return Skills_TreePending(skill) ? name + " " + std::to_string(level)
+        : name + " " + std::to_string(level) + ": a point to spend (Skills)";
+}
+
 std::string Skills_CanBuy(const SkillState& s, const std::string& perk) {
     const PerkDef* p = Skills_FindPerk(perk);
     if (!p) return "No such perk";
@@ -891,7 +901,16 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SynergyDef& y : Skills_Synergies()) // (#3362)
         for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        if (s.id != "arcane" && s.id != "engineering") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#3675) arcane's tree comes with #2407; (#3361) engineering's tree is a later slice
+        if (!withTree.count(s.id)) EXPECT_TRUE(Skills_TreePending(s.id)) << s.id << " has no perks and is not a known tree-pending skill";
+}
+
+TEST(SkillsData, LevelUpTextOmitsPointForTreelessSkills) {
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    EXPECT_EQ(Skills_LevelUpText("engineering", 5), "Engineering 5");
+    EXPECT_EQ(Skills_LevelUpText("arcane", 3), "Arcane 3");
+    EXPECT_EQ(Skills_LevelUpText("excavation", 5), "Excavation 5: a point to spend (Skills)");
+    EXPECT_TRUE(Skills_TreePending("engineering"));
+    EXPECT_FALSE(Skills_TreePending("excavation"));
 }
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
