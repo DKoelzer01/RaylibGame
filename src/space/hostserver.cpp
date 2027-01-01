@@ -463,7 +463,7 @@ namespace {
                     const std::string offHand = r.inventory.offHand().id;
                     const bool rmbBlocks = Host_BlocksWith(m.held, HeldItem(session)) && Combat_IsShield(offHand);
                     Combat_BlockStepFor(r.survival, r.skills, offHand, rmbBlocks, in.down(Act::Secondary), SimDt(), false); // (#3433) no status bar on the host
-                    r.player.statusSpeed = Combat1_On() ? Status_SpeedFactor(r.survival.status) : 1.0f; // (#4021) chilled, frozen: as Combat_Step
+                    r.player.statusSpeed = Combat_WalkSpeedFactor(r.survival); // (#5840) chilled, frozen and staggered: as Combat_Step
                     Combat_MoveStepFor(r.survival, r.player, r.skills, offHand, SimDt(), in);
                 }
                 if (!m.aboard) EndRide(r);
@@ -5668,6 +5668,29 @@ TEST(HostDefence, RemoteStaggerEndsAndPoiseRecovers) {
     EXPECT_LT(r.survival.poise.value, r.survival.poise.max);
     pass(10);
     EXPECT_FLOAT_EQ(r.survival.poise.value, r.survival.poise.max);
+    remotes.erase(id);
+}
+
+// (#5840) A staggered remote walks at the stagger slow on the host, as the local path does.
+TEST(HostDefence, RemoteStaggerSlowsHostWalk) {
+    ASSERT_TRUE(Combat1_On());
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5841u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    auto walk = [&] {
+        MsgInput m; m.held = 1ull << (int)Act::Forward; m.tick = (uint32_t)SimTick();
+        r.inputs.push_back(m);
+        r.tick = SimTick() - 1;
+        StepRemotes(world);
+    };
+    walk();
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    walk(); // one tick: the stagger is still on
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, PoiseTune::kPlayerStaggerSlow);
     remotes.erase(id);
 }
 
