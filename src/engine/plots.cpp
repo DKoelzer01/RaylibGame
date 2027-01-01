@@ -108,6 +108,8 @@ constexpr const char* kPartSaveNames[] = {
     "RockTug", // (#1279) appended
     "AnchorStone", // (#6727) appended
     "StorageController", "StorageDrive", "StorageInterface", "StorageTerminal", // (#3815) appended
+    "GlyphCrusher", // (#3794) appended
+    "GlyphMover", // (#3794) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -203,6 +205,8 @@ const char* PartName(PartType t) {
         case PartType::LvLab: return "LV lab"; case PartType::MvLab: return "MV lab"; case PartType::HvLab: return "HV lab"; // (#1193)
         case PartType::ResearchTable: return "research table"; case PartType::ManaSiphon: return "mana siphon"; case PartType::ManaDynamo: return "mana dynamo"; // (#1252)
         case PartType::AnchorStone: return "anchor stone"; // (#6727)
+        case PartType::GlyphCrusher: return "glyph crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph mover"; // (#3794)
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
@@ -350,6 +354,8 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
         case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
+        case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph_mover"; // (#3794)
         default: return nullptr;
     }
 }
@@ -560,6 +566,8 @@ static Color PartColor(PartType t) {
         case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return { 210, 210, 200, 255 }; // (#1193) a white research lab
         case PartType::ResearchTable: return { 150, 110, 70, 255 }; case PartType::ManaSiphon: return { 120, 100, 190, 255 }; case PartType::ManaDynamo: return { 90, 90, 140, 255 }; // (#1252) wood, violet, dark steel
         case PartType::AnchorStone: return { 130, 130, 135, 255 }; // (#6727) stone grey
+        case PartType::GlyphCrusher: return { 110, 90, 170, 255 }; // (#3794) violet
+        case PartType::GlyphMover: return { 150, 120, 200, 255 }; // (#3794) violet
         case PartType::Distillery: return { 160, 120, 80, 255 }; case PartType::EssenceTank: return { 170, 190, 200, 255 }; case PartType::Cauldron: return { 60, 60, 66, 255 }; // (#1254) copper, glass, iron
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
@@ -790,6 +798,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
         case PartType::SteamTurbine: case PartType::Alternator: // (#5966)
+        case PartType::GlyphCrusher: case PartType::GlyphMover: // (#3794)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -3821,8 +3830,9 @@ TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
     EXPECT_EQ((int)PartType::AnchorStone + 1, (int)PartType::StorageController); // (#3815)
-    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 32);
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 34);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
@@ -3830,7 +3840,7 @@ TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::StorageDrive, (int)PartType::StorageController + 1);
     EXPECT_EQ((int)PartType::StorageInterface, (int)PartType::StorageDrive + 1);
     EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::StorageInterface + 1);
-    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
     const struct { PartType t; const char* save; const char* name; } rows[] = {
         { PartType::StorageController, "StorageController", "storage controller" },
         { PartType::StorageDrive, "StorageDrive", "storage drive" },
@@ -4043,6 +4053,119 @@ TEST(AnchorStone, PartAndSaveName) {
     EXPECT_FALSE(IsMachine(PartType::AnchorStone));
 }
 
+TEST(GlyphCrusher, PartAndData) { // (#3794)
+    EXPECT_EQ((int)PartType::GlyphCrusher, (int)PartType::StorageTerminal + 1);
+    EXPECT_STREQ(PartSaveName(PartType::GlyphCrusher), "GlyphCrusher");
+    EXPECT_EQ(PartFromSaveName("GlyphCrusher"), PartType::GlyphCrusher);
+    EXPECT_STREQ(PartName(PartType::GlyphCrusher), "glyph crusher");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_EQ(PartS0Water(PartType::GlyphCrusher), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphCrusher));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int crushers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_crusher") continue;
+        ++crushers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(crushers, 0) << "glyph_crusher recipe hidden until the crusher does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_crusher") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_crusher row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_crusher") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
+TEST(GlyphMover, PartAndData) { // (#3794)
+    EXPECT_STREQ(PartSaveName(PartType::GlyphMover), "GlyphMover");
+    EXPECT_EQ(PartFromSaveName("GlyphMover"), PartType::GlyphMover);
+    EXPECT_STREQ(PartName(PartType::GlyphMover), "glyph mover");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphMover), "glyph_mover");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphMover), "glyph_mover");
+    EXPECT_EQ(PartS0Water(PartType::GlyphMover), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphMover));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int movers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_mover") continue;
+        ++movers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(movers, 0) << "glyph_mover recipe hidden until the mover does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_mover") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_mover row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_mover") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
 // ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
 #include "fuzz_util.h"
 TEST(FuzzSaves, PlotSetLoad) {
@@ -4140,7 +4263,8 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
-    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -4188,7 +4312,8 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
-    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
