@@ -1157,6 +1157,8 @@ RocketTelemetry Rocket_Telemetry(Scene& world) {
     return t;
 }
 
+static bool MapShowsBody(const Planetoid& o) { return !o.vehicle || Station_Is(o); } // stations are vehicle bodies but belong on the map
+
 // The orbit map (M): the orbit in its own plane around the dominant body, drawn from its elements.
 static void DrawOrbitMap(Scene& world) {
     FlightState& fs = Flight();
@@ -1208,7 +1210,7 @@ static void DrawOrbitMap(Scene& world) {
     // Other bodies that fit on the map (the moon), projected onto the orbit plane.
     for (auto& obj : world.objects) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
-        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if (!o || o == b || !MapShowsBody(*o) || o->ringRock >= 0) continue;
         const DVec3 d = o->worldPos - b->worldPos;
         const Vector2 sp = toScreen(dot(d, P), dot(d, Q));
         if (fabs(sp.x - cx) > panel * 1.2f || fabs(sp.y - cy) > panel * 1.2f) continue;
@@ -1308,6 +1310,8 @@ static void DrawOrbitMap(Scene& world) {
             }
             info += TextFormat("   TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str());
         }
+    } else if (target) { // a station target: no Hohmann arc, but name it
+        info += TextFormat("   -> %s", target->name.c_str());
     }
     DrawText(info.c_str(), 20, GetScreenHeight() - 70, 20, RAYWHITE);
 }
@@ -1824,6 +1828,13 @@ TEST(RocketFlights, KeyChangeKeepsTheRecordAndItsReference) {
     EXPECT_EQ(Flight().landings, 3);
     EXPECT_EQ(flights.size(), 1u);
     Rocket_Reset();
+}
+
+TEST(MapShowsBody, VehiclesHiddenStationsShown) {
+    Planetoid body("maptest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    EXPECT_TRUE(MapShowsBody(body));
+    body.vehicle = true;
+    EXPECT_FALSE(MapShowsBody(body)); // a plain vehicle is not a station
 }
 
 TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)
