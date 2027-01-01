@@ -431,40 +431,6 @@ void Trader_LinesSetForTests(const TraderLineSet& set) {
     gTraderLinesLoaded = true;
 }
 
-// A written reply for the decided result: one picked line plus code's price sentence, in the 3-line form.
-// "" when no line fits the case, so the caller falls through to the model.
-static std::string Trader_WrittenReply(const TraderRecord& trader, const TraderTalkResult& r,
-                                       const std::string& playerLine, Trader_Conversation* conv,
-                                       const TraderLineSet& set, uint32_t random) {
-    (void)playerLine;
-    std::string caseName;
-    if (r.action == "offer" || r.action == "accept" || r.action == "counter")
-        caseName = r.traderBuys ? "offer_buy" : "offer_sell";
-    else if (r.action == "refuse")
-        caseName = r.traderBuys ? "refuse_buy" : "refuse_sell";
-    else
-        caseName = "talk";
-    const int last = conv ? (conv->lineLast.count(caseName) ? conv->lineLast[caseName] : -1) : -1;
-    const int pick = TraderLines_Pick(set, caseName, random, last);
-    if (pick < 0) return "";
-    if (conv) conv->lineLast[caseName] = pick;
-    std::string code;
-    if (!r.prices.empty()) {
-        for (const auto& p : r.prices) code += (code.empty() ? "" : "|") + Trader_PriceSentence(p.first, p.second);
-    } else if (r.action == "offer" || r.action == "accept" || r.action == "counter") {
-        code = Trader_PriceSentence(r.good, r.price);
-    } else if (r.action == "refuse") {
-        const TraderStockEntry* e = trader.Find(r.good);
-        code = r.traderBuys ? "I do not buy that." : (e && !e->wanted ? "I have none of that left." : "I do not sell that.");
-    }
-    std::string speech = set.byCase.at(caseName)[static_cast<size_t>(pick)];
-    if (!code.empty()) speech += "|" + code;
-    std::string deal = "-";
-    if (r.action == "offer" || r.action == "accept" || r.action == "counter")
-        deal = std::string(r.traderBuys ? "buy " : "sell ") + r.good + " " + std::to_string(r.count) + " " + std::to_string(r.price);
-    return (r.action == "talk" ? std::string("chat") : r.action) + " flat\n" + speech + "\n" + deal + "\n";
-}
-
 void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world) {
     if (!Trader_LlmEnabled() || !Llm_PrepareWanted()) return;  // off: conv is left alone
     TraderTalkResult result;
