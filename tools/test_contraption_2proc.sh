@@ -25,7 +25,8 @@ ok=1
 show_logs() {
     for log in host bob carol; do
         echo "--- $log.log"
-        grep -E "contraption|refus|joined|synced|disconnect" "$tmp/$log.log" 2>/dev/null | grep -v "budget: contraption" | awk '/contraption: (host|client) body/ { n++; if (n % 100 != 1 && !/landed 1/) next } { print }' | head -60
+        grep -E "contraption|refus|joined|synced|disconnect" "$tmp/$log.log" 2>/dev/null | grep -v "budget: contraption" | awk '/contraption: (host|client) body/ { n++; if (n % 100 != 1 && !/landed 1/) next } { print }' | head -40
+        echo "(last lines)"; grep -v "budget: " "$tmp/$log.log" 2>/dev/null | tail -8
     done
 }
 "$exe" --host "$tmp/host.sav" --seed 42 --bench 900 --port "$port" --test-contraption > "$tmp/host.log" 2>&1 &
@@ -90,7 +91,8 @@ tail -n +"$((carol_start_line + 1))" "$tmp/host.log" | grep -q "contraption: hos
 # (3) Bob sent a removal and it was refused; the drives are still at their indices on the host.
 grep -q "contraption: client removal sent" "$tmp/bob.log" || { echo "bob: no removal sent line"; ok=0; }
 grep -q "contraption: client removal sent" "$tmp/carol.log" && { echo "carol: removal sent (must observe only)"; ok=0; }
-grep -q "contraption: client removal refused" "$tmp/bob.log" || { echo "bob: no removal-refused line"; ok=0; }
+# why 4 = NetPartRefusal::Blocked (the drive holds a load); 1 would be out of reach.
+grep -q "contraption: client removal refused 1 why 4$" "$tmp/bob.log" || { echo "bob: the removal was not refused as blocked (why 4)"; ok=0; }
 grep -q "contraption: host final plot [0-9]* piston 0 bearing 3" "$tmp/host.log" || { echo "host: no final line with piston 0 and bearing 3"; ok=0; }
 # (4) Each client's final part list (index, type) is the host's.
 parts() { sed -n "s/^contraption: $2 part \([0-9]*\) type \([0-9]*\).*/\1 \2/p" "$1" 2>/dev/null; }
@@ -104,10 +106,10 @@ done
 for log in host bob carol; do
     grep -q "contraption: dropped" "$tmp/$log.log" && { echo "$log: contraption dropped"; ok=0; }
 done
-for log in host carol; do
-    grep -qi "refus" "$tmp/$log.log" && { echo "$log: unexpected refusal"; ok=0; }
+# No other refusal or unread message (the transport's own counters of refused sends at shutdown are not ones).
+for log in host bob carol; do
+    grep -Ei "refus|unknown message|unread" "$tmp/$log.log" | grep -Ev "0 refused sends|the transport refused a |refused sends so far|contraption: client removal refused|host: part request [0-9]+ refused: something is in the way" && { echo "$log: unexpected refusal (above)"; ok=0; }
 done
-grep -i "refus" "$tmp/bob.log" 2>/dev/null | grep -vq "contraption: client removal refused" && { echo "bob: refusal other than removal-refused"; ok=0; }
 
 [ $ok = 1 ] || show_logs
 echo "=== test_contraption_2proc: $([ $ok = 1 ] && echo PASS || echo FAIL) (${SECONDS} s; logs in $tmp)"

@@ -14094,22 +14094,22 @@ int main(int argc, char** argv)
                     if (!plot && !skipLogged) { printf("contraption: host skip: plotFor returned no plot\n"); skipLogged = true; }
                     if (plot) {
                         // Direct place calls are not broadcast, so each placed part is broadcast explicitly (first part sends NewPlot).
-                        const int pistonIdx = plot->place({ PartType::Piston, { 0, 2, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
+                        const int pistonIdx = plot->place({ PartType::Piston, { 0, 4, 0 }, (uint8_t)RotationPlot_OrientFor({ 1, 0, 0 }), 0 });
                         if (pistonIdx < 0) printf("contraption: host place failed piston\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[pistonIdx], pistonIdx == 0);
-                        const int kiln1 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 1, 2, 0 }, 0));
+                        const int kiln1 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 1, 4, 0 }, 0));
                         if (kiln1 < 0) printf("contraption: host place failed kiln\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln1], kiln1 == 0);
-                        const int chest1 = plot->place(RotationPlot_PartAt(PartType::Chest, { 3, 2, 0 }, 0));
+                        const int chest1 = plot->place(RotationPlot_PartAt(PartType::Chest, { 3, 4, 0 }, 0));
                         if (chest1 < 0) printf("contraption: host place failed chest\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest1], chest1 == 0);
-                        const int bearingIdx = plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 5, 0 }, RotationPlot_OrientFor({ 0, 1, 0 }))) /* turned footprint: by cell */;
+                        const int bearingIdx = plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 8, 0 }, RotationPlot_OrientFor({ 0, 1, 0 }))) /* turned footprint: by cell */;
                         if (bearingIdx < 0) printf("contraption: host place failed bearing\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[bearingIdx], bearingIdx == 0);
-                        const int kiln2 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 0, 6, 0 }, 0));
+                        const int kiln2 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 0, 9, 0 }, 0));
                         if (kiln2 < 0) printf("contraption: host place failed kiln\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[kiln2], kiln2 == 0);
-                        const int chest2 = plot->place(RotationPlot_PartAt(PartType::Chest, { 2, 6, 0 }, 0));
+                        const int chest2 = plot->place(RotationPlot_PartAt(PartType::Chest, { 2, 9, 0 }, 0));
                         if (chest2 < 0) printf("contraption: host place failed chest\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest2], chest2 == 0);
                         if (chest1 >= 0) Factory::Insert(body->id, plot->id, chest1, "iron_ingot", 40);
@@ -14138,6 +14138,13 @@ int main(int argc, char** argv)
             } else if (!placed && (!body || !body->field) && !skipLogged) {
                 printf("contraption: host skip: no body or PlanetField\n"); skipLogged = true;
             }
+            // bob (session 1) is put behind the piston, within reach of both drives: his removal must be refused for the load, not for distance.
+            static bool bobMoved = false;
+            if (placed && !bobMoved && Host_SyncsDone() >= 1 && body && body->plots) for (auto& pl : body->plots->plots) if (pl->id == finalPlot) {
+                const Vector3 at = pl->toBody({ -2.0f, 0.5f, -2.0f });
+                printf("contraption: host moved bob to the drives %d\n", (int)Host_TeleportPlayer(world, 1, body->netId, { at.x, at.y, at.z }, false));
+                bobMoved = true;
+            }
             if (placed) {
                 contraptionPistonWay = Host_SyncsDone() < 1 ? 0 : (secondSync < 0 ? 1 : -1);
                 contraptionBearingMilli = Host_SyncsDone() < 1 || bearingStop ? 0 : 750;
@@ -14148,8 +14155,8 @@ int main(int argc, char** argv)
                     if (it == lastSeen.end() || it->second != std::array<int, 3>{ c.state, c.progress, moved }) {
                         const bool landed = c.state == kContraptionIdle && it != lastSeen.end() && it->second[2];
                         if (landed) landedSeen[key] = true;
-                        printf("contraption: host body %llu plot %u anchor %d state %d progress %d landed %d\n",
-                               (unsigned long long)c.netId, c.plotId, c.anchor, c.state, c.progress, (int)landed);
+                        printf("contraption: host body %llu plot %u anchor %d state %d progress %d landed %d (%s)\n",
+                               (unsigned long long)c.netId, c.plotId, c.anchor, c.state, c.progress, (int)landed, c.said ? c.said : "");
                         lastSeen[key] = { c.state, c.progress, moved };
                     }
                 }
