@@ -506,3 +506,75 @@ Code: `src/engine/stack/rock3d_ribs.py` (new; the two old scripts only gain an e
 The factor is the same at every cut; at 3 m both rules need 1.6 passes. **The wear loop's share of the whole time is unknown:** no old log has it.
 
 **Not shown:** the fringe (line 3 can't see it), ground off the grid, edges along the river. **New for the design:** the starting tops must be kept for the shade, memory section 15 did not count (the chute is at 496 of 500 MB).
+
+## 16. Scree: where the ribs we saw are, and the smallest cure (01-01; reading and half a page)
+The Planner's order (board 17711). No trial run, no bake code, nothing built for memory. **[M]** measured, **[R]** read in code, **[E]** worked out, **[I]** inferred. Scripts: `tmp/a3i/`.
+
+### Where the ribs are
+**Scree is next to nothing in what one sees: at most 0.4 % of the bare surface in the four pictures read.** The ribs in the gorge are on dry-worn bare rock, those in the bend on river-worn rock.
+
+Read from the second round's bricks (with change 4 still in). The pictures were worked out again from the bricks, every 8th pixel. Gorge and bend use the logged cameras. The eye of gorge side-right is not in a log and was fitted to the picture. "Agrees" = same class (sky, water, green, bare) as the picture itself.
+
+| Share of the bare surface on the site [M] | River-worn | Dry-worn | Scree | Bare before, not worn | Distance, middle of the two worn kinds | Agrees |
+|---|---|---|---|---|---|---|
+| Gorge, near | 44.5 % | 51.9 % | **0.3 %** | 3.2 % | 29 and 32 m | 98 % |
+| Gorge, side-right | 52.6 % | 45.2 % | **0.2 %** | 2.0 % | 28 and 26 m | 93 % |
+| Bend, near | 91.8 % | 0.9 % | **0** | 7.3 % | 29 m | 99 % |
+| Chute, near | 17.1 % | 0 | **0.4 %** | 82.4 % | 22 m | 92 % |
+
+| Whole site, over the water [M] | River-worn | Dry-worn | Scree |
+|---|---|---|---|
+| Gorge, true area (of it under a roof) | 1,904 m2 (930) | 1,086 m2 (126) | 229 m2 (0) |
+| Gorge, ripple | 0.12 m | **0.12 m** (seen near 0.11, side-right 0.14) | 0.06 m |
+| Bend, true area (under a roof) | 1,289 m2 (238) | 1 m2 | 0 |
+| Bend, ripple | 0.13 m | - | - |
+| Chute, true area (under a roof) | 48 m2 (21) | 0 | 1 m2 |
+| Chute, ripple | too small to read | - | too small to read |
+
+- **The gorge's scree is 7 % of its worn surface, but out of sight:** nearly all lies on the right bank at metres 100 to 120, about 15 m over flood level and 36 m from the middle line.
+- **How it was split:** scree is marked in the bricks. The rest is split by height, up to flood level = river, above = dry. The bricks don't say what wore a place: under flood level dry wear may have worked first, and above it rock may have broken off.
+- **Ripple** = root mean square off a plane through the same kind of surface within 4 m, tops only; steps of 0.8 m or more left out. So it is not section 13's figure. Roofs and the walls under them have none. The river-worn figures are weak: they still hold edges of the cut (bend 0.19 m in the part seen). Scree's is read on 387 of 663 columns.
+- **Not read:** the 50 m, along and side-left pictures. In the chute's picture much bare rock lies past the site, where no bricks were kept; it isn't counted.
+
+**Small in sight does not mean harmless.** In 2D the scree was gone at the end too, and its ribs stayed in the rock. In the gorge as it is I find no such mark: dry-worn ground of 0.7 to 0.8, where scree can stop, ripples by 0.13 m, ground of 0.8 to 0.9 by 0.12 to 0.14 m. There the 0.5 m levels hide it. **Under the new rule it could come out:** 77 % of the gorge's dry-worn ground is no steeper than 0.95, and up to about there whole cells can hold each other up [E, next part].
+
+### How much comes from gathering into whole cells
+**The regular flight of ribs at 0.75: nearly all of it. On banks close to 0.70: only part.**
+- **Why it stops** [M, the 2D case already run, worked again unchanged to look inside]: scree goes on while the way down over 2 m is steeper than 0.70. At 0.75 that leaves **0.1 m** to spare. A whole cell is 0.5 m thick, so one lying cell stops the next one 2 m up, and so on to the top. In rounds 2 and 4, at all four places, **all but one or two of the 20 to 22 resting cells** lie only because of the scree below them. The first one stops 1 to 3 m above the flood line; I did not trace why.
+- **With true fill heights the chain dies** [E]: each stop can be at most 0.1 m thinner than the one below it, so after about five stops (10 m) nothing lies. At 0.71 it takes 25 stops (50 m), at 0.70 it never ends.
+- **Against it, an old result** (old page, section 8): scree in tenths of a cell on the true slope was tried on the all-shale bank of 0.70 to 0.79. Unevenness fell from 0.27 to 0.16 m (0.09 without scree), **and steps 2 m apart stayed**. Scree's own part went from about 0.25 to 0.13 m [E]: half. The rock was still whole cells there.
+
+### The smallest honest cure
+**The Planner's candidate: scree keeps its fill height.** The way down is read on rock top plus fill. Scree lays down only what brings that way to 0.70, and the rest goes on. Fill covers only its own height of the face behind. No new constant. The 2 m look-ahead stays, so near 0.70 steps may stay as well.
+
+Not proposed, but smaller: scree lies down only after the last dry round and shelters nothing before. Without scree the 2D slope was 0.000 m. The price is a changed rule: rock under a lying heap would wear as if bare.
+
+**Memory, chute.** Cells counted back from the code's own sizes: 528 x 824 columns, 165 levels, **71,786,880 cells**. That gives 424,630,272 bytes = 405.0 MB, which is what the run printed (gorge 298.5 against 297, bend 185.7 against 185). The process peak adds 91 MB.
+
+| Starting tops + fill | More | Peak (line 500) |
+|---|---|---|
+| 2 bytes each on every cell | 273.8 MB | 770: no |
+| 1 byte each on every cell | 136.9 MB | 633: no |
+| Starting tops 1 byte on every cell, fill only where scree lies | 68.5 MB | 565: no |
+| **The same, and `deep` and the starting tops freed before `store()`** | 68.5 MB while wearing | **about 455: fits** [E] |
+
+- **What gives: nothing in precision, only the order.** `store()` takes 136.9 MB for `move` while `deep` (42.3 MB) still stands, though it only counts `deep`'s size [R]. Freed first, the peak is 496 - 42 = 454 MB in `store()` and about 428 while wearing, starting tops included. That the peak is in `store()` is inferred.
+- **Fill** goes into the list of scree cells the code already keeps: about 16 bytes per lying cell, 1 MB for the 60,862 cells of section 13's slope. What is too thin to lay waits per column: 2 bytes, 0.8 MB.
+- **Starting tops** are needed for the river's rounds only; for the dry rounds they follow from the ground's height. The present top stays in the 7 free bits of `lost`, in steps of 4 mm; the 2D test used whole mm.
+- If it still does not fit: starting tops only for cells at the surface, 4 bytes each, at most 1.7 MB where a column has one surface. Fewer bits or a smaller window are not needed.
+
+### The one further 2D test (proposal, the Planner decides; not run)
+Same section as line 2: made valley, shale, 0.75, wall step alone, 8 rounds, the four places, same window. Only change: fill heights as above, in mm.
+
+| | Line |
+|---|---|
+| 0 The test sees the fault | whole cells in the same code give 84.1, 78.6, 83.8 and 78.6 mm again; if not, nothing is read |
+| **1 Ribs with scree at 0.75** | **0.03 m at most** at all four places, against the same section without scree |
+| 2 Nothing lost | rock taken = lying + waiting + carried off, to the mm; cells worked backwards: same bytes |
+| 3 Nothing else moved | no scree: same bytes as the last test; upright wall without scree: as today |
+
+- **Printed beside it, no line:** slopes 0.71, 0.80 and 0.90; the lowest 10 m apart from the rest; columns with scree and the thickest fill after each round.
+- **Expectation** [E]: about 0.025 m at 0.75, all of it in the lowest 10 m. That is close to the line, so it can miss. At 0.71 I expect ribs.
+- **Once, no tuning. Line 1 missed:** ribs are a named fault and the user is asked. **Met:** it holds for 0.75, not for banks at 0.70 to 0.72, and 3D stays unshown.
+
+**Still open, not cured: the frayed upper edge.** Line 3 of the last test says nothing about it (today's rule passes too), and this test does not look at it either.
