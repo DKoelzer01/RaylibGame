@@ -445,6 +445,19 @@ void EndsReport(const PlanetField& f, const std::vector<Pick>& picks) {
             if (ia[i] >= 0) ++headsInLake;
         }
     }
+    // what the "sink" pieces are: the flood's outlets are the sea (ground <= 0) and the polar ice shelves (|y| > 0.86, ground < 3 m)
+    int polar = 0, shore = 0, inland = 0;
+    float highest = -1e9f;
+    for (int i = 0; i < N; ++i) {
+        if (down[i] >= 0 || classify(i) != Sink) continue;
+        const Vector3 d = Vector3Normalize(links[i].b);
+        const float e = f.elevation(d, 0.0f);
+        highest = std::max(highest, e);
+        if (std::fabs(d.y) > 0.86f) ++polar;
+        else if (e < 3.0f) ++shore;
+        else ++inland;
+    }
+    printf("ENDS: sinks: polar (|y| > 0.86) %d, else ground under 3 m %d, else higher %d; highest ground at any %.2f m\n", polar, shore, inland, highest);
     int fed = 0, noOut = 0, noOutIn = 0;
     for (int l = 0; l < net->lakeCount(); ++l) {
         fed += in[l] > 0;
@@ -775,6 +788,36 @@ void Diag(ScenarioCtx& sc) {
                        "sourced %+.1f m3, err %lld um\n", what, cols, cols ? sum / cols : 0.0, cols ? hi : 0.0, cols ? lo : 0.0, v0, v,
                        (b.total - a.total) * 1e-6, (b.l.sourced - a.l.sourced) * 1e-6, (long long)b.err);
             };
+            // surface over the same columns in every snapshot: the generator's lake water (no river)
+            std::vector<size_t> gl;
+            double genLevel = 0.0;
+            for (int y = 0; y < kN; ++y)
+                for (int x = 0; x < kN; ++x) {
+                    float level = 0.0f, outside = 0.0f;
+                    const s0sites::Column& g = c.gen(kMid - kHalf + x, kMid - kHalf + y);
+                    if (g.depthUm <= kWet || g.flow != s0sites::Flow::None ||
+                        !f.rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside) || outside >= RiverNetwork::kLakeMargin) continue;
+                    gl.push_back((size_t)y * kN + x);
+                    genLevel += (double)(snaps[0].floorM - f.radius) + (g.bedUm + g.depthUm) * 1e-6;
+                }
+            if (!gl.empty()) {
+                const auto at = [&](const char* what, const Snap& s) {
+                    double sum = 0.0, v = 0.0;
+                    int wet = 0;
+                    for (const size_t q : gl) {
+                        v += s.c[q].um * 1e-6;
+                        if (s.c[q].um <= kWet) continue;
+                        sum += SurfM(c, s, q);
+                        ++wet;
+                    }
+                    printf("FEEDLAKE level %s: generated %.4f m over %zu cols; now %.4f m over %d wet, water %.1f m3\n", what, genLevel / gl.size(),
+                           gl.size(), wet ? sum / wet : 0.0, wet, v);
+                };
+                at("unfed t=0", snaps.front());
+                for (size_t k = 1; k < snaps.size(); ++k) at(("unfed t=" + std::to_string(snaps[k].tick)).c_str(), snaps[k]);
+                at("fed t=0", fed0);
+                at("fed t=4800", fed);
+            }
             lakeRise("unfed", snaps.front(), snaps.back());
             lakeRise("fed", fed0, fed);
             sc.check("feedlake diagnostic printed", true);
