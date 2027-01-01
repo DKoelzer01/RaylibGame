@@ -92,6 +92,12 @@ void SettlerSched_StepNeeds(SettlerSched& s, double hour, double dt) {
     s.duty = Schedule_Duty(hour, s.hunger, s.fatigue);
 }
 
+int BedSlotFor(const Settler& s) { // rank among same-body settlers by netId: 0 for the lowest, counting only lower netIds on the same body
+    int slot = 0;
+    for (const Settler& o : Settlers()) if (o.body == s.body && o.netId < s.netId) ++slot;
+    return slot;
+}
+
 // advance every settler on `body` - Settlers() with .body == body.name: drift, duty refresh, throttled A* walking to the duty's goal, idle wandering. Host-run only
 void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simTime, double dt, long long frameNo) {
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -120,9 +126,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
         sc.pathAge += (float)dt;
         sc.planWait -= (float)dt;
 
-        int bedSlot = -1; // Sleep only: rank among this body's settlers by netId (counting only lower netIds), so beds are distinct and stable
-        if (sc.duty == Duty::Sleep)
-            for (const Settler& o : Settlers()) if (o.body == body.name && o.netId < s.netId) ++bedSlot;
+        const int bedSlot = sc.duty == Duty::Sleep ? BedSlotFor(s) : -1; // Sleep only: rank among this body's settlers, so beds are distinct and stable
         const Vector3 goal = Schedule_Goal(sc.duty, goals, from, bedSlot);
         const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
 
@@ -338,6 +342,23 @@ TEST(SettlerSched, SettlersTakeDistinctBeds) {
     // No beds: stays where it is, whatever the slot.
     SettlerGoals none;
     EXPECT_EQ(Schedule_Goal(Duty::Sleep, none, {7,0,0}, 1).x, 7.0f);
+}
+
+TEST(SettlerSched, BedSlotIsRankAmongSameBodySettlers) {
+    Settlers().clear();
+    Settler a; a.netId = 30; a.body = "rankbody"; Settlers().push_back(a);
+    Settler b; b.netId = 10; b.body = "rankbody"; Settlers().push_back(b);
+    Settler c; c.netId = 20; c.body = "rankbody"; Settlers().push_back(c);
+    Settler d; d.netId = 5; d.body = "otherbody"; Settlers().push_back(d); // lower netId, different body: must not shift the ranks
+    EXPECT_EQ(BedSlotFor(Settlers()[1]), 0); // lowest netId on the body gets slot 0, not -1
+    EXPECT_EQ(BedSlotFor(Settlers()[2]), 1);
+    EXPECT_EQ(BedSlotFor(Settlers()[0]), 2);
+    EXPECT_EQ(BedSlotFor(Settlers()[3]), 0);
+    SettlerGoals g; g.bed = { {0,0,0}, {10,0,0}, {20,0,0} };
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, BedSlotFor(Settlers()[1])), {0,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, BedSlotFor(Settlers()[2])), {10,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, BedSlotFor(Settlers()[0])), {20,0,0}), 1e-3f);
+    Settlers().clear();
 }
 
 TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
