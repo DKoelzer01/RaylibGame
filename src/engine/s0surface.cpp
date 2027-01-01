@@ -208,16 +208,10 @@ void AddCellars(Mesh& m, const s0snap::Snapshot& s, const std::vector<std::pair<
 
 Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, const std::vector<uint8_t>* only,
            const std::vector<fallstrands::Sheet>* sheets, int originX, int originY) {
-    bool dump = gDumpShaftValues;
     const int nx = s.nx, ny = s.ny;
-    if (dump) { // (#6471) Build runs every rebuild: print each distinct shaft snapshot once, at most 3 in all.
-        static std::set<std::string> seen; static int shown = 0;
-        std::string key = std::to_string(nx) + "x" + std::to_string(ny);
-        char buf[80];
-        for (const s0snap::Column& c : s.col) { std::snprintf(buf, sizeof buf, " %.3f/%.3f/%.3f", (double)c.bedM, (double)c.surfM, (double)c.depthM); key += buf; }
-        for (const int64_t g : groundUm) { std::snprintf(buf, sizeof buf, " %lld", (long long)g); key += buf; }
-        if (seen.count(key) || shown >= 3) dump = false; else { seen.insert(key); ++shown; }
-    }
+    const int ci = gDumpShaftI, cj = gDumpShaftJ;
+    bool dump = gDumpShaftGrab && ci >= 0 && cj >= 0 && ci < nx && cj < ny;
+    const auto inFoot = [&](int i, int j) { return std::abs(i - ci) <= 2 && std::abs(j - cj) <= 2; }; // the 3x3 m shaft plus one column of margin; 1 m columns
     Mesh out;
     out.drawn.assign((size_t)nx * ny, 0);
     out.ground.resize((size_t)nx * ny);
@@ -666,32 +660,19 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             soft[q] = sunk && part[q] > 0;
         }
     if (dump) {
-        // (#6471) Print-only: drawn wet columns against a shaft wall, before the bend block moves any corner.
+        // (#6471) Print-only: footprint columns only, before the bend block moves any corner.
         const char* const side[4] = { "SW", "SE", "NW", "NE" };
+        std::printf("shaft dump grab origin=%d %d centre=%d %d nx=%d ny=%d cellM=%.3f\n", originX, originY, ci, cj, nx, ny, (double)s.cellM);
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
+                if (!inFoot(i, j)) continue;
                 const size_t q = (size_t)j * nx + i;
-                if (!out.drawn[q] || !(part[q] > 0) || !Wet(s.col[q])) continue;
-                bool wall = false;
-                for (int m = 0; m < 4; ++m) {
-                    const int a = i + di[m], b = j + dj[m];
-                    if (inside(a, b) && out.ground[(size_t)b * nx + a] - level[q] > 2.0f) wall = true;
-                }
-                if (!wall) continue;
-                std::printf("shaft dump column %d %d\n", i, j);
-                const auto row = [&](const char* name, size_t o) {
-                    const s0snap::Column& c = s.col[o];
-                    std::printf("  %s ground=%.3f bedM=%.3f surfM=%.3f depthM=%.3f wet=%d walled=%d part=%.3f level=%.3f%s\n",
-                                name, (double)out.ground[o], (double)c.bedM, (double)c.surfM, (double)c.depthM,
-                                (int)Wet(c), (int)lips[o], (double)part[o], (double)level[o],
-                                !Wet(c) && out.ground[o] - level[q] > 2.0f ? " DRY-WALL" : "");
-                };
-                row("self", q);
-                const char* const who[4] = { "W", "E", "S", "N" };
-                for (int m = 0; m < 4; ++m) {
-                    const int a = i + di[m], b = j + dj[m];
-                    if (inside(a, b)) row(who[m], (size_t)b * nx + a);
-                }
+                const s0snap::Column& c = s.col[q];
+                std::printf("shaft dump column %d %d ground=%.3f bedM=%.3f surfM=%.3f depthM=%.3f drawn=%d wet=%d walled=%d part=%.3f level=%.3f groundUm=%lld soft=%d\n",
+                            i, j, (double)out.ground[q], (double)c.bedM, (double)c.surfM, (double)c.depthM,
+                            (int)out.drawn[q], (int)Wet(c), (int)lips[q], (double)part[q], (double)level[q],
+                            groundUm.empty() ? (long long)-1 : (long long)groundUm[q], (int)soft[q]);
+                if (!out.drawn[q]) continue;
                 float lo = corner[q * 4].z;
                 for (int k = 1; k < 4; ++k) lo = std::min(lo, corner[q * 4 + k].z);
                 for (int k = 0; k < 4; ++k) {
@@ -737,17 +718,12 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
         }
     }
     if (dump) {
-        // Print-only: drawn wet columns against a shaft wall, the bend's effect on each corner.
+        // Print-only: footprint columns only, the bend's effect on each corner.
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
+                if (!inFoot(i, j)) continue;
                 const size_t q = (size_t)j * nx + i;
                 if (!out.drawn[q] || !(part[q] > 0) || !Wet(s.col[q])) continue;
-                bool wall = false;
-                for (int m = 0; m < 4; ++m) {
-                    const int a = i + di[m], b = j + dj[m];
-                    if (inside(a, b) && out.ground[(size_t)b * nx + a] - level[q] > 2.0f) wall = true;
-                }
-                if (!wall) continue;
                 bool any = false;
                 for (int k = 0; k < 4; ++k)
                     if (cornerBeforeBend[q * 4 + k].z != corner[q * 4 + k].z) any = true;
@@ -1054,22 +1030,30 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             out.tiles.push_back(t);
         }
     if (dump) {
-        // Print-only: dropped triangles, for drawn wet columns against a shaft wall.
+        // Print-only: dropped triangles, footprint columns only.
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
+                if (!inFoot(i, j)) continue;
                 const size_t q = (size_t)j * nx + i;
                 if (!out.drawn[q] || !(part[q] > 0) || !Wet(s.col[q]) || !(dumpDropped[q] > 0)) continue;
-                bool wall = false;
-                for (int m = 0; m < 4; ++m) {
-                    const int a = i + di[m], b = j + dj[m];
-                    if (inside(a, b) && out.ground[(size_t)b * nx + a] - level[q] > 2.0f) wall = true;
-                }
-                if (!wall) continue;
                 std::printf("shaft dump dropped %d %d %u\n", i, j, (unsigned)dumpDropped[q]);
             }
+        std::printf("shaft dump tris\n");
+        for (size_t v = 0; v + 2 < out.verts.size(); v += 3) {
+            const Vertex& a = out.verts[v];
+            const Vertex& b = out.verts[v + 1];
+            const Vertex& c = out.verts[v + 2];
+            const float cx = (a.x + b.x + c.x) / 3.0f, cy = (a.y + b.y + c.y) / 3.0f;
+            if (cx < (ci - 3) * s.cellM || cx >= (ci + 4) * s.cellM) continue;
+            if (cy < (cj - 3) * s.cellM || cy >= (cj + 4) * s.cellM) continue;
+            std::printf("shaft dump tri %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f\n",
+                        (double)a.x, (double)a.y, (double)a.z, (double)b.x, (double)b.y, (double)b.z,
+                        (double)c.x, (double)c.y, (double)c.z);
+        }
     }
     AddCellars(out, s, groundUm.empty() ? std::vector<std::pair<size_t, float>>{} : underRoof, only, originX, originY);
     for (const auto& [q, drawn] : underRoof) out.ground[q] = drawn;
+    if (dump) gDumpShaftGrab = false;
     return out;
 }
 
@@ -2220,6 +2204,28 @@ TEST(S0Surface, ShaftValuesDumpWidenedDoesNotChangeTheMesh) {
     s0surface::gDumpShaftValues = true;
     const s0surface::Mesh on = s0surface::Build(s, ground);
     s0surface::gDumpShaftValues = false;
+    ASSERT_EQ(on.verts.size(), off.verts.size());
+    for (size_t v = 0; v < off.verts.size(); ++v) {
+        EXPECT_FLOAT_EQ(on.verts[v].x, off.verts[v].x);
+        EXPECT_FLOAT_EQ(on.verts[v].y, off.verts[v].y);
+        EXPECT_FLOAT_EQ(on.verts[v].z, off.verts[v].z);
+    }
+}
+
+TEST(S0Surface, ShaftGrabDumpDoesNotChangeTheMesh) {
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 3.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    const std::vector<int64_t> ground(25, 1000000);
+    s0surface::gDumpShaftGrab = true;
+    s0surface::gDumpShaftI = 2;
+    s0surface::gDumpShaftJ = 2;
+    const s0surface::Mesh on = s0surface::Build(s, ground);
+    EXPECT_EQ(s0surface::gDumpShaftGrab, false);
+    s0surface::gDumpShaftGrab = false;
+    const s0surface::Mesh off = s0surface::Build(s, ground);
     ASSERT_EQ(on.verts.size(), off.verts.size());
     for (size_t v = 0; v < off.verts.size(); ++v) {
         EXPECT_FLOAT_EQ(on.verts[v].x, off.verts[v].x);

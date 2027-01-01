@@ -136,6 +136,8 @@ Falls WindowFalls();
 void EndFrame();
 inline bool gNoWindowTilesForTest = false; // a scenario's: the window's leave-out without its surface
 inline bool gDumpShaftValues = EnvFlag("RAYLIBGAME_SHAFT_VALUES"); // print-only diagnostic; Build prints while it is set, nothing else changes.
+inline bool gDumpShaftGrab = false; // one-shot: the next Build whose snapshot contains gDumpShaftI/gDumpShaftJ prints that footprint and clears it
+inline int gDumpShaftI = -1, gDumpShaftJ = -1; // local column of the shaft's centre in the snapshot, -1: none
 
 // Box metres to body-local (s0spot::Spot::At's inverse for the spot's).
 DVec3 Local(const Source& src, float bx, float by, float bz);
