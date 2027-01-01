@@ -581,6 +581,23 @@ namespace {
         DVec3 local;
         return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
     }
+    // (#3134) One listener's relay gate, shared by RelayVoice and its byte-count test: joined, not the speaker,
+    // on the speaker's body, within kNetVoiceRangeM once the body's scale is applied.
+    struct VoiceListener { bool joined; uint32_t session; uint64_t body; Vector3 at; double scale; };
+    bool VoiceRelayEligible(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth, const VoiceListener& l) {
+        return l.joined && l.session != v.from && l.body == fromBody &&
+               Vector3Distance(l.at, mouth) * (float)l.scale <= kNetVoiceRangeM;
+    }
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#3134) Bytes one frame costs the host for one speaker: the serialized frame times the eligible listeners.
+    size_t VoiceRelayFrameBytes(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth,
+                                const std::vector<VoiceListener>& listeners) {
+        NetWriter w; NetWrite(w, v);
+        size_t n = 0;
+        for (const VoiceListener& l : listeners) if (VoiceRelayEligible(v, fromBody, mouth, l)) ++n;
+        return n * w.bytes.size();
+    }
+#endif
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -591,7 +608,8 @@ namespace {
             if (!p.joined || p.session == v.from) continue;
             auto rit = remotes.find(p.session);
             uint64_t body = 0; Vector3 at{}; double s = 1.0;
-            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) ||
+                !VoiceRelayEligible(v, from, mouth, VoiceListener{ p.joined, p.session, body, at, s })) continue;
             Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
         }
     }
@@ -6858,4 +6876,30 @@ TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
     EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
 }
 #endif
+
+// (#3134) Relay byte count: 20 ms frames, 50/s, nominal 60-byte Opus frame (24 kbit/s).
+TEST(HostServer, VoiceRelayBytesForFourAndEightPlayersAndNothingBeyondFiftyMetres) {
+    const MsgVoiceChat frame{ 1, 1, kNetVoiceContinue, std::vector<uint8_t>(60, 7) };
+    NetWriter w; NetWrite(w, frame);
+    const size_t frameBytes = w.bytes.size(); // id + from + seq + talk + varu length + opus
+    EXPECT_EQ(frameBytes, 71u);
+    const auto perListenerPerSecond = [&](int players) {
+        std::vector<VoiceListener> all;
+        for (int i = 0; i < players; ++i) all.push_back(VoiceListener{ true, (uint32_t)(i + 1), 42, Vector3{ (float)(i * 7), 0, 0 }, 1.0 }); // 7 m apart: all 8 within 50 m
+        const size_t oneSpeaker = VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, all);
+        EXPECT_EQ(oneSpeaker, (size_t)(players - 1) * frameBytes) << "every other player in range gets the frame";
+        return (size_t)(players - 1) * frameBytes * 50; // 50 frames/s
+    };
+    const size_t four = perListenerPerSecond(4), eight = perListenerPerSecond(8);
+    printf("voice relay: 4 players = %zu bytes/listener/s, 8 players = %zu bytes/listener/s\n", four, eight);
+    EXPECT_EQ(four, 3u * 71u * 50u);
+    EXPECT_EQ(eight, 7u * 71u * 50u);
+    const auto only = [&](const VoiceListener& l) { return VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, { l }); };
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 51, 0, 0 }, 1.0 }), 0u) << "51 m: nothing";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 50, 0, 0 }, 1.0 }), frameBytes) << "50 m exactly: in range";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 30, 0, 0 }, 2.0 }), 0u) << "scale doubles the distance";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 43, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "another body";
+    EXPECT_EQ(only(VoiceListener{ false, 2, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "not joined";
+    EXPECT_EQ(only(VoiceListener{ true, 1, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "the speaker";
+}
 #endif
