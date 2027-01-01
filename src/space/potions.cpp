@@ -37,6 +37,7 @@ void Potion_Tick(PotionState& ps, float dt) {
     }
 }
 float Potion_Left(const PotionState& ps, int effect) { auto it = ps.left.find(effect); return it == ps.left.end() ? 0.0f : it->second; }
+bool Potion_WarningCrossed(float prev, float now, float threshold) { return prev > threshold && now <= threshold; }
 
 SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     SuitStats s = suit;
@@ -118,6 +119,13 @@ void Potion_Update(float dt) {
     static bool hooked = false;
     if (!hooked) { hooked = true; gTerrainStrokeScale = [] { return Potion_StrokeScale(local); }; }
     Potion_Tick(local, dt);
+    static float sealSeen = 0.0f; // last seen remaining time; a joined client's state is replaced by the server's
+    const float now = Potion_Left(local, (int)PotionEffect::VacuumSeal);
+    if (now > 0.0f) {
+        if (Potion_WarningCrossed(sealSeen, now, 15.0f)) GameUI_Toast("Seal draught ends in 15 s");
+        else if (Potion_WarningCrossed(sealSeen, now, 60.0f)) GameUI_Toast("Seal draught ends in 60 s");
+    }
+    sealSeen = now;
 }
 
 bool Potion_NightVision() { return Potion_Left(local, (int)PotionEffect::NightVision) > 0.0f; }
@@ -254,6 +262,18 @@ TEST(Potions, TheGasDraughtStopsTheFasterDrain) {
     Potion_Tick(ps, d.seconds + 1.0f);
     EXPECT_FALSE(Potion_Suit(ps, bare).gasFilter) << "worn off";
     EXPECT_FLOAT_EQ(Survival_GasDrain(false, co2, Potion_Suit(ps, bare), worn), 1.0f) << "the affix alone";
+}
+
+TEST(Potions, SealDraughtWarnsAtSixtyAndFifteen) {
+    EXPECT_TRUE(Potion_WarningCrossed(61.0f, 60.0f, 60.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(61.0f, 59.0f, 60.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(16.0f, 15.0f, 15.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(16.0f, 14.0f, 15.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(60.0f, 59.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(59.0f, 59.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(61.0f, 61.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(15.0f, 14.0f, 15.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(61.0f, 16.0f, 15.0f));
 }
 
 TEST(Potions, StateSavesAndLoads) {
