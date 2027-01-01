@@ -9,6 +9,9 @@
 #include <vector>
 
 std::string LanAddress_Pick(const std::vector<std::string>& addresses); // first usable LAN IPv4, else ""
+
+struct LanCandidate { std::string address; bool up = false; bool hasGateway = false; bool isVirtual = false; };
+std::string LanAddress_PickRanked(const std::vector<LanCandidate>& candidates); // best usable candidate, else ""
 std::string LanAddress_Best(); // this machine's LAN IPv4 ("" when none)
 
 #endif // LANADDRESS_H
