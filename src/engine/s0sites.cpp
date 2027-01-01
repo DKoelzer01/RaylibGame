@@ -9174,7 +9174,7 @@ TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
             JobSystem js(threads);
             Site s(LidCfg(), std::make_shared<FnSource>(LidLake()), &js);
             s.setColumns(swe::RockOf::Ground, slab); // before the first window
-            s.update(32, 32);
+            while (!s.window()) { s.update(32, 32); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
             ASSERT_NE(s.window(), nullptr);
             const int64_t total = s.totalUm(), want = top == 19 * kM ? 34900000 : 2 * kM;
             EXPECT_EQ(total, (int64_t)kLakeCols * 35900000);
@@ -9188,6 +9188,7 @@ TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
                 ASSERT_EQ(s.totalUm(), total) << "tick " << t;
                 ASSERT_EQ(s.massErrorUm(), 0) << "tick " << t;
             }
+            ASSERT_EQ(s.rebuilds(), 0) << "a rebuild's tick is not fixed";
             if (threads == 1) hash = s.window()->stateHash();
             else EXPECT_EQ(s.window()->stateHash(), hash);
         }
