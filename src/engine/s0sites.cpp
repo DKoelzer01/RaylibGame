@@ -5134,6 +5134,33 @@ TEST(S0Sites, NoOutletWithoutAnInflow) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6865) The river of River(x0, 512) with the generated sea where it ends, its surface the river's: it leaves the window by
+// no edge, and has its discharge all the same. One that ends short of the sea has none. From an edge, and from a head.
+std::function<Column(int, int)> SeaRiver(int x0, int x1, int seaBelow) {
+    return [=](int i, int j) {
+        if (i < seaBelow) return Ground(3000000, 1500000);
+        Column c = River(x0, x1)(i, j);
+        c.head = c.flow != Flow::None && i == x1 - 1 && j == 100;
+        return c;
+    };
+}
+TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
+    const int64_t q = s0sites::InflowMm3s(6000, 500000, 5000);
+    Config c = Small();
+    c.seaUm = 4500000;
+    struct Case { int x0, x1, sea; int64_t rate; };
+    for (const Case& k : { Case{ 100, 512, 100, q }, Case{ 100, 512, 80, 0 }, Case{ 100, 110, 100, q }, Case{ 100, 110, 80, 0 } }) {
+        SCOPED_TRACE(std::to_string(k.x1) + " " + std::to_string(k.sea));
+        Site s(c, std::make_shared<FnSource>(SeaRiver(k.x0, k.x1, k.sea)));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        EXPECT_EQ(s.sourceRateMm3s(), k.rate);
+        for (int t = 0; t < 400; ++t) s.tick();
+        EXPECT_EQ(s.ledger().sourced > 0, k.rate > 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
     Site s(Small(), std::make_shared<FnSource>(River(100, 512))); // enters the window and ends inside it
     s.update(100, 100);
