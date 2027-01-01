@@ -2052,8 +2052,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
-                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:ok1", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:decision:no1", "out": {"decision": False}}])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
@@ -2212,9 +2211,7 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("ok1", "no1", "no2")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:ok1", "out": {"ok": True, "takes_up": True}},
-                                   {"key": "judge:no1", "out": {"ok": False, "takes_up": True}},
-                                   {"key": "judge:no2", "out": {"ok": True, "takes_up": False}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:ok1", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:decision:no1", "out": {"decision": False}}, {"key": "judge:decision:no2", "out": {"decision": True}}, {"key": "judge:opener:no2", "out": {"opener": True}}, {"key": "judge:sense:no2", "out": {"sense": False}}])
             for _ in range(2):  # first run and a rerun with nothing new: same exit
                 with contextlib.redirect_stdout(io.StringIO()):
                     with self.assertRaises(SystemExit):
@@ -2234,15 +2231,12 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("badworld", "goodworld")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:badworld", "out": {"ok": True, "takes_up": True, "world_ok": False}},
-                                   {"key": "judge:goodworld", "out": {"ok": True, "takes_up": True, "world_ok": True}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:badworld", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:world:badworld", "out": {"world_ok": False}}] + [{"key": f"judge:{q}:goodworld", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:world:goodworld", "out": {"world_ok": True}}])
             with contextlib.redirect_stdout(io.StringIO()):
                 td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
             rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
-            self.assertEqual(rows["badworld"], {"id": "badworld", "attempt": 0, "ok": False,
-                                                "decision_ok": True, "takes_up": True, "world_ok": False})
-            self.assertEqual(rows["goodworld"], {"id": "goodworld", "attempt": 0, "ok": True,
-                                                 "decision_ok": True, "takes_up": True, "world_ok": True})
+            self.assertEqual(rows["badworld"], {"id": "badworld", "attempt": 0, "ok": False, "decision": True, "opener": True, "sense": True, "world_ok": False})
+            self.assertEqual(rows["goodworld"], {"id": "goodworld", "attempt": 0, "ok": True, "decision": True, "opener": True, "sense": True, "world_ok": True})
 
     def test_cmd_lines_copies_world_flag_into_case(self):
         with tempfile.TemporaryDirectory() as run:
@@ -2288,13 +2282,12 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "checked.jsonl"),
                            [{"id": i, "attempt": 0, "grammar_ok": True, "why": "", "tokens": 1} for i in ("v0-0", "v0-1")])
             stand = os.path.join(run, "stand.jsonl")
-            td.write_jsonl(stand, [{"key": "judge:v0-0", "out": {"ok": True, "takes_up": True, "world_ok": False}},
-                                   {"key": "judge:v0-1", "out": {"ok": True, "takes_up": True, "world_ok": True}}])
+            td.write_jsonl(stand, [{"key": f"judge:{q}:v0-0", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:world:v0-0", "out": {"world_ok": False}}] + [{"key": f"judge:{q}:v0-1", "out": {q: True}} for q in ("decision", "opener", "sense")] + [{"key": "judge:world:v0-1", "out": {"world_ok": True}}])
             with contextlib.redirect_stdout(io.StringIO()):
                 td.main(["judge", run, "--stand-in", stand, "--stop-share", "1"])
             rows = {r["id"]: r for r in td.jsonl(os.path.join(run, "judge.jsonl"))}
-            self.assertFalse(rows["v0-0"]["ok"])  # world_ok False drops it, visit notwithstanding
-            self.assertTrue(rows["v0-1"]["ok"])
+            self.assertEqual(rows["v0-0"], {"id": "v0-0", "attempt": 0, "ok": False, "decision": True, "opener": True, "sense": True, "world_ok": False})
+            self.assertEqual(rows["v0-1"], {"id": "v0-1", "attempt": 0, "ok": True, "decision": True, "opener": True, "sense": True, "world_ok": True})
 
     def test_assemble_keeps_world_row_in_a_visit(self):
         visits = [("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."),
@@ -2377,11 +2370,11 @@ class Data(unittest.TestCase):
                   "history": [{"d": "user a0", "reply": "reply a0"}]}]
         prompts = {i: {"id": i, "user": f"user {i}"} for i in ("a0", "a1")}
         checked = {i: ok(i) for i in ("a0", "a1")}
-        # judge's second question (takes_up) dropped a0: a1 loses its history and is marked changed
-        new, changed = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": False, "takes_up": False}})
+        # judge's opener question dropped a0: a1 loses its history and is marked changed
+        new, changed = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": False, "decision": True, "opener": False}})
         self.assertNotIn("history", {r["id"]: r for r in new}["a1"])
         self.assertEqual(changed, ["a1"])
-        new2, changed2 = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": True, "takes_up": True}})
+        new2, changed2 = td.apply_history(cases, prompts, checked, judged={"a0": {"ok": True, "decision": True, "opener": True, "sense": True}})
         self.assertEqual({r["id"]: r for r in new2}["a1"]["history"], [{"d": "user a0", "reply": "reply a0"}])
         self.assertEqual(changed2, [])
 
@@ -2401,8 +2394,8 @@ class Data(unittest.TestCase):
             td.write_jsonl(os.path.join(run, "replies.jsonl"),
                            [{"id": i, "attempt": 0, "faults": [], "say": ["Fine day."]} for i in ("a0", "a1")])
             td.write_jsonl(os.path.join(run, "judge.jsonl"),
-                           [{"id": "a0", "attempt": 0, "ok": False, "decision_ok": True, "takes_up": False},
-                            {"id": "a1", "attempt": 0, "ok": True, "decision_ok": True, "takes_up": True}])
+                           [{"id": "a0", "attempt": 0, "ok": False, "decision": True, "opener": False},
+                            {"id": "a1", "attempt": 0, "ok": True, "decision": True, "opener": True, "sense": True}])
             real_build, real_decide = td.build, td.game_decide
             td.build = lambda a, changed, run_, name: [{"id": c["id"], "system": "sys",
                                                         "user": f"user {c['id']}", "history": []} for c in changed]
