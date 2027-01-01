@@ -111,6 +111,7 @@ grep -E '^\[       OK \] .* \([0-9]+ ms\)$' "$log" | sed -E 's/.*\] (.*) \(([0-9
 if [ "$rc" -ne 0 ]; then
   [ "$rc" -eq 124 ] && echo "game_tests ($part) hit the 840 s limit; last test started:" && grep -E '^\[ RUN      \]' "$log" | tail -1
   grep -E '^\[  FAILED  \]' "$log" | head -20
+  grep -A8 -E ': Failure$' "$log" | head -60
   tail -40 "$log"
   exit "$rc"
 fi
