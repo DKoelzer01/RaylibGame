@@ -14,6 +14,7 @@
 #include "jobsystem.h"
 #include "swe3d.h"
 #include "swe3d_coarse.h"
+#include "diag6504cpu.h"
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <atomic>
@@ -857,6 +858,7 @@ private:
         if (list[0].empty() && list[1].empty()) return 0;
         std::optional<d6504::Time> tfill;
         tfill.emplace(d6504::fill);
+        d6504h::Ph ph(d6504h::kCsys);
         const double t0 = nowMs();
         // only the layers that hold solved cells, two more each side, as writeSystem cuts them; an even first layer keeps the solver's colours and blocks
         size_t kLo = n / st[2], kHi = 0;
@@ -880,10 +882,15 @@ private:
         tfill.reset();
         D6504T_(solve);
         swe::CoarseStats r;
+        ph.to(d6504h::kBox);
         swe::CoarseBoxes(js, solveThreads(), { &coarse->team }, [&](int) {
+            const long long a = d6504h::threadCpuNs();
             if (round == 0) coarse->setup(y);       // the cells solved and their faces stay the same between a substep's rounds
+            const long long m = d6504h::threadCpuNs();
             r = coarse->solve(y, coarseTol());
+            d6504h::setupNs += m - a; d6504h::solveNs += d6504h::threadCpuNs() - m;
         });
+        ph.to(d6504h::kCsys);
         for (int l = 0; l < 2; ++l) for (size_t c : list[l]) Y[c] = y.Y[c - from];
         buildMs += t1 - t0; solMs += nowMs() - t1;
         worst = r.ok ? std::min(r.left, coarseTol()) : std::max(r.left, 2 * coarseTol());
@@ -1178,6 +1185,7 @@ public:
             q[c] = Y[c] > 0 ? cap + Y[c] : sh[c] + std::max(0.0, std::min(cc[c], in));
         }
         tp.emplace(d6504::pLimit);
+        std::optional<d6504h::Ph> lph; lph.emplace(d6504h::kLimit);
         if (led || keepRaw) for (int a = 0; a < 3; ++a) Traw[a] = T[a];
         for (size_t pi = lower(P, st[2]), pe = lower(P, n - st[2]); pi < pe; ++pi) {
             const size_t c = P[pi];
@@ -1194,6 +1202,7 @@ public:
             }
         }
 tp.emplace(d6504::pBelow);
+        lph.reset();
         below6551("after the limit loop");
         tp.emplace(d6504::pAcc);
         if (portsOut) portsOut();

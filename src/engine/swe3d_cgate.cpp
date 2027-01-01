@@ -171,6 +171,7 @@ int CGate::attempt(Cells& c, int64_t dtUs, int level) {
     if (!c.gate) c.gate = Make(c.cfg);
     std::optional<d6504::Time> t6504;
     t6504.emplace(d6504::cin);
+    d6504h::Ph ph(d6504h::kIn);
     std::optional<d6504::Time> tp;
     CGatePorts& P = c.gate->p;
     CBox& b = P.b;
@@ -250,8 +251,8 @@ int CGate::attempt(Cells& c, int64_t dtUs, int level) {
         if (++calls % 100 == 0) { std::printf("D6504W %s box substeps %lld walked a substep %lld\n", kSide, (long long)calls, (long long)(sum / 100)); sum = 0; }
     }
     const bool keep = b.guard && !NoKeep();
-    if (keep) { P.keepStart(); P.keep(walk); } // before anything below writes q or u
-    b.grew = [&] { P.touch(b.P); if (keep) P.keep(b.P); };
+    if (keep) { d6504h::Ph k(d6504h::kSnap); P.keepStart(); P.keep(walk); } // before anything below writes q or u
+    b.grew = [&] { P.touch(b.P); if (keep) { d6504h::Ph k(d6504h::kSnap); P.keep(b.P); } };
     auto inBox = [&](size_t q, int& i, int& j, int& k) {
         i = (int)(q % P.st(1)) - 1; j = (int)(q % P.st(2) / P.st(1)) - 1; k = (int)(q / P.st(2)) - 1;
         return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz;
@@ -402,7 +403,9 @@ int CGate::attempt(Cells& c, int64_t dtUs, int level) {
     const int64_t subs0 = gTick.substeps;
     tp.reset();
     t6504.reset();
+    ph.to(d6504h::kRest);
     { D6504T_(cstep); b.step(dtUs); }
+    ph.to(d6504h::kIn);
     t6504.emplace(d6504::cout);
     b.sysDump = nullptr;
     gSolve.ms += b.solMs; gSolve.build += b.buildMs; gSolve.subs += gTick.substeps - subs0; gSolve.threads = b.solveThreads();
@@ -415,6 +418,7 @@ int CGate::attempt(Cells& c, int64_t dtUs, int level) {
     // (#6504, board 14421 p.2) a failed or overfilling solve leaves mass and state as they were: nothing is cut or clamped
     int why = b.rejected;
     tp.emplace(d6504::pNet);
+    ph.to(d6504h::kGuard);
     if (!why && b.guard) { // the second nets, on what is about to be written back: range, overfill, mass (exact)
         __int128 had = 0, has = 0, ports = 0;
         for (const int64_t v : P.in) ports += v;
@@ -479,6 +483,7 @@ int CGate::attempt(Cells& c, int64_t dtUs, int level) {
         P.inRow = 0;
     }
     tp.emplace(d6504::pOut);
+    ph.to(d6504h::kOutW);
     // 5. back into the game's cells
     double speed = 0;
     for (int j = 0; j < ny; ++j) c.rowTop[j] = 0;

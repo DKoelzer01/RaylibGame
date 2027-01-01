@@ -289,15 +289,23 @@ struct World::Sim {
         d6504h::helperNs = 0; d6504h::walked = 0;                  // (#6504, diag)
         d6504h::inWater = true;
         const long long c0 = d6504h::threadCpuNs();
+        d6504h::isTick = true; d6504h::mark = c0; d6504h::phase = 0; d6504h::setupNs = 0; d6504h::solveNs = 0;
+        for (int p = 0; p < d6504h::kPhases; ++p) d6504h::ownBy[p] = 0, d6504h::helperBy[p] = 0;
         const auto w0 = std::chrono::steady_clock::now();
         update();
         if (site->window() && !site->overdue()) spring(); // only before a tick that runs
         const bool did = site->tick(); // none while overdue
         const auto w1 = std::chrono::steady_clock::now();
         const long long c1 = d6504h::threadCpuNs();
+        d6504h::charge(); d6504h::isTick = false;
         d6504h::inWater = false;
         if (did) {
             diag6504Line(std::chrono::duration<double, std::milli>(w1 - w0).count(), (c1 - c0) * 1e-6);
+            std::printf("D6504T tick %lld own", (long long)site->window()->tickNo());
+            for (int p = 0; p < d6504h::kPhases; ++p) std::printf(" %.3f", d6504h::ownBy[p] * 1e-6);
+            std::printf(" help");
+            for (int p = 0; p < d6504h::kPhases; ++p) std::printf(" %.3f", d6504h::helperBy[p].load() * 1e-6);
+            std::printf(" setup %.3f solve %.3f\n", d6504h::setupNs.load() * 1e-6, d6504h::solveNs.load() * 1e-6);
             static const bool hash = std::getenv("D6504_HASH") != nullptr;
             if (hash) diag6504Hash();
         }

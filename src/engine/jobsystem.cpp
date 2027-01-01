@@ -55,12 +55,14 @@ void JobSystem::submit(float priority, std::function<void()> fn, bool background
     if (tag == JobTag::Other) tag = tNextTag;
     tNextTag = JobTag::Other;
     if (d6504h::inWater && tag == JobTag::Fluid) // (#6504, diag) see diag6504cpu.h
-        fn = [inner = std::move(fn)] {
+        fn = [inner = std::move(fn), ph = d6504h::phase.load()] {
             const bool was = d6504h::inWater;
             d6504h::inWater = true;
             const long long t0 = d6504h::threadCpuNs();
             inner();
-            d6504h::helperNs += d6504h::threadCpuNs() - t0;
+            const long long dt = d6504h::threadCpuNs() - t0;
+            d6504h::helperNs += dt;
+            d6504h::helperBy[ph] += dt;
             d6504h::inWater = was;
         };
     const bool fg = !background && priority < backgroundFrom.load();
