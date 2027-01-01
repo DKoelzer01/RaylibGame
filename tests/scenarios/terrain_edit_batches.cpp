@@ -74,12 +74,15 @@ SCENARIO("terrain/edit-batches") {
         if (!Settled(c)) return false;
         const Vector3 a = Vector3Add(ground, Vector3Scale(side, 60.0f)), b = Vector3Add(ground, Vector3Scale(side, -60.0f));
         Dig(c, a, 1.5f, EditCause::Fluid);
+        World_AdvanceEditFrame(); // the coarse nodes both reach stay in the first batch, so the two are separate
         Dig(c, b, 1.5f, EditCause::Fluid);
         const auto two = Batches(c);
         if (!c.check("two separate batches", two.size() == 2, std::to_string(two.size()))) return true;
         World_AdvanceEditFrame();
-        const TerrainEdit both[2] = { { a, 1.5f, -1.0f, true }, { b, 1.5f, -1.0f, true } }; // reaches the ground between, too
-        ApplyTerrainEdits(*c.body, both, 2, EditCause::Fluid);
+        const Vector3 across = Vector3CrossProduct(Vector3Normalize(ground), side);
+        const Vector3 far = Vector3Add(ground, Vector3Scale(across, 60.0f)); // reaches nodes neither batch holds
+        const TerrainEdit all[3] = { { a, 1.5f, -1.0f, true }, { b, 1.5f, -1.0f, true }, { far, 1.5f, -1.0f, true } };
+        ApplyTerrainEdits(*c.body, all, 3, EditCause::Fluid);
         const auto after = Batches(c);
         bool kept = true;
         for (const auto& old : two) {
@@ -91,7 +94,7 @@ SCENARIO("terrain/edit-batches") {
         size_t unheld = 0, held = two[0].members.size() + two[1].members.size();
         for (const auto& now : after) if (now.id != two[0].id && now.id != two[1].id) unheld += now.members.size();
         const size_t expect = World_LastEditTouchedNodes() - held;
-        c.check("the call's unheld nodes formed their own batch", after.size() == (expect >= 2 ? 3u : 2u) && unheld == (expect >= 2 ? expect : 0),
+        c.check("the call's unheld nodes formed their own batch", expect >= 2 && after.size() == 3 && unheld == expect,
                 std::to_string(unheld) + " of " + std::to_string(expect) + " unheld");
         return true; });
 }
