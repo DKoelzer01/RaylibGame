@@ -6,6 +6,7 @@
 #include "voxel.h"
 #include "world.h"
 #include <raymath.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -44,6 +45,24 @@ SCENARIO("water/ssr-views") {
         if (!c.check("a sea shore within 4 km of the start", S.found)) { c.fail("no shore"); return true; }
         c.metric("nearest shore from the start (m)", best, "m");
         return true;
+    });
+    s.step("turn from inland to the lake", 10.0, [](ScenarioCtx& c) {
+        // The turn from facing inland (away from the lake) to the low-over-water view, so the capture holds the whole
+        // turn: the eye stays at the waterline and only the look target sweeps, set on every frame.
+        if (!S.found) return true;
+        const float R = c.field->radius;
+        const Vector3 up = Vector3Normalize(S.up);
+        const Vector3 out = Vector3Normalize(Vector3Subtract(S.sea, S.up));
+        const Vector3 along = Vector3Normalize(Vector3CrossProduct(up, out));
+        const Vector3 wl = Vector3Normalize(Vector3Add(Vector3Scale(S.up, R), Vector3Scale(out, 4.0f)));
+        const Vector3 eye = Vector3Scale(wl, R + 0.6f);
+        const Vector3 inland = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(wl, R), Vector3Scale(out, -30.0f))), R + 0.3f);
+        const Vector3 final = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(wl, R), Vector3Add(Vector3Scale(along, 30.0f), Vector3Scale(out, -3.0f)))), R + 0.3f);
+        const double f = std::clamp(c.t / 3.0, 0.0, 1.0);   // 3 s turn, about 180 frames
+        const Vector3 target = Vector3Lerp(inland, final, (float)f);
+        c.camera(eye, target, up);
+        c.waitingFor("the turn from inland to the lake");
+        return c.t >= 3.0;
     });
     s.step("low over the water (reflections)", 40.0, [](ScenarioCtx& c) {
         // The eye 0.6 m over the water at the waterline, looking along the shore: the beach and the land above it stand
