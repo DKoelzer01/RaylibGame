@@ -1,5 +1,6 @@
 #include "audio.h"
 
+#include "audiohrtf.h"
 #include "audioraybudget.h"
 #include "headless.h"
 #include "utils/logger.h"
@@ -53,6 +54,11 @@ namespace {
         float seconds = 0.0f;
         bool fromFile = false, missing = false;
         int musicVoice = -1;        // the voice playing the stream (one at a time)
+        // Numbered variants (name_1, name_2, ...): one-shots pick one per play so repeats do not sound identical.
+        std::vector<std::vector<float>> variants;
+        std::vector<float> variantSeconds;
+        int lastVariant = -1;
+        uint32_t variantRand = 0x9E3779B9u; // own xorshift32 state, reseeded if it reaches 0
     };
     std::vector<SoundDef> table;    // index = sound id; the Sfx first
 
@@ -73,6 +79,9 @@ namespace {
         float block[AudioBlockFifo::kBlock], left[AudioBlockFifo::kBlock], right[AudioBlockFifo::kBlock];
         std::atomic<float> dir[3] = { 0.0f, 0.0f, -1.0f };
         std::atomic<float> blend{ 0.0f };
+        std::atomic<float> pan{ 0.5f };        // own panner: 1 = left, 0 = right, 0.5 = centre
+        std::atomic<float> hrtfWeight{ 0.0f }; // 0 = own panner only, 1 = HRTF only, between = crossfade
+        float dryL[AudioBlockFifo::kBlock], dryR[AudioBlockFifo::kBlock]; // audio thread: own-panner version
         std::atomic<float> air[3] = { 1.0f, 1.0f, 1.0f };
         std::atomic<float> send{ 0.0f };    // (#1294) how much of the dry sound goes to the reverb
         uint64_t sendCursor = 0;            // audio thread: where its next block lands in the send ring
@@ -91,6 +100,8 @@ namespace {
     constexpr float kOcclusionGlide = 10.0f;    // 1/s: no click when a wall gets in the way
     // (#1020) Our own occlusion, when Steam Audio does not simulate: this frame's rays.
     AudioRayBudget occlusionBudget([] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); });
+    HrtfPick hrtfPick;             // only the nearest positional voices get HRTF; the rest use our own panner
+    double lastPickTime = 0.0;     // last UpdateVoices time the pick was fed (0: first update)
     static_assert(SteamAudio::kMaxVoices == AudioMixer::kVoices, "one Steam Audio source per voice");
     bool steam = false;                 // Steam Audio loaded: every voice is stereo and goes through its effects
     std::atomic<bool> debugLR{ false }; // (#1724) the voices sum their output energy (Audio_DebugLR)
@@ -189,12 +200,31 @@ namespace {
             if (s > 0.0f) sendRing.add(d.sendCursor, d.block, n, s);
         }
         const float blend = d.blend.load(std::memory_order_relaxed);
-        if (d.fx && blend > 0.0f) {
+        const float w = d.hrtfWeight.load(std::memory_order_relaxed);
+        if (d.fx) {
+            // The direct effect (air absorption, occlusion) always runs first; its mono output stays in d.left as scratch.
             SteamAudio::Params p;
             for (int k = 0; k < 3; ++k) { p.dir[k] = d.dir[k].load(std::memory_order_relaxed); p.air[k] = d.air[k].load(std::memory_order_relaxed); }
             p.spatialBlend = blend;
-            SteamAudio::Process(d.fx, d.block, d.left, d.right, p);
-        } else {
+            SteamAudio::ProcessDirect(d.fx, d.block, d.left, p);
+            if (w > 0.0f && blend > 0.0f) {
+                // The own-panner version reads the direct output, so build it before ProcessBinaural overwrites d.left.
+                float gl, gr;
+                HrtfPanGainsUnity(d.pan.load(std::memory_order_relaxed), gl, gr);
+                for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
+                SteamAudio::ProcessBinaural(d.fx, d.left, d.left, d.right, p);
+                if (w < 1.0f) // crossfaded against the HRTF by the pick's weight
+                    for (int i = 0; i < n; ++i) { d.left[i] = w * d.left[i] + (1.0f - w) * d.dryL[i]; d.right[i] = w * d.right[i] + (1.0f - w) * d.dryR[i]; }
+            } else if (blend > 0.0f) { // positional but outside the HRTF pick: own panner on the direct output, no HRTF
+                float gl, gr;
+                HrtfPanGainsUnity(d.pan.load(std::memory_order_relaxed), gl, gr);
+                for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
+                memcpy(d.left, d.dryL, sizeof d.left);
+                memcpy(d.right, d.dryR, sizeof d.right);
+            } else { // non-positional: unity, no panner (the direct output is already unity)
+                memcpy(d.right, d.left, sizeof d.right);
+            }
+        } else { // no effect (library missing): plain copy, raylib pans the stream itself, as on staging
             memcpy(d.left, d.block, sizeof d.left);
             memcpy(d.right, d.block, sizeof d.right);
         }
@@ -234,6 +264,9 @@ namespace {
         q.done.store(false);
         q.alpha.store(1.0f);
         q.blend.store(0.0f);
+        q.pan.store(0.5f);
+        q.hrtfWeight.store(0.0f);
+        hrtfPick.reset(v);
         q.send.store(0.0f);
         q.sendCursor = 0;
         q.fifo.clear();
@@ -295,6 +328,44 @@ namespace {
         return s;
     }
 
+    // (#6722) The borrowed effects, in Sfx's order after Fanfare: the event's sound name and whose synth it plays.
+    struct Borrowed { Sfx sfx; const char* name; Sfx synth; };
+    constexpr Borrowed kBorrowed[] = {
+        { Sfx::Chop,          "chop",           Sfx::Dig },
+        { Sfx::Dismantle,     "dismantle",      Sfx::Dig },
+        { Sfx::FluidPour,     "fluid_pour",     Sfx::Dig },
+        { Sfx::KeystoneDrop,  "keystone_drop",  Sfx::Dig },
+        { Sfx::RubbleLand,    "rubble_land",    Sfx::Dig },
+        { Sfx::ShotBreak,     "shot_break",     Sfx::Dig },
+        { Sfx::TreeFall,      "tree_fall",      Sfx::Build },
+        { Sfx::Headlamp,      "headlamp",       Sfx::Build },
+        { Sfx::Telescope,     "telescope",      Sfx::Build },
+        { Sfx::Equip,         "equip",          Sfx::Build },
+        { Sfx::FlareThrow,    "flare_throw",    Sfx::Build },
+        { Sfx::TrapPlate,     "trap_plate",     Sfx::Build },
+        { Sfx::AnvilStrike,   "anvil_strike",   Sfx::Build },
+        { Sfx::BlueprintSave, "blueprint_save", Sfx::Build },
+        { Sfx::ItemMove,      "item_move",      Sfx::Pickup },
+        { Sfx::ItemDrop,      "item_drop",      Sfx::Pickup },
+        { Sfx::ItemUse,       "item_use",       Sfx::Pickup },
+        { Sfx::NoteRead,      "note_read",      Sfx::Pickup },
+        { Sfx::BedSet,        "bed_set",        Sfx::Pickup },
+        { Sfx::PlantSeed,     "plant_seed",     Sfx::Pickup },
+        { Sfx::AnimalFeed,    "animal_feed",    Sfx::Pickup },
+        { Sfx::FishingCast,   "fishing_cast",   Sfx::Pickup },
+        { Sfx::FluidScoop,    "fluid_scoop",    Sfx::Pickup },
+        { Sfx::ContainerOpen, "container_open", Sfx::Pickup },
+        { Sfx::PhialUse,      "phial_use",      Sfx::Pickup },
+        { Sfx::AnvilPlace,    "anvil_place",    Sfx::Pickup },
+        { Sfx::HandPump,      "hand_pump",      Sfx::Pickup },
+        { Sfx::CacheOpen,     "cache_open",     Sfx::Pickup },
+        { Sfx::VaultUnlock,   "vault_unlock",   Sfx::Pickup },
+        { Sfx::LeverPull,     "lever_pull",     Sfx::Pickup },
+        { Sfx::Rift,          "rift",           Sfx::Pickup },
+    };
+    constexpr int kOwnSfx = (int)Sfx::Fanfare + 1; // the effects with a synth of their own
+    static_assert(sizeof kBorrowed / sizeof kBorrowed[0] == (size_t)Sfx::Count - kOwnSfx, "one row per borrowed effect");
+
     // The seven effects, in the order the old engine made them (the same noise).
     void MakeProceduralSfx(std::vector<float> out[(int)Sfx::Count]) {
         std::mt19937 rng(1234);
@@ -319,6 +390,7 @@ namespace {
             const float f = kNotes[i];
             return (sinf(6.2832f * f * t) * 0.45f + sinf(6.2832f * 2.0f * f * t) * 0.12f) * env;
         });
+        for (const Borrowed& b : kBorrowed) out[(int)b.sfx] = out[(int)b.synth];
     }
 
     // A seamless loop: `seconds` of sound whose last `xfade` seconds were blended into its start.
@@ -469,10 +541,70 @@ namespace {
         return std::filesystem::file_size(path, ec) > (1u << 20) && !ec;
     }
 
+    // Pick the next variant for a one-shot: own xorshift32 state only, never the game RNG, no lock, no allocation.
+    // Avoids repeating lastVariant when there is more than one variant to choose from.
+    int PickVariant(SoundDef& d) {
+        if (d.variants.empty()) return -1;
+        if (d.variants.size() == 1) { d.lastVariant = 0; return 0; }
+        if (d.lastVariant < 0) { d.lastVariant = 0; return 0; } // first pick: base variant, before the RNG runs
+        uint32_t x = d.variantRand;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        if (x == 0) x = 0x9E3779B9u;
+        d.variantRand = x;
+        int pick = (int)(x % d.variants.size());
+        if (pick == d.lastVariant) pick = (pick + 1) % (int)d.variants.size();
+        d.lastVariant = pick;
+        return pick;
+    }
+
+    // The PCM and voice length for the next play of a one-shot: the picked variant, or nullptr when there
+    // is no pool (the caller then uses d.pcm / d.seconds). Pure selection: no device, no allocation.
+    const std::vector<float>* PickVariantPcm(SoundDef& d, float& seconds) {
+        const int pick = PickVariant(d);
+        if (pick < 0) return nullptr;
+        seconds = d.variantSeconds[pick];
+        return &d.variants[pick];
+    }
+
+    // The variant pool for one entry: the base PCM first (when given), then name_1, name_2, ... from
+    // AudioFindVariants (audiomixer.cpp). Returns false, leaving both outputs untouched, when no numbered
+    // file loads, so a name without numbered files keeps its single base sound.
+    bool LoadVariantPool(const std::string& dir, const char* name, const std::vector<float>* basePcm,
+                         std::vector<std::vector<float>>& variants, std::vector<float>& variantSeconds) {
+        std::vector<std::string> paths;
+        AudioFindVariants(dir, name, paths);
+        std::vector<std::vector<float>> numbered;
+        for (const std::string& p : paths) {
+            std::vector<float> pcm;
+            if (!LoadPcmFile(p, pcm)) continue; // skip a file that fails to load, keep the rest
+            numbered.push_back(std::move(pcm));
+        }
+        if (numbered.empty()) return false;
+        if (basePcm && !basePcm->empty()) {
+            variants.push_back(*basePcm);
+            variantSeconds.push_back((float)basePcm->size() / kRate);
+        }
+        for (std::vector<float>& pcm : numbered) {
+            variantSeconds.push_back((float)pcm.size() / kRate);
+            variants.push_back(std::move(pcm));
+        }
+        return true;
+    }
+
     // The asset slot for one entry: a file replaces the procedural sound (or makes a sound that has none).
     void LoadFromFile(SoundDef& d, bool allowStream) {
         const std::string path = AudioFindAsset("resources/audio", d.name.c_str());
-        if (path.empty()) return;
+        if (path.empty()) {
+            // No base file: the numbered variants join any procedural base in the pool; with no base at
+            // all they alone make the sound exist (d.pcm falls back to variants[0]).
+            if (!LoadVariantPool("resources/audio", d.name.c_str(), d.pcm.empty() ? nullptr : &d.pcm, d.variants, d.variantSeconds)) return;
+            if (d.pcm.empty()) {
+                d.pcm = d.variants[0];
+                d.seconds = d.variantSeconds[0];
+            }
+            d.fromFile = true;
+            return;
+        }
         if (allowStream && WantsStream(d.name, path)) {
             Music m = LoadMusicStream(path.c_str());
             if (!IsMusicValid(m)) { LOG_WARN("Audio", "could not stream %s\n", path.c_str()); return; }
@@ -485,6 +617,8 @@ namespace {
             if (!LoadPcmFile(path, pcm)) { LOG_WARN("Audio", "could not load %s: keeping the procedural sound\n", path.c_str()); return; }
             d.pcm = std::move(pcm);
             d.seconds = (float)d.pcm.size() / kRate;
+            // Numbered variants belong to PCM one-shots only, never to a stream.
+            LoadVariantPool("resources/audio", d.name.c_str(), &d.pcm, d.variants, d.variantSeconds);
         }
         d.fromFile = true;
         LOG_INFO("Audio", "asset slot: %s is '%s'%s\n", path.c_str(), d.name.c_str(), d.stream ? " (streamed)" : "");
@@ -500,7 +634,7 @@ namespace {
         s = VoiceState{};
     }
 
-    void StartVoice(int v, int sound, bool loop, float pitch) {
+    void StartVoice(int v, int sound, bool loop, float pitch, const std::vector<float>* variantPcm = nullptr) {
         StopVoiceRaw(v);
         SoundDef& d = table[sound];
         VoiceState& s = vs[v];
@@ -519,14 +653,17 @@ namespace {
             return;
         }
         VoiceDsp& q = dsp[v];
-        q.data = d.pcm.data();
-        q.len = (uint32_t)d.pcm.size();
+        q.data = variantPcm ? variantPcm->data() : d.pcm.data();
+        q.len = (uint32_t)(variantPcm ? variantPcm->size() : d.pcm.size());
         q.loop = loop;
         q.cursor = 0;
         q.lp = q.lpR = 0.0f;
         q.done.store(false);
         q.alpha.store(1.0f);
         q.blend.store(0.0f);
+        q.pan.store(0.5f);
+        q.hrtfWeight.store(0.0f);
+        hrtfPick.reset(v);
         q.send.store(0.0f);
         q.sendCursor = 0; // (behind the reader: its first block resyncs it)
         q.fifo.clear();
@@ -662,12 +799,37 @@ namespace {
         return true;
     }
 
-    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
+    // The mixer's own spatialisation for a voice: no HRTF, so the panner (and behind model) apply. An emitter's
+    // attenuation is e->att, the same one VoiceSpatial's e->spatial was computed with.
+    AudioSpatial OwnSpatial(int v) {
+        const VoiceState& s = vs[v];
+        if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter); e && e->positional) {
+            AudioListener l = listener; l.hrtf = false;
+            return Audio_Spatialize(l, e->pos, e->att);
+        }
+        if (!s.positional) return Audio_Spatialize2D(listener);
+        AudioListener l = listener; l.hrtf = false;
+        return Audio_Spatialize(l, Audio_AnchorPos(s.anchor, s.pos), s.att);
+    }
+
+    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch, const AudioSpatial& own, float hrtfW) {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
         float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
+        const bool placed = s.positional || (s.emitter >= 0 && emitters.get(s.emitter) && emitters.get(s.emitter)->positional);
+        if (steam && placed && sp.gain > 1e-6f) {
+            // The direct effect covers distance air absorption and occlusion, not the head-shadow behind factor.
+            // own.gain and sp.gain share the distance gain, so their ratio is that factor only; blend it by
+            // (1 - hrtfW) so a fading voice does not jump at the HRTF boundary.
+            gain *= 1.0f + (own.gain / sp.gain - 1.0f) * (1.0f - hrtfW);
+        }
         const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v, GetTime()));
-        const float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
+        float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
+        if (steam && placed) {
+            // Behind-only dullness, no second distance low-pass on top of Steam's air absorption.
+            const float behindAlpha = AudioOnePoleAlpha(std::min(own.behindCutoffHz, occ.cutoffHz), (float)kRate);
+            alpha = hrtfW * alpha + (1.0f - hrtfW) * behindAlpha;
+        }
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
             // room's reverb is about as loud anywhere in it). Not for UI and music, nor for centred ambience beds.
@@ -681,7 +843,7 @@ namespace {
         gain *= occ.gain; // (#1020) after the send: the reverb's level does not change with it
         if (s.kind == VKind::Pcm) {
             if (Moved(gain, s.gain, 1e-4f)) SetAudioStreamVolume(voiceStream[v], gain);
-            if (Moved(sp.pan, s.pan, 1e-3f)) SetAudioStreamPan(voiceStream[v], sp.pan);
+            if (!steam && Moved(sp.pan, s.pan, 1e-3f)) SetAudioStreamPan(voiceStream[v], sp.pan); // with Steam Audio the callback pans
             if (Moved(pitch, s.pitch, 1e-4f)) SetAudioStreamPitch(voiceStream[v], pitch);
             if (Moved(alpha, s.alpha, 1e-4f)) dsp[v].alpha.store(alpha, std::memory_order_relaxed);
             if (steam) { // (#1292) the direction, how much is spatialised, air absorption by distance
@@ -691,6 +853,8 @@ namespace {
                 q.dir[1].store(sp.dir.y, std::memory_order_relaxed);
                 q.dir[2].store(sp.dir.z, std::memory_order_relaxed);
                 q.blend.store(placed ? sp.blend : 0.0f, std::memory_order_relaxed);
+                q.pan.store(own.pan, std::memory_order_relaxed);
+                q.hrtfWeight.store(hrtfW, std::memory_order_relaxed);
                 float air[3];
                 AudioAirAbsorption(placed ? sp.distance : 0.0f, kAirScale, air);
                 for (int k = 0; k < 3; ++k) q.air[k].store(air[k], std::memory_order_relaxed);
@@ -702,6 +866,10 @@ namespace {
         }
     }
 
+    void ApplyVoice(int v, float gainIn, const AudioSpatial& sp, float pitch) {
+        ApplyVoice(v, gainIn, sp, pitch, OwnSpatial(v), hrtfPick.weight(v));
+    }
+
     AudioSpatial VoiceSpatial(int v) {
         const VoiceState& s = vs[v];
         if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter)) return e->spatial;
@@ -711,11 +879,23 @@ namespace {
     // Audio_Update's voices: the due rays, then every voice's gain, pan and pitch.
     void UpdateVoices(double now) {
         CastDueOcclusionRays(now);
+        if (steam) {
+            float dist[AudioMixer::kVoices];
+            bool want[AudioMixer::kVoices];
+            for (int v = 0; v < AudioMixer::kVoices; ++v) {
+                const bool positional = vs[v].positional || (vs[v].emitter >= 0 && emitters.get(vs[v].emitter) && emitters.get(vs[v].emitter)->positional);
+                want[v] = mixer.voice(v).active && positional;
+                dist[v] = want[v] ? VoiceSpatial(v).distance : 0.0f;
+            }
+            const float dt = lastPickTime ? (float)std::min(0.1, std::max(0.0, now - lastPickTime)) : 0.016f;
+            hrtfPick.Update(dist, want, AudioMixer::kVoices, dt);
+            lastPickTime = now;
+        }
         for (int v = 0; v < AudioMixer::kVoices; ++v) {
             if (!mixer.voice(v).active) { if (vs[v].kind != VKind::None) StopVoiceRaw(v); continue; }
             float pitch = mixer.voice(v).pitch;
             if (vs[v].emitter >= 0) if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter)) pitch = em->pitch;
-            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch);
+            ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), pitch, OwnSpatial(v), hrtfPick.weight(v));
             // (#1244) An emitter heard now keeps its caption up (a loop has no start to report). Not when nearly silent.
             if (vs[v].emitter >= 0 && vs[v].openGain > 0.02f)
                 if (const AudioEmitters::Emitter* em = emitters.get(vs[v].emitter))
@@ -730,14 +910,17 @@ namespace {
     void PlayOneShot(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch, const DVec3* pos, const AudioAttenuation& att) {
         if (sound < 0 || sound >= (int)table.size() || table[sound].missing) return;
         if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return; // out of earshot: no voice spent
-        const SoundDef& d = table[sound];
-        const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, d.seconds);
+        SoundDef& d = table[sound];
+        float len = d.seconds;
+        const std::vector<float>* variantPcm = PickVariantPcm(d, len); // before mixer.play: the pick sets the voice length
+        const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, len);
         if (v < 0) return; // dropped: every voice holds a higher priority
-        StartVoice(v, sound, false, pitch);
+        StartVoice(v, sound, false, pitch, variantPcm);
         vs[v].emitter = -1;
         vs[v].positional = pos != nullptr;
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
-        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch);
+        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch, OwnSpatial(v),
+                   pos ? hrtfPick.startWeight(v) : hrtfPick.weight(v));
         Subtitles_OnSound(d.name, pos, listener); // (#1244)
     }
 
@@ -770,7 +953,8 @@ bool Audio_V2() {
 
 const char* Audio_SfxName(Sfx s) {
     static const char* kNames[] = { "dig", "build", "craft", "jump", "pickup", "error", "fanfare" };
-    return (int)s < (int)Sfx::Count ? kNames[(int)s] : "?";
+    if ((int)s >= kOwnSfx && (int)s < (int)Sfx::Count) return kBorrowed[(int)s - kOwnSfx].name;
+    return (int)s < kOwnSfx ? kNames[(int)s] : "?";
 }
 
 AudioBus Audio_SfxBus(Sfx s) {
@@ -781,6 +965,7 @@ AudioBus Audio_SfxBus(Sfx s) {
 }
 
 AudioPriority Audio_SfxPriority(Sfx s) {
+    if ((int)s >= kOwnSfx && (int)s < (int)Sfx::Count) s = kBorrowed[(int)s - kOwnSfx].synth; // (#6722) as before the split
     switch (s) {
         case Sfx::Dig: return AudioPriority::Low;      // many a second while digging
         case Sfx::Fanfare: return AudioPriority::High;
@@ -1250,6 +1435,7 @@ TEST(AudioRegistry, HasProceduralFalseForUnknownNames) {
 }
 
 #include <fstream>
+#include <set>
 #include <sstream>
 
 TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
@@ -1292,6 +1478,134 @@ TEST(AudioRegistry, DataFileNamesResolveToProceduralOrAsset) {
     for (const std::string& name : names)
         EXPECT_TRUE(Audio_HasProcedural(name.c_str()) || !AudioFindAsset("resources/audio", name.c_str()).empty())
             << "unresolved sound name: " << name;
+}
+
+TEST(AudioRegistry, BorrowedEffectsKeepTheSynthUnderTheirOwnName) {
+    std::vector<float> pcm[(int)Sfx::Count];
+    MakeProceduralSfx(pcm);
+    std::set<std::string> names;
+    for (int i = 0; i < (int)Sfx::Count; ++i) EXPECT_TRUE(names.insert(Audio_SfxName((Sfx)i)).second) << Audio_SfxName((Sfx)i);
+    for (const Borrowed& b : kBorrowed) {
+        EXPECT_STREQ(Audio_SfxName(b.sfx), b.name) << "row out of Sfx's order";
+        EXPECT_FALSE(pcm[(int)b.sfx].empty()) << b.name;
+        EXPECT_EQ(pcm[(int)b.sfx], pcm[(int)b.synth]) << b.name;
+        EXPECT_EQ(Audio_SfxPriority(b.sfx), Audio_SfxPriority(b.synth)) << b.name;
+        EXPECT_EQ(Audio_SfxBus(b.sfx), Audio_SfxBus(b.synth)) << b.name;
+        EXPECT_FALSE(Audio_HasProcedural(b.name)) << "taken by a named sound: " << b.name;
+        // None has a recording today; drop a name from this check when it gets one.
+        EXPECT_EQ(AudioFindAsset("resources/audio", b.name), "") << b.name;
+    }
+}
+
+TEST(AudioRegistry, PickVariantNeverRepeatsImmediately) {
+    SoundDef d;
+    d.variants.assign(3, std::vector<float>(1, 0.0f));
+    int prev = -1;
+    for (int i = 0; i < 200; ++i) {
+        const int pick = PickVariant(d);
+        EXPECT_GE(pick, 0);
+        EXPECT_LT(pick, 3);
+        EXPECT_NE(pick, prev);
+        prev = pick;
+    }
+}
+
+TEST(AudioRegistry, PickVariantSingleAndNone) {
+    SoundDef d;
+    EXPECT_EQ(PickVariant(d), -1);
+    d.variants.assign(1, std::vector<float>(1, 0.0f));
+    EXPECT_EQ(PickVariant(d), 0);
+    EXPECT_EQ(PickVariant(d), 0);
+}
+
+TEST(AudioRegistry, VariantPoolLoadAndPick) {
+    const std::string dir = UnitTest::ScratchDir();
+    auto writeWav = [&](const std::string& path, int samples, int16_t value) {
+        FILE* fp = fopen(path.c_str(), "wb");
+        ASSERT_NE(fp, nullptr);
+        const uint32_t dataBytes = (uint32_t)samples * 2;
+        char hdr[44] = {};
+        std::memcpy(hdr, "RIFF", 4);
+        uint32_t u32 = 36 + dataBytes; std::memcpy(hdr + 4, &u32, 4);
+        std::memcpy(hdr + 8, "WAVEfmt ", 8);
+        u32 = 16; std::memcpy(hdr + 16, &u32, 4);
+        uint16_t u16 = 1; std::memcpy(hdr + 20, &u16, 2); // PCM
+        u16 = 1; std::memcpy(hdr + 22, &u16, 2);           // mono
+        u32 = 44100; std::memcpy(hdr + 24, &u32, 4);
+        u32 = 44100 * 2; std::memcpy(hdr + 28, &u32, 4);
+        u16 = 2; std::memcpy(hdr + 32, &u16, 2);
+        u16 = 16; std::memcpy(hdr + 34, &u16, 2);
+        std::memcpy(hdr + 36, "data", 4);
+        u32 = dataBytes; std::memcpy(hdr + 40, &u32, 4);
+        ASSERT_EQ(fwrite(hdr, 1, 44, fp), 44u);
+        for (int i = 0; i < samples; ++i) ASSERT_EQ(fwrite(&value, 2, 1, fp), 1u);
+        fclose(fp);
+    };
+    writeWav(dir + "/dig.wav", 441, 8192);
+    writeWav(dir + "/dig_1.wav", 882, 16384);
+    writeWav(dir + "/dig_2.wav", 1323, -24576);
+    SoundDef d;
+    d.name = "dig";
+    ASSERT_TRUE(LoadPcmFile(dir + "/dig.wav", d.pcm));
+    ASSERT_TRUE(LoadVariantPool(dir, "dig", &d.pcm, d.variants, d.variantSeconds));
+    ASSERT_EQ(d.variants.size(), 3u);
+    ASSERT_EQ(d.variantSeconds.size(), 3u);
+    EXPECT_EQ(d.variants[0].size(), 441u);
+    EXPECT_EQ(d.variants[1].size(), 882u);
+    EXPECT_EQ(d.variants[2].size(), 1323u);
+    EXPECT_FLOAT_EQ(d.variantSeconds[0], 441.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[1], 882.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[2], 1323.0f / kRate);
+    EXPECT_NEAR(d.variants[0][0], 0.25f, 1e-3f);
+    EXPECT_NEAR(d.variants[1][0], 0.5f, 1e-3f);
+    EXPECT_NEAR(d.variants[2][0], -0.75f, 1e-3f);
+    const float amp[3] = { 0.25f, 0.5f, -0.75f };
+    int prev = -1;
+    bool seen[3] = {};
+    for (int i = 0; i < 200; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(d, len);
+        ASSERT_NE(picked, nullptr);
+        int idx = -1;
+        for (int k = 0; k < 3; ++k) if (picked == &d.variants[k]) idx = k;
+        ASSERT_GE(idx, 0) << "pick must be a pool entry, not d.pcm";
+        EXPECT_FLOAT_EQ(len, d.variantSeconds[idx]);
+        EXPECT_NEAR((*picked)[0], amp[idx], 1e-3f);
+        EXPECT_NE(idx, prev);
+        seen[idx] = true;
+        prev = idx;
+    }
+    EXPECT_TRUE(seen[0] && seen[1] && seen[2]);
+    // Only dig_1 added beside a base: the pool is base + dig_1 and the picks alternate.
+    const std::string only = dir + "/only";
+    std::filesystem::create_directories(only);
+    writeWav(only + "/dig_1.wav", 882, 16384);
+    SoundDef e;
+    e.name = "dig";
+    e.pcm.assign(100, 0.125f);
+    ASSERT_TRUE(LoadVariantPool(only, "dig", &e.pcm, e.variants, e.variantSeconds));
+    ASSERT_EQ(e.variants.size(), 2u);
+    EXPECT_EQ(e.variants[0], e.pcm);
+    EXPECT_EQ(e.variants[1].size(), 882u);
+    for (int i = 0; i < 20; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(e, len);
+        ASSERT_NE(picked, nullptr);
+        EXPECT_EQ(picked, &e.variants[i % 2]);
+        EXPECT_FLOAT_EQ(len, e.variantSeconds[i % 2]);
+    }
+}
+
+TEST(AudioRegistry, RecordedFilesLoad) {
+    if (!std::filesystem::exists("resources/audio")) GTEST_SKIP() << "run from the repo root";
+    int files = 0;
+    for (const auto& e : std::filesystem::directory_iterator("resources/audio")) {
+        if (e.path().extension() != ".wav") continue;
+        std::vector<float> pcm;
+        EXPECT_TRUE(LoadPcmFile(e.path().string(), pcm)) << e.path().string();
+        ++files;
+    }
+    EXPECT_GE(files, 1);
 }
 
 TEST(AudioOcclusion, MapsFreeToOpenAndBlockedToQuietAndDull) {
@@ -1458,6 +1772,7 @@ TEST(AudioMixCost, AllVoicesPerSecondOfAudio) {
             voices[v].fx = SteamAudio::CreateVoice(v);
             EXPECT_NE(nullptr, voices[v].fx);
             voices[v].blend.store(1.0f);
+            voices[v].hrtfWeight.store(1.0f); // measure the HRTF path, not the panner
             voices[v].dir[0].store(0.6f); voices[v].dir[2].store(-0.8f);
         }
         printf("mix cost, steam audio HRTF path, %d voices (no occlusion simulation, no reverb): %.3f ms CPU per second of audio\n",

@@ -86,7 +86,7 @@ namespace {
     }
     // The sound a replicated trap effect plays on a joined client (mirrors the authority's trigger path).
     bool TrapFxSound(uint8_t kind, Sfx& sfx, float& volume, float& pitch) {
-        if (kind == 0) { sfx = Sfx::Build; volume = 0.7f; pitch = 0.6f; return true; } // the plate's click
+        if (kind == 0) { sfx = Sfx::TrapPlate; volume = 0.7f; pitch = 0.6f; return true; } // the plate's click
         return false;
     }
 }
@@ -165,7 +165,7 @@ void DungeonTraps_Update(Scene& world) {
             falling.push_back({ t.body, t.plot, t.part, t.at, top, now });
             if (Net_IsAuthority()) fxQueue.push_back(MsgTrapFx{ 0, t.body->netId, t.plot, t.part, { t.at.x, t.at.y, t.at.z }, top, {}, {} });
             ++stats.blocksDropped;
-            Audio_Play(Sfx::Build, 0.7f, 0.6f); // the plate's click
+            Audio_Play(Sfx::TrapPlate, 0.7f, 0.6f); // the plate's click
             ParticleBurst d; d.kind = ParticleKind::Dust; d.color = { 140, 130, 115, 200 }; d.count = 10; d.size = 0.08f; d.life = 0.8f; d.speed = 0.6f; d.spread = 0.5f;
             d.dir = Vector3Negate(plot->up);
             Particles_Emit(*t.body, plot->toBody(Vector3Add(t.at, { 0, top - 0.1f, 0 })), d); // grit from the ceiling: look up
@@ -238,7 +238,7 @@ void DungeonTraps_Update(Scene& world) {
         ParticleBurst d; d.kind = ParticleKind::Dust; d.color = { 135, 128, 118, 230 }; d.count = 22; d.size = 0.16f; d.life = 1.4f; d.speed = 1.6f; d.spread = 0.9f;
         d.dir = plot->up;
         Particles_Emit(*f.body, plot->toBody(Vector3Add(f.at, { 0, 0.2f, 0 })), d);
-        Audio_Play(Sfx::Dig, 1.0f, 0.55f);
+        Audio_Play(Sfx::RubbleLand, 1.0f, 0.55f);
         DungeonTraps_Rescan();
     }
     falling.erase(std::remove_if(falling.begin(), falling.end(), [](const Falling& f) { return f.landed; }), falling.end());
@@ -425,7 +425,7 @@ TEST(DungeonTraps, NetFxIgnoresUnknownBody) {
 TEST(DungeonTraps, TrapFxSoundMapsKinds) {
     Sfx s = Sfx::Dig; float v = 0.0f, p = 0.0f;
     EXPECT_TRUE(TrapFxSound(0, s, v, p));
-    EXPECT_EQ((int)s, (int)Sfx::Build);
+    EXPECT_EQ((int)s, (int)Sfx::TrapPlate);
     EXPECT_FLOAT_EQ(v, 0.7f);
     EXPECT_FLOAT_EQ(p, 0.6f);
     EXPECT_FALSE(TrapFxSound(1, s, v, p)); // (#5252) the dart has its own cue

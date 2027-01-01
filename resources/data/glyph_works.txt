@@ -1,0 +1,7 @@
+# Glyph works (#3794): machine | frame tier | Part::material | grid-mana cost per job (integer, GUESS)
+glyph_crusher | stone | 0 | 100
+glyph_crusher | wood | 1 | 150
+glyph_crusher | crystal | 2 | 250
+glyph_mover | stone | 0 | 120
+glyph_mover | wood | 1 | 180
+glyph_mover | crystal | 2 | 300

@@ -74,6 +74,7 @@
 #include <raylib.h>
 #include <cstdio>
 #include <vector>
+#include <map>
 #include <set>
 #include <random>
 
@@ -133,7 +134,17 @@ namespace {
         } else { whole = false; remove(c.bakeTmp.c_str()); }
         c.bake = whole ? NetClient::Bake::Done : NetClient::Bake::Failed;
     }
+    // The host's ley grid per body: the client never computes a grid.
+    using LeyGridStore = std::map<uint64_t, MsgLeyGrid>;
+    void LeyGridStorePut(LeyGridStore& store, const MsgLeyGrid& m) { store[m.body] = m; } // (keyed by body: body X never overwrites body Y)
+    MsgLeyGrid LeyGridStoreGet(const LeyGridStore& store, uint64_t body) {
+        auto it = store.find(body);
+        return it == store.end() ? MsgLeyGrid{} : it->second; // (permille/anchorCount 0 for an unknown body)
+    }
+    void LeyGridStoreClear(LeyGridStore& store) { store.clear(); }
+    LeyGridStore gLeyGridStore;
     void End(NetClient& c, NetClient::State s) {
+        LeyGridStoreClear(gLeyGridStore); // (covers leaving, Bye, Reject, disconnect)
         if (c.bake == NetClient::Bake::Fetching) BakeEnd(c, false);
         if (c.conn) Net_Close(c.conn);
         if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) the mirrored visit goes with the connection
@@ -142,7 +153,7 @@ namespace {
         c.state = s;
         if (gNetRole == NetRole::Client) TeamStore_ResetLocalTeam(); // (#1886) the research tab goes back to our own teams
     }
-    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dig, 0 = silent.
+    // (#3916) Cue a remote plot edit makes on this client: 1 = Sfx::Build, 2 = Sfx::Dismantle, 0 = silent.
     // The actor's own session is silent (their tool predicted the sound); session 0 is the server's
     // own edit; NewPlot is silent. `formed`: Form formed, or Micro adding (mode 0). NetPartOp: netproto.h.
     static int EditCueOf(NetPartOp op, bool formed, uint32_t session, uint32_t ownSession) {
@@ -187,6 +198,11 @@ namespace {
     static void NetClient_ApplyHitStatus(SurvivalState& sv, uint8_t status) {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
+    }
+    // (#5840) The host broke our poise: stagger outright for the host's duration, so the predicted walk
+    // speed matches the host's x0.3 (never recompute wear from the damage: the host's roll is the truth).
+    static void NetClient_ApplyHitStagger(SurvivalState& sv, uint8_t stagger) {
+        if (stagger != 0) Poise_Stagger(sv.poise, PoiseTune::kPlayerStaggerTime);
     }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
     static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
@@ -281,6 +297,30 @@ namespace {
                 (unsigned long long)mine, (unsigned long long)host);
         fclose(f);
     }
+    // (#3699) Pure desync dump from two (body, region key) -> hash tables: a header counting every difference
+    // (differing, missing on either side), then at most 20 detail lines in sorted key order. Empty when equal.
+    std::vector<std::string> DesyncDumpLines(const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& mine,
+                                             const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& host) {
+        std::vector<std::pair<uint64_t, uint64_t>> keys;
+        for (const auto& [k, v] : mine) keys.push_back(k);
+        for (const auto& [k, v] : host) if (!mine.count(k)) keys.push_back(k);
+        std::vector<std::string> detail;
+        for (const auto& k : keys) {
+            const auto mi = mine.find(k), hi = host.find(k);
+            if (mi != mine.end() && hi != host.end() && mi->second == hi->second) continue;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "resync desync body %llu region %llu mine %016llx host %016llx%s%s",
+                          (unsigned long long)k.first, (unsigned long long)k.second,
+                          (unsigned long long)(mi == mine.end() ? 0 : mi->second),
+                          (unsigned long long)(hi == host.end() ? 0 : hi->second),
+                          mi == mine.end() ? " missing locally" : "", hi == host.end() ? " missing on host" : "");
+            detail.push_back(buf);
+        }
+        if (detail.empty()) return {};
+        std::vector<std::string> out{ "resync desync: " + std::to_string(detail.size()) + " regions differ" };
+        for (size_t i = 0; i < detail.size() && i < 20; ++i) out.push_back(detail[i]);
+        return out;
+    }
     // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 10 (the
     // server takes one per 10 s); unset or not a number: 10 minutes.
     double ResyncEvery(const char* s) {
@@ -340,8 +380,23 @@ namespace {
                     if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
             }
         }
+        if (held) {
+            std::map<std::pair<uint64_t, uint64_t>, uint64_t> host;
+            for (const NetSyncEntry& e : c.syncIndex) if (e.kind == NetSyncKind::Region) host[{ e.body, e.key }] = e.hash;
+            for (const std::string& line : DesyncDumpLines(held->mine, host)) printf("%s\n", line.c_str());
+        }
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
+    }
+    // (#3134) A from-0 "[team] <name>: <text>" line from a blocked roster session is hidden on this client only.
+    bool TeamChatFromBlocked(const NetClient& c, const std::string& text) {
+        if (text.rfind("[team] ", 0) != 0) return false;
+        uint32_t bestSession = 0; size_t bestLen = 0; bool have = false; // the longest roster name this line starts with
+        for (const auto& [session, rosterName] : c.roster) {
+            const std::string prefix = "[team] " + rosterName + ": ";
+            if (text.rfind(prefix, 0) == 0 && rosterName.size() > bestLen) { bestSession = session; bestLen = rosterName.size(); have = true; }
+        }
+        return have && NetClient_SessionBlocked(c, bestSession);
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -369,12 +424,19 @@ namespace {
             case NetMsg::Welcome: {
                 MsgWelcome w;
                 if (c.state != NetClient::State::AwaitingWelcome || !NetRead(r, w)) return;
+                LeyGridStoreClear(gLeyGridStore); // (a new world load: the host sends the grid only after SyncDone)
                 c.welcome = w; c.serverTick = w.serverTick; c.state = NetClient::State::Joined;
                 if (gNetRole == NetRole::Client) Caravan_ResetMirror(); // (#3781) a new host's seq starts low
                 if (gNetRole == NetRole::Client) Settlers_ResetMirror(); // (#5576)
                 c.syncing = true; c.syncStartedAt = GetTime(); c.syncDoneAt = -1.0; // (#776) the world's edits come next
                 if (gNetRole == NetRole::Client) SetWorldTime(w.worldTime); // #339: the server's clock (spin, orbits, sun, weather derive from it)
                 if (gNetRole == NetRole::Client) worldDifficulty = (int)w.settings.difficulty; // (#3306) the host's difficulty (NetRead already rejects out-of-range): AllMut and the creature rows resolve from it
+                return;
+            }
+            case NetMsg::LeyGrid: { // (#6727) the host's ley grid for one body: stored, never computed here
+                MsgLeyGrid m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                LeyGridStorePut(gLeyGridStore, m);
                 return;
             }
             case NetMsg::BakeData: { // (#998) the next piece of the server's erosion bake, in order (reliable)
@@ -409,6 +471,8 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from != 0 && NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked player: drop on this client only
+                if (m.from == 0 && TeamChatFromBlocked(c, m.text)) return; // (#3134) blocked teammate's [team] line: drop on this client only
                 if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
                     size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
                     m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
@@ -417,6 +481,7 @@ namespace {
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked voice is neither queued nor counted
                 ++c.voiceMsgs;
                 c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
                 return;
@@ -481,7 +546,7 @@ namespace {
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
                 MsgContraption x;
-                if (c.state != NetClient::State::Joined || !NetRead(r, x)) return;
+                if (c.state != NetClient::State::Joined || !NetRead(r, x)) { ++c.contraptionDropped; printf("contraption: dropped %d\n", c.contraptionDropped); return; } // (#5967)
                 if (c.syncing) { c.syncQueue.push_back(m); ++c.syncQueued; return; } // (#776) after the join snapshot
                 if (c.keepContraptionLog) c.contraptionLog.push_back(x);
                 if (!Host_Listening() && c.scene) NetClient_ApplyContraption(*c.scene, x);
@@ -520,7 +585,7 @@ namespace {
                 // (#3916) hear it: gate the #776 join-sync replay burst (GetTime() - syncDoneAt > 1.0).
                 // Values: buildtool.cpp:825 Build 0.5/1.2; :585/:607 Dig 0.5/1.3.
                 if (have && EditCueAudible(at) && GetTime() - c.syncDoneAt > 1.0)
-                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dig, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
+                    Audio_PlayAt(cue == 1 ? Sfx::Build : Sfx::Dismantle, at, 0.5f, cue == 1 ? 1.2f : 1.3f);
                 return;
             }
             case NetMsg::SyncIndex: { // (#776) a page of the join snapshot's entries; all in: say which we need
@@ -648,6 +713,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
+                NetClient_ApplyHitStagger(sv, dm.stagger); // (#5840) the host's stagger byte: 1 broke our poise
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -1523,6 +1589,10 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds) {
+    return !wantPeer || peerReady || waitedSeconds >= deadlineSeconds;
+}
+
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
     MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
@@ -1666,6 +1736,8 @@ bool Plots_Install(Planetoid& body, const std::vector<uint8_t>& blob) {
     return true;
 }
 
+static int dropped = 0; // (#5967) progress/landing messages with no known lift
+
 void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#3839)
     static_assert(kNetContraptionPartsMax == kContraptionMaxParts && kNetContraptionStrokeMax == kPistonStroke && kNetContraptionTurnMax == kFullTurn && kNetContraptionRateMax == kContraptionMaxRpm * 1000 && kNetContraptionReachMax == kGantryReach);
     Contraption c;
@@ -1674,7 +1746,7 @@ void NetClient_ApplyContraption(Scene& world, const MsgContraption& m) { // (#38
     c.parts.assign(m.parts.begin(), m.parts.end());
     if (c.parts.empty()) // a progress or landing message: the parts are the lift's
         if (const Contraption* have = Contraption_Find(c.netId, c.plotId, c.anchor); have && have->vehicleNetId == c.vehicleNetId) c.parts = have->parts;
-    if (c.parts.empty()) return;
+    if (c.parts.empty()) { ++dropped; printf("contraption: dropped %d\n", dropped); return; } // (#5967)
     Contraption_ApplyNet(world, c, m.landed != 0, m.blob.empty() ? nullptr : Plots_Parse(m.blob));
 }
 
@@ -1955,6 +2027,26 @@ TEST(NetClientResync, TheAutomaticOneLeavesARecurringDifferenceAlone) {
     EXPECT_FALSE(ResyncKnown(c, 1, 2, 11, 21)) << "a typed /resync fetches all that differs";
 }
 
+TEST(NetClientResync, DumpLinesListsDifferencesAndCapsAt20) {
+    using Table = std::map<std::pair<uint64_t, uint64_t>, uint64_t>;
+    const Table same{ {{1, 2}, 0xaa}, {{1, 3}, 0xbb} };
+    EXPECT_TRUE(DesyncDumpLines(same, same).empty());
+    const Table mine{ {{1, 2}, 0xaa}, {{1, 3}, 0x11}, {{2, 1}, 0x22} };
+    const Table host{ {{1, 2}, 0xaa}, {{1, 3}, 0x33}, {{3, 1}, 0x44} };
+    const std::vector<std::string> lines = DesyncDumpLines(mine, host);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "resync desync: 3 regions differ");
+    EXPECT_EQ(lines[1], "resync desync body 1 region 3 mine 0000000000000011 host 0000000000000033");
+    EXPECT_EQ(lines[2], "resync desync body 2 region 1 mine 0000000000000022 host 0000000000000000 missing on host");
+    EXPECT_EQ(lines[3], "resync desync body 3 region 1 mine 0000000000000000 host 0000000000000044 missing locally");
+    Table manyMine, manyHost;
+    for (uint64_t k = 1; k <= 25; ++k) { manyMine[{7, k}] = k; manyHost[{7, k}] = k + 100; }
+    const std::vector<std::string> capped = DesyncDumpLines(manyMine, manyHost);
+    EXPECT_EQ(capped.size(), 21u);
+    EXPECT_EQ(capped[0], "resync desync: 25 regions differ");
+    EXPECT_EQ(capped[20], "resync desync body 7 region 20 mine 0000000000000014 host 0000000000000078");
+}
+
 TEST(NetClientResync, OnlyAnInstalledRefetchIsRemembered) {
     Planetoid body("unit", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 500.0f);
     body.netId = 4242;
@@ -2227,6 +2319,51 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "  ab");
 }
+// (#3134) A blocked player's chat and voice are dropped on this client only; system and unblocked lines still arrive.
+TEST(NetClientBlock, BlockedChatAndVoiceDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.rosterPublicIds[7] = "pub-bad";
+    c.rosterPublicIds[8] = "pub-good";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 7, "hi" });
+    deliver(MsgChat{ 0, "system line" });
+    deliver(MsgChat{ 8, "hello" });
+    deliver(MsgVoiceChat{ 7, 1, kNetVoiceContinue, { 1, 2, 3 } });
+    deliver(MsgVoiceChat{ 8, 1, kNetVoiceContinue, { 4, 5, 6 } });
+    EXPECT_EQ(c.chat.size(), 2u);
+    EXPECT_EQ(c.voice.size(), 1u);
+    EXPECT_EQ(c.voiceMsgs, 1);
+    ASSERT_FALSE(c.voice.empty());
+    EXPECT_EQ(c.voice.back().from, 8u);
+    settings = savedSettings;
+}
+// (#3134) A blocked teammate's [team] line is dropped; an unblocked teammate's [team] line and a join line naming the blocked player are shown.
+TEST(NetClientBlock, TeamChatBlockedDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.roster[7] = "badname"; c.roster[8] = "goodname";
+    c.roster[9] = "a: b"; c.roster[10] = "x: y"; c.roster[11] = "x";
+    c.rosterPublicIds[7] = "pub-bad"; c.rosterPublicIds[8] = "pub-good";
+    c.rosterPublicIds[9] = "pub-a-b"; c.rosterPublicIds[10] = "pub-x-y"; c.rosterPublicIds[11] = "pub-x";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    BlockList_Block(settings, 0, "pub-a-b", "a: b");
+    BlockList_Block(settings, 0, "pub-x", "x");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 0, "[team] badname: secret" });
+    deliver(MsgChat{ 0, "[team] goodname: hello" });
+    deliver(MsgChat{ 0, "badname joined the team" });
+    deliver(MsgChat{ 0, "[team] a: b: hidden" });
+    deliver(MsgChat{ 0, "[team] x: y: shown" });
+    deliver(MsgChat{ 0, "[team] x: hidden" });
+    EXPECT_EQ(c.chat.size(), 3u);
+    ASSERT_EQ(c.chat.size(), 3u);
+    EXPECT_EQ(c.chat[0].text, "[team] goodname: hello");
+    EXPECT_EQ(c.chat[1].text, "badname joined the team");
+    EXPECT_EQ(c.chat[2].text, "[team] x: y: shown");
+    settings = savedSettings;
+}
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -2356,6 +2493,34 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(c.lastDamageOutcome, 4);
     EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+TEST(NetClientDamage, StaggerFlagStaggersAndSlowsWalk) { // (#5840)
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv; Poise_Init(sv.poise, 20.0f);
+    NetClient_ApplyHitStagger(sv, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    SurvivalState plain; Poise_Init(plain.poise, 20.0f);
+    NetClient_ApplyHitStagger(plain, 0);
+    EXPECT_FALSE(Poise_Staggered(plain.poise));
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(plain), 1.0f);
+}
+
+// (#5840) Through the real handler: a MsgDamage with stagger=1 staggers the joined client's local player.
+TEST(NetClientDamage, StaggerByteThroughOnMessageStaggersLocalPlayer) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Client;
+    SurvivalState& sv = LocalSession().survival;
+    Poise_Init(sv.poise, 20.0f); sv.poise.stagger = 0.0f;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 5.0f; dm.hitFx = 0; dm.stagger = 1;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
 }
 
 // (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
@@ -2567,6 +2732,14 @@ MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
 }
 } // namespace
 
+#endif
+
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session) {
+    const auto it = c.rosterPublicIds.find(session);
+    return it != c.rosterPublicIds.end() && BlockList_IsBlocked(settings, 0, it->second);
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
 TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     const NetRole was = gNetRole;
     const DVec3 playerWas = player.position;
@@ -2631,5 +2804,29 @@ TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     world.objects.clear();
     player.position = playerWas;
     gNetRole = was;
+}
+
+TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
+    LeyGridStore s;
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 250, 2 });
+    LeyGridStorePut(s, MsgLeyGrid{ 9, 500, 3 });
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 250u);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).anchorCount, 2u);
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).permille, 0u);
+    EXPECT_EQ(LeyGridStoreGet(s, 8).anchorCount, 0u);
+    LeyGridStorePut(s, MsgLeyGrid{ 7, 100, 1 });
+    EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
+    LeyGridStoreClear(s);
+    EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
+}
+
+TEST(TestJoinBarrier, StartsWithoutPeerOnReadyOrDeadline) {
+    EXPECT_TRUE(TestJoin_ShouldStart(false, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 149.9, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, true, 0.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 150.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 200.0, 150.0));
 }
 #endif

@@ -72,7 +72,7 @@ SCENARIO("water/height-surface-handover") {
     s.args = { "--day" };
     s.timeout = 240.0;
     s.needsRender = true;
-    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: pinned to the old start; the scored start (#1883) moves the ground the basin and groove are carved on
     s.step("carve a basin and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -158,7 +158,7 @@ SCENARIO("water/height-surface-handover-look") {
     s.args = { "--day" };
     s.timeout = 240.0;
     s.needsRender = true;
-    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: pinned to the old start, as water/height-surface-handover
     s.step("carve a basin and a groove sloping into it", 30.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
@@ -234,7 +234,7 @@ SCENARIO("water/height-surface-handover-shore") {
     s.args = { "--day" };
     s.timeout = 300.0;
     s.needsRender = true;
-    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_BLEND", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: pinned to the old start, as water/height-surface-handover
     s.step("settle", 60.0, [](ScenarioCtx& c) { c.waitingFor("2 s of play and an idle world"); return c.T >= 2.0 && WorldIdle(); });
     s.step("find the nearest shore", 1.0, [](ScenarioCtx& c) {
         SH = Shore{};

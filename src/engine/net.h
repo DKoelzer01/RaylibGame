@@ -17,6 +17,8 @@
 enum class NetRole { Offline, Host, Client };
 inline NetRole gNetRole = NetRole::Offline;
 inline bool Net_IsAuthority() { return gNetRole != NetRole::Client; }
+// (#6823) A joined client has no local save to load; only Offline and Host may run an in-game (F9) load.
+inline bool InGameLoadAllowed(NetRole role) { return role != NetRole::Client; }
 enum class NetMsg : uint8_t;
 
 struct NetMessage {

@@ -79,7 +79,7 @@ namespace {
         const Plant& p = plantHit.plant;
         if (p.id == pendingFell && GetTime() < pendingFellUntil) return false;
         if (p.id != chopId) { chopId = p.id; chopWork = 0.0f; }
-        Audio_Play(Sfx::Dig, 0.45f, p.tree() ? 0.6f : 1.4f);
+        Audio_Play(Sfx::Chop, 0.45f, p.tree() ? 0.6f : 1.4f);
         ++terrainTool.swings;
         {   // Chips off the trunk (leaves off a bush, grit off a stone).
             ParticleBurst chips;
@@ -126,7 +126,7 @@ namespace {
     }
     void ShowDrops(const PlantDrops& d) {
         if (!d.toast.empty()) Toast(d.toast);
-        if (d.sound == 1) Audio_Play(Sfx::Build, 0.6f, 0.5f);
+        if (d.sound == 1) Audio_Play(Sfx::TreeFall, 0.6f, 0.5f);
         else Audio_Play(Sfx::Pickup, 0.5f, d.sound == 2 ? 0.8f : 1.0f);
     }
 
@@ -282,13 +282,13 @@ bool TerrainTool_Bucket(Scene& world) {
                 // A filled-bucket kind (lava_bucket, #1469): the empty bucket becomes the full one, and RMB pours it.
                 inventory.add(fk.bucketItem, 1);
                 terrainTool.heldTool = fk.bucketItem;
-                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Audio_Play(Sfx::FluidScoop, 0.6f, 0.5f);
                 Toast(TextFormat("Bucket filled with %s (1 m^3): RMB pours it", fk.name.c_str()));
                 if (terrainTool.swapHeld) terrainTool.swapHeld(from, fk.bucketItem, "scoop");
             } else {
                 // A raw-item kind (crude oil): the bucket stays and the item is added.
                 inventory.add(fk.bucketItem, fk.bucketCount);
-                Audio_Play(Sfx::Pickup, 0.6f, 0.5f);
+                Audio_Play(Sfx::FluidScoop, 0.6f, 0.5f);
                 Toast(TextFormat("+%d %s", fk.bucketCount, fk.name.c_str()));
             }
         } else Toast("Not enough to scoop here");
@@ -328,7 +328,7 @@ bool TerrainTool_Bucket(Scene& world) {
         Particles_Emit(*hit.planetoid, Vector3Add(hit.local, Vector3Scale(up, 0.3f)), splash);
         if (inventory.remove(from, 1)) inventory.add("bucket", 1);
         terrainTool.heldTool = "bucket";
-        if (poured > 0) Audio_Play(Sfx::Dig, 0.5f, 1.6f); // (#5252: the splash is water's)
+        if (poured > 0) Audio_Play(Sfx::FluidPour, 0.5f, 1.6f); // (#5252: the splash is water's)
         else PlayerCue_Play(PlayerCue::WaterPour);
         if (terrainTool.swapHeld) terrainTool.swapHeld(from, "bucket", "pour");
     }
@@ -369,15 +369,15 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
 
     if (in.hit(Act::Save)) // (#6244) may land a few frames later
         RequestSaveWorld(world, [](bool ok) { Toast(ok ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed"); });
-    if (in.hit(Act::Load)) {
-        if (LoadWorldSave(world)) { Toast("Loaded saves/world.sav"); hasHit = false; return; }
-        Toast("No save found");
+    if (in.hit(Act::Load)) { // (#5668) via main.cpp's menu block (enterGame's loading screen), not a direct load
+        if (!gInGameLoadRequested) gInGameLoadRequested = true;
+        hasHit = false; return;
     }
     if (!editEnabled) { digging = adding = false; return; } // e.g. piloting: save/load only
 
     if (terrainTool.terraform) {
         const float wheel = in.wheel;
-        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt (#227: the plain wheel scrolls the hotbar)
+        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt (#227: the plain wheel scrolls the hotbar)
         if (modWheel && wheel != 0.0f) terrainTool.brushRadius = std::clamp(terrainTool.brushRadius * (wheel > 0 ? 1.15f : 1.0f / 1.15f), 1.0f, 24.0f);
     }
 
@@ -386,7 +386,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     if (!terrainTool.terraform && FillerMaterial(terrainTool.heldTool) >= 0) {
         static const float kFillShapes[] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f }; // 0: the blob
         constexpr int kN = (int)(sizeof(kFillShapes) / sizeof(kFillShapes[0]));
-        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook);
+        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt
         if (modWheel && in.wheel != 0.0f) {
             int k = 0;
             if (terrainTool.sphereFill) for (int i = 1; i < kN; ++i) if (fabsf(kFillShapes[i] - terrainTool.fillRadius) < 0.01f) k = i;

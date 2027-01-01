@@ -37,13 +37,15 @@ void Menu_HostAnswer(bool host, MenuResult& r);
 
 enum HudWidget { kHudHotbar = 0, kHudVitals, kHudMinimap, kHudToasts, kHudCount }; // (#575)
 
+struct BlockEntry { int kind = 0; std::string id; std::string lastName; }; // (#3134) kind 0 = public id, 1 = Steam id (reserved)
+
 struct GameSettings {
     float mouseSensitivity = 1.0f;  // multiplier on the default look speed
     float fov = 65.0f;              // degrees (vertical; narrow views are a motion-sickness trigger)
     float volume = 0.35f;
     float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
-    int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
+    std::string voiceDevice;       // (#3134) voice capture device by name; empty or missing: the default device
     int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
     bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
@@ -101,6 +103,7 @@ struct GameSettings {
     std::vector<std::string> mpRecent; // servers joined, newest first (at most 5)
     int mpPort = 27015, mpMaxPlayers = 8;
     std::string playerUuid;          // (#346) this install's player id on every server (made once; a name is only what others see)
+    std::vector<BlockEntry> mpBlocked; // (#3134) blocked players, by id
 };
 extern GameSettings settings;
 // (#5170) The minimum graphics preset, which perf runs measure: every quality option at its lowest or off. A new quality knob
@@ -116,6 +119,9 @@ void Settings_PrintInEffect();   // one line: the graphics values the run draws 
 std::string Settings_LocalNameOrDefault(const std::string& n); // (#3105) n unchanged if acceptable, else "player"
 void Settings_Load();            // settings.txt (missing: defaults)
 void Settings_Save();
+bool BlockList_IsBlocked(const GameSettings& s, int kind, const std::string& id);
+void BlockList_Block(GameSettings& s, int kind, const std::string& id, const std::string& lastName = "");
+void BlockList_Unblock(GameSettings& s, int kind, const std::string& id);
 void Settings_Apply();           // to the player, ship, camera, audio, foliage and frame cap
 int Display_MonitorHz();         // (#1624) the window's monitor's refresh rate (the fastest monitor's if it reads nothing; logged)
 
@@ -141,6 +147,9 @@ bool Menu_IsWorldSave(const std::string& path);
 // Multiplayer (#341): back on the Join (or Host) page with why it failed (refused, timed out, the server didn't start).
 void Menu_MultiplayerFailed(bool host, const std::string& why);
 void Menu_RememberServer(const std::string& address); // a server joined: first in the recent list
+void MpRecent_Add(std::vector<std::string>& recent, const std::string& address); // put address newest-first, no duplicates, at most 5; an empty address is ignored.
+// A recent address's button label, shortened with "..." to fit maxWidth (measured at fontSize); the full address is kept for the click.
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int));
 // Tests (--test-mp-menu): open a multiplayer page (0 the Multiplayer page, 1 Join, 2 Host).
 void Menu_TestMultiplayer(int page);
 // (#2238) One frame of keys for a menu text field (name, address, password, port): what was typed, and the shortcuts.

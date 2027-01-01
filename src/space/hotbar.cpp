@@ -252,7 +252,7 @@ void Hotbar_Update(Scene& world, const PlayerInput& in, bool piloting) {
         // The mouse wheel scrolls the hotbar (#227): down = the next slot, as most games do. With Ctrl or Alt held it is the
         // mode's own action (build shape, terraform brush); the telescope keeps it for its zoom.
         const float wheel = in.wheel;
-        const bool mod = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt
+        const bool mod = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt
         if (wheel != 0.0f && !mod && !piloting && !telescope.active && !BeltTool_Dragging()) Select((H().selected + (wheel < 0.0f ? 1 : kHotbarSlots - 1)) % kHotbarSlots, piloting);
         if (H().selected != before) UiCue_Play(UiCue::Hotbar); // (#5256) the player's own choice only
     }
@@ -421,13 +421,13 @@ bool Hotbar_PlantSapling() {
     if (!TerrainTool_LastHit(body, local, n) || !body) { GameUI_Toast("Aim at the ground to plant the sapling"); return false; }
     if (gSaplingRequest) { // joined (#5305): the server plants from the inventory it keeps; the record and any refusal come back
         gSaplingRequest(*body, local);
-        Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+        Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
         return true;
     }
     std::string why;
     if (!TerrainTool_PlantSaplingFor(inventory, *body, local, &why)) { GameUI_Toast(why.c_str()); Audio_Play(Sfx::Error, 0.3f); return false; }
     GameUI_Toast("Planted a sapling");
-    Audio_Play(Sfx::Pickup, 0.4f, 0.7f);
+    Audio_Play(Sfx::PlantSeed, 0.4f, 0.7f);
     return true;
 }
 
@@ -571,6 +571,20 @@ TEST(Hotbar, TheTubeItemArmsTheBeltToolTubeMode) {
 }
 
 // (#3997) no hotbar scroll on the wheel click that lifts a belt drag's end.
+TEST(Hotbar, AltModWheelDoesNotScrollHotbar) { // (#1722) AltMod keeps Alt's wheel-modifier role after free look moved to MMB
+    UnitTest::EnsureItemDB();
+    inventory.clear();
+    Hotbar_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    Hotbar_Update(world, PlayerInput::None(), false); // (first call resets the bindings)
+    PlayerInput in; in.enabled = true; in.wheel = 1.0f; in.hold(Act::AltMod);
+    const int before = H().selected;
+    Hotbar_Update(world, in, false);
+    EXPECT_EQ(H().selected, before) << "AltMod held: wheel is the mode's action, not a hotbar scroll";
+    inventory.clear();
+    Hotbar_Reset();
+}
+
 TEST(Hotbar, WheelDoesNotScrollTheHotbarDuringABeltDrag) {
     UnitTest::EnsureItemDB();
     inventory.clear();

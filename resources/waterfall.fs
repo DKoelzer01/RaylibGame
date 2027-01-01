@@ -6,7 +6,7 @@ in vec2 fragUV;
 in vec4 fragColor;
 in vec2 fragFlow;     // (#6033) trial sheets: the lip column's depth (m; below 0: the old look) and speed (m/s)
 in vec4 trialFog;     // (#6033) from waterfall.vs
-in vec2 trialLight;
+in vec4 trialLight;   // from waterfall.vs
 
 uniform float time;
 uniform vec3 sunDir;      // towards the sun
@@ -56,10 +56,13 @@ uniform sampler2D fallRow;
 // per metre of lip (depth * speed) sets how much of the width is white streams, up to about 0.6 m^2/s; more water than
 // that fills the gaps between them with clear dark water instead. Returns opacity; white: 0 green .. 1 foam. onset: metres
 // fallen, ragged by the pattern (nothing begins on a straight line); d: the streams' pattern; streak: the fine one.
-float trialSheet(out float white, out float onset, out float d, out float streak)
+// Close up (trialLight.z) there is also a fine grain that breaks the streams up (grain, -0.5 .. 0.5), and behind them a
+// second, dimmer layer (back) with a shadow round each front stream (shade): depth between the streams.
+float trialSheet(out float white, out float onset, out float d, out float streak, out float grain, out float back,
+                 out float shade)
 {
     const float g = 9.81, h0 = 0.12; // h0: a little entry speed, so that the pattern is not infinitely short at the lip
-    float speed = max(fragFlow.y, 0.6), q = fragFlow.x * speed;
+    float speed = max(abs(fragFlow.y), 0.6), q = fragFlow.x * speed;
     float supply = min(q / (q + 0.25), 0.7); // GUESS: the S0 spot's fall has q 0.15 (sides) to 0.7 m^2/s (middle)
     float fallen = max(fragUV.y, 0.0), before = max(-fragUV.y, 0.0);
     float drop = sqrt(2.0 * (fallen + h0) / g) - sqrt(2.0 * h0 / g) - before / speed; // the time since the lip
@@ -72,6 +75,13 @@ float trialSheet(out float white, out float onset, out float d, out float streak
     streak = moving.y;
     float detail = (streak - 0.5) * 1.2;
     d = 0.30 * broad + 0.70 * moving.x + 0.30 * detail; // detail: stringy edges, torn gaps
+    // the close-up detail, nothing of it far off. The time's factors are whole, so the clock still wraps (#4843)
+    float near = trialLight.z;
+    vec2 fine = texture(fallTile, vec2(x * 3.7 / 32.0 + 0.37, p * 4.0 / 8.0)).ra;
+    vec2 behind = texture(fallTile, vec2((x + trialLight.w) * 1.7 / 32.0 + 0.61, (drop * 0.6 - time) / 8.0 + 0.5)).ra;
+    grain = near * (fine.x - 0.5 + 0.6 * (fine.y - 0.5));
+    d += 0.22 * grain * smoothstep(0.2, 2.5, fallen); // more broken the further it falls
+    back = near * smoothstep(0.44, 0.62, behind.x + 0.25 * (behind.y - 0.5) + 0.3 * grain);
     onset = fragUV.y + 0.9 * (moving.x - 0.5) + 0.3 * detail;
     float width = mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
     float side = min(fragColor.b, 1.0 - fragColor.b) * width;
@@ -81,12 +91,13 @@ float trialSheet(out float white, out float onset, out float d, out float streak
                0.22 * (1.0 - smoothstep(0.0, clamp(0.12 * width, 0.3, 1.2), side));
     float strong = smoothstep(0.5, 1.8, q); // GUESS: a strong flow keeps room for clear water between its streams
     th += 0.07 * strong * smoothstep(0.0, 1.2, fallen);
-    float body = smoothstep(th - 0.09, th + 0.04, d);
+    float body = smoothstep(th - 0.09 - 0.03 * near, th + 0.04 + 0.08 * near, d); // close up: a soft round edge
+    shade = near * smoothstep(th - 0.24, th - 0.04, d) * (1.0 - body);
     float low = smoothstep(0.0, 4.0, fallen);
     float lipW = smoothstep(-1.0, 0.2, fragUV.y);                          // white from the last metre before the lip
     white = lipW * mix(0.35, 1.0, supply) *
-            clamp(0.45 + 0.3 * low + 1.3 * (d - th - 0.05) + 0.6 * detail + 0.6 * (own - 0.5), 0.05, 1.0) *
-            clamp(0.5 + 1.0 * streak, 0.0, 1.0); // streaks of greyer water: no evenly bright patch
+            clamp(0.45 + 0.3 * low + (1.3 + 1.2 * near) * (d - th - 0.05) + 0.6 * detail + 0.6 * (own - 0.5), 0.05, 1.0) *
+            clamp(0.5 + 1.0 * streak + 0.9 * grain, 0.0, 1.0); // streaks of greyer water: no evenly bright patch
     float a = body * mix(0.78, 0.97, white) * mix(0.7, 1.0, supply);
     a = max(a, 0.4 * supply * smoothstep(th - 0.2, th, d) * (0.9 + detail)); // loose water at a stream's edge
     // a strong flow: clear water between the streams, dark, with the ground faintly through it
@@ -96,6 +107,14 @@ float trialSheet(out float white, out float onset, out float d, out float streak
     film = max(film, 0.93 * smoothstep(0.15, 0.8, q) * (1.0 - smoothstep(1.2, 2.5, fragUV.y)));
     // whole where the river's run over the lip ends, or its last edge shows through as a line
     film *= smoothstep(-0.15, 0.35, fragUV.y + 0.3 * (d - 0.5)) * step(-0.05, fragUV.y);
+    // no streams run in the outer metre of a side, and the film alone stood there as one flat dark panel with a ruled
+    // edge: below the lip it thins out raggedly towards the sides, with the moving pattern
+    float zone = clamp(0.2 * width, 0.5, 2.2);
+    float ragged = smoothstep(0.1, 1.0, side / zone + 1.4 * (d - 0.5) + 0.9 * (streak - 0.5));
+    // and further in, it is uneven in thin upright threads, not one shade
+    float thread = 1.0 - 0.6 * (1.0 - smoothstep(0.7 * zone, 1.7 * zone, side)) *
+                             (1.0 - smoothstep(0.35, 0.65, streak + 0.6 * (d - 0.5)));
+    film *= mix(1.0, ragged * thread, smoothstep(0.2, 1.5, fragUV.y));
     float clearA = film * (1.0 - a);
     white *= a / max(a + clearA, 1e-3); // the film's share of the pixel is not white
     a += clearA;
@@ -112,16 +131,24 @@ float trialSheet(out float white, out float onset, out float d, out float streak
 // that a pixel is little more than the pattern's three fetches.
 void trialMain()
 {
-    float white, onset, d, streak;
-    float alpha = trialSheet(white, onset, d, streak) * fragColor.g;
+    float white, onset, d, streak, grain, back, shade;
+    float alpha = trialSheet(white, onset, d, streak, grain, back, shade);
+    // the foot: over its last metres (fragColor.g 1 .. 0) the streams break into dense churned white, gaps and all, which
+    // hides what is behind; it does not fade out above the pool
+    float side = min(fragColor.b, 1.0 - fragColor.b) * mod(floor(fragColor.a * 255.0 - 127.5), 32.0);
+    float churn = smoothstep(0.15, 0.85, 1.0 - fragColor.g + 0.6 * (d - 0.5) + 0.35 * grain) * smoothstep(0.0, 0.5, side);
+    white = mix(white, clamp(0.72 + 0.8 * (d - 0.5) + 0.7 * grain, 0.0, 1.0), churn);
+    alpha = mix(alpha, max(alpha, 0.96), churn) * smoothstep(0.0, 0.06, fragColor.g);
     if (alpha < 0.004) discard; // a gap: no blend
     // looked down on, the lip is water, not a white band: from above the sheets' first metres, seen through and cut by
     // the lip columns' water, showed as hard-edged white panels. By the eye's height, not the sheet's normal: the
     // sheet's arc faces a camera in front of the lip too
-    white *= 1.0 - trialLight.y * (1.0 - smoothstep(0.4, 2.2, onset));
+    white *= 1.0 - trialLight.y * (1.0 - smoothstep(0.4, 4.5, onset));
     // clear water: the river's green at the lip, darker further down, rippled, with faint long glints
     vec3 clearCol = mix(vec3(0.24, 0.43, 0.44), vec3(0.12, 0.27, 0.28), smoothstep(0.4, 2.5, onset));
     clearCol = clearCol * (0.6 + 0.8 * d) + 0.45 * max(streak - 0.6, 0.0);
+    clearCol *= 1.0 - 0.35 * shade;
+    clearCol = mix(clearCol, vec3(0.40, 0.55, 0.60), 0.75 * back * smoothstep(0.2, 1.5, onset)); // the streams behind
     vec3 col = mix(mix(clearCol, vec3(0.55, 0.70, 0.78), white), vec3(0.93, 0.96, 0.98), white * white * (3.0 - 2.0 * white));
     float light = max(trialLight.x, mix(trialLight.x, 0.85, white)); // GUESS: aerated water scatters the sky's light
     col = min(col * col * (ambient + vec3(light * light)), vec3(1.44));

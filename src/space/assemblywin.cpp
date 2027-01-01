@@ -258,7 +258,8 @@ bool AssemblyWin_Assemble(AssemblyWin& w, Inventory& inv, InvSlot& out, Assembly
     const WinSlotDef* def = SlotDefOf(w.cls);
     if (def && def->bindingCount <= 0) w.slots.binding.clear();
     if (gAssembleRequest) { // (#5589) a trial on a copy says why not at once; the server decides
-        Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr;
+        PackTable scratch;
+        Inventory trial = inv.trial(scratch); trial.journal = false; trial.onAdded = nullptr;
         if (!Composed_Assemble(w.cls, w.slots, trial, out, why)) return false;
         gAssembleRequest(w.cls, w.slots);
     } else if (!Composed_Assemble(w.cls, w.slots, inv, out, why)) return false;

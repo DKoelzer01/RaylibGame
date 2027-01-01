@@ -515,4 +515,10 @@ TEST(Net, ALateReceiveReportsTheMessagesAge) {
     EXPECT_LE(in[0].age, 30.0);
 }
 #endif
+// (#6823) Only a joined client is refused an in-game load; Offline and Host load as before.
+TEST(Net, InGameLoadAllowed) {
+    EXPECT_FALSE(InGameLoadAllowed(NetRole::Client));
+    EXPECT_TRUE(InGameLoadAllowed(NetRole::Offline));
+    EXPECT_TRUE(InGameLoadAllowed(NetRole::Host));
+}
 #endif

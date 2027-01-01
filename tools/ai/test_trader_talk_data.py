@@ -88,6 +88,14 @@ class Data(unittest.TestCase):
         self.assertIn("exactly 29 copper each", counter)
         self.assertIn("the trader pays", counter)
 
+    def test_judge_system_history_fault(self):
+        item7 = ("7. It contradicts an earlier turn in the history, or refers to something that is not in the "
+                 "earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), "
+                 "or only remarks on the asking instead of answering.")
+        self.assertIn(item7, td.JUDGE_SYSTEM)
+        self.assertLess(td.JUDGE_SYSTEM.index("repeats the customer's words back instead of answering"),
+                        td.JUDGE_SYSTEM.index(item7))
+
     def test_line_messages_counter_and_refuse_direction(self):
         def msgs(kind, good, side, price, count=None):
             ctx = {"good": good, "side": side, "price": price}
@@ -157,6 +165,17 @@ class Data(unittest.TestCase):
         self.assertEqual({r["id"] for r in world},
                          {r["id"] for r in questions if r["sub"] == "asks about this place"})
         self.assertTrue(all(not r.get("world") for r in rows if r["kind"] != "question"))
+
+    def test_refer_back_only_with_trade_or_good(self):
+        p = {"id": "cur", "visit": "v0", "turn": 1}
+        plan = {"cur": p,
+                "chat0": {"id": "chat0", "visit": "v0", "turn": 0, "kind": "chat", "ctx": {}},
+                "offer0": {"id": "offer0", "visit": "v0", "turn": 0, "kind": "offer", "ctx": {"good": "bread"}},
+                "good0": {"id": "good0", "visit": "v0", "turn": 0, "kind": "chat", "ctx": {"good": "bread"}}}
+        self.assertFalse(td.refer_back_allowed(p, plan, {"chat0": {"id": "chat0", "ctx": {}}}))
+        self.assertTrue(td.refer_back_allowed(p, plan, {"offer0": {"id": "offer0", "ctx": {}}}))
+        self.assertTrue(td.refer_back_allowed(p, plan, {"good0": {"id": "good0", "ctx": {"good": "bread"}}}))
+        self.assertFalse(td.refer_back_allowed(dict(p, turn=0), plan, {"offer0": {"id": "offer0", "ctx": {}}}))
 
     def test_line_messages_world(self):
         base = {"kind": "question", "style": "plain", "sub": "asks about this place", "ctx": {}}
@@ -521,12 +540,36 @@ class Data(unittest.TestCase):
                           'variety counter: rows=4 distinct_openings=2 top_opening="that is far" top_share=75.0%',
                           'variety refuse: rows=3 distinct_openings=2 top_opening="here take this" top_share=66.7%'])
 
+    def test_history_text_same_in_writer_judge_and_training_row(self):
+        history = [{"d": "them: hello", "reply": "Hello, friend."}, {"d": "them: any bread?", "reply": "Bread is here."}]
+        expected = "Earlier turns, before the current one:\nCustomer: them: hello\nTrader: Hello, friend.\nCustomer: them: any bread?\nTrader: Bread is here."
+        self.assertEqual(td.history_text(history), expected)
+        self.assertIn(expected, td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history})[1]["content"])
+        self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]})[1]["content"])
+        cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        by_id = {e["id"]: e for e in train + val}
+        self.assertEqual(by_id["v0-1"]["history_text"], td.history_text(prompts["v0-1"]["history"]))
+
+    def test_history_text_empty_without_history(self):
+        self.assertEqual(td.history_text([]), "")
+        self.assertEqual(td.history_text(None), "")
+        self.assertNotIn("Earlier turns", td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[1]["content"])
+        self.assertNotIn("Earlier turns", td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})[1]["content"])
+        cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        by_id = {e["id"]: e for e in train + val}
+        self.assertNotIn("history_text", by_id["v0-0"])
+
     def test_reply_wording_no_close(self):
         system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
         self.assertNotIn("offer or accept say yes", system)
         self.assertIn("accept says yes and closes the deal", system)
         self.assertNotIn("offer states willingness and asks whether the customer wants the goods", system)
-        self.assertIn("offer shows willingness and asks whether the customer agrees at the decided price, in the direction the side gives", system)
+        self.assertIn("offer shows willingness and asks whether the customer agrees on the goods, in the direction the side gives", system)
+        self.assertNotIn("decided price", system)
         self.assertNotIn("when the trader sells, whether they want the goods", system)
         self.assertNotIn("when the trader buys, whether they will part with them", system)
         self.assertIn("without saying the deal is done or the goods are handed over", system)
@@ -580,6 +623,19 @@ class Data(unittest.TestCase):
             for word in ("copper", "silver", "gold", "coin", "five", "one", "two", "three", "four", "six"):
                 self.assertNotIn(word, direction)
             self.assertNotIn("5", direction)
+
+    def test_reply_messages_insult_instruction(self):
+        def sys_for(case):
+            return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
+        insult = sys_for({"cat": "insult"})
+        self.assertIn("When the customer is rude or mocking, do not agree with it, accept it or repeat it as true", insult)
+        self.assertIn("Object to it or brush it off in character", insult)
+        self.assertIn("Keep the decided result: no deal.", insult)
+        tail = insult[insult.index("When the customer is rude or mocking"):]
+        self.assertNotIn('"', tail)
+        self.assertNotIn("'", tail)
+        for case in ({"cat": "chat"}, {"cat": "offer"}, {"cat": "question"}, None):
+            self.assertNotIn("rude or mocking", sys_for(case))
 
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
@@ -757,7 +813,7 @@ class Data(unittest.TestCase):
     def test_reply_messages_offer_counter_reason(self):
         def sys_for(decided, case=None):
             return td.reply_messages({"system": "s", "user": f"decided: {decided}\nthem: hi"}, case=case)[0]["content"]
-        glosses = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
+        glosses = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "mood": "the trader's temper as the given tone shows it"}
         for decided in ("offer bread x1 @5 sell", "offer bread x1 @5 buy",
                         "counter bread x1 @5 sell", "counter bread x1 @5 buy"):
             text = sys_for(decided)
@@ -1986,10 +2042,12 @@ class Data(unittest.TestCase):
         self.assertIn("hello there", content)
         self.assertIn("good morning", content)
         self.assertIn("Earlier in this visit the customer said:", content)
-        self.assertIn("Refer back", content)
+        self.assertIn("You may refer back", content)
+        self.assertIn("do not have to", content)
+        self.assertNotIn("Refer back", content)
         plain = td.line_messages(p)[1]["content"]
         self.assertNotIn("Earlier in this visit", plain)
-        self.assertNotIn("Refer back", plain)
+        self.assertNotIn("You may refer back", plain)
 
     def _assemble_inputs(self, visits):
         """visits: list of (visit, [(line, say), ...]); turn 0 has no history, later turns carry earlier turns."""

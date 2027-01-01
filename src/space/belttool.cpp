@@ -430,7 +430,7 @@ void Replan() {
 bool BeltTool_Update(Scene& world, const PlayerInput& in) {
     // Ctrl/Alt+wheel on the conveyor: belts or the old cell conveyor (they work side by side until conveyors convert, #2052).
     if (buildTool.active && buildTool.part == (int)PartType::Conveyor && in.enabled && in.wheel != 0.0f
-        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT))) {
+        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || in.down(Act::AltMod))) { // Ctrl or the bound Alt (#1722)
         beltMode = !beltMode;
         drag = Drag{};
         GameUI_Toast(beltMode ? "Belts: drag RMB to lay a run" : "Cell conveyors (the old kind): RMB places one");
@@ -499,8 +499,8 @@ bool BeltTool_Update(Scene& world, const PlayerInput& in) {
         return true;
     }
     if (hover.belt && in.hit(Act::Primary)) {
-        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dig, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
-        if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dig, 0.5f, 1.3f);
+        if (gBeltToolNetEdit) { gBeltToolNetEdit(*body, *hover.plot, ConduitRun{}, hover.belt); Audio_Play(Sfx::Dismantle, 0.5f, 1.3f); hover.belt = 0; return true; } // (#2054)
+        if (BeltTool_Remove(*body, *hover.plot, hover.belt, true)) Audio_Play(Sfx::Dismantle, 0.5f, 1.3f);
         hover.belt = 0;
         return true;
     }

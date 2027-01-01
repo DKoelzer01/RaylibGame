@@ -1,6 +1,7 @@
 #include "barterui.h"
 #include "caravan.h"
 #include "inventory.h"
+#include "itemdata.h"
 #include "net.h"
 #include "netclient.h"
 #include "survival.h"
@@ -38,7 +39,8 @@ bool BarterUI_Apply(Inventory& inv, int64_t& copper, const std::string& item, in
         if (Caravan_StockOf(item) < qty) return Refuse(why, "not enough stock");
         // (#3781) Inventory::add drops what does not fit: refuse first so a full inventory pays nothing.
         // Probe on a copy: no capacity API is public, and the probe must not move the real inventory.
-        Inventory probe = inv;
+        PackTable scratch;
+        Inventory probe = inv.trial(scratch);
         probe.journal = false; probe.onAdded = nullptr; ++probe.muted; // (nothing hears of the probe)
         if (probe.addAmount(item, qty) > 0.0) return Refuse(why, "no room");
     } else if (inv.count(item) < qty) {
@@ -253,6 +255,21 @@ TEST(BarterUI, FullInventoryRefusesBuy) {
     EXPECT_EQ(Caravan_StockOf("stone"), 20);
     EXPECT_EQ(inventory.count("stone"), 0);
     EXPECT_EQ(inventory.count("egg"), eggs);
+    CleanSlate();
+}
+
+TEST(BarterUI, ProbeDoesNotDuplicateIntoPacks) {
+    CleanSlate();
+    Inventory inv; PackTable table;
+    const uint32_t n = table.create(0);
+    inv.packs = &table;
+    inv.grid()[0] = InvSlot{ "pouch", 100 };
+    inv.grid()[0].data = ItemData::SetInt("", "pk", (int)n);
+    for (int i = 1; i < Inventory::kSlots; ++i) inv.grid()[i] = InvSlot{ "dirt", 100 };
+    int64_t copper = 100; std::string why;
+    EXPECT_TRUE(BarterUI_Apply(inv, copper, "stone", 5, true, &why)) << why;
+    EXPECT_EQ(inv.count("stone"), 5);
+    EXPECT_EQ(table.packs[n].cells[0].centi, 500);
     CleanSlate();
 }
 #endif

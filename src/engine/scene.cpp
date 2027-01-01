@@ -451,6 +451,8 @@ void Scene::applyLightingShader() {
 
     const int res = SHADOW_MAP_SIZE;
     SetShaderValue(s, locShadowRes, &res, SHADER_UNIFORM_INT);
+    { const int skip = EnvFlagOr("RAYLIBGAME_SEALED_SHADOW_SKIP", true) ? 1 : 0; // (#4848) sealed / turned-away pixels skip the sun shadow lookups
+      if (const int loc = GetShaderLocation(s, "sealedShadowSkip"); loc >= 0) SetShaderValue(s, loc, &skip, SHADER_UNIFORM_INT); }
 
     terrainMaterial.shader = s;
 }
@@ -1099,6 +1101,10 @@ void Scene::drawScene(int gamestate) {
         static const bool skyAfterOpaque = EnvFlag("RAYLIBGAME_SKY_AFTER_OPAQUE");
         const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
         auto drawDome = [&]() {
+            // First-load failure leaves atmosphereShader default (id 0, locs null): the body
+            // below writes as.locs[...] and would segfault. Skip the whole dome: no sky is drawn
+            // until a reload succeeds. (#6178)
+            if (atmosphereShader.shader.id == 0) return;
             // The sky (and the sun disc, also in space) blended over the stars.
             {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
                 PROFILE_SCOPE("sky dome uniforms");
@@ -1286,13 +1292,17 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(*s, L.time, &now, SHADER_UNIFORM_FLOAT);
             }
             ctx.waterSurfaceShader = waterSurface.shader.id ? &waterSurface.shader : nullptr;
-            waterMaterial.shader = ws;
-            ctx.waterMaterial = &waterMaterial;
-            const WaterLocs& Lw = WaterLocsFor(ws);
-            ctx.waterTexOriginLoc = Lw.texOrigin;
-            ctx.waterClipLoc = Lw.clipMax;
-            ctx.waterOccluderLoc = Lw.sunOccluder;
-            ctx.waterHandLoc = Lw.hfMode;
+            // First-load failure leaves ws default (id 0, locs null): installing it would let
+            // ChunkBatch read null locs. Leave ctx.waterMaterial null so drawTransparent skips. (#6178)
+            if (ws.id != 0) {
+                waterMaterial.shader = ws;
+                ctx.waterMaterial = &waterMaterial;
+                const WaterLocs& Lw = WaterLocsFor(ws);
+                ctx.waterTexOriginLoc = Lw.texOrigin;
+                ctx.waterClipLoc = Lw.clipMax;
+                ctx.waterOccluderLoc = Lw.sunOccluder;
+                ctx.waterHandLoc = Lw.hfMode;
+            }
         };
         prepareWater();
         static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
@@ -1585,9 +1595,9 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("water");
         if (onDraw3D) onDraw3D();
+        SceneTarget_HoldCoverage(false); // (#6033) held from the S0 trial's fall sheets on
         // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
-        static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
-        if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
+        if (Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
         if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation

@@ -45,6 +45,11 @@ uint32_t MagicMachines_SiphonNode(const ManaField& f, Vector3 local) {
     return best ? best->id + 1 : 0;
 }
 
+bool MagicMachines_NearLeyNode(const ManaField& f, Vector3 local) {
+    std::vector<ManaNode> nodes;
+    return MagicMachines_SiphonNodeHelper(f, local, nodes) != nullptr;
+}
+
 bool MagicMachines_SiphonsTurn(int ordinal, int count, double now) {
     if (count <= 1) return true;
     if (ordinal < 0 || ordinal >= count) return false;
@@ -245,6 +250,23 @@ TEST(MagicMachines, SiphonsTakeTurns) {
     // out of range
     EXPECT_FALSE(MagicMachines_SiphonsTurn(5, 3, 0.0));
     EXPECT_FALSE(MagicMachines_SiphonsTurn(-1, 3, 0.0));
+}
+
+TEST(MagicMachines, NearLeyNodeWithinEightMetres) {
+    ASSERT_TRUE(Mana_Load());
+    ManaFieldParams p; p.seed = 42; p.radius = 47000.0f;
+    ManaField f(p);
+    std::vector<ManaNode> nodes;
+    f.nodesNear(Vector3Normalize({ 1.0f, 0.2f, 0.3f }), 6000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    EXPECT_TRUE(MagicMachines_NearLeyNode(f, Vector3Scale(nodes[0].dir, p.radius + 30.0f))) << "on a node";
+    int far = 0;
+    for (int i = 0; i < 50 && far < 5; ++i) {
+        const Vector3 d = Vector3Normalize({ sinf(i * 1.7f), cosf(i * 0.9f), sinf(i * 0.4f + 2.0f) });
+        std::vector<ManaNode> nn; f.nodesNear(d, 8.0f, nn);
+        if (nn.empty()) { EXPECT_FALSE(MagicMachines_NearLeyNode(f, Vector3Scale(d, p.radius))); ++far; }
+    }
+    EXPECT_GE(far, 1) << "found a direction with no node within 8 m";
 }
 
 TEST(MagicMachines, SiphonNodeAgreesWithJar) {

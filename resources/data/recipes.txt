@@ -164,6 +164,7 @@ thermal_regulator 1  = mv_hull 1, aluminium_plate 2, cloth 2
 cooling_vest 1       = bronze_plate 4, cloth 4, glass 2
 ore_scanner 1        = basic_circuit 3, copper_wire 4, glass 1
 gas_sensor 1         = copper_wire 3, glass 1, iron_plate 1
+gas_filter_module 1  = copper_wire 3, glass 1, iron_plate 1
 servo_legs 1         = steel_rod 4, basic_circuit 2
 grip_boots 1         = hide 4, steel_plate 2
 food_pouch 1         = hide 2, cloth 2

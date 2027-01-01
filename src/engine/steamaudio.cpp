@@ -317,12 +317,11 @@ void ResetVoice(VoiceFx* v) {
     for (float& t : v->trans) t = 1.0f;
 }
 
-void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+void ProcessDirect(VoiceFx* v, const float* mono, float* monoOut, const Params& p) {
     memcpy(v->in, mono, sizeof v->in);
     float* inCh[1] = { v->in };
     float* midCh[1] = { v->mid };
-    float* outCh[2] = { v->left, v->right };
-    IPLAudioBuffer in{ 1, kBlock, inCh }, mid{ 1, kBlock, midCh }, out{ 2, kBlock, outCh };
+    IPLAudioBuffer in{ 1, kBlock, inCh }, mid{ 1, kBlock, midCh };
 
     IPLDirectEffectParams dp{};
     dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION;
@@ -351,6 +350,14 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
         for (int b = 0; b < 3; ++b) dp.transmission[b] = v->trans[b];
     }
     fn.iplDirectEffectApply(v->direct, &dp, &in, &mid);
+    memcpy(monoOut, v->mid, sizeof v->mid);
+}
+
+void ProcessBinaural(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+    memcpy(v->mid, mono, sizeof v->mid);
+    float* midCh[1] = { v->mid };
+    float* outCh[2] = { v->left, v->right };
+    IPLAudioBuffer mid{ 1, kBlock, midCh }, out{ 2, kBlock, outCh };
 
     IPLBinauralEffectParams bp{};
     bp.direction = { p.dir[0], p.dir[1], p.dir[2] };
@@ -361,6 +368,11 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
     fn.iplBinauralEffectApply(v->binaural, &bp, &mid, &out);
     memcpy(left, v->left, sizeof v->left);
     memcpy(right, v->right, sizeof v->right);
+}
+
+void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+    ProcessDirect(v, mono, v->in, p); // (scratch: v->in is free once the direct effect has read it)
+    ProcessBinaural(v, v->in, left, right, p);
 }
 
 // ---- Occlusion and transmission (#1293) ----

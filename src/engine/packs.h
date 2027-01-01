@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+struct Inventory; // declared in inventory.h; Pack_Make only needs a reference
+
 struct PackCell { std::string id; int64_t centi = 0; int64_t freshLeft = -1; }; // id "" = empty; hundredths, as InvSlot
 struct Pack {
     int tier = 0;              // 0 pouch, 1-3 backpack I-III
@@ -33,7 +35,11 @@ struct PackTable {
     void lose(uint32_t n, const char* why);
 };
 PackTable& Packs_Host();       // the world's table
+void Packs_AttachLocal(Inventory& inv); // local/host inventory reads the world's table (#5638)
+void Packs_Detach(Inventory& inv);      // a joined client's inventory has no local table
 uint32_t Pack_Number(const std::string& itemData); // 0 = not a pack
+const char* Pack_ItemId(int tier); // 0 pouch, 1-3 backpack_1..backpack_3; clamp tier to 0..3
+bool Pack_Make(Inventory& inv, PackTable& table, int tier);
 void Packs_Save(const PackTable& t, FILE* f);      // the world file's lines: pack, pack_cell, pack_next
 bool Packs_LoadLine(PackTable& t, const char* tok, FILE* f);
 
