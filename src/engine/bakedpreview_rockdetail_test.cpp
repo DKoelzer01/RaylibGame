@@ -1,5 +1,6 @@
 // (#2516) Rock detail in the preview world, behind its switch: mesh and collision, edits, digging, probes. The world is a
-// file written here: one 5 m grid, a ramp of slope 1.5; south of y = 0 massive granite, north of it layered.
+// file written here: one 5 m grid, a ramp of slope 1.5; south of y = 0 massive granite, north of it layered (bed
+// sequence 42, whose sandstone is 40 m thick: a node needs hard rock over three nodes of height to be marked).
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "bakedpreview.h"
@@ -23,7 +24,7 @@ std::shared_ptr<const BakedPreview> RampWorld() {
     const bakedfile::Grid grid = { kFrom, kFrom, kCell, kNodes, kNodes };
     const size_t n = (size_t)kNodes * kNodes;
     std::vector<int32_t> h(n), water(n, bakedfile::kNoLevel), bed(n, 0);
-    std::vector<uint8_t> seq(n, 0);
+    std::vector<uint8_t> seq(n, 42);
     std::vector<int8_t> massive(n, bakedfile::kLayered);
     for (int j = 0; j < kNodes; ++j)
         for (int i = 0; i < kNodes; ++i) {
@@ -80,7 +81,7 @@ bool Same(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 // A chunk on the face whose block the detail changes, massive (y < 0) or layered (y > 0).
 bool MarkedChunk(World& w, double y, ChunkBlock& out) {
     Switch on(true);
-    for (double x = 0; x < 100; x += 7) {
+    for (double x = -100; x < 100; x += 5) {
         const ChunkBlock b = BlockAt(w.surface(x, y));
         const std::vector<float> with = Block(w.field, b, b.footprint);
         int changed = 0;
