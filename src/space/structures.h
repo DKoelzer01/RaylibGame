@@ -17,6 +17,7 @@
 #include <vector>
 #include <raylib.h>
 #include "plots.h" // Part, held by value in RiftPiece
+#include "undergroundsites.h"
 
 class Scene;
 class Planetoid;
@@ -25,6 +26,7 @@ class PlanetField;
 class Inventory;
 
 void Structures_Update(Scene& world);   // once a second is plenty; cheap when nothing is near
+std::string SiteEnterKind(const std::vector<UndergroundSite>& under, Vector3 local);
 void Structures_Reset();                // a new or loaded world
 void Structures_SetEnabled(bool on);    // tests: off, no sites are built (--test-build counts every part on the planet)
 // Bench (#3244 E8): place nParts synthetic parts (50% Block, 30% Slab2, 20% Slope2) on a fresh plot near the spawn

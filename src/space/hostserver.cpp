@@ -4,6 +4,7 @@
 #include "conjurefield.h"
 #include "compress_safe.h"
 #include "researchgate.h"
+#include "undergroundsites.h"
 #include "netinterest.h"
 #include "rocktug.h"
 #include "netguard.h"
@@ -239,6 +240,7 @@ namespace {
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
         DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
+        long long siteNextTick = 0; // (#3770) site-enter scan, once a second per remote, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -657,6 +659,18 @@ namespace {
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
             const Planetoid* b = rit->second.player.nearest;
             gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat(), (uint32_t)s.id }); // (#2716) who: their shower timer
+            if (ResearchGate_HasSiteLine() && SimTick() >= rit->second.siteNextTick) { // (#3770) site milestone: once a second per remote, and only with a site line
+                rit->second.siteNextTick = SimTick() + llround(1.0 / SimDt());
+                if (const auto* pf = dynamic_cast<const PlanetField*>(b->field.get())) {
+                    const Vector3 local = b->toLocalD(rit->second.player.position).toFloat();
+                    std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, local, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                    if (const std::string kind = SiteEnterKind(under, local); !kind.empty()) {
+                        ResearchGate_SelectTeam(TeamOfSession(s.id));
+                        ResearchGate_MarkSiteEnter(kind);
+                        ResearchGate_SelectTeam(0);
+                    }
+                }
+            }
         }
     }
     // A client's swing at an animal: the animal must be on its player's body and within reach of the server's player (+ the
@@ -2046,6 +2060,7 @@ namespace {
         const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
     }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
