@@ -65,6 +65,6 @@ jobs:
           Opened automatically by .github/workflows/promote.yml every Friday 17:00 UTC, or on workflow_dispatch.
           develop's required checks that only the self-hosted runner can run (selfhosted.yml) run on this PR.
           A person merges this PR: a merge to develop needs the user's yes each time."
-          url=$(gh pr create --base develop --head staging \
+          gh pr create --base develop --head staging \
             --title "Promote staging into develop ($(date -u +%F))" \
-            --body "${body}")
+            --body "${body}"
