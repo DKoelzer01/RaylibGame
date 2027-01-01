@@ -974,6 +974,12 @@ bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Invento
     return false;
 }
 
+bool Survival_ApplySickFlag(SurvivalState& survival, bool sick) {
+    if (!sick || SimTime() < survival.sickUntil) return false; // already sick locally: a repeat vitals must not extend the window
+    survival.sickUntil = (float)SimTime() + 60.0f; // the same 60 s the raw-meat eat starts (above)
+    return true;
+}
+
 // (#1199) --tier-report <save>: each quest book's tier clock in a world save (single player: one; a server: one per team).
 int QuestBook_TierReport(const char* path) {
     FILE* f = fopen(path, "r");
@@ -1006,6 +1012,20 @@ TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_FALSE(Survival_VitalsShown()) << "the Interface tab's toggle hides the vitals bars";
     settings.showVitals = true;
     EXPECT_TRUE(Survival_VitalsShown());
+}
+
+TEST(Survival, SickFlagFromServerStartsTheSixtySecondWindow) {
+    SurvivalState s;
+    EXPECT_FALSE(Survival_ApplySickFlag(s, false)) << "not sick: nothing starts";
+    EXPECT_EQ(s.sickUntil, 0.0f);
+    ASSERT_TRUE(Survival_ApplySickFlag(s, true)) << "the sick flag starts the window";
+    EXPECT_GT(s.sickUntil, (float)SimTime());
+    EXPECT_LT(s.sickUntil, (float)SimTime() + 61.0f);
+    const float until = s.sickUntil;
+    EXPECT_FALSE(Survival_ApplySickFlag(s, true)) << "a repeat vitals while sick must not extend it";
+    EXPECT_EQ(s.sickUntil, until);
+    s.sickUntil = 0.0f; // window over: a fresh flag starts a new one
+    EXPECT_TRUE(Survival_ApplySickFlag(s, true));
 }
 
 // (#1692) The map fragment is usable and reading it does not consume it.
