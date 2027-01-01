@@ -89,14 +89,15 @@ void SegSlots(const ConduitRun& run, const CInt3& a, const CInt3& b, int axis, s
 
 int FloorDiv8(int v) { return (v >= 0 ? v : v - 7) / 8; }
 
-const char* const kKindNames[] = { "cable", "pipe", "belt", "tube" };
+const char* const kKindNames[] = { "cable", "pipe", "belt", "tube", "fiber" };
 bool ParseKind(const std::string& s, ConduitKind& k) {
-    for (int i = 0; i < 4; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
+    for (int i = 0; i < 5; ++i) if (s == kKindNames[i]) { k = (ConduitKind)i; return true; }
     return false;
 }
 
 const char* const kPortKinds[] = { "power_in", "power_out", "fluid_in", "fluid_out", "item_in", "item_out", "rotation" };
 bool PortKindFits(ConduitKind run, ConduitPortKind port) {
+    if (run == ConduitKind::Fiber) return false; // (#3815) storage-network cable: no existing port kind fits
     if (run == ConduitKind::Cable) return port == ConduitPortKind::PowerIn || port == ConduitPortKind::PowerOut;
     if (run == ConduitKind::Belt || run == ConduitKind::Tube) return port == ConduitPortKind::ItemIn || port == ConduitPortKind::ItemOut;
     return port == ConduitPortKind::FluidIn || port == ConduitPortKind::FluidOut;
@@ -123,7 +124,7 @@ ConduitCatalog Conduit_ParseMaterials(const std::string& text, std::vector<std::
         const std::vector<std::string> parts = Split(line, '|');
         const std::vector<std::string> head = Words(parts[0]);
         ConduitMaterial m;
-        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>', 'belt <id>' or 'tube <id>'"); continue; }
+        if (head.size() != 2 || !ParseKind(head[0], m.kind)) { err("expected 'cable <id>', 'pipe <id>', 'belt <id>', 'tube <id>' or 'fiber <id>'"); continue; }
         m.id = head[1];
         bool ok = true;
         for (size_t i = 1; i < parts.size() && ok; ++i) {
@@ -553,7 +554,7 @@ bool Conduit_LoadRuns(const std::string& text, std::vector<ConduitRun>& out, std
         int n = 0;
         if (w.size() < 6 || w[0] != "run") return fail("expected 'run <id> <kind> <material> <size> <n> ...'");
         if (!ParseInt(w[1], r.id)) return fail("bad id");
-        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe, belt or tube");
+        if (!ParseKind(w[2], r.kind)) return fail("kind must be cable, pipe, belt, tube or fiber");
         r.material = w[3];
         if (!ParseInt(w[4], r.size)) return fail("bad size");
         if (!ParseInt(w[5], n) || n < 0) return fail("bad point count");
@@ -1386,6 +1387,31 @@ TEST(Conduit, SaveLoadTubeRunRoundTrip) {
     ASSERT_EQ(back[0].points.size(), 2u);
     EXPECT_EQ(back[0].points[0], (CInt3{ 0, 0, 0 }));
     EXPECT_EQ(back[0].points[1], (CInt3{ 0, 0, 24 }));
+    EXPECT_EQ(Conduit_SaveRuns(back), text);
+}
+
+TEST(Conduit, FiberKind) {
+    ConduitKind k;
+    EXPECT_TRUE(ParseKind("fiber", k)); EXPECT_EQ((int)k, 4);
+    EXPECT_FALSE(PortKindFits(ConduitKind::Fiber, ConduitPortKind::ItemIn));
+    EXPECT_FALSE(PortKindFits(ConduitKind::Fiber, ConduitPortKind::ItemOut));
+    EXPECT_FALSE(PortKindFits(ConduitKind::Fiber, ConduitPortKind::PowerIn));
+    EXPECT_FALSE(PortKindFits(ConduitKind::Fiber, ConduitPortKind::FluidIn));
+    std::vector<std::string> errors;
+    std::ifstream f("resources/data/conduits.txt");
+    ASSERT_TRUE(f.good()) << "run from the repo root";
+    std::stringstream ss; ss << f.rdbuf();
+    const ConduitCatalog cat = Conduit_ParseMaterials(ss.str(), &errors);
+    for (const std::string& e : errors) ADD_FAILURE() << e;
+    ASSERT_NE(cat.find("fiber"), nullptr);
+    EXPECT_EQ(cat.find("fiber")->kind, ConduitKind::Fiber);
+    EXPECT_EQ(cat.find("fiber")->item, "fiber");
+    EXPECT_EQ(cat.find("fiber")->unitsPerItem, 8);
+    const std::string text = "run 9 fiber fiber 1 2 0 0 0 16 0 0\n";
+    std::vector<ConduitRun> back; std::string why;
+    ASSERT_TRUE(Conduit_LoadRuns(text, back, &why)) << why;
+    ASSERT_EQ(back.size(), 1u);
+    EXPECT_EQ(back[0].kind, ConduitKind::Fiber);
     EXPECT_EQ(Conduit_SaveRuns(back), text);
 }
 
