@@ -59,6 +59,7 @@ namespace {
         float brightnessEV = getenv("RAYLIBGAME_BRIGHTNESS") ? std::clamp((float)atof(getenv("RAYLIBGAME_BRIGHTNESS")), -1.0f, 1.0f) : 0.0f; // (#1166) Settings > Brightness (stops); RAYLIBGAME_BRIGHTNESS for captures
         GLuint expProg = 0, expBuf = 0;         // the exposure (and the measured luminance) in a 2-float SSBO
         GLint locTonemap = -1, locKnee = -1, locDt = -1, locKey = -1, locEMin = -1, locEMax = -1, locTau = -1;
+        GLuint gradeTex = 0; bool gradeOn = false; GLint locGradeLut = -1, locGradeOn = -1; // (#3712) grading LUT on GL_TEXTURE3, off (unset) by default
         GLint locDither = -1, locUpDither = -1;  // (#4849) ditherOn in the composite and in the upscale pass
         // Bloom (#140): a dual-filter (Kawase) chain on the linear scene, kBloomLevels from half size, mixed into the
         // composite before exposure and tonemapping (energy-conserving: lerp toward the blur by bloomStrength, no threshold).
@@ -198,6 +199,8 @@ in vec2 uv;
 uniform sampler2D scene;
 uniform int tonemap;
 uniform float knee;
+uniform sampler2D gradeLut; // (#3712) 1024x32 grading LUT, GL_TEXTURE3
+uniform int gradeOn;        // (#3712) 1: apply gradeLut after the tonemap
 uniform float brightnessEV; // (#1166) Settings > Brightness: an exposure offset in stops (0: as tuned)
 uniform int nanDebug; // RAYLIBGAME_NAN_CHECK=1: non-finite pixels in magenta (#402)
 uniform int coverageOn; // (#2581) 1: the scene's alpha is the translucent coverage (SceneTarget_ClearCoverage this frame)
@@ -365,6 +368,7 @@ void main() {
     lin = lin * (exposure > 0.0 ? exposure : 1.0) * exp2(brightnessEV); // (#1166) the player's brightness
     vec3 t = tonemap == 1 ? khronosNeutral(lin) : tonemap == 2 ? agxApprox(lin) : tonemap == 4 ? aces(lin) : tonemap == 5 ? min(lin, vec3(1.0)) : kneeCurve(lin); // (#3712) 0 knee, 1 Khronos neutral, 2 AgX approx, 4 ACES, 5 clip
     color = vec4(pow(t, vec3(1.0 / 2.2)), 1.0);
+    if (gradeOn == 1) { vec3 gc = clamp(color.rgb, 0.0, 1.0); float fb = gc.b * 31.0; int b0 = int(floor(fb)); int b1 = min(b0 + 1, 31); float u = (float(b0) * 32.0 + gc.r * 31.0 + 0.5) / 1024.0; float v = (gc.g * 31.0 + 0.5) / 32.0; color.rgb = mix(texture(gradeLut, vec2(u, v)).rgb, texture(gradeLut, vec2((float(b1) * 32.0 + gc.r * 31.0 + 0.5) / 1024.0, v)).rgb, fb - float(b0)); } // (#3712) trilinear: LINEAR inside a blue slice, mixed across adjacent slices
     // (#4849) Static (no time term: captures repeat) interleaved gradient noise, +/-0.5 of an 8-bit step, against banding.
     if (ditherOn == 1) color.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
 }
@@ -729,6 +733,59 @@ void main() {
         h = sc >= 1.0f ? oh : std::max(1, (int)lroundf(oh * sc));
     }
 
+    // (#3712) Colour-grading LUT: a 32x32x32 strip as a 1024x32 RGBA8 PNG; red along x inside a tile, green along y, blue by tile.
+    constexpr int kGradeLutSide = 32;
+    constexpr int kGradeLutWidth = kGradeLutSide * kGradeLutSide; // 1024
+    constexpr int kGradeLutHeight = kGradeLutSide; // 32
+    bool GradeLutSizeOk(int w, int h) { return w == kGradeLutWidth && h == kGradeLutHeight; }
+    // Fills px with the identity strip: kGradeLutWidth*kGradeLutHeight*4 bytes, RGBA, alpha 255; index i maps to (i*255+15)/31.
+    void MakeGradeLutIdentity(std::vector<unsigned char>& px) {
+        px.assign((size_t)kGradeLutWidth * kGradeLutHeight * 4, 0);
+        for (int b = 0; b < kGradeLutSide; ++b)
+            for (int g = 0; g < kGradeLutSide; ++g)
+                for (int r = 0; r < kGradeLutSide; ++r) {
+                    unsigned char* p = &px[((size_t)g * kGradeLutWidth + b * kGradeLutSide + r) * 4];
+                    p[0] = (unsigned char)((r * 255 + 15) / 31);
+                    p[1] = (unsigned char)((g * 255 + 15) / 31);
+                    p[2] = (unsigned char)((b * 255 + 15) / 31);
+                    p[3] = 255;
+                }
+    }
+
+    // (#3712) Writes the identity grading strip (1024x32 RGBA8 PNG) so a grading tool can start from it.
+    bool WriteGradeLutIdentity(const char* path) {
+        std::vector<unsigned char> px;
+        MakeGradeLutIdentity(px);
+        Image img{ px.data(), kGradeLutWidth, kGradeLutHeight, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        return ExportImage(img, path);
+    }
+    // (#3712) Converts a loaded grading strip to RGBA8 for the GL_RGBA/GL_UNSIGNED_BYTE upload below; LoadImage keeps
+    // the PNG's channel count (3-channel RGB, grayscale), so without this the upload reads past the buffer. GL-free.
+    void PrepareGradeLutForUpload(Image& img) {
+        ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
+    // (#3712) Loads a 1024x32 grading strip into gradeTex (main thread only); a missing or wrong-size file warns once and is ignored.
+    void LoadGradeLut(const char* path) {
+        Image img = LoadImage(path);
+        if (!img.data || !GradeLutSizeOk(img.width, img.height)) {
+            LOG_WARN("SceneTarget", "grading LUT %s: missing or not 1024x32, ignored\n", path);
+            if (img.data) UnloadImage(img);
+            return;
+        }
+        PrepareGradeLutForUpload(img);
+        glGenTextures(1, &S.gradeTex);
+        glBindTexture(GL_TEXTURE_2D, S.gradeTex);
+        GpuMemTag gmGrade_("grading LUT"); // VRAM accounting (#302)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.data);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        UnloadImage(img);
+        S.gradeOn = true;
+    }
+
     // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers; unknown text (including "knee", nullptr) gives 0.
     int TonemapModeFromName(const char* name) {
         if (!name) return 0;
@@ -765,6 +822,9 @@ void main() {
     bool Init() {
         if (S.tried) return S.ok;
         S.tried = true;
+        if (const char* gradeId = getenv("RAYLIBGAME_GRADE_LUT_IDENTITY")) { // (#3712) write the identity strip at startup
+            if (!WriteGradeLutIdentity(gradeId)) LOG_WARN("SceneTarget", "could not write identity grading LUT %s\n", gradeId);
+        }
         const char* env = getenv("RAYLIBGAME_REVZ");
         if (env && env[0] == '0') { LOG_INFO("SceneTarget", "off (RAYLIBGAME_REVZ=0)\n"); return false; }
         if (rlGetVersion() != RL_OPENGL_43 || !ClipControlSupported()) { LOG_INFO("SceneTarget", "no clip control: reverse-Z off\n"); return false; }
@@ -798,6 +858,9 @@ void main() {
             } else {
                 S.locTonemap = glGetUniformLocation(S.prog, "tonemap");
                 S.locKnee = glGetUniformLocation(S.prog, "knee");
+                S.locGradeLut = glGetUniformLocation(S.prog, "gradeLut"); // (#3712)
+                S.locGradeOn = glGetUniformLocation(S.prog, "gradeOn"); // (#3712)
+                if (const char* gradeLut = getenv("RAYLIBGAME_GRADE_LUT")) LoadGradeLut(gradeLut); // (#3712)
                 S.locDither = glGetUniformLocation(S.prog, "ditherOn"); // (#4849)
                 S.locDt = glGetUniformLocation(S.expProg, "dt");
                 S.locKey = glGetUniformLocation(S.expProg, "key");
@@ -1001,13 +1064,20 @@ bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
 }
 
 void SceneTarget_ClearCoverage() {
-    if (!S.fbo || !S.hdr) return;
+    static const bool off = !EnvFlagOr("RAYLIBGAME_TRANSLUCENT_COVERAGE", true); // A/B
+    if (off || !S.fbo || !S.hdr || S.coverage) return; // once a frame: a second clear would drop what was written since
     rlDrawRenderBatchActive();
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     S.coverage = true;
+}
+
+void SceneTarget_HoldCoverage(bool hold) {
+    if (!S.coverage) return;
+    rlDrawRenderBatchActive(); // what is batched is drawn under the mask it was submitted under
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, hold ? GL_FALSE : GL_TRUE);
 }
 
 // (#4854) per-frame glGetUniformLocation count in the uniform setup: Hi-Z 4, composite base 1,
@@ -1152,6 +1222,11 @@ void SceneTarget_End() {
             glUniform1f(glGetUniformLocation(S.prog, "groundStrength"), S.groundStrength); // #137
             static const int ssaoDbg = getenv("RAYLIBGAME_SSAO_DEBUG") ? atoi(getenv("RAYLIBGAME_SSAO_DEBUG")) : 0;
             glUniform1i(glGetUniformLocation(S.prog, "ssaoDebug"), ssaoDbg);
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, S.gradeOn ? S.gradeTex : 0);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(S.locGradeLut, 3);
+            glUniform1i(S.locGradeOn, S.gradeOn ? 1 : 0);
         }
     }
     glBindVertexArray(S.vao);
@@ -1243,6 +1318,7 @@ void SceneTarget_Unload() {
     if (S.upProg) rlUnloadShaderProgram(S.upProg);
     if (S.expProg) rlUnloadShaderProgram(S.expProg);
     if (S.hizProg) rlUnloadShaderProgram(S.hizProg);
+    if (S.gradeTex) glDeleteTextures(1, &S.gradeTex); // (#3712)
     if (S.expBuf) glDeleteBuffers(1, &S.expBuf);
     if (S.vao) glDeleteVertexArrays(1, &S.vao);
     S = State{};
@@ -1321,6 +1397,47 @@ void SceneTarget_OutputSize(int& w, int& h) { w = S.outW; h = S.outH; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+
+TEST(SceneTargetGradeLut, IdentityStripCornersAndMiddle) {
+    std::vector<unsigned char> px;
+    MakeGradeLutIdentity(px);
+    EXPECT_EQ(px.size(), (size_t)1024 * 32 * 4);
+    auto at = [&](int b, int g, int r) { return &px[((size_t)g * 1024 + b * 32 + r) * 4]; };
+    EXPECT_EQ(at(0, 0, 0)[0], 0); EXPECT_EQ(at(0, 0, 0)[1], 0); EXPECT_EQ(at(0, 0, 0)[2], 0); EXPECT_EQ(at(0, 0, 0)[3], 255);
+    EXPECT_EQ(at(31, 31, 31)[0], 255); EXPECT_EQ(at(31, 31, 31)[1], 255); EXPECT_EQ(at(31, 31, 31)[2], 255);
+    EXPECT_EQ(at(0, 0, 31)[0], 255); EXPECT_EQ(at(0, 0, 31)[1], 0); EXPECT_EQ(at(0, 0, 31)[2], 0);
+    EXPECT_EQ(at(0, 31, 0)[1], 255); EXPECT_EQ(at(31, 0, 0)[2], 255);
+    EXPECT_EQ(at(15, 15, 15)[0], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[1], (15 * 255 + 15) / 31);
+    EXPECT_EQ(at(15, 15, 15)[2], (15 * 255 + 15) / 31);
+}
+TEST(SceneTargetGradeLut, SizeCheckAcceptsOnly1024By32) {
+    EXPECT_TRUE(GradeLutSizeOk(1024, 32));
+    EXPECT_FALSE(GradeLutSizeOk(1024, 31));
+    EXPECT_FALSE(GradeLutSizeOk(32, 32));
+    EXPECT_FALSE(GradeLutSizeOk(0, 0));
+}
+TEST(SceneTargetGradeLut, RgbImagePreparesToRgba8) {
+    // Heap buffer, not a std::vector: ImageFormat frees the source buffer and allocates a new one, so the
+    // Image must own its data (as LoadImage's does) or UnloadImage would double-free the vector's storage.
+    unsigned char* rgb = (unsigned char*)malloc((size_t)1024 * 32 * 3);
+    for (int p = 0; p < 1024 * 32; ++p) {
+        rgb[p * 3] = (unsigned char)(p % 256);
+        rgb[p * 3 + 1] = (unsigned char)((p >> 3) % 256);
+        rgb[p * 3 + 2] = (unsigned char)((p >> 6) % 256);
+    }
+    Image img{ rgb, 1024, 32, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8 };
+    PrepareGradeLutForUpload(img);
+    EXPECT_EQ(img.format, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    const unsigned char* px = (const unsigned char*)img.data;
+    EXPECT_EQ(px[0], 0); EXPECT_EQ(px[1], 0); EXPECT_EQ(px[2], 0); EXPECT_EQ(px[3], 255);
+    const unsigned char* last = px + ((size_t)1024 * 32 - 1) * 4;
+    EXPECT_EQ(last[0], (unsigned char)((1024 * 32 - 1) % 256));
+    EXPECT_EQ(last[1], (unsigned char)(((1024 * 32 - 1) >> 3) % 256));
+    EXPECT_EQ(last[2], (unsigned char)(((1024 * 32 - 1) >> 6) % 256));
+    EXPECT_EQ(last[3], 255);
+    UnloadImage(img);
+}
 
 // (#3712) RAYLIBGAME_TONEMAP text to the shader's mode numbers (TonemapModeFromName, anon namespace above).
 TEST(SceneTargetTonemap, NamesMapToShaderModes) {

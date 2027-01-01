@@ -109,6 +109,7 @@ enum class PartType : uint8_t {
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
     AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
+    StorageController, StorageDrive, StorageInterface, StorageTerminal, // (#3815) storage-network parts: data only, not machines yet
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -137,6 +138,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
         case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug:
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) solid boxes
         // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
         case PartType::Piston:
             return S0Water::Wall;
@@ -370,13 +372,13 @@ public:
     static Int3 SingleCellOrigin(const Part& p, Int3 cell);
     // A beam as the single cubes it is placed as (#200): one per cell of its footprint, same material.
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
-    bool canPlace(const Part& p) const;
-    int place(const Part& p);           // part index, or -1 if blocked
+    bool canPlace(const Part& p, bool existing = false) const; // existing: re-placing a part already there skips the conduit refusal
+    int place(const Part& p, bool existing = false);           // part index, or -1 if blocked
     // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
     // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
     bool restore(int idx, const Part& p);
     bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
-    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    int placeFree(const Part& p, const FreeXform& x, bool existing = false); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
     // against such a cell. Collision and picking stay on the grid cell.
     const FreeXform* freeMovedAt(Int3 cell) const;

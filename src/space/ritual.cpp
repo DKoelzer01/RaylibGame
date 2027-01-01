@@ -1,4 +1,5 @@
 #include "ritual.h"
+#include "researchgate.h"
 #include "spellsounds.h"
 
 #include "tome.h"      // Aspects_Find: an "essence_<aspect>" reagent is that aspect's essence
@@ -289,6 +290,7 @@ bool Ritual_StartLocal(Scene& world, const std::string& id, const std::string& s
 
     // 9. Quest count
     QuestBook_Count("arcane_ritual");
+    ResearchGate_MarkRite(id);
 
     // 10. Sound and toast
     SpellSounds_Cue("ritual_start", Sfx::Craft, 0.7f); // (#5254)
@@ -546,6 +548,23 @@ TEST(Ritual, StartLocalPurificationCuresAndCounts) {
     EXPECT_EQ(LocalSession().inventory.count("essence_aether"), 0);
     EXPECT_DOUBLE_EQ(QuestBook_CountOf("arcane_ritual"), quests0 + 1.0);
     EXPECT_EQ(GameUI_TestToastCount(), toasts0 + 1);
+}
+
+TEST(Ritual, StartLocalMarksRiteMilestone) {
+    Ritual_TestReset();
+    UnitTest::EnsureItemDB();
+    inventory.clear(); // the 8 measures below are all this test's stock
+    Tome_Load();
+    std::string err;
+    ASSERT_TRUE(Ritual_LoadText("ritual puri | Puri | effect cure_burden 50 | reagents essence_aether 8 | strain 10 | sites circle\nritual call | Call | effect weather rain 600 | reagents essence_air 8 | strain 15 | sites circle shrine | daily\n", err)) << err;
+    LocalSession().inventory.add("essence_aether", 8);
+    ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | rite puri | perform it | MAG\n", err)) << err;
+    ResearchGate_SelectTeam(7); Research_Team(7).milestoneDone.clear();
+    std::string why;
+    ASSERT_TRUE(Ritual_StartLocal(UnitTest::FieldOnlyScene(), "puri", "circle", 1.0f, why)) << why;
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 1u);
+    ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }
 
 TEST(Ritual, StartLocalRefusedOnJoinedClient) {

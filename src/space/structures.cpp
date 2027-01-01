@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "researchgate.h"
 #include "yards.h"
 #include "arcangle.h"
 #include "structplan.h" // (#3159) plan pools
@@ -2414,6 +2415,15 @@ void DiscoverNear(Scene& world, Planetoid& body, Vector3 me) {
 
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
+std::string SiteEnterKind(const std::vector<UndergroundSite>& under, Vector3 local) {
+    for (const UndergroundSite& s : under) {
+        if (!s.exists) continue;
+        if (UndergroundSites_BoxDistance(s, local) == 0.0f)
+            return s.era == UndergroundEra::Colony ? "mine" : (s.era == UndergroundEra::Native ? "ruin" : "");
+    }
+    return "";
+}
+
 double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
 Scene* gStructuresWorld = nullptr; // (#1692) the world Structures_Update last ran in: Structures_ReadFragment's renderOrigin
 void Structures_Update(Scene& world) {
@@ -2432,7 +2442,11 @@ void Structures_Update(Scene& world) {
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
-        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
+        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me);
+            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, me, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                if (const std::string kind = SiteEnterKind(under, me); !kind.empty()) ResearchGate_MarkSiteEnter(kind);
+            } }
         for (const InterestCentre& ic : gInterestCentres)
             if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
     } else if (body) MirrorUniqueSites(*body, me, onFoot); // (#5698)
@@ -5823,5 +5837,16 @@ TEST(Structures, LoadLootKeepsUnknownItems) { // (#5681) LoadLoot keeps entries 
     bool inDungeon = false;
     for (const LootEntry& e : lootTables["dungeon_rare"]) if (e.item == "first_sight_page") { inDungeon = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.3f); }
     EXPECT_TRUE(inDungeon) << "first_sight_page was dropped from dungeon_rare at load time";
+}
+
+TEST(Structures, SiteEnterKind) {
+    UndergroundSite colony; colony.exists = true; colony.era = UndergroundEra::Colony;
+    colony.dir = {1, 0, 0}; colony.side = {0, 0, 1}; colony.up = {0, 1, 0}; colony.centre = {100, 200, 300};
+    UndergroundSite native; native.exists = true; native.era = UndergroundEra::Native;
+    native.dir = {1, 0, 0}; native.side = {0, 0, 1}; native.up = {0, 1, 0}; native.centre = {500, 200, 300};
+    const std::vector<UndergroundSite> under{ colony, native };
+    EXPECT_EQ(SiteEnterKind(under, {100, 200, 300}), "mine");
+    EXPECT_EQ(SiteEnterKind(under, {500, 200, 300}), "ruin");
+    EXPECT_EQ(SiteEnterKind(under, {0, 0, 0}), "");
 }
 #endif

@@ -127,6 +127,10 @@ void Contraption_ApplyNet(Scene& world, const Contraption& host, bool landed, st
 // (#3839) The plot is about to leave its body (a rocket launch). False while a drive on it holds a lifted load or is
 // extended; otherwise its drives are dropped (their keys name a plot that is gone) and true.
 bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId);
+// (#4326) Check-only gate for a launch: false while any drive on the plot is moving or extended.
+bool Contraption_PlotCanLeave(uint64_t netId, uint32_t plotId);
+// (#4326) After a pad split, drop only the records whose anchor is in `moved`; staying drives keep theirs. False (dropping nothing) while any drive on the plot is moving or extended.
+bool Contraption_ReleaseMoved(uint64_t netId, uint32_t plotId, const std::vector<int>& moved);
 // (#3839) A drive's shaft speed (signed milli-RPM about the plot axis), false while unknown (a far or not yet simulated
 // plot: the drive holds). Unset: the factory's (Factory::RotationAt). Unit tests set it.
 inline std::function<bool(uint64_t netId, uint32_t plotId, int drive, int& milliRpm)> gContraptionSpeed;

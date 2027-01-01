@@ -369,9 +369,9 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
 
     if (in.hit(Act::Save)) // (#6244) may land a few frames later
         RequestSaveWorld(world, [](bool ok) { Toast(ok ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed"); });
-    if (in.hit(Act::Load)) {
-        if (LoadWorldSave(world)) { Toast("Loaded saves/world.sav"); hasHit = false; return; }
-        Toast("No save found");
+    if (in.hit(Act::Load)) { // (#5668) via main.cpp's menu block (enterGame's loading screen), not a direct load
+        if (!gInGameLoadRequested) gInGameLoadRequested = true;
+        hasHit = false; return;
     }
     if (!editEnabled) { digging = adding = false; return; } // e.g. piloting: save/load only
 

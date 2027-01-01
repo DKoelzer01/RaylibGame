@@ -218,6 +218,7 @@ void Survival_RespawnFor(Scene& world, SurvivalState& survival, Player& player, 
     survival.vacuumTime = 0.0f;
     survival.heat = 0.0f; survival.heatWarned = false; // (#1472)
     survival.dead = false;
+    survival.status = StatusState{}; // death ends every effect: burn, poison, bleed, chill, frozen, shock
     player.flyMode = false; // otherwise the free-fly camera would put the player back where they died
     // Wake on your bed if it still stands (#800), else at the start, at rest with the ground there (spawnOn / placeAt set
     // the velocity to the surface's: nothing of the fall or flight that killed you carries over).
@@ -901,7 +902,11 @@ static bool IsCooked(const std::string& id) {
     return false;
 }
 bool Survival_UseItem(const std::string& id) {
-    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
+    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") {
+        LoadFoods(); // a cure food clears the client's own copy at once: the host cures its copy, MsgVitals has no status
+        const auto it = foods.find(id);
+        if (it != foods.end() && it->second.cure && survival.status.poison > 0.0f) Status_CurePoison(survival.status);
+        gSurvivalUseRequest(id); return true; }
     return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true, (float)Skills_Stat(LocalSession().skills, "food_value"));
 }
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
@@ -1142,6 +1147,35 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     inv.add("berries", 1);
     EXPECT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false));
     EXPECT_GT(s.status.poison, 0.0f);
+}
+
+// (#5861) A joined client clears its own poison when eating bitterroot, before the UseItem request reaches the host.
+TEST(Survival, ClientBitterrootCuresLocalCopy) {
+    UnitTest::EnsureItemDB();
+    const NetRole was = gNetRole; gNetRole = NetRole::Client;
+    const SurvivalState saved = survival;
+    std::string requested;
+    gSurvivalUseRequest = [&](const std::string& id) { requested = id; };
+    survival.status = StatusState{}; Status_Apply(survival.status, StatusKind::Poison);
+    ASSERT_GT(survival.status.poison, 0.0f);
+    EXPECT_TRUE(Survival_UseItem("bitterroot"));
+    EXPECT_EQ(requested, "bitterroot");
+    EXPECT_EQ(survival.status.poison, 0.0f);
+    gSurvivalUseRequest = nullptr; survival = saved; gNetRole = was;
+}
+
+// (#5861) Respawn clears every status effect (empty Scene: the start path).
+TEST(Survival, RespawnClearsAllStatus) {
+    Scene& world = UnitTest::FieldOnlyScene(); // empty: no objects, so the start path runs
+    SurvivalState s; Player p;
+    s.health = 0.0f; s.dead = true;
+    s.status.burn = 2.0f; s.status.poison = 3.0f; s.status.bleed = 4.0f; s.status.bleedStacks = 2;
+    s.status.chill = 1.0f; s.status.chillStacks = 2; s.status.frozen = 1.0f; s.status.interrupted = true;
+    Survival_RespawnFor(world, s, p, false);
+    EXPECT_EQ(s.health, 100.0f);
+    EXPECT_FALSE(s.dead);
+    EXPECT_FALSE(s.status.any());
+    EXPECT_EQ(s.status.bleedStacks, 0); EXPECT_EQ(s.status.chillStacks, 0); EXPECT_FALSE(s.status.interrupted);
 }
 
 // (#1614) Every research node of the shipped table has a note item in items.txt.
