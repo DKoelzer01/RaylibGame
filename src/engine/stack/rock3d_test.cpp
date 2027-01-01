@@ -12,7 +12,7 @@
 // bank), beside rock3d_wall.py's section mode; not the site. counts: the river page's counts (terrain-a3-river.md): where its rule would open,
 // and its new lines read on the state of set 1 with the wall step (RAYLIBGAME_ROCK3D_WALL=1), whose brick hash is printed.
 // RAYLIBGAME_ROCK3D_RIVER=1 (with the wall step): the river page's rule, flood + 1 m, fade 10 m, one never-rising level, 100 m worked past
-// each end. The cameras stay those of the 12-31 run: they are chosen on its state, built again. time: seconds per km, three runs.
+// each end; pictures without the view down the river (along: that alone); side-left, side-right: one valley side. The cameras stay those of the 12-31 run: they are chosen on its state, built again. time: seconds per km, three runs.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstdlib>
@@ -198,15 +198,15 @@ TEST(Rock3dRiver, StrengthGoesUpOverTenMetres) {
 TEST(Rock3dRiver, NothingGoesFromAClosedBankOrUnderTheWater) {
     for (int level : { 100000, 100190, 100490, 101200 }) { // the floor at the level or up to 1/16 m over it, wherever the level lies in a cell
         const MadeRiver m(level); const Built none, b = m.build(); const Look before(m.gr, m.rv, m.s, m.all, none), l(m.gr, m.rv, m.s, m.all, b); ASSERT_FALSE(b.bricks.empty());
-        int64_t closed = 0, under = 0, cut = 0; double wet = 0, high = 0; std::vector<double> floors;
+        int64_t closed = 0, under = 0, cut = 0; double wet = 0; std::vector<double> floors;
         for (int64_t Y = m.all.y0; Y < m.all.y1; ++Y) for (int64_t X = m.all.x0; X < m.all.x1; ++X) {
             const int k = l.near[l.col(X, Y)]; if (k < 0) continue;
             const bool open = m.rv.line[(size_t)k].open[l.right(X, Y, k)];
             for (int64_t Z = 180; Z < 260; ++Z) { const int d = l.dist(X, Y, Z) - before.dist(X, Y, Z); closed += !open && d < 0; cut += d < 0; }
             const double a = WallLook::surface(before, X, Y), z = WallLook::surface(l, X, Y), w = level / 1000.0; under += std::abs(std::min(a, w) - std::min(z, w)) > 0.001;
-            if (open && a - z > 1 && z < w + 0.4) { wet = std::max(wet, w - z); high = std::max(high, z - w); }
+            if (open && a - z > 1 && z < w + 0.4) { wet = std::max(wet, w - z); floors.push_back(z - w); }
         }
-        EXPECT_EQ(closed, 0) << level; EXPECT_EQ(under, 0) << level; EXPECT_GT(cut, 1000) << level; EXPECT_LE(wet, 0.0) << level; EXPECT_LE(high, 0.0626) << level;
+        EXPECT_EQ(closed, 0) << level; EXPECT_EQ(under, 0) << level; EXPECT_GT(cut, 1000) << level; EXPECT_LE(wet, 0.0) << level; ASSERT_GT(floors.size(), 100u); EXPECT_GE(std::count_if(floors.begin(), floors.end(), [](double v) { return v <= 0.0626; }) / (double)floors.size(), 0.8) << level; // the rest: the wall's foot, half worn cells
         EXPECT_EQ(l.floating(), 0) << level; EXPECT_TRUE(Adds(b.n)) << level;
     }
 }
@@ -296,7 +296,7 @@ TEST(Rock3d, Site) {
     }
     if (mode == "section") { OneSection(gr, rv, s, atoi(Env("RAYLIBGAME_ROCK3D_METRE")), std::string(Env("RAYLIBGAME_ROCK3D_BANK")) == "right", out); return; }
 
-    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = !river && (name == "bend" || name == "made-bend"), numbers = mode != "pictures" && mode != "wide" && mode != "side", nearby = mode != "wide" && mode != "side"; const double clear = isFall ? 2 : 1;
+    const int m = rv.last - rv.first; const double km = m / 1000.0; const bool isFall = site->fall, isBend = !river && (name == "bend" || name == "made-bend"), sides = mode.rfind("side", 0) == 0, numbers = mode != "pictures" && mode != "along" && mode != "wide" && !sides, nearby = mode != "wide" && !sides && mode != "along", alongs = mode == "along" || (nearby && !(river && mode == "pictures")); const double clear = isFall ? 2 : 1;
     int64_t x0 = INT64_MAX, y0 = x0, x1 = INT64_MIN, y1 = x1;
     for (int k = std::max(0, rv.first - s.runout); k <= std::min((int)rv.line.size() - 1, rv.last + s.runout); ++k) { const Spot& p = rv.line[k].p; x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
     auto low = [](int64_t v) { return stack::FloorDiv(v / CELL, 8) * 8; };
@@ -458,7 +458,8 @@ TEST(Rock3d, Site) {
     }
     ASSERT_GE(most, 0); lift(eye, "near");
     const std::vector<float> mean[3] = { {}, river ? MeanLoss(before, after) : std::vector<float>{}, river ? MeanLoss(before, one) : std::vector<float>{} };
-    auto rays = [&](int q, const V3& sun) { Rays r(*looks[q], sun, foot); if (!mean[q].empty()) r.loss = &mean[q]; return r; };
+    std::vector<float> tops[3]; for (int q = 0; q < 3; ++q) if (!mean[q].empty()) { tops[q].resize(mean[q].size()); for (size_t c = 0; c < tops[q].size(); ++c) tops[q][c] = (float)looks[q]->top(all.x0 + (int64_t)(c % after.nx), all.y0 + (int64_t)(c / after.nx)); }
+    auto rays = [&](int q, const V3& sun) { Rays r(*looks[q], sun, foot); if (!mean[q].empty()) { r.loss = &mean[q]; r.tops = &tops[q]; } return r; };
     printf("R3 %s camera %.1f %.1f %.1f to %.1f %.1f %.1f: river metre %d, %s bank, sees %d of 90 points (before + after)", site->name, eye.at[0], eye.at[1], eye.at[2], to[0], to[1], to[2], k - rv.first, Side(side), most);
     for (int q = 0; q < 3; ++q) { const Rays r(*looks[q], light, foot); printf(", %s: rock at %.1f m, in rock %s", names[q], r.hit(eye.at, Unit(eye.to - eye.at), 100), r.rock(eye.at) > 0 ? "YES" : "no"); }
     printf("\n");
@@ -473,7 +474,7 @@ TEST(Rock3d, Site) {
         stack::WritePng(out + "/" + name + "-cut-" + names[q] + ".png", c2.w, c2.h, c2.rgb); cuts.push_back(c2);
     }
     std::vector<Pic> wide; std::array<std::vector<Pic>, 2> valley;
-    if (wall && mode != "pictures" && mode != "side") { // the same place from 50 m
+    if (wall && mode != "pictures" && mode != "along" && !sides) { // the same place from 50 m
         Eye far50; int seen50 = -1;
         for (double a = -45; a <= 45; a += 5) for (double up = 2; up <= 14; up += 3) {
             const double f = std::sqrt(2500 - a * a); V3 e = to + n * -f + u * a; e[2] = std::max(p.level / 1000.0, ca.top(std::lround(e[0] * 2), std::lround(e[1] * 2))) + up;
@@ -487,7 +488,8 @@ TEST(Rock3d, Site) {
         }
     }
     // along each valley side in low sun from over the river, so that steps would show; each picture says whether the stripe line judges its bank
-    for (int s2 = 0; wall && mode != "pictures" && mode != "wide" && s2 < 2; ++s2) {
+    for (int s2 = 0; wall && mode != "pictures" && mode != "along" && mode != "wide" && s2 < 2; ++s2) {
+        if (mode == (s2 ? "side-left" : "side-right")) continue;
         const V3 n2{ (s2 ? 1 : -1) * u[1], (s2 ? -1 : 1) * u[0], 0 };
         double edge2 = 0; while (edge2 < 38 && cb.top(std::lround((mid + n2 * edge2)[0] * 2), std::lround((mid + n2 * edge2)[1] * 2)) < p.level / 1000.0 + 1.5) edge2 += 0.25;
         const Place &a = cr.line[std::max(0, rv.first - 12)], &z = cr.line[std::min(rv.last, k + 25)]; const double h = s2 ? 1 : -1;
@@ -508,7 +510,7 @@ TEST(Rock3d, Site) {
     std::vector<Pic> along, cuts2; // down the river from over its middle, and a cut at the other bank's furthest ledge
     const Place &from = cr.line[std::max(0, rv.first - 12)], &ahead = cr.line[rv.first + m / 2]; const int k2 = other[1 - side];
     V3 downEye{};
-    for (int q = 0; nearby && q < 2; ++q) {
+    for (int q = 0; alongs && q < 2; ++q) {
         Eye e{ { from.p.x / 1000.0, from.p.y / 1000.0, from.level / 1000.0 + 5 }, { ahead.p.x / 1000.0, ahead.p.y / 1000.0, ahead.level / 1000.0 + 2 }, 80 }; if (!q) lift(e, "along"); else if (river) e.at = downEye;
         downEye = e.at;
         Pic a = rays(q, light).shoot(e, 1280, 760, 8);

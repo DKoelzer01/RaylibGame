@@ -228,9 +228,9 @@ struct Eye { V3 at, to; double fov = 62; };
 
 class Rays {
 public:
-    const Look& l; V3 sun, pole; const std::vector<float>* loss = nullptr; bool stripes = true; // the thin beds' paint; off where real steps are looked for
+    const Look& l; V3 sun, pole; const std::vector<float>*loss = nullptr, *tops = nullptr; bool stripes = true; // the thin beds' paint; off where real steps are looked for
     Rays(const Look& look, const V3& light, const V3& poleAt) : l(look), sun(Unit(light)), pole(poleAt) {}
-    double lost(const V3& p) const { const int64_t X = std::lround(p[0] * 2), Y = std::lround(p[1] * 2); return p[2] < l.top(X, Y) - 0.6 ? 1 : (*loss)[l.col(X, Y)]; } // the loss averaged over 2 m (MeanLoss); under a roof never soil
+    double lost(const V3& p) const { const size_t c = l.col(std::lround(p[0] * 2), std::lround(p[1] * 2)); return p[2] < (*tops)[c] - 0.6 ? 1 : (*loss)[c]; } // the loss averaged over 2 m (MeanLoss); under a roof never soil
     double ground(double x, double y) const { const double a = x * 2, b = y * 2; const int64_t i = (int64_t)std::floor(a), j = (int64_t)std::floor(b); const double u = a - i, v = b - j; return ((l.high[l.col(i, j)] * (1 - u) + l.high[l.col(i + 1, j)] * u) * (1 - v) + (l.high[l.col(i, j + 1)] * (1 - u) + l.high[l.col(i + 1, j + 1)] * u) * v) / 1000; }
     bool bricks(double x, double y) const { const size_t c = l.col((int64_t)std::lround(x * 2), (int64_t)std::lround(y * 2)); return l.has[(size_t)(c / l.nx / 8) * (l.nx / 8) + c % l.nx / 8]; }
     double rock(const V3& p) const { // m, > 0 inside, held in half a metre
