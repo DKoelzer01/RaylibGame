@@ -1,6 +1,6 @@
 # Overhangs away from water: shelters one can build under (#6802, part of #2516)
 
-Design page. **No change to the bake.** The 2D sums were run on 2027-01-01 and **stopped the trial** (section g); no 3D run. It follows `terrain-a3-rock.md` (the wall step and the support rule) and `terrain-a3-river.md`.
+Design page. **No change to the bake.** The 2D sums were run on 2027-01-01 and **stopped the trial** (section g); no 3D run. The same sums on ground benched by hand (section h) fail too: **#6833 does not give these shelters, and their floor is too steep to build on.** Another cause is needed; two are named there. It follows `terrain-a3-rock.md` (the wall step and the support rule) and `terrain-a3-river.md`.
 
 The user: "What about overhangs away from water? I want some around to be able to build around and under, not just near water."
 
@@ -194,6 +194,51 @@ Sites picked from the count, by bed, dip and length; no picture was looked at:
 **Expected [E]: neither variant passes.**
 - **Benched is no better than smooth.** 1330 is hardly steeper than sites 2 and 3 are now and less steep than site 1, so the lip stays a wedge and about as much falls (4 m at site 1). And shale lying back fills the mouth: its foot is 7 to 9 m out, so under the lip it leaves about 3 m clear at site 1 and 2 m at site 3, before fallen rock. Site 2: no cut.
 - **Upright gives the thicker lip:** about 7, 5 and 4.5 m deep. But 3 m clear holds only if little rock lies in the mouth: about 4.6 m clear at site 1 and 3.1 at site 2 before fallen rock. Site 1 either side of the line, sites 2 and 3 missed.
+
+### Result (2D [E]; commit 919734a7d, run once, nothing changed after it)
+**No floor to build on, even with the fallen lip taken away:** still 450 to 1190 permille at its steepest under the roof, against 100 allowed. The longest fit piece is 2.5 m; 4 m is asked.
+
+**Neither variant passes: no site has 5 m at 3 m clear in both cell sizes.** So #6833 is cured for its own sake, and #6802 needs another cause.
+
+Roof depth at 3 m clear, cells of 0.5 / 0.25 m:
+
+| Site | Smooth | **Benched** | **Upright** | Upright, fallen lip taken away |
+|---|---|---|---|---|
+| 1 | 5.0 / 0 m | **0 / 0** | **0 / 0** | 7.0 / 6.5 m |
+| 2 | 4.0 / 3.8 | **0 / 0** (rule closed) | **0 / 0** | 3.5 / 5.0 |
+| 3 | 3.5 / 0 | **0 / 0** | **0 / 0** | 0 / 4.0 |
+| Control, dips in | no cut | no cut | no cut | no cut |
+
+Floor and fallen rock, same order:
+
+| Site, ground | Floor steepest over 2 m, as before | The same without the fallen lip | Longest fit piece | Fallen rock lying | Of it under the roof | Highest |
+|---|---|---|---|---|---|---|
+| 1 benched | 375 / 573 permille | 446 / 1188 | 2.0 / 2.0 m | 7.5 / 20.8 m2 | 0.8 / 3.3 m2 | 3.0 / 6.2 m |
+| 1 upright | 625 / 875 | 708 / 1188 | 2.5 / 1.8 | 5.5 / 21.6 | 1.2 / 4.9 | 5.0 / 5.0 |
+| 2 upright | 950 / 688 | 950 / 688 | 1.5 / 2.0 | 7.8 / 5.1 | 0.0 / 0.8 | 2.0 / 4.0 |
+| 3 benched | 500 / 688 | 500 / 833 | 2.0 / 1.8 | 1.8 / 3.5 | 0.2 / 1.4 | 1.0 / 2.0 |
+| 3 upright | 696 / 708 | 696 / 833 | 1.5 / 2.0 | 3.2 / 4.4 | 0.0 / 0.9 | 3.0 / 3.8 |
+
+- **Why the floor stays steep:** the rule takes the same depth from every height of the shale, so its face only moves back and keeps its slope. Under the roof lies a shale slope, not the hard bed. Laying the shale back makes that worse: its foot starts 7 to 9 m out, and the wear only just brings it to the lip. The hard bed below is tilted by 16 to 27 permille and would do, if the shale were gone.
+- **The thicker lip works, but only at site 1:** there the upright face gives 6.5 to 7 m of roof once the fallen rock is away. Sites 2 and 3 do not reach 5 m in both cell sizes even then.
+- **Fallen rock shuts the mouth** in all upright sections. Partly the scree rule's doing: a narrow pile up to 5 m high stands right under the lip, because scree moves only where it finds 2 m of free way. Real rock would spread. The column "taken away" shows the verdict does not hang on it.
+- **Site 2, benched:** with the smooth ground's strength still 0 / 0 m; without the fallen rock 0 / 4.5. The closed rule is not what fails it.
+- **Control:** now real. No cut on any of the three grounds. At whole strength the same section would be cut (shale 5.5 to 9 m back), so it is the dip that holds it.
+- **Smooth ground gives section g's figures again.**
+- **Against the expectation:** the verdict came as written. Benched at site 1 is worse than expected: the fallen lip covers the shale early and stops the wear (4.5 m back instead of 9, in cells of 0.5 m). Upright at site 3 is shallower too.
+
+### Two other causes, for the Planner (no sum made)
+What the sums ask of a cause: the soft rock must go **right down to a flat floor**, the **fallen rock must be carried off**, and the roof must be **thick at its front edge**.
+
+**A. An old river bank, now dry (my pick).** A river cut under the bank, then moved away or cut down; the shelter stays beside its old bed or on a terrace.
+- *For it:* the river levels the floor and carries the fallen rock off; that is the part missing here. The rule is there: in 3D the gorge has three roofs of 17 to 35 m length. The stack's moving river leaves old beds and terraces as real history [R: `moving_river.h`], so no place is picked by chance.
+- *Against it:* only in valleys, and many places may lie within 50 m of today's water. Young terraces may be covered by slope rock. The river rule's own faults (edges, jumps) come along.
+- *First to find out:* how many old banks with hard over soft rock lie more than 50 m from water, per hilly km2, and whether the river's old level and place can be read from stored fields.
+
+**B. An alcove in the thick hard bed itself.** Water sinks through the hard bed, is stopped by the shale, and loosens the lowest metres of the **hard** bed grain by grain. The roof is an arch inside a thick bed. Known from large cliff alcoves in sandstone (general knowledge, no source looked up).
+- *For it:* the floor is the shale's top, a bed surface as flat as the beds (16 to 27 permille at the three sites). Loose grains wash away. It lies away from water, and most roof beds are thick.
+- *Against it:* it needs an upright wall first: on a 53-degree slope the lip is the same thin wedge. So it waits for walls from the 3D part. The hard rock must wear as fast as shale does here, which is a new free number. The front edge still falls in blocks. Our places have limestone, not sandstone, over the shale.
+- *First to find out:* whether upright walls of 8 m or more in thick beds will exist at all after #6833 and the 3D walls.
 
 ## Decisions
 The Planner said yes to all five (board 17381), with conditions; they are worked into section g.
