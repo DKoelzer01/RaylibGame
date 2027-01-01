@@ -1197,8 +1197,8 @@ def judge_system(question):
     field = judge_field(question)
     if question in ("opener", "sense"):
         head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
-                f"Set {field} to true for yes, false only when the sentence is unreadable. "
-                f"If unsure about taste, answer yes when the sentence is understandable and fits.\n\n")
+                f"Set {field} to true for yes, false when the reply fits the No description below. "
+                f"If unsure only about style or taste, and the sentence is understandable and fits, answer yes.\n\n")
     else:
         head = (f"You judge one reply a trader speaks to a customer. You are given the prompt the trader saw, then REPLY. "
                 f"Set {field} to true only for yes, false when unsure or unreadable.\n\n")
