@@ -1100,8 +1100,8 @@ void Scene::drawScene(int gamestate) {
         const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
         auto drawDome = [&]() {
             // First-load failure leaves atmosphereShader default (id 0, locs null): the body
-            // below writes as.locs[...] and would segfault. Skip; the fallback draw uses the
-            // dome model's default shader. (#6178)
+            // below writes as.locs[...] and would segfault. Skip the whole dome: no sky is drawn
+            // until a reload succeeds. (#6178)
             if (atmosphereShader.shader.id == 0) return;
             // The sky (and the sun disc, also in space) blended over the stars.
             {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
