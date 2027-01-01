@@ -23,13 +23,15 @@
 # Prints each test's "bench:" lines and ends with a PASS/FAIL count. Exit code: 1 if anything failed.
 set -u
 here="$(cd "$(dirname "$0")/.." && pwd)"
-set_name="all"; only=""; list=""; shard_i=1; shard_n=1; picked=0
+set_name="all"; only=""; list=""; shard_i=1; shard_n=1; picked=0; filter=""; filter_hit=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --only) only="${2:-}"; shift ;;
         --only=*) only="${1#--only=}" ;;
         --list) list=1 ;;
         --shard) shard_i="${2%/*}"; shard_n="${2#*/}"; shift ;;
+        --filter) filter="${2:-}"; shift ;;
+        --filter=*) filter="${1#--filter=}" ;;
         -*) echo "unknown option $1"; set_name="?" ;;
         *) set_name="$1" ;;
     esac
@@ -67,25 +69,41 @@ if [ "$shard_n" -gt 1 ] && [ -f "$here/tools/regression_costs.txt" ]; then # (--
               for (i = 1; i <= NR; ++i) { m = 1; for (s = 2; s <= n; ++s) if (load[s] < load[m]) m = s; who[ord[i]] = m; load[m] += cost[ord[i]] }
               for (i = 1; i <= NR; ++i) print who[i] }'))
 fi
-selected() { # TAG: in --only's half and in --shard's share (counts the tests of the half)
+filter_ok() { # $1 = argument string; records every matching token
+    local rest token i matched=0
+    local -a tokens
+    IFS=',' read -ra tokens <<< "$filter"
+    for ((i=0; i<${#tokens[@]}; i++)); do
+        token="${tokens[i]}"
+        [ -n "$token" ] || continue
+        rest="$1"
+        while [[ "$rest" == *"$token"* ]]; do
+            rest="${rest#*"$token"}"
+            if [ -z "$rest" ] || [[ "$rest" != [A-Za-z0-9_-]* ]]; then filter_hit[$i]=1; matched=1; break; fi
+        done
+    done
+    [ "$matched" -eq 1 ]
+}
+selected() { # TAG ARGS...: --only half, --filter match, --shard share
     [ -z "$only" ] || [ "$only" = "$1" ] || return 1
+    shift
+    if [ -n "$filter" ]; then filter_ok "$*" || return 1; fi
     picked=$((picked + 1))
     if [ "${#assign[@]}" -ge "$picked" ]; then [ "${assign[$((picked - 1))]}" -eq "$shard_i" ]; return; fi
     [ $(( (picked - 1) % shard_n + 1 )) -eq "$shard_i" ]
 }
 want() {
     if [ -n "$list" ]; then return 1; fi
-    selected "$1"
+    selected "$@"
 }
-listed() { # TAG ARGS...: print one --list line, with the RAYLIBGAME_* variables the test runs under
+listed() {
     local tag="$1"; shift
-    selected "$tag" || return 0
+    selected "$tag" "$@" || return 0
     printf '%-9s %s%s\n' "$tag" "$(env | grep -o '^RAYLIBGAME_[A-Z0-9_]*=[^ ]*' | sort | tr '\n' ' ')" "$*"
 }
-H() { if [ -n "$list" ]; then listed headless "$@"; elif want headless; then run "$@"; fi; }
-L() { if [ -n "$list" ]; then listed local "$@"; elif want local; then run "$@"; fi; }
-# A tools/test_*.sh script in the multiplayer set (tag, name for --list); the caller runs it when this returns 0.
-script() { if [ -n "$list" ]; then listed "$1" "$2"; return 1; fi; want "$1"; }
+H() { if [ -n "$list" ]; then listed headless "$@"; elif want headless "$@"; then run "$@"; fi; }
+L() { if [ -n "$list" ]; then listed local "$@"; elif want local "$@"; then run "$@"; fi; }
+script() { if [ -n "$list" ]; then listed "$1" "$2"; return 1; fi; want "$1" "$2"; }
 # (#1367) A script that joins over the network: without a GameNetworkingSockets build (no EXE_GNS / build/gns, no GNS=1) it
 # is reported as SKIP with the reason, never left out of the log (the net tests silently did not run for weeks).
 netscript() {
@@ -311,6 +329,13 @@ case "$set_name" in
     all) planet; eroded; space; multiplayer ;;
     *) echo "usage: $0 [planet|eroded|space|multiplayer|all] [--only headless|local] [--list]"; exit 2 ;;
 esac
+if [ -n "$filter" ]; then
+    IFS=',' read -ra ftokens <<< "$filter"
+    for ((i=0; i<${#ftokens[@]}; i++)); do
+        [ -n "${ftokens[i]}" ] || continue
+        [ -n "${filter_hit[i]:-}" ] || { echo "regression: --filter token '${ftokens[i]}' matched no test in set '$set_name'${only:+ --only $only}" >&2; exit 1; }
+    done
+fi
 if [ -n "$list" ]; then rm -f "$log"; exit 0; fi
 # (#1367) A tools/ script that ended without a PASS, FAIL or SKIP line (it crashed, timed out, or its result line changed
 # shape) is a FAIL, not a test that silently did not happen.
@@ -320,7 +345,7 @@ awk '/^=== tools\// { if (cur != "" && !got) print "bench: " cur " -> FAIL (no r
 if [ -s "$log.missing" ]; then tee -a "$log" < "$log.missing"; fi
 rm -f "$log.missing"
 pass=$(grep -c "PASS" "$log"); fail=$(grep -c "FAIL" "$log"); skip=$(grep -c "SKIP" "$log")
-what="$set_name${only:+ --only $only}"; [ "$shard_n" -gt 1 ] && what="$what --shard $shard_i/$shard_n"
+what="$set_name${only:+ --only $only}"; [ "$shard_n" -gt 1 ] && what="$what --shard $shard_i/$shard_n"; [ -n "$filter" ] && what="$what --filter $filter"
 echo "=== regression ($what): $pass PASS, $fail FAIL, $skip SKIP"
 grep "FAIL" "$log"
 rm -f "$log"
