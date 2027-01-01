@@ -163,6 +163,21 @@ namespace {
 RegionSample FlatSample(Vector3, const void*) {
     RegionSample s; s.heightM = 100.0f; s.biome = 6; s.ocean = false; s.riverSize = 0; return s;
 }
+
+RegionSample HalfOceanSample(Vector3 dir, const void*) {
+    RegionSample s;
+    if (dir.y < 0) { s.heightM = 0.0f; s.biome = 0; s.ocean = true; }
+    else { s.heightM = 100.0f; s.biome = 6; s.ocean = false; }
+    s.riverSize = 0;
+    return s;
+}
+
+RegionSample SteepSample(Vector3 dir, const void*) {
+    RegionSample s;
+    s.heightM = (2.0f * dir.z + dir.y) >= 0 ? 900.0f : -900.0f;
+    s.biome = 6; s.ocean = false; s.riverSize = 0;
+    return s;
+}
 }  // namespace
 
 TEST(HistoryRegions, RegionCountMatchesSixFaces) {
@@ -206,5 +221,57 @@ TEST(HistoryRegions, NeighboursAreSymmetricDistinctAndNotSelf) {
             }
         }
     }
+}
+TEST(HistoryRegions, CoastOnlyOnLandNextToOcean) {
+    // n=1: one region per face; face 3 (-Y) is all ocean, all others all land.
+    HistoryDb db;
+    BuildHistoryRegions(db, 2544.0f, HalfOceanSample, nullptr);
+    ASSERT_EQ(db.RegionCount(), 6u);
+    const HistoryRegion* ocean = db.Region(3);
+    ASSERT_NE(ocean, nullptr);
+    EXPECT_EQ(ocean->biome, 0);
+    EXPECT_EQ(ocean->fertility, 0);
+    EXPECT_FALSE(ocean->coast);
+    bool anyCoast = false;
+    for (uint32_t i = 0; i < db.RegionCount(); ++i) {
+        const HistoryRegion* r = db.Region(i);
+        ASSERT_NE(r, nullptr);
+        if (!r->coast) continue;
+        anyCoast = true;
+        // Coast is only ever set on non-ocean regions that neighbour ocean.
+        // (Biome is a majority vote and ties 8-8 on the side faces, so it
+        // cannot distinguish land here; the ocean flag is not exposed.)
+        EXPECT_NE(i, 3u);
+        bool neighboursOcean = false;
+        for (const auto& nb : r->neighbours)
+            if (db.Region(nb.region)->biome == 0) neighboursOcean = true;
+        EXPECT_TRUE(neighboursOcean);
+        // With n=1 the only ocean region is id 3.
+        bool neighboursId3 = false;
+        for (const auto& nb : r->neighbours)
+            if (nb.region == 3u) neighboursId3 = true;
+        EXPECT_TRUE(neighboursId3);
+    }
+    EXPECT_TRUE(anyCoast);
+    // The +Y face never neighbours the -Y face, so it cannot be coast.
+    EXPECT_FALSE(db.Region(2)->coast);
+}
+
+TEST(HistoryRegions, SteepCostsMoreThanFlat) {
+    // The 2z+y=0 diagonal cuts region 0's cell, giving slopeClass 3 there;
+    // travel from it must cost more than from a flat region.
+    auto minNeighbourCost = [](const HistoryDb& db, uint32_t id) {
+        int minCost = INT32_MAX;
+        for (const auto& nb : db.Region(id)->neighbours)
+            minCost = std::min(minCost, nb.travelCost);
+        return minCost;
+    };
+    HistoryDb flat, steep;
+    BuildHistoryRegions(flat, 5089.0f, FlatSample, nullptr);
+    BuildHistoryRegions(steep, 5089.0f, SteepSample, nullptr);
+    const int flatMin = minNeighbourCost(flat, 0);
+    const int steepMin = minNeighbourCost(steep, 0);
+    EXPECT_EQ(flatMin, 10);
+    EXPECT_GT(steepMin, flatMin);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
