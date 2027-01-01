@@ -312,7 +312,7 @@ public:
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
-    Vector3 east, up, north;            // body-local unit axes: plot x, y, z
+    Vector3 east{ 1.0f, 0.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }, north{ 0.0f, 0.0f, 1.0f }; // body-local unit axes: plot x, y, z
 
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket

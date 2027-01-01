@@ -5540,12 +5540,12 @@ TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     p.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
     const std::vector<Vector3> locals = LeyGrid_StoneLocals(p);
     ASSERT_EQ(locals.size(), 2u);
-    EXPECT_EQ(locals[0].x, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).x);
-    EXPECT_EQ(locals[0].y, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).y);
-    EXPECT_EQ(locals[0].z, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).z);
-    EXPECT_EQ(locals[1].x, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).x);
-    EXPECT_EQ(locals[1].y, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).y);
-    EXPECT_EQ(locals[1].z, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).z);
+    EXPECT_EQ(locals[0].x, 1.25f);
+    EXPECT_EQ(locals[0].y, 0.25f);
+    EXPECT_EQ(locals[0].z, 1.75f);
+    EXPECT_EQ(locals[1].x, 0.25f);
+    EXPECT_EQ(locals[1].y, 0.25f);
+    EXPECT_EQ(locals[1].z, 0.25f);
 }
 TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
     leyGridSeen.clear();
