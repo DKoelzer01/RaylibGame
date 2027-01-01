@@ -679,7 +679,8 @@ void Dam(Ctx& c, s0world::World& w, const Pick& pk, P home) {
 }
 
 void Time(Ctx& c, P home) {
-    for (int n = 0; n < 6; ++n) {
+    for (int n = 0; n < 30; ++n) {
+        setenv("S0NOFEED", n % 4 == 1 || n % 4 == 2 ? "1" : "0", 1); // change, staging, staging, change
         auto w = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
         const auto t0 = std::chrono::steady_clock::now();
         Ready(c, *w, home);
