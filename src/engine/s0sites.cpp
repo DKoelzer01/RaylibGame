@@ -2467,7 +2467,15 @@ int64_t Site::pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole) {
         return um;
     }
     const auto at = um > 0 && loaded(i, j) ? gaps.find((size_t)(j - oy) * W + (i - ox)) : gaps.end();
-    if (at == gaps.end()) return pourUm(i, j, um);
+    if (at == gaps.end()) {
+        // (#6825) no closed gap: the column's lowest open run may sit under rock, open to a shaft. A pour from above
+        // that rock must not fall through it; from inside the run it lands as before
+        if (um > 0 && loaded(i, j)) {
+            const int32_t lid = h->g.lidUm(i - ox, j - oy);
+            if (lid < swe::kNoLidUm && zUm >= lid + kCellUm / 2) return 0;
+        }
+        return pourUm(i, j, um);
+    }
     const Gap gap = at->second;
     const bool over = zUm >= gap.ceilUm + kCellUm / 2, roofed = onRoof(i - ox, j - oy, gap);
     // over a cellar that is not buried, or into one that is: the cavity is opened up as cellars. Else the column has it
@@ -7972,6 +7980,33 @@ TEST(S0Sites, APourOverADryMineStandsOnItsRoof) {
     exact(b);
 }
 
+TEST(S0Sites, APourThroughARoofOverAnOpenRoomIsRefused) {
+    using namespace cellar;
+    Site s(Cfg(), std::make_shared<FnSource>([](int, int) { return Ground(10 * kM); }));
+    s.update(32, 32);
+    auto dug = Room();
+    dug.push_back({ 27, 29, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } }); // entrance, rock up past the roof
+    dug.push_back({ 26, 29, { { 0, 4 * kM } } }); // shaft, open to the sky
+    s.setColumns(swe::RockOf::Ground, dug);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) {
+        EXPECT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 0) << i << ", " << j;
+        EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM) << i << ", " << j;
+    }
+    EXPECT_EQ(s.pourHeightUm(27, 29, 102 * kM / 10, 500000), 0) << "the entrance";
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 0) << i << ", " << j;
+    EXPECT_EQ(s.waterUm(27, 29), 0);
+    EXPECT_EQ(s.waterUm(26, 29), 0);
+    // from under the roof, inside the room, the pour lands
+    ASSERT_EQ(s.pourHeightUm(29, 29, 9 * kM / 2, kM), kM);
+    int64_t inRoom = 0;
+    for (const auto& [i, j] : kRoom) inRoom += s.waterUm(i, j);
+    EXPECT_EQ(inRoom + s.waterUm(27, 29) + s.waterUm(26, 29), kM);
+    // the shaft column itself, open to the sky, takes a pour from above
+    ASSERT_EQ(s.pourHeightUm(26, 29, 102 * kM / 10, kM), kM);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 // Flat ground: the room's columns stay ground after the pour ran off them, over a window move and back
 TEST(S0Sites, ADryMineStaysUnderItsRoofAfterAPourOverIt) {
     using namespace cellar;
@@ -9643,8 +9678,8 @@ TEST(S0Sites, RoofPuddleClosedRoomSurvivesLeaveAndReturn) {
     check(s, "back");
 }
 
-// disabled by #6825: water poured on the roof goes into the room because the open cavity gives the column no lid.
-TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
+// A pour on the roof of a room with an open side is refused, and stays refused across leave and return.
+TEST(S0Sites, APourOnAnOpenRoomRoofIsRefusedAcrossLeaveAndReturn) {
     using namespace cellar;
     const auto src = std::make_shared<FnSource>([](int i, int j) {
         return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
@@ -9654,21 +9689,20 @@ TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
     s.setColumns(swe::RockOf::Ground, Room());
     s.setColumns(swe::RockOf::Ground, { { 27, 29, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } }, { 26, 29, { { 0, 4 * kM } } } });
     for (int t = 0; t < 20; ++t) s.tick();
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 4 * kM);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 0);
     for (int t = 0; t < 20; ++t) s.tick();
-    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
-    ASSERT_EQ(InRoom(s), 0);
     auto check = [](Site& at, const char* when) {
         SCOPED_TRACE(when);
-        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 500000);
-        ASSERT_EQ(InRoom(at), 0);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 0);
+        ASSERT_EQ(at.waterUm(27, 29), 0);
+        ASSERT_EQ(at.waterUm(26, 29), 0);
         ASSERT_EQ(at.massErrorUm(), 0);
     };
+    check(s, "before leaving");
     s.update(100, 32);
     ASSERT_EQ(s.originX(), 64);
     ASSERT_FALSE(s.loaded(29, 29));
-    ASSERT_EQ(s.waterUm(29, 29), 500000);
     s.update(32, 32);
     ASSERT_TRUE(s.loaded(29, 29));
     for (int t = 0; t < 40; ++t) s.tick();
