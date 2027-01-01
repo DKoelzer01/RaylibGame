@@ -587,10 +587,11 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             // Per corner point, so columns sharing it lift identically. Sunk corners sit kSinkM below ground, outside
             // the window; a wall slope stays undrawn.
             const auto lift = [&] {
+                const float base = v.z;
                 for (int m = 0; m < 4; ++m) {
                     if (!in[m] || Wet(s.col[col[m]])) continue;
                     const float g = out.ground[col[m]];
-                    if (g > v.z && g <= v.z + 0.02f) v.z = std::max(v.z, g + 0.002f);
+                    if (g > base && g <= base + 0.02f) v.z = std::max(v.z, g + 0.002f);
                 }
             };
             if (lip || !open) { lift(); return v; }
@@ -2138,6 +2139,30 @@ TEST(S0Surface, ShoreBankOver2cmUnlifted) {
             EXPECT_TRUE(HasTri(m, i, j, i + 1, j, i + 1, j + 1)) << i << "," << j;
             EXPECT_TRUE(HasTri(m, i, j, i + 1, j + 1, i, j + 1)) << i << "," << j;
         }
+}
+
+TEST(S0Surface, ShaftLiftDoesNotChain) {
+    // (#6471) Water at 58.737 m, dry columns sharing corner (2, 1) stepped at 58.752 m then 58.767 m (3 cm over
+    // the water): only the first step is within 2 cm of the corner's own height, so the corner lifts to 58.754 m
+    // and no further, not 58.769 m by chaining off the first lift.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 69.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 58.637f, 0.1f);
+    Dry(s, 2, 1, 58.752f);
+    Dry(s, 2, 0, 58.767f);
+    std::vector<int64_t> ground(25);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) ground[j * 5 + i] = std::llround(s.col[j * 5 + i].bedM * 1e6);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    int corners = 0;
+    for (const s0surface::Vertex& v : m.verts) {
+        if (std::fabs(v.x - 2.0f) > 1e-3f || std::fabs(v.y - 1.0f) > 1e-3f) continue;
+        ++corners;
+        EXPECT_LE(v.z, 58.7541f) << "corner chained past the first step";
+    }
+    EXPECT_GT(corners, 0);
 }
 
 // (#6427) a cellar under an 8 x 8 roof at 4 m, its floor at 1 m, under columns 2..5 both ways
