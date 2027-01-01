@@ -21,10 +21,10 @@ struct TrickleChannel : s0sites::ColumnSource {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
-                const bool wet = x >= kFallX - 10 && x < kFallX + 10 && y >= -1 && y < 1, upper = x < kFallX; // 2 m wide, 20 m long: one thin streak, inside the carve
+                const bool wet = x >= 0 && x < kFallX + 10 && y >= -1 && y < 1, upper = x < kFallX; // 2 m wide, 50 m long: a 40 m feed reach over the lip, inside the carve
                 s0sites::Column c;
                 c.bedUm = !wet ? 9000000 : upper ? 5000000 : 1000000; // 4 m ledge to the pool
-                c.depthUm = !wet ? 0 : upper ? 40000 : 500000;        // 0.04 m over the ledge; q is per metre of width, set by the flow, not derived here
+                c.depthUm = !wet ? 0 : upper ? 200000 : 500000;        // 0.2 m over the ledge: 0.04 m gave q under the 0.002 m^2/s trickle floor and drained at once
                 out[j * s0sites::kChunk + i] = c;
             }
     }
@@ -83,12 +83,12 @@ void DumpDrops(ScenarioCtx& c) {
 }
 
 // Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): a box over the whole wet
-// channel, x in [kFallX - 10, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a
+// channel, x in [0, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a
 // foot at its bottom and no feed lies on uncarved ground.
 void CarveLedge(ScenarioCtx& c) {
     TerrainEdit e{};
-    e.center = OnGround(c, kFallX, 0.0f, -1.5f);
-    e.carve = true; e.box = true; e.half = { 10.0f, 3.0f, 2.5f };
+    e.center = OnGround(c, 25.0f, 0.0f, -1.5f);
+    e.carve = true; e.box = true; e.half = { 25.0f, 3.0f, 2.5f };
     e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
     e.radius = Vector3Length(e.half);
     ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
