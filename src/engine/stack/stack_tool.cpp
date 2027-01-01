@@ -3713,9 +3713,17 @@ TEST(Stack, SampleGridPondClamp) {
     r.fields["height"] = height; r.fields["area"] = mk(0); r.fields["lake"] = lake; r.fields["rivers25.height"] = wet;
     r.fields["bed"] = mk(0); r.fields["granite"] = mk(0); r.fields["basalt"] = mk(0); r.fields["karst"] = mk(0); r.fields["seq"] = mk(0);
     r.fields["course10.still"] = still;
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_POND_FILL", "1");
+#else
     setenv("RAYLIBGAME_POND_FILL", "1", 1);
+#endif
     const OutGrid g = SampleGrid(r, 0, 0, 25, 100);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_POND_FILL", "");
+#else
     unsetenv("RAYLIBGAME_POND_FILL");
+#endif
     auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
     EXPECT_EQ(g.water[at(1, 2)], 2000); // source 2500 above the pond level: clamped
     EXPECT_EQ(g.water[at(2, 2)], 1500); // source below the pond level: stays
