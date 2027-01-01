@@ -1057,13 +1057,19 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
-bool Plot::canPlace(const Part& p) const {
+bool Plot::canPlace(const Part& p, bool existing) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
+    // (#6786) A cell a conduit run occupies (belt or tube, from the run's own slots) blocks the part too.
+    // Re-placing a part already there (existing) skips only this: new placement still refuses.
+    ConduitOccupancy occ;
+    if (!existing && !belts.empty())
+        for (const ConduitRun& r : belts) occ.add(r);
     // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
     // part, they refuse it. Removing a part never takes the bits with it.
     for (const auto& c : fp) {
         if (cells.count(c.first)) return false;
+        if (!existing && !belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
         if (!micro.empty() && microBlocks(c.first, c.second)) return false;
     }
     return true;
@@ -1080,8 +1086,8 @@ Int3 Plot_RegionOf(Int3 s) {
 }
 Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
-int Plot::place(const Part& p) {
-    if (!canPlace(p)) return -1;
+int Plot::place(const Part& p, bool existing) {
+    if (!canPlace(p, existing)) return -1;
     const int idx = (int)parts.size();
     parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
     restore(idx, p);
@@ -1089,7 +1095,7 @@ int Plot::place(const Part& p) {
 }
 
 bool Plot::restore(int idx, const Part& p) {
-    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p, true)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     ++version; // (#3652) before the touches: ring entries carry the new version
@@ -1100,14 +1106,14 @@ bool Plot::restore(int idx, const Part& p) {
 }
 
 bool Plot::putAt(int idx, const Part& p) {
-    if (idx < 0 || !canPlace(p)) return false;
+    if (idx < 0 || !canPlace(p, true)) return false;
     if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
     return restore(idx, p);
 }
 
-int Plot::placeFree(const Part& p, const FreeXform& x) {
+int Plot::placeFree(const Part& p, const FreeXform& x, bool existing) {
     if (!IsFreePlaceable(p.type)) return -1;
-    const int idx = place(p);
+    const int idx = place(p, existing);
     if (idx < 0) return -1;
     freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
@@ -1133,18 +1139,28 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     np.origin = cell;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(np, fp);
+    std::vector<std::pair<Int3, CellShape>> oldFp;
+    Footprint(old, oldFp);
+    ConduitOccupancy occ;
+    if (!belts.empty()) for (const ConduitRun& r : belts) occ.add(r);
     for (const auto& c : fp) { // the part's own cells do not block its move
         auto it = cells.find(c.first);
         if (it != cells.end() && it->second.part != idx) return -1;
         if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+        // (#6786) a run cell the part does not already occupy refuses, before remove() can lose it
+        if (!belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) {
+            bool own = false;
+            for (const auto& o : oldFp) if (o.first == c.first) { own = true; break; }
+            if (!own) return -1;
+        }
     }
     const FreeXform keep = freeX[idx];
     const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
     const bool hadDamage = dit != damage.end();
     const float dmg = hadDamage ? dit->second : 0.0f;
     remove(idx);
-    int ni = placeFree(np, x);
-    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    int ni = placeFree(np, x, true); // the precheck above is the conduit gate; cells the part already shared with a run are allowed
+    if (ni < 0) { ni = placeFree(old, keep, true); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
     if (hadDamage) damage[ni] = dmg;
     return ni;
 }
@@ -3655,6 +3671,40 @@ TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
     EXPECT_EQ(res.joinsRuns[0], 1);
 }
 
+TEST(PlotBelts, CanPlaceRefusesBeltCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addBelt(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the belt's floor layer is in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the belt is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceRefusesTubeCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addRun(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the tube's slots are in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the tube is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceExistingSkipsConduit) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    ASSERT_EQ(plot->addBelt(run), 1);
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1) << "new placement still refuses the run cell";
+    ASSERT_GE(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, true), 0) << "re-placing an existing part skips the conduit refusal";
+    auto fresh = std::make_unique<Plot>();
+    ASSERT_EQ(fresh->addBelt(run), 1);
+    EXPECT_TRUE(fresh->putAt(2, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "restore into a run cell";
+}
+
 TEST(PlotBelts, VerticalRunSaveLoad) {
     auto plot = std::make_unique<Plot>();
     plot->id = 6; plot->origin = DVec3(0.0, 100.0, 0.0);
@@ -4948,6 +4998,25 @@ TEST(PlotDecor, MoveRotateAndRefuse) {
     EXPECT_EQ((int)x.oz, 3);
     EXPECT_EQ((int)x.yaw10, 100);
     EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
+}
+
+TEST(PlotDecor, MoveDecorRunCellRefusedAndOutOfRunCellMoves) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 0, 0 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } }; // cells x=0,1,2: the decor already sits in a run cell
+    ASSERT_EQ(p->addBelt(run), 1);
+    EXPECT_EQ(p->moveDecor(a, { 2, 0, 0 }, FreeXform{}), -1) << "into a new run cell refuses";
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), a) << "a refused move leaves the part where it was";
+    const int n = p->moveDecor(a, { 5, 0, 0 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0) << "moving out of a run cell to a free cell succeeds";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), -1);
+    EXPECT_EQ(p->moveDecor(n, { 1, 0, 0 }, FreeXform{}), -1) << "back into a run cell refuses";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
 }
 
 // (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.
