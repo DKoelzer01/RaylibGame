@@ -1,5 +1,7 @@
 #include "town.h"
 
+#include "../engine/detmath.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -15,7 +17,14 @@ namespace {
 }
 
 uint32_t Town_Hash(uint64_t seed, uint32_t salt) {
-    uint32_t h = (uint32_t)(seed ^ (seed >> 32) ^ (salt * 2654435761u));
+    // splitmix64 finalizer over seed combined with salt: avalanches both halves
+    // of the seed (unlike seed ^ (seed >> 32), which collides for equal
+    // high32 ^ low32) and spreads nearby seeds across the full range.
+    uint64_t z = seed + (uint64_t)salt * 0x9e3779b97f4a7c15ull;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    z ^= z >> 31;
+    uint32_t h = (uint32_t)(z >> 32);
     if (h == 0) h = 0x9e3779b9u;
     return h;
 }
@@ -50,10 +59,12 @@ bool Town_Place(uint64_t seed, Vector3 start, float radius, int biome, TownBiome
         const float bearing = Town_Unit(h) * 2.0f * PI;
         const float dist = kTownMinStartMeters + Town_Unit(h) * (maxArc - kTownMinStartMeters); // meters along the surface
         const float theta = dist / radius;
+        const float ct = det::Cosf(theta), st = det::Sinf(theta);
+        const float cb = det::Cosf(bearing), sb = det::Sinf(bearing);
         const Vector3 dir = Normalize(Vector3{
-            start.x * cosf(theta) + t1.x * (sinf(theta) * cosf(bearing)) + t2.x * (sinf(theta) * sinf(bearing)),
-            start.y * cosf(theta) + t1.y * (sinf(theta) * cosf(bearing)) + t2.y * (sinf(theta) * sinf(bearing)),
-            start.z * cosf(theta) + t1.z * (sinf(theta) * cosf(bearing)) + t2.z * (sinf(theta) * sinf(bearing))
+            start.x * ct + t1.x * (st * cb) + t2.x * (st * sb),
+            start.y * ct + t1.y * (st * cb) + t2.y * (st * sb),
+            start.z * ct + t1.z * (st * cb) + t2.z * (st * sb)
         });
         if (biomeAt(dir, ctx) == biome) {
             *out = { dir, biome, kTownFolkMin + (int)(Town_Unit(h) * (kTownFolkMax - kTownFolkMin + 1)), h };
@@ -82,6 +93,23 @@ TEST(TownPlacement, DeterministicHash) {
     uint32_t h2 = 0;
     EXPECT_EQ(Town_Unit(h2), first);
     EXPECT_EQ(h2, h);
+}
+
+TEST(TownPlacement, HashSpreadQuarters) {
+    int quarters[4] = { 0, 0, 0, 0 };
+    for (uint64_t s = 0; s < 1000; ++s) {
+        uint32_t h = Town_Hash(s, 6);
+        const float u = Town_Unit(h);
+        EXPECT_GE(u, 0.0f);
+        EXPECT_LT(u, 1.0f);
+        ++quarters[(int)(u * 4.0f)];
+    }
+    for (int q = 0; q < 4; ++q) EXPECT_GT(quarters[q], 150) << "quarter " << q;
+}
+
+TEST(TownPlacement, HashHighLowDistinct) {
+    EXPECT_NE(Town_Hash((uint64_t)1 << 32, 6), Town_Hash(1, 6));
+    EXPECT_NE(Town_Hash((uint64_t)1 << 32, 6), Town_Hash(0, 6));
 }
 
 TEST(TownPlacement, RegionKeys) {
@@ -122,11 +150,13 @@ TEST(TownPlacement, AbsentBiome) {
 
 TEST(TownPlacement, DistanceOverManySeeds) {
     const Vector3 start{ 1.0f, 0.0f, 0.0f };
+    // Radius 2000 m: maxArc is ~3142 m, so dropping the 2000 m minimum would
+    // put ~64% of samples under it; at 60000 m only ~2% would.
     for (uint64_t seed = 0; seed < 64; ++seed) {
         TownSite site{};
-        ASSERT_TRUE(Town_Place(seed, start, 60000.0f, 5, FakeBiomeAt, nullptr, &site)) << "seed " << seed;
+        ASSERT_TRUE(Town_Place(seed, start, 2000.0f, 5, FakeBiomeAt, nullptr, &site)) << "seed " << seed;
         const float dot = std::clamp(start.x * site.dir.x + start.y * site.dir.y + start.z * site.dir.z, -1.0f, 1.0f);
-        EXPECT_GE(acosf(dot) * 60000.0f, 2000.0f - 1e-3f) << "seed " << seed;
+        EXPECT_GE(acosf(dot) * 2000.0f, 2000.0f - 1e-3f) << "seed " << seed;
         EXPECT_GE(site.folkCount, kTownFolkMin) << "seed " << seed;
         EXPECT_LE(site.folkCount, kTownFolkMax) << "seed " << seed;
     }
