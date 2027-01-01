@@ -14103,7 +14103,7 @@ int main(int argc, char** argv)
                         const int chest1 = plot->place(RotationPlot_PartAt(PartType::Chest, { 3, 2, 0 }, 0));
                         if (chest1 < 0) printf("contraption: host place failed chest\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[chest1], chest1 == 0);
-                        const int bearingIdx = plot->place({ PartType::Bearing, { 0, 5, 0 }, (uint8_t)RotationPlot_OrientFor({ 0, 1, 0 }), 0 });
+                        const int bearingIdx = plot->place(RotationPlot_PartAt(PartType::Bearing, { 0, 5, 0 }, RotationPlot_OrientFor({ 0, 1, 0 }))) /* turned footprint: by cell */;
                         if (bearingIdx < 0) printf("contraption: host place failed bearing\n");
                         else Host_BroadcastBuiltPart(*body, *plot, plot->parts[bearingIdx], bearingIdx == 0);
                         const int kiln2 = plot->place(RotationPlot_PartAt(PartType::Kiln, { 0, 6, 0 }, 0));

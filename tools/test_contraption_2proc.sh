@@ -25,7 +25,7 @@ ok=1
 show_logs() {
     for log in host bob carol; do
         echo "--- $log.log"
-        grep -E "contraption|refus|joined|synced|disconnect" "$tmp/$log.log" 2>/dev/null | awk '/contraption: (host|client) body/ { n++; if (n % 100 != 1 && !/landed 1/) next } { print }' | head -60
+        grep -E "contraption|refus|joined|synced|disconnect" "$tmp/$log.log" 2>/dev/null | grep -v "budget: contraption" | awk '/contraption: (host|client) body/ { n++; if (n % 100 != 1 && !/landed 1/) next } { print }' | head -60
     done
 }
 "$exe" --host "$tmp/host.sav" --seed 42 --bench 900 --port "$port" --test-contraption > "$tmp/host.log" 2>&1 &
