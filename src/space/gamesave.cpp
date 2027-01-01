@@ -63,6 +63,7 @@
 
 #include <raylib.h>
 #include <algorithm>
+#include <map>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -152,6 +153,8 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
     }
     fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
+    for (const auto& [item, n] : std::map<std::string, int>(t.inv.pickup.keepUpTo.begin(), t.inv.pickup.keepUpTo.end())) // (#5637) both kinds of record
+        fprintf(f, "pickup %s %d\n", item.c_str(), n);
     if (t.local) {
         fprintf(f, "creative %d\n", terrainTool.creative ? 1 : 0);
         Hotbar_Save(f);
@@ -287,6 +290,11 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         }
         return true;
     }
+    if (strcmp(tok, "pickup") == 0) { // (#5637) "pickup <item> <keep up to; 0 = leave>"
+        char id[64] = {}; int n = 0;
+        if (fscanf(f, " %63s %d", id, &n) == 2) { if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); if (itemDB.find(id)) t.inv.pickup.keep(id, n); }
+        return true;
+    }
     if (strcmp(tok, "micro_credit") == 0) {
         long long a = 0, b = 0;
         if (fscanf(f, " %lld %lld", &a, &b) == 2) { // "micro_credit <material> <credit>"; an old one-number line is dropped
@@ -343,6 +351,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     }
     savedCols = 9;
     bodyFramed = false;
+    t.inv.pickup.clear(); // (#5637) the record's rules are the whole set
     char tok[64] = {};
     while (fscanf(f, " %63s", tok) == 1 && strcmp(tok, "end_record") != 0) {
         char word[128] = {};
@@ -546,7 +555,7 @@ void GameSave_Register() {
     loadExtrasHook = [](FILE* f) {
         pendingFrames.clear(); inWorldLoad = true; // (#901) a world load: body frames converted again at its end
         inventory.clear();
-        inventory.pickup.clear(); // (#5637) not saved yet: never carried into another world
+        inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
         terrainTool.creative = false;
         Hotbar_Reset();
         Nav_Reset();
@@ -807,6 +816,7 @@ std::string GameSave_SetOldWater(const std::string& save) {
     const bool written = Save_WriteLines(tmp, lines);
     if (written) std::filesystem::rename(tmp, save, ec); // replaces the old save in one step
     if (!written || ec) { std::filesystem::remove(tmp, ec); return ""; }
+    std::filesystem::remove(save + ".s0", ec); // the new save is safely in place; the stale S0 water must not survive
     return backup;
 }
 
@@ -960,6 +970,20 @@ TEST_F(SaveTest, PlayerRecordKeepsItemData) {
 }
 
 // (#3345) A remote player's worn armour in their record: written from their SurvivalState, read back into it, never kept as text too.
+TEST_F(SaveTest, PlayerRecordKeepsPickupRules) { // (#5637)
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    inv.pickup.leave("dirt"); inv.pickup.keep("stone", 200);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("picky"); meta.name = "picky";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    inv2.pickup.leave("iron_ore"); // a rule from before the read does not survive it
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_EQ(inv2.pickup.keepUpTo, inv.pickup.keepUpTo);
+    EXPECT_EQ(m2.kept.find("pickup "), std::string::npos) << "read, not kept as text: " << m2.kept;
+}
+
 TEST_F(SaveTest, PlayerRecordKeepsArmourWorn) {
     Player p; p.forward = { 0, 0, 1 };
     Inventory inv; SurvivalState sv;
@@ -1024,6 +1048,27 @@ TEST_F(SaveTest, TeamLinesRoundTrip) {
     EXPECT_EQ(Teams_OwnerOf(t), a);
     EXPECT_EQ(Teams_Owner(), a);
     EXPECT_EQ(r.quests, "quest 2\nside_done e0f\n");
+}
+
+TEST_F(SaveTest, TeamNameFromSaveIsChecked) {
+    const std::string p = dir + "/teamname.txt";
+    Spit(p, "team 7 0xD04A2F bad\xE2\x80\x8Bname\n");
+    Teams_Reset();
+    FILE* f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    char tok[64];
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "team");
+    Teams_Reset();
+    Spit(p, "team 8 0xD04A2F Pioneers\n");
+    f = fopen(p.c_str(), "r");
+    ASSERT_NE(f, nullptr);
+    while (fscanf(f, " %63s", tok) == 1) ASSERT_TRUE(Teams_LoadLine(tok, f, "")) << tok;
+    fclose(f);
+    ASSERT_EQ(Teams_All().size(), 1u);
+    EXPECT_EQ(Teams_All()[0].name, "Pioneers");
 }
 
 // (#3552) A slot line with a count near 2^63 is clamped, so sums over the slots cannot overflow; a normal count is kept.
@@ -1246,6 +1291,27 @@ TEST_F(SaveTest, SwitchingBackToOldWaterBacksUpTheSaveFirst) {
     Spit(stuck + ".backups", "a file where the backup folder goes");
     EXPECT_EQ(GameSave_SetOldWater(stuck), "");
     EXPECT_EQ(Slurp(stuck), with);
+}
+
+// (#6392) A successful switch drops the stale .s0 beside the save (the backup keeps a copy); a failed switch leaves it.
+TEST_F(SaveTest, SwitchingToOldWaterRemovesTheStaleS0File) {
+    namespace fs = std::filesystem;
+    const std::string save = dir + "/s0.sav";
+    const std::string with = "RAYLIBGAME_SAVE 13\nseed 4\nwater_s0 1\n";
+    Spit(save, with);
+    Spit(save + ".s0", "water");
+    const std::string backup = GameSave_SetOldWater(save);
+    ASSERT_FALSE(backup.empty());
+    EXPECT_FALSE(fs::exists(save + ".s0"));
+    EXPECT_EQ(Slurp(backup + "/s0.sav.s0"), "water");
+
+    const std::string stuck = dir + "/stuck.sav";
+    Spit(stuck, with);
+    Spit(stuck + ".s0", "water");
+    Spit(stuck + ".backups", "a file where the backup folder goes");
+    EXPECT_EQ(GameSave_SetOldWater(stuck), "");
+    EXPECT_EQ(Slurp(stuck), with);
+    EXPECT_EQ(Slurp(stuck + ".s0"), "water");
 }
 
 // (#6067) A part that cannot be read or copied: the switch back changes nothing and leaves no half backup.

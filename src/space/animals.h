@@ -141,7 +141,11 @@ void Animals_HitTrace(bool on);
 int Animals_HitTraceCount();
 const std::string& Animals_HitTraceLog();
 // (#1215) A typed hit (damage.h): through the species' resistances, with its status effect; true if it fell. dealtOut: the damage.
+Vector3 Animals_CentreOf(int index);                           // (#3391) body-local centre; (0,0,0): no such animal
+bool Animals_Resists(int index, const struct DamageEvent& e);  // (#3391) the creature resists a component of the hit
 bool Animals_HitEvent(int index, const struct DamageEvent& e, float* dealtOut = nullptr);
+// (#5529) The same hit by `session` (0: the local player): a joined player's kill credits them, not the host's player.
+bool Animals_HitBySession(int index, const struct DamageEvent& e, uint32_t session);
 const struct StatusState* Animals_Status(int index);         // (#1215 tests) its status effects (nullptr: no such animal)
 const struct PoiseState* Animals_Poise(int index);           // (#1217 tests) its poise and stagger (nullptr: no such animal)
 bool Animals_StaggerNet(uint64_t netId, float seconds); // (#3433) the host staggers a creature by netId (a joined player's parry); false: no such animal
@@ -183,11 +187,12 @@ struct DamageEvent;
 class Inventory;
 struct InvSlot; // (#3474) the kill credit's gear list, by const reference only
 struct RemoteHit { bool known = false, parried = false, dodged = false, blocked = false; float dealt = 0.0f; }; // (#3290) what the server's copy of the player made of a bite (known=false: the host could not tell)
-inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote;
+inline std::function<RemoteHit(uint32_t session, const DamageEvent& e)> gAnimalDamageRemote; // (#3685) known=false also for a hit held for a parry
 // (#3907) A host: a creature's strike at a joined player missed (from `source`, world space): its client captions it.
 inline std::function<void(uint32_t session, uint64_t creature, const DVec3& source)> gAnimalMissRemote;
 // (#3907) The caption of a creature's shot that reached a player (shot: 1 stone, 2 spear, 3 dart), the host's and a joined client's.
 const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool blocked);
+void Animals_NoteRemoteStrike(uint64_t netId, const RemoteHit& rh, float raw); // (#3685) a held creatureStrike's outcome: bite memory, Vampiric leech
 // (#3474) A host: a creature fell to an effect (burn, bleed, poison, a blast) of a joined player's hit: its drops go to that session.
 inline std::function<bool(uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear)> gAnimalKillCredit;
 // (#3421) A host: a joined player's own gear roll as a contributor to a kill (no drops, no quest count); false: they left.

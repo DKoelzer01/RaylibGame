@@ -99,6 +99,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -649,6 +650,10 @@ public:
     // again and its shared part copied. Columns not in keep hold what setDepthUm gave them before. No source is carried.
     // The water is counted as edits here, o's ledger stays with o; returns the um taken. o is then only fit to be deleted.
     std::vector<uint8_t> carryColumns(const Hybrid& o, int x0, int y0) const;
+    // (#6562) What column (i, j)'s open cells over its bed hold, those over its lid too. setStackedUm: setDepthUm for a column
+    // whose water may stand over its lid as well: the box that takes it in puts there what the run under the lid cannot hold.
+    int64_t openRoomUm(int i, int j) const;
+    void setStackedUm(int i, int j, int32_t depthUm);
     int64_t carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     // Work done ahead, off the main thread: cutBoxes lists o's boxes that a window (nx x ny columns at x0, y0) would have to
     // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
@@ -730,6 +735,7 @@ private:
         return kb2[q] * ((int64_t)c3.cellMm * 1000) + (terr.share.empty() ? 0 : terr.share[q]);
     }
     struct Cellar { int64_t bedUm = 0, heldUm = 0; }; // the 2D bed on the roof; the water held while no box has it
+    std::set<size_t> stacked;                         // (#6562) 2D columns with water over their lid (setStackedUm), until a box takes them in; saved
     std::map<size_t, Cellar> cellars;                 // by column; kb2 of one is the layer over its roof
     int64_t heldEditUm = 0;                           // held water that came or went as an edit (massLedger)
     int64_t rockLostUm = 0;                           // cellarRock's pushed-out water with nowhere to go, not yet reported

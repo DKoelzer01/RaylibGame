@@ -240,6 +240,11 @@ int Blueprint_Place(Planetoid& body, Plot& plot, const Blueprint& bp, Int3 o, bo
     return placed;
 }
 
+bool Blueprint_Fits(const Plot& plot, const Blueprint& bp, Int3 o) {
+    for (const Part& p : bp.parts) if (plot.canPlace(At(p, o))) return true;
+    return false;
+}
+
 int Blueprint_GhostCount() { return (int)ghosts.size(); }
 int Blueprint_GhostsOn(const Plot& plot, const Blueprint& bp, Int3 o) {
     int n = 0;
@@ -354,10 +359,17 @@ void Blueprint_DrawGhost(Planetoid& body, const Plot& frame, Int3 origin, bool o
         for (const auto& c : fp) {
             // Edges of the cell (12 lines).
             Vector3 v[8];
-            for (int i = 0; i < 8; ++i)
-                v[i] = { (c.first.x + (i & 1)) * kCellSize, (c.first.y + ((i >> 1) & 1)) * kCellSize, (c.first.z + ((i >> 2) & 1)) * kCellSize };
+            for (int i = 0; i < 8; ++i) {
+                // (#1017) 2 cm off the cell's faces, as the one-part preview (#199): a blueprint that can't go there lies on the
+                // blocks that take its cells, and lines in their faces would not show.
+                auto edge = [](int cell, int hi) { return (cell + hi) * kCellSize + (hi ? 0.02f : -0.02f); };
+                v[i] = { edge(c.first.x, i & 1), edge(c.first.y, (i >> 1) & 1), edge(c.first.z, (i >> 2) & 1) };
+            }
             const int e[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
             for (auto& ed : e) DrawLine3D(v[ed[0]], v[ed[1]], col);
+            if (ok) continue; // (#1017) can't place: each face also gets its diagonals, a cue apart from the colour
+            const int x[12][2] = { { 0, 3 }, { 1, 2 }, { 4, 7 }, { 5, 6 }, { 0, 5 }, { 1, 4 }, { 2, 7 }, { 3, 6 }, { 0, 6 }, { 2, 4 }, { 1, 7 }, { 3, 5 } };
+            for (auto& d : x) DrawLine3D(v[d[0]], v[d[1]], col);
         }
     }
 }

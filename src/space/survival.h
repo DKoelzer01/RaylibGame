@@ -24,6 +24,7 @@ struct SurvivalState {
     float oxygen = 100.0f, power = 100.0f, health = 100.0f;   // 0..100
     Resistances resist;              // (#1215) per damage type and flat armour; Combat_RefreshArmour sets it from the worn armour (#1220)
     ArmourWorn worn;                 // (#1220) armour worn over the suit, one id per slot (saved: armour_worn line; local player only)
+    bool armourBroke = false;        // (#3668) a hit broke a worn piece; a server sends that client its armour and clears it (not saved)
     float armourPoise = 0.0f;        // (#1220) extra max poise from the worn pieces (Combat_DamageFor adds it to Poise_PlayerMax)
     float loadKg = 0.0f;             // (#1220) worn armour + the held weapon, kg (not saved)
     LoadClass loadClass = LoadClass::Light; // (#1220) from loadKg (Armour_LoadClassOf)
@@ -92,6 +93,7 @@ struct SurvivalState {
     float dodgeInvuln = 0.0f;                                 // s of a dodge's invulnerability left
     bool invulnerable = false;                                // (#1561) creative mode: no damage of any kind, no death (set every step)
     int dodges = 0, parries = 0;                              // counters (a melee swing sees dodges; tests)
+    double riposteParryAt = -1e9;                             // (#3362) sim time of the last parry a blade hit has not used yet (not saved)
     float shieldStops = 0.75f, shieldArcDeg = 60.0f, shieldParryWindow = 0.15f; // the off hand's shield (Combat_Step sets it)
     DoubleTap taps;                                           // the double-tap dodge's last presses
     bool dead = false;
@@ -153,7 +155,8 @@ inline std::function<void(const Planetoid& body, const Plot& plot, int part)> gB
 // (#3907) is the caller's to pay, with its own lastSoft time (nullptr: never due).
 bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, float impactSpeed, bool local, const SkillState* skills = nullptr, double* lastSoft = nullptr);
 void Survival_DrawHUD();
-int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the suit's, or a heat draught's if better
+int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the best of the suit, a heat draught and worn armour
+int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the better of the two, no stacking
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)
@@ -243,6 +246,9 @@ constexpr int kMaxPins = 3;
 bool QuestBook_Pin(int tier, int task, bool on);   // false: already kMaxPins pinned (or no such task)
 bool QuestBook_Pinned(int tier, int task);
 const std::vector<std::pair<int, int>>& QuestBook_Pins();
+// (#5637) The text of the first pinned, unfinished task that needs more than `kept` of `item`: a "get" of it, or a "get" /
+// "place" whose own recipe takes it (one step, no deeper). "" = none.
+std::string QuestBook_PinnedNeed(const std::string& item, double kept);
 void QuestBook_ClearPins();
 void QuestBook_SavePins(FILE* f);
 bool QuestBook_LoadPinLine(const char* tok, FILE* f);

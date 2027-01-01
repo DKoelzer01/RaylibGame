@@ -84,6 +84,7 @@ struct LlmSched::Impl {
     std::thread th;
     std::atomic<bool> stop{false}, started{false}, failed{false};
     std::atomic<int64_t> beatNs{0};
+    std::atomic<double> frameMs{0.0};
     std::atomic<int> stallMs{0};
     mutable std::mutex statsMu;
     LlmSchedStats stats;
@@ -288,6 +289,7 @@ bool LlmSched::Impl::StepOnce() {
         return a->id < b->id;
     });
 
+    uint32_t heldThisStep = 0;
     {
         std::lock_guard<std::mutex> lk(mu);
         // Move from front into active while room and the KV budget allow. Shared prefix bytes are charged once, per
@@ -299,8 +301,11 @@ bool LlmSched::Impl::StepOnce() {
             if (s->req.prefix && charged.insert(s->req.prefix->key).second)
                 used += LlmPrefixCache::PrefixBytes(*s->req.prefix);
         }
+        const bool overTarget = opt.frameTargetMs > 0.0 && frameMs.load() > opt.frameTargetMs;
+        std::vector<std::unique_ptr<Seq>> heldBack;
         size_t i = 0;
         for (; i < survivors.size() && active.size() < opt.maxActive; ++i) {
+            if (overTarget && survivors[i]->req.priority >= 2) { heldBack.push_back(std::move(survivors[i])); ++heldThisStep; continue; }
             size_t bytes = KvReqBytes(m, survivors[i]->req);
             const std::shared_ptr<const LlmKvPrefix>& pre = survivors[i]->req.prefix;
             if (pre && charged.find(pre->key) == charged.end()) bytes += LlmPrefixCache::PrefixBytes(*pre);
@@ -309,10 +314,8 @@ bool LlmSched::Impl::StepOnce() {
             used += bytes;
             active.push_back(std::move(survivors[i]));
         }
-        // Put remainder back at front of pending.
-        for (; i < survivors.size(); ++i) {
-            pending.insert(pending.begin(), std::move(survivors[i]));
-        }
+        for (auto& h : heldBack) pending.insert(pending.begin(), std::move(h));
+        for (; i < survivors.size(); ++i) pending.insert(pending.begin(), std::move(survivors[i]));
     }
 
     // 2. Process active sequences in order.
@@ -459,6 +462,7 @@ bool LlmSched::Impl::StepOnce() {
         stats.lastPromptTokens = promptTok;
         stats.lastDecodeTokens = decodeTok;
         stats.steps++;
+        stats.held = heldThisStep;
     }
 
     return worked;
@@ -498,6 +502,7 @@ LlmSchedStats LlmSched::Stats() const {
 }
 
 void LlmSched::SetStallMsForTest(int ms) { impl_->stallMs.store(ms); }
+void LlmSched::SetFrameMs(double ms) { { std::lock_guard<std::mutex> lk(impl_->mu); impl_->frameMs.store(ms); } impl_->cv.notify_all(); }
 
 std::vector<LlmServeBenchRow> Llm_ServeBench(const LlmModel& m, LlmPath path,
                                              uint32_t requestsPerClass, uint32_t maxNew, uint32_t promptLen) {
@@ -827,6 +832,42 @@ TEST_F(LlmSchedTest, DeadlineTimesOut) {
     EXPECT_EQ(resLive->tokens.size(), 10u);
 }
 
+TEST_F(LlmSchedTest, HeldBackgroundWaitsForFrame) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2;
+    r.priority = 2; const uint64_t bg = s.Submit(r); r.priority = 0; const uint64_t dlg = s.Submit(r);
+    std::vector<LlmSchedResult> got;
+    for (int i = 0; i < 200 && got.empty(); ++i) { s.StepOnce(); std::vector<LlmSchedResult> t; s.Drain(&t); got.insert(got.end(), t.begin(), t.end()); }
+    ASSERT_EQ(got.size(), 1u); EXPECT_EQ(got[0].id, dlg);
+    EXPECT_FALSE(s.StepOnce()); EXPECT_EQ(s.Stats().held, 1u);
+    s.SetFrameMs(5.0); std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].id, bg); EXPECT_EQ(res[0].status, kSchedOk);
+}
+TEST_F(LlmSchedTest, OnlyHeldReturnsFalse) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 3; s.Submit(r);
+    EXPECT_FALSE(s.StepOnce()); EXPECT_EQ(s.Stats().held, 1u);
+    std::vector<LlmSchedResult> t; EXPECT_FALSE(s.Drain(&t));
+    s.SetFrameMs(5.0); std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk);
+}
+TEST_F(LlmSchedTest, TargetZeroChangesNothing) {
+    LlmSched s(model, kLlmPathRef); s.SetFrameMs(99.0);
+    LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 3; s.Submit(r);
+    std::vector<LlmSchedResult> res; std::vector<uint64_t> order; RunAll(s, &res, &order);
+    ASSERT_EQ(res.size(), 1u); EXPECT_EQ(res[0].status, kSchedOk); EXPECT_EQ(res[0].tokens.size(), 2u);
+}
+TEST_F(LlmSchedTest, HeldRequestCancelledAndTimesOut) {
+    LlmSchedOptions o; o.frameTargetMs = 10.0; LlmSchedRequest r; r.prompt = {259, 264}; r.maxNew = 2; r.priority = 2;
+    LlmSched s(model, kLlmPathRef, o); s.SetFrameMs(20.0);
+    const uint64_t id = s.Submit(r); s.Cancel(id); s.StepOnce();
+    std::vector<LlmSchedResult> t; ASSERT_TRUE(s.Drain(&t)); ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0].id, id); EXPECT_EQ(t[0].status, kSchedCancelled);
+    LlmSched s2(model, kLlmPathRef, o); s2.SetFrameMs(20.0); r.deadlineSec = 1e-9;
+    const uint64_t dead = s2.Submit(r); s2.StepOnce();
+    std::vector<LlmSchedResult> t2; ASSERT_TRUE(s2.Drain(&t2)); ASSERT_EQ(t2.size(), 1u);
+    EXPECT_EQ(t2[0].id, dead); EXPECT_EQ(t2[0].status, kSchedTimedOut);
+}
 TEST_F(LlmSchedTest, HeartbeatFailover) {
     {
         LlmSchedOptions o;

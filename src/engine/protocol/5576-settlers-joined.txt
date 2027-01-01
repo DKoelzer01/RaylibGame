@@ -1,0 +1,3 @@
+SettlerState, Recruit and RecruitResult (NetMsg 103-105, #5576): the host's settlers near each joined player, and that
+player's request to recruit a waiting survivor with the host's answer. The join snapshot's plots carry their founding
+numbers.

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include <set>
 
 namespace s0save {
 
@@ -27,6 +28,7 @@ struct Header {
 static_assert(sizeof(Header) == 56);
 bool gNewWorld = true; // not loaded from the save: a sidecar beside it is another world's, even with the same seed
 uint64_t gWorldSerial = 0; // the loaded world file's
+std::set<std::string> gRefusedUncopied; // refused files whose KeepAside copy failed: still at their path, to rename aside before overwriting
 constexpr size_t kSummed = offsetof(Header, sum);
 constexpr size_t kNoSerialSize = offsetof(Header, serial);
 
@@ -101,20 +103,115 @@ void RemoveTmp(const std::string& path) {
 
 } // namespace
 
-bool Save(const std::string& path, Site& site, uint64_t serial) {
-    if (WriteTmp(path, Serialize(site, serial)) && RenameTmp(path)) return true;
-    RemoveTmp(path);
-    return false;
-}
+#ifdef RAYLIBGAME_UNIT_TESTS
+// Test hooks (#6303), declared in s0save.h; defined below the namespace.
+extern bool gFailCopyForTest;
+extern bool gFailRenameForTest;
+extern bool gHalfCopyForTest;
+#endif
 
-std::string KeepAside(const std::string& path) {
+// First free ".refused-N" (1..999) beside path; empty if none free.
+std::string FirstFreeAside(const std::string& path) {
     for (int n = 1; n <= 999; ++n) {
         const std::string to = path + ".refused-" + std::to_string(n);
         std::error_code ec;
-        if (std::filesystem::exists(to, ec)) continue;
-        return std::filesystem::copy_file(path, to, ec) ? to : std::string();
+        if (!std::filesystem::exists(to, ec)) return to;
     }
     return {};
+}
+
+std::string KeepAside(const std::string& path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) && !ec) return {}; // nothing to keep: remember nothing; with an error, go on and remember below
+    const std::string to = FirstFreeAside(path);
+    bool copied = false;
+    if (!to.empty()) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+        if (gFailCopyForTest) {
+            if (gHalfCopyForTest) { // a copy cut short by a full disk: half the file at `to`, then the failure
+                std::error_code sec;
+                const uintmax_t n = std::filesystem::file_size(path, sec);
+                if (!sec && n > 0) {
+                    FILE* in = std::fopen(path.c_str(), "rb");
+                    FILE* out = std::fopen(to.c_str(), "wb");
+                    if (in && out) {
+                        std::vector<char> half((size_t)(n / 2));
+                        if (std::fread(half.data(), 1, half.size(), in) == half.size()) std::fwrite(half.data(), 1, half.size(), out);
+                    }
+                    if (in) std::fclose(in);
+                    if (out) std::fclose(out);
+                }
+            }
+        } else copied = std::filesystem::copy_file(path, to, ec);
+#else
+        copied = std::filesystem::copy_file(path, to, ec);
+#endif
+    }
+    if (copied) {
+        gRefusedUncopied.erase(path);
+        return to;
+    }
+    if (!to.empty()) {
+        // A failed copy may have left a truncated `to` behind (free just before, so ours); remove it, so it
+        // takes no space and the next rename takes this number. Never remove it if it already existed.
+        std::error_code removal;
+#ifdef RAYLIBGAME_UNIT_TESTS
+        if (gFailCopyForTest) std::filesystem::remove(to, removal);
+        else if (ec != std::make_error_code(std::errc::file_exists)) std::filesystem::remove(to, removal);
+#else
+        if (ec != std::make_error_code(std::errc::file_exists)) std::filesystem::remove(to, removal);
+#endif
+    }
+    gRefusedUncopied.insert(path); // copy failed: the refused file is still at path, next save must rename it aside
+    return {};
+}
+
+// Rename a remembered refused file aside instead of overwriting it; "" (kept remembered) if it cannot.
+std::string RenameAside(const std::string& path) {
+#ifdef RAYLIBGAME_UNIT_TESTS
+    if (gFailRenameForTest) return {};
+#endif
+    const std::string to = FirstFreeAside(path);
+    if (to.empty()) return {};
+    std::error_code ec;
+    std::filesystem::rename(path, to, ec);
+    if (!ec) {
+        gRefusedUncopied.erase(path);
+        return to;
+    }
+    return {};
+}
+
+// Before overwriting path: true if no refused file waits there (or a new world drops it on purpose).
+// On a rename-aside success, *aside (if given) is the aside path, to rename back if RenameTmp fails.
+bool GuardBeforeOverwrite(const std::string& path, std::string* aside = nullptr) {
+    if (gNewWorld || !gRefusedUncopied.count(path)) return true;
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) && !ec) { gRefusedUncopied.erase(path); return true; } // gone (e.g. deleted to free a full disk): nothing to keep aside
+    const std::string to = RenameAside(path);
+    if (!to.empty()) { if (aside) *aside = to; return true; }
+    LOG_ERROR("World", "%s: could not keep the refused S0 water aside, the old file is left and the save dropped\n", path.c_str());
+    return false;
+}
+
+// Best effort: put a renamed-aside file back at path (after a failed RenameTmp). Only a successful restore
+// re-enters the memory; if the restore fails the file is safe at the aside, and remembering the path
+// would drop every later save on a rename of a now-missing file.
+void RenameBack(const std::string& aside, const std::string& path) {
+    std::error_code ec;
+    std::filesystem::rename(aside, path, ec);
+    if (ec) LOG_ERROR("World", "%s: could not restore the refused S0 water to %s\n", aside.c_str(), path.c_str());
+    else gRefusedUncopied.insert(path);
+}
+
+bool Save(const std::string& path, Site& site, uint64_t serial) {
+    if (!WriteTmp(path, Serialize(site, serial))) { RemoveTmp(path); return false; }
+    std::string aside;
+    if (!GuardBeforeOverwrite(path, &aside)) { RemoveTmp(path); return false; }
+    if (RenameTmp(path)) return true;
+    if (!aside.empty()) RenameBack(aside, path);
+    RemoveTmp(path);
+    return false;
 }
 
 Result Load(const std::string& path, Site& fresh, uint64_t* serial) {
@@ -173,7 +270,13 @@ void WorldSave::Wait() {
 void WorldSave::Commit() {
     Wait();
     committed = true;
-    const bool ok = id && written && RenameTmp(path);
+    bool ok = false;
+    std::string aside;
+    if (id && written) {
+        if (!GuardBeforeOverwrite(path, &aside)) { RemoveTmp(path); return; } // guard blocked: skip gNewWorld removal and generic log
+        ok = RenameTmp(path);
+        if (!ok && !aside.empty()) RenameBack(aside, path);
+    }
     if (gNewWorld) { // the save just written replaced whatever world the sidecar belonged to
         std::error_code ec;
         if (!ok) std::filesystem::remove(path, ec);
@@ -200,10 +303,19 @@ void AfterWorldLoad(uint64_t worldSerial) {
 void OnWorldUnload() {
     gNewWorld = true;
     gWorldSerial = 0;
+    gRefusedUncopied.clear();
     if (gHost.worldUnloaded) gHost.worldUnloaded();
 }
 
 } // namespace s0save
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+namespace s0save {
+bool gFailCopyForTest = false; // test hook (#6303): treat a KeepAside copy as failed
+bool gFailRenameForTest = false; // test hook (#6303): treat a RenameAside rename as failed
+bool gHalfCopyForTest = false; // test hook (#6303): with gFailCopyForTest, leave a truncated copy behind
+} // namespace s0save
+#endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#5739), on a mock site ----
@@ -600,6 +712,192 @@ TEST(S0Save, AVersion5WorldLoadsWithNothingToppedUp) { // (#6427)
     EXPECT_EQ(to.toppedUpUm, 0);
     ASSERT_EQ(to.refused.size(), 1u);
     EXPECT_EQ(to.refused[0].um, 500);
+}
+
+TEST(S0Save, RefusedCopyFailureRenamesAsideOnNextSave) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    AfterWorldLoad(1);
+    ASSERT_TRUE(Save(path, a));
+    const std::vector<char> snapshot = Slurp(path);
+    gFailCopyForTest = true;
+    EXPECT_EQ(KeepAside(path), "");
+    gFailCopyForTest = false;
+    a.tick += 1;
+    ASSERT_TRUE(Save(path, a));
+    EXPECT_EQ(Slurp(path + ".refused-1"), snapshot);
+    ASSERT_EQ(Load(path, b), Result::Ok);
+    EXPECT_EQ(b.tick, a.tick);
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    OnWorldUnload();
+}
+
+TEST(S0Save, RefusedCopyAndRenameFailuresKeepTheOldFile) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    AfterWorldLoad(1);
+    ASSERT_TRUE(Save(path, a));
+    const std::vector<char> old = Slurp(path);
+    gFailCopyForTest = true;
+    gFailRenameForTest = true;
+    EXPECT_EQ(KeepAside(path), "");
+    a.tick += 1;
+    ::testing::internal::CaptureStderr();
+    EXPECT_FALSE(Save(path, a));
+    const std::string err = ::testing::internal::GetCapturedStderr();
+    EXPECT_NE(err.find("could not keep the refused S0 water aside"), std::string::npos) << err;
+    EXPECT_EQ(Slurp(path), old);
+    EXPECT_FALSE(std::filesystem::exists(path + ".tmp"));
+    gFailCopyForTest = false;
+    gFailRenameForTest = false;
+    ASSERT_TRUE(Save(path, a));
+    ASSERT_EQ(Load(path, b), Result::Ok);
+    EXPECT_EQ(b.tick, a.tick);
+    OnWorldUnload();
+}
+
+TEST(S0Save, RefusedCopyFailureThenFileGoneSaveSucceeds) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    AfterWorldLoad(1);
+    ASSERT_TRUE(Save(path, a));
+    gFailCopyForTest = true;
+    EXPECT_EQ(KeepAside(path), "");
+    gFailCopyForTest = false;
+    std::filesystem::remove(path); // deleted to make room on the full disk
+    a.tick += 1;
+    ASSERT_TRUE(Save(path, a));
+    ASSERT_EQ(Load(path, b), Result::Ok);
+    EXPECT_EQ(b.tick, a.tick);
+    EXPECT_FALSE(std::filesystem::exists(path + ".refused-1"));
+    OnWorldUnload();
+}
+
+TEST(S0Save, HalfCopyLeavesNoTruncatedAside) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    AfterWorldLoad(1);
+    ASSERT_TRUE(Save(path, a));
+    const std::vector<char> snapshot = Slurp(path);
+    gFailCopyForTest = true;
+    gHalfCopyForTest = true;
+    EXPECT_EQ(KeepAside(path), "");
+    gFailCopyForTest = false;
+    gHalfCopyForTest = false;
+    EXPECT_FALSE(std::filesystem::exists(path + ".refused-1")) << "the truncated copy must be removed";
+    a.tick += 1;
+    ASSERT_TRUE(Save(path, a));
+    EXPECT_EQ(Slurp(path + ".refused-1"), snapshot);
+    ASSERT_EQ(Load(path, b), Result::Ok);
+    EXPECT_EQ(b.tick, a.tick);
+    OnWorldUnload();
+}
+
+// The game's own path: a remembered refusal through WorldSave::Commit.
+struct CommitFixture {
+    TempDir t;
+    static MockSite site;
+    Host before = gHost;
+    NetRole role = gNetRole;
+    bool wasNewWorld = gNewWorld;
+    std::string world, path;
+    CommitFixture() {
+        site = MockSite();
+        site.Scramble();
+        world = t.File("world.sav");
+        path = PathFor(world);
+        gNetRole = NetRole::Offline;
+        gHost = {};
+        gHost.current = [] { return static_cast<Site*>(&site); };
+        AfterWorldLoad(1);
+        WorldSave save(world);
+        save.Commit();
+        EXPECT_TRUE(std::filesystem::exists(path));
+    }
+    ~CommitFixture() { gHost = before; gNetRole = role; gNewWorld = wasNewWorld; OnWorldUnload(); }
+    void RememberRefusal() {
+        gFailCopyForTest = true;
+        EXPECT_EQ(KeepAside(path), "");
+        gFailCopyForTest = false;
+    }
+    void Commit() { WorldSave save(world); save.Commit(); }
+};
+inline MockSite CommitFixture::site;
+
+TEST(S0Save, CommitCopyFailureRenamesAsideAndLoadsNew) {
+    CommitFixture f;
+    const std::vector<char> old = Slurp(f.path);
+    f.RememberRefusal();
+    CommitFixture::site.tick += 1;
+    f.Commit();
+    EXPECT_EQ(Slurp(f.path + ".refused-1"), old);
+    MockSite b;
+    ASSERT_EQ(Load(f.path, b), Result::Ok);
+    EXPECT_EQ(b.tick, CommitFixture::site.tick);
+    EXPECT_FALSE(std::filesystem::exists(f.path + ".tmp"));
+}
+
+TEST(S0Save, CommitCopyAndRenameFailuresKeepOldFileThenNextCommitWorks) {
+    CommitFixture f;
+    const std::vector<char> old = Slurp(f.path);
+    gFailCopyForTest = true;
+    gFailRenameForTest = true;
+    EXPECT_EQ(KeepAside(f.path), "");
+    CommitFixture::site.tick += 1;
+    ::testing::internal::CaptureStderr();
+    f.Commit();
+    const std::string err = ::testing::internal::GetCapturedStderr();
+    EXPECT_EQ(std::count(err.begin(), err.end(), '\n'), 1) << err;
+    EXPECT_NE(err.find("could not keep the refused S0 water aside"), std::string::npos) << err;
+    EXPECT_EQ(Slurp(f.path), old);
+    EXPECT_FALSE(std::filesystem::exists(f.path + ".tmp"));
+    gFailCopyForTest = false;
+    gFailRenameForTest = false;
+    f.Commit();
+    MockSite b;
+    ASSERT_EQ(Load(f.path, b), Result::Ok);
+    EXPECT_EQ(b.tick, CommitFixture::site.tick);
+    EXPECT_EQ(Slurp(f.path + ".refused-1"), old);
+}
+
+TEST(S0Save, CommitNewWorldDropsRememberedRefusalWithoutAside) {
+    CommitFixture f;
+    f.RememberRefusal();
+    CommitFixture::site.tick += 1;
+    gNewWorld = true; // a new world over this name: the old file is dropped on purpose, memory intact
+    f.Commit();
+    EXPECT_FALSE(std::filesystem::exists(f.path + ".refused-1"));
+    MockSite b;
+    ASSERT_EQ(Load(f.path, b), Result::Ok);
+    EXPECT_EQ(b.tick, CommitFixture::site.tick);
+}
+
+TEST(S0Save, RefusedMemoryClearedOnUnload) {
+    TempDir t;
+    MockSite a, b;
+    a.Scramble();
+    const std::string path = t.File("a.s0");
+    AfterWorldLoad(1);
+    ASSERT_TRUE(Save(path, a));
+    gFailCopyForTest = true;
+    EXPECT_EQ(KeepAside(path), "");
+    gFailCopyForTest = false;
+    OnWorldUnload();
+    AfterWorldLoad(1);
+    a.tick += 1;
+    ASSERT_TRUE(Save(path, a));
+    EXPECT_FALSE(std::filesystem::exists(path + ".refused-1"));
+    ASSERT_EQ(Load(path, b), Result::Ok);
+    EXPECT_EQ(b.tick, a.tick);
+    OnWorldUnload();
 }
 
 } // namespace s0save

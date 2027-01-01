@@ -1,5 +1,6 @@
 #include "netproto.h"
 #include "itemdata.h"
+#include "netid.h" // (#5576) a settler id is checked on read
 #include "rotation.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Bye: return "bye"; case NetMsg::Ping: return "ping"; case NetMsg::Pong: return "pong";
         case NetMsg::Input: return "input"; case NetMsg::PlayerState: return "player state"; case NetMsg::TerrainEdit: return "terrain edit"; case NetMsg::Shower: return "shower"; case NetMsg::Roster: return "roster"; case NetMsg::Loadout: return "loadout";
         case NetMsg::PartRequest: return "part request"; case NetMsg::PartRefused: return "part refused"; case NetMsg::PlotEdit: return "plot edit";
-        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::AssembleRequest: return "assemble request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::SetGem: return "set gem"; case NetMsg::TeamStore: return "team store";
+        case NetMsg::EditRequest: return "edit request"; case NetMsg::EditRefused: return "edit refused"; case NetMsg::InventoryDelta: return "inventory delta"; case NetMsg::Chat: return "chat"; case NetMsg::PlayerSnapshot: return "player snapshot"; case NetMsg::Animals: return "animals"; case NetMsg::AnimalHit: return "animal hit"; case NetMsg::Damage: return "damage"; case NetMsg::Vitals: return "vitals"; case NetMsg::UseItem: return "use item"; case NetMsg::BedUse: return "bed use"; case NetMsg::Graves: return "graves"; case NetMsg::QuestBook: return "quest book"; case NetMsg::CraftRequest: return "craft request"; case NetMsg::AssembleRequest: return "assemble request"; case NetMsg::MachineAction: return "machine action"; case NetMsg::MachineView: return "machine view"; case NetMsg::MachineStates: return "machine states"; case NetMsg::TeamState: return "team state"; case NetMsg::PlantAction: return "plant action"; case NetMsg::Plants: return "plants"; case NetMsg::FarmFields: return "farm fields"; case NetMsg::Claims: return "claims"; case NetMsg::DropItems: return "drop items"; case NetMsg::CreativeGive: return "creative give"; case NetMsg::SkillState: return "skill state"; case NetMsg::SkillSpend: return "skill spend"; case NetMsg::CreatureFx: return "creature fx"; case NetMsg::SetGem: return "set gem"; case NetMsg::TeamStore: return "team store"; case NetMsg::PickupRules: return "pickup rules";
         case NetMsg::MapPin: return "map pin"; case NetMsg::ResearchQueue: return "research queue"; case NetMsg::BeltSnapshot: return "belt snapshot"; case NetMsg::BeltSteps: return "belt steps"; case NetMsg::BeltResync: return "belt resync"; // (#1735)
         case NetMsg::SyncIndex: return "sync index"; case NetMsg::SyncWant: return "sync want"; case NetMsg::SyncData: return "sync data"; case NetMsg::SyncDone: return "sync done";
         case NetMsg::BakeWant: return "bake want"; case NetMsg::BakeData: return "bake data";
@@ -49,6 +50,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::FluidStamp: return "fluid stamp"; case NetMsg::FluidMismatch: return "fluid mismatch"; case NetMsg::FluidResyncWant: return "fluid resync want"; case NetMsg::FluidState: return "fluid state"; case NetMsg::FluidAction: return "fluid action"; // (#333)
         case NetMsg::TreePlants: return "tree plants"; // (#4325)
         case NetMsg::FlareThrow: return "flare throw"; // (#2079)
+        case NetMsg::HitResult: return "hit result"; // (#3391)
         case NetMsg::VoiceChat: return "voice chat"; // (#3134)
         case NetMsg::BarterRequest: return "barter request"; // (#3781)
         case NetMsg::BarterResult: return "barter result";
@@ -58,6 +60,8 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Study: return "study"; // (#5327)
         case NetMsg::RitualRequest: return "ritual request"; case NetMsg::RitualResult: return "ritual result"; // (#5443)
         case NetMsg::GlyphCast: return "glyph cast"; // (#5443)
+        case NetMsg::SettlerState: return "settler state"; // (#5576)
+        case NetMsg::Recruit: return "recruit"; case NetMsg::RecruitResult: return "recruit result";
         case NetMsg::RiftRequest: return "rift request"; case NetMsg::RiftResult: return "rift result"; case NetMsg::RiftState: return "rift state"; // (#3859)
         default: return "?";
     }
@@ -752,6 +756,9 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::RitualRequest: { MsgRitualRequest m; return NetRead(r, m); }
         case NetMsg::RitualResult: { MsgRitualResult m; return NetRead(r, m); }
         case NetMsg::GlyphCast: { MsgGlyphCast m; return NetRead(r, m); }
+        case NetMsg::SettlerState: { MsgSettlerState m; return NetRead(r, m); } // (#5576)
+        case NetMsg::Recruit: { MsgRecruit m; return NetRead(r, m); }
+        case NetMsg::RecruitResult: { MsgRecruitResult m; return NetRead(r, m); }
         case NetMsg::RiftRequest: { MsgRiftRequest m; return NetRead(r, m); }
         case NetMsg::RiftResult: { MsgRiftResult m; return NetRead(r, m); }
         case NetMsg::RiftState: { MsgRiftState m; return NetRead(r, m); }
@@ -782,6 +789,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
     case NetMsg::GearBench: { MsgGearBench m; return NetRead(r, m); } // (#3353)
     case NetMsg::ArmourOp: { MsgArmourOp m; return NetRead(r, m); } // (#3345)
     case NetMsg::ArmourWorn: { MsgArmourWorn m; return NetRead(r, m); } // (#3345)
+    case NetMsg::PickupRules: { MsgPickupRules m; return NetRead(r, m); } // (#5637)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
@@ -804,6 +812,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
         case NetMsg::FluidAction: { MsgFluidAction m; return NetRead(r, m); } // (#333)
         case NetMsg::TreePlants: { MsgTreePlants m; return NetRead(r, m); } // (#4325)
         case NetMsg::FlareThrow: { MsgFlareThrow m; return NetRead(r, m); } // (#2079)
+        case NetMsg::HitResult: { MsgHitResult m; return NetRead(r, m); } // (#3391)
         case NetMsg::BarterRequest: { MsgBarterRequest m; return NetRead(r, m); } // (#3781)
         case NetMsg::BarterResult: { MsgBarterResult m; return NetRead(r, m); }
         case NetMsg::CaravanState: { MsgCaravanState m; return NetRead(r, m); } // (#3781)
@@ -939,6 +948,10 @@ bool NetProto_Test() {
     { MsgWallet a{ 18, 400, 1500, 125, 70 }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.copper == 18 && b.traderPurse == 1500 && b.receivePct == 70, "wallet"); samples.push_back(s); }
     { MsgCaravanState a; a.seq = 3; a.active = true; a.visitId = 2; a.visitEnd = 900.5; a.body = 42; a.stand = DVec3{ 1, 2, 3 }; a.goods = { { "stone", 17 }, { "egg", 5 } }; MsgCaravanState b; std::vector<uint8_t> s;
       check(RoundTrip(a, b, &s) && b.active && b.goods.size() == 2 && b.goods[0].item == "stone" && b.goods[0].stock == 17 && b.body == 42, "caravan state"); samples.push_back(s); }
+    { MsgSettlerState a; a.seq = 4; a.settlers = { { NetId_Make(NetKind::Settler, 3), 42, DVec3{ 1, 2, 3 }, 0.5f, 1.5f, true } }; MsgSettlerState b; std::vector<uint8_t> s; // (#5576)
+      check(RoundTrip(a, b, &s) && b.settlers.size() == 1 && b.settlers[0].waiting && b.settlers[0].body == 42, "settler state"); samples.push_back(s); }
+    { MsgRecruit a{ NetId_Make(NetKind::Settler, 3) }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.netId == a.netId, "recruit"); samples.push_back(s); }
+    { MsgRecruitResult a{ kNetRecruitJoined, 42, DVec3{ 1, 2, 3 } }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.body == 42, "recruit result"); samples.push_back(s); }
     { MsgTradeResult a{ 7, false, "price outside band" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && !b.applied && b.reason == "price outside band", "trade result"); samples.push_back(s); }
     { MsgForgeAction a; a.body = 1; a.plot = 2; a.part = 3; a.op = 1; a.stroke = 1; a.x = 5; a.y = 4; a.dx = 1; MsgForgeAction b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.op == 1 && b.x == 5 && b.dx == 1, "forge action"); samples.push_back(s); } // (#1613)
     { MsgForgeState a; a.body = 1; a.plot = 2; a.part = 3; a.active = true; a.pattern = "pick_head"; a.h.assign(kNetForgeCells, 1); a.heat = 500; a.anvilCap = 118; MsgForgeState b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.active && b.pattern == "pick_head" && b.heat == 500, "forge state"); samples.push_back(s); } // (#1613)
@@ -1230,6 +1243,11 @@ bool NetProto_Test() {
         }
     }
     { MsgSkillSpend a{ "quick_pick" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "quick_pick", "skill spend (#920)"); samples.push_back(s); }
+    { MsgPickupRules a{ { { "stone", 200 }, { "dirt", 0 } } }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.rules == a.rules, "pickup rules (#5637)"); samples.push_back(s);
+      MsgPickupRules none, nb; check(RoundTrip(none, nb) && nb.rules.empty(), "pickup rules: an empty set clears (#5637)");
+      MsgPickupRules big{ { { "stone", 2000000 } } }, bb; check(!RoundTrip(big, bb), "pickup rules: a count past a million is malformed (#5637)");
+      MsgPickupRules full, fb; for (int i = 0; i < 100; ++i) full.rules.emplace_back(std::string(kNetPickupItemMax - 3, 'x') + std::to_string(100 + i), 1000000u);
+      std::vector<uint8_t> fs; check(RoundTrip(full, fb, &fs) && fb.rules.size() == kNetPickupRulesMax && fs.size() <= 4096, "pickup rules: a full set fits a client message (#5637)"); }
     { MsgSkillSlot a{ "duellist", false }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.perk == "duellist" && !b.slot, "skill slot (#3377)"); samples.push_back(s);
       MsgSkillSlot on{ "duellist", true }, onb; check(RoundTrip(on, onb) && onb.slot, "skill slot: slot on (#3377)");
       MsgSkillSlot none{ "", true }, nb; check(!RoundTrip(none, nb), "skill slot: an empty perk id is malformed (#3377)"); }
@@ -1375,6 +1393,18 @@ bool NetRead(NetReader& r, MsgDamage& m) {
         || !(m.knockZ > -100.0f && m.knockZ < 100.0f) || m.hitFx > 4 || m.status > 5 || m.shot > 3) r.ok = false;
     return Done(r);
 }
+void NetWrite(NetWriter& w, const MsgHitResult& m) { // (#3391)
+    Id(w, NetMsg::HitResult); w.varu(m.netId); w.varu(m.body); w.pos(m.pos); w.f32(m.dealt); w.f32(m.extraDealt);
+    w.u8(m.type); w.u8(m.extraType); w.u8(m.source); w.u8(m.flags);
+}
+bool NetRead(NetReader& r, MsgHitResult& m) {
+    m.netId = r.varu(); m.body = r.varu(); m.pos = r.pos(); m.dealt = r.f32(); m.extraDealt = r.f32();
+    m.type = r.u8(); m.extraType = r.u8(); m.source = r.u8(); m.flags = r.u8();
+    // (1e6: a crit on a heavy charged hit stays far under it; a NaN fails both)
+    if (!(m.dealt >= 0.0f && m.dealt < 1e6f) || !(m.extraDealt >= 0.0f && m.extraDealt < 1e6f)
+        || m.type > 6 || m.extraType > 6 || m.source > kNetHitSpell || m.flags > (kNetHitCrit | kNetHitResisted)) r.ok = false;
+    return Done(r);
+}
 void NetWrite(NetWriter& w, const MsgTrapFx& m) {
     Id(w, NetMsg::TrapFx); w.u8(m.kind); w.varu(m.body); w.varu(m.plot); w.vari(m.part); w.pos(m.at); w.f32(m.top); w.pos(m.from); w.pos(m.to);
 }
@@ -1445,6 +1475,38 @@ bool NetRead(NetReader& r, MsgForgeState& m) {
         m.waste = (uint32_t)std::min<uint64_t>(waste, 1000); m.reheats = (uint32_t)std::min<uint64_t>(reheats, 100000); m.inputUnits = (uint32_t)std::min<uint64_t>(units, 1000);
         if (m.anvilCap < 75 || m.anvilCap > 130 || m.metalTier > 8) r.ok = false;
     }
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgSettlerState& m) { // (#5576)
+    Id(w, NetMsg::SettlerState); w.u32(m.seq);
+    const size_t n = std::min(m.settlers.size(), kNetSettlersMax);
+    w.varu(n);
+    for (size_t i = 0; i < n; ++i) {
+        const NetSettler& s = m.settlers[i];
+        w.varu(s.netId); w.varu(s.body); w.pos(s.pos); w.f32(s.heading); w.f32(s.moveSpeed); w.u8(s.waiting ? 1 : 0);
+    }
+}
+bool NetRead(NetReader& r, MsgSettlerState& m) {
+    m.settlers.clear();
+    m.seq = r.u32();
+    const uint64_t n = r.varu();
+    if (n > kNetSettlersMax) r.ok = false;
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        NetSettler s;
+        s.netId = r.varu(); s.body = r.varu(); s.pos = r.pos(); s.heading = r.f32(); s.moveSpeed = r.f32();
+        const uint8_t waiting = r.u8();
+        s.waiting = waiting == 1;
+        if (NetId_Kind(s.netId) != NetKind::Settler || s.body == 0 || waiting > 1 || !(std::fabs(s.heading) < 100.0f) || !(s.moveSpeed >= 0.0f && s.moveSpeed < 100.0f)) r.ok = false;
+        m.settlers.push_back(s);
+    }
+    return Done(r);
+}
+void NetWrite(NetWriter& w, const MsgRecruit& m) { Id(w, NetMsg::Recruit); w.varu(m.netId); }
+bool NetRead(NetReader& r, MsgRecruit& m) { m.netId = r.varu(); if (NetId_Kind(m.netId) != NetKind::Settler) r.ok = false; return Done(r); }
+void NetWrite(NetWriter& w, const MsgRecruitResult& m) { Id(w, NetMsg::RecruitResult); w.u8(m.code); w.varu(m.body); w.pos(m.pos); }
+bool NetRead(NetReader& r, MsgRecruitResult& m) {
+    m.code = r.u8(); m.body = r.varu(); m.pos = r.pos();
+    if (m.code < kNetRecruitJoined || m.code > kNetRecruitNoBase) r.ok = false;
     return Done(r);
 }
 void NetWrite(NetWriter& w, const MsgFlareThrow& m) {
@@ -2279,6 +2341,27 @@ bool NetRead(NetReader& r, MsgArmourOp& m) { const uint64_t op = r.varu(); const
 void NetWrite(NetWriter& w, const MsgArmourWorn& m) { Id(w, NetMsg::ArmourWorn); for (int i = 0; i < kNetArmourSlots; ++i) { w.str(m.item[i].substr(0, 64)); w.str(m.data[i].substr(0, 255)); } } // (#3345)
 bool NetRead(NetReader& r, MsgArmourWorn& m) { for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.str(64); m.data[i] = r.str(255); if (!m.item[i].empty() && !ItemData::Valid(m.data[i])) r.ok = false; } return Done(r); } // (#3345)
 
+void NetWrite(NetWriter& w, const MsgPickupRules& m) { // (#5637) an id too long to read back is left out
+    Id(w, NetMsg::PickupRules);
+    std::vector<const std::pair<std::string, uint32_t>*> send;
+    for (const auto& rule : m.rules)
+        if (send.size() < kNetPickupRulesMax && !rule.first.empty() && rule.first.size() <= kNetPickupItemMax) send.push_back(&rule);
+    w.varu(send.size());
+    for (const auto* rule : send) { w.str(rule->first); w.varu(rule->second); }
+}
+bool NetRead(NetReader& r, MsgPickupRules& m) {
+    const uint64_t n = r.varu();
+    if (n > kNetPickupRulesMax) return r.ok = false;
+    m.rules.clear();
+    for (uint64_t i = 0; i < n && r.ok; ++i) {
+        const std::string item = r.str(kNetPickupItemMax);
+        const uint64_t keep = r.varu();
+        if (item.empty() || keep > 1000000) r.ok = false;
+        m.rules.emplace_back(item, (uint32_t)keep);
+    }
+    return Done(r);
+}
+
 void NetWrite(NetWriter& w, const MsgClaims& m) {
     Id(w, NetMsg::Claims);
     const size_t n = std::min(m.claims.size(), kMaxClaimsPerMsg);
@@ -3087,6 +3170,23 @@ TEST(NetProto, FreshnessFieldsRoundTrip) { // (#3906)
     }
 }
 
+TEST(NetProto, HitResultRoundTripsAndRefusesBadValues) { // (#3391)
+    MsgHitResult a{ 7, 42, DVec3{ 10.0, 60000.0, -3.0 }, 13.5f, 2.25f, 2, 4, kNetHitShot, kNetHitCrit | kNetHitResisted }, b;
+    ASSERT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.netId, 7u); EXPECT_EQ(b.body, 42u);
+    EXPECT_NEAR(b.pos.y, 60000.0, 0.01);
+    EXPECT_FLOAT_EQ(b.dealt, 13.5f); EXPECT_FLOAT_EQ(b.extraDealt, 2.25f);
+    EXPECT_EQ((int)b.type, 2); EXPECT_EQ((int)b.extraType, 4);
+    EXPECT_EQ((int)b.source, (int)kNetHitShot); EXPECT_EQ((int)b.flags, 3);
+    MsgHitResult zero, z2;
+    ASSERT_TRUE(RoundTrip(zero, z2)) << "a hit with 0 dealt";
+    EXPECT_FLOAT_EQ(z2.dealt, 0.0f);
+    MsgHitResult bad = a; bad.dealt = -1.0f; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.type = 7; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.source = 3; EXPECT_FALSE(RoundTrip(bad, b));
+    bad = a; bad.flags = 4; EXPECT_FALSE(RoundTrip(bad, b));
+}
+
 TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
     MsgMachineView a, b;
     a.body = 1; a.plot = 0; a.part = 0;
@@ -3225,6 +3325,9 @@ TEST(FuzzNet, MutatedRealMessagesStayBounded) {
     { MsgSyncData m; m.snapshot = 1; m.entry = 2; m.offset = 0; m.size = 300; m.bytes.assign(300, 7); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgGraves m; m.graves.push_back({ 1, "terra", DVec3{ 1, 2, 3 }, "a", "b", 1, 5 }); NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
     { MsgTeamState m; m.team = 1; m.name = "t"; m.members = { { "x", true, false, true, 50.0f } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); }
+    { MsgSettlerState m; m.seq = 2; m.settlers = { { NetId_Make(NetKind::Settler, 3), 42, DVec3{ 1, 2, 3 }, 0.5f, 1.5f, true } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); } // (#5576)
+    { NetWriter w; NetWrite(w, MsgRecruit{ NetId_Make(NetKind::Settler, 3) }); samples.push_back(w.bytes); }
+    { NetWriter w; NetWrite(w, MsgRecruitResult{ kNetRecruitNoBase, 42, DVec3{ 1, 2, 3 } }); samples.push_back(w.bytes); }
     { MsgCaravanState m; m.seq = 2; m.active = true; m.visitId = 1; m.visitEnd = 500.0; m.body = 42; m.stand = DVec3{ 1, 2, 3 }; m.goods = { { "stone", 17 }, { "egg", 5 } }; NetWriter w; NetWrite(w, m); samples.push_back(w.bytes); } // (#3781)
     const int iters = Fuzz::Iterations(20000);
     const uint32_t seed = Fuzz::Seed(3527);
@@ -3268,4 +3371,38 @@ TEST(VoiceChatMsg, RoundTripsAndRejectsMalformed) { // (#3134)
     MsgVoiceChat empty = a; empty.opus.clear(); EXPECT_FALSE(RoundTrip(empty, b));
     MsgVoiceChat talk = a; talk.talk = 3; EXPECT_FALSE(RoundTrip(talk, b));
 }
+TEST(NetProto, SettlerMessagesRoundTripAndRefuseGarbage) { // (#5576)
+    const uint64_t id = NetId_Make(NetKind::Settler, 5);
+    MsgSettlerState a; a.seq = 9; a.settlers = { { id, 42, DVec3{ 1.0, -2.5, 60000.25 }, 1.5f, 1.25f, true }, { id + 1, 42, DVec3{}, -3.0f, 0.0f, false } };
+    MsgSettlerState b; std::vector<uint8_t> bytes;
+    ASSERT_TRUE(RoundTrip(a, b, &bytes));
+    ASSERT_EQ(b.settlers.size(), 2u);
+    EXPECT_EQ(b.seq, 9u);
+    EXPECT_EQ(b.settlers[0].netId, id);
+    EXPECT_EQ(b.settlers[0].body, 42u);
+    EXPECT_NEAR(b.settlers[0].pos.z, 60000.25, 0.002);
+    EXPECT_FLOAT_EQ(b.settlers[0].moveSpeed, 1.25f);
+    EXPECT_TRUE(b.settlers[0].waiting);
+    EXPECT_FALSE(b.settlers[1].waiting);
+    MsgSettlerState none, nb; EXPECT_TRUE(RoundTrip(none, nb)); EXPECT_TRUE(nb.settlers.empty());
+    MsgSettlerState out;
+    MsgSettlerState bad = a; bad.settlers[0].netId = NetId_Make(NetKind::Animal, 5); EXPECT_FALSE(RoundTrip(bad, out));
+    bad = a; bad.settlers[0].body = 0; EXPECT_FALSE(RoundTrip(bad, out));
+    bad = a; bad.settlers[0].heading = std::nanf(""); EXPECT_FALSE(RoundTrip(bad, out));
+    bad = a; bad.settlers[0].moveSpeed = -1.0f; EXPECT_FALSE(RoundTrip(bad, out));
+    { NetWriter w; Id(w, NetMsg::SettlerState); w.u32(1); w.varu(kNetSettlersMax + 1); NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); EXPECT_FALSE(NetRead(r, out)); } // a count over the cap
+    for (size_t cut = 1; cut < bytes.size(); ++cut) { NetReader r(bytes.data() + 1, cut - 1); EXPECT_FALSE(NetRead(r, out)) << "cut " << cut; }
+    { std::vector<uint8_t> g = bytes; g.push_back(0); NetReader r(g.data() + 1, g.size() - 1); EXPECT_FALSE(NetRead(r, out)); } // trailing bytes
+
+    MsgRecruit q{ id }, qb; std::vector<uint8_t> qs; EXPECT_TRUE(RoundTrip(q, qb, &qs)); EXPECT_EQ(qb.netId, id);
+    MsgRecruit none2; EXPECT_FALSE(RoundTrip(none2, qb));
+    for (size_t cut = 1; cut < qs.size(); ++cut) { NetReader r(qs.data() + 1, cut - 1); EXPECT_FALSE(NetRead(r, qb)) << "cut " << cut; }
+
+    MsgRecruitResult c{ kNetRecruitNoBase, 42, DVec3{ 1.0, 2.0, 3.0 } }, cb; std::vector<uint8_t> cs;
+    EXPECT_TRUE(RoundTrip(c, cb, &cs)); EXPECT_EQ(cb.code, kNetRecruitNoBase); EXPECT_EQ(cb.body, 42u);
+    c.code = 0; EXPECT_FALSE(RoundTrip(c, cb));
+    c.code = 4; EXPECT_FALSE(RoundTrip(c, cb));
+    for (size_t cut = 1; cut < cs.size(); ++cut) { NetReader r(cs.data() + 1, cut - 1); EXPECT_FALSE(NetRead(r, cb)) << "cut " << cut; }
+}
+
 #endif

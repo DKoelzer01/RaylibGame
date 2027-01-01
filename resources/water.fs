@@ -214,8 +214,7 @@ uint iHash(uvec2 c) {
     return h ^ (h >> 16u);
 }
 float wHash(vec2 c) {
-    if (lookC) return float(iHash(uvec2(ivec2(c))) & 0xFFFFu) / 65535.0; // (#6038)
-    return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
+    return float(iHash(uvec2(ivec2(c))) & 0xFFFFu) / 65535.0; // (#6038) integer hash, the same on every GPU
 }
 float wNoise(vec2 uv, float per) {
     vec2 i = floor(uv), f = fract(uv);
@@ -299,8 +298,7 @@ float causticEdge(vec2 p, float t) {
             vec2 g = vec2(float(i), float(j));
             vec2 cell = ip + g;
             vec2 o;
-            if (lookC) { uint h = iHash(uvec2(ivec2(cell))); o = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65535.0; }
-            else o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            { uint h = iHash(uvec2(ivec2(cell))); o = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65535.0; } // (#6038) integer hash, the same on every GPU
             o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
             vec2 r = g + o - fp;
             float d = dot(r, r);

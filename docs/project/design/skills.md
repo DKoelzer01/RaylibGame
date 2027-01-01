@@ -35,8 +35,9 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 - Past 99: each level gives a point for infinite perks with greatly diminished returns: bonus = max x (1 - 0.97^n)
   (GUESS), several per skill; the XP cost also doubles every 7 levels.
 - Synergy perks need two skills at 30+ (e.g. spear and shield). Built (#3362): Phalanx (Polearms + Shields), Juggernaut
-  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), `synergy` rows in skills.txt, no point cost, numbers GUESS.
-  Riposte would come next.
+  (Blunt + Armour), Skirmisher (Knives and Unarmed + Thrown), Riposte (Blades + Shields: after a parry the next blade hit
+  within 2 s does +25%, one hit uses it up, judged on the host; the pair and effect are the Planner's call), `synergy` rows
+  in skills.txt, no point cost, numbers GUESS.
 - Abilities cost stamina (or power) and have a cooldown; one per held weapon, bound from the family's learned abilities.
 - Respec: the craftable item (2026-11-18), refunding points inside one skill.
 

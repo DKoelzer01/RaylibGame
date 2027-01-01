@@ -14,7 +14,10 @@ decided results, asks the teacher for player lines and replies, and assembles wh
   replies RUN                          the teacher writes mood and speech -> RUN/check.jsonl
   game RUN check --branch B --model M  the game's reply checks -> RUN/checked.jsonl (then `replies` again for rejects)
   judge RUN                            the teacher judges the replies that passed -> RUN/judge.jsonl
-  assemble RUN                         RUN/train.jsonl, RUN/val.jsonl
+  assemble RUN                         RUN/train.jsonl, RUN/val.jsonl; rows whose reply names a good the prompt does
+                                       not show are reported in RUN/flagged_goods.jsonl and kept
+  goods-report FILE...                 the same goods check over written train/val/world files, which stay unchanged
+  trial-report RUN                     per kind, first and later turns: planned, kept and what was lost where
   card RUN                             RUN/card.json (requires plan, prompts, replies, checked, judge, train and val)
   game RUN verify --branch B           the prompts once more, for the byte check -> RUN/verify.jsonl
   heldout LINES OUT --branch B         held-out player lines (cat, action, good, count, side) -> eval cases
@@ -477,8 +480,8 @@ def reply_messages(row, rejected=None, reason="", case=None):
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
               "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
               "closes the deal; offer states willingness and asks whether the customer agrees at the decided price: "
-              "when the trader sells, whether they want the goods; when the trader buys, whether they will hand "
-              "them over, without saying the deal is done or the goods are handed over; counter asks for another price, "
+              "when the trader sells, whether they want the goods; when the trader buys, whether they will part with "
+              "them, without saying the deal is done or the goods are handed over; counter asks for another price, "
               "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
               "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
               "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
@@ -495,13 +498,18 @@ def reply_messages(row, rejected=None, reason="", case=None):
         else:
             is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
         if is_sell:
-            system += " On a counter, the customer's offer is too low: say so, without coin or number words."
+            system += (" On a counter, the customer's offer is too low: make that plain and ask for more, in words "
+                       "fitted to the goods and the customer's line. Do not write 'That price is too low'. No coin or "
+                       "number words.")
         else:
-            system += " On a counter, the customer's asking is too high: say so, without coin or number words."
+            system += (" On a counter, the customer's asking is too high: make that plain and ask them to lower it, in "
+                       "words fitted to the goods and the customer's line. Do not write 'That asking'. No coin or "
+                       "number words.")
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
-                   "Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' "
-                   "or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'.")
+                   "Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what "
+                   "the customer said. When you sell, ask whether they want the goods; when you buy, whether they will "
+                   "part with them. Do not write 'Would you like' or 'Will you hand'.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
     if isinstance(case, dict) and case.get("world"):
@@ -718,13 +726,7 @@ def offer_price_stated(case, checked):
     return True
 
 
-def _good_base(word):
-    if word in ("loaf", "loaves"):
-        return "bread"
-    for g in tg.GOODS:
-        if word in (g, g + "s", g + "es"):
-            return g
-    return None
+_good_base = tg.good_base
 
 
 def talk_good_share(rows):
@@ -1233,8 +1235,44 @@ def cmd_judge(a):
                  f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
-def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False):
-    """(train, val, world): judged replies, one speech at most three times, no held-out line, val disjoint from train; world rows held out unless with_world."""
+def per_kind(counts):
+    return " ".join(f"{k}={n}" for k, n in sorted(counts.items())) or "none"
+
+
+def goods_prompt_lines(texts):
+    """Lines of each shown `d` (current then history) starting with decided:, you sell:, you buy: or them:."""
+    prefixes = ("decided:", "you sell:", "you buy:", "them:")
+    out = []
+    for text in texts:
+        for line in text.splitlines():
+            if line.startswith(prefixes):
+                out.append(line)
+    return out
+
+
+def flagged_entries(id, kind, say, shown_texts):
+    """One entry per unallowed good in `say` against `shown_texts` (current then history `d` texts)."""
+    goods = tg.unallowed_goods({"d": shown_texts[0] if shown_texts else "",
+                                 "history": [{"d": t} for t in shown_texts[1:]],
+                                 "parsed": {"say": say}})
+    prompt_lines = goods_prompt_lines(shown_texts)
+    out = []
+    for good in goods:
+        clause = ""
+        for c in say:
+            if good in {tg.good_base(w) for w in tg.words(c)}:
+                clause = c
+                break
+        out.append({"id": id, "kind": kind, "word": good, "clause": clause, "prompt_lines": prompt_lines})
+    return out
+
+
+def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False, flagged_goods=None):
+    """(train, val, world): judged replies, one speech at most three times, no held-out line, val disjoint from train; world rows held out unless with_world.
+
+    A reply naming a good its prompt does not show (tg.unallowed_goods) is reported in flagged_goods when a list is
+    given, and the row is kept: the goods check is report-only.
+    """
     ok = {(r["id"], r["attempt"]) for r in judged if r["ok"]}
     held = index([tg.norm(s) for s in heldout_lines])
     ids = sorted(i for i, r in replies.items() if (i, r["attempt"]) in ok)
@@ -1248,9 +1286,18 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
                            r"|\bhand (?:them|it|those) over\b", re.I)
     dropped_time_weather, dropped_wrong_buy, dropped_no_history = collections.Counter(), 0, 0
     rows, times = [], collections.Counter()
+    no_history = {i for i in ids if cases[i].get("turn", 0) >= 1 and not (prompts[i].get("history") or [])}
+    unshown = {}  # id -> goods, for the flagged report only; nothing is dropped for goods
+    for i in ids:  # every judged id, including no-history ids, before the no-history drop
+        shown = [prompts[i]["user"]] + [h["d"] for h in prompts[i].get("history") or []]
+        entries = flagged_entries(i, cases[i]["cat"], replies[i]["say"], shown)
+        if entries:
+            unshown[i] = entries
+            if flagged_goods is not None:
+                flagged_goods.extend(entries)
     for i in ids:
         r, c, p = replies[i], cases[i], prompts[i]
-        if c.get("turn", 0) >= 1 and not (p.get("history") or []):
+        if i in no_history:
             dropped_no_history += 1
             continue  # earlier turns never got accepted replies: no history to carry
         if c["cat"] in talk_kinds:
@@ -1283,6 +1330,7 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
     print("dropped time/weather: " + " ".join(f"{k}={dropped_time_weather[k]}" for k in talk_kinds))
     print(f"dropped no history: {dropped_no_history}")
     print(f"dropped wrong-direction buy accept: {dropped_wrong_buy}")
+    print("flagged for unshown goods: " + per_kind(collections.Counter(cases[i]["cat"] for i in unshown)))
     def is_world(e):
         c = cases[e["id"]]
         if c.get("world"):
@@ -1338,9 +1386,11 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
 
 def cmd_assemble(a):
     by_id = lambda name: {r["id"]: r for r in jsonl(os.path.join(a.run, name))}
+    flagged_goods = []
     train, val, world = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
                           jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)],
-                          with_world=getattr(a, "with_world", False))
+                          with_world=getattr(a, "with_world", False), flagged_goods=flagged_goods)
+    write_jsonl(os.path.join(a.run, "flagged_goods.jsonl"), flagged_goods)
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
     if not getattr(a, "with_world", False):
@@ -1355,6 +1405,121 @@ def cmd_assemble(a):
     if planned:
         print("planned vs kept: " + ", ".join(f"{k} {planned[k]}->{kept[k]}" for k in sorted(set(planned) | set(kept))))
     print(f"talk rows naming a good: {named}/{total} ({100 * named / total if total else 0:.1f}%)")
+
+
+def cmd_goods_report(a):
+    """tg.unallowed_goods over written rows; reads only."""
+    missing = [f for f in a.files if not os.path.exists(f)]
+    if missing:
+        sys.exit("goods-report: no such file: " + ", ".join(missing))
+    total, flagged = collections.Counter(), collections.Counter()
+    for f in a.files:
+        for row in jsonl(f):
+            kind = row["meta"]["intent"]
+            total[kind] += 1
+            shown = [row["d"]] + [h["d"] for h in row.get("history") or []]
+            entries = flagged_entries(row["id"], kind, row["parsed"]["say"], shown)
+            if entries:
+                flagged[kind] += 1  # flagged rows, not good entries
+                for e in entries:
+                    print(f"{e['id']}\t{e['kind']}\t{e['word']}\t{e['clause']}\t{' | '.join(e['prompt_lines'])}")
+    for kind in sorted(total):
+        print(f"flagged {kind}: {flagged[kind]}/{total[kind]}")
+    print(f"flagged all: {sum(flagged.values())}/{sum(total.values())}")
+
+
+def would_keep_without_history(i, passing, cases, prompts, seen_say):
+    """Whether a passing row would have been kept by assemble had it had history; the assemble filters, minus goods."""
+    if i not in passing:
+        return False
+    c, p = cases.get(i), prompts.get(i)
+    if not c or not p:
+        return False
+    talk_kinds = ("question", "chat", "offworld", "insult")
+    time_weather = {"morning", "noon", "midday", "afternoon", "evening", "night", "tonight", "nightfall",
+                    "midnight", "dawn", "dusk", "sunrise", "sunset", "rain", "rains", "rainy", "raining",
+                    "fog", "foggy", "mist", "misty", "storm", "storms", "stormy", "snow", "snowy", "snowing",
+                    "wind", "winds", "windy", "sun", "sunny", "cloud", "clouds", "cloudy", "frost", "hail", "thunder"}
+    if c["cat"] in talk_kinds:
+        prompt_words = set(re.findall(r"[a-z]+", (p["system"] + " " + p["user"]).lower()))
+        reply_words = set(re.findall(r"[a-z]+", " ".join(passing[i]["say"]).lower()))
+        if reply_words & (time_weather - prompt_words):
+            return False
+    wrong_buy = re.compile(r"\b(?:here'?s|here is) (?:the|your) (?:coin|coins|copper|money|payment)\b"
+                           r"|\bhand (?:them|it|those) over\b", re.I)
+    if c["cat"] == "accept" and c["ctx"].get("side") == "buy" and wrong_buy.search(c.get("player", "")):
+        return False
+    idx = tg.Index([])
+    for j in passing:
+        if j != i and j in cases and cases[j].get("player"):
+            idx.add(tg.norm(cases[j]["player"]))
+    if c.get("player") and idx.near(tg.norm(c["player"])):
+        return False
+    if seen_say[tg.norm(" ".join(passing[i]["say"]))] >= 3:
+        return False
+    return True
+
+
+def trial_report(run):
+    """The lines of trial-report: per kind, first turns (turn 0) apart from later turns."""
+    def read(name):
+        return jsonl(os.path.join(run, name))
+
+    plan = read("plan.jsonl")
+    if not plan:
+        sys.exit("trial-report: no plan.jsonl in the run")
+    missing = [n for n in ("cases.jsonl", "prompts.jsonl", "replies.jsonl", "checked.jsonl", "judge.jsonl",
+                           "train.jsonl", "val.jsonl", "flagged_goods.jsonl", "rejected.jsonl")
+               if not os.path.exists(os.path.join(run, n))]
+    cases = {r["id"]: r for r in read("cases.jsonl")}
+    prompts = {r["id"]: r for r in read("prompts.jsonl")}
+    kept = {r["id"] for n in ("train.jsonl", "val.jsonl") for r in read(n)}
+    world = {r["id"] for r in read("world.jsonl")}
+    flagged = {r["id"] for r in read("flagged_goods.jsonl")}
+    rejected = read("rejected.jsonl")
+    near = collections.Counter(r["id"] for r in rejected if r.get("stage") == "line" and r.get("reason") == "near another line")
+    last_reject = {r["id"]: r for r in rejected}
+    judged = {(r["id"], r["attempt"]) for r in read("judge.jsonl") if r.get("ok")}
+    passing = {i: r for i, r in passed(run).items() if (i, r["attempt"]) in judged and i in prompts}
+    turns = all("turn" in p for p in plan)
+    columns = ("planned", "kept", "world", "flagged_goods", "near_dup_attempts", "near_dup_lost", "earlier_failed")
+    table = collections.defaultdict(collections.Counter)
+    seen_say = collections.Counter()  # normalized says of passing no-history later rows, in plan order
+    for p in plan:
+        i = p["id"]
+        later = turns and p["turn"] >= 1
+        n = table[p["kind"], ("later" if later else "first") if turns else "all"]
+        n["planned"] += 1
+        n["kept"] += i in kept
+        n["world"] += i in world
+        n["flagged_goods"] += i in flagged
+        n["near_dup_attempts"] += near[i]
+        n["near_dup_lost"] += i not in cases and last_reject.get(i, {}).get("reason") == "near another line"
+        if later and i in passing and not prompts[i].get("history"):
+            n["earlier_failed"] += would_keep_without_history(i, passing, cases, prompts, seen_say)
+            seen_say[tg.norm(" ".join(passing[i]["say"]))] += 1
+    out = ["\t".join(("kind", "turns") + columns)]
+    for (kind, part), n in sorted(table.items()):
+        out.append("\t".join([kind, part] + [str(n[c]) if turns or c not in ("earlier_failed",) else "-"
+                                             for c in columns]))
+    out.append("near_dup: player lines rejected as near another line (attempts), and planned rows left without a line "
+               "by it. earlier_failed: only later turns passing the assemble filters (time/weather, wrong-direction "
+               "buy, near another passing player line, and at most three identical replies) with no history because "
+               "an earlier turn failed; flagged goods are not a failure.")
+    if not turns:
+        out.append("not recorded: plan.jsonl has no turn, so first and later turns and earlier_failed "
+                   "cannot be told")
+    elif any(p["turn"] >= 1 for p in plan) and not any(p.get("history") for p in prompts.values()):
+        out.append("not recorded: no prompt has history; the run files do not say whether the history step ran")
+    if missing:
+        out.append("not recorded, its counts read 0: missing " + ", ".join(missing))
+    for e in read("flagged_goods.jsonl"):
+        out.append(f"{e['id']}\t{e['kind']}\t{e['word']}\t{e['clause']}\t{' | '.join(e['prompt_lines'])}")
+    return out
+
+
+def cmd_trial_report(a):
+    print("\n".join(trial_report(a.run)))
 
 
 def card(run):
@@ -1518,6 +1683,8 @@ def main(argv=None):
             how.add_argument("--branch", help="pushed branch the sandbox builds")
             how.add_argument("--tests", help="a built game_tests")
             p.add_argument("--model", help="a .rbm (path as the test sees it) for reply token counts; check needs it")
+    sub.add_parser("goods-report").add_argument("files", nargs="+", metavar="FILE")
+    sub.add_parser("trial-report").add_argument("run")
     p = sub.add_parser("heldout")
     p.add_argument("lines")
     p.add_argument("out")
@@ -1527,6 +1694,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "heldout":
         return cmd_heldout(a)
+    if a.cmd == "goods-report":
+        return cmd_goods_report(a)
+    if a.cmd == "trial-report":
+        return cmd_trial_report(a)
     if a.cmd in ("lines", "assemble", "rerender"):
         a.heldout = HELDOUT_FILES + (getattr(a, "heldout", None) or [])
     if a.cmd == "game" and a.phase == "check" and not a.model:

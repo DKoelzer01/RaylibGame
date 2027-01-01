@@ -64,7 +64,7 @@ struct DamageEvent;
 struct CacheGear;
 std::vector<CacheGear> Host_CacheNearby(const Planetoid& body, Vector3 at, uint32_t opener);
 void Host_CacheDeliver(const std::vector<CacheGear>& shares);
-bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr);
+bool Host_HitCreature(uint32_t session, uint64_t netId, const DamageEvent& e, float* dealtOut = nullptr, uint8_t source = 2); // source: kNetHit* (#3391), 2 a spell
 // (#3675) A joined player's spell on a creature: Host_HitCreature, and the Arcane XP goes to their SkillState.
 void Host_SpellHitCreature(uint32_t session, uint64_t netId, const DamageEvent& e);
 // (#3433) A joined player's shot on creature `creature` (an Animals_ index) by the launcher `launcher` (base damage `shotDamage`):
@@ -115,6 +115,9 @@ int Host_FiresRefused();                              // (#1222 tests) and refus
 std::string Host_FireRefusal();                       // (#1222 tests) the last refusal's reason
 int Host_ConnectionsRefused();                        // (#1868) connections refused at admission (per-address or pending cap)
 int Host_SilentDropped();                             // (#1868) connections closed for never saying Hello
+// (#5576) A line about the settlement on `body` (arrivals, leavers, food) to the joined players it concerns: the online
+// members of the team whose claim holds the settlers' base plot, else every joined player (plots have no owner of their own).
+void Host_SettlementSay(const Planetoid& body, const std::string& text); // nothing when not hosting
 void Host_Update(Scene& world);                       // per frame: autosave, poll, the handshake, pings, timeouts
 bool Host_SaveOnShutdown(Scene& world);               // before the scene goes away
 void Host_Stop();                                     // tells every client the server closed
@@ -228,6 +231,8 @@ double Host_SilenceLimit(bool joined, bool inGame); // (#1033) seconds of silenc
 bool Host_TestSkillXp(uint32_t session, const std::string& skill, double xp); // (#920 tests)
 bool Host_TestRespawn(Scene& world, uint32_t session); // (#5538 tests) a remote player respawns, as after a death
 bool Host_TestLook(uint32_t session, Vector3 forwardLocal); // (#2767 tests) a remote player's view direction, body-local (a scenario's client sends no input)
+void Host_TestSetPing(int ms);                                                   // (#3685 tests) every remote's ping for the parry hold; -1: measured
+bool Host_TestParryPress(uint32_t session);                                      // (#3685 tests) a remote player's parry tap, now
 bool Host_TestKill(uint32_t session);                                           // (tests) a remote player dies, as its survival step marks it; false: no such player or dead
 bool Host_TestSetFood(uint32_t session, float food);                        // (#920 tests)
 float Host_TestLanding(uint32_t session, float impactSpeed);                    // (tests) a remote player's touchdown as the host applies it, from full health: health lost; -1: no such player

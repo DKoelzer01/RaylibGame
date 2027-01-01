@@ -1021,6 +1021,7 @@ Act::Ability (cast the bound ability of the held weapon family) defaults to the 
 - **Light spoilage, #3802 (light food spoilage):** simple food spoilage is added; the civ settlers' food stock needs it too. The stasis
   and tidy-and-keep wards counter it. Supersedes "nutrition and spoilage" being out of scope for spoilage; nutrition
   stays out.
+  Planner's call (board #7556), not a user ruling: food in dropped piles spoils, food in graves does not.
 - **The Vigil gates the first jump:** resolving the Vigil crisis opens the first interstellar jump (see "Win
   condition: the Vigil crisis"; space.md amended).
 - The mirror rule and the "no grind" wording in "Game scope: routes, pillars and length" are approved as written.
@@ -1426,8 +1427,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   snapshots).
 - **No special PvP spell caps** (#3697 closed): the existing rule stays (with PvP on, spells hurt other teams only, never
   inside the target's own claim).
-- **Latency-fair parries, defender wins (capped):** the server timestamps inputs and widens the parry window by the
-  defender's latency, up to about 150 ms (GUESS) (#3685).
+- **Latency-fair parries, defender wins (capped):** the parry window keeps its length and moves later by the joined
+  player's round trip, up to about 150 ms (GUESS) (#3685). User ruling 2026-12-21 (board 6406): it does not get
+  longer; very early presses that parried before may now miss. This replaces the 2026-12-11 "widens the parry
+  window" wording. Planner's decision 2026-12-31 (board 16480), revertible, not the user's ruling, for the same held
+  hits: a dodge counts if the player is invulnerable at the strike or at the judging time, and a block counts if the
+  player is blocking and facing the hit at the strike or at the judging time (both from one moment). Planner's decision,
+  revertible: when several apply, the order is parry, dodge, block.
 - **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
   testing; IP and dedicated servers stay (#323).
 - **Multiplayer is as seamless as single player (user, 2026-12-12, #3907):** practically every "currently host only"
@@ -2120,6 +2126,11 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 - Not a user ruling, revertible: the client sends the stroke points, the server runs the recogniser and computes the
   precision.
 
+## Colour blindness: shape cues for everyone, Blue-yellow retuned (user, 2026-12-21, #1017)
+- A + C. A: shapes for every player, colours unchanged (a cross on a blueprint that can't go there, minimap marks by
+  creature kind, a dashed impact path on the flight map, rarity pips, a shadow under the bar labels). C: retune only the
+  Blue-yellow choice (colours and the wild dot). B (blue/orange for everyone) is rejected.
+
 ## Skill trees: Masterwork, Cooking, Engineering, Alchemy, Piloting (user, 2026-12-22, 11:20 CST, #3361)
 - The Smithing keystone Masterwork raises the quality cap above the normal 130%, for double the strikes. This replaces
   "quality to 120%" in the 2026-12-09 design. 140% is a GUESS and needs a balance pass; without the keystone the cap
@@ -2604,3 +2615,103 @@ The user saw the pictures and clips and answered seven questions.
 - So terrain work no longer waits for the paused Claude terrain lane. It confirms the entry of 2026-12-28, 11:19 (local lanes do the full work, with a
   Claude review). The Claude review, the Planner's push and the judging of pictures by Claude stay.
 - Planner, revertible: the underground starts with an inventory and one design now. It still goes into the game after the new surface (2026-12-25).
+
+## Claude lanes back to full work, local lanes paused below 80 % usage (user, 2026-12-31, CST afternoon, given in the Infra session)
+
+- User, word for word: "The local lanes should be paused until usage is over 80%, unpause all other lanes to resume full work once I have rebooted".
+- So all Claude lanes (5 to 22) are active again, and the older pauses ("until the S0 default", "all others paused") are void. The local lanes 23 to 28
+  come back by a script of Infra's when weekly usage passes 80 %.
+- Lane cap 12 until 2027-01-03 00:00 CST (the user's word via Infra), then 8 again by itself. S0 and performance stay first.
+
+## Deep water under lakes: cubes with a coarse solve, no tall cell (Planner, revertible, 2026-12-31, #6504, #5887)
+
+- Carries out the user's ruling of 2026-12-27, 14:05 (fixed at every depth). Replaces the design of one tall cell per box column.
+- The tall cell is dropped: in its deciding test it missed the lines fixed before (splash 3.2 to 3.5 m against 3 m, room fill at 2 s 7.7 to 9.2 %
+  off against 5 %) and it was slower than cubes at 30 m and at 90 m of water. Record: branch `diag/s0-c-tall-5887`. Don't restart it.
+- The way: full cubes plus a coarse solve. Pressure on the box top and 2 m cubes are out for now.
+- The height limit of the water follows from the height of the region, not from a fixed 30 or 90 m, and goes in with the coarse solver or after it.
+- A dig always gets its water box, past 20,000 cells if needed. The water there may run slower than real time; the frame does not wait for it.
+  No opening stays shut because of a limit.
+- Every step is its own PR behind a switch that is off. If the coarse solver stays more than 1.5 x slower than today's on mine 42 after its one
+  round of speeding up, it ends in this form and the way is decided again.
+
+## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
+
+- The check for goods that the prompt does not show flags a training row and holds none: all 16 rows it held out of 1031 were false alarms.
+- The trader's stock is not added to prompts for this. Whoever reads rows for quality gets the whole prompt, goods lines included.
+
+## In-game LLM: the daily cap is shared by the players who talk (Planner, revertible, 2026-12-31, #3214, #6694)
+
+- Cap per game day for decisions and scenes = base / max(1, players who are talking).
+- The game does not use the LLM scheduler yet. Moving it there is #6694 and comes after the trader path; until then #3214 has no effect in play.
+
+## Ground after a load and after large edits (Planner, revertible, 2026-12-31, #5668, #6170)
+
+- #5668 (grey ground after a load): while a wanted piece of ground is not ready, its parent is drawn whole, and ready pieces under it are hidden until
+  all are ready; then they swap in one frame. No partial tiles, no shader change.
+- Only where nothing is drawn yet: ground that is kept from the last frame wins, so walking and edits look as before. A drawn parent is kept by
+  the retention that exists, not by a second set of rules.
+- #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
+  small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
+
+## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
+
+- User: "Go with your recommended". Soft beds weather back over the whole wall, then the river cuts in; this is tried in 3D at the three river places
+  (gorge, bend, chute), after the even steps in all-soft rock are cured.
+- The 2D calculation is recorded as missed: the thick hard bed gave 1.0 m instead of 2 m, and the all-shale control kept upright walls. The three river
+  places reach 3 to 3.5 m.
+- Not chosen: keeping roofs up to about 1.5 m, or placing the overhangs.
+- Planner's order, revertible: one run, then a stop with pictures; the second set of the older prototype (attack weighted by height) is dropped.
+
+## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
+
+- User: "Go with your recommended". Block hides a player's voice and text, only for the player who blocks, and the game remembers it.
+- Report waits for the Steam work; today there is nobody a report could go to.
+- Planner's way, revertible: the host works out a public id from the player's uuid with a library hash and sends that in the roster; the uuid itself never
+  goes to another client. The id is the same on every server, so a block holds everywhere; accepted price: two servers can tell it is the same player.
+
+## Hazard gear for cold, dark and vacuum (Planner, revertible, 2026-12-31, #3668)
+
+- Cold, explore route: rare gear slows the loss, it is not immunity; pieces add up to one cap below the tech regulator.
+- Dark: lamps are the tech answer, night-eye the magic one; no darkness penalty is added.
+- Vacuum, magic and explore routes: full protection, but oxygen still runs down. Neither comes earlier than the pressure seal module. The draught warns 60 s
+  and 15 s before it ends; after it, or when the piece is taken off, the normal 60 s of grace starts.
+- Civilization services as a hazard answer wait for that lane's service design.
+
+## One part placed on a full plot: order of the cures (Planner, revertible, 2026-12-31, #6693, #5690)
+
+- First work out machine spots again only where cells changed, then build section meshes on a worker the way the micro meshes do, then drop the second
+  pass over all cells after a base build.
+- A finished mesh is uploaded when it is newer than the one drawn, even if the section was edited since; else dragging a wall would freeze the section.
+- Line: at most 4 ms on top of a frame without a placement.
+
+## Sounds: synth for now, recorded effects wanted (user, 2026-12-31, 14:51 CST, #1003, #6722)
+
+- On the eight listening clips of the v2 mixer: "I am fine with them being synth for now, but I would ideally like proper sound effects, possibly from
+  an online source." The Planner reads this as the listening verdict for making v2 the default.
+- Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
+- Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
+  user's OK first; the user hears synth and recording back to back before the first batch is merged.
+
+## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
+
+- User: "Go with recommended", on two questions:
+  - Every job costs a fixed amount of grid mana; a strong ley grid makes the work faster, not cheaper.
+  - One frame type per job (for example crushing, moving items); stone, wood and crystal are its tiers.
+- Planner's order, not a user ruling: familiars haul first, farming is the next slice.
+
+## Rock detail up to 0.5 m is worked out in the game (user, 2026-12-31, 14:22 CST, #2516)
+
+- Asked: A = the game works the cracks, ledges and blocks out near the player with a fixed formula; B = the bake stores them (very roughly 8 GB and
+  7 to 25 core-hours a planet). User: "A".
+- This is an exception to "all of the terrain generation done via the bake" (2026-12-25) for this detail only. The bake still decides where rock is, its
+  type and how broken it is. Deep overhangs stay stored in the bake.
+- Condition put to the user with A: it may add at most a quarter to today's time for building a near piece of ground, measured before it is switched
+  on. If it misses that, the question goes back to the user.
+
+## Waterfalls: the look with separate streams (user, 2026-12-31, 14:21 CST, #6033)
+
+- On two pictures (near and 50 m, `claude-media/notes/rendering/2026-12-31-fall-current/`), today's look beside the trial: "Yes the waterfall looks the
+  way I want it."
+- So the trial's look (distinct white streams over dark water) is the aim. The next round cures its close-up faults (flat hard-edged streams, the dotted
+  line at the lip, the gap at the foot) without changing that character.
