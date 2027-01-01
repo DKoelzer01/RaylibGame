@@ -32,6 +32,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
@@ -1482,30 +1483,167 @@ void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
     for (const Int3& key : keys) touchSection(key);
 }
 
+// (#3405) The section mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
+struct Plot::SectionJobState {
+    std::mutex m;
+    std::vector<SectionDone> done;
+    std::unordered_set<Int3> inflight;
+};
+
+static bool SectionJobsEnabled() { // (#3405) worker section jobs: off unless RAYLIBGAME_SECTION_JOBS is set and not '0'
+    const char* v = std::getenv("RAYLIBGAME_SECTION_JOBS");
+    return v && v[0] && v[0] != '0';
+}
+
 void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
-    struct Job { float d2; Plot* plot; Int3 key; };
-    std::vector<Job> jobs;
-    for (auto& p : plots) {
-        if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
-        const Matrix model = p->cellModel(body, renderOrigin);
-        for (const Int3& k : p->dirtyKeys)
-            jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
-    }
-    if (jobs.empty()) return;
     PROFILE_SCOPE("plot remesh");
-    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
     const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
     const auto t0 = std::chrono::steady_clock::now();
-    std::unordered_set<Plot*> built;
-    for (const Job& j : jobs) {
-        Plot::Section& s = j.plot->sections[j.key];
-        j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
-        built.insert(j.plot);
-        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+    auto elapsedMs = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    // 1. Drain finished worker jobs into sectionReady first, for every plot, before any early return.
+    for (auto& p : plots) {
+        if (!p->sectionJobs) p->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        std::vector<Plot::SectionDone> done;
+        {
+            std::lock_guard<std::mutex> l(p->sectionJobs->m);
+            done.swap(p->sectionJobs->done);
+            for (const auto& d : done) p->sectionJobs->inflight.erase(d.key);
+        }
+        for (const auto& d : done) {
+            auto it = p->sections.find(d.key);
+            if (it == p->sections.end() || d.gen <= it->second.drawnGen) continue;
+            auto existing = std::find_if(p->sectionReady.begin(), p->sectionReady.end(), [&](const Plot::SectionDone& r) { return r.key == d.key; });
+            if (existing == p->sectionReady.end()) p->sectionReady.push_back(d);
+            else if (d.gen > existing->gen) *existing = d; // one entry per key: newer gen replaces older
+        }
     }
-    for (Plot* p : built) {
+    // 2. Upload phase: nearest-first, at least one, budget checked only after at least one upload.
+    {
+        struct ReadyJob { float d2; Plot* plot; Int3 key; };
+        std::vector<ReadyJob> ready;
+        for (auto& p : plots) {
+            if (p->sectionReady.empty()) continue;
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const auto& e : p->sectionReady)
+                ready.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(e.key), model), eye), p.get(), e.key });
+        }
+        std::sort(ready.begin(), ready.end(), [](const ReadyJob& a, const ReadyJob& b) { return a.d2 < b.d2; });
+        bool uploadedAny = false;
+        for (const ReadyJob& r : ready) {
+            auto& vec = r.plot->sectionReady;
+            auto it = std::find_if(vec.begin(), vec.end(), [&](const Plot::SectionDone& e) { return e.key == r.key; });
+            if (it == vec.end()) continue; // already handled
+            Plot::SectionDone entry = *it;
+            auto sit = r.plot->sections.find(entry.key);
+            if (sit == r.plot->sections.end() || entry.gen <= sit->second.drawnGen) { // stale at upload time
+                vec.erase(it);
+            } else {
+                r.plot->uploadSectionMesh(entry.key, sit->second, *entry.out, entry.gen);
+                vec.erase(it);
+                uploadedAny = true;
+            }
+            if (uploadedAny && elapsedMs() >= budgetMs) break;
+        }
+    }
+    struct Job { float d2; Plot* plot; Int3 key; };
+    auto collectNearest = [&]() { // dirtyKeys, nearest-first (the #134 occlusion skip included)
+        std::vector<Job> jobs;
+        for (auto& p : plots) {
+            if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const Int3& k : p->dirtyKeys)
+                jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+        }
+        std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+        return jobs;
+    };
+    auto pruneDirty = [](Plot* p) {
         std::vector<Int3>& d = p->dirtyKeys;
         d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    };
+    // 3. No-budget: every dirty section, inline (snapshots when jobs are on, else buildSection).
+    if (budgetMs >= kPlotMeshNoBudget) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> touched;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            ++s.gen; // stale in-flight jobs for this section
+            if (SectionJobsEnabled()) {
+                SectionInput in;
+                if (j.plot->sectionSnapshot(j.key, field, in)) {
+                    SectionMeshOut out;
+                    Section_Mesh(in, out);
+                    j.plot->uploadSectionMesh(j.key, s, out, s.gen);
+                } else { // empty: unload/reset, drawn current
+                    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+                    if (s.glass.vaoId) UnloadMesh(s.glass);
+                    s.mesh = Mesh{}; s.glass = Mesh{};
+                    s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+                    j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+                }
+            } else {
+                j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+                s.drawnGen = s.gen; s.pending = false;
+            }
+            touched.insert(j.plot);
+        }
+        for (Plot* p : touched) pruneDirty(p);
+        return;
+    }
+    // 4. Switch off: old behaviour exactly (build nearest-first until budget, one at least).
+    if (!SectionJobsEnabled()) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> built;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+            s.drawnGen = s.gen; s.pending = false;
+            built.insert(j.plot);
+            if (elapsedMs() >= budgetMs) break;
+        }
+        for (Plot* p : built) pruneDirty(p);
+        return;
+    }
+    // 5. Worker path: snapshot dirty sections (not already in flight), submit, at least one.
+    std::vector<Job> jobs = collectNearest();
+    if (jobs.empty()) return;
+    bool submittedAny = false;
+    for (const Job& j : jobs) {
+        if (!j.plot->sectionJobs) j.plot->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        {
+            std::lock_guard<std::mutex> l(j.plot->sectionJobs->m);
+            if (j.plot->sectionJobs->inflight.count(j.key)) continue;
+        }
+        SectionInput in;
+        if (!j.plot->sectionSnapshot(j.key, field, in)) { // empty: unload/reset, bump gen first
+            Plot::Section& s = j.plot->sections[j.key];
+            if (s.mesh.vaoId) UnloadMesh(s.mesh);
+            if (s.glass.vaoId) UnloadMesh(s.glass);
+            s.mesh = Mesh{}; s.glass = Mesh{};
+            ++s.gen; s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+        } else {
+            Plot::Section& s = j.plot->sections[j.key];
+            s.dirty = false; s.pending = true;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+            const uint32_t gen = s.gen;
+            auto st = j.plot->sectionJobs;
+            auto inPtr = std::make_shared<SectionInput>(std::move(in));
+            {
+                std::lock_guard<std::mutex> l(st->m);
+                st->inflight.insert(j.key);
+            }
+            WorldJobs().submit(-1.0f, [st, key = j.key, gen, inPtr] {
+                SectionMeshOut out;
+                Section_Mesh(*inPtr, out);
+                std::lock_guard<std::mutex> l(st->m);
+                st->done.push_back({ key, gen, std::make_shared<SectionMeshOut>(std::move(out)) });
+            }, false, JobTag::SectionMesh);
+            submittedAny = true;
+        }
+        if (submittedAny && elapsedMs() >= budgetMs) break;
     }
 }
 
@@ -1516,12 +1654,6 @@ struct MicroDone {
 };
 
 // (#3405) The micro mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
-struct Plot::SectionJobState {
-    std::mutex m;
-    std::vector<SectionDone> done;
-    std::unordered_set<Int3> inflight;
-};
-
 struct Plot::MicroJobState {
     std::mutex m;
     std::vector<MicroDone> done; // finished, not uploaded yet
@@ -1703,7 +1835,7 @@ void Plot::rebuildDirty(const PlanetField* field) {
     PROFILE_SCOPE("plot remesh");
     std::vector<Int3> keys;
     keys.swap(dirtyKeys);
-    for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
+    for (const Int3& k : keys) { Section& s = sections[k]; ++s.gen; buildSection(k, s, s.cells, field); s.drawnGen = s.gen; s.pending = false; } // buildSection clears s.dirty
 }
 
 bool Plot::sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const {
@@ -5146,6 +5278,56 @@ TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
     EXPECT_TRUE(p.sectionDirtyAt({ 5, 5, 5 }));
     p.rebuildNow(nullptr);
     EXPECT_FALSE(p.sectionDirtyAt({ 5, 5, 5 }));
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionJobs, WorkerDrainsToClean) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // pending
+    for (int i = 0; i < 2000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, SecondEditDuringJobKeepsPending) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0); // submit
+    ASSERT_GE(p->place({ PartType::Cube, { 6, 5, 5 }, 0, 0 }), 0); // second edit, same section
+    for (int i = 0; i < 20000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 }));
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif
 
