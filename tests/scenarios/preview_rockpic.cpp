@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+Vector3 gProbeSun{}; // PROBE: read by main.cpp
+
 namespace {
 struct Place { const char* name; double x, y; };
 const Place kPlaces[] = { { "quiet", 16250, 17140 }, { "mixed", 18710, 16700 }, { "broken", 18030, 16700 },
@@ -25,7 +27,6 @@ Place gSpots[5]; // per place, where the detail changes most ground within 15 m 
 struct View { Vector3 eye{}, target{}, up{}; float fovy = 0; };
 View view;
 float gFovy = 0;
-Vector3 gDaySun{};
 int frames = 0;
 
 Vector3 At(const PlanetField& f, double x, double y, double z) {
@@ -230,8 +231,7 @@ void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string
             frames = 0;
         }
         gScenarioCamera = true;
-        if (Vector3LengthSqr(gDaySun) == 0) gDaySun = c.world.sunDirection;
-        c.world.sunDirection = gDaySun;
+        gProbeSun = {};
         if (low) {
             double dx, dy; Downhill(*c.field, *p, dx, dy);
             const Vector3 up = Vector3Normalize(view.target);
@@ -239,7 +239,13 @@ void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string
             Vector3 along = Vector3Subtract(ahead, view.target);
             along = Vector3Normalize(Vector3Subtract(along, Vector3Scale(up, Vector3DotProduct(along, up))));
             const float a = 15.0f * DEG2RAD;
-            c.world.sunDirection = c.body->dirToWorld(Vector3Add(Vector3Scale(along, cosf(a)), Vector3Scale(up, sinf(a))));
+            gProbeSun = c.body->dirToWorld(Vector3Add(Vector3Scale(along, cosf(a)), Vector3Scale(up, sinf(a))));
+            if (frames == 179) { // how the face meets this sun, and the day's
+                char out[160];
+                const Vector3 fn = c.field->normal(view.target, nullptr, 1.0f, 2.0f);
+                snprintf(out, sizeof out, "low sun %s: %.1f deg to the plain face", tag.c_str(), asinf(Vector3DotProduct(c.body->dirToWorld(fn), Vector3Normalize(gProbeSun))) * RAD2DEG);
+                c.note(out);
+            }
         }
         c.camera(view.eye, view.target, view.up);
         player.forward = c.body->dirToWorld(view.up); // (aim at the sky: no aim marker over the place)

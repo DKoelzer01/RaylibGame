@@ -11985,6 +11985,8 @@ int main(int argc, char** argv)
         // Slot 1: headlamp (suit lamp from the eye, or the ship's nose light while piloting).
         // Slot 2: soft glow around the player while the inventory is open.
         if (sunOverride) world.sunDirection = sunArg;
+        extern Vector3 gProbeSun; // PROBE (#2516): a scenario's sun, over --day's
+        if (Vector3LengthSqr(gProbeSun) > 0.0f) world.sunDirection = gProbeSun;
         // Atmosphere: the nearest world with a sky (its world file, #1274: Terra; Luna and asteroids have none) colours the sky and haze.
         world.atmosphere.enabled = false;
         {
