@@ -398,80 +398,109 @@ std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
     return out;
 }
 
-// Ends census (#6865 Q1/Q2): where each river head's chain actually ends.
+// Ends census (#6865 Q1/Q2): where each river head's chain ends, and which lakes no piece leaves.
 void EndsReport(const PlanetField& f, const std::vector<Pick>& picks) {
     const RiverNetwork* net = f.rivers();
     std::vector<RiverNetwork::Link> links;
     net->forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
-    const auto downstream = [&](int idx) { return net->downstreamPiece(idx); };
-    std::vector<char> isHead(links.size(), 1);
-    for (size_t i = 0; i < links.size(); ++i) {
-        const int d = downstream((int)i);
-        if (d >= 0 && d < (int)links.size()) isHead[(size_t)d] = 0;
-    }
-    // Follow a chain to its terminal piece (guard against loops), -1 if none.
-    auto terminal = [&](int idx) {
-        std::vector<char> seen(links.size(), 0);
-        while (idx >= 0 && idx < (int)links.size() && !seen[(size_t)idx]) {
-            seen[(size_t)idx] = 1;
-            const int d = downstream(idx);
-            if (d < 0) return idx;
-            idx = d;
-        }
-        return -1;
-    };
-    enum class End { Sea, Lake, Sink };
-    auto classify = [&](int t) -> End {
-        if (t < 0) return End::Sea;
-        const RiverNetwork::Link& T = links[(size_t)t];
+    const int N = (int)links.size();
+    auto lakeOf = [&](Vector3 p) { // the lake whose cells hold p (the margin beside them not counted), or -1
         float level, outside;
         int id;
-        if (net->lakeAt(Vector3Normalize(T.b), level, outside, id) && outside < RiverNetwork::kLakeMargin) return End::Lake;
-        if (Vector3Distance(T.a, T.b) * f.radius < 1.0f) return End::Sink; // terminal built with seaCell -1: B = its own position
-        return End::Sea;
+        return net->lakeAt(Vector3Normalize(p), level, outside, id) && outside <= 0.0f ? id : -1;
     };
-    // Does any piece starting in lake `id` (its a end) have a chain ending in the sea?
-    auto lakeHasOutlet = [&](int id) {
-        for (size_t i = 0; i < links.size(); ++i) {
-            float level, outside;
-            int got;
-            if (!net->lakeAt(Vector3Normalize(links[i].a), level, outside, got) || got != id) continue;
-            if (classify(terminal((int)i)) == End::Sea) return true;
+    std::vector<int> ia(N), ib(N), down(N);
+    std::vector<char> isHead(N, 1);
+    for (int i = 0; i < N; ++i) {
+        ia[i] = lakeOf(links[i].a);
+        ib[i] = lakeOf(links[i].b);
+        down[i] = net->downstreamPiece(i);
+        if (down[i] >= 0) isHead[down[i]] = 0;
+    }
+    enum End { Sea, Lake, Sink, Other };
+    const char* names[] = { "sea", "lake", "sink", "other" };
+    auto classify = [&](int t) {
+        const RiverNetwork::Link& T = links[t];
+        if (Vector3Distance(T.a, T.b) < 1.0f) return Sink; // no receiver: the piece ends where it starts
+        if (ib[t] >= 0) return Lake;
+        return f.elevation(Vector3Normalize(T.b), 0.0f) < 0.0f ? Sea : Other;
+    };
+    auto terminal = [&](int i) {
+        for (int n = 0; n < N && down[i] >= 0; ++n) i = down[i];
+        return i;
+    };
+    std::vector<int> in(net->lakeCount(), 0), out(net->lakeCount(), 0);
+    int terms[4] = {}, ends[4] = {}, heads = 0, headsInLake = 0, lakeStarts = 0, termSinkInLake = 0;
+    for (int i = 0; i < N; ++i) {
+        if (ib[i] >= 0 && ia[i] != ib[i]) ++in[ib[i]];
+        if (ia[i] >= 0 && ia[i] != ib[i]) { ++out[ia[i]]; ++lakeStarts; }
+        if (down[i] < 0) {
+            const End e = classify(i);
+            ++terms[e];
+            if (e == Sink && ia[i] >= 0) ++termSinkInLake;
         }
-        return false;
-    };
-    int heads = 0, sea = 0, lake = 0, outlet = 0, noOutlet = 0, sink = 0, startInLake = 0;
-    for (size_t i = 0; i < links.size(); ++i) {
-        if (!isHead[i]) continue;
-        ++heads;
-        const int t = terminal((int)i);
-        switch (classify(t)) {
-            case End::Sea: ++sea; break;
-            case End::Sink: ++sink; break;
-            case End::Lake: {
-                ++lake;
-                float level, outside;
-                int id;
-                const bool inLake = t >= 0 && net->lakeAt(Vector3Normalize(links[(size_t)t].b), level, outside, id) && outside < RiverNetwork::kLakeMargin;
-                if (inLake && lakeHasOutlet(id)) ++outlet; else ++noOutlet;
+        if (isHead[i]) {
+            ++heads;
+            ++ends[classify(terminal(i))];
+            if (ia[i] >= 0) ++headsInLake;
+        }
+    }
+    int fed = 0, noOut = 0, noOutIn = 0;
+    for (int l = 0; l < net->lakeCount(); ++l) {
+        fed += in[l] > 0;
+        if (in[l] > 0 && out[l] == 0) { ++noOut; noOutIn += in[l]; }
+    }
+    printf("ENDS: pieces %d; river systems (terminal pieces) sea %d lake %d sink %d (in a lake %d) other %d; heads %d, their ends sea %d lake %d sink %d other %d\n",
+           N, terms[Sea], terms[Lake], terms[Sink], termSinkInLake, terms[Other], heads, ends[Sea], ends[Lake], ends[Sink], ends[Other]);
+    printf("ENDS: lakes %d, with a river in %d, of those none out %d (%d stretches end there); stretches starting at a lake %d; heads in a lake %d\n",
+           net->lakeCount(), fed, noOut, noOutIn, lakeStarts, headsInLake);
+    for (const Pick& pick : picks) {
+        if (pick.link < 0 || pick.link >= N) continue;
+        const std::string name = pick.info.substr(0, pick.info.find(' '));
+        const Vector3 dir = Vector3Normalize(Vector3Lerp(links[pick.link].a, links[pick.link].b, 0.5f));
+        double dist = 0;
+        int lake = ia[pick.link], shown = 0;
+        for (int i = pick.link;; i = down[i]) {
+            dist += Vector3Distance(links[i].a, links[i].b);
+            if (ib[i] != lake && shown < 20) {
+                ++shown;
+                const int l = ib[i] >= 0 ? ib[i] : lake;
+                printf("CHAIN %s: %.0f m down %s lake %d (level %.2f, %d cells, in %d out %d)\n", name.c_str(), dist, ib[i] >= 0 ? "enters" : "leaves",
+                       l, net->lakeInfo(l).level, net->lakeInfo(l).cells, in[l], out[l]);
+            }
+            lake = ib[i];
+            if (down[i] < 0) {
+                printf("ENDLINK %s: link level %.2f..%.2f -> %s after %.0f m (end level %.2f, terminal length %.1f m)\n", name.c_str(), links[pick.link].la,
+                       links[pick.link].lb, names[classify(i)], dist, links[i].lb, Vector3Distance(links[i].a, links[i].b));
                 break;
             }
         }
-        float level, outside;
-        int id;
-        if (links[i].inLake || (net->lakeAt(Vector3Normalize(links[i].a), level, outside, id) && outside < RiverNetwork::kLakeMargin)) ++startInLake;
-    }
-    printf("ENDS: heads %d sea %d lake %d (outlet %d no-outlet %d) sink %d; start-in-lake %d; lakes %d\n",
-           heads, sea, lake, outlet, noOutlet, sink, startInLake, net->lakeCount());
-    for (const Pick& pick : picks) {
-        const bool have = pick.link >= 0 && pick.link < (int)links.size();
-        const int t = have ? terminal(pick.link) : -1;
-        const char* name = t < 0 ? "?" : classify(t) == End::Sea ? "sea" : classify(t) == End::Lake ? "lake" : "sink";
-        const std::string caseName = pick.info.substr(0, pick.info.find(' '));
-        printf("ENDLINK %s: link level %.2f..%.2f -> %s (terminal la %.2f lb %.2f, len %.1f m)\n",
-               caseName.c_str(), have ? links[(size_t)pick.link].la : 0.0f, have ? links[(size_t)pick.link].lb : 0.0f, name,
-               t >= 0 ? links[(size_t)t].la : 0.0f, t >= 0 ? links[(size_t)t].lb : 0.0f,
-               t >= 0 ? Vector3Distance(links[(size_t)t].a, links[(size_t)t].b) * f.radius : 0.0f);
+        // the pieces with an end in the window round the case
+        const s0world::Anchor an = s0world::AnchorAt(Vector3Scale(pick.dir, f.radius), f.radius);
+        auto xy = [&](Vector3 p) {
+            const Vector3 d = Vector3Normalize(p);
+            const float k = f.radius / Vector3DotProduct(d, an.up);
+            return Vector2{ Vector3DotProduct(d, an.east) * k, Vector3DotProduct(d, an.north) * k };
+        };
+        auto inside = [](Vector2 p) { return std::fabs(p.x) <= 128.0f && std::fabs(p.y) <= 128.0f; };
+        for (int i = 0; i < N; ++i) {
+            if (Vector3DotProduct(Vector3Normalize(links[i].a), dir) < 0.9f) continue;
+            const Vector2 a = xy(links[i].a), b = xy(links[i].b);
+            if (!inside(a) && !inside(b)) continue;
+            printf("NEAR %s: piece %d (%.0f, %.0f) lake %d -> (%.0f, %.0f) lake %d; level %.2f..%.2f, down %d%s\n", name.c_str(), i, a.x, a.y, ia[i], b.x, b.y,
+                   ib[i], links[i].la, links[i].lb, down[i], down[i] < 0 ? names[classify(i)] : "");
+        }
+        int cols[3] = {}; // lake water by the network, in the window
+        for (int y = -128; y < 128; ++y)
+            for (int x = -128; x < 128; ++x) {
+                float level, outside;
+                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(an.up, f.radius), Vector3Add(Vector3Scale(an.east, (float)x), Vector3Scale(an.north, (float)y))));
+                int id;
+                if (!net->lakeAt(d, level, outside, id) || outside >= RiverNetwork::kLakeMargin) continue;
+                ++cols[0];
+                if (f.elevation(d, 0.0f) < level) { ++cols[1]; cols[2] = id; }
+            }
+        printf("LAKECOLS %s: %d columns within a lake or its margin, %d with ground under its level (lake %d)\n", name.c_str(), cols[0], cols[1], cols[1] ? cols[2] : -1);
     }
 }
 
@@ -717,27 +746,37 @@ void Diag(ScenarioCtx& sc) {
             // Fed counterpart of the unfed run above: Site::Build reads S0DIAG_FEED at build time.
             setenv("S0DIAG_FEED", "1", 1);
             auto w2 = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+            Ready(c, *w2, home);
+            const Snap fed0 = Take(c, *w2, 0);
+            Inflow(c, *w2, "fed t=0");
             Run(c, *w2, home, 4800);
-            Snap fed = Take(c, *w2, 4800);
+            const Snap fed = Take(c, *w2, 4800);
+            River(c, fed0, fed);
             unsetenv("S0DIAG_FEED");
-            const Snap& unfed = snaps.back();
-            int lakeCols = 0;
-            double sum = 0.0, maxDelta = 0.0, minDelta = 0.0;
-            for (int y = 0; y < kN; ++y)
-                for (int x = 0; x < kN; ++x) {
-                    float level = 0.0f, outside = 0.0f;
-                    if (!f.rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside) ||
-                        outside >= RiverNetwork::kLakeMargin) continue;
-                    const size_t q = (size_t)y * kN + x;
-                    const double delta = SurfM(c, fed, q) - SurfM(c, unfed, q);
-                    if (lakeCols == 0 || delta > maxDelta) maxDelta = delta;
-                    if (lakeCols == 0 || delta < minDelta) minDelta = delta;
-                    sum += delta;
-                    ++lakeCols;
-                }
-            if (lakeCols == 0) printf("FEEDLAKE: no lake columns in window\n");
-            else printf("FEEDLAKE: lake cols %d, mean surface delta %.4f m, max delta %.4f m, min delta %.4f m; unfed err %lld um fed err %lld um\n",
-                        lakeCols, sum / lakeCols, maxDelta, minDelta, (long long)unfed.err, (long long)fed.err);
+            const auto lakeRise = [&](const char* what, const Snap& a, const Snap& b) {
+                int cols = 0;
+                double sum = 0.0, hi = -1e9, lo = 1e9, v0 = 0.0, v = 0.0;
+                for (int y = 0; y < kN; ++y)
+                    for (int x = 0; x < kN; ++x) {
+                        float level = 0.0f, outside = 0.0f;
+                        if (!f.rivers()->lakeAt(c.dirAt({ (float)(x - kHalf), (float)(y - kHalf) }), level, outside) ||
+                            outside >= RiverNetwork::kLakeMargin) continue;
+                        const size_t q = (size_t)y * kN + x;
+                        v0 += a.c[q].um * 1e-6;
+                        v += b.c[q].um * 1e-6;
+                        if (a.c[q].um <= kWet) continue; // columns that were lake water at the start
+                        const double delta = SurfM(c, b, q) - SurfM(c, a, q);
+                        hi = std::max(hi, delta);
+                        lo = std::min(lo, delta);
+                        sum += delta;
+                        ++cols;
+                    }
+                printf("FEEDLAKE %s: wet lake cols %d, surface change mean %.4f m, max %.4f, min %.4f; lake water %.1f -> %.1f m3; window total %+.1f m3, "
+                       "sourced %+.1f m3, err %lld um\n", what, cols, cols ? sum / cols : 0.0, cols ? hi : 0.0, cols ? lo : 0.0, v0, v,
+                       (b.total - a.total) * 1e-6, (b.l.sourced - a.l.sourced) * 1e-6, (long long)b.err);
+            };
+            lakeRise("unfed", snaps.front(), snaps.back());
+            lakeRise("fed", fed0, fed);
             sc.check("feedlake diagnostic printed", true);
         }
         Inflow(c, *w, "t=4800");
