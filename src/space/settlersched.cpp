@@ -65,8 +65,9 @@ Duty Schedule_Duty(double hour, float hunger, float fatigue) {
     return Duty::Idle;
 }
 
-Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from) {
+Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from, int bedSlot) {
     if (duty == Duty::Idle) return from;
+    if (duty == Duty::Sleep && bedSlot >= 0 && !goals.bed.empty()) return goals.bed[(size_t)bedSlot % goals.bed.size()]; // its own bed, by netId rank among the body's settlers
     const std::vector<Vector3>& list = duty == Duty::Sleep ? goals.bed : duty == Duty::Eat ? goals.table : goals.work;
     if (list.empty()) return from; // no point of that kind: the settler stays where it is
     Vector3 goal = list[0];
@@ -119,7 +120,10 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
         sc.pathAge += (float)dt;
         sc.planWait -= (float)dt;
 
-        const Vector3 goal = Schedule_Goal(sc.duty, goals, from);
+        int bedSlot = -1; // Sleep only: rank among this body's settlers by netId (counting only lower netIds), so beds are distinct and stable
+        if (sc.duty == Duty::Sleep)
+            for (const Settler& o : Settlers()) if (o.body == body.name && o.netId < s.netId) ++bedSlot;
+        const Vector3 goal = Schedule_Goal(sc.duty, goals, from, bedSlot);
         const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
 
         // A search its owner no longer needs, or lost (Animals_Reset), is given up, or no other settler could ever plan.
@@ -317,6 +321,23 @@ TEST(SettlerSched, GoalIsNearestPointOfTheDuty) {
     EXPECT_EQ(Schedule_Goal(Duty::Idle, g, {3,0,0}).x, 3.0f);
     SettlerGoals empty;
     EXPECT_EQ(Schedule_Goal(Duty::Sleep, empty, {7,0,0}).x, 7.0f);
+}
+
+TEST(SettlerSched, SettlersTakeDistinctBeds) {
+    SettlerGoals g;
+    g.bed = { {0,0,0}, {10,0,0}, {20,0,0} };
+    // Slots by netId order (10 -> 0, 20 -> 1, 30 -> 2), not by arrival order, and not the nearest bed.
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, 0), {0,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, 1), {10,0,0}), 1e-3f);
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {19,0,0}, 2), {20,0,0}), 1e-3f);
+    // Fewer beds than settlers: slot 2 wraps to bed 0, so the third settler shares.
+    SettlerGoals two; two.bed = { {0,0,0}, {10,0,0} };
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, two, {9,0,0}, 2), {0,0,0}), 1e-3f);
+    // bedSlot -1 (the default) keeps the old nearest behaviour for Sleep.
+    EXPECT_LT(Vector3Distance(Schedule_Goal(Duty::Sleep, g, {9,0,0}), {10,0,0}), 1e-3f);
+    // No beds: stays where it is, whatever the slot.
+    SettlerGoals none;
+    EXPECT_EQ(Schedule_Goal(Duty::Sleep, none, {7,0,0}, 1).x, 7.0f);
 }
 
 TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {

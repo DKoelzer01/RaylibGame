@@ -30,7 +30,7 @@ void SettlerSched_Reset();                        // another world: drops Settle
 void SettlerSched_Forget(uint64_t netId);         // (#5270) frees the planner slot and drops the entry, before a settler is erased
 double Schedule_Hour(double simTime, float spinDegPerSec);  // local solar hour 0..24
 Duty Schedule_Duty(double hour, float hunger, float fatigue);  // pure: day pattern + need overrides
-Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from);  // nearest point, `from` if none
+Vector3 Schedule_Goal(Duty duty, const SettlerGoals& goals, const Vector3& from, int bedSlot = -1);  // nearest point, `from` if none; Sleep with bedSlot >= 0 takes beds[bedSlot % beds.size()] instead of the nearest
 void SettlerSched_StepNeeds(SettlerSched& s, double hour, double dt);  // need drift + duty refresh
 // advance every settler on `body` - Settlers() with .body == body.name: drift, duty refresh, throttled A* walking to the duty's goal, idle wandering. Host-run only
 void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simTime, double dt, long long frameNo);
