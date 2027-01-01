@@ -46,6 +46,8 @@ constexpr float kTrialApronM = 0.25f; // GUESS: metres fallen the river runs on 
 constexpr float kTrialLipMps = 2.2f; // GUESS: and the trial's lip is rounded as water leaving at this speed (kLipMps)
 constexpr float kTrialMinQ = 0.2f;      // GUESS: m^2/s; a thinner flow has no strands yet and keeps the old look
 constexpr float kTrialMinWidthM = 1.5f; // GUESS: and so does a sheet one column wide
+// GUESS: columns from a trial sheet's side over which the river's run past the lip (s0surface.h) comes up from nothing
+constexpr float kTrialApronEndColumns = 2.0f;
 
 struct Vertex {
     float x = 0, y = 0, z = 0;
@@ -113,6 +115,8 @@ struct Sheet {
     float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
     std::vector<float> band;      // (faces + 1) * kBandAtM.size(), by distance out then edge: the foam band's heights
     Vertex foot;                  // the middle of the foot row
+    // (#6033) Trial: a side face (at right angles) of a lip that a trial sheet already hangs from. Neither it nor the water under it is drawn.
+    bool covered = false;
 };
 
 // (#6033) Whether this sheet is drawn the trial's way: the switch, and a flow strong and wide enough for strands.

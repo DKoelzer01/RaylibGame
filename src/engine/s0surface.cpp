@@ -13,6 +13,7 @@
 #include "voxel.h"
 #include "world.h"
 
+#include "external/glad.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -808,6 +809,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     if (sheets)
         for (const fallstrands::Sheet& sh : *sheets) {
             hung.insert(sh.lips.begin(), sh.lips.end());
+            if (sh.covered) continue; // (#6033) nor a wall there: the long sheet hangs from the same lip
             for (int k = 0; k < sh.faces; ++k)
                 aprons.push_back({ (size_t)sh.lipColumn[k].second * nx + sh.lipColumn[k].first, { &sh, k } });
         }
@@ -828,6 +830,15 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const fallstrands::Vertex &first = sh.v[(size_t)r * w], &last = sh.v[(size_t)r * w + sh.faces];
             float& along = acrossY ? v.y : v.x;
             along = std::clamp(along, (acrossY ? first.y : first.x) + in, (acrossY ? last.y : last.x) - in);
+            // (#6033) trial: the run past the lip comes to nothing at the sides, where the streams are too thin to hide it:
+            // it stood out into the air as a tongue and a flat triangle, and cast a contact shadow on the rock
+            if (fallstrands::TrialSheet(sh)) {
+                const float keep = std::min(1.0f, std::min(e, sh.faces - e) / fallstrands::kTrialApronEndColumns);
+                const fallstrands::Vertex& lip = sh.v[(size_t)w + e];
+                v.x = lip.x + keep * (v.x - lip.x);
+                v.y = lip.y + keep * (v.y - lip.y);
+                v.z = lip.z + keep * (v.z - lip.z);
+            }
             if (r == 1) return v; // as the surface's corners there
             const fallstrands::Vertex &a = sh.v[q - w], &b = sh.v[q];
             const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
@@ -1934,6 +1945,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
+    // (#6033) The water stencil (scene.cpp) keeps the first water drawn on a pixel. Over a step that can be the pool below,
+    // emitted before the lip's water in the same tile or an earlier one: the lip was then missing from above, a panel with
+    // ruled edges onto the pool. One height surface needs no claim among its own tiles: depth decides. Trial only for now.
+    const bool byDepth = fallstrands::TrialOn() && glad_glStencilFunc;
+    if (byDepth) glad_glStencilFunc(GL_ALWAYS, 0, 0xFF); // still counted, so that other water stays off it
     for (; next < order.size() && order[next].first <= d2; ++next) {
         const size_t k = (size_t)order[next].second;
         const ::Mesh& mesh = isWindow ? gScreen.tiles[k].gpu.mesh : gMesh;
@@ -1955,6 +1971,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
+    if (byDepth) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // as BeginWaterStencil has it
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
 

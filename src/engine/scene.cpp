@@ -1585,9 +1585,9 @@ void Scene::drawScene(int gamestate) {
         }
         GpuTimer_Mark("water");
         if (onDraw3D) onDraw3D();
+        SceneTarget_HoldCoverage(false); // (#6033) held from the S0 trial's fall sheets on
         // (#2581 PR 2) alpha = translucent coverage, for the composite's AO. A/B: RAYLIBGAME_TRANSLUCENT_COVERAGE=0.
-        static const bool coverage = [] { const char* e = getenv("RAYLIBGAME_TRANSLUCENT_COVERAGE"); return !(e && e[0]) || EnvFlag("RAYLIBGAME_TRANSLUCENT_COVERAGE"); }();
-        if (coverage && Translucent_Pending() > 0) SceneTarget_ClearCoverage();
+        if (Translucent_Pending() > 0) SceneTarget_ClearCoverage();
         Translucent_Flush(); // (#2581) glass and other translucent items, far to near, over everything opaque and the water
         GpuTimer_Mark("translucent");
         if (SplatRender_Enabled()) { // (#3834) off by default: nothing below runs, no GL call, no allocation
