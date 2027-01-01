@@ -1930,8 +1930,10 @@ void Site::swapIn(Built b) {
                     // under the floor is counted; the total may have changed since the build chose it
                     int64_t deep = std::clamp<int64_t>(h->bedUm(i, j) - trueUm[q], 0, um);
                     deep = std::max(deep, um - cfg.capUm);
-                    // (#6562) what the column has no room for, over its lid neither, goes to the water round it
-                    if (const int64_t more = um - h->openRoomUm(i, j) - deep; more > 0) {
+                    // (#6562) what the column has no room for, over its lid neither, goes to the water round it. (#6588) Over
+                    // a lid only up to the surface it had without the rock; stored water may stand there already: to the cap
+                    const int64_t surface = seen ? h->bedUm(i, j) + cfg.capUm : trueUm[q] + um;
+                    if (const int64_t more = um - h->openRoomUm(i, j, surface) - deep; more > 0) {
                         off.try_emplace(q, 0, trueUm[q] + um).first->second.first += more;
                         um -= more;
                     }

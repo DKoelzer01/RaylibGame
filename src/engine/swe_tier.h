@@ -649,9 +649,9 @@ public:
     // again and its shared part copied. Columns not in keep hold what setDepthUm gave them before. No source is carried.
     // The water is counted as edits here, o's ledger stays with o; returns the um taken. o is then only fit to be deleted.
     std::vector<uint8_t> carryColumns(const Hybrid& o, int x0, int y0) const;
-    // (#6562) What column (i, j)'s open cells over its bed hold, those over its lid too. setStackedUm: setDepthUm for a column
+    // (#6562) What column (i, j)'s open cells over its bed hold, those over its lid too, up to surfaceUm (#6588). setStackedUm: setDepthUm for a column
     // whose water may stand over its lid as well: the box that takes it in puts there what the run under the lid cannot hold.
-    int64_t openRoomUm(int i, int j) const;
+    int64_t openRoomUm(int i, int j, int64_t surfaceUm) const;
     void setStackedUm(int i, int j, int32_t depthUm);
     int64_t carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     // Work done ahead, off the main thread: cutBoxes lists o's boxes that a window (nx x ny columns at x0, y0) would have to
