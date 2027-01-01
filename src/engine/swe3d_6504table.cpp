@@ -453,6 +453,7 @@ RiverOut River(bool grp, int depthM, bool deck, JobSystem* js) {
         o.up += up; o.near += nr; o.box += f * 1e-6 / (deck ? 42.0 + 18 : 60.0);
     });
     o.v /= n; o.up /= n; o.near /= n; o.box /= n;
+    std::printf("[ G ] river %d m%s %s: hash %016llx\n", depthM, deck ? " under a deck" : "", SideName(grp), (unsigned long long)r.hash);
     std::printf("[ G ] river %d m%s %s: mean speed in the box 55-60 s %.4f m/s (%.3f..%.3f), 2D level 17 m upstream %.4f, beside the box %.4f, water over the bed in the box %.4f m | splash %.3f | over cap %.1f um in %d ticks | energy worst %+.4f, %d ticks | mass %lld | ms median %.3f\n",
                 depthM, deck ? " under a deck" : "", SideName(grp), o.v, vLo, vHi, o.up, o.near, o.box, std::max(r.first5, r.after5), r.over, r.overTicks, r.eWorst, r.eTicks, (long long)r.mass, r.med());
     std::printf("[ G ] river %d m%s %s: rejected %lld, unconverged %lld, 2D unit discharge at column 45 %.4f m2/s, depth there %.4f\n", depthM, deck ? " under a deck" : "", SideName(grp), (long long)r.rej, (long long)r.unc, sc.g->faceVelE9(0, 45, 3) * 1e-9 * sc.g->depthUm(45, 3) * 1e-6, sc.g->depthUm(45, 3) * 1e-6);
