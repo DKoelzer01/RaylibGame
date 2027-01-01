@@ -1,6 +1,6 @@
 # Plan A3: rock overhangs only where hard rock lies over soft rock at the river (#2516)
 
-Design page. **The rule is built in the prototype and not yet run on the sites.** Sections 7 to 9 are counts from stored fields and the 12-31 state; section 10 is the lines as fixed before the run, and goes over the tables of sections 2, 4 and 5. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
+Design page. **The rule is built in the prototype and was run once on the three sites, 01-01 (section 11): the gorge keeps its three overhangs and the firm lines are met; stripes, the step at the edge and jumps along the river are missed.** Sections 7 to 9 are counts from stored fields and the 12-31 state; section 10 is the lines as fixed before the run and goes over the tables of sections 2, 4 and 5. It follows `terrain-a3-rock.md` ("the old page"), whose 3D run of 12-31 (9c8acf02d) it reads.
 
 **The user's answer (A):** keep the rule, but only where hard rock lies over soft rock at the river. Banks of soft rock alone stay as the bake makes them. Small or missing overhangs at bends and chutes are accepted.
 
@@ -215,10 +215,56 @@ The Planner's decisions: the rule opens up to flood + 1 m, the fade is 10 m, one
 
 **Views:** the cameras are chosen on the 12-31 state, built again, so each view is the same as then. Green and bare rock are painted with the loss averaged over 2 m (section 4).
 
+## 11. The run
+**Run once, 01-01, at 033856a2b, seed 42, flood + 1 m, 10 m fade.** 21 parts (three sites x seven), all ended without an error, none rerun, longest 540 s. Every part of a site gave the same brick hash: gorge 15d991489bbd68f4, bend 216e5da5aa0c4a61, chute 350444c6516d15ff. The cameras come from the 12-31 state, whose three hashes came out as then.
+
+### Missed
+| Line | Gorge | Bend | Chute |
+|---|---|---|---|
+| Stripes (0.03 m), stretches of 10 m over: left; right | **7 of 7; 11 of 12** (most 0.20 m) | closed; **11 of 11** (most 0.13 m) | **1 of 1** (0.039 m); nothing to read |
+| Step at the edge (0.25 m), most | **0.50 m**, 49 of 1093 sides over | **1.02 m**, 192 of 1800 | 0.25 m: met |
+| left out as walls and roof lips | 10 % of the edge | 8 % | 7 % |
+| Jump along the river (0 places over 2 m): left; right | **6; 2** (most 7.0 m) | 0; **9** (most 30.7 m) | 0; 0: met |
+| Upright water edge, not worse than before | **4.5 m** against 2.0 m | 1.5 against 1.5 m: met | **21.0 m** against 20.0 m |
+| Time, 20 s per km, **loaded machine (load about 70)** | **23.7** | 14.4 | **30.2** |
+
+- Upright water edge: the "before" that counts is the untouched ground with the one level. With the file's water it was 17.5, 98.0 and 96.5 m, so all three sites are far better than today; the cut itself adds 2.5 m in the gorge and 1 m in the chute.
+- Jumps: on 12-31 they were 13; 9, 4; 15 and 5; 0. The bend's 30.7 m is probably a hump that is gone, so that the next rock is another bank [I]. The chute's hard end is gone.
+- Time: median of three, one thread. A quiet figure was not possible. The line asks for a quiet machine, so this neither passes nor fails it.
+
+### Met
+| Line | Gorge | Bend | Chute |
+|---|---|---|---|
+| Closed bank = no cut (closed metres, left; right) | 0 samples lost (34; 0) | 0 (141; 24) | 0 (63; 66) |
+| Rock under the water (0.10 m) | 0.00 m | 0.00 m | 0.00 m |
+| Room for the flow (0.98 to 1.02) | 1.00 everywhere | 1.00 | 1.00 |
+| Water on the worn floor (0 m2) | 0 (12-31: 545) | 0 (300) | 0 (30) |
+| Gorge: 3 or more overhangs, both banks | **3: left 1, right 2** | - | - |
+| Steps between wet neighbours, not worse than before | 0 | 0 | 0 |
+| Level never rises | 0 | 0 | 0 |
+| Floating pieces; one hardness; same bytes over threads and tilings; 1.5 MB per km; 500 MB peak | met; 384 MB | met; 270 MB | met; 488 MB |
+
+- **The gorge's three roofs:** left 50-97: 4.0 m deep, 34 m long where 2 m deep, 2.3 m clear. Right 0-23: 3.5 m, 20 m, 3.0 m clear. Right 87-119: 3.0 m, 16 m, 1.3 m clear. Exactly the three asked, as on 12-31: one fewer and the line is missed.
+- **Bend and chute, no limit:** bend right 11-20, 3.0 m deep, 6 m long where 2 m deep, 3.0 m clear. Chute: none with 2 m clear.
+
+### What the met lines do not show
+- **Rock under the water is met for the one level only.** Where the file's own level stands higher than that, rock under the file's water did go: up to 1.20, 0.62 and 1.07 m. That water is no longer drawn.
+- **The water lines are met because the water is now made from one level**, not because of the rock.
+- **Room for the flow compares before and after at the same level.** It can't see that the level itself is wrong. In the chute the drawn water carries about 79 times the river's flow (27 to 469), the same before and after: #6809.
+- **Loose flecks (line dropped beforehand):** before and after, painted by the ground itself: gorge 7.0 and 2.7, bend 2.7 and 1.6, **chute 3.3 and 16.1** per 10 m. So the reworded line would have been met twice and **missed at the chute**, where the pictures show the fault plainly. Dropping it hid nothing here, but it was less blind than the 12-31 state made it look.
+
+### What the pictures show
+- **Gorge: the best so far.** Deep dark roofs on both banks over a dry bench, no film of water, no flat combs. Wrong in them: even ribs run up and along the sandstone (side-right worst); the left roof's lower edge still goes down in even stairs; the roof ends abruptly at metre 48, beside the closed 16 m; the upper edge of bare rock is still toothed; a thin broken green line runs along the water.
+- **Bend, left bank: untouched and green.** The ribbed shale wall is gone.
+- **Bend, right bank:** one cave-like roof with a small square tooth of sandstone at its edge. To its left and right a bare shale bank with fine even ribs, little overhang. The cave's side wall is one sharp step.
+- **Chute:** a small dark hole 8 m wide at the foot, with no roof to speak of. **Green flecks in rows over a strip of the sandstone above it, all the way up the slope:** wear far too thin to see changes the paint there.
+- **Chute, water:** the one level fills the channel from bank to bank, metres deep in the cut pictures. It reads as a calm lake on a slope, not as a chute. Before, it was broken tiles of thin water. Neither is right.
+- No floating pieces, no see-through holes in any view.
+
 ## Order of work
 1. Done 01-01: the new lines on the 12-31 state (section 8), the open places and gaps (section 7), the level count (section 9).
 2. Done 01-01: the Planner's word on the upper limit (flood + 1 m), the changes above in the prototype, the lines repaired (section 10).
-3. **One** run of the three sites with the same views. Then stop.
+3. Done 01-01: the **one** run of the three sites (section 11). Stopped; next is the Planner's word.
 4. The bumps in the bed (section 9).
 
 ## Open
