@@ -34,6 +34,12 @@ potion_drink 0.5
 machine_stall 0.6
 machine_done 0.45
 machine_click 0.5
+soundscape_underwater 0.15
+soundscape_snow_hush 0.5
+soundscape_rain 0.8
+soundscape_leaf_split 0.6
+soundscape_wind_base 0.15
+soundscape_wind 0.6
 machine_work 0.8
 machine_idle 0.2
 machine_line 0.35
