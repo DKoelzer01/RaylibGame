@@ -154,6 +154,27 @@ void CreatureSounds_Update(float dt) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1246): voices, names, priorities, pitch, danger ----
 #include "unit_helpers.h"
+#include <fstream>
+
+TEST(CreatureSounds, CreatureLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("creature_danger_telegraph"), 1.0f);
+    EXPECT_FLOAT_EQ(find("creature_danger_hurt"), 0.8f);
+    EXPECT_FLOAT_EQ(find("creature_danger_alert"), 0.6f);
+    EXPECT_FLOAT_EQ(find("creature_idle"), 0.5f);
+    EXPECT_FLOAT_EQ(find("creature_alert"), 0.8f);
+    EXPECT_FLOAT_EQ(find("creature_telegraph"), 1.0f);
+    EXPECT_FLOAT_EQ(find("creature_hurt"), 0.8f);
+    EXPECT_FLOAT_EQ(find("creature_death"), 0.9f);
+}
 
 TEST(CreatureSounds, NamesVoicesAndPriorities) {
     EXPECT_STREQ(CreatureSound_Voice("lurker"), "lurker");
