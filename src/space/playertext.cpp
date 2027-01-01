@@ -6,7 +6,11 @@ namespace {
 // Advance of one code point in font, scaled from the font's base size; -1 when the font lacks it or font is null.
 int GlyphAdvance(const Font* font, int codepoint, int fontSize) {
     if (!font || fontSize <= 0) return -1;
-    const int idx = GetGlyphIndex(*font, codepoint);
+    // Linear scan by value: GetGlyphIndex binary-searches glyphs sorted by code point, which hand-built
+    // (and not necessarily sorted) glyph tables would violate.
+    int idx = -1;
+    for (int i = 0; i < font->glyphCount; ++i)
+        if (font->glyphs && font->glyphs[i].value == codepoint) { idx = i; break; }
     if (idx < 0 || idx >= font->glyphCount || !font->glyphs) return -1;
     const int adv = (int)((float)font->glyphs[idx].advanceX * (float)fontSize / (float)font->baseSize);
     return adv > 0 ? adv : 1;
@@ -93,3 +97,56 @@ std::vector<std::string> Wrap(const char* text, int maxWidth, int fontSize, cons
     return lines;
 }
 }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include "unit_helpers.h"
+namespace {
+Font MakeFont(std::initializer_list<std::pair<int, int>> glyphs, std::vector<GlyphInfo>& store) {
+    store.clear();
+    for (auto [value, adv] : glyphs) { GlyphInfo g{}; g.value = value; g.advanceX = adv; store.push_back(g); }
+    Font f{}; f.baseSize = 10; f.glyphCount = (int)store.size(); f.glyphs = store.data(); return f;
+}
+} // namespace
+TEST(PlayerText, MeasureEqualsLayoutAdvance) {
+    std::vector<GlyphInfo> pStore, fStore;
+    Font primary = MakeFont({ { 'A', 10 }, { 'B', 10 }, { ' ', 5 } }, pStore);
+    Font fallback = MakeFont({ { 0x0416, 10 }, { 0x03B1, 10 } }, fStore);
+    const char* line = "A\xD0\x96\xCE\xB1 B"; // A, Zhe, alpha, space, B
+    const auto cells = PlayerText::Layout(line, 10, &primary, &fallback);
+    ASSERT_EQ(cells.size(), 5u);
+    EXPECT_EQ(cells[0].font, 0); EXPECT_EQ(cells[1].font, 1); EXPECT_EQ(cells[2].font, 1);
+    int sum = 0; for (const auto& c : cells) sum += c.advance;
+    EXPECT_EQ(PlayerText::Measure(line, 10, &primary, &fallback), sum);
+    EXPECT_EQ(sum, 45);
+    EXPECT_EQ(cells[4].x, 35);
+}
+TEST(PlayerText, TruncateCutsLongCyrillicInsideBox) {
+    std::vector<GlyphInfo> pStore, fStore;
+    Font primary = MakeFont({ { 'A', 10 } }, pStore);
+    Font fallback = MakeFont({ { 0x0416, 10 } }, fStore);
+    std::string name;
+    for (int i = 0; i < 8; ++i) name += "\xD0\x96"; // 8 Zhe, 80 px at fontSize 10
+    const std::string cut = PlayerText::Truncate(name.c_str(), 35, 10, &primary, &fallback);
+    EXPECT_EQ(cut.size(), 6u); // 3 whole letters (30 px), never a split UTF-8 sequence
+    EXPECT_LE(PlayerText::Measure(cut.c_str(), 10, &primary, &fallback), 35);
+}
+TEST(PlayerText, BadUtf8NeitherCrashesNorHangs) {
+    std::vector<GlyphInfo> pStore, fStore;
+    Font primary = MakeFont({ { 'A', 10 } }, pStore);
+    Font fallback = MakeFont({}, fStore);
+    const auto cells = PlayerText::Layout("\xFF" "A" "\xC3", 10, &primary, &fallback); // bad byte, A, truncated lead
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_EQ(cells[0].codepoint, -1); EXPECT_EQ(cells[0].font, -1);
+    EXPECT_EQ(cells[1].codepoint, 'A'); EXPECT_EQ(cells[1].font, 0);
+    EXPECT_EQ(cells[2].codepoint, -1);
+    EXPECT_EQ(PlayerText::Measure("\xFF" "A" "\xC3", 10, &primary, &fallback), 6 + 10 + 6);
+}
+TEST(PlayerText, WrapUsesSameMeasure) {
+    std::vector<GlyphInfo> pStore, fStore;
+    Font primary = MakeFont({ { 'A', 10 }, { 'B', 10 }, { ' ', 5 } }, pStore);
+    Font fallback = MakeFont({}, fStore);
+    const auto lines = PlayerText::Wrap("AA BB", 35, 10, &primary, &fallback); // "AA BB" is 45 px
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0], "AA"); EXPECT_EQ(lines[1], "BB");
+}
+#endif
