@@ -5198,6 +5198,23 @@ TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
     }
 }
 
+TEST(S0Sites, ReviewDiagSeaMouthSettle) {
+    for (const int settle : { 0, 72000 }) {
+        Config c = Small();
+        c.seaUm = 4500000;
+        c.settleMaxTicks = settle;
+        Site s(c, std::make_shared<FnSource>(SeaRiver(100, 512, 100)));
+        s.update(100, 100);
+        for (int t = 0; t <= 4800; ++t) {
+            if (t % 960 == 0)
+                std::printf("diag settle %d t %d: rate %lld sea(70,70) %lld sea(98,100) %lld river(101,100) %lld river(120,100) %lld seaSunk %lld\n", settle, t,
+                            (long long)s.sourceRateMm3s(), (long long)s.waterUm(70, 70), (long long)s.waterUm(98, 100), (long long)s.waterUm(101, 100),
+                            (long long)s.waterUm(120, 100), (long long)s.ledger().seaSunk);
+            s.tick();
+        }
+    }
+}
+
 TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
     Site s(Small(), std::make_shared<FnSource>(River(100, 512))); // enters the window and ends inside it
     s.update(100, 100);
