@@ -29,6 +29,9 @@ public:
 
     float ground(Vector3 dir, float radius) const;          // m over sea level
     float solid(Vector3 p, float radius) const;             // m inside the ground (< 0: air), with cavities and the passage
+    // solid() for a whole S^3 block (x fastest, origin + i * stride), the same bits; above radius + top + 4 the value is
+    // radius + top - d, as the field's.
+    void solidBlock(Vector3 origin, float stride, int S, float radius, float top, float* out) const;
     bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
     bool waterNear(Vector3 dir, float radius, float extent) const;
     int rock(Vector3 dir, float radius, float z) const;     // game RockType at height z
@@ -51,6 +54,7 @@ private:
         std::vector<int8_t> massive;
     };
     float heightAt(double x, double y) const;
+    float cut(double x, double y, float z, float v) const; // the cavities and the passage's bricks, into v
     void bricksAt(double x, double y, double z, float& air, float& solid) const; // m, > 0 inside
     float heightIn(const Grid& g, double x, double y) const;
     const Grid& finest(double x, double y) const;
