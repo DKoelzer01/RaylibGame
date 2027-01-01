@@ -10,7 +10,7 @@
 #include <string>
 
 namespace {
-struct State { bool found = false; Vector3 land{}, sea{}, up{}; } S;
+struct State { bool found = false; Vector3 sea{}, up{}; } S;
 }
 
 SCENARIO("water/ssr-views") {
@@ -35,7 +35,6 @@ SCENARIO("water/ssr-views") {
                     best = d; S.found = true;
                     S.up = prev;
                     const Vector3 out = Vector3Normalize(Vector3Subtract(dd, prev));
-                    S.land = Vector3Scale(Vector3Normalize(Vector3Subtract(Vector3Scale(prev, R), Vector3Scale(out, 8.0f * R / R))), 1.0f);
                     S.sea = dd;
                     break;
                 }
