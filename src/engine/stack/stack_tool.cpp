@@ -3648,18 +3648,19 @@ struct PondFillFixture {
     int n;
     std::vector<int32_t> h, water;
     std::vector<uint8_t> pondWater, riverWater;
-    std::vector<int32_t> pondGroup;
+    std::vector<int32_t> pondGroup, pondLevel;
     PondFillFixture(int n_) : n(n_), h((size_t)n_ * n_, 2500), water((size_t)n_ * n_, bakedfile::kNoLevel),
-        pondWater((size_t)n_ * n_, 0), riverWater((size_t)n_ * n_, 0), pondGroup((size_t)n_ * n_, -1) {}
+        pondWater((size_t)n_ * n_, 0), riverWater((size_t)n_ * n_, 0), pondGroup((size_t)n_ * n_, -1),
+        pondLevel((size_t)n_ * n_, bakedfile::kNoLevel) {}
     size_t at(int i, int j) const { return (size_t)j * (size_t)n + (size_t)i; }
     void pond(int i, int j, int32_t gid, int32_t ground, int32_t level) {
-        pondWater[at(i, j)] = 1; pondGroup[at(i, j)] = gid; h[at(i, j)] = ground; water[at(i, j)] = level;
+        pondWater[at(i, j)] = 1; pondGroup[at(i, j)] = gid; h[at(i, j)] = ground; water[at(i, j)] = level; pondLevel[at(i, j)] = level;
     }
     void river(int i, int j, int32_t ground, int32_t level) {
         riverWater[at(i, j)] = 1; h[at(i, j)] = ground; water[at(i, j)] = level;
     }
     void ground(int i, int j, int32_t ground) { h[at(i, j)] = ground; }
-    std::vector<int32_t> fill() const { return PondFillPerNode(h, water, pondWater, pondGroup, riverWater, n, 0); }
+    std::vector<int32_t> fill() const { return PondFillPerNode(h, water, pondWater, pondGroup, pondLevel, riverWater, n, 0); }
 };
 
 TEST(Stack, PondFillSlope) {

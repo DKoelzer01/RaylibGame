@@ -46,7 +46,7 @@ struct OutGrid {
 // (except rivers wholly ringed by one pond group, which have no outlet).
 inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const std::vector<int32_t>& water,
     const std::vector<uint8_t>& pondWater, const std::vector<int32_t>& pondGroup,
-    const std::vector<uint8_t>& riverWater, int n, int marginSteps) {
+    const std::vector<int32_t>& pondLevel, const std::vector<uint8_t>& riverWater, int n, int marginSteps) {
     std::vector<int32_t> out;
     if (n <= 0 || (int)h.size() < n * n) return out;
     const size_t N = (size_t)n * n;
@@ -134,8 +134,8 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
                     const size_t m = at(ni, nj);
                     int32_t cand = std::max(v, h[m]);
                     if (m < pondWater.size() && pondWater[m] && m < pondGroup.size() && pondGroup[m] == gid
-                        && m < water.size() && water[m] != bakedfile::kNoLevel)
-                        cand = std::min(cand, water[m]);
+                        && m < pondLevel.size() && pondLevel[m] != bakedfile::kNoLevel)
+                        cand = std::min(cand, pondLevel[m]);
                     if (cand < fill[atL(ni, nj)]) { fill[atL(ni, nj)] = cand; heap.push({ cand, m }); }
                 }
         }
@@ -249,7 +249,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                     || (q >= 0 && (Moved().level[q] != INT32_MIN || Moved().stream[q] != INT32_MIN));
                 riverWater[k] = isRiver ? 1 : 0;
             }
-        const std::vector<int32_t> fill = PondFillPerNode(o.h, o.water, pondWater, pondGroup, riverWater, n, std::max(1, (int)(200 / cell)));
+        const std::vector<int32_t> fill = PondFillPerNode(o.h, o.water, pondWater, pondGroup, pondLevelAt, riverWater, n, std::max(1, (int)(200 / cell)));
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
                 const size_t k = (size_t)j * n + i;
