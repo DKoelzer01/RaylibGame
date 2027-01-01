@@ -128,12 +128,16 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
 
         const int bedSlot = sc.duty == Duty::Sleep ? BedSlotFor(s) : -1; // Sleep only: rank among this body's settlers, so beds are distinct and stable
         const Vector3 goal = Schedule_Goal(sc.duty, goals, from, bedSlot);
-        const bool arrived = sc.duty != Duty::Idle && Vector3Distance(from, goal) < 1.0f;
+        // Arrival is along the ground (tangent plane), as route following: A* routes end within 1.5 m horizontal of
+        // the goal, so a 3D 1.0 m test would strand a settler ~1.2 m away with no path. Covers beds and the bench alike.
+        const Vector3 dGoal = Vector3Subtract(goal, from);
+        const Vector3 alongGoal = Vector3Subtract(dGoal, Vector3Scale(up, Vector3DotProduct(dGoal, up)));
+        const bool arrived = sc.duty != Duty::Idle && Vector3Length(alongGoal) < 1.5f;
 
         // A search its owner no longer needs, or lost (Animals_Reset), is given up, or no other settler could ever plan.
         if (sc.planning && (arrived || sc.duty == Duty::Idle || !Animals_PathHeldBy(body, -1 - (int)i))) ReleasePlanner();
 
-        // Arrive: duty != Idle and within 1.0 m of goal
+        // Arrive: duty != Idle and within 1.5 m along the ground of goal
         if (arrived) {
             sc.walking = false;
             sc.path.clear();
@@ -197,6 +201,15 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
             } else {
                 sc.walking = false;
             }
+        }
+
+        // A step can cross into the arrival radius: stop on that same tick, not the next.
+        if (!arrived && sc.duty != Duty::Idle && sc.walking) {
+            const Vector3 now = s.pos.toFloat();
+            const Vector3 upNow = Vector3Normalize(now);
+            const Vector3 dNow = Vector3Subtract(goal, now);
+            const Vector3 alongNow = Vector3Subtract(dNow, Vector3Scale(upNow, Vector3DotProduct(dNow, upNow)));
+            if (Vector3Length(alongNow) < 1.5f) { sc.walking = false; sc.path.clear(); }
         }
 
         // Idle: no A*, wander
@@ -380,6 +393,37 @@ TEST(SettlerSched, SettlerWalksToBedGoalOnSandboxPlanet) {
     EXPECT_TRUE(reached);
     EXPECT_LT(t, 60.0);
     EXPECT_GT(Animals_PathPlanCount(), plansBefore); // the route came from the A* search
+}
+
+TEST(SettlerSched, SettlerArrivesAtRealBedPartOnPlot) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto field = std::make_shared<PlanetField>(11u, 60.0f, false);
+    field->setSandbox();
+    Planetoid* body = new Planetoid("schedarrive", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 11u, 60.0f);
+    body->field = field;
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->found({ 0.0f, 110.0f, 0.0f });
+    ASSERT_GE(plot->place(Part{ PartType::Bed, { 8, 0, 0 }, 0, 0 }), 0);
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    Settlers().clear(); SettlerSched_All().clear(); Settler s; s.netId = 7; s.body = "schedarrive"; s.pos = DVec3{0.0, 110.0, 0.0}; Settlers().push_back(s);
+    const Vector3 bed = Settler_GoalsFor(*body).bed.at(0);
+    const double before = WorldTime();
+    SetWorldTime(1200.0); // midnight: Sleep
+    bool reached = false;
+    for (int k = 0; k < 3600; ++k) {
+        Settlers_HostTick(world, 1.0f / 60.0f);
+        const Vector3 from = Settlers()[0].pos.toFloat();
+        const Vector3 up = Vector3Normalize(from);
+        const Vector3 d = Vector3Subtract(bed, from);
+        const float along = Vector3Length(Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up))));
+        if (SettlerSched_For(7).duty == Duty::Sleep && along < 1.5f) { reached = true; break; }
+    }
+    EXPECT_TRUE(reached);
+    EXPECT_EQ(SettlerSched_For(7).duty, Duty::Sleep);
+    EXPECT_FALSE(SettlerSched_For(7).walking);
+    SetWorldTime(before);
+    Settlers().clear(); SettlerSched_All().clear(); world.objects.clear();
 }
 
 TEST(SettlerSched, IdleSettlerWandersWithoutAPath) {
