@@ -580,7 +580,7 @@ inline KarstResult KarstFromResult(const Result& r, const Box& box, double* seco
     return k;
 }
 
-inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, double seconds) {
+inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, double seconds, bool ice = false, bool under = false, bool weather = false, bool creek = false) {
     const size_t nodes = (size_t)g.w * g.d;
     const int solublePermille = nodes ? (int)(k.solubleNodes * 1000 / nodes) : 0;
     const double passageKm = k.passageMm / 1e6; // mm -> km
@@ -594,6 +594,7 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
     }
     const size_t bytes = g.h.size() * sizeof(int32_t) + g.area.size() * sizeof(int32_t) + g.lake.size() * sizeof(int32_t)
         + g.col.size() * sizeof(Column);
+    printf("karst: layers ice=%d under=%d weather=%d creek=%d\n", ice ? 1 : 0, under ? 1 : 0, weather ? 1 : 0, creek ? 1 : 0);
     printf("karst: seed %llu\n", (unsigned long long)seed);
     size_t outletsWithFlow = 0;
     for (int o : k.outlets) if (o >= 0 && (size_t)o < k.flow.size() && k.flow[o] > 0) ++outletsWithFlow;
@@ -639,7 +640,17 @@ inline void KarstPrint(const KarstResult& k, const KarstGrid& g, uint64_t seed, 
         const double straight = std::hypot((double)(k.entries[i] % (int)g.w - outlet % (int)g.w), (double)(k.entries[i] / (int)g.w - outlet / (int)g.w)) * g.cell;
         if (straight > 0) { const double ratio = (double)pathM / straight; largestRatio = std::max(largestRatio, ratio); if (ratio > 4.0) ++windingOver4; }
     }
-    printf("karst: passages over 4x straight line %d, largest ratio %.2f\n", windingOver4, largestRatio); // parents have strictly lower cost, so a parent chain cannot cycle
+    int cyclicChains = 0;
+    for (size_t i = 0; i < k.entries.size(); ++i) {
+        if (i >= k.entryNode.size() || k.entryNode[i] < 0) continue;
+        std::vector<char> seen(k.nodes.size(), 0);
+        for (int nd_ = k.entryNode[i]; nd_ >= 0 && nd_ < (int)k.nodes.size() && k.nodes[(size_t)nd_].parent >= 0; nd_ = k.nodes[(size_t)nd_].parent) {
+            if (seen[(size_t)nd_]) { ++cyclicChains; break; }
+            seen[(size_t)nd_] = 1;
+        }
+    }
+    printf("karst: passages over 4x straight line %d, largest ratio %.2f\n", windingOver4, largestRatio);
+    printf("karst: cyclic chains %d\n", cyclicChains);
     { // Three longest relative detours: entry, outlet, straight line, passage, and whether rule A refused an outlet for the entry's body.
         struct Top { double ratio; int e, outlet; double straight, pathM; };
         std::vector<Top> tops;
@@ -753,7 +764,7 @@ inline void KarstDump(const Result& r, const KarstGrid& g, const KarstResult& k,
     fclose(f);
 }
 
-inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const std::string& dir) {
+inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const std::string& dir, bool ice = false, bool under = false, bool weather = false, bool creek = false) {
     auto has = [&](const char* name) {
         return r.fields.count(std::string("rivers25.") + name) || r.newest.count(name) || r.fields.count(name);
     };
@@ -763,7 +774,7 @@ inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const st
     const auto t0 = std::chrono::steady_clock::now();
     const KarstResult k = BuildKarst(g);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    KarstPrint(k, g, seed, seconds);
+    KarstPrint(k, g, seed, seconds, ice, under, weather, creek);
     if (const char* d = getenv("KARST_DUMP")) KarstDump(r, g, k, d);
     if (!dir.empty()) KarstMap(r, box, g, k, dir + "/karst.png");
 }
