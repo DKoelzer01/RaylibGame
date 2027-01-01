@@ -102,8 +102,7 @@ elseif(RAYLIBGAME_HEADLESS)
     # is compiled inside src/platform/rcore_headless.c, which adds the platform backend.
     FetchContent_Declare(raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
-        GIT_TAG 5.5
-        GIT_SHALLOW TRUE
+        GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8
         SOURCE_SUBDIR no-cmake-build)
     FetchContent_MakeAvailable(raylib)
     set(RL_SRC "${raylib_SOURCE_DIR}/src")
@@ -122,8 +121,7 @@ else()
     set(OPENGL_VERSION "4.3" CACHE STRING "" FORCE)
     FetchContent_Declare(raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
-        GIT_TAG 5.5
-        GIT_SHALLOW TRUE)
+        GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8)
     FetchContent_MakeAvailable(raylib)
 endif()
 
@@ -149,8 +147,7 @@ if(ENABLE_TRACY)
     set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
     FetchContent_Declare(tracy
         GIT_REPOSITORY https://github.com/wolfpld/tracy.git
-        GIT_TAG v0.11.1
-        GIT_SHALLOW TRUE)
+        GIT_TAG 5d542dc09f3d9378d005092a4ad446bd405f819a)
     FetchContent_MakeAvailable(tracy)
 endif()
 
@@ -341,8 +338,7 @@ if(RAYLIBGAME_UNIT_TESTS)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_Declare(googletest
         GIT_REPOSITORY https://github.com/google/googletest.git
-        GIT_TAG v1.15.2
-        GIT_SHALLOW TRUE)
+        GIT_TAG b514bdc898e2951020cbdca1304b75f5950d1f59)
     FetchContent_MakeAvailable(googletest)
 
     file(GLOB_RECURSE UNIT_SCAN CONFIGURE_DEPENDS src/engine/*.cpp src/space/*.cpp)

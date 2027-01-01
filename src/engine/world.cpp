@@ -71,6 +71,73 @@ WorldGenSettings worldGen;
 std::function<void(FILE*)> saveExtrasHook;
 std::function<void(FILE*)> loadExtrasHook;
 std::function<void()> loadDoneHook;
+static long gArrivalFrame = 0; // (#6170 step 0) worldUpdate calls so far
+struct ArrivalMember { uint64_t body; NodeKey key; uint32_t version; };
+static std::vector<ArrivalMember> gLastEditMembers, gWatch; // (#6170 step 0) last request set / pending watch
+static EditArrivalStats gWatchStats; // (#6170 step 0)
+double World_ArrivalNowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+long World_ArrivalFrame() { return gArrivalFrame; }
+static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, bool anyVersion) {
+    for (size_t i = 0; i < gWatch.size(); ++i) if (gWatch[i].body == body && gWatch[i].key == key && (anyVersion || version >= gWatch[i].version)) {
+        const double ms = World_ArrivalNowMs();
+        if (gWatchStats.arrived == 0) { gWatchStats.firstMs = ms; gWatchStats.firstFrame = gArrivalFrame; }
+        gWatchStats.lastMs = ms; gWatchStats.lastFrame = gArrivalFrame;
+        ++gWatchStats.arrived; gWatch.erase(gWatch.begin() + (std::ptrdiff_t)i);
+        gWatchStats.complete = gWatch.empty() && gWatchStats.members > 0; return;
+    }
+}
+// (#6170 step 1) Edit-batch bookkeeping, record only: which nodes' rebuilds belong together. No effect on uploads or swaps.
+// A node is a member of at most one batch. A batch ends when every member has arrived or was freed.
+struct EditBatchMember { uint32_t version = 0; bool arrived = false; }; // version: the newest request; arrival is never undone
+struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, EditBatchMember> members; };
+static std::vector<EditBatchRec> gEditBatches;
+static std::vector<std::pair<uint64_t, NodeKey>> gDrainedBatchArrivals; // (batch id, node), for tests; the newest kMaxDrained
+static long gEditFrame = 0;
+static uint64_t gNextEditBatchId = 1;
+void World_AdvanceEditFrame() { ++gEditFrame; }
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body) {
+    std::vector<EditBatchInfo> out;
+    for (const auto& b : gEditBatches) {
+        if (b.body != body) continue;
+        EditBatchInfo info; info.id = b.id; info.frame = b.frame;
+        for (const auto& m : b.members) info.members.push_back(m.first);
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals() { return gDrainedBatchArrivals; }
+static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchArrivals.clear(); }
+static EditBatchRec* FindEditBatch(uint64_t body, const NodeKey& key) {
+    for (auto& b : gEditBatches) if (b.body == body && b.members.count(key)) return &b;
+    return nullptr;
+}
+template <class Pred> static void EraseEditBatchesIf(Pred pred) {
+    gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), pred), gEditBatches.end());
+}
+static void DropResolvedEditBatches() {
+    EraseEditBatchesIf([](const EditBatchRec& b) {
+        for (const auto& m : b.members) if (!m.second.arrived) return false;
+        return true;
+    });
+}
+static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
+    if (EditBatchRec* b = FindEditBatch(body, key)) { b->members.erase(key); DropResolvedEditBatches(); }
+}
+static void NoteEditBatchDrained(const ChunkMeshData& r) {
+    constexpr size_t kMaxDrained = 4096;
+    if (r.editBatchId != 0) {
+        if (gDrainedBatchArrivals.size() >= kMaxDrained) gDrainedBatchArrivals.erase(gDrainedBatchArrivals.begin(), gDrainedBatchArrivals.begin() + kMaxDrained / 2);
+        gDrainedBatchArrivals.push_back({ r.editBatchId, r.key });
+    }
+    // By node, not by the result's id: a merge renames the batch of nodes whose build is already on the way.
+    EditBatchRec* b = FindEditBatch(r.planetoidId, r.key);
+    if (!b) return;
+    EditBatchMember& m = b->members[r.key];
+    if (r.version >= m.version) { m.arrived = true; DropResolvedEditBatches(); }
+}
+static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); EraseEditBatchMember(body, key); }
+void World_WatchLastEdit() { gWatch = gLastEditMembers; gWatchStats = EditArrivalStats{}; gWatchStats.members = gWatch.size(); gWatchStats.complete = gWatch.empty(); }
+EditArrivalStats World_EditArrivalStats() { return gWatchStats; }
 static std::vector<std::function<void()>>& UnloadHooks() { static std::vector<std::function<void()>> h; return h; }
 void World_AddUnloadHook(std::function<void()> hook) { UnloadHooks().push_back(std::move(hook)); }
 LodSettings lodSettings;
@@ -1167,6 +1234,36 @@ static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
     return true;
 }
 
+// (#6170 step 1) One edit call's touched nodes, before they are requested (record only).
+static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, EditCause cause) {
+    // A player edit ends the batches of earlier frames that it touches.
+    if (cause == EditCause::Player)
+        EraseEditBatchesIf( [&](const EditBatchRec& b) {
+            if (b.body != body || b.frame >= gEditFrame) return false;
+            for (const NodeKey& k : touched) if (b.members.count(k)) return true;
+            return false;
+        });
+    // Held nodes of earlier frames stay where they are. This frame's batches that the call touches become one,
+    // with the call's unheld nodes; without such a batch the unheld nodes form their own, if two or more.
+    std::vector<NodeKey> unheld;
+    std::vector<uint64_t> sameFrame;
+    for (const NodeKey& k : touched) {
+        const EditBatchRec* b = FindEditBatch(body, k);
+        if (!b) unheld.push_back(k);
+        else if (b->frame == gEditFrame && std::find(sameFrame.begin(), sameFrame.end(), b->id) == sameFrame.end()) sameFrame.push_back(b->id);
+    }
+    if (sameFrame.empty()) {
+        if (unheld.size() < 2) return;
+        gEditBatches.push_back(EditBatchRec{ body, gNextEditBatchId++, gEditFrame, {} });
+        sameFrame.push_back(gEditBatches.back().id);
+    }
+    EditBatchRec joined{ body, sameFrame[0], gEditFrame, {} };
+    for (auto& b : gEditBatches)
+        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) joined.members.merge(b.members);
+    for (const NodeKey& k : unheld) joined.members[k] = {};
+    EraseEditBatchesIf( [&](const EditBatchRec& b) { return std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end(); });
+    gEditBatches.push_back(std::move(joined));
+}
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
@@ -1177,6 +1274,9 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         }
     }
     const uint32_t version = ++p.requestedVersion[key];
+    // (#6170) Any request of a held node (edit, remesh, water full build, streaming) keeps it in its batch.
+    uint64_t batchId = 0;
+    if (EditBatchRec* b = FindEditBatch(p.id, key)) { b->members[key].version = version; batchId = b->id; }
     if (p.nodes.find(key) == p.nodes.end()) {
         auto chunk = std::make_unique<Chunk>();
         chunk->key = key;
@@ -1199,7 +1299,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
     JobSystem::tagNext(JobTag::ChunkPrep);
-    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token] {
+    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token, batchId] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
         TraceMark(id, key, &NodeTrace::prep);
@@ -1207,6 +1307,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         data.planetoidId = id;
         data.key = key;
         data.version = version;
+        data.editBatchId = batchId;
         data.priority = priority;
         data.editRev = rev;
         const auto* pf = gpu ? dynamic_cast<const PlanetField*>(field.get()) : nullptr;
@@ -1806,6 +1907,7 @@ static void LodSweep(Planetoid& p, double now) {
         if (keep) { ++it; continue; }
         if (c->ready && !gStreamOld) { cached.push_back({ c->lastWanted, it->first }); cachedVerts += vertsOf(*c); ++it; continue; }
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
+        NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first);
         it = p.nodes.erase(it);
         ++frees;
@@ -1833,6 +1935,7 @@ static void LodSweep(Planetoid& p, double now) {
             auto it = p.nodes.find(cached[i].second);
             cachedVerts -= vertsOf(*it->second);
             arenaUsed -= vertsOf(*it->second);
+            NoteNodeFreed(p.id, it->first);
             p.requestedVersion.erase(it->first);
             p.nodes.erase(it);
             --cachedCount;
@@ -1894,6 +1997,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         if (p.lodDesiredSet.count(k) || p.lodDrawnSet.count(k) || p.lodKeepSet.count(k)) return true;
         if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
         if (frees >= kMaxFrees) return false;
+        NoteNodeFreed(p.id, k);
         p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
     };
     while (p.lodSweepBucket <= 7) {
@@ -1952,6 +2056,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
             p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; // no longer a candidate
         }
         p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
+        NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first); p.nodes.erase(it);
         ++p.lodSweepPos; ++frees; ++gEvicted;
     }
@@ -2478,6 +2583,7 @@ static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per bod
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
+    ++gArrivalFrame; // (#6170 step 0) arrival-watch frame clock
     GpuTimer_CpuMark("w-before");
     TerrainGpu_SetBackground(kBackgroundPriority, !gPreloadUrgent); // preload-ring blocks: gently, except during the spawn preload
     {   // (#1122) New GPU density batches by the frame time: both slots while frames are quick, one past 7 ms, one every other
@@ -2531,6 +2637,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
+        for (const ChunkMeshData& r : results) { NoteArrival(r.planetoidId, r.key, r.version, false); NoteEditBatchDrained(r); } // (#6170 step 0) drained = arrived
         for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
         results.clear();
     }
@@ -2867,6 +2974,8 @@ bool RaycastTerrain(Scene& world, Ray ray, float maxDistance, TerrainHit& hit) {
 void ApplyTerrainEdit(Planetoid& p, const TerrainEdit& edit, EditCause cause) { ApplyTerrainEdits(p, &edit, 1, cause); }
 
 uint64_t World_EditRevision(const Planetoid& p) { return p.editLog.revision(); }
+static size_t gLastEditTouchedNodes = 0; // (#6170) measurement only
+size_t World_LastEditTouchedNodes() { return gLastEditTouchedNodes; }
 
 DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
     DrawnOver d;
@@ -2882,7 +2991,7 @@ DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
 }
 
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
-static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause);
 
 // (#3343) One record in the body's edit log per resolved batch. Records only: nothing reads the log yet.
 static void NoteTerrainEdits(Planetoid& p, EditCause cause, const TerrainEdit* edits, size_t count,
@@ -2918,7 +3027,7 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, Edi
         for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
         NoteTerrainEdits(p, cause, edits, count, touchedChunks);
     }
-    AfterTerrainEdits(p, edits, count);
+    AfterTerrainEdits(p, edits, count, cause);
 }
 
 std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits, EditCause cause) {
@@ -2944,12 +3053,12 @@ bool PublishTerrainFold(Planetoid& p, TerrainFold& fold) {
     for (TerrainDeltas::Key k : fold.touched) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
     if (!fold.edits.empty()) {
         NoteTerrainEdits(p, fold.cause, fold.edits.data(), fold.edits.size(), fold.touched);
-        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size(), fold.cause);
     }
     return true;
 }
 
-static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause) {
     p.lodDirty = true;
 
     // Rebuild every existing node (any level) whose samples or normals the strokes reach. Nodes
@@ -2967,9 +3076,13 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         if (count == 1 && DistanceToBox(edits[0].center, nlo, nhi) > margin) continue;
         touched.push_back(k);
     }
+    gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
+    PlanEditBatch(p.id, touched, cause);
     { PROFILE_SCOPE("edits: remesh");
     for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
     }
+    gLastEditMembers.clear(); // (#6170 step 0) arrival-watch request set
+    for (const NodeKey& k : touched) if (auto v = p.requestedVersion.find(k); v != p.requestedVersion.end()) gLastEditMembers.push_back({ p.id, k, v->second });
     if (p.trees) { PROFILE_SCOPE("edits: trees"); // (#1791) one pass, each tile once: per stroke it was 24 ms for a site
         std::vector<Vector4> spheres(count);
         for (size_t i = 0; i < count; ++i) spheres[i] = { edits[i].center.x, edits[i].center.y, edits[i].center.z, edits[i].radius };
@@ -3301,6 +3414,7 @@ void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleM
 // #387: everything queued for the old world's streaming: the GPU density queue (its blocks stayed wanted and kept the old
 // world and its bake alive), finished results and the upload backlog (18k stayed pending at the menu after a quit).
 void World_ClearStreamingQueues() {
+    ClearEditBatches();
     TerrainGpu_ClearQueued();
     gBaseBlocks.clear();
     { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
@@ -3611,6 +3725,14 @@ uint64_t Region_Hash(const std::vector<uint8_t>& bytes) {
     uint64_t h = 14695981039346656037ull;
     for (uint8_t b : bytes) { h ^= b; h *= 1099511628211ull; }
     return h;
+}
+
+// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
+// sorted by region key (Regions_List sorts).
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas) {
+    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
+    for (const TerrainDeltas::Key r : Regions_List(deltas)) out.push_back({ r, Region_Hash(Region_Encode(deltas, r)) });
+    return out;
 }
 
 // Replace one region's chunks on a body with these RGN5 bytes (empty: clear it) and rebuild what shows it.
@@ -4434,6 +4556,46 @@ TEST(RegionSaves, AClearedRegionStaysClearedAfterSaveAndLoad) {
     SaveRegionsFor(cleared, dirty, allDirty, savedTo, 0, d);
     loaded = LoadRegionsFor(0, d, 1);
     EXPECT_TRUE(!loaded || loaded->chunks.empty()) << "the cleared edits came back from the old region file";
+    fs::remove_all(dir, ec);
+}
+
+// (#3699) The per-region terrain checksum survives a region save and reload: several edits
+// in two regions hash to the same sorted table after LoadRegionsFor.
+TEST(RegionSaves, TerrainRegionHashesSurvivesRegionSaveAndReload) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "raylibgame_unit_3699";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string d = dir.string();
+    auto first = std::make_shared<DeltaChunk>();
+    first->set(0, 120); first->set(65, -40); first->set(1024, 7);
+    auto second = std::make_shared<DeltaChunk>();
+    second->set(3, -200); second->set(100, 33); second->setMat(0, 3);
+    TerrainDeltas edited;
+    edited.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = first;
+    edited.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second; // a different region than KeyOf(0,0,0)
+    const auto before = TerrainRegionHashes(edited);
+    ASSERT_EQ(before.size(), 2u) << "one hash per edited region";
+    EXPECT_LT(before[0].first, before[1].first) << "sorted by region key";
+    EXPECT_NE(before[0].second, 0ull);
+    EXPECT_NE(before[1].second, 0ull);
+    EXPECT_NE(before[0].second, before[1].second) << "different regions, different hashes";
+    std::unordered_set<TerrainDeltas::Key> dirty;
+    bool allDirty = true;
+    std::string savedTo;
+    EXPECT_EQ(SaveRegionsFor(edited, dirty, allDirty, savedTo, 0, d), 2) << "both regions written";
+    const auto loaded = LoadRegionsFor(0, d, 0);
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(TerrainRegionHashes(*loaded), before) << "the per-region checksums survive the save and reload";
+    auto changed = std::make_shared<DeltaChunk>(*first);
+    changed->set(0, 121);
+    TerrainDeltas tweaked;
+    tweaked.chunks[TerrainDeltas::KeyOf(0, 0, 0)] = changed;
+    tweaked.chunks[TerrainDeltas::KeyOf(17, 3, 0)] = second;
+    EXPECT_NE(TerrainRegionHashes(tweaked)[0].second, before[0].second) << "one changed value changes the region hash";
+    EXPECT_EQ(TerrainRegionHashes(tweaked)[1].second, before[1].second) << "the untouched region keeps its hash";
+    EXPECT_TRUE(TerrainRegionHashes(TerrainDeltas{}).empty()) << "no edits, no hashes";
     fs::remove_all(dir, ec);
 }
 

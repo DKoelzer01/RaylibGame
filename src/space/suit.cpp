@@ -93,6 +93,7 @@ SuitStats StatsOf(const SuitState& st) { // (#337: any player's suit, not only t
         else if (e == "grip") s.grip = true;
         else if (e == "scanner") s.scanner = true;
         else if (e == "gas") s.gasSensor = true;
+        else if (e == "gas_filter") s.gasFilter = true; // (#3668) a gas filter module: normal oxygen drain in gas
         else if (e == "hover") s.hover = true;
         else if (e == "vacuum") s.vacuum = true; // #1275: a pressure seal module; the value is unused
     }
@@ -374,6 +375,14 @@ TEST(SuitStats, HeatRatingBestModuleWinsAndTheRegulatorNeedsPower) {
     EXPECT_EQ(Suit_HeatRating(s), 2) << "a regulator with a battery pack";
     s.fitted = { "cooling_vest", "thermal_regulator", "battery_pack" };
     EXPECT_EQ(Suit_HeatRating(s), 2) << "the best wins";
+}
+
+TEST(Suit, GasFilterModule) { // (#3668)
+    SuitState s; s.worn = "basic_suit";
+    s.fitted = { "gas_filter_module", "" };
+    EXPECT_TRUE(Suit_StatsOf(s).gasFilter) << "the gas filter module protects from the faster drain";
+    s.fitted = { "", "" };
+    EXPECT_FALSE(Suit_StatsOf(s).gasFilter) << "no module fitted, no protection";
 }
 
 TEST(SuitStats, SealModuleGrantsTheVacuumRating) { // (#1275)

@@ -5725,11 +5725,11 @@ TEST(FluidCpuFlow, DamBreakReadsFlowDownstreamAndStillWater) {
     rig.sp->body = body.id; // SiteFor matches the site by body id
     rig.Wet(0); // dam break: west brick full, others dry
     Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f); // register the watch
-    rig.Run(60); // the break runs east through the watch's cells
-    const Vector3 flowing = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f);
+    Vector3 flowing{}; // the break runs east through the watch's cells; ask every step so the watch survives the 3 s expiry on a slow build
+    for (int i = 0; i < 60; ++i) { rig.Run(1); flowing = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f); }
     EXPECT_GT(flowing.x, 0.0f) << "east (+x, the site frame's e) is downstream of the west dam";
-    rig.Run(500); // the lake settles
-    const Vector3 still = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f);
+    Vector3 still{}; // the lake settles; ask every step so the still read is a live watch, not a fresh zero
+    for (int i = 0; i < 500; ++i) { rig.Run(1); still = Fluid::FlowAt(body, { 2.0f, 1.0f, 0.5f }, 1.5f); }
     EXPECT_LT(Vector3Length(still), 0.01f) << "settled water moves no net flux";
     gCpuSlots = false; gCpuLod = false; gCpuFar = false; CpuSlotTableClear();
 }

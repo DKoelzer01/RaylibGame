@@ -908,13 +908,6 @@ uint64_t EditsHash(const Planetoid* body) {
     }
     return h;
 }
-// (#3699) The terrain half of the region table: one hash per edited region (Region_Hash of its RGN5 bytes),
-// sorted by region key (Regions_List sorts).
-std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& d) {
-    std::vector<std::pair<TerrainDeltas::Key, uint64_t>> out;
-    for (const TerrainDeltas::Key r : Regions_List(d)) out.push_back({ r, Region_Hash(Region_Encode(d, r)) });
-    return out;
-}
 // Every site's bricks in key order: the simulated fill and the flags (not the drawn water, which eases on the main thread).
 uint64_t WaterHash() {
     const WaterField::SnapshotPtr snap = WaterField::Current();

@@ -330,12 +330,15 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
+// (#2708) The --test-join start barrier: start the walk when no peer is wanted, when the peer is ready, or after the deadline.
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds);
 // (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
 // NetClient_Update also does it every 10 minutes, without the chat line).
 void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
 bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk = kNetVoiceContinue);
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session); // (#3134) blocked by public id via rosterPublicIds; no public id = not blocked
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name); // (#3105) the message NetClient_SendMapPin sends, with the name cleaned by Nav_PinName
 // (#1886) a map pin placed (add) or removed, for the team's shared pins; false when not joined (it stays a local waypoint)
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);

@@ -43,6 +43,7 @@
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
 #include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchgate.h" // (#3770) ResearchGate_MarkKill
 #include "researchlabs.h" // (#3666) a kill gives research insight
 #include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
@@ -814,9 +815,10 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
     if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const bool hostile = s.hostile || (cs && cs->aggro != Aggro::Passive); // (#3770) a hostile kill credits "any"
         const int tier = Creature_Tier(s.id, s.health);
-        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
-        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+        if (!dropsTo && a.hitLocal) { ResearchInsight_Local(tier * kInsightPerKillTier); ResearchGate_MarkKill(s.id, hostile); }
+        else if (dropsTo && player != 0) { if (gAnimalKillInsight) gAnimalKillInsight(player, tier); if (gAnimalKillMilestone) gAnimalKillMilestone(player, s.id, hostile); }
     }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
@@ -1431,6 +1433,7 @@ const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool bl
 // projectiles.h); the rules of a creature shot's hits are here (listener 0).
 namespace {
 int projectileHits = 0, projectilesThrown = 0;
+Animals_LastShot lastShot; // (#3296) read-only snapshot of the last throw (tests read it via Animals_LastShotInfo)
 // (#5255) Creature shots not yet heard going past the listener.
 std::vector<uint32_t> unheardShots;
 void ShotLaunched(uint32_t id, const Planetoid& b, const DVec3& from, ProjKind kind) {
@@ -1500,6 +1503,7 @@ void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage
         Aim_Error(*aimRng, Aim_SigmaDeg(worldDifficulty), yaw, pitch);
         vel = Aim_Apply(vel, up, yaw, pitch);
     }
+    lastShot = { true, aimRng != nullptr, from, target, targetVel, vel, speed }; // (#3296) final vel, before spawning
     ProjSpawn s;
     s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
     s.owner = owner; s.damage = damage; s.listener = 0;
@@ -1564,6 +1568,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
     }
 }
 
+void Animals_LastShotInfo(Animals_LastShot* out) { if (out) *out = lastShot; }
 int Animals_ProjectilesThrown() { return projectilesThrown; }
 int Animals_ProjectileHits() { return projectileHits; }
 
@@ -4059,7 +4064,9 @@ void Animals_DrawHUD() {
     DrawRectangle(x, y + 26, (int)(200 * std::max(0.0f, a.health) / s.health), 6, RED);
     std::string diet;
     for (const auto& d : s.diet) diet += (diet.empty() ? "" : "/") + d;
-    DrawText(TextFormat("I feed (%s)   O %s   LMB attack%s", diet.c_str(), s.product.empty() || s.product == "-" ? "-" : s.product.c_str(), Combat2_On() ? " (hold: heavy)   MMB lock on" : ""), x, y + 40, 15, Fade(RAYWHITE, 0.75f));
+    const std::string lockKey = PlayerInput_KeyName(PlayerInput_Binding(Act::LockOn)); // a copy: the name shares one buffer
+    const std::string lockHint = Combat2_On() ? (PlayerInput_Binding(Act::LockOn) > 0 ? " (hold: heavy)   " + lockKey + " lock on" : " (hold: heavy)") : "";
+    DrawText(TextFormat("I feed (%s)   O %s   LMB attack%s", diet.c_str(), s.product.empty() || s.product == "-" ? "-" : s.product.c_str(), lockHint.c_str()), x, y + 40, 15, Fade(RAYWHITE, 0.75f));
 }
 
 void Animals_Save(FILE* f) {
@@ -4284,6 +4291,37 @@ TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged sp
     EXPECT_TRUE(Poise_Staggered(animals[0].poise));
     ASSERT_TRUE(Animals_StaggerNet(8802, 2.0f));
     EXPECT_TRUE(Poise_Staggered(animals[1].poise));
+    animals.clear();
+}
+TEST(AnimalRemoteStrike, NoteRemoteStrikeRecordsBiteAndLeech) { // (#3685) a held strike, judged: bite memory and Vampiric leech
+    LoadSpecies();
+    int si = -1; // a species with a creature spec and moves (so Move_NoteBite runs)
+    for (int k = 0; k < (int)species.size(); ++k) { const CreatureSpec* cs = Creature_Spec(species[k].id); if (cs && Creature_HasMoves(*cs)) { si = k; break; } }
+    ASSERT_GE(si, 0) << "no species with moves";
+    int vamp = 0; // the vampiric elite id, by key, not by position
+    for (int id = 1; id <= Elites_Count(); ++id) if (Elites_Mod(id) && Elites_Mod(id)->key == "vampiric") vamp = id;
+    ASSERT_NE(vamp, 0) << "no vampiric elite";
+    animals.clear();
+    Animal a; a.species = si; a.netId = 8902; a.health = species[si].health * 0.5f; a.elite = (uint8_t)vamp;
+    animals.push_back(a);
+    RemoteHit rh; rh.known = true; rh.dealt = 8.0f; // 8 of 10 raw got through
+    const float before = animals[0].health;
+    Animals_NoteRemoteStrike(8902, rh, 10.0f);
+    EXPECT_NEAR(animals[0].brain.mem.efficacy, 0.92f, 1e-4f) << "efficacy = 0.6*1 + 0.4*(8/10)";
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.defN, 1.0f);
+    EXPECT_GT(animals[0].health, before) << "Vampiric leech heals half of what it dealt";
+    EXPECT_LE(animals[0].health, species[si].health);
+    EXPECT_GT(animals[0].leeched, 0.0f);
+    RemoteHit parried; parried.known = true; parried.parried = true; parried.dealt = 0.0f;
+    const float eff = animals[0].brain.mem.efficacy, hp = animals[0].health;
+    Animals_NoteRemoteStrike(8902, parried, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff) << "a parried strike notes no hit";
+    EXPECT_NEAR(animals[0].brain.mem.avoided, 0.4f, 1e-4f);
+    EXPECT_FLOAT_EQ(animals[0].health, hp) << "nothing dealt: no leech";
+    RemoteHit unknown; // not known yet: no-op
+    Animals_NoteRemoteStrike(8902, unknown, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff);
+    Animals_NoteRemoteStrike(0x7FFF000000000000ull, rh, 10.0f); // unknown animal: no-op, no crash
     animals.clear();
 }
 TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)
@@ -5315,6 +5353,28 @@ TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 
+// (#3770) A joined player's credited kill fires the milestone hook with species and hostile; a toGround kill never does.
+TEST(AnimalKillMilestone, KillCreditsSpeciesAndAny) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&] {
+        Animal a; a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9500;
+        animals.push_back(a);
+    };
+    uint32_t gotSession = 0; std::string gotSpecies; bool gotHostile = false; int fired = 0;
+    gAnimalKillMilestone = [&](uint32_t session, const std::string& species, bool hostile) { gotSession = session; gotSpecies = species; gotHostile = hostile; ++fired; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(); Kill(0, &drops, false, 7);
+    EXPECT_EQ(fired, 1); EXPECT_EQ(gotSession, 7u); EXPECT_EQ(gotSpecies, "thornback"); EXPECT_TRUE(gotHostile);
+    put(); Kill(0, nullptr, true);
+    EXPECT_EQ(fired, 1) << "a toGround kill is never credited";
+    gAnimalKillMilestone = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
 // (#5529) A blast's kill by a joined player is theirs: insight and drops, none to the host's player.
 TEST(AnimalInsight, AJoinedPlayersBlastKillIsNotTheHosts) {
     Combat_Reset(); Research_Reset();
@@ -5752,6 +5812,28 @@ TEST(AnimalGround, S0AnswerDecidesWaterBlocking) { // (#6269) S0's depth decides
     EXPECT_FALSE(GroundWaterBlocked(true, edge, true)) << "depth exactly 0.3 m is not deeper than 0.3 m";
     EXPECT_TRUE(GroundWaterBlocked(false, deep, true)) << "no S0 answer: generated blocked decides";
     EXPECT_FALSE(GroundWaterBlocked(false, deep, false)) << "no S0 answer: generated open decides";
+}
+
+// (#3296) The live throw path leads a moving target: at hard difficulty (sigma 2 deg) the launch
+// direction is far more than the error alone from the unled aim, and biased toward the motion.
+TEST(Animals, ThrowAtLeadsMovingTarget) {
+    const int savedDifficulty = worldDifficulty; worldDifficulty = 2;
+    Planetoid body("aim_lead_test_body", DVec3{ 0, 0, 0 }, std::make_shared<EmptyField>(100.0f), 100.0f);
+    body.surfaceGravity = 9.81f; // GravityScale is then 1.0 whatever home body exists
+    const Vector3 from{ 0, 1.5f, 0 }, target{ 12.0f, 1.5f, 0 }, targetVel{ 0, 0, 6.0f }, up{ 0, 1, 0 };
+    Vector3 unled;
+    ASSERT_TRUE(Throw_Aim(from, target, up, 16.0f, 9.81f, unled));
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        uint32_t rng = seed;
+        ThrowAt(body.name, from, target, 1.0f, 1, false, 16.0f, false, targetVel, &rng);
+        Animals_LastShot shot; Animals_LastShotInfo(&shot);
+        ASSERT_TRUE(shot.valid && shot.led) << "seed " << seed;
+        EXPECT_FLOAT_EQ(shot.speed, 16.0f);
+        const float angDeg = acosf(std::clamp(Vector3DotProduct(Vector3Normalize(shot.vel), Vector3Normalize(unled)), -1.0f, 1.0f)) * (180.0f / PI);
+        EXPECT_GT(angDeg, 8.0f) << "seed " << seed << ": lead should dwarf the 2 deg sigma";
+        EXPECT_GT(Vector3DotProduct(Vector3Normalize(shot.vel), Vector3Normalize(targetVel)), 0.08f) << "seed " << seed << ": aimed ahead of the target";
+    }
+    worldDifficulty = savedDifficulty;
 }
 #endif
 bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {

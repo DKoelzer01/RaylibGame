@@ -142,10 +142,11 @@ void SettlementFood_HandInsert(uint64_t factoryBody, uint32_t plot, int part) {
     gHand[{ body->netId, plot, part }] = false;
 }
 
-void SettlementFood_MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot) {
+void SettlementFood_MovePlot(uint64_t fromBody, uint32_t fromPlot, uint64_t toBody, uint32_t toPlot, const std::vector<int>* only) {
     std::vector<int> parts;
     auto it = gHand.lower_bound({ fromBody, fromPlot, 0 });
     while (it != gHand.end() && std::get<0>(it->first) == fromBody && std::get<1>(it->first) == fromPlot) {
+        if (only && std::find(only->begin(), only->end(), std::get<2>(it->first)) == only->end()) { ++it; continue; }
         parts.push_back(std::get<2>(it->first));
         it = gHand.erase(it);
     }
@@ -288,6 +289,16 @@ TEST(SettlementFood, HandMarksMoveWithTheirPlot) {
     const size_t n = fread(buf, 1, sizeof buf - 1, g);
     fclose(g);
     EXPECT_EQ(std::string(buf, n), "settlehand 55 3 1\nsettlehand 77 1 9\n");
+    const std::vector<int> only{ 4 }; // (#4326) a part that is not named stays
+    SettlementFood_MovePlot(55, 3, 88, 1, &only);
+    FILE* h = UnitTest::ScratchFile();
+    ASSERT_NE(h, nullptr);
+    SettlementFood_Save(h);
+    rewind(h);
+    char kept[256] = {};
+    const size_t m = fread(kept, 1, sizeof kept - 1, h);
+    fclose(h);
+    EXPECT_EQ(std::string(kept, m), "settlehand 55 3 1\nsettlehand 77 1 9\n");
     SettlementFood_Reset();
 }
 #endif

@@ -27,6 +27,7 @@
 #include "world.h"
 #include "headless.h"
 #include "bugreport.h"
+#include "voicechat.h"
 #include "simclock.h"
 #include "utils/logger.h"
 
@@ -355,9 +356,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
     int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 7 };
+    std::vector<std::string> voiceDevices; bool voiceDevicesListed = false; // (#3134) listed when the Audio page opens
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
-        if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
+        if (!gSettingsOpen) { gSettingsOpen = true; voiceDevicesListed = false; Settings_Apply(); }
         const float s = Scale();
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
@@ -379,6 +381,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         bool changed = false;
         int rowsDrawn = 0;
         auto next = [&] { y += h + gap; ++rowsDrawn; };
+        if (settingsTab != SettingsTab::Audio) voiceDevicesListed = false;
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             { // Quality preset: Low/High fill the covered fields; anything else is Custom (derived, never picked).
@@ -536,6 +539,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (#3134) voice chat: what we hear, the mic (off until turned on here), and the push-to-talk key or button
             changed |= Toggle({ x, y, w, h }, "Hear players", settings.voiceIncoming); next();
             changed |= Toggle({ x, y, w, h }, "Microphone", settings.voiceMicEnabled); next();
+            { // (#3134) the input device, by name: a click goes to the next one
+                if (!voiceDevicesListed) { voiceDevices = VoiceDevice_List(); voiceDevicesListed = true; }
+                std::string label = settings.voiceDevice.empty() ? "Default" : settings.voiceDevice;
+                if (label.size() > 32) { // clipped, not inside a UTF-8 character
+                    size_t n = 32;
+                    while (n > 0 && ((unsigned char)label[n] & 0xC0) == 0x80) --n;
+                    label = label.substr(0, n) + "...";
+                }
+                const bool missing = !settings.voiceDevice.empty() && std::find(voiceDevices.begin(), voiceDevices.end(), settings.voiceDevice) == voiceDevices.end();
+                if (Button({ x, y, w, h }, TextFormat("Input device: %s%s", label.c_str(), missing ? " (not found)" : ""))) {
+                    voiceDevices = VoiceDevice_List(); // an explicit click looks again
+                    settings.voiceDevice = VoiceDevice_NextName(settings.voiceDevice, voiceDevices);
+                    changed = true;
+                }
+                next();
+            }
             static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
             const bool waited = waiting;
             if (Button({ x, y, w, h }, waiting ? "press a key... (Esc or click keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
@@ -598,18 +617,60 @@ std::string Settings_LocalNameOrDefault(const std::string& n) { // (#3105) the l
     return n; // acceptable: byte for byte, so an existing client_<name>.sav is still found
 }
 
+static std::string BlockNameEncode(const std::string& id, const std::string& name) { // (#3134) one token, at most 63 chars
+    std::string out = id + ":";
+    static const char* hex = "0123456789ABCDEF";
+    for (unsigned char c : name) {
+        const bool safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (safe) { if (out.size() + 1 > 63) break; out += (char)c; }
+        else { if (out.size() + 3 > 63) break; out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+    }
+    return out;
+}
+static bool BlockNameSplit(const std::string& token, std::string& id, std::string& name) { // (#3134) first ':'; %XX decodes, other % kept
+    const std::size_t colon = token.find(':');
+    if (colon == std::string::npos || colon == 0) return false;
+    id = token.substr(0, colon);
+    name.clear();
+    for (std::size_t i = colon + 1; i < token.size(); ++i) {
+        if (token[i] == '%' && i + 2 < token.size() && std::isxdigit((unsigned char)token[i + 1]) && std::isxdigit((unsigned char)token[i + 2])) {
+            name += (char)(std::stoi(token.substr(i + 1, 2), nullptr, 16));
+            i += 2;
+        } else name += token[i];
+    }
+    return true;
+}
 void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
+        settings.mpBlocked.clear(); // (#3134) rebuilt from the file below
+        settings.mpRecent.clear(); // rebuilt from the file below, no duplicates
         bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
         bool haveLook = false;
         char key[64], val[64];
-        while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
+        while (fscanf(f, " %63s", key) == 1) {
+            if (!strcmp(key, "voicedevice")) { // (#3134) a device name: the rest of the line, spaces and all
+                char line[512] = "";
+                if (fgets(line, sizeof line, f)) { line[strcspn(line, "\r\n")] = '\0'; settings.voiceDevice = line[0] == ' ' ? line + 1 : line; }
+                continue;
+            }
+            if (fscanf(f, " %63s", val) != 1) break; // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
             if (!strcmp(key, "log_level")) { settings.logLevel = val; continue; }
             if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
             // Multiplayer (#341): words (a name, addresses), the suit colour in hex.
             if (!strcmp(key, "player_uuid")) { settings.playerUuid = val; continue; } // (#346)
+            if (!strcmp(key, "mp_block")) { // (#3134) "kind:id"
+                const char* colon = strchr(val, ':');
+                if (colon && colon != val && colon[1]) BlockList_Block(settings, atoi(val), colon + 1, "");
+                continue;
+            }
+            if (!strcmp(key, "mp_blockname")) { // (#3134) "<id>:<encoded lastName>", follows its mp_block line
+                std::string id, decoded;
+                if (BlockNameSplit(val, id, decoded) && !decoded.empty())
+                    for (BlockEntry& e : settings.mpBlocked) if (e.id == id) { e.lastName = decoded; break; } // existing entry only
+                continue;
+            }
             if (!strncmp(key, "bind_", 5)) { Act a; if (PlayerInput_ActFromId(key + 5, a)) PlayerInput_SetBinding(a, atoi(val)); continue; } // (#821) a key binding
             if (!strcmp(key, "uiscale")) { settings.uiScale = std::clamp(v, 0.0f, 1.5f); continue; } // (#821) 0 auto
             if (!strncmp(key, "tabwin_", 7) && key[7] >= '0' && key[7] <= '3' && !key[8]) { settings.tabWin[key[7] - '0'] = std::clamp(v, 0.0f, 1.0f); continue; } // (#1080)
@@ -625,7 +686,7 @@ void Settings_Load() {
             }
             if (!strcmp(key, "mp_name")) { settings.mpName = val; continue; }
             if (!strcmp(key, "mp_address")) { settings.mpAddress = val; continue; }
-            if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5) settings.mpRecent.push_back(val); continue; }
+            if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5 && std::find(settings.mpRecent.begin(), settings.mpRecent.end(), val) == settings.mpRecent.end()) settings.mpRecent.push_back(val); continue; }
             if (!strcmp(key, "mp_suit")) { settings.mpSuit = (uint32_t)strtoul(val, nullptr, 16) & 0xFFFFFFu; continue; }
             if (!strcmp(key, "mp_port")) { settings.mpPort = std::clamp((int)v, 1024, 65535); continue; }
             if (!strcmp(key, "mp_maxplayers")) { settings.mpMaxPlayers = std::clamp((int)v, 1, 64); continue; }
@@ -684,6 +745,24 @@ void Settings_Load() {
     Settings_Apply();
 }
 
+bool BlockList_IsBlocked(const GameSettings& s, int kind, const std::string& id) {
+    if (id.empty()) return false;
+    for (const BlockEntry& e : s.mpBlocked) if (e.kind == kind && e.id == id) return true;
+    return false;
+}
+void BlockList_Block(GameSettings& s, int kind, const std::string& id, const std::string& lastName) {
+    if (kind != 0 && kind != 1) return; // (#3134) only public and Steam ids
+    if (id.empty()) return;
+    for (BlockEntry& e : s.mpBlocked) {
+        if (e.kind == kind && e.id == id) { if (!lastName.empty()) e.lastName = lastName; return; }
+    }
+    s.mpBlocked.push_back({kind, id, lastName});
+}
+void BlockList_Unblock(GameSettings& s, int kind, const std::string& id) {
+    s.mpBlocked.erase(std::remove_if(s.mpBlocked.begin(), s.mpBlocked.end(),
+        [&](const BlockEntry& e) { return e.kind == kind && e.id == id; }), s.mpBlocked.end());
+}
+
 void Settings_Save() {
     FILE* f = fopen("settings.txt", "w");
     if (!f) return;
@@ -737,6 +816,14 @@ void Settings_Save() {
     for (const std::string& a : settings.mpRecent) fprintf(f, "mp_recent %s\n", a.c_str());
     fprintf(f, "mp_suit %06x\nmp_port %d\nmp_maxplayers %d\n", settings.mpSuit, settings.mpPort, settings.mpMaxPlayers);
     if (!settings.playerUuid.empty()) fprintf(f, "player_uuid %s\n", settings.playerUuid.c_str()); // (#346)
+    for (const BlockEntry& e : settings.mpBlocked) { // (#3134) by id, never by name
+        if ((e.kind == 0 || e.kind == 1) && !e.id.empty()) {
+            fprintf(f, "mp_block %d:%s\n", e.kind, e.id.c_str());
+            if (!e.lastName.empty()) fprintf(f, "mp_blockname %s\n", BlockNameEncode(e.id, e.lastName).c_str());
+        }
+    }
+    // (#3134) Last: the name may hold spaces, and an older build reads those as further pairs.
+    if (!settings.voiceDevice.empty()) fprintf(f, "voicedevice %s\n", settings.voiceDevice.c_str());
     fclose(f);
 }
 
@@ -880,6 +967,7 @@ void Settings_Apply() {
     static_assert(sizeof(settings.busVolume) / sizeof(settings.busVolume[0]) == (int)AudioBus::Count, "one volume per audio bus");
     for (int b = 1; b < (int)AudioBus::Count; ++b) Audio_SetBusVolume((AudioBus)b, settings.busVolume[b]); // (#1238)
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
+    VoiceDevice_SetName(settings.voiceDevice.c_str()); // (#3134) voicewiring reopens the mic if it changed
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
     Settings_ApplyGraphics();
     if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
@@ -1065,13 +1153,18 @@ namespace {
             const Rectangle rr = row(i++);
             const int fs = (int)(rr.height * 0.4f);
             DrawText("Recent", (int)rr.x, (int)(rr.y + (rr.height - fs) * 0.5f), fs, Fade(kText, 0.8f));
-            float x = rr.x + rr.width * 0.34f;
-            for (size_t k = 0; k < settings.mpRecent.size() && k < 3; ++k) {
+            const size_t shown = std::min(settings.mpRecent.size(), size_t{5});
+            const int lines = (int)((shown + 1) / 2); // 2 per line, up to 3 lines
+            const float gap = 8 * s;
+            const float bw = (rr.width * 0.66f - gap) * 0.5f;
+            for (size_t k = 0; k < shown; ++k) {
                 const std::string& a = settings.mpRecent[k];
-                const float bw = std::min(rr.width * 0.66f / 3.0f - 8 * s, (float)MeasureText(a.c_str(), fs) + 24 * s);
-                if (Button({ x, rr.y + rr.height * 0.1f, bw, rr.height * 0.8f }, a.c_str())) settings.mpAddress = a;
-                x += bw + 8 * s;
+                const float x = rr.x + rr.width * 0.34f + (float)(k % 2) * (bw + gap);
+                const float y = rr.y + (float)(k / 2) * (rr.height + 14 * s);
+                const std::string label = MpRecent_Label(a, bw, fs, [](const char* t, int sz) { return MeasureText(t, sz); });
+                if (Button({ x, y + rr.height * 0.1f, bw, rr.height * 0.8f }, label.c_str())) settings.mpAddress = a; // full address, not the shortened label
             }
+            i += lines - 1; // Message and the Join/Back rows move below the grid
         }
         const Rectangle go = row(i + 1);
         Message(row(i).y + 8 * s);
@@ -1113,11 +1206,20 @@ void Menu_HostAnswer(bool host, MenuResult& r) {
     hostAsk = {};
 }
 void Menu_MultiplayerFailed(bool host, const std::string& why) { mainPage = host ? Page::Host : Page::Join; mpMessage = why; mpMessageBad = true; }
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int)) {
+    if (measure(address.c_str(), fontSize) <= maxWidth) return address;
+    std::string out = address;
+    while (!out.empty() && measure((out + "...").c_str(), fontSize) > maxWidth) out.pop_back();
+    return out + "...";
+}
+void MpRecent_Add(std::vector<std::string>& recent, const std::string& address) {
+    if (address.empty()) return;
+    recent.erase(std::remove(recent.begin(), recent.end(), address), recent.end());
+    recent.insert(recent.begin(), address);
+    if (recent.size() > 5) recent.resize(5);
+}
 void Menu_RememberServer(const std::string& address) {
-    auto& v = settings.mpRecent;
-    v.erase(std::remove(v.begin(), v.end(), address), v.end());
-    v.insert(v.begin(), address);
-    if (v.size() > 5) v.resize(5);
+    MpRecent_Add(settings.mpRecent, address);
     Settings_Save();
 }
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
@@ -1492,6 +1594,30 @@ TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset 
     EXPECT_TRUE(s.ssao); EXPECT_TRUE(s.contactShadows); EXPECT_TRUE(s.bloom);
     EXPECT_EQ(s.treeNear, 400); EXPECT_EQ(s.terrainAniso, 8); EXPECT_EQ(s.shadowQuality, 2);
 }
+TEST(Settings, VoiceDeviceNameSurvivesSaveAndLoad) { // (#3134) digit-leading names with spaces; the lines around stay whole
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_voice_device";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    settings.voiceDevice = "3 Mic (USB Audio) volume 0"; settings.volume = 0.5f;
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.voiceDevice, "3 Mic (USB Audio) volume 0");
+    EXPECT_EQ(VoiceDevice_Name(), settings.voiceDevice);
+    EXPECT_FLOAT_EQ(settings.volume, 0.5f);
+    settings.voiceDevice.clear();
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_TRUE(settings.voiceDevice.empty());
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
+    VoiceDevice_SetName(settings.voiceDevice.c_str());
+}
 TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     namespace fs = std::filesystem;
     const GameSettings saved = settings;
@@ -1532,6 +1658,69 @@ TEST(Settings, QualityPresetSurvivesSaveAndLoad) {
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();
     kTreeDrawDistance = savedTreeDist; kGrassDrawDistance = savedGrassDist;
+}
+TEST(Settings, BlockListSurvivesSaveAndLoad) { // (#3134)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_blocklist";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{};
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    EXPECT_EQ(settings.mpBlocked.size(), 1u);
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 0, "pub-1"));
+    EXPECT_FALSE(BlockList_IsBlocked(settings, 0, "Alice")); // id, not name
+    EXPECT_FALSE(BlockList_IsBlocked(settings, 1, "pub-1"));
+    BlockList_Block(settings, 9, "x");
+    BlockList_Block(settings, 0, "");
+    EXPECT_EQ(settings.mpBlocked.size(), 1u);
+    BlockList_Unblock(settings, 0, "pub-1");
+    EXPECT_TRUE(settings.mpBlocked.empty());
+    BlockList_Block(settings, 0, "pub-1", "Alice");
+    BlockList_Block(settings, 1, "steam-9", "Bob");
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 0, "pub-1"));
+    EXPECT_TRUE(BlockList_IsBlocked(settings, 1, "steam-9"));
+    { FILE* f = fopen("settings.txt", "a"); if (f) { fputs("mp_block 9:zzz\nmp_block 0:\nmp_block 0:pub-1\n", f); fclose(f); } }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    for (const BlockEntry& e : settings.mpBlocked) EXPECT_NE(e.id, "zzz");
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
+}
+TEST(Settings, BlockListLastNameRoundTrip) { // (#3134)
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_blocklist_name";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    std::string longName;
+    for (int i = 0; i < 30; ++i) longName += "Zo\xC3\xAB "; // UTF-8 ë, one escape per byte
+    settings = GameSettings{};
+    BlockList_Block(settings, 0, "pub-spaces", "Alice Bob");
+    BlockList_Block(settings, 0, "pub-long", longName);
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    Settings_Save();
+    { FILE* f = fopen("settings.txt", "a"); if (f) { fputs("fpscap 7\nmp_blockname ghost:Ghost\n", f); fclose(f); } }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpBlocked.size(), 2u);
+    EXPECT_EQ(settings.mpBlocked[0].lastName, "Alice Bob");
+    EXPECT_FALSE(settings.mpBlocked[1].lastName.empty());
+    EXPECT_LT(settings.mpBlocked[1].lastName.size(), longName.size());
+    EXPECT_EQ(longName.compare(0, settings.mpBlocked[1].lastName.size(), settings.mpBlocked[1].lastName), 0); // byte-prefix, whole escapes only
+    EXPECT_EQ(settings.fpsCap, 7);
+    for (const BlockEntry& e : settings.mpBlocked) EXPECT_NE(e.id, "ghost");
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
 }
 TEST(Settings, WaterFoamByGraphicsSettingAndEnv) {
     auto setEnv = [](const char* name, const char* value) {
@@ -1744,4 +1933,60 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
 }
 TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
 TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14, 15 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
+TEST(Menus, RecentServersList) {
+    std::vector<std::string> recent;
+    MpRecent_Add(recent, "a:1"); MpRecent_Add(recent, "b:2");
+    EXPECT_EQ(recent, (std::vector<std::string>{"b:2", "a:1"}));
+    MpRecent_Add(recent, "a:1");
+    EXPECT_EQ(recent, (std::vector<std::string>{"a:1", "b:2"}));
+    for (int i = 0; i < 6; ++i) MpRecent_Add(recent, "s" + std::to_string(i) + ":1");
+    EXPECT_EQ(recent.size(), size_t{5});
+    EXPECT_EQ(recent.front(), std::string("s5:1"));
+    EXPECT_EQ(std::find(recent.begin(), recent.end(), "a:1"), recent.end()); // oldest dropped
+    const std::vector<std::string> before = recent;
+    MpRecent_Add(recent, "");
+    EXPECT_EQ(recent, before);
+}
+TEST(Menus, RecentServersSettingsRoundTrip) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_recent_servers";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{};
+    settings.mpRecent = {"b:2", "a:1"};
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"b:2", "a:1"}));
+    settings = saved; Settings_Save(); // leave a clean file
+    fs::current_path(old);
+    fs::remove_all(dir);
+}
+TEST(Menus, RecentServersLoadDedupesAndCaps) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_recent_dedupe";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    { // hand-written file: a duplicate, and more than 5 mp_recent lines
+        FILE* f = fopen("settings.txt", "w");
+        for (const char* a : { "a:1", "b:2", "a:1", "c:3", "d:4", "e:5", "f:6", "b:2" }) fprintf(f, "mp_recent %s\n", a);
+        fclose(f);
+    }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    Settings_Load(); // loaded twice: no re-accumulation
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    settings = saved; Settings_Save(); // leave a clean file
+    fs::current_path(old);
+    fs::remove_all(dir);
+}
+TEST(Menus, RecentLabelShortensWithDots) {
+    auto fake = [](const char* t, int) { return (int)strlen(t) * 10; }; // 10 px per byte
+    EXPECT_EQ(MpRecent_Label("a:1", 1000.0f, 20, fake), std::string("a:1"));
+    EXPECT_EQ(MpRecent_Label("192.168.100.200:27015", 120.0f, 20, fake), std::string("192.168.1..."));
+    EXPECT_EQ(MpRecent_Label("host.example.com:27015", 10.0f, 20, fake), std::string("..."));
+}
 #endif

@@ -44,7 +44,7 @@ namespace {
     inline int64_t CellKey(Int3 c) { return PipeTankNet_CellKey({ c.x, c.y, c.z }); }
     // The sinks one pump reaches, each part once, ascending part index. tank: the lowest cell key of the first network it
     // touches (pumps on one network share it), or -1 - part for sinks against the pump alone.
-    struct PumpRoute { int pump; std::vector<int> outlets, tanks; int64_t tank = 0; };
+    struct PumpRoute { int pump; std::vector<int> outlets, tanks; int64_t tank = 0; std::vector<int64_t> tankKeys; }; // tankKeys: every joined network's front key; tank is the first
     struct PlotScan { // (#3564) per-plot scan cache: a plot is rescanned only when its version changed
         uint32_t version = 0xFFFFFFFFu; // the plot version the scan was built from
         uint64_t mix = 0;               // body id and plot id mixed; used only for pruning
@@ -142,6 +142,7 @@ namespace {
             Plot::Footprint(pl.parts[r.pump], fp);
             for (auto& c : fp) touch(c.first, r, &joined);
             r.tank = joined.empty() ? -1 - (int64_t)r.pump : nets[*joined.begin()].runIds.front();
+            for (int n : joined) r.tankKeys.push_back(nets[n].runIds.front());
             for (int n : joined) {
                 r.outlets.insert(r.outlets.end(), netSinks[n].outlets.begin(), netSinks[n].outlets.end());
                 r.tanks.insert(r.tanks.end(), netSinks[n].tanks.begin(), netSinks[n].tanks.end());
@@ -361,6 +362,50 @@ bool Waterworks_Flowing(uint64_t body, uint32_t plot) {
 }
 
 void Waterworks_ResetFlow() { flowUntil.clear(); netTanks.clear(); handWaits.clear(); }
+
+namespace {
+NetTank* BucketNet(uint64_t body, uint32_t plot, Int3 cell) { // the held tank of the scanned network holding `cell`
+    auto sc = plotScans.find({ body, plot });
+    if (sc == plotScans.end()) return nullptr;
+    const int64_t key = CellKey(cell);
+    for (const auto& net : sc->second.nets)
+        if (std::binary_search(net.runIds.begin(), net.runIds.end(), key)) {
+            int64_t tankKey = net.runIds.front();
+            for (const auto& route : sc->second.routes) // a pump touching several networks keys one shared tank
+                if (std::find(route.tankKeys.begin(), route.tankKeys.end(), net.runIds.front()) != route.tankKeys.end()) { tankKey = route.tank; break; }
+            NetTank& entry = netTanks[{ body, plot, tankKey }]; // a never-pumped network: fresh entry at cell capacity
+            int64_t cells = (int64_t)net.runIds.size(); // every call: RunPass leaves INT64_MAX/1024, which must not leak into pours
+            for (const auto& route : sc->second.routes) // a shared tank sums every joined network's cells
+                if (std::find(route.tankKeys.begin(), route.tankKeys.end(), net.runIds.front()) != route.tankKeys.end()) {
+                    cells = 0;
+                    for (const auto& held : sc->second.nets)
+                        if (!held.runIds.empty() && std::find(route.tankKeys.begin(), route.tankKeys.end(), held.runIds.front()) != route.tankKeys.end()) cells += (int64_t)held.runIds.size();
+                    break;
+                }
+            entry.tank.capacity = cells * kPipeTankCellMl; // amount is never truncated: PipeTank_Exchange clamps free room at 0
+            return &entry;
+        }
+    return nullptr;
+}
+} // namespace
+
+int64_t Waterworks_BucketScoop(uint64_t body, uint32_t plot, Int3 cell, int64_t wantMl, PipeTankBucket& bucket) {
+    NetTank* net = BucketNet(body, plot, cell);
+    if (!net) return 0;
+    PipeTankLedger ledger;
+    const int64_t moved = PipeTank_Scoop(net->tank, bucket, wantMl, &ledger);
+    stats.bucketMl += ledger.bucket;
+    return moved;
+}
+
+int64_t Waterworks_BucketPour(uint64_t body, uint32_t plot, Int3 cell, int64_t wantMl, PipeTankBucket& bucket) {
+    NetTank* net = BucketNet(body, plot, cell);
+    if (!net) return 0;
+    PipeTankLedger ledger;
+    const int64_t moved = PipeTank_Pour(net->tank, bucket, wantMl, &ledger);
+    stats.bucketMl += ledger.bucket;
+    return moved;
+}
 
 void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
     float& v = handPumped[HandKey(body, plot, part)];
@@ -788,6 +833,123 @@ TEST(Waterworks, DirectSinkTankSurvivesUnrelatedEdit) { // (#3682)
     EXPECT_EQ(it->second.wantCarry, before.wantCarry);
     EXPECT_EQ(it->second.pourCarry, before.pourCarry);
     EXPECT_EQ(it->second.refusedUm, before.refusedUm);
+}
+
+TEST(Waterworks, BucketExchangesWithPipeTank) { // (#3682) scoop/pour against the network tank, ledger cause "bucket"
+    PumpRig rig(1); // pipe at {2,0,0}
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0; // outlets refuse: the pass keeps its water in the network tank
+    rig.Step();
+    rig.Step();
+    const auto key = std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 }));
+    auto it = netTanks.find(key);
+    ASSERT_NE(it, netTanks.end());
+    ASSERT_GT(it->second.tank.amount, 0);
+    const int64_t before = it->second.tank.amount;
+    const int64_t bucketBefore = Waterworks_Stats().bucketMl;
+    PipeTankBucket bucket; // empty, fluid kPipeTankEmpty, capacity 1 m^3
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 9, 0, 0 }, 1000, bucket), 0) << "no network holds that cell";
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, bucket), 1000);
+    EXPECT_EQ(bucket.amount, 1000);
+    EXPECT_EQ(bucket.fluid, 0);
+    EXPECT_EQ(it->second.tank.amount, before - 1000);
+    EXPECT_EQ(Waterworks_Stats().bucketMl, bucketBefore + 1000);
+    EXPECT_GT(before, 2000); // passes accumulate above one cell's 1000 ml, even after scooping 1000
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 400, bucket), 0) << "amount above cell capacity: free room clamps at 0, nothing destroyed";
+    EXPECT_EQ(bucket.amount, 1000);
+    EXPECT_EQ(it->second.tank.amount, before - 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    EXPECT_EQ(Waterworks_Stats().bucketMl, bucketBefore + 1000);
+    PipeTankBucket wrong; wrong.fluid = 3; wrong.amount = 100;
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 100, wrong), 0) << "mixed kinds move nothing";
+    EXPECT_EQ(it->second.tank.amount, before - 1000);
+}
+
+TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) a bucket call keeps the refused holdback: blocked outlets keep the tank at held, open outlets drain it
+    PumpRig rig(1);
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    ASSERT_GT(it->second.tank.amount, 1000);
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 2000;
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 0);
+    EXPECT_EQ(bucket.amount, 2000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    const int64_t held = it->second.tank.amount;
+    for (int i = 0; i < 3; ++i) { // repeated bucket calls and passes with outlets blocked: no growth
+        EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 0);
+        rig.Step();
+        EXPECT_EQ(it->second.tank.amount, held);
+    }
+    fake.outletRoomUm = 1000000; // outlets open: the held water drains
+    for (int i = 0; i < 3; ++i) rig.Step();
+    EXPECT_LT(it->second.tank.amount, held);
+}
+
+TEST(Waterworks, BucketCapacityAndDry) { // (#3682) never-pumped 1-cell network: pour clamps to 1000 ml; scoop of a dry tank moves 0
+    PumpRig rig(1);
+    Waterworks_Update(rig.world, 0.5f); // scan only: no pass, no netTanks entry yet
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 2000;
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 1000);
+    EXPECT_EQ(bucket.amount, 1000);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.amount, 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 1000, bucket), 0) << "full tank";
+    EXPECT_EQ(bucket.amount, 1000);
+    PipeTankBucket empty;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 1000);
+    EXPECT_EQ(it->second.tank.amount, 0);
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 0) << "dry tank";
+    EXPECT_EQ(empty.amount, 1000);
+}
+
+TEST(Waterworks, BucketTwoNetworksOnePump) { // (#3682) one pump, two networks sharing one tank: both cells reach it, capacity sums both (2000 ml)
+    PumpRig rig(1);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 1, 0, 2 }, 0, 0 }), 0); // second network, against the pump footprint, not face-joined to {2,0,0}
+    fake.s0LeftUm = 1000000;
+    fake.outletRoomUm = 0;
+    rig.Step();
+    rig.Step();
+    PipeTankBucket bucket;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 1, 0, 2 }, 1000, bucket), 1000);
+    EXPECT_EQ(bucket.amount, 1000);
+    int64_t held = 0;
+    for (const auto& [key, n] : netTanks)
+        if (std::get<0>(key) == rig.body && std::get<1>(key) == rig.plot) held += n.tank.amount;
+    EXPECT_GT(held, 2000); // passes accumulate above the shared 2-cell capacity
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 400, bucket), 0) << "amount above shared capacity";
+    EXPECT_EQ(bucket.amount, 1000);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 1, 0, 2 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.capacity, 2000);
+    EXPECT_EQ(it->second.tank.amount, held);
+    EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 1, 0, 2 }, 200, bucket), 0);
+    EXPECT_EQ(bucket.amount, 1000);
+}
+
+TEST(Waterworks, BucketSurvivesRescan) { // (#3682) water poured by bucket is still there after a rescan from a block placed elsewhere
+    PumpRig rig(1);
+    Waterworks_Update(rig.world, 0.5f);
+    PipeTankBucket bucket; bucket.fluid = 0; bucket.amount = 1000;
+    ASSERT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 1000, bucket), 1000);
+    auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());
+    Plot* pl = body->plots->plots[0].get();
+    ASSERT_GE(pl->place({ PartType::Pipe, { 20, 0, 0 }, 0, 0 }), 0);
+    Waterworks_Update(rig.world, 0.5f);
+    auto it = netTanks.find(std::make_tuple(rig.body, rig.plot, PipeTankNet_CellKey({ 2, 0, 0 })));
+    ASSERT_NE(it, netTanks.end());
+    EXPECT_EQ(it->second.tank.amount, 1000);
+    EXPECT_EQ(it->second.tank.capacity, 1000);
+    PipeTankBucket empty;
+    EXPECT_EQ(Waterworks_BucketScoop(rig.body, rig.plot, { 2, 0, 0 }, 1000, empty), 1000);
+    EXPECT_EQ(empty.amount, 1000);
 }
 
 namespace {

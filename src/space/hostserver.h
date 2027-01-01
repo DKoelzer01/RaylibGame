@@ -31,6 +31,7 @@ class Scene;
 class Planetoid;
 class Plot;
 struct PartEdit;
+struct Int3;
 struct ConduitRun;
 struct TerrainEdit;
 struct Part;
@@ -219,6 +220,7 @@ void Host_WireTerrainEdits(std::vector<TerrainEdit>& edits); // not hosting: lef
 void Host_BroadcastTerrainEdits(const Planetoid& body, const std::vector<TerrainEdit>& edits);
 void Host_BroadcastBuiltPart(const Planetoid& body, const Plot& plot, const Part& part, bool newPlot); // newPlot: its NewPlot first
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits); // (#1684) a host's own dungeon edit (vault unlock, lever): sent to every client
+void Host_BroadcastMicroCleared(const Planetoid& body, const Plot& plot, const std::vector<Int3>& cells); // (#4326) cells whose microblocks the host took out of this plot
 void Host_AnnounceRiftRepaired(const Planetoid& body, int end, const DVec3& at); // (#3859) joined players within 150 m of `at` (body-local) see and hear it
 void Host_BroadcastForm(const Planetoid& body, const Plot& plot, int part, bool formed); // (#1429 PR 3) a host's own wrench or break: a controller formed or unformed, sent to every client
 bool Host_Give(uint32_t session, const std::string& item, int count);

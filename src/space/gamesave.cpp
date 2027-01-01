@@ -323,6 +323,8 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
     return false;
 }
 
+std::string RecordDir(const std::string& path) { return std::filesystem::path(path).parent_path().string(); } // (#6785) logs name the directory only: the file name is the player's uuid
+
 bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m) {
     FILE* f = fopen(path.c_str(), "r");
     if (!f) return false;
@@ -330,7 +332,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
     if (fscanf(f, " RAYLIBGAME_PLAYER %d", &version) != 1 || version < 1) { fclose(f); return false; }
     if (version > kPlayerRecordVersion) { // (#1693) a newer build's record: not read (the next save keeps it as a .bak)
         fclose(f);
-        TraceLog(LOG_ERROR, "save: %s is a player record from a newer build (version %d; this build reads up to %d)", path.c_str(), version, kPlayerRecordVersion);
+        TraceLog(LOG_ERROR, "save: a player record in %s is from a newer build (version %d; this build reads up to %d)", RecordDir(path).c_str(), version, kPlayerRecordVersion);
         return false;
     }
     std::string migrated;
@@ -341,7 +343,7 @@ bool ReadRecordInto(const std::string& path, RecordTarget t, PlayerRecordMeta& m
         std::string error;
         migrated = path + ".migrating";
         if (!Save_ReadLines(path, lines) || !PlayerRecord_Migrate(version, lines, ctx, error) || !Save_WriteLines(migrated, lines) || !(f = fopen(migrated.c_str(), "r"))) {
-            TraceLog(LOG_ERROR, "save: could not upgrade the player record %s from version %d: %s", path.c_str(), version, error.c_str());
+            TraceLog(LOG_ERROR, "save: could not upgrade the player record in %s from version %d: %s", RecordDir(path).c_str(), version, error.c_str());
             std::error_code ec;
             std::filesystem::remove(migrated, ec);
             return false;
@@ -429,8 +431,8 @@ std::string KeepRecordBeforeWrite(const std::string& path, double sessionPlayTim
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&now));
     const std::string bak = path + "." + stamp + ".bak";
     fs::copy_file(path, bak, fs::copy_options::overwrite_existing, ec);
-    if (ec) { TraceLog(LOG_WARNING, "save: could not back up the player record %s (%s)", path.c_str(), ec.message().c_str()); return std::string(); }
-    printf("save: kept the earlier player record as %s (%s; its play time %.0f s, this session's %.0f s)\n", bak.c_str(),
+    if (ec) { TraceLog(LOG_WARNING, "save: could not back up the player record in %s (%s)", RecordDir(path).c_str(), ec.message().c_str()); return std::string(); }
+    printf("save: kept the earlier player record in %s (%s; its play time %.0f s, this session's %.0f s)\n", RecordDir(path).c_str(),
            ours ? "it holds more play time" : "this session didn't load it", onDisk, sessionPlayTime);
     return bak;
 }
@@ -525,7 +527,7 @@ void GameSave_Register() {
         }
         Teams_Save(f, me, [](FILE* q) { QuestBook_Save(q); });
         // The player's own record, beside the world (the world file never holds it).
-        if (!me.empty() && !WriteRecord(me)) TraceLog(LOG_WARNING, "save: could not write the player record %s", PlayerRecord_Path(me).c_str());
+        if (!me.empty() && !WriteRecord(me)) TraceLog(LOG_WARNING, "save: could not write the player record in %s", PlayerRecord_Dir().c_str());
     };
     loadDoneHook = [] { // (#901) body-frame positions back to world space with the bodies in their saved state
         loadedFramePosSet = false;
@@ -1628,6 +1630,18 @@ TEST_F(SaveTest, APlayerRecordFromANewerBuildIsNotRead) {
     EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
     Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion) + "\nuuid x\nend_record\n");
     EXPECT_TRUE(PlayerRecord_Read(path, p, inv, sv, m));
+}
+
+TEST_F(SaveTest, NewerBuildErrorLogDoesNotContainTheUuid) { // (#6785)
+    const std::string uuid = "b5300345-7edb-4eb6-b5a6-0f82dd3192ee";
+    const std::string path = dir + "/" + uuid + ".player";
+    Spit(path, "RAYLIBGAME_PLAYER " + std::to_string(kPlayerRecordVersion + 1) + "\nuuid " + uuid + "\nend_record\n");
+    Player p; Inventory inv; SurvivalState sv; PlayerRecordMeta m;
+    ::testing::internal::CaptureStdout();
+    EXPECT_FALSE(PlayerRecord_Read(path, p, inv, sv, m));
+    const std::string out = ::testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("newer build"), std::string::npos) << out;
+    EXPECT_EQ(out.find(uuid), std::string::npos) << out;
 }
 
 // ---- Fuzz (#3526): damaged save text is skipped or refused; a read never crashes, hangs or asks for 64 MB at once ----

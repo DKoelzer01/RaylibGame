@@ -61,8 +61,11 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
         if (Support_Sideways().empty()) return 0;
         return Support_Sideways()[std::clamp(m, 0, (int)Support_Sideways().size() - 1)];
     };
-    // Every cell once, owned by the first piece that claims it.
+    // Every cell once, owned by the first piece that claims it. `owner` maps a cell to its
+    // cell index; `cellPiece` maps that index back to the owning piece (they differ for
+    // multi-cell pieces).
     std::vector<Int3> cells;
+    std::vector<int> cellPiece;
     std::map<Int3, int, Int3Less> owner;
     for (int i = 0; i < (int)pieces.size(); ++i) {
         std::vector<std::pair<Int3, CellShape>> fp;
@@ -71,6 +74,7 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             if (owner.count(c.first)) continue; // an earlier piece owns it
             owner[c.first] = (int)cells.size();
             cells.push_back(c.first);
+            cellPiece.push_back(i);
         }
     }
     // Flood from the ground: the seeds are the grounded cells, then a fixed neighbour order.
@@ -80,7 +84,7 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
     for (int j = 0; j < (int)cells.size(); ++j) {
         if (cells[j].y > groundY) continue;
         supported[j] = 1;
-        budget[j] = sidewaysOf(pieces[owner[cells[j]]].material);
+        budget[j] = sidewaysOf(pieces[cellPiece[j]].material);
         qi.push_back(j);
     }
     static const int kDirs[5][3] = { {0,1,0}, {1,0,0}, {-1,0,0}, {0,0,1}, {0,0,-1} };
@@ -92,7 +96,7 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             if (found == owner.end()) continue;
             const int k = found->second;
             // Climbing: the cell above gets its own material's fresh budget. Sideways: one less than the supporter's.
-            const int next = d == 0 ? sidewaysOf(pieces[owner[cells[k]]].material) : budget[j] - 1;
+            const int next = d == 0 ? sidewaysOf(pieces[cellPiece[k]].material) : budget[j] - 1;
             if (next < 0) continue; // the run has spent its sideways budget
             if (supported[k] && budget[k] >= next) continue; // a later path may still bring a larger budget
             supported[k] = 1;
@@ -103,7 +107,7 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
     // A multi-cell piece is supported when any of its cells is.
     std::vector<char> supportedPiece(pieces.size(), 0);
     for (int j = 0; j < (int)cells.size(); ++j)
-        if (supported[j]) supportedPiece[owner[cells[j]]] = 1;
+        if (supported[j]) supportedPiece[cellPiece[j]] = 1;
     std::vector<int> out;
     for (int i = 0; i < (int)pieces.size(); ++i)
         if (!supportedPiece[i]) out.push_back(i);
@@ -205,6 +209,17 @@ TEST(Support, LaterPathFromBelowRefreshesTheBudget) {
     for (int z = 8; z <= 16; ++z) add(10, 1, z);
     for (int z = 0; z <= 8; ++z) add(10, 2, z);
     EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty()); // (11,3,0) hangs off the refreshed (10,3,0)
+}
+
+TEST(Support, MultiCellBeamSupportsTheCubeAboveIt) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    const std::vector<Part> pieces{
+        Part{ PartType::Beam2, { 0, 0, 0 }, 0, oak }, // cells (0,0,0) and (0,0,1)
+        Part{ PartType::Cube, { 3, 3, 3 }, 0, oak },  // floating: unsupported
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, oak },  // above the beam: supported
+    };
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ 1 }));
 }
 
 TEST(Support, PostsHoldALongWoodRun) {

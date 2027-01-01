@@ -4,12 +4,14 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string>
 
 #include "netclient.h"
 #include "worldtypes.h"
 #include "voicechat.h"
 #include "voicecodec.h"
 #include "voiceruntime.h"
+#include "menus.h"
 
 namespace {
 
@@ -28,8 +30,10 @@ double g_clock = 0.0;
 const NetClient* g_client = nullptr; // for the position callback, set by Update
 bool g_runtime = false, g_runtimeFailed = false;
 bool g_mic = false, g_micFailed = false, g_ptt = false;
+std::string g_appliedName; // the device name of the last open attempt
 bool g_incoming = true;
 std::set<uint32_t> g_muted; // sessions; the host gives a rejoining player the same one
+std::set<uint32_t> g_blocked;
 std::map<uint32_t, int> g_volume; // session -> percent; absent: 100
 
 void OnCaptured(const unsigned char* opus, int len) { // capture thread
@@ -64,12 +68,21 @@ void Drop(Speaker& s) {
     s = Speaker{};
 }
 
+void CloseMic() {
+    VoiceDevice_Stop(); // (joins the capture thread)
+    g_mic = false;
+    if (g_runtime) VoiceCodec_Init(); // Stop shut the codec down: playback still needs the decoder
+    std::lock_guard<std::mutex> lock(g_outMutex);
+    g_out.clear();
+}
+
 void Stop() {
     VoiceWiring_SetMic(false, false);
     if (g_runtime) VoiceRuntime_Shutdown();
     g_runtime = g_runtimeFailed = false;
     for (Speaker& s : g_speakers) s = Speaker{};
     g_muted.clear();
+    g_blocked.clear();
     g_volume.clear();
     g_client = nullptr;
 }
@@ -94,6 +107,13 @@ void VoiceWiring_SetMuted(uint32_t session, bool muted) {
     if (slot >= 0) Drop(g_speakers[slot]);
 }
 
+void VoiceWiring_SetBlocked(uint32_t session, bool blocked) {
+    if (!blocked) { g_blocked.erase(session); return; }
+    g_blocked.insert(session);
+    const int slot = VoiceWiring_SlotOf(session);
+    if (slot >= 0) Drop(g_speakers[slot]);
+}
+
 bool VoiceWiring_Muted(uint32_t session) { return g_muted.count(session) != 0; }
 
 int VoiceWiring_Volume(uint32_t session) {
@@ -113,7 +133,12 @@ bool VoiceWiring_Speaking(uint32_t session) {
 
 void VoiceWiring_SetMic(bool want, bool pttHeld) {
     if (!want) g_micFailed = false; // turning the setting off and on tries the device again
+    if (g_appliedName != VoiceDevice_Name()) { // another device was chosen: reopen, or retry after a failed open
+        g_micFailed = false;
+        if (g_mic && want) CloseMic();
+    }
     if (want && !g_mic && !g_micFailed) {
+        g_appliedName = VoiceDevice_Name();
         VoiceCapture_SetSendCallback(OnCaptured);
         g_mic = VoiceDevice_Start();
         g_micFailed = !g_mic;
@@ -123,13 +148,7 @@ void VoiceWiring_SetMic(bool want, bool pttHeld) {
     g_ptt = g_mic && want && pttHeld;
     VoiceCapture_SetEnabled(g_mic && want);
     VoiceCapture_SetPushToTalk(g_ptt);
-    if (!want && g_mic) {
-        VoiceDevice_Stop(); // (joins the capture thread)
-        g_mic = false;
-        if (g_runtime) VoiceCodec_Init(); // Stop shut the codec down: playback still needs the decoder
-        std::lock_guard<std::mutex> lock(g_outMutex);
-        g_out.clear();
-    }
+    if (!want && g_mic) CloseMic();
 }
 
 bool VoiceWiring_Transmitting() { return g_ptt; }
@@ -144,7 +163,7 @@ bool VoiceWiring_PopOutgoing(std::vector<uint8_t>& out) {
 
 void VoiceWiring_Receive(std::deque<MsgVoiceChat>& heard, float dt) {
     for (const MsgVoiceChat& m : heard) {
-        if (!g_incoming || VoiceWiring_Muted(m.from)) continue;
+        if (!g_incoming || VoiceWiring_Muted(m.from) || g_blocked.count(m.from)) continue;
         const int slot = TakeSlot(m.from);
         if (slot < 0) continue;
         VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
@@ -169,6 +188,9 @@ void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listen
     VoiceWiring_SetMic(micAllowed && micOn && pttKey > 0, pttHeld);
     std::vector<uint8_t> frame;
     while (VoiceWiring_PopOutgoing(frame)) NetClient_SendVoice(c, frame.data(), (int)frame.size());
+    g_blocked.clear();
+    for (const auto& [session, id] : c.rosterPublicIds)
+        if (!id.empty() && BlockList_IsBlocked(settings, 0, id)) g_blocked.insert(session);
     VoiceWiring_Receive(c.voice, dt);
     VoiceRuntime_Update(dt, listener.toFloat());
 }
@@ -183,15 +205,17 @@ namespace {
 
 int g_opens = 0, g_closes = 0;
 bool g_openFails = false;
-bool FakeOpen(void**) { ++g_opens; return !g_openFails; }
+std::string g_openedName;
+bool FakeOpen(const char* name, void**) { ++g_opens; g_openedName = name; return !g_openFails; }
 void FakeClose(void*) { ++g_closes; }
-const VoiceDeviceBackend kFake = { FakeOpen, FakeClose };
+const VoiceDeviceBackend kFake = { FakeOpen, FakeClose, nullptr };
 
 void Reset() {
     VoiceWiring_Shutdown();
     VoiceWiring_SetIncoming(true);
     VoiceCapture_Reset();
     VoiceDevice_SetBackend(&kFake);
+    VoiceDevice_SetName("");
     g_opens = g_closes = 0;
     g_openFails = false;
 }
@@ -222,6 +246,45 @@ TEST(VoiceWiring, DeviceStaysClosedUnlessAllowedAndOn) {
     VoiceDevice_SetBackend(nullptr);
 }
 
+TEST(VoiceWiring, NoOpenOverManyFramesOutsideASessionOrWithTheMicOff) {
+    Reset();
+    NetClient c;
+    for (int i = 0; i < 300; ++i) {
+        VoiceDevice_SetName(i % 2 ? "Headset" : ""); // choosing a device opens nothing either
+        VoiceWiring_Update(c, false, 0.02f, DVec3{}, true, true, 5, true); // not on a server
+        VoiceWiring_Update(c, true, 0.02f, DVec3{}, true, false, 5, true); // the mic off
+    }
+    EXPECT_EQ(0, g_opens);
+    VoiceWiring_Shutdown();
+    VoiceDevice_SetName("");
+    VoiceDevice_SetBackend(nullptr);
+}
+
+TEST(VoiceWiring, ReopensOnlyWhenTheDeviceNameChanges) {
+    Reset();
+    VoiceDevice_SetName("3 Mic (USB)");
+    for (int i = 0; i < 100; ++i) VoiceWiring_SetMic(true, i % 2 != 0);
+    EXPECT_EQ(1, g_opens);
+    EXPECT_EQ(0, g_closes);
+    EXPECT_EQ("3 Mic (USB)", g_openedName);
+    VoiceDevice_SetName("Headset");
+    for (int i = 0; i < 100; ++i) VoiceWiring_SetMic(true, false);
+    EXPECT_EQ(2, g_opens);
+    EXPECT_EQ(1, g_closes);
+    EXPECT_EQ("Headset", g_openedName);
+    g_openFails = true; // neither the chosen device nor the default opens
+    VoiceDevice_SetName("Other");
+    for (int i = 0; i < 100; ++i) VoiceWiring_SetMic(true, false);
+    EXPECT_EQ(4, g_opens); // one try of each, then none until the choice changes
+    EXPECT_EQ(2, g_closes);
+    g_openFails = false;
+    VoiceDevice_SetName("");
+    VoiceWiring_SetMic(true, false);
+    EXPECT_EQ(5, g_opens);
+    VoiceWiring_Shutdown();
+    VoiceDevice_SetBackend(nullptr);
+}
+
 TEST(VoiceWiring, CapturedFramesQueueOnlyWhilePushToTalk) {
     Reset();
     std::vector<uint8_t> out;
@@ -237,6 +300,19 @@ TEST(VoiceWiring, CapturedFramesQueueOnlyWhilePushToTalk) {
     EXPECT_FALSE(VoiceWiring_Transmitting());
     EXPECT_EQ(1, g_opens);
     EXPECT_EQ(1, g_closes);
+    VoiceWiring_Shutdown();
+    VoiceDevice_SetBackend(nullptr);
+}
+
+TEST(VoiceWiring, BlockedSessionDecodesNothing) {
+    Reset();
+    std::deque<MsgVoiceChat> heard; heard.push_back({101, 1, kNetVoiceContinue, {1}});
+    VoiceWiring_SetBlocked(101, true);
+    VoiceWiring_Receive(heard, 0.02f);
+    EXPECT_EQ(VoiceWiring_SlotOf(101), -1);
+    VoiceWiring_SetBlocked(101, false); heard.push_back({101, 1, kNetVoiceContinue, {1}});
+    VoiceWiring_Receive(heard, 0.02f);
+    EXPECT_GE(VoiceWiring_SlotOf(101), 0);
     VoiceWiring_Shutdown();
     VoiceDevice_SetBackend(nullptr);
 }

@@ -369,15 +369,15 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
 
     if (in.hit(Act::Save)) // (#6244) may land a few frames later
         RequestSaveWorld(world, [](bool ok) { Toast(ok ? TextFormat("Saved to %s", WorldSavePath()) : "Save failed"); });
-    if (in.hit(Act::Load)) {
-        if (LoadWorldSave(world)) { Toast("Loaded saves/world.sav"); hasHit = false; return; }
-        Toast("No save found");
+    if (in.hit(Act::Load)) { // (#5668) via main.cpp's menu block (enterGame's loading screen), not a direct load
+        if (!gInGameLoadRequested) gInGameLoadRequested = true;
+        hasHit = false; return;
     }
     if (!editEnabled) { digging = adding = false; return; } // e.g. piloting: save/load only
 
     if (terrainTool.terraform) {
         const float wheel = in.wheel;
-        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook); // Ctrl or Alt (#227: the plain wheel scrolls the hotbar)
+        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt (#227: the plain wheel scrolls the hotbar)
         if (modWheel && wheel != 0.0f) terrainTool.brushRadius = std::clamp(terrainTool.brushRadius * (wheel > 0 ? 1.15f : 1.0f / 1.15f), 1.0f, 24.0f);
     }
 
@@ -386,7 +386,7 @@ void TerrainTool_Update(Scene& world, const PlayerInput& in, bool editEnabled) {
     if (!terrainTool.terraform && FillerMaterial(terrainTool.heldTool) >= 0) {
         static const float kFillShapes[] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f }; // 0: the blob
         constexpr int kN = (int)(sizeof(kFillShapes) / sizeof(kFillShapes[0]));
-        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook);
+        const bool modWheel = in.down(Act::Down) || in.down(Act::FreeLook) || in.down(Act::AltMod); // Ctrl, free look or Alt
         if (modWheel && in.wheel != 0.0f) {
             int k = 0;
             if (terrainTool.sphereFill) for (int i = 1; i < kN; ++i) if (fabsf(kFillShapes[i] - terrainTool.fillRadius) < 0.01f) k = i;

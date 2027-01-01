@@ -1,6 +1,7 @@
 #include "machinesounds.h"
 
 #include "audio.h"
+#include "spacesounds.h"
 #include "factory.h"
 #include "multiblock.h"
 #include "net.h"
@@ -14,6 +15,9 @@
 
 #include <raymath.h>
 #include <algorithm>
+#include <fstream>
+#include <utility>
+#include <vector>
 #include <cmath>
 #include <cstring>
 #include <numeric>
@@ -163,7 +167,7 @@ namespace {
         att.refDistance = 2.0f;
         att.maxDistance = kCueRange;
         att.lowpassDistance = 30.0f;
-        Audio_PlaySoundAt(snd, at, AudioBus::Machines, AudioPriority::Normal, volume, 1.0f, att);
+        Audio_PlaySoundAt(snd, at, AudioBus::Machines, AudioPriority::Normal, SpaceSound_Level(name, volume), 1.0f, att);
     }
 
     // (#5253) A plot's lines: one source per kind, at its nearest point to the listener.
@@ -454,6 +458,21 @@ void MachineSounds_Update(Scene& world, float dt) {
 // ---- Unit tests (#1243): hums by type, cues by state change, the bed's growth, the nearest-first pick ----
 #include "unit_helpers.h"
 #include <set>
+
+TEST(MachineSounds, CueLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("machine_stall"), 0.6f);
+    EXPECT_FLOAT_EQ(find("machine_done"), 0.45f);
+    EXPECT_FLOAT_EQ(find("machine_click"), 0.5f);
+}
 
 TEST(MachineSounds, HumsByTypeAndTier) {
     EXPECT_STREQ(MachineSound_Hum(PartType::Campfire), "hum_fire");

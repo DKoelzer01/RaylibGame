@@ -207,6 +207,19 @@ void ApplyTerrainEdit(Planetoid& planetoid, const TerrainEdit& edit, EditCause c
 void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t count, EditCause cause = EditCause::Unknown); // many strokes, one snapshot
 // Last revision in a body's edit log (0: none yet).
 uint64_t World_EditRevision(const Planetoid& planetoid);
+// (#6170) Existing nodes the most recent AfterTerrainEdits call requested a rebuild of (0 before any edit). Measurement only.
+size_t World_LastEditTouchedNodes();
+// (#6170 step 0) Arrival watch on the most recent edit's requested nodes; arrival = drained result of version >= requested, or freed. Stats: steady_clock ms, worldUpdate frames.
+struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
+void World_WatchLastEdit();
+EditArrivalStats World_EditArrivalStats();
+// (#6170 step 1) Edit batches: record-only bookkeeping of which nodes a rebuild request belongs to.
+struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
+void World_AdvanceEditFrame();
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
+double World_ArrivalNowMs();
+long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
 struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
 DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);
@@ -234,6 +247,8 @@ void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, floa
 std::vector<TerrainDeltas::Key> Regions_List(const TerrainDeltas& deltas);
 std::vector<uint8_t> Region_Encode(const TerrainDeltas& deltas, TerrainDeltas::Key region);
 uint64_t Region_Hash(const std::vector<uint8_t>& bytes);
+// (#3699) One hash per edited region (Region_Hash of its RGN5 bytes), sorted by region key.
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas);
 bool Region_Install(Planetoid& planetoid, TerrainDeltas::Key region, const uint8_t* data, size_t size);
 
 // Physics helpers (render-space points). Distance is approximate: (ISO - density) / |gradient|.
@@ -316,6 +331,9 @@ void World_AddUnloadHook(std::function<void()> hook);
 // is refused with nothing touched: false, and LastLoadError() says why (for the load screen). An older save (13 on) gets the
 // backup first and is upgraded in memory; gSaveNoticeHook then gets "Save upgraded from version N; dropped: ..." (the game toasts it).
 bool LoadWorldSave(Scene& world);
+// (#5668) Set by an in-game load (F9, the debug menu's Load button) instead of calling LoadWorldSave directly:
+// main.cpp's menu block consumes it as a LoadGame action, so the load goes through enterGame's loading screen.
+inline bool gInGameLoadRequested = false;
 const std::string& LastLoadError(); // why the last LoadWorldSave failed ("" when it did not, or failed for no stated reason)
 inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).

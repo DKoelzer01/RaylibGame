@@ -1,4 +1,4 @@
-# One-shot cue levels: name value (0..1). Missing file or a bad line keeps the code default.
+# One-shot cue levels: name value (any finite value >= 0; no upper bound is enforced). Missing file or a bad line keeps the code default.
 space_board 0.6
 space_exit 0.6
 space_fuel 0.5
@@ -16,3 +16,21 @@ space_hatch_open 0.5
 space_hatch_shut 0.5
 space_pressurise 0.6
 space_vent 0.8
+creature_danger_telegraph 1.0
+creature_danger_hurt 0.8
+creature_danger_alert 0.6
+creature_idle 0.5
+creature_alert 0.8
+creature_telegraph 1.0
+creature_hurt 0.8
+creature_death 0.9
+spell_windup 0.8
+spell_release 1.0
+spell_impact 1.0
+essence_fizzle 0.6
+ritual_start 0.7
+ritual_refuse 0.5
+potion_drink 0.5
+machine_stall 0.6
+machine_done 0.45
+machine_click 0.5

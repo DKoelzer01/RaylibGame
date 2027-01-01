@@ -218,6 +218,7 @@ void Survival_RespawnFor(Scene& world, SurvivalState& survival, Player& player, 
     survival.vacuumTime = 0.0f;
     survival.heat = 0.0f; survival.heatWarned = false; // (#1472)
     survival.dead = false;
+    survival.status = StatusState{}; // death ends every effect: burn, poison, bleed, chill, frozen, shock
     player.flyMode = false; // otherwise the free-fly camera would put the player back where they died
     // Wake on your bed if it still stands (#800), else at the start, at rest with the ground there (spawnOn / placeAt set
     // the velocity to the surface's: nothing of the fall or flight that killed you carries over).
@@ -288,6 +289,9 @@ float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, c
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn) { // (#3668) the smaller of the suit's share and worn armour's capped coldShare (floor 0.5, never immunity)
+    return std::min(stats.cold, Armour_Totals(worn).coldShare);
+}
 
 // #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
 // UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
@@ -407,7 +411,7 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
         const SkillState* sk = local ? &LocalSession().skills : skills; // (#919) Survival's perks stack with the suit's (#5539: a remote's own)
         float drain = survival.foodDrainPerSec * (active ? 1.6f : 1.0f) * stats.food * (sk ? (float)Skills_Stat(*sk, "hunger") : 1.0f) * Difficulty_HungerScale();
         const float T = survival.temperature;
-        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + stats.cold * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator
+        if (!std::isnan(T) && T < 5.0f) drain *= 1.0f + Survival_ColdShare(stats, survival.worn) * (sk ? (float)Skills_Stat(*sk, "cold") : 1.0f) * (5.0f - T) / 15.0f; // insulation, the regulator, worn armour (#3668)
         if (SimTime() < survival.sickUntil) drain *= 2.0f;
         if (!survival.inLifeSupport) survival.food = std::max(0.0f, survival.food - drain * dt);
         if (survival.food <= 0.0f) { survival.health -= survival.starvationDamagePerSec * dt; survival.lastHarm = "starvation"; }
@@ -508,7 +512,8 @@ void Survival_DrawHUD() {
         const int band = survival.tempBand; // (#1099: with hysteresis, not the raw 5 C / 35 C edges)
         const Color tc = band < 0 ? Color{ 130, 190, 255, 255 } : band > 0 ? Color{ 255, 140, 70, 255 } : Fade(RAYWHITE, 0.8f);
         const SuitStats st = Survival_HudSuit();
-        const char* note = band < 0 ? (st.cold <= 0.0f ? "  cold: regulated" : st.cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
+        const float cold = Survival_ColdShare(st, survival.worn); // (#3668) worn cold_share armour counts in the note, as in the hunger drain
+        const char* note = band < 0 ? (cold <= 0.0f ? "  cold: regulated" : cold < 1.0f ? "  cold: insulated" : "  cold: hungrier") : band > 0 ? (heatRating >= survival.heatLevel ? "  heat: suit rated" : "  heat") : "";
         DrawText(TextFormat("%.0f C%s", T, note), x + std::max(wO2, wPwr) + (int)(20 * s), y + (int)(68 * s), (int)(16 * s), tc);
     }
     const int tx = x + std::max(wO2, wPwr) + (int)(20 * s), fs = (int)(16 * s);
@@ -901,7 +906,11 @@ static bool IsCooked(const std::string& id) {
     return false;
 }
 bool Survival_UseItem(const std::string& id) {
-    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") { gSurvivalUseRequest(id); return true; }
+    if (gNetRole == NetRole::Client && gSurvivalUseRequest && id != "repair_kit") {
+        LoadFoods(); // a cure food clears the client's own copy at once: the host cures its copy, MsgVitals has no status
+        const auto it = foods.find(id);
+        if (it != foods.end() && it->second.cure && survival.status.poison > 0.0f) Status_CurePoison(survival.status);
+        gSurvivalUseRequest(id); return true; }
     return Survival_UseItemFor(id, survival, inventory, Suit_Stats(), true, (float)Skills_Stat(LocalSession().skills, "food_value"));
 }
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team) {
@@ -988,6 +997,7 @@ int QuestBook_TierReport(const char* path) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1099): the temperature readout does not flicker at the cold edge ----
 #include "unit_helpers.h"
+#include "../engine/itemdata.h" // (#3668) ItemData::Set in the ColdShare test
 
 TEST(Survival, VitalsHiddenByTheirSetting) {
     EXPECT_TRUE(Survival_VitalsShown()) << "the vitals bars show by default";
@@ -1035,6 +1045,24 @@ TEST(Survival, TheFeltTemperatureEasesAndItsBandDoesNotFlickerAtTheEdge) {
     // No air (vacuum, above the air): none.
     Survival_FeelTemperature(s, NAN, 1.0f / 60.0f);
     EXPECT_TRUE(std::isnan(s.temperature));
+}
+
+ // (#3668) Worn cold_share armour slows the cold's extra hunger, capped at 0.5; suit insulation (0.4) and the regulator (0) still win.
+TEST(Survival, ColdShareArmourCapsButNeverBeatsTheSuit) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    SuitStats plain;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(plain, w), 1.0f) << "plain suit, plain armour";
+    w.data[0] = ItemData::Set(w.data[0], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.8f, 1e-4f) << "one piece slows it";
+    w.data[1] = ItemData::Set(w.data[1], "a", "cold_share:200");
+    w.data[2] = ItemData::Set(w.data[2], "a", "cold_share:200");
+    EXPECT_NEAR(Survival_ColdShare(plain, w), 0.5f, 1e-4f) << "three pieces stop at the cap and still cost something";
+    SuitStats insulated = plain; insulated.cold = 0.4f;
+    EXPECT_NEAR(Survival_ColdShare(insulated, w), 0.4f, 1e-4f) << "insulation beats the armour cap";
+    SuitStats regulated = plain; regulated.cold = 0.0f;
+    EXPECT_FLOAT_EQ(Survival_ColdShare(regulated, w), 0.0f) << "the regulator stays full immunity";
 }
 
 // (#5294) The HUD's cold note reads the suit with potions on it, as hunger does: a Hearth draught regulates the cold.
@@ -1142,6 +1170,35 @@ TEST(Survival, BitterrootCuresPoisonEvenWhenFull) {
     inv.add("berries", 1);
     EXPECT_TRUE(Survival_UseItemFor("berries", s, inv, stats, false));
     EXPECT_GT(s.status.poison, 0.0f);
+}
+
+// (#5861) A joined client clears its own poison when eating bitterroot, before the UseItem request reaches the host.
+TEST(Survival, ClientBitterrootCuresLocalCopy) {
+    UnitTest::EnsureItemDB();
+    const NetRole was = gNetRole; gNetRole = NetRole::Client;
+    const SurvivalState saved = survival;
+    std::string requested;
+    gSurvivalUseRequest = [&](const std::string& id) { requested = id; };
+    survival.status = StatusState{}; Status_Apply(survival.status, StatusKind::Poison);
+    ASSERT_GT(survival.status.poison, 0.0f);
+    EXPECT_TRUE(Survival_UseItem("bitterroot"));
+    EXPECT_EQ(requested, "bitterroot");
+    EXPECT_EQ(survival.status.poison, 0.0f);
+    gSurvivalUseRequest = nullptr; survival = saved; gNetRole = was;
+}
+
+// (#5861) Respawn clears every status effect (empty Scene: the start path).
+TEST(Survival, RespawnClearsAllStatus) {
+    Scene& world = UnitTest::FieldOnlyScene(); // empty: no objects, so the start path runs
+    SurvivalState s; Player p;
+    s.health = 0.0f; s.dead = true;
+    s.status.burn = 2.0f; s.status.poison = 3.0f; s.status.bleed = 4.0f; s.status.bleedStacks = 2;
+    s.status.chill = 1.0f; s.status.chillStacks = 2; s.status.frozen = 1.0f; s.status.interrupted = true;
+    Survival_RespawnFor(world, s, p, false);
+    EXPECT_EQ(s.health, 100.0f);
+    EXPECT_FALSE(s.dead);
+    EXPECT_FALSE(s.status.any());
+    EXPECT_EQ(s.status.bleedStacks, 0); EXPECT_EQ(s.status.chillStacks, 0); EXPECT_FALSE(s.status.interrupted);
 }
 
 // (#1614) Every research node of the shipped table has a note item in items.txt.
