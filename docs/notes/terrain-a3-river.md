@@ -267,6 +267,7 @@ The Planner's decisions: the rule opens up to flood + 1 m, the fade is 10 m, one
 3. Done 01-01: the **one** run of the three sites (section 11). Stopped; next is the Planner's word.
 4. The bumps in the bed (section 9).
 5. Done 01-01: the ribs' test and the **one** second round (sections 13 and 14). Stopped; next is the Planner's word.
+6. Change 4 is dropped; changes 1 and 2 without it have never been run. Before the switch goes ON: the ribs (section 15, design only), next its 2D test, once the Planner has read it.
 
 ## Open
 - Why the bed moved 0.45 m and not 0.31 m (point 1).
@@ -389,3 +390,48 @@ Planner's order (board 17392). Same three sites, seed 42, same constants. One ru
 - **Chute:** the rows of flecks up the slope are gone (bare columns turned green: 143, now 4). Over the hole, a flecked patch of about 10 m is left where grass was whole before. Water as before: a calm lake on a slope.
 - No floating pieces and no see-through holes seen.
 - **No picture with the game's rock detail:** that code is on another branch and would have needed a build.
+
+## 15. Ribs: storing where a face stands inside its cell (design, 01-01; nothing built, nothing run)
+The Planner's order (board 17573): ribs are the worst thing left and the **condition before the overhang switch goes ON**. **[R]** read in code, **[M]** measured earlier, **[E]** estimate, **[I]** inferred. Code: `rock3d_bricks.h`.
+
+**First, change 4 (the 0.25 m rule) is dropped.** It frays the gorge's upper edge (82 patches to 236). The price: at the chute it did cure the flecks (bare columns turned green: 143 to 4), so **they come back there**. Changes 1 and 2 **without** 4 have **never been run**: no line may be called met for that state, and section 14's figures are not its figures. It is read once, against the same lines, when the rule goes into the real bake. The code still holds change 4; taking it out comes later.
+
+**What is missing.** [R] How far a face has gone *inwards* is already kept in mm (`lost`). What is not kept is how *high* the rock stands in its cell: at the start a cell is whole or empty (`fill()`), only cells beside open air are worn (`wear()`), and a worn-out cell goes whole. [E] So on a slope of 0.25, a cut of 0.5 m inwards takes 0.5 m off one column in four, where each should lose 0.125 m. That is the rib.
+
+**The change in the wear** (own switch; off = same bits)
+1. Each cell gets a **top**: how high its rock stands in it, at the start from the ground's own height.
+2. A side face is open from the neighbour's top up to its own, so every cell of a gentle slope is worn, each on its own strip. `lost` counts for that strip. When it is used up, the cell's top drops **to that neighbour's top**, not to nothing. Beside open air, with whole cells, this is today's rule.
+3. A round is split into passes of at most one cell. Each pass reads only the state before it. Largest attack first, then the lowest neighbour, then today's order of directions. So the same bits in any order of tiles and threads, all in whole mm.
+4. The shade's distance is read at the strip's own height, between two levels. Otherwise it jumps per level and makes new ribs [I].
+5. Support and fall count a cell as rock from half full. Undersides stay with change 1, the water's edge with `kept()`. Scree stays whole cells.
+
+**The stored file.** [R] A sample already holds the distance to the surface in 1/16 m, so **format and bytes per brick stay**; only the values change. But `store()` spreads each loss over the neighbouring cells (weights 1 2 1), which would bring part of the ripple back [E]. So where neighbouring tops differ by under 0.5 m, the new top is written directly, as the old ground is; from 1 m on, as today; between them a blend. That blend is the weakest part of the design [I].
+
+**Cost [E], nothing measured**
+- Memory: none extra. `lost` needs 9 of its 16 bits; the other 7 hold the top in steps of 4 mm. As an array of its own it would be 2 bytes on about 6 per cell, and the chute (496 MB, line 500) would go over.
+- File: about as now (at most 0.89 MB per km raw); perhaps a tenth more bricks at thin edges.
+- Time: the wear loop 2 to 4 times as long. Its share of the whole is not known; my guess is 1.3 to 2 times in all. The gorge's 19.3 s per km (loaded machine) would be 25 to 39, so **the 20 s line is at risk**.
+
+**What it cures**
+
+| Fault | How sure | Why |
+|---|---|---|
+| Ribs, river wear | fairly sure | cause measured (section 13), and this removes it |
+| Ribs, dry wear | **open** | scree is a second cause: it made steps 2 m apart on the shale bank at 0.25 m cells too (old page, section 8). In the ribs' test at 0.75 it lay on the slope (60,862 cells; none at 0.25) [M], and may be the unexplained 2.69 m row [I] |
+| Fringe | probably most of it | ribs carry neighbours to either side of the paint's 0.2 m [I]. A thin, slowly fading cut can still fray |
+| Chute's flecks | probably | thin wear makes flat spots on a steep face; here the face keeps its slope [I] |
+| Edge steps | only in part | the first run's 0.50 m in the gorge is one level [I]; the bend's 1.02 m is not. The cut's real end at flood height stays, and so do bed boundaries, still taken per whole cell |
+
+**The smallest test that can prove it wrong:** one section in 2D (a variant in `rock3d_slice.py` and `rock3d_wall.py`), no site, no 3D. Even shale slopes of 0.25, 0.75 and 1.5; cuts of 0.1, 0.3, 1 and 3 m; the grid in four positions. With the same attack at every height the right answer is known exactly: the old slope, moved inwards by the cut. All read on the stored 1/16 m samples. **Lines, fixed now:**
+
+| | Pass |
+|---|---|
+| 0 The test can see ribs | today's rule reads 0.06 m or more at 0.25 with the 1 m cut, in the middle of the four positions; if not, the test says nothing |
+| 1 Ribs, no scree | off the exact slope, less its own mean over 4 m: **0.03 m at most** (root mean square) in every case |
+| 2 Ribs, dry wear with scree, at 0.75 | the same 0.03 m, against the same section without scree |
+| 3 Fringe | dry wear fading out over 5 m: the loss passes 0.2 m **once**. At 1.5 no spot flatter than 44 degrees |
+| 4 Edge | attack ending at one height: the step at most 0.05 m more than the exact shape's |
+| 5 Nothing else moved | an upright wall of whole cells: same bytes as today's rule; cells worked forwards and backwards: same bytes |
+
+- **1 missed: the idea is wrong, stop.** No tuning. 1 met and 2 missed (I rather expect it): it cures river-worn slopes only, scree needs its own answer, and the condition for ON is **not** met. 3 or 4 missed: no claim on that fault. 5 missed: a fault in the code, to be mended before anything is read.
+- **What 2D can't show:** the slanting waves on ground off the grid, and edges along the river. If all lines are met, the next step is section 13's 3D slope test again, before any site.
