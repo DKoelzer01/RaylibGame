@@ -18,6 +18,7 @@ SCENARIO("terrain/touched-table") {
         if (c.T < 1.0 || !WorldIdle()) return false;
         Planetoid& p = *c.body;
         if (!c.check("the world has existing nodes", !p.nodes.empty())) return true;
+        c.metric("world seed (body->seed)", (double)p.seed, "");
         const Vector3 d = Vector3Normalize(c.spawnDirLocal());
         const Vector3 ground = Vector3Scale(d, c.field->radius + c.field->elevation(d));
         const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, { 0, 1, 0 }));
@@ -28,6 +29,7 @@ SCENARIO("terrain/touched-table") {
             ApplyTerrainEdits(p, edits.data(), edits.size(), EditCause::Player);
             const double n = (double)World_LastEditTouchedNodes();
             c.metric(std::string(name) + ": touched nodes", n, "nodes");
+            c.metric(std::string(name) + ": nodes alive", (double)p.nodes.size(), "nodes");
             c.check(std::string(name) + " touches at least one node", n >= 1.0);
         };
         // One dig stroke, then a short run of five dig strokes in one batch.
@@ -43,14 +45,18 @@ SCENARIO("terrain/touched-table") {
           ApplyTerrainEdit(p, crater, EditCause::Crater);
           const double n = (double)World_LastEditTouchedNodes();
           c.metric("explosion (crater r=3.5): touched nodes", n, "nodes");
+          c.metric("explosion (crater r=3.5): nodes alive", (double)p.nodes.size(), "nodes");
           c.check("explosion touches at least one node", n >= 1.0); }
-        // A big gap cut in a placed wall: build a wall of fills 2 m up, then carve four strokes across it.
+        // A big gap cut in a placed wall (probe's case): a tall wall of 81 fills r=2.5 on a 9x9 grid,
+        // then 81 carves r=3 on the same centres cut the gap through it.
         std::vector<TerrainEdit> wall;
-        for (float s = 30.0f; s <= 42.0f; s += 2.0f) wall.push_back(fill(at(s, 2.0f), 1.5f));
-        ApplyTerrainEdits(p, wall.data(), wall.size(), EditCause::Structure);
+        for (float s = -12.0f; s <= 12.0f; s += 3.0f)
+            for (float up = 1.5f; up <= 25.5f; up += 3.0f) wall.push_back(fill(at(s, up), 2.5f));
+        measure("placed wall (fill x81, r=2.5)", wall);
         std::vector<TerrainEdit> gap;
-        for (float s = 33.0f; s <= 37.5f; s += 1.5f) gap.push_back(dig(at(s, 2.0f), 1.5f));
-        measure("big gap in placed wall (carve x4, r=1.5)", gap);
+        for (float s = -12.0f; s <= 12.0f; s += 3.0f)
+            for (float up = 1.5f; up <= 25.5f; up += 3.0f) gap.push_back(dig(at(s, up), 3.0f));
+        measure("big gap in placed wall (carve x81, r=3)", gap);
         return true;
     });
 }
