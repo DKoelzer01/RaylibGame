@@ -1582,6 +1582,7 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         struct CoverCand { float rank; NodeKey par; bool urgent; };
         std::unordered_map<NodeKey, CoverCand> cover; // by parent: urgent if any of its children is
         p.lodPendCover.clear();
+        std::vector<NodeKey> held; // covers asked for before, not now: kept while a node under them is unready
         for (const NodeKey& k : desired) {
             if (coversOff || k.level >= p.rootLevel) continue;
             if (coversNear && DistanceToBox(feet, k.origin(), Vector3AddValue(k.origin(), k.size())) * p.scale > 50.0f) continue;
@@ -1592,7 +1593,10 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
             for (int i = 1; i < coverUp && par.level < p.rootLevel; ++i) par = parentOf(par);
             bool covered = prevDrawnWithin.count(par) != 0;
             for (NodeKey a = k; !covered && a.level <= p.rootLevel; a = parentOf(a)) covered = prevDrawn.count(a) != 0;
-            if (covered) continue;
+            if (covered) { // not asked for now, but one already there must not be dropped in mid-build
+                if (p.nodes.count(par)) held.push_back(par);
+                continue;
+            }
             const bool urgent = inBox(k, feet) || inBox(k, below);
             if (auto seen = cover.find(par); seen != cover.end()) { seen->second.urgent |= urgent; continue; }
             const Vector3 lo = par.origin();
@@ -1602,8 +1606,9 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
             // evicted and asked for again every selection, ahead of the child it covers.
             p.lodPendCover.push_back(par);
         }
-        p.lodCoverSet.reset(p.lodPendCover.size());
+        p.lodCoverSet.reset(p.lodPendCover.size() + held.size());
         for (const NodeKey& k : p.lodPendCover) p.lodCoverSet.insert(k);
+        for (const NodeKey& k : held) { p.lodCoverSet.insert(k); p.nodes.at(k)->lastWanted = now; }
         std::vector<CoverCand> toCover;
         for (const NodeKey& par : p.lodPendCover) {
             if (p.requestedVersion.find(par) != p.requestedVersion.end()) {
@@ -5164,10 +5169,6 @@ TEST(LodCover, UnderThePlayerGoesFirstWithAFarCamera) {
     const DVec3 was = player.position;
     player.position = p->toWorldD(DVec3(feet));
     UpdateLod(*p, p->toWorld(Vector3Add(cam, { 2.0f, 0, 0 })));
-    player.position = was;
-    Jobs().clearQueued(); // the builds are not wanted: let the running ones finish and drop their results
-    while (Jobs().running() > 0) std::this_thread::yield();
-    World_ClearStreamingQueues();
     const NodeKey* under = nullptr;
     for (const NodeKey& k : p->lodPendDesired) {
         const Vector3 lo = k.origin(), hi = Vector3AddValue(lo, k.size());
@@ -5175,7 +5176,22 @@ TEST(LodCover, UnderThePlayerGoesFirstWithAFarCamera) {
     }
     ASSERT_NE(under, nullptr);
     EXPECT_GT(p->lodPendCover.size(), 32u) << "more covers than one selection asks for, so the order matters";
-    EXPECT_EQ(p->requestedVersion.count(NodeKey{ under->level + 1, under->x >> 1, under->y >> 1, under->z >> 1 }), 1u);
+    const NodeKey cover{ under->level + 1, under->x >> 1, under->y >> 1, under->z >> 1 };
+    EXPECT_EQ(p->requestedVersion.count(cover), 1u);
+    // A neighbour under the same cover gets drawn while the cover is still building: the cover is not asked for
+    // again, but a node under it is unready, so it stays.
+    Chunk drawn;
+    drawn.key = { under->level, under->x ^ 1, under->y, under->z };
+    p->drawList = { &drawn };
+    p->lodDirty = true;
+    p->lodPhase = 0;
+    UpdateLod(*p, p->toWorld(Vector3Add(cam, { 2.0f, 0, 0 })));
+    EXPECT_EQ(p->lodCoverSet.count(cover), 1u) << "a cover in mid-build was dropped";
+    p->drawList.clear();
+    player.position = was;
+    Jobs().clearQueued(); // the builds are not wanted: let the running ones finish and drop their results
+    while (Jobs().running() > 0) std::this_thread::yield();
+    World_ClearStreamingQueues();
 }
 
 // (#5302, fault found in review of 287a568e9) Frame 2 of a split selection must not run the sliced
