@@ -312,6 +312,22 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
         }
         out.push_back(std::move(sh));
     }
+    // (#6033) Along a lip that runs diagonally every column drops over two faces: one of the two is a long run and the
+    // other comes out as sheets one column wide. Those kept the old look, as straight strips, lines and ribbons in and
+    // beside the trial's streams.
+    for (Sheet& sh : out) {
+        if (!TrialOn() || sh.widthM >= kTrialMinWidthM) continue;
+        const auto [i, j] = sh.lipColumn[0];
+        const float z = sh.v[(size_t)sh.faces + 1].z;
+        sh.covered = std::any_of(out.begin(), out.end(), [&](const Sheet& by) {
+            if (!TrialSheet(by)) return false;
+            for (int k = 0; k < by.faces; ++k)
+                if (std::abs(by.lipColumn[k].first - i) <= 1 && std::abs(by.lipColumn[k].second - j) <= 1 &&
+                    std::fabs(by.v[(size_t)by.faces + 1 + k].z - z) <= kRunM)
+                    return true;
+            return false;
+        });
+    }
     return out;
 }
 
@@ -620,5 +636,40 @@ TEST(FallStrands, DryColumnBetweenLipAndPool) {
     ASSERT_EQ(wet.size(), 1u);
     EXPECT_FLOAT_EQ(wet[0].foot.x, 9.0f); // all wet: the foot reaches the landing column as before
     EXPECT_FLOAT_EQ(wet[0].foot.z, 4.0f);
+}
+
+// (#6033) Trial: a diagonal lip's one-column side faces are not drawn beside the long sheet; with the switch off they are.
+TEST(FallStrands, TheTrialLeavesOutTheSideFacesOfADiagonalLip) {
+    s0snap::Snapshot s;
+    s.nx = 16; s.ny = 16; s.nz = 16; s.cellM = 1;
+    s.col.resize((size_t)s.nx * s.ny);
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) SetColumn(s, i, j, i + j / 2 >= 10 ? 10.0f : 0.0f, i + j / 2 >= 10 ? 0.5f : 2.0f);
+    for (int j = 2; j < 14; ++j) { // west over every lip column, and south over the step where the lip moves a column
+        AddDrop(s, 10 - j / 2, j);
+        s.drop.back().q = 1.0f;
+        if (j % 2 == 0) {
+            AddDrop(s, 10 - j / 2, j);
+            s.drop.back().face = s0snap::kSouth;
+            s.drop.back().li = (uint16_t)(10 - j / 2);
+            s.drop.back().lj = (uint16_t)(j - 1);
+        }
+    }
+    for (s0snap::Column& c : s.col) c.velX = c.velY = -1.0f;
+    const auto count = [&](int trial) {
+        fallstrands::gTrialForce = trial;
+        int wide = 0, narrow = 0, covered = 0;
+        for (const fallstrands::Sheet& sh : Fresh(s)) {
+            (sh.faces > 1 ? wide : narrow)++;
+            covered += sh.covered;
+        }
+        fallstrands::gTrialForce = -1;
+        EXPECT_GE(wide, 1);
+        EXPECT_GE(narrow, 1);
+        return std::pair{ narrow, covered };
+    };
+    EXPECT_EQ(count(0).second, 0);
+    const auto [narrow, covered] = count(1);
+    EXPECT_EQ(covered, narrow);
 }
 #endif

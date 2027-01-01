@@ -345,6 +345,7 @@ namespace {
         s0Verts.clear();
         s0Falls.clear();
         for (const fallstrands::Sheet& sh : sheets) {
+            if (sh.covered) continue; // (#6033)
             const int n = sh.faces;
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             Frame fr{};
