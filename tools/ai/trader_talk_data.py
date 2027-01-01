@@ -487,6 +487,21 @@ def _reason_for(row, case):
     return _REASONS[int(hashlib.sha256(str(key).encode()).hexdigest()[:8], 16) % 4]
 
 
+def history_text(history):
+    """Earlier turns as one labelled block, in the game's order: for each of the last 3 turns the
+    user turn (d) then the assistant reply, as Trader_BuildTalkRequest sends them (user/assistant
+    pairs, current turn after). Empty string when there is no history."""
+    turns = [h for h in (history or []) if h.get("d")][-3:]
+    if not turns:
+        return ""
+    lines = ["Earlier turns, before the current one:"]
+    for h in turns:
+        lines.append(f"Customer: {h['d']}")
+        if h.get("reply"):
+            lines.append(f"Trader: {h['reply']}")
+    return "\n".join(lines)
+
+
 def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
@@ -533,6 +548,8 @@ def reply_messages(row, rejected=None, reason="", case=None):
                    "the trader's life, say it does not know what "
                    "the prompt does not cover, and do not copy a prompt sentence.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
+    if ht := history_text(row.get("history")):
+        user += "\n\n" + ht
     if rejected is not None:
         user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -1198,6 +1215,7 @@ def judge_messages(prompt, reply, case=None):
              "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
              "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
     world = isinstance(case, dict) and bool(case.get("world"))
+    ht = history_text(prompt.get("history"))
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
@@ -1207,6 +1225,7 @@ def judge_messages(prompt, reply, case=None):
             + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
                "Set world_ok to true only if it is.\n\n" if world else "")
             + extra
+            + (ht + "\n\n" if ht else "")
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
 
@@ -1329,10 +1348,13 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
         if times[said] >= 3 or held.near(tg.norm(c["player"])):
             continue
         times[said] += 1
-        rows.append({"id": i, "system": p["system"], "history": p.get("history") or [], "d": p["user"],
-                     "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
-                     "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
-                     "meta": {"intent": c["cat"], "adversarial": None}})
+        row = {"id": i, "system": p["system"], "history": p.get("history") or [], "d": p["user"],
+               "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
+               "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
+               "meta": {"intent": c["cat"], "adversarial": None}}
+        if ht := history_text(p.get("history")):
+            row["history_text"] = ht
+        rows.append(row)
     # Held-out near check includes history turns; a hit drops the whole visit (visit-less rows only themselves).
     drop_visits, drop_ids = set(), set()
     for e in rows:

@@ -521,6 +521,29 @@ class Data(unittest.TestCase):
                           'variety counter: rows=4 distinct_openings=2 top_opening="that is far" top_share=75.0%',
                           'variety refuse: rows=3 distinct_openings=2 top_opening="here take this" top_share=66.7%'])
 
+    def test_history_text_same_in_writer_judge_and_training_row(self):
+        history = [{"d": "them: hello", "reply": "Hello, friend."}, {"d": "them: any bread?", "reply": "Bread is here."}]
+        expected = "Earlier turns, before the current one:\nCustomer: them: hello\nTrader: Hello, friend.\nCustomer: them: any bread?\nTrader: Bread is here."
+        self.assertEqual(td.history_text(history), expected)
+        self.assertIn(expected, td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history})[1]["content"])
+        self.assertIn(expected, td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi", "history": history}, {"say": ["Fine day."]})[1]["content"])
+        cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        by_id = {e["id"]: e for e in train + val}
+        self.assertEqual(by_id["v0-1"]["history_text"], td.history_text(prompts["v0-1"]["history"]))
+
+    def test_history_text_empty_without_history(self):
+        self.assertEqual(td.history_text([]), "")
+        self.assertEqual(td.history_text(None), "")
+        self.assertNotIn("Earlier turns", td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"})[1]["content"])
+        self.assertNotIn("Earlier turns", td.judge_messages({"system": "s", "user": "decided: talk\nthem: hi"}, {"say": ["Fine day."]})[1]["content"])
+        cases, prompts, replies, judged = self._assemble_inputs([("v0", [("alpha bravo charlie delta", "Reply zero alpha bravo."), ("echo foxtrot golf hotel", "Reply one echo foxtrot.")])])
+        with contextlib.redirect_stdout(io.StringIO()):
+            train, val, world = td.assemble(cases, prompts, replies, judged, [], val_share=0)
+        by_id = {e["id"]: e for e in train + val}
+        self.assertNotIn("history_text", by_id["v0-0"])
+
     def test_reply_wording_no_close(self):
         system = td.reply_messages({"system": "s", "user": "u"})[0]["content"]
         self.assertNotIn("offer or accept say yes", system)
