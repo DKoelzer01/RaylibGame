@@ -106,11 +106,12 @@ def main():
                 about(sl, '%s %.0f %.0f' % (name, x, y), ground)
                 print('   heights every 2 m from -14 m to 24 m off the contact, over it:', ' '.join('%.1f' % ((sl.high[c] - sl.bed[sl.lip]) / 1000 - sl.top) for c in range(max(0, sl.lip - 28), min(sl.n, sl.lip + 49), 4)))
         return
-    (x, y), shots = places[0], []
+    (x, y), shots, usual = places[0], [], 0
     for ground in GROUNDS:
         for cell in (CELL, 250):
             sl = Bench(gr, x, y, float(water), ground, cell)
             about(sl, name, '%s, cells of %.2f m' % (ground, cell / 1000))
+            usual = usual or sl.strength
             was = sl.seep(0)
             if cell == CELL:
                 tell(sl, was, 'before = no seepage')
@@ -126,8 +127,11 @@ def main():
                     shots.append([r[:3 * 44 * px] if k < 24 else r[3 * a:3 * (a + 44 * px)] for k, r in enumerate(rows)])
             if cell == CELL:
                 tell(sl, sl.seep(holds=True), 'check: nothing breaks')
-                if not sl.strength:
-                    tell(sl, sl.seep(1024), 'check: whole strength all the same')
+            if sl.strength < usual:  # the slope's part reads the shaped ground: what it costs
+                tell(sl, sl.seep(usual), 'check: strength as on smooth ground')
+                read(sl, sl.seep(usual))
+            if not usual and cell == CELL:
+                tell(sl, sl.seep(1024), 'check: whole strength all the same')
     save(sys.argv[6], [shots[:2], shots[2:]], ['Lines 1 m up, 5 m across. Grey shale, tan sandstone, pale limestone, brown scree. Pink hatch: rock that went.',
                                              '#6802 seepage on ground shaped by hand, 2D sum, no 3D run. The hill rises to the right.'])
 

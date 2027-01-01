@@ -166,6 +166,35 @@ Sites picked from the count, by bed, dip and length; no picture was looked at:
 - Passed: no seepage, no cut; all rock 650, no roof; floating 0. Upright hard face 7.0, 3.5 and 3.0 m (before: 1.0 m at most).
 - **Two runs.** The first also wore and read the far side of the valley. Corrected in the code; the three roofs are the same in both.
 
+## h. The same sums on benched ground
+**Written and pushed before the first of these sums** (order: board 17419). Question: would #6833 (soft beds lie back, hard beds stand) give the roof a thicker lip? Only the ground is changed, by hand; rule, support and constants of section g are untouched. Code: `rock3d_bench.py`. Known beforehand: the shaped sections in the table below; nothing worn.
+
+**The two angles.** What the 10 m river passes let a bed stand is 450 + 1.6 x hardness permille (`layers_course.h`, `moving_river.h`), the same figure as in #6833: **shale 690 permille (35 degrees), limestone 1330 (53 degrees).** The slope pass `slopes10` has lower figures, 200 and 1000 (11 and 45 degrees); not used.
+
+**How steep 5 m heights can be.** Between two heights 5 m apart the ground rises by at most the step between them: a 6 m bed gives 50 degrees on average (about 61 at its steepest point, by the curve between heights), a 21 m bed 77, if the whole bed falls between two heights. Upright is impossible. The upright faces below, 2.7 to 6.4 m high, would be 28 to 52 degrees on average. So the second variant can only come from the 3D part.
+
+**The shapes.** The soft bed's foot stays where it is; from there 690 permille up to the contact. Only cut, nothing filled. Below the foot nothing moves.
+- **Benched:** from the contact up at the hard bed's own 1330 until the old ground is met. At site 1 the old ground is steeper than that (1588), so it is not met within the bed; a step of 5.3 m is left at the bed's top, 30 m up. It touches nothing read here.
+- **Upright:** from the contact straight up to the old ground.
+
+| Site | Shale runs | Slope the rule reads: smooth, benched, upright | Strength: smooth, benched, upright | Upright face |
+|---|---|---|---|---|
+| 1 | 7.5 m | 1588, 1330, 2067 | 1.00, 1.00, 1.00 | 6.4 m |
+| 2 | 8.0 m | 1190, **975**, 1149 | 0.95, **0.00**, 0.75 | 3.5 m |
+| 3 | 9.0 m | 1208, 1316, 1316 | 0.61, 0.61, 0.61 | 2.7 m |
+| Control, new | 7.0 m | 1259, 1330, 1393 | 0, 0, 0 | 2.0 m |
+
+- **Site 2 closes on benched ground:** the rule asks for 1000 permille over 10 m, and shale lying back makes the slope gentler. The rule is not changed for it; a check with the smooth ground's strength shows what that costs, and decides nothing.
+- **Control:** seed 42, 12185 8610. The beds dip **in** by 68 permille at the section itself, and by 16 to 86 at the places along the contact on that side. Checked with the rule's own code before the sum.
+
+**Read:** roof at 3 m clear in cells of 0.5 and 0.25 m; the floor as before, and with the fallen lip taken away; the longest piece fit to build on (100 permille over 2 m, no step over 0.25 m); how much fallen rock lies there. The smooth ground runs along and must give section g's figures.
+
+**Line:** two of the three sites at 5 m or more in both cell sizes, for either variant. Then #6833 (or the 3D walls) comes first and #6802 follows with a new count. Otherwise #6833 is cured for its own sake and #6802 needs another cause.
+
+**Expected [E]: neither variant passes.**
+- **Benched is no better than smooth.** 1330 is hardly steeper than sites 2 and 3 are now and less steep than site 1, so the lip stays a wedge and about as much falls (4 m at site 1). And shale lying back fills the mouth: its foot is 7 to 9 m out, so under the lip it leaves about 3 m clear at site 1 and 2 m at site 3, before fallen rock. Site 2: no cut.
+- **Upright gives the thicker lip:** about 7, 5 and 4.5 m deep. But 3 m clear holds only if little rock lies in the mouth: about 4.6 m clear at site 1 and 3.1 at site 2 before fallen rock. Site 1 either side of the line, sites 2 and 3 missed.
+
 ## Decisions
 The Planner said yes to all five (board 17381), with conditions; they are worked into section g.
 
