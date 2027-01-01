@@ -649,7 +649,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
-                NetClient_ApplyHitStagger(sv, 0); // (#5840) MsgDamage carries no stagger byte yet, so nothing is applied here; the helper above is ready for it
+                NetClient_ApplyHitStagger(sv, dm.stagger); // (#5840) the host's stagger byte: 1 broke our poise
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -2333,6 +2333,21 @@ TEST(NetClientDamage, StaggerFlagStaggersAndSlowsWalk) { // (#5840)
     NetClient_ApplyHitStagger(plain, 0);
     EXPECT_FALSE(Poise_Staggered(plain.poise));
     EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(plain), 1.0f);
+}
+
+// (#5840) Through the real handler: a MsgDamage with stagger=1 staggers the joined client's local player.
+TEST(NetClientDamage, StaggerByteThroughOnMessageStaggersLocalPlayer) {
+    const NetRole saved = gNetRole; gNetRole = NetRole::Client;
+    SurvivalState& sv = LocalSession().survival;
+    Poise_Init(sv.poise, 20.0f); sv.poise.stagger = 0.0f;
+    NetClient c; c.state = NetClient::State::Joined;
+    MsgDamage dm; dm.amount = 5.0f; dm.hitFx = 0; dm.stagger = 1;
+    NetWriter wr; NetWrite(wr, dm); NetMessage m; m.data = wr.bytes;
+    OnMessage(c, m);
+    gNetRole = saved;
+    EXPECT_EQ(c.damageTaken, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
 }
 
 // (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
