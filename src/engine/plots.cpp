@@ -108,6 +108,7 @@ constexpr const char* kPartSaveNames[] = {
     "RockTug", // (#1279) appended
     "AnchorStone", // (#6727) appended
     "GlyphCrusher", // (#3794) appended
+    "GlyphMover", // (#3794) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -204,6 +205,7 @@ const char* PartName(PartType t) {
         case PartType::ResearchTable: return "research table"; case PartType::ManaSiphon: return "mana siphon"; case PartType::ManaDynamo: return "mana dynamo"; // (#1252)
         case PartType::AnchorStone: return "anchor stone"; // (#6727)
         case PartType::GlyphCrusher: return "glyph crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph mover"; // (#3794)
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
@@ -350,6 +352,7 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph_mover"; // (#3794)
         default: return nullptr;
     }
 }
@@ -559,6 +562,7 @@ static Color PartColor(PartType t) {
         case PartType::ResearchTable: return { 150, 110, 70, 255 }; case PartType::ManaSiphon: return { 120, 100, 190, 255 }; case PartType::ManaDynamo: return { 90, 90, 140, 255 }; // (#1252) wood, violet, dark steel
         case PartType::AnchorStone: return { 130, 130, 135, 255 }; // (#6727) stone grey
         case PartType::GlyphCrusher: return { 110, 90, 170, 255 }; // (#3794) violet
+        case PartType::GlyphMover: return { 150, 120, 200, 255 }; // (#3794) violet
         case PartType::Distillery: return { 160, 120, 80, 255 }; case PartType::EssenceTank: return { 170, 190, 200, 255 }; case PartType::Cauldron: return { 60, 60, 66, 255 }; // (#1254) copper, glass, iron
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron

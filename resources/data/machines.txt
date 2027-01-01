@@ -37,6 +37,7 @@ hv_lab          | 512 | eu       | 0  |
 fusion_reactor  | 8192 | generator | 8192 | helium3
 # (#3794) glyph crusher: runs on grid mana, no power (GUESS)
 glyph_crusher | 0 | none | 0 |
+glyph_mover | 0 | none | 0 |
 mass_driver     | 8192 | eu       | 0  |
 # (#1269) power "rotation": driven by a shaft network, working at its speed (rotationplot.*)
 millstone        | 0 | rotation | 0 |

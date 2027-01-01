@@ -1,0 +1,1 @@
+#3794 glyph works: GlyphCrusher and GlyphMover appended before PartType::Count, so NetPart type ids shift for every type after them and both builds must use the same ids. No message format change, no kSaveVersion bump.
