@@ -8,20 +8,19 @@
 
 namespace stack::rock3d {
 
-// A hard cell directly on a soft one whose boundary comes out of the ground on the straight way from the river's middle to one bank,
-// within 40 m: the height of the lowest such boundary at or over `level`, mm; INT64_MAX: none.
-inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t level, int hard = 500) {
-    const double dx = (side ? t.uy : -t.uy) / 1024.0, dy = (side ? -t.ux : t.ux) / 1024.0; int64_t least = INT64_MAX, was = INT64_MAX;
+// A hard cell directly on a soft one at the ground's surface, on the straight way from the river's middle to one bank, within 40 m:
+// the hard cell among the `deep` uppermost rock cells of its column (two, if not said: the surface cell and the one under it; one
+// would miss contacts that jump half a metre between columns). The height of the lowest such boundary at or over `level`, mm;
+// INT64_MAX: none.
+inline int64_t LowestContact(const Ground& gr, const Place& t, int side, int64_t level, int deep = 2) {
+    const double dx = (side ? t.uy : -t.uy) / 1024.0, dy = (side ? -t.ux : t.ux) / 1024.0; int64_t least = INT64_MAX;
     for (int q = 0; q <= 160; ++q) { // every 0.25 m
-        const int64_t X = std::lround((t.p.x / 1000.0 + dx * q * 0.25) * 2), Y = std::lround((t.p.y / 1000.0 + dy * q * 0.25) * 2), g = gr.height(X, Y);
-        if (was != INT64_MAX && g > was) { // the boundaries the ground rose through on this step
-            const auto col = gr.column(X, Y);
-            for (int64_t Z = FloorDiv(was + CELL / 2, CELL) + 1; Z * CELL - CELL / 2 <= g; ++Z) {
-                const int64_t b = Z * CELL - CELL / 2;
-                if (b >= level && b < least && kHard[gr.code(col, Z * CELL)] >= hard && kHard[gr.code(col, (Z - 1) * CELL)] < hard) least = b;
-            }
+        const int64_t X = std::lround((t.p.x / 1000.0 + dx * q * 0.25) * 2), Y = std::lround((t.p.y / 1000.0 + dy * q * 0.25) * 2), g = gr.height(X, Y), top = FloorDiv(g - 1, CELL);
+        const auto col = gr.column(X, Y);
+        for (int64_t Z = top; Z > top - deep; --Z) {
+            const int64_t b = Z * CELL - CELL / 2;
+            if (b >= level && b < least && kHard[gr.code(col, Z * CELL)] >= 500 && kHard[gr.code(col, (Z - 1) * CELL)] < 500) least = b;
         }
-        was = g;
     }
     return least;
 }
@@ -55,30 +54,14 @@ inline void OpenBanks(const Ground& gr, const River& rv, const char* name) {
         for (int64_t v : over) ++h[v == INT64_MAX ? 5 : v <= 0 ? 0 : v <= 1000 ? 1 : v <= 2000 ? 2 : v <= 4000 ? 3 : 4];
         printf("R3 %s lowest contact over the water, %s, %s bank, metres by its height over flood: at or under %d, 0 to 1 m %d, 1 to 2 m %d, 2 to 4 m %d, higher %d, none %d\n", name, lv, sd, h[0], h[1], h[2], h[3], h[4], h[5]);
     }
-    for (int side = 0; side < 2; ++side) { // beside it: the weak sandstone and limestone beds (350) counted as hard
-        int n2[3] = {};
-        for (int k = rv.first; k <= rv.last; ++k) { const Place& t = rv.line[k]; const int64_t c = LowestContact(gr, t, side, t.level, 300); for (int more = 0; more <= 2; ++more) n2[more] += c != INT64_MAX && c <= t.level + t.depth * 2981 / 1000 + more * 1000; }
-        printf("R3 %s open if the weak beds counted as hard (NOT the page's rule), stored level, %s bank: flood %d, +1 m %d, +2 m %d of %d m\n", name, side ? "right" : "left", n2[0], n2[1], n2[2], n);
-    }
-    // why the 12-31 run's ledge measure counts more: it takes the soft cell where the ground first passes one half metre and the hard
-    // cell where it first passes the next one, two columns; the page's rule asks for both in one
-    for (int side = 0; side < 2; ++side) {
-        const double dx = 0; (void)dx; int cand = 0, oneColumn = 0, shown = 0;
-        for (int k = rv.first; k <= rv.last; ++k) {
-            const Place& t = rv.line[k]; const double wx = (side ? t.uy : -t.uy) / 1024.0, wy = (side ? -t.ux : t.ux) / 1024.0;
-            auto at = [&](double q) { return std::pair<int64_t, int64_t>{ std::lround((t.p.x / 1000.0 + wx * q) * 2), std::lround((t.p.y / 1000.0 + wy * q) * 2) }; };
-            auto face = [&](int64_t Z) { for (double q = 0; q < 40; q += 0.1) { const auto [X, Y] = at(q); if (gr.height(X, Y) > Z * CELL) return q; } return -1.0; };
-            for (int64_t Z = FloorDiv(t.level, CELL) + 1; Z * CELL <= t.level + t.depth * 2981 / 1000; ++Z) {
-                const double a = face(Z), h = face(Z + 1); if (a < 0 || h < 0) continue;
-                const auto [X, Y] = at(a + 0.5); const auto [U, V] = at(h + 0.5); const auto low = gr.column(X, Y), up = gr.column(U, V);
-                if (gr.code(low, Z * CELL) != SHALE || gr.code(up, (Z + 1) * CELL) == SHALE) continue;
-                const bool own = (gr.code(low, (Z + 1) * CELL) != SHALE) || (gr.code(up, Z * CELL) == SHALE);
-                ++cand; oneColumn += own;
-                if (!own && shown++ < 4) printf("R3 %s two columns, %s bank, metre %d, %.1f m up: soft column %.1f m out (sequence %d) %s under %s; hard column %.1f m out (sequence %d) %s under %s\n", name, side ? "right" : "left", k - rv.first, Z / 2.0, a + 0.5, low.seq, kCodeName[gr.code(low, Z * CELL)], kCodeName[gr.code(low, (Z + 1) * CELL)], h + 0.5, up.seq, kCodeName[gr.code(up, Z * CELL)], kCodeName[gr.code(up, (Z + 1) * CELL)]);
-                break;
-            }
+    for (int side = 0; side < 2; ++side) { // how much hangs on "at the surface": the hard cell among the top 1, 2 or 4 of its column
+        std::string t3;
+        for (int deep : { 1, 2, 4 }) {
+            int n2[3] = {};
+            for (int k = rv.first; k <= rv.last; ++k) { const Place& t = rv.line[k]; const int64_t c = LowestContact(gr, t, side, t.level, deep); for (int more = 0; more <= 2; ++more) n2[more] += c != INT64_MAX && c <= t.level + t.depth * 2981 / 1000 + more * 1000; }
+            t3 += TextFormat(" top %d: %d / %d / %d;", deep, n2[0], n2[1], n2[2]);
         }
-        printf("R3 %s ledge measure's way of looking, %s bank: %d m with soft and harder rock found, %d of them with both in one of the two columns\n", name, side ? "right" : "left", cand, oneColumn);
+        printf("R3 %s open at flood / +1 m / +2 m of %d m, stored level, %s bank, by how deep the hard cell may lie:%s\n", name, n, side ? "right" : "left", t3.c_str());
     }
     for (int k : { 64 }) if (rv.first + k <= rv.last) { // one place, for the export's level: what is drawn at the middle line against the depth the flow asks
         const Place& t = rv.line[rv.first + k]; const int32_t own = gr.level(t.p.x, t.p.y); const double g = gr.height(std::lround(t.p.x / 500.0), std::lround(t.p.y / 500.0)) / 1000.0;
