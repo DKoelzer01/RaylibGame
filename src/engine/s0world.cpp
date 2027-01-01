@@ -1059,6 +1059,32 @@ bool World::Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) con
     if (p.z < out.bedM - kBedSlackM) return false; // S0 has no layers below its bed yet
     out.heightM = p.z;
     out.underwater = p.z < out.surfM && p.z >= out.bedM; // false for a dry column (NaN)
+    if (!out.underwater && p.z < out.bedM && !s.ground.empty()) {
+        // (#6256) a pump intake just under the bed, inside the slack, still on the real ground: on the bed when the
+        // point is at or over the lowest real ground round the column and at or over the ground under the point
+        // (0.10 m of slack there), so visible water above the bed reaches it; anything lower is dry old water
+        const int W = r->cfg.window;
+        auto groundAt = [&](float x, float y, float& got) {
+            const float u = x - (float)s.ox - 0.5f, v = y - (float)s.oy - 0.5f; // in column-centre units
+            const int a0 = (int)std::floor(u), b0 = (int)std::floor(v);
+            if (a0 < 0 || b0 < 0 || a0 + 1 >= W || b0 + 1 >= W) return false;
+            const float fx = u - (float)a0, fy = v - (float)b0;
+            auto at = [&](int a, int b) { return (float)s.ground[(size_t)b * W + a] * 1e-6f; };
+            got = (at(a0, b0) * (1 - fx) + at(a0 + 1, b0) * fx) * (1 - fy)
+                + (at(a0, b0 + 1) * (1 - fx) + at(a0 + 1, b0 + 1) * fx) * fy;
+            return true;
+        };
+        const float cx = (float)s.ox + (float)i + 0.5f, cy = (float)s.oy + (float)j + 0.5f; // the middle's centre
+        float lowest = (float)s.ground[q] * 1e-6f, here;
+        bool ok = groundAt(p.x, p.y, here);
+        for (const float dx : { -0.5f, 0.5f })
+            for (const float dy : { -0.5f, 0.5f }) {
+                float corner;
+                if (!groundAt(cx + dx, cy + dy, corner)) ok = false;
+                else lowest = std::min(lowest, corner);
+            }
+        out.underwater = ok && p.z >= lowest && p.z >= here - 0.10f && p.z < out.surfM;
+    }
     if (out.underwater && p.z >= c.bedM)
         out.velocity = Vector3Add(Vector3Scale(r->anchor.east, c.velX), Vector3Scale(r->anchor.north, c.velY));
     return true;
@@ -2460,6 +2486,77 @@ TEST(S0World, BandOnlyWhenTheSampleIsAtTheBedOrAbove) { // (#6647, 15336) counte
     EXPECT_FALSE(s0world::BandAboveBed(s, 0, 0, 1.5f)) << "sample in counted water below the bed: Query's zero stands";
     EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.0f));
     EXPECT_TRUE(s0world::BandAboveBed(s, 0, 0, 2.5f));
+}
+
+// (#6256) a point just under the column's bed counts as on the bed when the real ground round it is at or below it
+TEST(S0World, IntakeBelowTheBedCountsOnTheBed) {
+    s0spot::Sample s;
+    { // intake wet: bed 2.243 at the middle, 2.10 elsewhere, 2 m of water everywhere
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf([](int i, int j) {
+            Column c;
+            c.bedUm = i == kMid && j == kMid ? 2243000 : 2100000;
+            c.depthUm = 2000000;
+            return c;
+        }));
+        w.Step(a, Player(kMid), 0.0);
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 2.21f), s));
+        EXPECT_TRUE(s.underwater);
+        EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f); // below the bed 2.243: no current
+    }
+    { // under the water dry: 0.2 m under the bed (2.0) of a lake whose surface is 4.0
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 1.8f), s));
+        EXPECT_FALSE(s.underwater);
+        EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+    }
+    { // steep bank dry although above the lowest corner: all other columns at 1.5 m
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf([](int i, int j) {
+            Column c;
+            c.bedUm = i == kMid && j == kMid ? 2243000 : 1500000;
+            c.depthUm = 2000000;
+            return c;
+        }));
+        w.Step(a, Player(kMid), 0.0);
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 1.97f), s));
+        EXPECT_FALSE(s.underwater);
+    }
+    { // dug column uses edited ground: all beds 2.10, dug 3x3 round the middle down to 1.9 m
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf([](int, int) {
+            Column c;
+            c.bedUm = 2100000;
+            c.depthUm = 2000000;
+            return c;
+        }));
+        w.Step(a, Player(kMid), 0.0);
+        std::vector<swe::ColumnRock> dug;
+        for (int i = kMid - 1; i <= kMid + 1; ++i)
+            for (int j = kMid - 1; j <= kMid + 1; ++j) dug.push_back({ i, j, { { 0, 1900000 } } });
+        w.SetColumns(a, swe::RockOf::Ground, dug);
+        for (int t = 0; t < 4; ++t) Lockstep(w, a, Player(kMid));
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 1.97f), s));
+        EXPECT_TRUE(s.underwater);
+        EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+    }
+    { // dry bed: over dry land, no surface
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf(Lake));
+        w.Step(a, Player(kMid), 0.0);
+        ASSERT_TRUE(w.Query(a, Over(kMid + 20, kMid, 4.8f), s));
+        EXPECT_FALSE(s.underwater);
+        EXPECT_TRUE(std::isnan(s.surfM));
+        ASSERT_TRUE(w.Query(a, Over(kMid + 20, kMid, 5.5f), s));
+        EXPECT_FALSE(s.underwater);
+    }
 }
 
 TEST(S0World, ATakeArrivesOneStepLaterAndAPourIsExact) {
