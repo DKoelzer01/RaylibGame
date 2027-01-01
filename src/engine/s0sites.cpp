@@ -1052,10 +1052,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             b.exits[near].cols.push_back({ (int32_t)q, b.genUm[q] });
         }
     }
-    // (#6865) A first window fed only because it reaches the sea is not settled in the build (it took 25 to 50 s there,
-    // 4 to 7 times the build): it goes live from the profile and settles on
-    if (open && cfg.settleMaxTicks > 0 && (toSea.empty() || !Fresh(known)))
-        Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -5188,7 +5185,6 @@ TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
     const int64_t q = s0sites::InflowMm3s(6000, 500000, 5000);
     Config c = Small();
     c.seaUm = 4500000;
-    c.settleMaxTicks = 72000;
     struct Case { int x0, x1, sea; int64_t rate; };
     for (const Case& k : { Case{ 100, 512, 100, q }, Case{ 100, 512, 80, 0 }, Case{ 100, 110, 100, q }, Case{ 100, 110, 80, 0 } }) {
         SCOPED_TRACE(std::to_string(k.x1) + " " + std::to_string(k.sea));
@@ -5196,7 +5192,6 @@ TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
         s.update(100, 100);
         ASSERT_EQ(s.originX(), 64);
         EXPECT_EQ(s.sourceRateMm3s(), k.rate);
-        EXPECT_EQ(s.lastSettleTicks(), 0); // not settled in the build
         for (int t = 0; t < 400; ++t) s.tick();
         EXPECT_EQ(s.ledger().sourced > 0, k.rate > 0);
         EXPECT_EQ(s.massErrorUm(), 0);
