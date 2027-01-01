@@ -17,6 +17,7 @@ float AudioDistanceGain(float d, const AudioAttenuation& a) {
 AudioSpatial Audio_Spatialize2D(const AudioListener& l) {
     AudioSpatial s;
     if (l.muffleHz > 0.0f) s.cutoffHz = std::min(s.cutoffHz, l.muffleHz);
+    s.behindCutoffHz = s.cutoffHz;
     return s;
 }
 
@@ -43,6 +44,7 @@ AudioSpatial Audio_Spatialize(const AudioListener& l, const DVec3& src, const Au
     s.pan = 0.5f - 0.45f * x * spread;                 // never fully in one ear
     const float behind = std::max(0.0f, -z);
     s.gain *= 1.0f - 0.3f * behind;                    // the head's shadow
+    s.behindCutoffHz = std::min(s.cutoffHz, kAudioNoFilterHz * (1.0f - 0.5f * behind)); // before the distance term below
     const float ref = std::max(0.01f, a.refDistance);
     const float t = a.lowpassDistance > ref ? std::clamp((d - ref) / (a.lowpassDistance - ref), 0.0f, 1.0f) : 0.0f;
     float cutoff = kAudioNoFilterHz * powf(0.1f, t);
@@ -209,6 +211,17 @@ TEST(AudioSpatial, PanFollowsTheListenersRightAndWorksAtPlanetScale) {
         EXPECT_NEAR(ahead.distance, 10.0f, 1e-3f);
         EXPECT_NEAR(right.gain, left.gain, 1e-6f);
     }
+}
+
+TEST(AudioSpatial, BehindCutoffIgnoresDistance) {
+    const AudioListener l = ListenerAt({ 0, 0, 0 });
+    const AudioSpatial ahead = Audio_Spatialize(l, { 0, 0, -1 }, {});
+    const AudioSpatial behind = Audio_Spatialize(l, { 0, 0, 1 }, {});
+    EXPECT_FLOAT_EQ(ahead.behindCutoffHz, kAudioNoFilterHz);
+    EXPECT_FLOAT_EQ(behind.behindCutoffHz, 10000.0f); // 20 kHz x (1 - 0.5), before any distance term
+    const AudioSpatial farBehind = Audio_Spatialize(l, { 0, 0, 40 }, {});
+    EXPECT_LT(farBehind.cutoffHz, behind.cutoffHz); // distance dulls cutoffHz...
+    EXPECT_FLOAT_EQ(farBehind.behindCutoffHz, behind.behindCutoffHz); // ...but not the behind-only cutoff
 }
 
 TEST(AudioSpatial, BehindIsQuieterAndDuller) {

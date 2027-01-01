@@ -750,14 +750,19 @@ namespace {
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
         float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
         const bool placed = s.positional || (s.emitter >= 0 && emitters.get(s.emitter) && emitters.get(s.emitter)->positional);
-        if (steam && placed && hrtfW < 1.0f && sp.gain > 1e-6f) {
-            // Panned voice: the direct effect covers distance air absorption and occlusion, not the head-shadow
-            // behind factor. own.gain and sp.gain share the distance gain, so their ratio is that factor only.
-            gain *= own.gain / sp.gain;
+        if (steam && placed && sp.gain > 1e-6f) {
+            // The direct effect covers distance air absorption and occlusion, not the head-shadow behind factor.
+            // own.gain and sp.gain share the distance gain, so their ratio is that factor only; blend it by
+            // (1 - hrtfW) so a fading voice does not jump at the HRTF boundary.
+            gain *= 1.0f + (own.gain / sp.gain - 1.0f) * (1.0f - hrtfW);
         }
         const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v, GetTime()));
-        const float cutoff = steam && placed && hrtfW < 1.0f ? std::min(sp.cutoffHz, own.cutoffHz) : sp.cutoffHz;
-        const float alpha = AudioOnePoleAlpha(std::min(cutoff, occ.cutoffHz), (float)kRate);
+        float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
+        if (steam && placed) {
+            // Behind-only dullness, no second distance low-pass on top of Steam's air absorption.
+            const float behindAlpha = AudioOnePoleAlpha(std::min(own.behindCutoffHz, occ.cutoffHz), (float)kRate);
+            alpha = hrtfW * alpha + (1.0f - hrtfW) * behindAlpha;
+        }
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
             // room's reverb is about as loud anywhere in it). Not for UI and music, nor for centred ambience beds.
