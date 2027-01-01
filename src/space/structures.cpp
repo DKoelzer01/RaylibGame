@@ -3258,6 +3258,13 @@ float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLoca
                 const float drop = floorAt - elev(at);
                 // the ground must keep falling outward, or a bank hides the footing
                 if (drop > best && elev(Vector3Add(at, Vector3Scale(outs[side], 5.0f))) <= elev(at) + 0.1f && SpotOk(*pf, dir, house.size, nullptr)) {
+                    bool wet = false; // no river anywhere under or round the footprint (SpotOk samples 9 points only)
+                    for (int i = -8; i <= 8 && !wet; ++i)
+                        for (int j = -8; j <= 8 && !wet; ++j) {
+                            const Vector3 q = Vector3Normalize(Vector3Add(ground, Vector3Add(Vector3Scale(u, i * (wx + 8.0f) / 8.0f), Vector3Scale(v, j * (wz + 8.0f) / 8.0f))));
+                            wet = Wet(*pf, q) || pf->inlandWaterNear(q, 0.0f);
+                        }
+                    if (wet) continue;
                     best = drop; bestFloor = floorAt; slope = dir; lowAt = at; lowOut = outs[side];
                 }
             }
@@ -3271,16 +3278,16 @@ float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLoca
     Plot* plot = body.plots ? body.plots->byId(lastSitePlot) : nullptr;
     if (!plot) return -1.0f;
     // aim at the outer foot column with the deepest drop to the ground (from the terrain only: the same with footings off)
-    std::set<std::pair<int, int>> foot; float cx = 0.0f, cz = 0.0f;
+    std::set<std::pair<int, int>> foot, any; float cx = 0.0f, cz = 0.0f;
     std::vector<std::pair<Int3, CellShape>> fp;
-    for (const Part& p : plot->parts) { Plot::Footprint(p, fp); for (const auto& c : fp) if (c.first.y == lastSiteFloorY && !IsSiteFloorPart(p)) foot.insert({ c.first.x, c.first.z }); }
+    for (const Part& p : plot->parts) { Plot::Footprint(p, fp); for (const auto& c : fp) { if (c.first.y == lastSiteFloorY && !IsSiteFloorPart(p)) foot.insert({ c.first.x, c.first.z }); if (c.first.y >= lastSiteFloorY) any.insert({ c.first.x, c.first.z }); } }
     for (const auto& c : foot) { cx += (c.first + 0.5f) / (float)foot.size(); cz += (c.second + 0.5f) / (float)foot.size(); }
     float score = -1.0f, depth = 0.0f; Vector3 at{}, out{ 1, 0, 0 };
     static const int k4[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
     for (const auto& c : foot) for (const auto& k : k4) {
         if (k[0] * (c.first + 0.5f - cx) + k[1] * (c.second + 0.5f - cz) <= 0.0f) continue;
         bool clear = true;
-        for (int n = 1; n <= 12; ++n) clear = clear && !foot.count({ c.first + n * k[0], c.second + n * k[1] });
+        for (int n = 1; n <= 12; ++n) clear = clear && !any.count({ c.first + n * k[0], c.second + n * k[1] });
         if (!clear) continue;
         auto drop = [&](int ox, int oz) {
             int d = 0;
@@ -3297,7 +3304,7 @@ float Structures_TestFootingSite(Scene& world, Planetoid& body, Vector3 nearLoca
     }
     const Vector3 up = Vector3Normalize(at);
     const Vector3 side = Vector3Normalize(Vector3CrossProduct(up, out));
-    const Vector3 cam = Vector3Add(at, Vector3Add(Vector3Scale(out, 5.0f), Vector3Scale(side, 3.0f)));
+    const Vector3 cam = Vector3Add(at, Vector3Add(Vector3Scale(out, 6.5f), Vector3Scale(side, 3.0f)));
     const float camH = std::max(Vector3Length(at) + 0.8f, pf->radius + elev(cam) + 1.3f);
     eye = Vector3Scale(Vector3Normalize(cam), camH);
     target = Vector3Add(at, Vector3Scale(up, -0.4f));
