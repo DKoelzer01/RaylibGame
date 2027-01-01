@@ -299,7 +299,8 @@ struct World::Sim {
         if (did) {
             diag6504Line(std::chrono::duration<double, std::milli>(w1 - w0).count(), (c1 - c0) * 1e-6);
             static const bool hash = std::getenv("D6504_HASH") != nullptr;
-            if (hash) diag6504Hash();
+            static const int every = [] { const char* e = std::getenv("D6504_HASHEVERY"); return e ? std::max(1, std::atoi(e)) : 1; }(); // (#6504 halving)
+            if (hash && site->window()->tickNo() % every == 0) diag6504Hash();
         }
         stalled |= site->window() && !did;
         ran += did;
