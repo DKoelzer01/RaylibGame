@@ -100,6 +100,17 @@ float DensityField::density(Vector3 p, const TerrainDeltas* deltas, float footpr
     return deltas ? base + deltas->sample(p) : base; // edits never reach a planet's mantle (folding skips it)
 }
 
+float DensityField::probeDensity(Vector3 p, const TerrainDeltas* deltas, float footprint) const {
+    return density(p, deltas, footprint);
+}
+
+// (#2516) The preview's probes read the plain ground (a footprint of 2 m leaves the rock detail out); at an edit they read
+// the ground the edit was made on.
+float PlanetField::probeDensity(Vector3 p, const TerrainDeltas* deltas, float footprint) const {
+    if (preview && gBakedPreviewRockDetail && !(deltas && deltas->sample(p) != 0.0f)) footprint = 2.0f;
+    return density(p, deltas, footprint);
+}
+
 Vector3 DensityField::normal(Vector3 p, const TerrainDeltas* deltas, float h, float fp) const {
     const Vector3 g = {
         density({ p.x + h, p.y, p.z }, deltas, fp) - density({ p.x - h, p.y, p.z }, deltas, fp),
@@ -1514,7 +1525,7 @@ static bool DeepGridOn() {
 
 float PlanetField::baseDensityLod(Vector3 p, float fp) const {
     const float d = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
-    if (preview) return ISO_LEVEL + DENSITY_GRADIENT * (d > radius + maxElevation + 4.0f ? radius + maxElevation - d : preview->solid(p, radius)); // #2516
+    if (preview) return ISO_LEVEL + DENSITY_GRADIENT * (d > radius + maxElevation + 4.0f ? radius + maxElevation - d : preview->solid(p, radius, gBakedPreviewRockDetail ? fp : 2.0f)); // #2516
     if (sandbox) return ISO_LEVEL + DENSITY_GRADIENT * (radius + kSandboxHeight - d); // #662: a flat plane, nothing in it
     // Far above or far below the surface band only the sign matters (no surface to mesh), so skip
     // the height map: most samples of a chunk that does not touch the surface take these paths.
@@ -4762,7 +4773,7 @@ static float OverheadOpenness(const DensityField& field, const TerrainDeltas& de
             for (; k < 8 && !blocked; k += 2) {
                 const Vector3 q = Vector3Add(p, Vector3Scale(up, kDist[k]));
                 const float v = pf ? pf->densityInColumn(q, d + kDist[k], *elev, fp, col) + deltas.sample(q)
-                                   : field.density(q, &deltas, fp);
+                                   : field.probeDensity(q, &deltas, fp);
                 blocked = v >= ISO_LEVEL;
             }
         }
@@ -4770,7 +4781,7 @@ static float OverheadOpenness(const DensityField& field, const TerrainDeltas& de
             // (#898) a buried vertex: a ray that left the block is open only if the ground beyond really is (else cave walls
             // at a block's edge would read as lit), from the field itself.
             const float fp = std::max(stride, 1.0f);
-            for (; k < 8 && !blocked; k += 2) blocked = field.density(Vector3Add(p, Vector3Scale(dirs[r], kDist[k])), &deltas, fp) >= ISO_LEVEL; // (every other: the cost)
+            for (; k < 8 && !blocked; k += 2) blocked = field.probeDensity(Vector3Add(p, Vector3Scale(dirs[r], kDist[k])), &deltas, fp) >= ISO_LEVEL; // (every other: the cost)
         }
         if (!blocked) open += r == 0 ? 3.0f : 1.0f; // (#899) the sky overhead weighs most
     }
@@ -5889,7 +5900,7 @@ void BuildChunkMeshFromBase(const DensityField& field, const TerrainDeltas& delt
                                 if (walkBlock && BlockSolidAt(ext.data(), E, eo, stride, q, inside)) open = false;
                                 else if (walkBlock && inside) continue;
                                 else if (walkBlock && hinted) open = gridField->densityInColumn(q, Vector3Length(q), gElev, fpc, &gCol) + deltas.sample(q) < ISO_LEVEL;
-                                else open = field.density(q, &deltas, fpc) < ISO_LEVEL;
+                                else open = field.probeDensity(q, &deltas, fpc) < ISO_LEVEL;
                             }
                             if (open) sky = std::max(sky, 0.85f);
                         }

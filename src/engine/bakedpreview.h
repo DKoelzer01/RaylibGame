@@ -19,7 +19,8 @@ extern std::string gBakedPreviewAt;   // the file's place a new game starts at (
 extern bool gBakedPreviewNoTrees;     // --preview-no-trees: bushes and stones stay, trees are left out
 
 // Rock detail up to 0.5 m on marked rock faces (stack/rock_detail.h), worked out per chunk block. Default OFF; on by
-// RAYLIBGAME_ROCK_DETAIL=1. Only chunk blocks have it so far: solid() (collision, digging, probes) stays the plain ground.
+// RAYLIBGAME_ROCK_DETAIL=1. Chunk blocks (the mesh) and solid() (collision, digging) give the same bits at a footprint
+// of 1 m and finer; from 2 m both are the plain ground. Sky-light probes read the plain ground where no edit lies.
 #define RAYLIBGAME_ROCK_DETAIL_HOOK 1
 extern bool gBakedPreviewRockDetail;
 extern int gBakedPreviewRockBroken; // permille; the file stores no fault fields yet, so 0 except in measurements
@@ -34,7 +35,9 @@ public:
     Vector3 toDir(double x, double y, float radius) const;
 
     float ground(Vector3 dir, float radius) const;          // m over sea level
-    float solid(Vector3 p, float radius) const;             // m inside the ground (< 0: air), with cavities and the passage
+    // m inside the ground (< 0: air), with cavities and the passage. The rock detail is in it by the footprint (full to
+    // 1 m, none from 2 m, which is the default).
+    float solid(Vector3 p, float radius, float footprint = 2.0f) const;
     // solid() for a whole S^3 block (x fastest, origin + i * stride), with the rock detail; above radius + top + 4 the
     // value is radius + top - d, as the field's. Returns the samples the detail was worked out for.
     int solidBlock(Vector3 origin, float stride, int S, float footprint, float radius, float top, float* out) const;
@@ -62,6 +65,10 @@ private:
     float heightAt(double x, double y) const;
     float cut(double x, double y, float z, float v) const; // the cavities and the passage's bricks, into v
     bool rockMarked(const Grid& g, int i, int j) const;    // a dry, steep node on hard rock
+    int rockWeight(const Grid& g, int i, int j) const;     // 1: the node and its 8 neighbours are marked
+    struct DetailSample;                                   // what the rock detail needs of a point
+    // False: no detail at (x, y, z). v: m inside the plain ground; lod: 0..1000; node(grid, i, j): rockWeight.
+    template <class Node> bool detailSample(double x, double y, float z, float v, int lod, Node&& node, DetailSample& out) const;
     void bricksAt(double x, double y, double z, float& air, float& solid) const; // m, > 0 inside
     float heightIn(const Grid& g, double x, double y) const;
     const Grid& finest(double x, double y) const;
