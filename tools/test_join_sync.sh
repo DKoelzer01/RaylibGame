@@ -37,9 +37,17 @@ for run in 1 2; do
     echo "run $run: host fingerprint $host"
     [ -n "$mine" ] && [ "$mine" = "$host" ] || { echo "run $run: fingerprints differ (or missing)"; ok=0; }
     # A rejoin fetches only what changed since: the host's world moves on between the joins (structures build near
-    # players, animals), so a few entries may differ; with the cache it must be a small part, never everything.
+    # players, animals), so a few entries may differ; with the cache it must be at most the changed regions plus the
+    # plots (never cached), and never everything.
     total="$(echo "$line" | grep -o 'synced: [0-9]* of [0-9]*' | cut -d' ' -f4)"
-    if [ "$run" -ge 2 ] && [ $(( ${fetched:-999} * 10 )) -gt "${total:-0}" ]; then echo "run $run: fetched $fetched of $total entries with a cache of the same world (want at most a tenth)"; ok=0; fi
+    if [ "$run" -ge 2 ]; then
+        change_line="$(grep "changed since previous snapshot" "$tmp/host.log" | tail -1)"
+        changed="$(echo "$change_line" | sed -n 's/.*changed since previous snapshot: \([0-9]*\) regions.*/\1/p')"
+        plots="$(echo "$change_line" | sed -n 's/.* \([0-9]*\) plots entries.*/\1/p')"
+        echo "run $run: changed since previous snapshot: ${changed:-?} regions, ${plots:-?} plots entries (fetched $fetched of $total)"
+        if [ -z "$change_line" ] || [ -z "${changed:-}" ] || [ -z "${plots:-}" ] || [ -z "${total:-}" ]; then echo "run $run: no usable 'changed since previous snapshot' line in host.log"; ok=0
+        elif [ "${fetched:-999}" -gt $(( ${changed:-0} + ${plots:-0} )) ] || [ "${fetched:-0}" -ge "${total:-0}" ]; then echo "run $run: fetched $fetched of $total entries, want at most changed ($changed regions + $plots plots) and less than all"; ok=0; fi
+    fi
 done
 # 3. (#3699) a client whose terrain drifted from the server's says /resync: only the differing regions come again, each
 #    one written to saves/desync_dump.txt, and its fingerprint equals the host's afterwards.
