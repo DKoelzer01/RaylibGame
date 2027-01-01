@@ -103,6 +103,7 @@ class Slice:
                         offers[c + d] = max(offers.get(c + d, (0, 0)), (a, d))
             done, gone = set(), []
             while offers:
+                self.tally(z, len(offers))
                 after = {}
                 for c, (a, d) in offers.items():
                     if c in done:
@@ -122,6 +123,9 @@ class Slice:
                 rock[z][c], lost[z][c] = False, 0
             worn += [(z, c) for c in gone]
         return worn
+
+    def tally(self, z, sides):  # for rock3d_ribs.py's counts
+        pass
 
     def span(self, rock, z, c):
         h, t = self.hard[z][c], 1

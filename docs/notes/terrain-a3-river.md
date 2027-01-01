@@ -435,3 +435,22 @@ The Planner's order (board 17573): ribs are the worst thing left and the **condi
 
 - **1 missed: the idea is wrong, stop.** No tuning. 1 met and 2 missed (I rather expect it): it cures river-worn slopes only, scree needs its own answer, and the condition for ON is **not** met. 3 or 4 missed: no claim on that fault. 5 missed: a fault in the code, to be mended before anything is read.
 - **What 2D can't show:** the slanting waves on ground off the grid, and edges along the river. If all lines are met, the next step is section 13's 3D slope test again, before any site.
+
+### Before the run: how the test reads section 15 (01-01, pushed before anything ran)
+Code: `src/engine/stack/rock3d_ribs.py` (new; the two old scripts only gain an empty counting hook). Lines above unchanged. Where the design leaves room, fixed now:
+- **Passes.** One pass = every open side takes at most one strip. What is left of its attack goes on behind it in the next pass. A cell is worked once a round, unless its strip was used up. That is today's loop, so upright whole cells can come out the same.
+- **A strip that grows** because the neighbour dropped keeps the volume already lost. The design does not say this.
+- **Shade:** whole steps to the air of the step's starting face, at the middle height of the strip, read from the starting tops. In 3D those tops would have to be kept beside the cells: **memory the design did not count**.
+- **Scree from thin strips:** the worn volume waits in its column until it makes one whole cell. The design does not say this either.
+- **Support:** rock from over half full; a thinner rest with no whole rock under it goes too.
+- **Storing:** the blend looks at the differences between neighbours up to two columns away, since today's spreading reaches that far. With scree or a hollow within one column: as today.
+- **Shapes.** Lines 0, 1, 4: the same attack at every height, 8 rounds, sized for the asked cut; the exact shape uses the cut one row of cells really gets. 10 m at either end are not read. Line 2: a made valley side of 0.75, wall step alone, the slope over flood level and under the fading part. Line 3: the same valley's upper end at 0.75 and 1.5, with and without scree; **both** must pass. Line 4: step between neighbouring columns, over the exact shape's.
+- **Which cases decide:** the worst of the four places everywhere but in line 0. Line 1 is decided by its 48 cases.
+
+**Planner's additions (17597), none of them a line:** the river-worn foot and the dry-worn slope of a valley read apart (0.25 river only; 0.75 and 1.5 wall and river); the columns in the blend on their own; open sides and passes of both rules; scree's share of what is left, from the same section with and without it. **The wear loop's share of the whole time: unknown.** The old logs hold whole times only.
+
+**What I expect [I]**
+- Line 0 met, about 0.08 m (section 13 had 0.084).
+- Line 1: at 0.25 and 0.75 nearly nothing. On an even slope the new rule is exact by its own design, so there the test mostly checks the storing. **And it is too kind:** the steps between columns are whole sixteenths of a metre, so rounding can't show. Three slopes off that beat (0.263, 0.737, 1.471) are read beside the lines. At 1.5 every column lies in the blend: this is where it can fail, above all at the 0.1 and 0.3 m cuts.
+- Line 2 missed. Line 3 open. Line 4 met at 0.25, open at 1.5. Line 5 met.
+- Sides worked per cell of rock worn: 2 to 4 times today's at 0.25, near today's at 1.5; passes a round about the same.
