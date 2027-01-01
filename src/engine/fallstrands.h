@@ -115,7 +115,7 @@ struct Sheet {
     float widthM = 0, dropM = 0;  // faces * cellM; mean fall from lip to foot
     std::vector<float> band;      // (faces + 1) * kBandAtM.size(), by distance out then edge: the foam band's heights
     Vertex foot;                  // the middle of the foot row
-    // (#6033) Trial: a side face of a lip that a trial sheet already hangs from. Neither it nor the water under it is drawn.
+    // (#6033) Trial: a side face (at right angles) of a lip that a trial sheet already hangs from. Neither it nor the water under it is drawn.
     bool covered = false;
 };
 

@@ -314,13 +314,14 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
     }
     // (#6033) Along a lip that runs diagonally every column drops over two faces: one of the two is a long run and the
     // other comes out as sheets one column wide. Those kept the old look, as straight strips, lines and ribbons in and
-    // beside the trial's streams.
+    // beside the trial's streams. Only a sheet at right angles to the trial sheet is such a side face: one facing back
+    // the opposite way (a spill through a notch behind the fall) is a fall of its own.
     for (Sheet& sh : out) {
         if (!TrialOn() || sh.widthM >= kTrialMinWidthM) continue;
         const auto [i, j] = sh.lipColumn[0];
         const float z = sh.v[(size_t)sh.faces + 1].z;
         sh.covered = std::any_of(out.begin(), out.end(), [&](const Sheet& by) {
-            if (!TrialSheet(by)) return false;
+            if (!TrialSheet(by) || AlongY(by.face) == AlongY(sh.face)) return false;
             for (int k = 0; k < by.faces; ++k)
                 if (std::abs(by.lipColumn[k].first - i) <= 1 && std::abs(by.lipColumn[k].second - j) <= 1 &&
                     std::fabs(by.v[(size_t)by.faces + 1 + k].z - z) <= kRunM)
@@ -671,5 +672,34 @@ TEST(FallStrands, TheTrialLeavesOutTheSideFacesOfADiagonalLip) {
     EXPECT_EQ(count(0).second, 0);
     const auto [narrow, covered] = count(1);
     EXPECT_EQ(covered, narrow);
+}
+
+// (#6033) Trial: a one-column spill through a notch behind a fall faces the opposite way: no side face of it, so drawn.
+TEST(FallStrands, TheTrialKeepsAOneColumnSheetFacingTheOppositeWay) {
+    s0snap::Snapshot s;
+    s.nx = 16; s.ny = 3; s.nz = 16; s.cellM = 1;
+    s.col.resize((size_t)s.nx * s.ny);
+    for (int j = 0; j < s.ny; ++j)
+        for (int i = 0; i < s.nx; ++i) {
+            const bool high = i >= 10 && !(i == 11 && j == 1);
+            SetColumn(s, i, j, high ? 10.0f : 0.0f, high ? 0.5f : 2.0f);
+        }
+    for (int j = 0; j < s.ny; ++j) AddDrop(s, 10, j);
+    AddDrop(s, 10, 1);
+    s.drop.back().face = s0snap::kEast;
+    s.drop.back().li = 11;
+    s.drop.back().landM = s.at(11, 1).surfM;
+    for (s0snap::Column& c : s.col) c.velX = -1.0f;
+    fallstrands::gTrialForce = 1;
+    int trialWest = 0, east = 0;
+    for (const fallstrands::Sheet& sh : Fresh(s)) {
+        trialWest += sh.face == s0snap::kWest && fallstrands::TrialSheet(sh);
+        if (sh.face != s0snap::kEast) continue;
+        ++east;
+        EXPECT_FALSE(sh.covered);
+    }
+    fallstrands::gTrialForce = -1;
+    EXPECT_EQ(trialWest, 1);
+    EXPECT_EQ(east, 1);
 }
 #endif

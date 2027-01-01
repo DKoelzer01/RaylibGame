@@ -38,7 +38,8 @@ void SceneTarget_End();
 // the glass) by it. Not called (nothing translucent this frame): the composite ignores alpha. No-op without HDR.
 void SceneTarget_ClearCoverage();
 // (#6033) true: keeps the coverage as it is while opaque things are drawn after something translucent that wrote it (their
-// alpha of 1 would read as covered and cost them contact shadows and AO). false: writes again. No-op without coverage.
+// alpha of 1 would read as covered and cost them contact shadows and AO). Where they lie over that surface's pixels they
+// keep its coverage, so those stay faded there. false: writes again. No-op without coverage.
 void SceneTarget_HoldCoverage(bool hold);
 // (#1164) The opaque scene so far (colour, depth) resolved for screen-space reflections; drawing continues into the target.
 bool SceneTarget_ResolveOpaque(unsigned& colorTex, unsigned& depthTex, int& w, int& h);
