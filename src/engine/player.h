@@ -189,6 +189,9 @@ private:
     Planetoid* groundBody = nullptr;
     Planetoid* groundContact = nullptr; // body actually grounded on in the last resolveCollisions (may be a non-nearest body)
     uint64_t groundId = 0;            // validates groundBody (bodies can be destroyed, e.g. world regen)
+    uint64_t rideBodyId = 0;          // (#3839) non-contraption body under a rider on a contraption
+    DVec3 rideLocal{};                // feet in that body's local space, recorded while the load is alive
+    Quaternion rideRotPrev = { 0, 0, 0, 1 }; // that body's rotation when rideLocal was recorded
 
     void updateFrame(Scene& world);
     Quaternion groundRotPrev = { 0, 0, 0, 1 }; // ground body's rotation at the end of last update

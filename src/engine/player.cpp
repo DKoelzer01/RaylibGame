@@ -177,7 +177,12 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     if (groundBody && Planetoid::find(groundId) != groundBody) {
         // The ground body was destroyed (TryLand erasing a landed contraption): re-anchor to the body
         // under the player so the carry below still turns them with the planet this frame.
-        if (grounded && nearest && Planetoid::find(nearest->id) == nearest) {
+        if (grounded && rideBodyId && Planetoid::find(rideBodyId)) { // (#3839) saved while the load lived
+            groundBody = Planetoid::find(rideBodyId);
+            groundId = rideBodyId;
+            groundLocal = rideLocal;
+            groundRotPrev = rideRotPrev;
+        } else if (grounded && nearest && Planetoid::find(nearest->id) == nearest) {
             groundBody = nearest;
             groundId = nearest->id;
             groundLocal = nearest->toLocalD(position);
@@ -370,6 +375,15 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
         groundRotPrev = groundContact->rotationQuat();
     } else {
         groundBody = nullptr;
+    }
+    // (#3839) Riding a contraption: save parent local + rotation together, after this frame's physics.
+    if (grounded && groundContact && groundContact->contraption && nearest && nearest != groundContact
+        && !nearest->contraption && Planetoid::find(nearest->id) == nearest) {
+        rideBodyId = nearest->id;
+        rideLocal = nearest->toLocalD(position);
+        rideRotPrev = nearest->rotationQuat();
+    } else if (grounded && groundBody && !groundBody->contraption && groundId != rideBodyId) {
+        rideBodyId = 0;
     }
     // Eye smoothing: walking, the collision push-out moves the feet up and down by millimetres to
     // centimetres from one frame to the next (marching-cubes facets, the contact normal changing),
@@ -1421,6 +1435,40 @@ TEST(PlayerContact, GroundedPlayerReanchorsWhenGroundBodyIsDestroyed) {
     parent.rotation.y += 0.3f;
     p.update(world, PlayerInput{}, 0.001f);
     EXPECT_TRUE(p.grounded || Vector3Distance(p.position.toFloat(), parent.toWorldD(DVec3{0.25,0.5,0.25}).toFloat()) < 0.05f);
+    world.objects.resize(base);
+}
+
+TEST(PlayerContact, GroundedPlayerReanchorsToParentWhenContraptionDestroyedAfterParentTurns) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parent = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parent.field = std::make_shared<EmptyField>(100.0f);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    const uint64_t loadId = load.id;
+    load.plots = std::make_unique<PlotSet>();
+    Plot* pl = load.plots->createAt(1u, Vector3{0,0,0});
+    pl->up = {0,1,0}; pl->east = {1,0,0}; pl->north = {0,0,1};
+    pl->place({PartType::Cube, {0,0,0}, 0, 0, 0});
+    Player p;
+    p.position = load.toWorldD(DVec3{0.25, 0.5, 0.25});
+    p.up = {0,1,0}; p.velocity = {0,0,0}; p.nearest = &load;
+    p.groundAnchorForTest(load);
+    p.update(world, PlayerInput{}, 0.001f); // records the ride anchor while the load lives
+    ASSERT_EQ(p.groundContactForTest(), &load); // ground body is the load, not the parent
+    const DVec3 parentLocal = parent.toLocalD(p.position);
+    EXPECT_GT(std::hypot(parentLocal.x, parentLocal.z), 0.3); // feet off the spin axis: 30 deg separates the outcomes
+    const DVec3 before = p.position;
+    world.objects.erase(world.objects.begin() + base + 1); // destroys load
+    ASSERT_EQ(Planetoid::find(loadId), nullptr);
+    p.nearest = &parent;
+    parent.rotation.y += 30.0f; // degrees: parent turns before the next update sees the load gone
+    p.update(world, PlayerInput{}, 0.001f);
+    EXPECT_LT(Vector3Distance(p.position.toFloat(), parent.toWorldD(parentLocal).toFloat()), 0.05f);
+    EXPECT_GT(Vector3Distance(p.position.toFloat(), before.toFloat()), 0.1f);
     world.objects.resize(base);
 }
 
