@@ -1,3 +1,4 @@
+#include "plotsection.h"
 #include "plots.h"
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
@@ -1291,6 +1292,7 @@ struct SectionSkyCells {
 
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
+    ++s.gen;
     farStale.insert(key); // (#5492)
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
@@ -1437,56 +1439,6 @@ static bool CellShapeAt(const Plot& plot, Int3 c, CellShape& shape) {
     return true;
 }
 
-namespace {
-    // Clip a convex polygon by the half-space dot(n, p) <= d.
-    void Clip(std::vector<Vector3>& poly, Vector3 n, float d) {
-        if (poly.empty()) return;
-        std::vector<Vector3> out;
-        for (size_t i = 0; i < poly.size(); ++i) {
-            const Vector3 a = poly[i], b = poly[(i + 1) % poly.size()];
-            const float da = Vector3DotProduct(n, a) - d, db = Vector3DotProduct(n, b) - d;
-            if (da <= 0.0f) out.push_back(a);
-            if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f)) out.push_back(Vector3Lerp(a, b, da / (da - db)));
-        }
-        poly.swap(out);
-    }
-    const Vector3 kFaceN[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    const Int3 kFaceD[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    std::vector<Vector3> CubeFace(int f) {
-        // Corners of face f of the unit cube, counter-clockwise seen from outside.
-        switch (f) {
-            case 0: return { { 0, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 }, { 0, 1, 0 } };
-            case 1: return { { 1, 0, 0 }, { 1, 1, 0 }, { 1, 1, 1 }, { 1, 0, 1 } };
-            case 2: return { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } };
-            case 3: return { { 0, 1, 0 }, { 0, 1, 1 }, { 1, 1, 1 }, { 1, 1, 0 } };
-            case 4: return { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 }, { 1, 0, 0 } };
-            default: return { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } };
-        }
-    }
-    float PolyArea(const std::vector<Vector3>& p) {
-        Vector3 s = { 0, 0, 0 };
-        for (size_t i = 0; i < p.size(); ++i) s = Vector3Add(s, Vector3CrossProduct(p[i], p[(i + 1) % p.size()]));
-        return 0.5f * Vector3Length(s);
-    }
-    void EmitPoly(const std::vector<Vector3>& poly, Vector3 n, Vector3 base, Color col,
-                  std::vector<float>& pos, std::vector<float>& nrm, std::vector<unsigned char>& colr) {
-        if (poly.size() < 3) return;
-        // Order the fan so its winding faces n in render space. The plot frame (east, up, north =
-        // up x east) is left-handed, which mirrors winding, so the fan winds clockwise about n here.
-        Vector3 cr = Vector3CrossProduct(Vector3Subtract(poly[1], poly[0]), Vector3Subtract(poly[2], poly[0]));
-        const bool flip = Vector3DotProduct(cr, n) > 0.0f;
-        for (size_t i = 1; i + 1 < poly.size(); ++i) {
-            const Vector3 tri[3] = { poly[0], flip ? poly[i + 1] : poly[i], flip ? poly[i] : poly[i + 1] };
-            for (const Vector3& v : tri) {
-                const Vector3 p = Vector3Scale(Vector3Add(base, v), kCellSize);
-                pos.insert(pos.end(), { p.x, p.y, p.z });
-                nrm.insert(nrm.end(), { n.x, n.y, n.z });
-                colr.insert(colr.end(), { col.r, col.g, col.b, col.a });
-            }
-        }
-    }
-}
-
 void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& out) {
     out.clear();
     // The cube's faces clipped by the shape's planes, then the caps on those planes (as Plot::buildSection meshes them).
@@ -1564,6 +1516,12 @@ struct MicroDone {
 };
 
 // (#3405) The micro mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
+struct Plot::SectionJobState {
+    std::mutex m;
+    std::vector<SectionDone> done;
+    std::unordered_set<Int3> inflight;
+};
+
 struct Plot::MicroJobState {
     std::mutex m;
     std::vector<MicroDone> done; // finished, not uploaded yet
@@ -1663,7 +1621,7 @@ const std::vector<Int3>* Plot::sectionCells(Int3 key) const {
 
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
-    return it != sections.end() && it->second.dirty;
+    return it != sections.end() && (it->second.dirty || it->second.pending);
 }
 
 // (#3564 B) The far tile of a plot-local point: the point in plot metres becomes a body-local point through the plot's
@@ -1748,7 +1706,107 @@ void Plot::rebuildDirty(const PlanetField* field) {
     for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
 }
 
-void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
+bool Plot::sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const {
+    constexpr int kGridSide = 56; // cells: 5 sections wide (key-2..key+2), each 16 cells
+    auto self = sections.find(key);
+    if (self == sections.end() || self->second.cells.empty()) return false;
+    out = SectionInput{};
+    out.key = key;
+    out.grid.assign((size_t)kGridSide * kGridSide * kGridSide, SectionCell{});
+    auto fill = [&](Int3 c) {
+        const int gx = c.x - (key.x * 16 - 32), gy = c.y - (key.y * 16 - 32), gz = c.z - (key.z * 16 - 32);
+        if (gx < 0 || gx >= kGridSide || gy < 0 || gy >= kGridSide || gz < 0 || gz >= kGridSide) return;
+        auto it = cells.find(c);
+        if (it == cells.end()) return;
+        SectionCell& cell = out.grid[((size_t)gz * kGridSide + gy) * kGridSide + gx];
+        const Part& pp = parts[it->second.part];
+        cell.flags |= kCellOccupied;
+        if (PartBlocksSky(pp)) cell.flags |= kCellBlocksSky;
+        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) cell.flags |= kCellGlass;
+        if (it->second.shape.full) cell.flags |= kCellFull;
+        if (const FreeXform* fm = freeMovedAt(c)) { cell.flags |= kCellFreeMoved; cell.xform = *fm; }
+        cell.shape = it->second.shape;
+    };
+    for (int dx = -2; dx <= 2; ++dx)
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dz = -2; dz <= 2; ++dz) {
+                auto n = sections.find(Int3{ key.x + dx, key.y + dy, key.z + dz });
+                if (n == sections.end()) continue;
+                for (const Int3& c : n->second.cells) fill(c);
+            }
+    out.ownCells.clear(); out.cellSky.clear();
+    for (const Int3& c : self->second.cells) {
+        auto it = cells.find(c);
+        if (it == cells.end()) continue;
+        const Part& pp = parts[it->second.part];
+        SectionCell& cell = out.grid[((size_t)(c.z - (key.z * 16 - 32)) * kGridSide + (c.y - (key.y * 16 - 32))) * kGridSide + (c.x - (key.x * 16 - 32))];
+        cell.color = PlotCellColor(pp);
+        if (!IsSpinningPart(pp.type) && !(gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type))) cell.flags |= kCellMeshed;
+        out.ownCells.push_back(c);
+        float sky = 1.0f;
+        if (field) {
+            const Vector3 centre = toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+            const float len = Vector3Length(centre);
+            if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), sky);
+        }
+        out.cellSky.push_back(sky);
+    }
+    out.skyProbes = gSkyProbes;
+    out.sunShut = gSunShutFlags.load();
+    out.partAo = !(std::getenv("RAYLIBGAME_PART_AO") && std::getenv("RAYLIBGAME_PART_AO")[0] == '0');
+    out.aoStrength = std::getenv("RAYLIBGAME_PART_AO_STRENGTH") ? (float)std::atof(std::getenv("RAYLIBGAME_PART_AO_STRENGTH")) : 2.0f;
+    out.splitGlass = Translucent_Enabled();
+    return true;
+}
+
+void Plot::uploadSectionMesh(Int3 key, Section& s, const SectionMeshOut& out, uint32_t gen) {
+    if (gen <= s.drawnGen) return;
+    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+    if (s.glass.vaoId) UnloadMesh(s.glass);
+    s.mesh = Mesh{};
+    s.glass = Mesh{};
+    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+        if (p.empty() || !IsWindowReady()) return;
+        m.vertexCount = (int)(p.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+        memcpy(m.normals, n.data(), n.size() * sizeof(float));
+        memcpy(m.colors, cl.data(), cl.size());
+        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+        GpuMemTag gm672_("parts");
+        UploadMesh(&m, false);
+    };
+    if (out.glassRanges.empty()) { upload(s.mesh, out.pos, out.nrm, out.col, out.sky); }
+    else {
+        std::vector<float> op, on, os, gp, gn, gs;
+        std::vector<unsigned char> oc, gc;
+        size_t next = 0, r = 0;
+        const size_t total = out.pos.size() / 3;
+        while (next < total) {
+            const bool inGlass = r < out.glassRanges.size() && next >= out.glassRanges[r].first;
+            const size_t end = inGlass ? out.glassRanges[r].second : (r < out.glassRanges.size() ? out.glassRanges[r].first : total);
+            auto& p = inGlass ? gp : op; auto& n = inGlass ? gn : on; auto& sk = inGlass ? gs : os; auto& cl = inGlass ? gc : oc;
+            p.insert(p.end(), out.pos.begin() + 3 * next, out.pos.begin() + 3 * end);
+            n.insert(n.end(), out.nrm.begin() + 3 * next, out.nrm.begin() + 3 * end);
+            cl.insert(cl.end(), out.col.begin() + 4 * next, out.col.begin() + 4 * end);
+            sk.insert(sk.end(), out.sky.begin() + 2 * next, out.sky.begin() + 2 * end);
+            if (inGlass) ++r;
+            next = end;
+        }
+        upload(s.mesh, op, on, oc, os);
+        upload(s.glass, gp, gn, gc, gs);
+    }
+    gSkyCellReads += out.skyCellReads;
+    s.drawnGen = gen;
+    s.pending = (s.drawnGen != s.gen);
+    if (!s.dirty && !s.pending) dirtyKeys.erase(std::remove(dirtyKeys.begin(), dirtyKeys.end(), key), dirtyKeys.end());
+}
+
+void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field, const SectionMeshCapture* capture) {
     PROFILE_SCOPE("plot section build");
     // (#3564) The millisecond cost of this build, added whatever path the function returns by.
     struct BuildTimer {
@@ -1960,6 +2018,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
         if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
+    if (capture) const_cast<SectionMeshCapture&>(*capture) = { pos, nrm, sky, col, glassRanges };
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
@@ -5055,6 +5114,38 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
     EXPECT_EQ(empty.parts.size(), 5u);
     EXPECT_EQ(empty.partAt({ 1, 0, 0 }), 4);
     EXPECT_EQ(empty.partCount(), 1);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionSnapshot, GridFlagsAndOwnCells) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p.place({ PartType::Block, { 20, 5, 5 }, 0, 0 }), 0);
+    SectionInput out;
+    ASSERT_TRUE(p.testSectionSnapshot({ 0, 0, 0 }, nullptr, out));
+    EXPECT_EQ(out.ownCells, (std::vector<Int3>{{ 5, 5, 5 }}));
+    auto at = [&](Int3 c) { return out.grid[((size_t)(c.z + 32) * 56 + (c.y + 32)) * 56 + (c.x + 32)]; };
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellOccupied);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellBlocksSky);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellMeshed);
+    EXPECT_TRUE(at({ 20, 5, 5 }).flags & kCellOccupied);
+}
+TEST(PlotSectionSnapshot, EmptySectionReturnsFalse) {
+    Plot p;
+    SectionInput out;
+    EXPECT_FALSE(p.testSectionSnapshot({ 3, 3, 3 }, nullptr, out));
+}
+TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    const uint32_t before = p.testSectionGen({ 0, 0, 0 });
+    const int idx = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    ASSERT_GE(idx, 0);
+    ASSERT_TRUE(p.remove(idx));
+    EXPECT_GE(p.testSectionGen({ 0, 0, 0 }) - before, 2u);
+    EXPECT_TRUE(p.sectionDirtyAt({ 5, 5, 5 }));
+    p.rebuildNow(nullptr);
+    EXPECT_FALSE(p.sectionDirtyAt({ 5, 5, 5 }));
 }
 #endif
 
