@@ -33,6 +33,7 @@ struct AudioSpatial {
     float gain = 1.0f;
     float pan = 0.5f;              // raylib's convention: 1 = left, 0 = right, 0.5 = centre (raudio's MixAudioFrames)
     float cutoffHz = kAudioNoFilterHz;
+    float behindCutoffHz = kAudioNoFilterHz; // behind-only dullness (no distance term), for the Steam fx blend
     float distance = 0.0f;
     Vector3 dir{ 0, 0, -1 };       // hrtf: Steam Audio's listener space (AudioSteamDirection)
     float blend = 0.0f;            // hrtf: spatial blend (0 for a centred, non-positional sound)

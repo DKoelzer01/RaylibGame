@@ -37,6 +37,10 @@ struct Params {
     float spatialBlend = 1.0f;      // 0 = dry stereo, 1 = fully binaural
     float air[3] = { 1, 1, 1 };     // air absorption per band
 };
+// mono (kBlock) -> monoOut (kBlock): direct effect only (air absorption, occlusion/transmission)
+void ProcessDirect(VoiceFx* v, const float* mono, float* monoOut, const Params& p);
+// mono (kBlock) -> left, right (kBlock each): binaural (HRTF) effect only
+void ProcessBinaural(VoiceFx* v, const float* mono, float* left, float* right, const Params& p);
 // mono (kBlock) -> left, right (kBlock each)
 void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p);
 

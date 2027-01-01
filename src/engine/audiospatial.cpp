@@ -1,4 +1,5 @@
 #include "audiospatial.h"
+#include "audiohrtf.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,7 @@ float AudioDistanceGain(float d, const AudioAttenuation& a) {
 AudioSpatial Audio_Spatialize2D(const AudioListener& l) {
     AudioSpatial s;
     if (l.muffleHz > 0.0f) s.cutoffHz = std::min(s.cutoffHz, l.muffleHz);
+    s.behindCutoffHz = s.cutoffHz;
     return s;
 }
 
@@ -42,6 +44,7 @@ AudioSpatial Audio_Spatialize(const AudioListener& l, const DVec3& src, const Au
     s.pan = 0.5f - 0.45f * x * spread;                 // never fully in one ear
     const float behind = std::max(0.0f, -z);
     s.gain *= 1.0f - 0.3f * behind;                    // the head's shadow
+    s.behindCutoffHz = std::min(s.cutoffHz, kAudioNoFilterHz * (1.0f - 0.5f * behind)); // before the distance term below
     const float ref = std::max(0.01f, a.refDistance);
     const float t = a.lowpassDistance > ref ? std::clamp((d - ref) / (a.lowpassDistance - ref), 0.0f, 1.0f) : 0.0f;
     float cutoff = kAudioNoFilterHz * powf(0.1f, t);
@@ -210,6 +213,17 @@ TEST(AudioSpatial, PanFollowsTheListenersRightAndWorksAtPlanetScale) {
     }
 }
 
+TEST(AudioSpatial, BehindCutoffIgnoresDistance) {
+    const AudioListener l = ListenerAt({ 0, 0, 0 });
+    const AudioSpatial ahead = Audio_Spatialize(l, { 0, 0, -1 }, {});
+    const AudioSpatial behind = Audio_Spatialize(l, { 0, 0, 1 }, {});
+    EXPECT_FLOAT_EQ(ahead.behindCutoffHz, kAudioNoFilterHz);
+    EXPECT_FLOAT_EQ(behind.behindCutoffHz, 10000.0f); // 20 kHz x (1 - 0.5), before any distance term
+    const AudioSpatial farBehind = Audio_Spatialize(l, { 0, 0, 40 }, {});
+    EXPECT_LT(farBehind.cutoffHz, behind.cutoffHz); // distance dulls cutoffHz...
+    EXPECT_FLOAT_EQ(farBehind.behindCutoffHz, behind.behindCutoffHz); // ...but not the behind-only cutoff
+}
+
 TEST(AudioSpatial, BehindIsQuieterAndDuller) {
     const AudioListener l = ListenerAt({ 0, 0, 0 });
     const AudioSpatial ahead = Audio_Spatialize(l, { 0, 0, -10 }, {});
@@ -363,6 +377,124 @@ TEST(AudioSteam, BlockFifoHandsOutAnyCounts) {
     EXPECT_FLOAT_EQ(out[0], 100.0f);
     EXPECT_EQ(f.available(), 0);
     EXPECT_EQ(f.pop(out, 10), 0);
+}
+
+TEST(HrtfPick, Nearest12) {
+    HrtfPick p;
+    float dist[14]; bool want[14];
+    for (int v = 0; v < 14; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 14, 1.0f);
+    for (int v = 0; v < 12; ++v) { EXPECT_TRUE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 1.0f); }
+    for (int v = 12; v < 14; ++v) { EXPECT_FALSE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 0.0f); }
+}
+
+TEST(HrtfPick, FewerThan12) {
+    HrtfPick p;
+    float dist[5]; bool want[5];
+    for (int v = 0; v < 5; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 5, 1.0f);
+    for (int v = 0; v < 5; ++v) { EXPECT_TRUE(p.selected(v)); EXPECT_FLOAT_EQ(p.weight(v), 1.0f); }
+}
+
+TEST(HrtfPick, HysteresisKeepsIncumbent) {
+    HrtfPick p;
+    float dist[13]; bool want[13];
+    for (int v = 0; v < 13; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 13, 1.0f);
+    for (int v = 0; v < 12; ++v) EXPECT_TRUE(p.selected(v));
+    EXPECT_FALSE(p.selected(12));
+    dist[11] = 12.5f; dist[12] = 12.2f; // challenger nearer, but by less than kHysteresisM
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_TRUE(p.selected(11));
+    EXPECT_FALSE(p.selected(12));
+    dist[12] = 11.0f; // now clearly nearer than the farthest incumbent
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_TRUE(p.selected(12));
+    EXPECT_FALSE(p.selected(11));
+}
+
+TEST(HrtfPick, NewVoiceTakesTargetAtOnce) {
+    HrtfPick p;
+    float dist[1] = { 1.0f }; bool want[1] = { true };
+    p.Update(dist, want, 1, 0.1f); // new sound with free slots: no fade-in
+    EXPECT_TRUE(p.selected(0));
+    EXPECT_FLOAT_EQ(p.weight(0), 1.0f);
+    want[0] = false; // unwanted: weight resets at once, no fade-out
+    p.Update(dist, want, 1, 0.1f);
+    EXPECT_FALSE(p.selected(0));
+    EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
+}
+
+TEST(HrtfPick, FadeSteps) {
+    HrtfPick p; // already-playing voices crossing the limit fade, both ways
+    float dist[13]; bool want[13];
+    for (int v = 0; v < 13; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(11), 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(12), 0.0f);
+    dist[12] = 1.0f; // clearly nearer than the farthest incumbent (11)
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_NEAR(p.weight(12), 0.4f, 1e-4f);
+    EXPECT_NEAR(p.weight(11), 0.6f, 1e-4f);
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_NEAR(p.weight(12), 0.8f, 1e-4f);
+    EXPECT_NEAR(p.weight(11), 0.2f, 1e-4f);
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_FLOAT_EQ(p.weight(12), 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(11), 0.0f);
+}
+
+TEST(HrtfPick, ResetClearsPick) {
+    HrtfPick p;
+    float dist[1] = { 1.0f }; bool want[1] = { true };
+    p.Update(dist, want, 1, 1.0f);
+    EXPECT_TRUE(p.selected(0));
+    p.reset(0);
+    EXPECT_FALSE(p.selected(0));
+    EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
+}
+
+TEST(HrtfPick, StartWeightFreeSlot) {
+    HrtfPick p;
+    EXPECT_FLOAT_EQ(p.startWeight(3), 1.0f); // free slot: HRTF at once, before any Update
+    EXPECT_TRUE(p.selected(3));
+    EXPECT_FLOAT_EQ(p.weight(3), 1.0f);
+    float dist[4] = { 1.0f, 1.0f, 1.0f, 1.0f }; bool want[4] = { false, false, false, true };
+    p.Update(dist, want, 4, 0.1f); // the next Update keeps it at 1, no fade
+    EXPECT_FLOAT_EQ(p.weight(3), 1.0f);
+}
+
+TEST(HrtfPick, StartWeightFull) {
+    HrtfPick p;
+    for (int v = 0; v < HrtfPick::kLimit; ++v) EXPECT_FLOAT_EQ(p.startWeight(v), 1.0f);
+    EXPECT_FLOAT_EQ(p.startWeight(HrtfPick::kLimit), 0.0f); // full: no HRTF until an Update fades it in
+    EXPECT_FALSE(p.selected(HrtfPick::kLimit));
+}
+
+TEST(HrtfPick, PanGainsUnityCentre) {
+    float l, r;
+    HrtfPanGainsUnity(0.5f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.0f);
+    EXPECT_FLOAT_EQ(r, 1.0f);
+    HrtfPanGainsUnity(1.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.41421356f);
+    EXPECT_FLOAT_EQ(r, 0.0f);
+    HrtfPanGainsUnity(0.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 0.0f);
+    EXPECT_FLOAT_EQ(r, 1.41421356f);
+}
+
+TEST(HrtfPick, PanGains) {
+    float l, r;
+    HrtfPanGains(0.5f, l, r);
+    EXPECT_NEAR(l, r, 1e-4f);
+    EXPECT_NEAR(l, 0.7071f, 1e-4f);
+    HrtfPanGains(1.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 1.0f);
+    EXPECT_FLOAT_EQ(r, 0.0f);
+    HrtfPanGains(0.0f, l, r);
+    EXPECT_FLOAT_EQ(l, 0.0f);
+    EXPECT_FLOAT_EQ(r, 1.0f);
 }
 
 TEST(AudioSendRing, WritersSumAtTheirCursorsAndResync) {
