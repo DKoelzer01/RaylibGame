@@ -162,6 +162,9 @@ inline int32_t PondNodeWater(int32_t own, int32_t pondLevel, int32_t fill, int32
 // The wet rule applies on the 25 m grid only; at 5 and 2 m the old rule stays.
 inline bool CarryWetForCell(int cell, bool enabled) { return enabled && cell >= 25; }
 
+// RAYLIBGAME_CARRY_WET: default OFF, like RAYLIBGAME_POND_FILL: only =1 turns the wet rule on.
+inline bool CarryWetSwitch(const char* v) { return v && v[0] == '1'; }
+
 // Carry each level a few nodes out: the ground then makes the shore, not a node's edge.
 // carryWet: a node takes a level only from a neighbour that is itself wet (was[m] > h[m]).
 inline void CarryLevels(std::vector<int32_t>& water, const std::vector<int32_t>& h, int n, bool carryWet) {
@@ -293,9 +296,9 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             }
     }
     const char* cv = getenv("RAYLIBGAME_CARRY_WET");
-    // Default ON, but only on the 25 m grid: at 5 and 2 m water behind a bank is negligible (15950),
+    // Default OFF, but only on the 25 m grid: at 5 and 2 m water behind a bank is negligible (15950),
     // so the old rule stays there.
-    const bool carryWet = CarryWetForCell(cell, !cv || cv[0] != '0');
+    const bool carryWet = CarryWetForCell(cell, CarryWetSwitch(cv));
     CarryLevels(o.water, o.h, n, carryWet);
     // A side stream steps from node to node of 10 m, often over a corner, and the ground between can stand over the lower node's level but
     // under the upper one's: the water runs down over it. So on the line between two such nodes: the level between theirs, else the upper.

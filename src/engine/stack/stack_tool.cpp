@@ -3800,6 +3800,15 @@ TEST(Stack, CarryWetOnlyOn25mGrid) {
     EXPECT_FALSE(CarryWetForCell(25, false));
 }
 
+TEST(Stack, CarryWetDefaultOff) {
+    // Unset (nullptr, as getenv returns) and =0 give the old rule; only =1 turns the wet rule on.
+    EXPECT_FALSE(CarryWetSwitch(nullptr));
+    EXPECT_FALSE(CarryWetSwitch("0"));
+    EXPECT_TRUE(CarryWetSwitch("1"));
+    EXPECT_FALSE(CarryWetForCell(25, CarryWetSwitch(nullptr)));
+    EXPECT_TRUE(CarryWetForCell(25, CarryWetSwitch("1")));
+}
+
 TEST(Stack, CarryWetShoreKeepsLevel) {
     // The first dry node beside wet water still takes the level (the shore needs it),
     // even with its ground above the level.
