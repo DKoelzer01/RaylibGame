@@ -27,28 +27,18 @@ struct Timing {
 Vector3 up{}, ax{};
 float groundR = 0;
 
-// One view held for 60 frames after the sun reaches the requested elevation (when useElev), then reported and shot.
-void AddView(ScenarioDef& s, const std::string& tag, float elev, bool rising, bool useElev, std::function<void(ScenarioCtx&)> cam) {
-    struct ViewState { bool applied = false; long startFrame = -1; Timing timing; };
+// One view held for 60 frames at the requested sun elevation, then reported and shot. The sun is set directly
+// every step (as visual_ring_band_day does): --day pins world.sunDirection via sunOverride, so a
+// SecondsToSunElevationAtCamera skip cannot reach dawn or night.
+void AddView(ScenarioDef& s, const std::string& tag, float elev, std::function<void(ScenarioCtx&)> cam) {
+    struct ViewState { long startFrame = -1; Timing timing; };
     auto state = std::make_shared<ViewState>();
-    s.step(tag, 900.0, [state, tag, elev, rising, useElev, cam](ScenarioCtx& c) {
-        cam(c); // camera first: the elevation lookup below reads the camera's spot
-        bool& applied = state->applied;
+    s.step(tag, 900.0, [state, tag, elev, cam](ScenarioCtx& c) {
+        const float a = elev * DEG2RAD;
+        c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, sinf(a)), Vector3Scale(ax, cosf(a)))));
+        cam(c); // camera after the sun: the dawn view aims at sunDirection
         long& startFrame = state->startFrame;
         Timing& timing = state->timing;
-        if (!applied) {
-            applied = true;
-            if (useElev) {
-                const double t = SecondsToSunElevationAtCamera(c.world, elev, rising);
-                if (t > 0.0) gTimeSkipSeconds += t; else c.note(tag + ": no sun-elevation skip");
-            }
-        }
-        if (useElev && std::fabs(SunElevationAtCamera(c.world) - elev) > 5.0f) {
-            // waitingForWall, not waitingFor: the skip above lands as one sim-time jump (up to a day) in a single frame,
-            // which would otherwise blow the step's sim-time deadline before the elevation is ever checked.
-            c.waitingForWall("the sun to reach " + tag);
-            return false;
-        }
         if (startFrame < 0) { startFrame = c.frame; Profiler_Reset(); }
         timing.frame();
         if (c.frame - startFrame < 60) return false;
@@ -67,7 +57,7 @@ void AddView(ScenarioDef& s, const std::string& tag, float elev, bool rising, bo
 SCENARIO("sky/half-res-views") {
     s.tags = { "sky", "perf" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day", "--no-hud" };
+    s.args = { "--no-hud" }; // no --day: it pins the sun via sunOverride, fighting the direct sun set in AddView
     s.timeout = 3600.0;
     s.record = false;
     s.needsRender = true;
@@ -81,19 +71,19 @@ SCENARIO("sky/half-res-views") {
         return true;
     });
 
-    AddView(s, "sky noon", 45.0f, true, true, [](ScenarioCtx& c) {
+    AddView(s, "sky noon", 45.0f, [](ScenarioCtx& c) {
         const Vector3 eye = Vector3Scale(up, groundR + 2.0f);
         c.camera(eye, Vector3Add(eye, Vector3Scale(ax, 200.0f)), up); // horizon and clouds
     });
-    AddView(s, "sky dawn", 2.0f, true, true, [](ScenarioCtx& c) {
+    AddView(s, "sky dawn", 2.0f, [](ScenarioCtx& c) {
         const Vector3 eye = Vector3Scale(up, groundR + 2.0f);
         c.camera(eye, Vector3Add(eye, Vector3Scale(c.body->dirToLocal(Vector3Normalize(c.world.sunDirection)), 1000.0f)), up); // the sun
     });
-    AddView(s, "sky night", -30.0f, false, true, [](ScenarioCtx& c) {
+    AddView(s, "sky night", -30.0f, [](ScenarioCtx& c) {
         const Vector3 eye = Vector3Scale(up, groundR + 2.0f);
         c.camera(eye, Vector3Add(eye, Vector3Scale(ax, 200.0f)), up); // stars
     });
-    AddView(s, "sky orbit", 0.0f, true, false, [](ScenarioCtx& c) {
+    AddView(s, "sky orbit", 45.0f, [](ScenarioCtx& c) {
         c.camera(Vector3Scale(up, groundR + 50000.0f), { 0, 0, 0 }, up);
     });
 }
