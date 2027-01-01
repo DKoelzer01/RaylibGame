@@ -188,6 +188,11 @@ namespace {
         if (status == 0 || status > 5) return;
         Status_Apply(sv.status, (StatusKind)status);
     }
+    // (#5840) The host broke our poise: stagger outright for the host's duration, so the predicted walk
+    // speed matches the host's x0.3 (never recompute wear from the damage: the host's roll is the truth).
+    static void NetClient_ApplyHitStagger(SurvivalState& sv, uint8_t stagger) {
+        if (stagger != 0) Poise_Stagger(sv.poise, PoiseTune::kPlayerStaggerTime);
+    }
     // (#4021) The turned-aside melee caption, as the host's (animals.cpp:2359-2361); "" for none of the three.
     static std::string HitTurnedCaption(uint8_t outcome, const std::string& name, bool resists = false) {
         if (outcome & 1) return resists ? "You parry the " + name : "Parried! The " + name + " staggers"; // (#3686, GUESS wording) a resister may hold, and the wire does not say
@@ -644,6 +649,7 @@ namespace {
                 SurvivalState& sv = LocalSession().survival;
                 sv.lastHitAt = SimTime(); sv.lastHitStrength = std::min(1.0f, dm.amount / 20.0f);
                 NetClient_ApplyHitStatus(sv, dm.status); // (#4021) the hit's status effect lands on our survival; the host stays the truth for health
+                NetClient_ApplyHitStagger(sv, 0); // (#5840) MsgDamage carries no stagger byte yet, so nothing is applied here; the helper above is ready for it
                 // (#3388) the number floats over our player, shifted toward the attacker: the message carries no type, so the unknown colour.
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); DamageFeedbackNumbers(pb, local, dm); }
                 { Player& pl = LocalSession().player; DVec3 local{}; const Planetoid* pb = pl.bodyLocal(local); NetClient_ApplyHitFx(pl, dm, pb); }
@@ -2314,6 +2320,19 @@ TEST(NetClientDamage, TheMirrorRecordsTheServersHit) {
     EXPECT_EQ(c.lastDamageExtraType, (uint8_t)DamageType::Cold);
     EXPECT_EQ(c.lastDamageOutcome, 4);
     EXPECT_TRUE(c.lastDamageBlocked);
+}
+
+TEST(NetClientDamage, StaggerFlagStaggersAndSlowsWalk) { // (#5840)
+    ASSERT_TRUE(Combat3_On());
+    SurvivalState sv; Poise_Init(sv.poise, 20.0f);
+    NetClient_ApplyHitStagger(sv, 1);
+    EXPECT_TRUE(Poise_Staggered(sv.poise));
+    EXPECT_FLOAT_EQ(sv.poise.stagger, PoiseTune::kPlayerStaggerTime);
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(sv), PoiseTune::kPlayerStaggerSlow);
+    SurvivalState plain; Poise_Init(plain.poise, 20.0f);
+    NetClient_ApplyHitStagger(plain, 0);
+    EXPECT_FALSE(Poise_Staggered(plain.poise));
+    EXPECT_FLOAT_EQ(Combat_WalkSpeedFactor(plain), 1.0f);
 }
 
 // (#3907) A shot's caption names the shot, with no mirrored thrower; a miss and a melee hit read by the creature's name.
