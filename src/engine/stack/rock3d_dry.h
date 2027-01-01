@@ -74,7 +74,7 @@ inline bool DryCount(const std::string& dir, const char* name) {
     }
 
     // 3. bare contacts, hard on soft
-    struct Contact { int32_t node, rel; int16_t edges, thick, soft, over, clear; int32_t z, slope, dip; };
+    struct Contact { int32_t node, rel; int16_t edges, thick, soft, over, clear; int32_t z, slope, dip, gather; }; // gather: m of ground behind the face, straight uphill, that lies in the hard bed itself: rain there can sink to the contact
     std::vector<Contact> all; std::vector<int32_t> first(N, -1), next; const auto& beds = Beds(); const int TALL = Sequences::TALL;
     for (int y = 3; y < D - 3; ++y) for (int x = 3; x < W - 3; ++x) {
         const size_t c = (size_t)y * W + x; if (h[c] <= 0 || std::max({ slope[c], slope[c + 1], slope[c - 1], slope[c + W], slope[c - W] }) < 300) continue;
@@ -93,21 +93,24 @@ inline bool DryCount(const std::string& dir, const char* name) {
             q.over = (int16_t)std::min<int64_t>(q.thick, (top - z) / 1000); // the hard bed's rock over the place one node (5 to 7 m) further in
             q.clear = (int16_t)std::min<int64_t>(q.soft, (z - foot) / 1000); // soft rock bare under it within 10 to 14 m
             const double gx = h[c + 1] - h[c - 1], gy = h[c + W] - h[c - W], g = std::sqrt(gx * gx + gy * gy); // how the bed dips out of the hill, permille
-            if (g > 0) { const int64_t X = px(x), Y = py(y); const double bx = (col[0].spline(X + 50, Y) - col[0].spline(X - 50, Y)) / 100.0, by = (col[0].spline(X, Y + 50) - col[0].spline(X, Y - 50)) / 100.0; q.dip = (int32_t)((bx * gx + by * gy) / g); }
+            if (g > 0) { const int64_t X = px(x), Y = py(y); const double bx = (col[0].spline(X + 50, Y) - col[0].spline(X - 50, Y)) / 100.0, by = (col[0].spline(X, Y + 50) - col[0].spline(X, Y - 50)) / 100.0; q.dip = (int32_t)((bx * gx + by * gy) / g);
+                for (q.gather = 0; q.gather < 300; q.gather += 5) { const int u = (int)std::lround(x + gx / g * (q.gather / 5 + 1)), v = (int)std::lround(y + gy / g * (q.gather / 5 + 1)); if (u < 0 || v < 0 || u >= W || v >= D) break; const int64_t base = col[0].spline(px(u), py(v)) + m * 1000, top2 = h[(size_t)v * W + u]; if (top2 <= base || top2 >= base + q.thick * 1000) break; } }
             next.push_back(first[c]); first[c] = (int32_t)all.size(); all.push_back(q);
         }
     }
     printf("R3 %s dry: faces over 60 degrees of 2 m, read every metre: %lld points away from water, %lld near it; bare hard-on-soft contacts on slopes of 300 permille or more: %zu node records\n", name, (long long)points[1], (long long)points[0], all.size());
 
-    struct Test { const char* what; int slope, over, clear; bool face; };
+    struct Test { const char* what; int slope, over, clear; bool face; int softMost = 40, gather = 0, dip = -100000; };
     static constexpr Test kTests[] = {
         { "bare contact, slope 300+", 300, 0, 0, false }, { "slope 690+ (35 deg)", 690, 0, 0, false }, { "slope 690+, hard 4 m, soft 3 m", 690, 4, 3, false }, { "slope 690+, hard 9 m, soft 3 m", 690, 9, 3, false },
         { "slope 1000+ (45 deg)", 1000, 0, 0, false }, { "slope 1000+, hard 4 m, soft 3 m", 1000, 4, 3, false }, { "slope 1200+ (50 deg), hard 4 m, soft 3 m", 1200, 4, 3, false },
-        { "slope 1490+ (56 deg)", 1490, 0, 0, false }, { "slope 1732+ (60 deg)", 1732, 0, 0, false }, { "face over 60 deg of 2 m at most 5 m away", 300, 0, 0, true }, { "the same, hard 4 m, soft 3 m", 300, 4, 3, true } };
-    struct Group { double len = 0, best = 0; int node = 0, n = 0; int64_t over = 0, clear = 0, thick = 0, soft = 0, dip = 0, slope = 0; int far = INT32_MAX; };
+        { "slope 1490+ (56 deg)", 1490, 0, 0, false }, { "slope 1732+ (60 deg)", 1732, 0, 0, false }, { "face over 60 deg of 2 m at most 5 m away", 300, 0, 0, true }, { "the same, hard 4 m, soft 3 m", 300, 4, 3, true },
+        { "slope 1000+, hard 4 m, soft 3 to 8 m on a hard floor", 1000, 4, 3, false, 8 }, { "the same, bed dips out 10 permille or more", 1000, 4, 3, false, 8, 0, 10 }, { "the same as the first, 30 m of the hard bed's own ground behind", 1000, 4, 3, false, 8, 30 }, { "the same, 60 m behind", 1000, 4, 3, false, 8, 60 }, { "30 m behind and dips out 10 or more", 1000, 4, 3, false, 8, 30, 10 }, { "slope 1000+, hard 9 m, soft 3 to 8 m", 1000, 9, 3, false, 8 },
+        { "slope 690+, hard 4 m, soft 3 to 8 m, 30 m behind, dips out 10 or more", 690, 4, 3, false, 8, 30, 10 } };
+    struct Group { double len = 0, best = 0; int node = 0, n = 0; int64_t over = 0, clear = 0, thick = 0, soft = 0, dip = 0, slope = 0, gather = 0; int far = INT32_MAX; };
     for (const Test& t : kTests) for (int dry = 1; dry >= 0; --dry) {
         auto ok = [&](const Contact& q) {
-            if ((far[(size_t)q.node] > 50) != (dry == 1) || q.slope < t.slope || q.over < t.over || q.clear < t.clear) return false;
+            if ((far[(size_t)q.node] > 50) != (dry == 1) || q.slope < t.slope || q.over < t.over || q.clear < t.clear || q.soft > t.softMost || q.gather < t.gather || q.dip < t.dip) return false;
             if (!t.face) return true;
             for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) if (face[(size_t)(q.node + v * W + u)]) return true;
             return false;
@@ -117,20 +120,20 @@ inline bool DryCount(const std::string& dir, const char* name) {
         for (size_t k = 0; k < all.size(); ++k) if (in[k]) for (int v = -1; v <= 1; ++v) for (int u = -1; u <= 1; ++u) for (int32_t o = first[(size_t)(all[k].node + v * W + u)]; o >= 0; o = next[(size_t)o])
             if (in[(size_t)o] && std::abs(all[(size_t)o].z - all[k].z) <= 4000 && std::abs(all[(size_t)o].rel - all[k].rel) <= 2) up[(size_t)root(o)] = root((int32_t)k);
         std::map<int32_t, Group> groups; double whole = 0;
-        for (size_t k = 0; k < all.size(); ++k) if (in[k]) { const Contact& q = all[k]; Group& g = groups[root((int32_t)k)]; const double l = q.edges * 5 * 0.7854; whole += l; g.len += l; ++g.n; if (q.slope > g.best) { g.best = q.slope; g.node = q.node; } g.over += q.over; g.clear += q.clear; g.thick += q.thick; g.soft += q.soft; g.dip += q.dip; g.slope += q.slope; g.far = std::min(g.far, (int)far[(size_t)q.node]); }
+        for (size_t k = 0; k < all.size(); ++k) if (in[k]) { const Contact& q = all[k]; Group& g = groups[root((int32_t)k)]; const double l = q.edges * 5 * 0.7854; whole += l; g.len += l; ++g.n; if (q.slope > g.best) { g.best = q.slope; g.node = q.node; } g.over += q.over; g.clear += q.clear; g.thick += q.thick; g.soft += q.soft; g.dip += q.dip; g.gather += q.gather; g.slope += q.slope; g.far = std::min(g.far, (int)far[(size_t)q.node]); }
         int places = 0, longer = 0, inHills = 0, outward = 0; std::vector<uint8_t> has((size_t)KW * KD, 0); std::vector<double> lens; std::vector<Group> list; double kept = 0;
         for (const auto& [r, g] : groups) { if (g.len < 15) continue; ++places; kept += g.len; longer += g.len >= 30; lens.push_back(g.len); outward += g.dip / g.n >= 10; list.push_back(g); const int a = g.node % W / 200, b = g.node / W / 200; if (a < KW && b < KD && hilly[(size_t)b * KW + a]) { ++inHills; has[(size_t)b * KW + a] = 1; } }
         std::sort(lens.begin(), lens.end()); const int with = std::accumulate(has.begin(), has.end(), 0); const double km2 = (dry ? dryLand : land - dryLand) / 1e6;
         printf("R3 %s dry: %s, %s: %.2f km of contact; places of 15 m or more %d (%.2f km, %.2f per km2), of 30 m or more %d, middle length %.0f m, bed dips out of the hill by 10 permille or more at %d; in hilly squares %d places = %.2f per square, %d of %d squares have one\n", name, t.what, dry ? "AWAY FROM WATER" : "near water", whole / 1000, places, kept / 1000, places / std::max(0.01, km2), longer, lens.empty() ? 0 : lens[lens.size() / 2], outward, inHills, inHills / std::max(1.0, (double)kinds[3]), with, kinds[3]);
-        if (!dry || t.face || t.over != 4 || t.slope > 1000) continue;
+        if (!dry || t.over != 4 || t.slope != 1000 || t.softMost != 8 || (t.dip < 0 && t.gather != 30)) continue;
         std::sort(list.begin(), list.end(), [](const Group& a, const Group& b) { return a.slope / a.n != b.slope / b.n ? a.slope / a.n > b.slope / b.n : a.node < b.node; });
         int shown = 0; std::vector<int> used;
         for (const Group& g : list) {
             if (g.len < 30 || g.far < 100) continue;
             bool near = false; for (int o : used) near = near || std::hypot(o % W - g.node % W, o / W - g.node / W) < 200; if (near) continue;
             used.push_back(g.node); const int x = g.node % W, y = g.node / W;
-            printf("R3 %s dry:   at %lld %lld, ground %.0f m: %.0f m long, slope %lld permille in the middle, %.0f at most, hard bed %lld m (%lld over it 5 m in), soft %lld m (%lld bare), dips out %lld permille, water %d m away, rain %d\n", name, (long long)px(x), (long long)py(y), h[(size_t)g.node] / 1000.0, g.len, (long long)(g.slope / g.n), g.best,
-                   (long long)(g.thick / g.n), (long long)(g.over / g.n), (long long)(g.soft / g.n), (long long)(g.clear / g.n), (long long)(g.dip / g.n), g.far, rain.at(FloorDiv(px(x) + 200, 400), FloorDiv(py(y) + 200, 400)));
+            printf("R3 %s dry:   at %lld %lld, ground %.0f m: %.0f m long, slope %lld permille in the middle, %.0f at most, hard bed %lld m (%lld over it 5 m in), soft %lld m (%lld bare), dips out %lld permille, %lld m behind, water %d m away, rain %d\n", name, (long long)px(x), (long long)py(y), h[(size_t)g.node] / 1000.0, g.len, (long long)(g.slope / g.n), g.best,
+                   (long long)(g.thick / g.n), (long long)(g.over / g.n), (long long)(g.soft / g.n), (long long)(g.clear / g.n), (long long)(g.dip / g.n), (long long)(g.gather / g.n), g.far, rain.at(FloorDiv(px(x) + 200, 400), FloorDiv(py(y) + 200, 400)));
             if (++shown == 15) break;
         }
     }
