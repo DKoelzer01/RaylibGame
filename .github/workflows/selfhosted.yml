@@ -1233,9 +1233,11 @@ jobs:
           shard_args=("--shard" "$SHARD/8")
           filter_args=()
           if [ -n "${REGRESSION_FILTER:-}" ]; then filter_args=(--filter "$REGRESSION_FILTER"); shard_args=(); fi
+          run_sets="$SETS"
+          if [ -n "${REGRESSION_FILTER:-}" ]; then run_sets="all"; fi
           # The run folder keeps saves/ (the erosion bake of seed 42 is cached there after the first night).
-          for s in $SETS; do
-            case "$s" in planet|eroded|multiplayer) ;; *) echo "::error::unknown regression set '$s'"; exit 2 ;; esac
+          for s in $run_sets; do
+            case "$s" in planet|eroded|multiplayer|all) ;; *) echo "::error::unknown regression set '$s'"; exit 2 ;; esac
           done
           log="$RUN/regression-$SHARD.log"
           set +e
@@ -1255,7 +1257,7 @@ jobs:
           ( while [ $SECONDS -lt "$limit" ]; do sleep 5; done; cp "$log" "$log.at-limit"; end_marked TERM; sleep 10; end_marked KILL ) > /dev/null 2>&1 &
           watchdog=$!
           start=$SECONDS
-          for s in $SETS; do
+          for s in $run_sets; do
             [ ! -f "$log.at-limit" ] || break
             RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 RAYLIBGAME_NO_RENDER="$NO_RENDER" bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless "${shard_args[@]}" "${filter_args[@]}"
           done 2>&1 | tee "$log"
@@ -1278,7 +1280,9 @@ jobs:
           shard_args=("--shard" "$SHARD/8")
           filter_args=()
           if [ -n "${REGRESSION_FILTER:-}" ]; then filter_args=(--filter "$REGRESSION_FILTER"); shard_args=(); fi
-          planned=$(for s in $SETS; do RAYLIBGAME_NO_RENDER="$NO_RENDER" bash tools/regression.sh "$s" --only headless "${shard_args[@]}" "${filter_args[@]}" --list; done |
+          run_sets="$SETS"
+          if [ -n "${REGRESSION_FILTER:-}" ]; then run_sets="all"; fi
+          planned=$(for s in $run_sets; do RAYLIBGAME_NO_RENDER="$NO_RENDER" bash tools/regression.sh "$s" --only headless "${shard_args[@]}" "${filter_args[@]}" --list; done |
             sed -E 's/^[a-z]+ +(RAYLIBGAME_[A-Z0-9_]*=[^ ]* )*//; s/--host [^ ]+/--host SAV/')
           unrun=$(awk '
             FILENAME == ARGV[1] { sub(/--host [^ ]+/, "--host SAV"); sub(/\r$/, "")

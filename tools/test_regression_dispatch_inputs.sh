@@ -50,5 +50,10 @@ check "args passed to regression.sh" grep -qF '"${shard_args[@]}" "${filter_args
 check "summary header no_render echo" grep -qF 'echo "no_render: $NO_RENDER"' "$f"
 check "summary header regression_filter echo" grep -qF 'echo "regression_filter: ${REGRESSION_FILTER:-<none>}"' "$f"
 check "run-step echo" grep -qF 'echo "no_render: $NO_RENDER, regression_filter: ${REGRESSION_FILTER:-<none>}"' "$f"
+check "filter sets run_sets default" grep -qF 'run_sets="$SETS"' "$f"
+check "filter sets run_sets all" grep -qF 'if [ -n "${REGRESSION_FILTER:-}" ]; then run_sets="all"; fi' "$f"
+check "filter sets allow all" grep -qF 'case "$s" in planet|eroded|multiplayer|all)' "$f"
+run_sets_count=$(grep -cF 'for s in $run_sets' "$f")
+if [ "$run_sets_count" -ge 3 ]; then echo "ok: for s in \$run_sets occurs $run_sets_count times (>= 3)"; else echo "FAIL: for s in \$run_sets occurs $run_sets_count times (< 3)"; fail=1; fi
 if grep -q '^  pull_request:' "$f"; then echo "FAIL: pull_request trigger present"; fail=1; else echo "ok: no pull_request trigger"; fi
 exit "$fail"
