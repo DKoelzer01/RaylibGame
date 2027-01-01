@@ -1432,6 +1432,24 @@ Built Prepare(const Input& in) {
         }
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
+    if (fallstrands::gFallDump.exchange(0)) { // scratch
+        const float c = filled.cellM;
+        for (int j = 121; j < 131; ++j) {
+            printf("col j %d:", j);
+            for (int i = 145; i < 151; ++i) { const size_t q = (size_t)j * filled.nx + i; const auto& co = filled.col[q];
+                printf(" [i%d surf %.2f d %.2f bed %.2f gnd %.2f drawn %d cov %d]", i, co.surfM, co.depthM, co.bedM, in.ground.empty() ? 0.0 : in.ground[q] * 1e-6, (int)m.drawn[q], (int)covered[q]); }
+            printf("\n");
+        }
+        for (size_t v = 0; v + 2 < m.verts.size(); v += 3) {
+            bool in3 = false;
+            for (int k = 0; k < 3; ++k) { const auto& a = m.verts[v + k]; in3 |= a.x >= 147.0f * c && a.x <= 149.05f * c && a.y >= 123.0f * c && a.y <= 128.0f * c; }
+            if (!in3) continue;
+            printf("tri");
+            for (int k = 0; k < 3; ++k) { const auto& a = m.verts[v + k]; printf(" (%.2f,%.2f,%.2f d%.2f n%.1f,%.1f,%.1f)", a.x, a.y, a.z, a.depth, a.nx, a.ny, a.nz); }
+            printf("\n");
+        }
+        fflush(stdout);
+    }
     out.merged = MergeFlat(m, filled);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
     Snap(m, ox, oy);

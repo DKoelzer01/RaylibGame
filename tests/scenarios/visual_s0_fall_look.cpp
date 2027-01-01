@@ -195,28 +195,12 @@ SCENARIO("visual/s0-fall-look") {
             }
         return true;
     });
-    s.step("dump", 10.0, [](ScenarioCtx& c) {
-        const s0surface::Falls f = s0surface::WindowFalls();
-        if (!f.sheets || !f.src.snap) return true;
-        const s0snap::Snapshot& sn = *f.src.snap;
-        printf("cellM %.3f\n", sn.cellM);
-        for (const fallstrands::Sheet& sh : *f.sheets) {
-            printf("sheet face %d faces %d width %.1f drop %.2f trial %d\n", (int)sh.face, sh.faces, sh.widthM, sh.dropM, fallstrands::TrialSheet(sh));
-            const size_t w = (size_t)sh.faces + 1;
-            for (size_t k = 0; k < w; ++k) {
-                printf("  k %zu depth %.3f vel %.3f %.3f;", k, sh.depth[k], sh.velX[k], sh.velY[k]);
-                for (int r : { 0, 1, 2, 4, 8, 16, 24 }) { const fallstrands::Vertex& v = sh.v[r * w + k]; printf(" r%d(%.2f,%.2f,%.2f f%.2f)", r, v.x, v.y, v.z, sh.fallen[r * w + k]); }
-                printf("\n");
-            }
-            for (size_t k = 0; k < sh.lipColumn.size(); ++k) {
-                const int i = sh.lipColumn[k].first, j = sh.lipColumn[k].second;
-                printf("  lip col %zu i %d j %d\n", k, i, j);
-            }
-        }
-        fflush(stdout);
-        return true;
+    s.step("dump", 30.0, [](ScenarioCtx& c) {
+        static bool asked = false;
+        if (!asked) { Force(1); fallstrands::gFallDump = 1; asked = true; }
+        return c.t > 5.0;
     });
-    for (int dbg = 0; dbg < 4; ++dbg)
+    for (int dbg = 0; dbg < 1; ++dbg)
         for (const char* name : { "near", "lip_top" }) {
             s.step(std::string(name) + std::to_string(dbg), 120.0, [name, dbg](ScenarioCtx& c) {
                 fallstrands::gFallDebug = dbg;
