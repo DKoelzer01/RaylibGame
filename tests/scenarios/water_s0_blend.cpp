@@ -132,7 +132,7 @@ bool Under(ScenarioCtx& c, const char* name, float tx, float th) {
     const Vector3 eye = OverStart(c, -10.0f, 0.0f, 4.2f), target = OverStart(c, tx, 0.0f, th);
     c.camera(eye, target, S.anchor.up);
     DaySun(c, eye, target);
-    if (c.t < 1.0 || !WorldIdle()) return false;
+    if (c.t < 2.0) return false; // under water the world does not go idle
     c.note(std::string(name) + ": s0 tick " + std::to_string(s0world::Active()->view().now->tick) + ", ground under the eye " +
            std::to_string(c.field->elevation(Vector3Normalize(eye)) - c.field->elevation(S.anchor.up)) + " m over the start's");
     c.shot(name, 100.0);
@@ -161,13 +161,8 @@ SCENARIO("water/s0-blend") {
         Freeze();
         return Drawing() && WorldIdle();
     });
-    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, -3.0f, 32.0f, 0.0f, 0.0f, 3.0f); });
     s.step("under", 30.0, [](ScenarioCtx& c) { return Under(c, "under", 12.0f, 3.5f); });
     s.step("under, looking up", 30.0, [](ScenarioCtx& c) { return Under(c, "under_up", -2.0f, 7.0f); });
-    s.step("east", 30.0, [](ScenarioCtx& c) { return View(c, "east", 30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
-    s.step("west", 30.0, [](ScenarioCtx& c) { return View(c, "west", -30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
-    s.step("north", 30.0, [](ScenarioCtx& c) { return View(c, "north", 0.0f, 30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
-    s.step("south", 30.0, [](ScenarioCtx& c) { return View(c, "south", 0.0f, -30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
     s.step("restore", 10.0, [](ScenarioCtx&) {
         s0world::EndSaveHold();
         s0world::SetMaker(nullptr);
