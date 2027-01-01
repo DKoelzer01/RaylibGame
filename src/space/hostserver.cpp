@@ -4,6 +4,7 @@
 #include "conjurefield.h"
 #include "compress_safe.h"
 #include "researchgate.h"
+#include "undergroundsites.h"
 #include "netinterest.h"
 #include "rocktug.h"
 #include "netguard.h"
@@ -657,6 +658,15 @@ namespace {
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
             const Planetoid* b = rit->second.player.nearest;
             gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat(), (uint32_t)s.id }); // (#2716) who: their shower timer
+            if (const auto* pf = dynamic_cast<const PlanetField*>(b->field.get())) {
+                const Vector3 local = b->toLocalD(rit->second.player.position).toFloat();
+                std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, local, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                if (const std::string kind = SiteEnterKind(under, local); !kind.empty()) {
+                    ResearchGate_SelectTeam(TeamOfSession(s.id));
+                    ResearchGate_MarkSiteEnter(kind);
+                    ResearchGate_SelectTeam(0);
+                }
+            }
         }
     }
     // A client's swing at an animal: the animal must be on its player's body and within reach of the server's player (+ the
