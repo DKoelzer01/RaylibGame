@@ -225,6 +225,7 @@ namespace {
         bool badGlyphLogged = false; // (#5443) its first unreadable glyph cast is logged, the rest only refused
         ShrineNight shrineNight;     // (#5327) the night so far for its shrine cure (not saved, as the local one isn't)
         double joinedAt = 0.0;     // (play time, added at the next write)
+        int staggersSent = 0;       // (#5840) poise.staggers last reported to its client (StepRemotes / ApplyRemoteHit)
         double lastFellAt = -1e9;   // (#335) its last plant felled (the fell rate)
         double lastSoftLanding = -1e9; // (#3907) sim time of its last soft landing that paid Athletics XP
         double walked = 0.0;        // (#5648) m walked on the ground toward its next walk_10m
@@ -415,12 +416,21 @@ namespace {
         r.inventory.spoil(ticks);
         SendChangedItems(conn, r.inventory, before);
     }
+    template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     void Host_StepRemotePoise(Remote& r, float dt) { // (#5840) as Combat_Step does for the local player: a stagger ends, poise comes back
         if (Combat3_On()) Poise_Step(r.survival.poise, dt);
+    }
+    // (#5840) A stagger from any source that did not go through ApplyRemoteHit (dungeon traps, the methane blast,
+    // Survival_StepFor on a remote): report it once with a zero-damage MsgDamage. hitFx 0 / dealt 0 shows no hit.
+    void Host_SendMissedStagger(uint32_t session, Remote& r) {
+        if (r.survival.poise.staggers <= r.staggersSent) return;
+        r.staggersSent = r.survival.poise.staggers;
+        if (const uint32_t conn = ConnOf(session); conn) { MsgDamage m; m.stagger = 1; SendMsg(conn, m); }
     }
     void StepRemotes(Scene& world) {
         for (auto& [session, r] : remotes) {
             Host_StepRemotePoise(r, (float)(SimTick() - r.tick) * SimDt()); // (#5840) by the sim time passed, inputs or none
+            Host_SendMissedStagger(session, r); // (#5840) staggers from traps / methane / future sources, once each
             // (#337) a dead player's client sends no inputs: its death clock (respawn after 3 s) runs here on the sim clock
             if (r.survival.dead) Survival_StepFor(world, SimDt(), PlayerInput::None(), r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false);
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
@@ -2073,6 +2083,7 @@ namespace {
         MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
         m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
         m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+        rit->second.staggersSent = rit->second.survival.poise.staggers; // (#5840) StepRemotes must not resend this stagger
         SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
         ++animalBites;
         return rh;
@@ -5692,6 +5703,21 @@ TEST(HostDefence, RemoteStaggerSlowsHostWalk) {
     ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
     walk(); // one tick: the stagger is still on
     EXPECT_FLOAT_EQ(r.player.statusSpeed, PoiseTune::kPlayerStaggerSlow);
+    remotes.erase(id);
+}
+
+TEST(HostDefence, RemoteStaggerSentOnceFromStepRemotes) { // (#5840) a stagger from a non-ApplyRemoteHit source is reported once
+    ASSERT_TRUE(Combat3_On());
+    ASSERT_TRUE(remotes.empty());
+    const uint32_t id = 0xF5842u;
+    Scene& world = UnitTest::FieldOnlyScene();
+    Remote& r = remotes[id];
+    DamageEvent heavy; heavy.amount = 1.0f; heavy.poise = 1000.0f;
+    ASSERT_TRUE(Combat_DamageFor(r.survival, r.player, heavy).staggered);
+    StepRemotes(world);
+    EXPECT_EQ(r.staggersSent, 1);
+    StepRemotes(world); // no new stagger: not sent again
+    EXPECT_EQ(r.staggersSent, 1);
     remotes.erase(id);
 }
 
