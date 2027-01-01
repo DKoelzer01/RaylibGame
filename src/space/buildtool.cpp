@@ -780,6 +780,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         return false;
     }
     BuildTool_ApplyPart(body, plot, part);
+    if (charge && !terrainTool.creative && IsMachine(part.type) && gSkillEvent && Skills_MachinePlacePays(LocalSession().skills, (int)part.type)) gSkillEvent("machine_place", 1.0, Vector3{}); // (#3361) charged, non-creative machine placement pays Engineering XP; scripted/blueprint placements (charge false) pay nothing
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
@@ -905,6 +906,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     }
     const uint32_t bannerClaim = ClaimBannerTier(removed.type) >= 0 && gNetRole != NetRole::Client ? Claims_OfBanner(body->name, hitPlot->id, part) : 0; // (#900)
     if (hitPlot->remove(part)) {
+        if (!terrainTool.creative && IsMachine(removed.type)) Skills_NoteMachineRemoved(LocalSession().skills, (int)removed.type); // (#3361) a local break is noted against the anti-farm; the joined path returns above
         RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
