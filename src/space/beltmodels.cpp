@@ -343,12 +343,15 @@ void FlushTubeTranslucent(Matrix model, Vector3 camPlot, TubeTranslucent pending
 // ones, or a disabled queue, stay opaque.
 constexpr float kShellInset = 0.02f; // slots: translucent shell inset off the frame bars' planes (#5387)
 
-// Inset a TubeBox's two cross-section faces by kShellInset; the axis faces stay, so consecutive segments
-// (including the corner extension over a joint point) still meet with no gap.
-std::pair<Vector3, Vector3> InsetShellBox(const TubeBox& t, int axis) {
+// Inset a TubeBox's two cross-section faces by kShellInset; inset an axis face only when its flag is set
+// (run ends and turning joints), so it clears the frame bar / end-ring planes there, while collinear
+// joints stay flush so consecutive segments still meet with no gap.
+std::pair<Vector3, Vector3> InsetShellBox(const TubeBox& t, int axis, bool insetLo, bool insetHi) {
     Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
     Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
     for (int k = 0; k < 3; ++k) if (k != axis) { At(lo, k) += kShellInset; At(hi, k) -= kShellInset; }
+    if (insetLo) At(lo, axis) += kShellInset;
+    if (insetHi) At(hi, axis) -= kShellInset;
     return { lo, hi };
 }
 
@@ -367,7 +370,16 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
             int axis = -1, diffs = 0;
             for (int k = 0; k < 3; ++k) if (Get(a, k) != Get(b, k)) { axis = k; ++diffs; }
             if (diffs != 1) continue;
-            cached.shell.push_back(InsetShellBox(cached.boxes[bi++], axis));
+            auto endInset = [&](size_t idx) { // inset at a run end or a turning joint; flush at a collinear joint
+                if (idx == 0 || idx + 1 == run.points.size()) return true;
+                const size_t ni = idx == i ? i - 1 : i + 1; // neighbouring segment index
+                int naxis = -1, ndiffs = 0;
+                for (int k = 0; k < 3; ++k) if (Get(run.points[ni], k) != Get(run.points[ni + 1], k)) { naxis = k; ++ndiffs; }
+                return ndiffs != 1 || naxis != axis;
+            };
+            const bool loIsA = Get(a, axis) < Get(b, axis); // lo end is at point i iff a is the lower end
+            cached.shell.push_back(InsetShellBox(cached.boxes[bi++], axis,
+                endInset(loIsA ? i : i + 1), endInset(loIsA ? i + 1 : i)));
         }
     }
     for (size_t bi = 0; bi < cached.boxes.size(); ++bi) {
@@ -634,6 +646,8 @@ TEST(BeltModels, TubeShellInsetOffFrameBarPlanes) {
     const std::vector<Case> cases = {
         { { { 0, 0, 0 }, { 8, 0, 0 } }, { 0 } },                       // straight run
         { { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 8, 0 } }, { 0, 1 } },       // corner into a lift
+        { { { 0, 0, 0 }, { 8, 0, 0 }, { 16, 0, 0 } }, { 0, 0 } },      // collinear joint
+        { { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 0, 8 } }, { 0, 2 } },       // L
     };
     for (const Case& c : cases) {
         ConduitRun run; run.kind = ConduitKind::Tube; run.size = 2; run.points = c.points;
@@ -643,18 +657,38 @@ TEST(BeltModels, TubeShellInsetOffFrameBarPlanes) {
         const std::vector<TubeFrameBox> frames = TubeFrameBoxes(run);
         ASSERT_EQ(pending.boxes.size(), boxes.size());
         auto coord = [](const Vector3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+        auto endInset = [&](size_t bi, size_t idx, int axis) { // run end or turning joint
+            if (idx == 0 || idx + 1 == c.points.size()) return true;
+            const size_t ni = idx == bi ? bi - 1 : bi + 1;
+            int naxis = -1, ndiffs = 0;
+            for (int k = 0; k < 3; ++k) if (Get(c.points[ni], k) != Get(c.points[ni + 1], k)) { naxis = k; ++ndiffs; }
+            return ndiffs != 1 || naxis != axis;
+        };
         for (size_t bi = 0; bi < boxes.size(); ++bi) {
+            const int axis = c.axes[bi];
             const Vector3 blo{ (float)boxes[bi].lo.x, (float)boxes[bi].lo.y, (float)boxes[bi].lo.z };
             const Vector3 bhi{ (float)boxes[bi].hi.x, (float)boxes[bi].hi.y, (float)boxes[bi].hi.z };
             const auto& [slo, shi] = pending.boxes[bi];
-            EXPECT_NEAR(coord(slo, c.axes[bi]), coord(blo, c.axes[bi]), 1e-5f) << "axis lo face must stay";
-            EXPECT_NEAR(coord(shi, c.axes[bi]), coord(bhi, c.axes[bi]), 1e-5f) << "axis hi face must stay";
-            for (int k = 0; k < 3; ++k) if (k != c.axes[bi]) {
+            const bool loIsA = Get(c.points[bi], axis) < Get(c.points[bi + 1], axis);
+            const size_t loIdx = loIsA ? bi : bi + 1, hiIdx = loIsA ? bi + 1 : bi;
+            const bool insetLo = endInset(bi, loIdx, axis), insetHi = endInset(bi, hiIdx, axis);
+            EXPECT_NEAR(coord(slo, axis), coord(blo, axis) + (insetLo ? 0.02f : 0.0f), 1e-5f) << "axis lo inset iff run-end/turning";
+            EXPECT_NEAR(coord(shi, axis), coord(bhi, axis) - (insetHi ? 0.02f : 0.0f), 1e-5f) << "axis hi inset iff run-end/turning";
+            for (int k = 0; k < 3; ++k) if (k != axis) {
                 EXPECT_NEAR(coord(slo, k), coord(blo, k) + 0.02f, 1e-5f) << "cross lo inset";
                 EXPECT_NEAR(coord(shi, k), coord(bhi, k) - 0.02f, 1e-5f) << "cross hi inset";
-                for (const TubeFrameBox& f : frames) { // no shell cross plane in any frame bar plane
-                    EXPECT_GT(std::fabs(coord(slo, k) - coord(f.lo, k)), 1e-4f);
-                    EXPECT_GT(std::fabs(coord(shi, k) - coord(f.hi, k)), 1e-4f);
+            }
+            for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side) { // all 6 shell faces
+                const float plane = side == 0 ? coord(slo, k) : coord(shi, k);
+                const bool collinearFlush = k == axis && ((side == 0 && !insetLo) || (side == 1 && !insetHi));
+                if (collinearFlush) continue; // deliberately flush at a collinear joint
+                for (const TubeFrameBox& f : frames) {
+                    bool overlaps = true; // frame interval overlaps the shell box in the other two axes
+                    for (int o = 0; o < 3; ++o) if (o != k)
+                        overlaps &= std::min(coord(shi, o), coord(f.hi, o)) - std::max(coord(slo, o), coord(f.lo, o)) > 1e-6f;
+                    if (overlaps)
+                        EXPECT_GT(std::fabs(plane - coord(side == 0 ? f.lo : f.hi, k)), 1e-4f)
+                            << "shell face in frame plane";
                 }
             }
         }
