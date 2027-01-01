@@ -32,6 +32,9 @@ PackTable& Packs_Host() {
     return table;
 }
 
+void Packs_AttachLocal(Inventory& inv) { inv.packs = &Packs_Host(); }
+void Packs_Detach(Inventory& inv) { inv.packs = nullptr; }
+
 uint32_t Pack_Number(const std::string& itemData) {
     if (itemData.empty()) return 0;
     return (uint32_t)std::max(0, ItemData::GetInt(itemData, "pk"));
@@ -321,8 +324,17 @@ TEST_F(PacksTest, MakingAPackMintsAFreshPkRecord) {
     EXPECT_EQ((int)table.packs[n0].cells.size(), Pack_Cells(0));
     EXPECT_EQ((int)table.packs[n2].cells.size(), Pack_Cells(2));
     EXPECT_EQ(Pack_Cells(0), 40); EXPECT_EQ(Pack_Cells(2), 80);
-    EXPECT_EQ(Pack_ItemId(9), "backpack_3");
-    EXPECT_EQ(Pack_ItemId(-1), "pouch");
+    EXPECT_STREQ(Pack_ItemId(9), "backpack_3");
+    EXPECT_STREQ(Pack_ItemId(-1), "pouch");
+}
+
+TEST_F(PacksTest, AttachLocalAndDetach) {
+    Inventory inv;
+    EXPECT_EQ(inv.packs, nullptr);
+    Packs_AttachLocal(inv);
+    EXPECT_EQ(inv.packs, &Packs_Host());
+    Packs_Detach(inv);
+    EXPECT_EQ(inv.packs, nullptr);
 }
 
 TEST_F(PacksTest, PlainAddNeverMintsAPack) {

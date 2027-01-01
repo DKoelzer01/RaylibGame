@@ -488,7 +488,7 @@ static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subt
 // (inventory, quest tier, survival state).
 // dawn (#259): a new world starts just before sunrise at the spawn (not for benches: they keep their fixed start).
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
-    inventory.packs = &Packs_Host(); // (#5638) the host/single-player inventory reads the world's pack table
+    Packs_AttachLocal(inventory); // (#5638) the host/single-player inventory reads the world's pack table
     if (reset) {
         inventory.clear();
         inventory.pickup.clear(); // (#5637) never carried into another world; the record brings its own
@@ -2002,6 +2002,7 @@ int main(int argc, char** argv)
     // clock (#339) and draws the others (gNetClient). It never writes the single-player save: anything saved goes to
     // saves/mp_cache/client_<name>.sav (#1110). Returns "" when joined, else why not (the client is back offline).
     auto joinServer = [&](const std::string& addr, const std::string& name, const std::string& password, uint32_t suit, double retrySeconds, const std::string& waiting) -> std::string {
+        Packs_Detach(inventory); // (#5638) a joined client has no local pack table, even after a local world
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
@@ -2214,6 +2215,8 @@ int main(int argc, char** argv)
         if (!hostLoaded && world.objects.empty()) generateWorld(world);
     }
     if (!benchAtSave && !hostLoaded && !world.objects.empty()) StartNewWorld(world, false, !bench);
+    if (gNetRole == NetRole::Client) Packs_Detach(inventory); // (#5638) StartNewWorld above is local-only
+    else if (hostLoaded || loadedAtStart) Packs_AttachLocal(inventory); // (#5638) a loaded host/--load world skipped StartNewWorld
     // (#4176) The S0 switch of a world not read from a save (a new host's too); a loaded one keeps its own.
     s0world::StartWorldSetting(hostLoaded || loadedAtStart);
     if (!hostSave.empty() && !hostLoaded) SaveWorld(world);
@@ -15292,7 +15295,7 @@ int main(int argc, char** argv)
                     break;
                 case MenuAction::LoadGame:
                     SetWorldSavePath(m.path.c_str());
-                    if (LoadWorldSave(world)) { worldFresh = false; enterGame(); }
+                    if (LoadWorldSave(world)) { Packs_AttachLocal(inventory); worldFresh = false; enterGame(); } // (#5638) menu load never calls StartNewWorld
                     else GameUI_Toast(LastLoadError().empty() ? TextFormat("Could not load %s", m.path.c_str()) : LastLoadError().c_str()); // (#1693) a newer or pre-13 save says so
                     break;
                 case MenuAction::Resume: { const bool wasLoading = loading; enterGame(false); loading = wasLoading; break; } // a pause during loading (#388) keeps the loading screen
