@@ -763,9 +763,23 @@ void Contraption_ApplyNet(Scene& world, const Contraption& host, bool landed, st
     Insert(c);
 }
 
-bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
+bool Contraption_PlotCanLeave(uint64_t netId, uint32_t plotId) {
     for (const Contraption& c : gContraptions)
         if (c.netId == netId && c.plotId == plotId && (c.state != kContraptionIdle || c.progress != 0)) return false;
+    return true;
+}
+
+bool Contraption_ReleaseMoved(uint64_t netId, uint32_t plotId, const std::vector<int>& moved) {
+    if (!Contraption_PlotCanLeave(netId, plotId)) return false;
+    for (size_t i = gContraptions.size(); i-- > 0;)
+        if (gContraptions[i].netId == netId && gContraptions[i].plotId == plotId &&
+            std::find(moved.begin(), moved.end(), gContraptions[i].anchor) != moved.end())
+            gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
+    return true;
+}
+
+bool Contraption_ReleasePlot(uint64_t netId, uint32_t plotId) {
+    if (!Contraption_PlotCanLeave(netId, plotId)) return false;
     for (size_t i = gContraptions.size(); i-- > 0;)
         if (gContraptions[i].netId == netId && gContraptions[i].plotId == plotId) gContraptions.erase(gContraptions.begin() + (ptrdiff_t)i);
     return true;
@@ -1311,6 +1325,23 @@ TEST(Contraption, APlotWithALiftedLoadCannotLeave) {
     EXPECT_EQ(Contraption_All().size(), 1u);
     EXPECT_TRUE(Contraption_ReleasePlot(kBody, 7u));
     EXPECT_TRUE(Contraption_All().empty()) << "the idle drive is dropped with its plot";
+}
+
+TEST(Contraption, ReleaseMovedKeepsStayingDriveDropsLeavingOne) {
+    Rig r;
+    ASSERT_TRUE(r.assemble()); // piston anchor 0, idle and retracted
+    EXPECT_TRUE(Contraption_PlotCanLeave(kBody, 7u));
+    EXPECT_TRUE(Contraption_ReleaseMoved(kBody, 7u, std::vector<int>{ 1 })); // cube flies, drive stays
+    EXPECT_EQ(Contraption_All().size(), 1u);
+    EXPECT_EQ(Contraption_All()[0].anchor, 0);
+    EXPECT_TRUE(Contraption_ReleaseMoved(kBody, 7u, std::vector<int>{ 0 })); // drive itself flies
+    EXPECT_TRUE(Contraption_All().empty());
+    Rig r2;
+    ASSERT_TRUE(r2.assemble());
+    r2.run(1); // lifted: extended and moving
+    EXPECT_FALSE(Contraption_PlotCanLeave(kBody, 7u));
+    EXPECT_FALSE(Contraption_ReleaseMoved(kBody, 7u, std::vector<int>{ 0 })) << "refusal drops nothing";
+    EXPECT_EQ(Contraption_All().size(), 1u);
 }
 
 TEST(Contraption, ALiftedBodyIsPosedOnASpinningParentBeforeTheStep) {
