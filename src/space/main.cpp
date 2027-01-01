@@ -4271,6 +4271,7 @@ int main(int argc, char** argv)
                         benchFactory = 0;
                     }
                 } else if (benchProgression && progPhase == 0 && !WorldIdle()) {
+                    noBranch = true; // waiting for idle, not started (#6892)
                     if (progWaitStart < 0.0) progWaitStart = progWaitLog = GetTime();
                     const WorldIdleWait w = WorldIdleWaitInfo();
                     const char* cond = w.generationActive ? "generation still streaming" : w.foregroundBuilds ? "foreground builds" : w.foregroundJobsBusy ? "foreground jobs busy" : w.foregroundResults ? "foreground results waiting for upload" : w.foregroundPendingUploads ? "foreground pending uploads" : "idle check false";
