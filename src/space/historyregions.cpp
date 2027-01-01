@@ -179,6 +179,23 @@ RegionSample SteepSample(Vector3 dir, const void*) {
     s.biome = 6; s.ocean = false; s.riverSize = 0;
     return s;
 }
+
+RegionSample TwoOceanSample(Vector3 dir, const void*) {
+    RegionSample s;
+    if (dir.y < 0 || dir.x < 0) { s.heightM = 0.0f; s.biome = 0; s.ocean = true; }
+    else { s.heightM = 100.0f; s.biome = 6; s.ocean = false; }
+    s.riverSize = 0;
+    return s;
+}
+
+RegionSample FlatOceanSample(Vector3 dir, const void*) {
+    RegionSample s;
+    s.heightM = 100.0f;
+    if (dir.y < 0) { s.biome = 0; s.ocean = true; }
+    else { s.biome = 6; s.ocean = false; }
+    s.riverSize = 0;
+    return s;
+}
 }  // namespace
 
 TEST(HistoryRegions, RegionCountMatchesSixFaces) {
@@ -224,7 +241,9 @@ TEST(HistoryRegions, NeighboursAreSymmetricDistinctAndNotSelf) {
     }
 }
 TEST(HistoryRegions, CoastOnlyOnLandNextToOcean) {
-    // n=1: one region per face; face 3 (-Y) is all ocean, all others all land.
+    // n=1: one region per face; face 3 (-Y) is ocean, all others land.
+    // The side faces (0,1,4,5) neighbour face 3, so they are coast; faces 2
+    // and 3 are not.
     HistoryDb db;
     BuildHistoryRegions(db, 2544.0f, HalfOceanSample, nullptr);
     ASSERT_EQ(db.RegionCount(), 6u);
@@ -232,30 +251,48 @@ TEST(HistoryRegions, CoastOnlyOnLandNextToOcean) {
     ASSERT_NE(ocean, nullptr);
     EXPECT_EQ(ocean->biome, 0);
     EXPECT_EQ(ocean->fertility, 0);
-    EXPECT_FALSE(ocean->coast);
-    bool anyCoast = false;
-    for (uint32_t i = 0; i < db.RegionCount(); ++i) {
-        const HistoryRegion* r = db.Region(i);
-        ASSERT_NE(r, nullptr);
-        if (!r->coast) continue;
-        anyCoast = true;
-        // Coast is only ever set on non-ocean regions that neighbour ocean.
-        // (Biome is a majority vote and ties 8-8 on the side faces, so it
-        // cannot distinguish land here; the ocean flag is not exposed.)
-        EXPECT_NE(i, 3u);
-        bool neighboursOcean = false;
-        for (const auto& nb : r->neighbours)
-            if (db.Region(nb.region)->biome == 0) neighboursOcean = true;
-        EXPECT_TRUE(neighboursOcean);
-        // With n=1 the only ocean region is id 3.
-        bool neighboursId3 = false;
-        for (const auto& nb : r->neighbours)
-            if (nb.region == 3u) neighboursId3 = true;
-        EXPECT_TRUE(neighboursId3);
-    }
-    EXPECT_TRUE(anyCoast);
-    // The +Y face never neighbours the -Y face, so it cannot be coast.
+    EXPECT_TRUE(db.Region(0)->coast);
+    EXPECT_TRUE(db.Region(1)->coast);
     EXPECT_FALSE(db.Region(2)->coast);
+    EXPECT_FALSE(db.Region(3)->coast);
+    EXPECT_TRUE(db.Region(4)->coast);
+    EXPECT_TRUE(db.Region(5)->coast);
+}
+
+TEST(HistoryRegions, AdjacentOceanFacesAreNotCoast) {
+    // Faces 1 (-X) and 3 (-Y) are both ocean and neighbours of each other;
+    // ocean regions are never coast, even next to another ocean region.
+    HistoryDb db;
+    BuildHistoryRegions(db, 2544.0f, TwoOceanSample, nullptr);
+    ASSERT_EQ(db.RegionCount(), 6u);
+    EXPECT_FALSE(db.Region(1)->coast);
+    EXPECT_FALSE(db.Region(3)->coast);
+}
+
+TEST(HistoryRegions, OceanEdgesCostTriple) {
+    // All heights are 100 m, so slopeClass is 0 everywhere and the base
+    // cost is 10; edges touching ocean region 3 cost 3x (30), others 10.
+    HistoryDb db;
+    BuildHistoryRegions(db, 2544.0f, FlatOceanSample, nullptr);
+    ASSERT_EQ(db.RegionCount(), 6u);
+    for (const auto& nb : db.Region(3)->neighbours) {
+        EXPECT_EQ(nb.travelCost, 30);
+        const HistoryRegion* other = db.Region(nb.region);
+        ASSERT_NE(other, nullptr);
+        bool found = false;
+        for (const auto& back : other->neighbours)
+            if (back.region == 3u) { EXPECT_EQ(back.travelCost, 30); found = true; }
+        EXPECT_TRUE(found);
+    }
+    for (const auto& nb : db.Region(2)->neighbours) {
+        EXPECT_EQ(nb.travelCost, 10);
+        const HistoryRegion* other = db.Region(nb.region);
+        ASSERT_NE(other, nullptr);
+        bool found = false;
+        for (const auto& back : other->neighbours)
+            if (back.region == 2u) { EXPECT_EQ(back.travelCost, 10); found = true; }
+        EXPECT_TRUE(found);
+    }
 }
 
 TEST(HistoryRegions, SteepCostsMoreThanFlat) {
@@ -319,5 +356,40 @@ TEST(HistoryRegions, KnownSamplesExactValues) {
     EXPECT_EQ(r->biome, 3);
     EXPECT_EQ(r->fertility, 10);
     EXPECT_EQ(r->slopeClass, 0);
+}
+
+struct SlopeCtx { int counter = 0; float range = 0.0f; };
+
+RegionSample SlopeRangeSample(Vector3, const void* ctx) {
+    SlopeCtx* c = const_cast<SlopeCtx*>(static_cast<const SlopeCtx*>(ctx));
+    const int call = c->counter++;
+    RegionSample s; s.biome = 6; s.ocean = false; s.riverSize = 0;
+    // Region 0's first 16 calls set min 0 and max range; all later calls
+    // are flat height 0 so no other region's range is affected.
+    if (call < 16) s.heightM = (call == 15) ? c->range : 0.0f;
+    else s.heightM = 0.0f;
+    return s;
+}
+
+TEST(HistoryRegions, SlopeClassBoundaries) {
+    // slopeClass thresholds: <50 -> 0, <200 -> 1, <600 -> 2, else 3.
+    for (const auto& tc : std::vector<std::pair<float, int>>{{49.0f, 0}, {50.0f, 1}, {199.0f, 1}, {200.0f, 2}, {599.0f, 2}, {600.0f, 3}}) {
+        SlopeCtx ctx; ctx.range = tc.first;
+        HistoryDb db;
+        BuildHistoryRegions(db, 2544.0f, SlopeRangeSample, &ctx);
+        const HistoryRegion* r = db.Region(0);
+        ASSERT_NE(r, nullptr);
+        EXPECT_EQ(r->slopeClass, tc.second) << "range " << tc.first;
+    }
+}
+
+TEST(HistoryRegions, RadiusClamps) {
+    // n = round(radius * pi / 2 / 4000), clamped to [1, 64]: 6*64*64 = 24576.
+    HistoryDb large;
+    BuildHistoryRegions(large, 1000000.0f, FlatSample, nullptr);
+    EXPECT_EQ(large.RegionCount(), 24576u);
+    HistoryDb small;
+    BuildHistoryRegions(small, 100.0f, FlatSample, nullptr);
+    EXPECT_EQ(small.RegionCount(), 6u);
 }
 #endif  // RAYLIBGAME_UNIT_TESTS
