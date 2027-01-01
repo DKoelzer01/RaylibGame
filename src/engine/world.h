@@ -213,6 +213,11 @@ size_t World_LastEditTouchedNodes();
 struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
 void World_WatchLastEdit();
 EditArrivalStats World_EditArrivalStats();
+// (#6170 step 1) Edit batches: record-only bookkeeping of which nodes a rebuild request belongs to.
+struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
+void World_AdvanceEditFrame();
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
 double World_ArrivalNowMs();
 long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
