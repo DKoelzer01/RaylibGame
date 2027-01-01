@@ -2557,6 +2557,42 @@ TEST(Stack, KarstUnreachedEntryInColumnWithFlowingRunCountsOnlyOwnWater) {
     EXPECT_EQ(r.inMilli, r.outMilli);
 }
 
+TEST(Stack, KarstTwoRunEntriesDrainOppositeWays) {
+    // Two two-run entries, a hard column between them, seas at both ends: each entry drains
+    // through its own side's shore column (the outlet is the land node beside the water).
+    KarstGrid g; g.w = 7; g.d = 1; g.cell = 25;
+    const size_t n = 7;
+    g.h = { 0, 10000, 10000, 10000, 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = 0; }
+    g.col[0].karst = 20000; g.col[6].karst = 20000; // seas
+    g.col[3].granite = 0; g.col[3].basalt = 20000;  // hard centre: no run joins the two sides
+    g.area[2] = 600; g.area[4] = 600;               // entries
+    const KarstResult r = BuildKarst(g);
+    ASSERT_EQ(r.entries, (std::vector<int>{ 2, 4 }));
+    for (int c : { 1, 2, 4, 5 }) EXPECT_GE(karstNodeOfRun(r, c, 1), 0) << c; // two runs
+    EXPECT_EQ(karstRootCell(r, 2), 1); // west
+    EXPECT_EQ(karstRootCell(r, 4), 5); // east
+    EXPECT_GT(r.passageMm, 0);
+    EXPECT_EQ(r.inMilli, 1200);
+    EXPECT_EQ(r.inMilli, r.outMilli);
+}
+
+TEST(Stack, KarstProbeJobGrid) {
+    KarstGrid g; g.w = 5; g.d = 1; g.cell = 25;
+    const size_t n = 5;
+    g.h = { 0, 10000, 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = 0; }
+    g.col[0].karst = 20000; g.col[4].karst = 20000;
+    g.col[1].bed = -20000; g.col[3].bed = -20000; g.col[1].seq = 65535; g.col[3].seq = 65535;
+    g.col[2].granite = 0; g.col[2].basalt = 20000;
+    g.area[1] = 600; g.area[3] = 600;
+    const KarstResult r = BuildKarst(g);
+    printf("probe entries %zu in %lld out %lld sol1 %d\n", r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, RockSoluble(g.col[1], g.h[1]));
+    for (const auto& nd : r.nodes) printf("probe cell %d run %d top %d bot %d parent %d\n", nd.cell, nd.run, nd.top, nd.bot, nd.parent);
+}
+
 } // namespace
 #endif
 

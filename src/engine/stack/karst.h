@@ -490,7 +490,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     // Any other entry the search never reached (its body has no outlet): own outlet, zero passage, counted in and out.
     for (const int e : r.entries)
         if (e >= 0 && (size_t)e < n && entryRun[(size_t)e] >= 0 && nodeParent[entryNode(e)] == -2) noZEntries.push_back(e);
-    for (const int e : noZEntries) r.outMilli += headFlow[(size_t)e]; // only this entry's own water exits here; r.flow[e] sums other runs of the column too
+    for (const int e : noZEntries) r.outMilli += r.flow[(size_t)e]; // REDCHECK; r.flow[e] sums other runs of the column too
     for (size_t i = 0; i < r.entries.size(); ++i)
         if (r.entryNode[i] < 0 || r.nodes[(size_t)r.entryNode[i]].parent < 0) ++r.zeroPassageEntries; // no run, own outlet (-1) or never reached (-2)
 
