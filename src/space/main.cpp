@@ -1818,6 +1818,14 @@ int main(int argc, char** argv)
         if (gJoin.conn) NetClient_Update(gJoin); // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); return; }
         static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
+        // (#4058) No-draw test modes only (gHeadless / gNoRender): drawing a loading frame costs far
+        // more than the loading work it reports, so draw at most 10/s. A skipped call sleeps 5 ms
+        // first: the caller polls gWorldGenWait with no sleep of its own and this return also skips
+        // FramePacer_Wait, so without it the main thread would spin. Normal runs draw every call.
+        static const bool slowDraw = gHeadless || gNoRender;
+        static double lastDraw = 0.0;
+        if (slowDraw && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); return; }
+        lastDraw = GetTime();
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
         if (bench && GetTime() - lastPrint > 5.0) { lastPrint = GetTime(); printf("bench: world generation: %s %.0f%%\n", what, progress * 100.0f); }
