@@ -1556,7 +1556,15 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
             const Vector3 lo = k.origin(); const float s = k.size();
             return pt.x >= lo.x && pt.y >= lo.y && pt.z >= lo.z && pt.x < lo.x + s && pt.y < lo.y + s && pt.z < lo.z + s;
         };
-        const Vector3 up = p.flat ? Vector3{ 0, 1, 0 } : Vector3Normalize(camLocal);
+        // Urgent is the ground the player stands on (ruling 16198 point 5), wherever the camera is.
+        const Vector3 feet = p.toLocalD(player.position).toFloat();
+        const Vector3 up = p.flat ? Vector3{ 0, 1, 0 } : Vector3Normalize(feet);
+        const Vector3 below = Vector3Subtract(feet, Vector3Scale(up, 1.0f / p.scale)); // 1 m under the feet
+        // (#5668) TEMPORARY measurement switch until the Planner picks an arm. RG_COVERS: off | near (parents only
+        // within 50 m of the player) | up<N> (the ancestor N levels up); unset: the parent, everywhere.
+        static const char* arm = getenv("RG_COVERS");
+        static const bool coversOff = arm && std::string(arm) == "off", coversNear = arm && std::string(arm) == "near";
+        static const int coverUp = arm && arm[0] == 'u' && arm[1] == 'p' ? std::max(1, atoi(arm + 2)) : 1;
         // Retention wins: what the previous draw list holds (itself or an ancestor, or anything inside the parent)
         // is left alone. Built on the first unready node only, so a settled view pays nothing for it.
         FlatKeySet prevDrawn, prevDrawnWithin;
@@ -1575,15 +1583,17 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         std::unordered_map<NodeKey, CoverCand> cover; // by parent: urgent if any of its children is
         p.lodPendCover.clear();
         for (const NodeKey& k : desired) {
-            if (k.level >= p.rootLevel) continue;
+            if (coversOff || k.level >= p.rootLevel) continue;
+            if (coversNear && DistanceToBox(feet, k.origin(), Vector3AddValue(k.origin(), k.size())) * p.scale > 50.0f) continue;
             auto it = p.nodes.find(k);
             if (it != p.nodes.end() && it->second->ready) continue;
             if (!prevBuilt) buildPrev();
-            const NodeKey par = parentOf(k);
+            NodeKey par = parentOf(k); // the cover
+            for (int i = 1; i < coverUp && par.level < p.rootLevel; ++i) par = parentOf(par);
             bool covered = prevDrawnWithin.count(par) != 0;
             for (NodeKey a = k; !covered && a.level <= p.rootLevel; a = parentOf(a)) covered = prevDrawn.count(a) != 0;
             if (covered) continue;
-            const bool urgent = inBox(k, camLocal) || inBox(k, Vector3Subtract(camLocal, Vector3Scale(up, k.size())));
+            const bool urgent = inBox(k, feet) || inBox(k, below);
             if (auto seen = cover.find(par); seen != cover.end()) { seen->second.urgent |= urgent; continue; }
             const Vector3 lo = par.origin();
             const float rank = LodDistance(view, lo, Vector3AddValue(lo, par.size())) / (1.0f + (float)par.level);
@@ -1609,7 +1619,7 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         });
         const size_t kMaxCover = 32; // per selection, separate from the 96 desired cap
         if (toCover.size() > kMaxCover) { toCover.resize(kMaxCover); p.lodDirty = true; } // the rest next frame
-        for (const CoverCand& c : toCover) RequestNode(p, c.par, c.rank);
+        for (const CoverCand& c : toCover) RequestNode(p, c.par, c.urgent ? 0.0f : c.rank); // the player's ground builds first
         p.lodCoverLastFrame = (int)toCover.size();
         p.lodCoverRequestsTotal += (long long)toCover.size();
         for (const NodeKey& k : p.lodPendCover) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
@@ -5143,6 +5153,31 @@ TEST(LodSweep, CoverSetSparesBuildingNode) {
         else { LodSweepSliced(*p, 1000.0); for (int i = 0; i < 24 && p->lodSweepActive; ++i) LodSweepSliced(*p, 1000.0); }
         EXPECT_NE(p->nodes.find(k), p->nodes.end()) << (sliced ? "sliced" : "unsliced") << " sweep freed a pending cover";
     }
+}
+
+// (#5668) The camera 200 m from the player: the cover of the ground the player stands on is asked for in the first
+// selection, though far more than its 32 covers are nearer to the camera.
+TEST(LodCover, UnderThePlayerGoesFirstWithAFarCamera) {
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 16000.0f);
+    const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
+    ASSERT_NE(pf, nullptr);
+    auto ground = [&](Vector3 dir) { dir = Vector3Normalize(dir); return Vector3Scale(dir, pf->radius + pf->elevation(dir, 1.0f)); };
+    const Vector3 cam = ground({ 1, 0, 0 }), feet = ground({ pf->radius, 200.0f, 0 });
+    const DVec3 was = player.position;
+    player.position = p->toWorldD(DVec3(feet));
+    UpdateLod(*p, p->toWorld(Vector3Add(cam, { 2.0f, 0, 0 })));
+    player.position = was;
+    Jobs().clearQueued(); // the builds are not wanted: let the running ones finish and drop their results
+    while (Jobs().running() > 0) std::this_thread::yield();
+    World_ClearStreamingQueues();
+    const NodeKey* under = nullptr;
+    for (const NodeKey& k : p->lodPendDesired) {
+        const Vector3 lo = k.origin(), hi = Vector3AddValue(lo, k.size());
+        if (feet.x >= lo.x && feet.y >= lo.y && feet.z >= lo.z && feet.x < hi.x && feet.y < hi.y && feet.z < hi.z) under = &k;
+    }
+    ASSERT_NE(under, nullptr);
+    EXPECT_GT(p->lodPendCover.size(), 32u) << "more covers than one selection asks for, so the order matters";
+    EXPECT_EQ(p->requestedVersion.count(NodeKey{ under->level + 1, under->x >> 1, under->y >> 1, under->z >> 1 }), 1u);
 }
 
 // (#5302, fault found in review of 287a568e9) Frame 2 of a split selection must not run the sliced

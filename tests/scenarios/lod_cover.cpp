@@ -27,7 +27,7 @@ bool Ready(Planetoid& p, const NodeKey& k) {
 }
 
 SCENARIO("lod/cover-requests") {
-    s.tags = { "terrain" };
+    s.tags = { "terrain", "local" }; // local: a long streaming run, no runner step lists "terrain"
     s.world = ScenarioWorld::Planet;
     s.args = { "--fps", "30", "--lod", "2.5", "--cache-verts", "0" };
     s.record = false;
