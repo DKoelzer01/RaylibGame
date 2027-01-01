@@ -20,4 +20,4 @@ float StatusBar_Remaining(const char* id);  // 1 full -> 0 empty; 0 when not act
 int StatusBar_Count();                      // entries showing
 void StatusBar_Clear();                     // all gone (a new world: its sim clock starts again)
 // From GameUI_DrawHUD. forgePanel: the forge HUD's panel when it is at the left edge (the stack stands right of it).
-void StatusBar_Draw(Rectangle forgePanel = {});
+void StatusBar_Draw(Rectangle forgePanel = {}, const StatusState* status = nullptr);

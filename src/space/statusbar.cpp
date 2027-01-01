@@ -6,6 +6,7 @@
 #include "plantedfault.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -60,14 +61,16 @@ int StatusBar_Count() { Prune(); return (int)gEntries.size(); }
 
 void StatusBar_Clear() { gEntries.clear(); }
 
-void StatusBar_Draw(Rectangle forgePanel) {
+void StatusBar_Draw(Rectangle forgePanel, const StatusState* status) {
     Prune();
-    if (gEntries.empty()) return;
+    const std::vector<StatusHudEntry> statusEntries = status ? StatusHud_List(*status) : std::vector<StatusHudEntry>{};
+    if (gEntries.empty() && statusEntries.empty()) return;
     const float s = GameUI_HudScale();
     const int fs = std::max(10, (int)(16 * s));
     const int icon = fs + 4, barW = (int)(160 * s), barH = std::max(4, (int)(8 * s)), gap = (int)(10 * s);
     const int rowH = std::max(icon, fs) + 3 + barH, x = (int)ForgeHud_StackX(16 * s, forgePanel);
-    const int total = (int)gEntries.size() * rowH + ((int)gEntries.size() - 1) * gap;
+    const int rowCount = (int)gEntries.size() + (int)statusEntries.size();
+    const int total = rowCount * rowH + (rowCount - 1) * gap;
     int y = (GetScreenHeight() - total) / 2; // the stack is centred on the left edge's middle
     const double now = SimTime();
     for (const Entry& e : gEntries) {
@@ -81,6 +84,32 @@ void StatusBar_Draw(Rectangle forgePanel) {
         DrawText(e.label.c_str(), tx + 1, ty + 1, fs, Fade(BLACK, 0.7f)); // the label carries the meaning, not the colour
         DrawText(e.label.c_str(), tx, ty, fs, RAYWHITE);
         const int by = y + std::max(icon, fs) + 3;
+        DrawRectangle(x - 1, by - 1, barW + 2, barH + 2, Fade(BLACK, 0.6f));
+        DrawRectangle(x, by, (int)(barW * left + 0.5f), barH, e.color); // drains toward the left edge
+        y += rowH + gap;
+    }
+    for (const StatusHudEntry& e : statusEntries) {
+        // Full duration per effect id, so the bar drains from the effect's own length.
+        float full = 0.0f;
+        if (std::string(e.id) == "burn") full = StatusTune::kBurnTime;
+        else if (std::string(e.id) == "poison") full = StatusTune::kPoisonTime;
+        else if (std::string(e.id) == "bleed") full = StatusTune::kBleedTime;
+        else if (std::string(e.id) == "chill") full = StatusTune::kChillTime;
+        else if (std::string(e.id) == "frozen") full = StatusTune::kFreezeTime;
+        const float left = full > 0.0f ? std::clamp(e.seconds / full, 0.0f, 1.0f) : 0.0f;
+        const int secs = std::max(1, (int)std::ceil(e.seconds)); // whole seconds, at least 1 while active
+        const int box = std::max(icon, fs); // glyph square, as tall as the text row
+        DrawRectangle(x, y, box, box, e.color);
+        // Glyph centred in the square: distinct letter per effect, readable without colour alone.
+        const int glyphFs = std::max(10, (int)(box * 0.7f));
+        DrawText(e.glyph, x + (box - MeasureText(e.glyph, glyphFs)) / 2, y + (box - glyphFs) / 2, glyphFs, BLACK);
+        const int tx = x + box + (int)(4 * s);
+        const int ty = y + (box - fs) / 2;
+        std::string text = std::string(e.label) + "  " + TextFormat("%.0f s", (double)secs);
+        if (e.stacks > 0) text += TextFormat(" x%d", e.stacks);
+        DrawText(text.c_str(), tx + 1, ty + 1, fs, Fade(BLACK, 0.7f)); // the label carries the meaning, not the colour
+        DrawText(text.c_str(), tx, ty, fs, RAYWHITE);
+        const int by = y + box + 3;
         DrawRectangle(x - 1, by - 1, barW + 2, barH + 2, Fade(BLACK, 0.6f));
         DrawRectangle(x, by, (int)(barW * left + 0.5f), barH, e.color); // drains toward the left edge
         y += rowH + gap;
