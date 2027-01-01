@@ -86,7 +86,26 @@ static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, boo
         gWatchStats.complete = gWatch.empty() && gWatchStats.members > 0; return;
     }
 }
-static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); }
+// (#6170 step 1) Edit-batch bookkeeping, record only: which nodes each request belongs to. No upload/swap effect.
+struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, uint32_t> members; }; // member -> expected version
+static std::vector<EditBatchRec> gEditBatches; static std::vector<uint64_t> gDrainedBatchIds; static long gEditFrame = 0; static uint64_t gNextEditBatchId = 1;
+void World_AdvanceEditFrame() { ++gEditFrame; }
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body) {
+    std::vector<EditBatchInfo> out;
+    for (const auto& b : gEditBatches) if (b.body == body) { EditBatchInfo info; info.id = b.id; info.frame = b.frame; for (const auto& m : b.members) info.members.push_back(m.first); std::sort(info.members.begin(), info.members.end(), [](const NodeKey& a, const NodeKey& c) { return std::tie(a.level, a.x, a.y, a.z) < std::tie(c.level, c.x, c.y, c.z); }); out.push_back(std::move(info)); }
+    return out;
+}
+std::vector<uint64_t> World_DrainedBatchIds() { return gDrainedBatchIds; }
+static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchIds.clear(); }
+static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
+    for (size_t i = 0; i < gEditBatches.size(); ++i) if (gEditBatches[i].body == body && gEditBatches[i].members.erase(key)) { if (gEditBatches[i].members.empty()) gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i); return; }
+}
+static void NoteEditBatchDrained(const ChunkMeshData& r) {
+    if (r.editBatchId == 0) return;
+    gDrainedBatchIds.push_back(r.editBatchId);
+    for (auto& b : gEditBatches) if (b.id == r.editBatchId && b.body == r.planetoidId) { auto it = b.members.find(r.key); if (it != b.members.end() && r.version >= it->second) { b.members.erase(it); if (b.members.empty()) gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), [](const EditBatchRec& e) { return e.members.empty(); }), gEditBatches.end()); } return; }
+}
+static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); EraseEditBatchMember(body, key); }
 void World_WatchLastEdit() { gWatch = gLastEditMembers; gWatchStats = EditArrivalStats{}; gWatchStats.members = gWatch.size(); gWatchStats.complete = gWatch.empty(); }
 EditArrivalStats World_EditArrivalStats() { return gWatchStats; }
 static std::vector<std::function<void()>>& UnloadHooks() { static std::vector<std::function<void()>> h; return h; }
@@ -1185,7 +1204,41 @@ static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
     return true;
 }
 
-static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
+// (#6170 step 1) Plan which edit batch each touched key's request joins (record only). 0 = no batch.
+static std::unordered_map<NodeKey, uint64_t> PlanEditBatch(Planetoid& p, const std::vector<NodeKey>& touched, EditCause cause, bool remesh) {
+    std::unordered_map<NodeKey, uint64_t> plan;
+    if (touched.empty()) return plan;
+    if (cause == EditCause::Player) { // a fresh player stroke supersedes older batches it touches
+        for (size_t i = 0; i < gEditBatches.size();) if (gEditBatches[i].body == p.id && gEditBatches[i].frame < gEditFrame) {
+            bool shares = false; for (const NodeKey& k : touched) if (gEditBatches[i].members.count(k)) { shares = true; break; }
+            if (shares) gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i); else ++i;
+        } else ++i;
+    }
+    std::vector<NodeKey> held, unheld; std::unordered_map<NodeKey, uint64_t> heldId;
+    for (const NodeKey& k : touched) { uint64_t bid = 0; for (const auto& b : gEditBatches) if (b.body == p.id && b.members.count(k)) { bid = b.id; break; } if (bid) { held.push_back(k); heldId[k] = bid; } else unheld.push_back(k); }
+    auto makeBatch = [&](const std::vector<NodeKey>& keys) -> uint64_t { if (keys.empty()) return 0; uint64_t id = gNextEditBatchId++; gEditBatches.push_back(EditBatchRec{ p.id, id, gEditFrame, {} }); for (const NodeKey& k : keys) plan[k] = id; return id; };
+    if (remesh) { // remesh never merges: held keep theirs, unheld form a batch only if >= 2
+        for (const NodeKey& k : held) plan[k] = heldId[k];
+        if (unheld.size() >= 2) makeBatch(unheld);
+        return plan;
+    }
+    bool sameFrame = false; for (const NodeKey& k : held) for (const auto& b : gEditBatches) if (b.id == heldId[k] && b.frame == gEditFrame) sameFrame = true;
+    if (sameFrame) { // merge same-frame batches + unheld into one new batch; older-held keep theirs
+        std::vector<NodeKey> merged; std::vector<uint64_t> sameIds;
+        for (const NodeKey& k : held) if (heldId[k] != 0) { bool sf = false; for (const auto& b : gEditBatches) if (b.id == heldId[k] && b.frame == gEditFrame) sf = true; if (sf) { merged.push_back(k); if (std::find(sameIds.begin(), sameIds.end(), heldId[k]) == sameIds.end()) sameIds.push_back(heldId[k]); } else plan[k] = heldId[k]; }
+        for (const NodeKey& k : unheld) merged.push_back(k);
+        gEditBatches.erase(std::remove_if(gEditBatches.begin(), gEditBatches.end(), [&](const EditBatchRec& b) { return std::find(sameIds.begin(), sameIds.end(), b.id) != sameIds.end(); }), gEditBatches.end());
+        makeBatch(merged); return plan;
+    }
+    if (cause == EditCause::Player || held.empty()) { makeBatch(touched); return plan; }
+    for (const NodeKey& k : held) plan[k] = heldId[k];
+    if (unheld.size() >= 2) makeBatch(unheld); // non-player, held only in older batches: rule 3 for unheld
+    return plan;
+}
+static void NoteEditBatchRequested(Planetoid& p, const std::vector<NodeKey>& touched, const std::unordered_map<NodeKey, uint64_t>& plan) {
+    for (const NodeKey& k : touched) { auto it = plan.find(k); if (it == plan.end() || it->second == 0) continue; for (auto& b : gEditBatches) if (b.id == it->second && b.body == p.id) { auto v = p.requestedVersion.find(k); if (v != p.requestedVersion.end()) b.members[k] = v->second; break; } }
+}
+static void RequestNode(Planetoid& p, const NodeKey& key, float priority, uint64_t batchId = 0) {
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(gTraceM);
@@ -1217,7 +1270,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
     JobSystem::tagNext(JobTag::ChunkPrep);
-    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token] {
+    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token, batchId] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
         TraceMark(id, key, &NodeTrace::prep);
@@ -1225,6 +1278,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         data.planetoidId = id;
         data.key = key;
         data.version = version;
+        data.editBatchId = batchId;
         data.priority = priority;
         data.editRev = rev;
         const auto* pf = gpu ? dynamic_cast<const PlanetField*>(field.get()) : nullptr;
@@ -2554,7 +2608,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
-        for (const ChunkMeshData& r : results) NoteArrival(r.planetoidId, r.key, r.version, false); // (#6170 step 0) drained = arrived
+        for (const ChunkMeshData& r : results) { NoteArrival(r.planetoidId, r.key, r.version, false); NoteEditBatchDrained(r); } // (#6170 step 0) drained = arrived
         for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
         results.clear();
     }
@@ -2908,7 +2962,7 @@ DrawnOver World_DrawnOver(const Planetoid& p, Vector3 local, uint64_t minRev) {
 }
 
 // After a new snapshot is in: everything that shows the strokes rebuilds (nodes, trees, flowing water).
-static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count);
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause);
 
 // (#3343) One record in the body's edit log per resolved batch. Records only: nothing reads the log yet.
 static void NoteTerrainEdits(Planetoid& p, EditCause cause, const TerrainEdit* edits, size_t count,
@@ -2944,7 +2998,7 @@ void ApplyTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, Edi
         for (TerrainDeltas::Key k : touchedChunks) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
         NoteTerrainEdits(p, cause, edits, count, touchedChunks);
     }
-    AfterTerrainEdits(p, edits, count);
+    AfterTerrainEdits(p, edits, count, cause);
 }
 
 std::shared_ptr<TerrainFold> FoldTerrainEditsAsync(Planetoid& p, std::vector<TerrainEdit> edits, EditCause cause) {
@@ -2970,12 +3024,12 @@ bool PublishTerrainFold(Planetoid& p, TerrainFold& fold) {
     for (TerrainDeltas::Key k : fold.touched) p.dirtyRegions.insert(TerrainDeltas::RegionOf(k));
     if (!fold.edits.empty()) {
         NoteTerrainEdits(p, fold.cause, fold.edits.data(), fold.edits.size(), fold.touched);
-        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size());
+        AfterTerrainEdits(p, fold.edits.data(), fold.edits.size(), fold.cause);
     }
     return true;
 }
 
-static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count) {
+static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t count, EditCause cause) {
     p.lodDirty = true;
 
     // Rebuild every existing node (any level) whose samples or normals the strokes reach. Nodes
@@ -2994,9 +3048,11 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         touched.push_back(k);
     }
     gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
+    auto editBatch = PlanEditBatch(p, touched, cause, false);
     { PROFILE_SCOPE("edits: remesh");
-    for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
+    for (const NodeKey& k : touched) { auto it = editBatch.find(k); RequestNode(p, k, -1.0f - (float)k.level * 0.01f, it == editBatch.end() ? 0 : it->second); } // ahead of background work
     }
+    NoteEditBatchRequested(p, touched, editBatch);
     gLastEditMembers.clear(); // (#6170 step 0) arrival-watch request set
     for (const NodeKey& k : touched) if (auto v = p.requestedVersion.find(k); v != p.requestedVersion.end()) gLastEditMembers.push_back({ p.id, k, v->second });
     if (p.trees) { PROFILE_SCOPE("edits: trees"); // (#1791) one pass, each tile once: per stroke it was 24 ms for a site
@@ -3022,7 +3078,9 @@ void RequestRemesh(Planetoid& p, Vector3 c, float r, float strideReach) {
         if (DistanceToBox(c, nlo, nhi) > r + strideReach * k.stride() + 1.0f) continue;
         touched.push_back(k);
     }
-    for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f);
+    auto remeshBatch = PlanEditBatch(p, touched, EditCause::Unknown, true);
+    for (const NodeKey& k : touched) { auto it = remeshBatch.find(k); RequestNode(p, k, -1.0f - (float)k.level * 0.01f, it == remeshBatch.end() ? 0 : it->second); }
+    NoteEditBatchRequested(p, touched, remeshBatch);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3330,6 +3388,7 @@ void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleM
 // #387: everything queued for the old world's streaming: the GPU density queue (its blocks stayed wanted and kept the old
 // world and its bake alive), finished results and the upload backlog (18k stayed pending at the menu after a quit).
 void World_ClearStreamingQueues() {
+    ClearEditBatches();
     TerrainGpu_ClearQueued();
     gBaseBlocks.clear();
     { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
@@ -5113,5 +5172,10 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
+}
+
+TEST(WorldEditBatches, AdvanceFrameAndUnknownBody) {
+    World_AdvanceEditFrame(); World_AdvanceEditFrame();
+    EXPECT_TRUE(World_EditBatches(424242).empty()) << "no batches for an unknown body";
 }
 #endif
