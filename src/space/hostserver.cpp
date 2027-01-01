@@ -237,7 +237,7 @@ namespace {
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
-        bool depthDeep = false; int depthPeak = 0; long long depthNextTick = 0; // (#3770) depth milestone: reached the smallest target, and the deepest depth since; in memory only
+        DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -486,25 +486,26 @@ namespace {
             }
             // (#3770) depth milestone: once a second per joined player, in memory only.
             if (ResearchGate_HasDepthLine()) {
-                if (r.survival.dead) { r.depthDeep = false; r.depthPeak = 0; }
+                if (r.survival.dead) r.depthTracker.Reset();
                 else if (SimTick() >= r.depthNextTick) {
                     r.depthNextTick = SimTick() + llround(1.0 / SimDt());
-                    if (r.player.flyMode) { r.depthDeep = false; r.depthPeak = 0; }
-                    else if (Planetoid* body = r.player.nearest) {
-                        if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
-                            const Vector3 p = body->toLocalOf(r.player.position, world.renderOrigin);
-                            if (Vector3Length(p) > 0.0f) {
-                                const std::vector<int> targets = ResearchGate_DepthTargets();
-                                if (!targets.empty()) {
-                                    const float depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
-                                    if (ResearchGate_DepthReturn(r.depthDeep, depth, (float)targets.front())) {
-                                        ResearchGate_SelectTeam(TeamOfSession(session));
-                                        ResearchGate_MarkDepth(r.depthPeak);
-                                        ResearchGate_SelectTeam(0);
-                                        r.depthDeep = false; r.depthPeak = 0;
-                                    } else if (r.depthDeep) r.depthPeak = std::max(r.depthPeak, (int)floorf(depth));
+                    const std::vector<int> targets = ResearchGate_DepthTargets();
+                    if (!targets.empty()) {
+                        bool hasDepth = false; float depth = 0.0f;
+                        if (Planetoid* body = r.player.nearest) {
+                            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                const Vector3 p = body->toLocalOf(r.player.position, world.renderOrigin);
+                                if (Vector3Length(p) > 0.0f) {
+                                    depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                    hasDepth = true;
                                 }
                             }
+                        }
+                        const int peak = r.depthTracker.Step(false, r.player.flyMode, r.player.spawns, hasDepth, depth, (float)targets.front());
+                        if (peak >= 0) {
+                            ResearchGate_SelectTeam(TeamOfSession(session));
+                            ResearchGate_MarkDepth(peak);
+                            ResearchGate_SelectTeam(0);
                         }
                     }
                 }

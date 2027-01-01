@@ -11646,6 +11646,8 @@ int main(int argc, char** argv)
                         if (!loading) heldFor = -1.0; // released: this frame's step goes on from here
                     } else heldFor = -1.0;
                 }
+                static DepthTracker depthTracker;
+                if (joinAddr.empty() && (!alive || loading)) depthTracker.Reset(); // (#3770) a load sets position directly without changing spawns; the tracker runs before Survival_Update kills
                 if (alive && !loading) {
                     // Benches drive the player through the same input struct as the keyboard (#312): autoWalk holds W,
                     // autoJump presses Space once.
@@ -11664,25 +11666,23 @@ int main(int argc, char** argv)
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
                     if (joinAddr.empty() && !loading && ResearchGate_HasDepthLine()) { // (#3770) depth milestone: once a second, in memory only
-                        static bool depthDeep = false; static int depthPeak = 0; static double depthNext = 0.0;
-                        if (survival.dead) { depthDeep = false; depthPeak = 0; }
-                        else if (GetTime() >= depthNext) {
+                        static double depthNext = 0.0;
+                        if (GetTime() >= depthNext) {
                             depthNext = GetTime() + 1.0;
-                            if (player.flyMode) { depthDeep = false; depthPeak = 0; }
-                            else if (Planetoid* body = player.nearest) {
-                                if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
-                                    const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
-                                    if (Vector3Length(p) > 0.0f) {
-                                        const std::vector<int> targets = ResearchGate_DepthTargets();
-                                        if (!targets.empty()) {
-                                            const float depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
-                                            if (ResearchGate_DepthReturn(depthDeep, depth, (float)targets.front())) {
-                                                ResearchGate_MarkDepth(depthPeak);
-                                                depthDeep = false; depthPeak = 0;
-                                            } else if (depthDeep) depthPeak = std::max(depthPeak, (int)floorf(depth));
+                            const std::vector<int> targets = ResearchGate_DepthTargets();
+                            if (!targets.empty()) {
+                                bool hasDepth = false; float depth = 0.0f;
+                                if (Planetoid* body = player.nearest) {
+                                    if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                        const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
+                                        if (Vector3Length(p) > 0.0f) {
+                                            depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                            hasDepth = true;
                                         }
                                     }
                                 }
+                                const int peak = depthTracker.Step(survival.dead, player.flyMode, player.spawns, hasDepth, depth, (float)targets.front());
+                                if (peak >= 0) ResearchGate_MarkDepth(peak);
                             }
                         }
                     }
