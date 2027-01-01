@@ -30,6 +30,8 @@ bool Station_Pressurised(Planetoid& body, DVec3 worldPos);
 // saved; a new station starts empty, one from an older save loads full. AddAir is the neutral input (canisters today, other
 // sources later): it returns what fitted under Rocket_StationAirCapacity().
 float Station_AirReserve(const Planetoid& body);
+// (#1275) True when `body` is a station whose air reserve is empty (<= 0 m^3): the hatch and panel warnings ask this.
+bool Station_NoAir(const Planetoid& body);
 float Station_AddAir(Planetoid& body, float m3);
 // (#5568) The same for whichever station `worldPos` is in. Ask this for a player: player.nearest is never a station
 // (NearestPlanetoid skips vehicle bodies).

@@ -253,6 +253,11 @@ float Station_AirReserve(const Planetoid& body) {
     return 0.0f;
 }
 
+bool Station_NoAir(const Planetoid& body) {
+    for (const Station& s : stations) if (s.body == body.id) return s.reserve <= 0.0f;
+    return false;
+}
+
 float Station_AddAir(Planetoid& body, float m3) {
     for (Station& s : stations) {
         if (s.body != body.id) continue;
@@ -526,6 +531,19 @@ TEST(StationReserve, AddAirClampsAndTheLineSetsIt) { // (#1275; no Scene: the st
     EXPECT_EQ(Station_AirReserve(body), 12.5f);
     fclose(f);
     lastStationLoaded = false;
+    stations.pop_back();
+}
+
+TEST(StationNoAir, EmptyStationWarnsLoadedDoesNot) {
+    Planetoid body("station", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
+    Planetoid plain("plain", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
+    EXPECT_FALSE(Station_NoAir(plain)); // not a station
+    Station s;
+    s.body = body.id;
+    stations.push_back(s);
+    EXPECT_TRUE(Station_NoAir(body)); // a new station starts empty
+    Station_AddAir(body, 10.0f);
+    EXPECT_FALSE(Station_NoAir(body));
     stations.pop_back();
 }
 
