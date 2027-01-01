@@ -1,6 +1,6 @@
 # Plan A3: stored 3D rock on one gorge, one bend, one fall (#2516)
 
-Accepted with conditions by the Planner (board 16138). Set 1 was run and MISSED its overhang line at all three sites. Set 2 (section 7) is worked through in 2D only, comes out under 2 m, and is **not run**. The wall step (section 8) is worked through in 2D; its 3D trial (section 9) is ported to the prototype behind a switch and **not run: it waits for the user's word** (board 16588). Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
+Accepted with conditions by the Planner (board 16138). Set 1 was run and MISSED its overhang line at all three sites. Set 2 (section 7) is worked through in 2D only, comes out under 2 m, and is **not run**. The wall step (section 8) is worked through in 2D; its 3D trial (section 9) was **run once on 12-31: the gorge meets its overhang line, the bend and the chute miss theirs** (result: section 10; accepted by the Planner, board 17017). The user's decision on what comes next is open. Against c3b6ccb93. **[R]** read in code or notes, **[M]** measured, by `rock3d_contacts.py` or on stored fields, **[E]** estimate; the rest is proposal. A3 replaces layer 7, a stamp whose depth is noise [R].
 
 ## 1. Retreat
 Cells of 0.5 m, whole numbers, 8 rounds of wear, support, fall, carry away. Only side faces in open air wear.
@@ -230,8 +230,8 @@ Wall only; unevenness = the drawn surface against its own mean over 4 m.
 
 So the three river sections do not hang on how scree is counted; next to none lies there.
 
-## 9. The 3D trial of the wall step: lines, NOT RUN (boards 16541, 16565, 16588)
-**The run waits for the user's word:** the yes was given for after the even steps are cured, and they are not. Written before any 3D run of the wall step. Rule and constants are those of section 8, **scree too: whole cells, point 5 as written.** For a while (16565) scree was to read the true slope. That was taken back **after the 2D numbers were seen**: on the real banks the true slope read worse, not better (gorge right 0.09 to 0.13 m, chute right 0.11 to 0.146 m), it does not cure the control, and the old reading is the rule the user said yes to. The true slope stays a 2D check, with no 3D run of its own.
+## 9. The 3D trial of the wall step: lines, written before the run (boards 16541, 16565, 16588)
+**The run waited for the user's word**, because the first yes was for after the even steps are cured, and they are not; the user then allowed it uncured (12-31, board 16799). Written before any 3D run of the wall step; the result is in section 10. Rule and constants are those of section 8, **scree too: whole cells, point 5 as written.** For a while (16565) scree was to read the true slope. That was taken back **after the 2D numbers were seen**: on the real banks the true slope read worse, not better (gorge right 0.09 to 0.13 m, chute right 0.11 to 0.146 m), it does not cure the control, and the old reading is the rule the user said yes to. The true slope stays a 2D check, with no 3D run of its own.
 
 **Known before the run, to be named in every report**
 - **Miss 1:** the thick hard bed gets a roof of 1.0 m, not 2.
@@ -340,8 +340,73 @@ Chosen before it was worked out: gorge, metre 0, right (the first of section 8).
 
 So on this section the port does what the 2D sum does, within a cell. It is one section only: nothing is shown yet for the bend, the chute or how roofs join along the river.
 
+## 10. The 3D site run of the wall step: result (12-31; boards 17016, 17017)
+Run once, at 9c8acf02d, 12 parts, all rc 0, none rerun. Seed 42. **Flood = 10 x bankfull is chosen, not measured.** No constant changed, nothing tuned. **Gorge meets its overhang line; bend and chute miss theirs.** Stopped here.
+
+### Misses and open faults
+1. **Chute overhang: MISSED, as expected.** Inside the site one roof with 2 m clear: left, metres 66-70, 1.6 m deep, none of it 2 m deep. Below the foot, outside the line: left, metres 71-85, 1.6 m deep, 2.4 m clear (2D: 1.5 m). The 40 m rule also leaves out 873 of its 4,040 m2 of steep ground.
+2. **Bend overhang: MISSED.** Right (outer) bank, metres 7-20: 3.0 m deep, 2.7 m clear, but 2 m deep over only 7 m of river; 10 m asked.
+3. **Under the water unchanged: MISSED at all three**, 0.45 / 0.45 / 0.36 m (gorge / bend / chute; line 0.10 m).
+4. **Even steps are not cured.** The stripe line says met on all three banks it can judge, but the picture of the bend's left shale bank shows even stripes. The line does not catch them.
+5. **All-shale valleys: open fault.** Nothing here clears the rule for them. The bend's left bank is such a bank: 60 of its 61 m of steep bank are in shale alone.
+6. From 2D, not worked out again in 3D: the thick hard bed gets 1.0 m (line 2 m); the all-shale control gets upright walls.
+
+### The lines
+| Line | Gorge | Bend | Chute |
+|---|---|---|---|
+| Overhangs 2-5 m deep | **met**: 3 of 3+ (left 1, right 2), from round 1 on | **MISSED**: 0 of 1+ | **MISSED**: 0 of 1+ |
+| Deepest, with the asked clear height | 4.0 m | 3.0 m | 1.6 m |
+| Ratio outer / inner, 1.4 | - | met: 1.43, control 0.89 (see below) | - |
+| Steep bank before / after (left, right) | 0, 0 / 51, 57 of 121 m: gained | 0, 0 / 61, 18 of 141 m | 0, 0 / 6, 0 of 71 m |
+| Upright in hard rock, strict, 2 m or more (left, right); tallest | 32, 26 m; 3.5, 3.0 m | 0, 3 m; 1.0, 2.5 m | 4, 0 m; 2.5, 1.5 m |
+| One hardness | 0.0 m: met | 0.0 m: met | 0.0 m: met |
+| No discharge (code check) | same bytes: met | met | met |
+| Floating pieces | 0: met | 0: met | 0: met |
+| Same bytes, 1 / 8 threads, three tilings | met | met | met |
+| Packed, zstd 12 (1.5 MB per km) | 0.28: met | 0.24: met | 0.48: met |
+| Peak memory (500 MB) | 244: met | 235: met | 340: met |
+| Seam at the rim (0.5 m) | 0.10: met | 0.03: met | 0.23: met |
+| Under the water unchanged but for rounding (0.10 m) | **MISSED: 0.45 m** | **MISSED: 0.45 m** | **MISSED: 0.36 m** |
+| Water's edge moved, most / mean (report only) | 6.63 / 1.23 m | 29.35 / 0.56 m | 8.99 / 0.47 m |
+| Even stripes, left bank (uneven, comes back, profile) | too little to say (0 m) | met by number (0.557 m, 0.00, 58 m); **picture disagrees** | too little to say (0 m) |
+| Even stripes, right bank | met (0.056 m, 0.29, 153 m) | too little to say (0 m) | met (0.074 m, 0.00, 108 m) |
+| 20 s per km | not measured | not measured | not measured |
+
+No line came out "near" or "not readable". Switch off = same bits was not measured by the site run; compared apart on 12-31 (base f53d76d4f against b6cb546db, 1800 m boxes at the three sites): same size and sha256.
+
+**The gorge's three roofs** (exactly the three asked): left 50-88, 4.0 m deep, 38 m long where 2 m deep, 2.4 m clear at its deepest; right 0-23, 3.5 m, 20 m, 3.0 m clear; right 87-119, 3.0 m, 21 m, 1.1 m clear at its deepest, just over the 1 m asked.
+
+**The bend ratio proves nothing new.** River's own part and as first written are both 1.43 (outer 3.12 m, inner 2.18 m; control with `rate` = 0: 0.89). The wall step takes 0.00 m at the 71 places this line reads, so these are set 1's figures again.
+
+**Where f starts** (2D beside 3D; f from the old face was not run in 3D). 3D is the best place of each roof, not the same section as 2D.
+
+| Section | 2D, f from the weathered face (the rule): roof, upright in hard rock | 2D, f from the old face | 3D: deepest of the roof there; tallest upright face on that bank |
+|---|---|---|---|
+| Gorge 0 right | 3.5 m, 3.0 m | 3.0 m, 1.5 m | 3.5 m; 3.0 m |
+| Gorge 57 left | 3.0 m, 2.5 m | 2.5 m, 1.5 m | 4.0 m; 3.5 m |
+| Bend 15 right | 3.0 m, 2.0 m | 2.0 m, 1.5 m | 3.0 m; 2.5 m |
+| Chute 71-85 left, 2 m clear | 1.5 m at most | 1.0 m at most (true slope) | 1.6 m |
+
+### What the pictures show (lane 12's `drafts/a3-pictures/wall3d/`, not in the repo)
+No camera stands on the worn bank itself. No see-through holes or floating pieces seen in these views.
+- **Water off the bed:** at the bend's left wall a slab of water with an upright edge, higher than the water before it (the export's water has such steps; the bank used to hide this one); at the gorge a thin film with comb-like edges over the worn floor; at the chute water on the worn shelf, apart from the stream.
+- **Gorge:** a real overhang with deep shadow, the best picture of the run. But one dark band at one height along the whole left view, near the even groove section 6 warns of; even stairs in the roof's lower edge; even ribs on the sandstone above (the stripe line judges soft rock only).
+- **Bend:** right, a clear roof that ends abruptly downstream; left, a grey shale wall with even stripes, cut off at one height under green ground that juts out.
+- **Chute:** a low slot and a scooped hollow that stops dead downstream; on the far slope the worked stretch ends in a hard edge. The seam line reads the rim only, not this end along the river.
+- Green and tan flecks at the upper edge of bare rock at all sites, also with one hardness.
+
+**Runs:** one commit, but not one game_tests binary (4 different sha256, one per sandbox slot; cause not looked into). stacksim is the same in all parts, and every part of a site printed the same brick hash (gorge f5cf68297612a95d, bend 793ee2fae0ce0ed8, chute 70f58f1eda5207f4).
+
+### Planner's record and the open question
+"Overhang line met at 1 of 3 places; under water unchanged missed at all three; the page's stop rule holds. No set 3, no tuning." (board 17017)
+
+The user is asked to choose; **the answer is open**:
+- A: keep the rule only where hard rock lies over soft at the river.
+- B: one more round for bend and chute.
+- C: no overhangs from the bake.
+
 ## Files, lanes, next step
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
 - `rock3d_slice.py`: the rule on one cross-section, before a set is run. `rock3d_wall.py`: section 8 on five sections, with pictures; section 9's sums. `rock3d_wall.h`: the trial's measures in 3D.
-- Done: set 1 (missed), the 2D sums of set 2 (not run) and of the wall step, and the wall step's port with its measures. **Next: the site run, on the user's word only**; then report and pictures, which you judge before any export or preview work. No game code.
+- Done: set 1 (missed), the 2D sums of set 2 (not run) and of the wall step, the wall step's port with its measures, and the site run (section 10). **Next: the user's decision (open).** No game code.
