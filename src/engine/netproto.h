@@ -136,6 +136,7 @@ enum class NetMsg : uint8_t {
     Recruit = 104,       // client -> server (#5576): ask a waiting survivor to join; the host checks state, body and distance
     RecruitResult = 105, // server -> the asker (#5576): the line to show and where it was asked
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
+    LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -496,6 +497,7 @@ struct MsgDamage { float amount = 0.0f; uint8_t kind = 0; bool hasSource = false
     float knockX = 0.0f, knockY = 0.0f, knockZ = 0.0f; uint8_t hitFx = 0;
     uint8_t status = 0; // (#4021) the StatusKind the hit brings (damage.h); 0: none
     uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart; 0 not a shot
+    uint8_t stagger = 0; // (#5840) 1: this hit broke the victim's poise (host-set from DamageResult::staggered); 0: no stagger
 };
 // (#1343, #1364) What a client needs to see and hear creatures: shots launched (it flies them itself: start, velocity, kind: a
 // projectiles.txt row, 0 stone, 1 spear, 2 dart, then the players' shots since #1222), shots ended (hit or stopped), and creature
@@ -682,6 +684,8 @@ constexpr size_t kBakePiece = 64 * 1024;             // bytes a data message
 constexpr uint64_t kBakeMaxBytes = 256ull << 20;     // a larger "bake" is refused (a real one is ~40 MB)
 struct MsgBakeWant { uint64_t hash = 0; };
 struct MsgBakeData { uint64_t hash = 0, offset = 0, total = 0; std::vector<uint8_t> bytes; };
+// (#6727) A body's ley grid: strength in permille (0-1000) and how many anchor stones link on it.
+struct MsgLeyGrid { uint64_t body = 0; uint32_t permille = 0, anchorCount = 0; };
 
 void NetWrite(NetWriter& w, const MsgHello& m);
 void NetWrite(NetWriter& w, const MsgWelcome& m);
@@ -739,6 +743,8 @@ void NetWrite(NetWriter& w, const MsgBakeWant& m);
 bool NetRead(NetReader& r, MsgBakeWant& m);
 void NetWrite(NetWriter& w, const MsgBakeData& m);
 bool NetRead(NetReader& r, MsgBakeData& m);
+void NetWrite(NetWriter& w, const MsgLeyGrid& m);
+bool NetRead(NetReader& r, MsgLeyGrid& m);
 void NetWrite(NetWriter& w, const MsgAnimals& m);
 bool NetRead(NetReader& r, MsgAnimals& m);
 void NetWrite(NetWriter& w, const MsgAnimalHit& m);

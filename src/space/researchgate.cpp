@@ -188,7 +188,7 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 std::istringstream os(spec.substr(at, orAt == std::string::npos ? std::string::npos : orAt - at));
                 std::vector<std::string> w;
                 for (std::string x; os >> x;) w.push_back(x);
-                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core" || w[0] == "settlers-housed" || w[0] == "room-role" || w[0] == "settlers-fed" || w[0] == "needs-met" || w[0] == "settlers-working" || w[0] == "caravan-trades" || w[0] == "mill-fed" || w[0] == "harvest")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
+                if (!w.empty() && (w[0] == "deliver" || w[0] == "build" || w[0] == "find" || w[0] == "core" || w[0] == "settlers-housed" || w[0] == "room-role" || w[0] == "settlers-fed" || w[0] == "needs-met" || w[0] == "settlers-working" || w[0] == "caravan-trades" || w[0] == "mill-fed" || w[0] == "harvest" || w[0] == "depth")) { kind = w[0]; w.erase(w.begin()); } // (#3770)
                 if (kind.empty() || (w.empty() && kind != "core")) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': deliver, build, find or core what?"; return false; } // (#3770)
                 if (kind == "core" && !w.empty()) { error = "tiers.txt line " + std::to_string(lineNo) + ": milestone '" + cols[1] + "': core takes no argument"; return false; } // (#3770)
                 MilestoneOption o;
@@ -202,6 +202,7 @@ bool ResearchGate_LoadMilestonesText(const std::string& text, std::string& error
                 else if (kind == "settlers-fed") { o.what = ""; o.count = atoi(w[0].c_str()); o.minutes = w.size() > 1 ? atoi(w[1].c_str()) : 0; }
                 else if (kind == "needs-met") { o.what = ""; o.count = atoi(w[0].c_str()); o.minutes = w.size() > 1 ? atoi(w[1].c_str()) : 0; }
                 else if (kind == "mill-fed") { o.what = ""; o.minutes = atoi(w[0].c_str()); }
+                else if (kind == "depth") { o.what = ""; o.count = w.size() > 0 ? atoi(w[0].c_str()) : 0; } // (metres)
                 // (settlers-working: what stays the machine name)
                 if (kind == "build" && o.what == "throughput") {
                     o.item = w.size() > 1 ? w[1] : "";
@@ -301,6 +302,7 @@ std::string ResearchGate_ValidateMilestones() {
                 else if (o.kind == "settlers-fed") { if (o.count < 1) out += where + "settlers-fed how many settlers?\n"; if (o.minutes < 1) out += where + "settlers-fed how many days?\n"; }
                 else if (o.kind == "needs-met") { if (o.count < 1) out += where + "needs-met how many settlers?\n"; if (o.minutes < 1) out += where + "needs-met how many days?\n"; }
                 else if (o.kind == "mill-fed") { if (o.minutes < 1) out += where + "mill-fed how many days?\n"; } // (#3782)
+                else if (o.kind == "depth") { if (o.count <= 0) out += where + "depth how deep?\n"; }
             }
         if (!ResearchGate_TierGatesOnMilestones(tier) && tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier) { // (#3770) a milestones tier takes any mix of lines
             if (!deliver) out += "tier " + std::to_string(tier) + ": the milestone has no delivery\n";
@@ -363,6 +365,7 @@ std::string ResearchGate_LineLabel(const MilestoneLine& l) {
         else if (o.kind == "caravan-trades") s += "carry out " + std::to_string(o.count) + " caravan trades";
         else if (o.kind == "mill-fed") s += "a mill feeds the settlement for " + std::to_string(o.minutes) + " days";
         else if (o.kind == "harvest") s += "bring in " + std::to_string(o.count) + " harvests";
+        else if (o.kind == "depth") s += "reach " + std::to_string(o.count) + " m deep and come back";
         else s += o.kind + " " + o.what;
     }
     return s;
@@ -422,6 +425,47 @@ void ResearchGate_MarkFind(const std::string& what) {
             for (int l = 0; l < (int)m.lines.size(); ++l)
                 for (const MilestoneOption& o : m.lines[l].options)
                     if (o.kind == "find" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
+void ResearchGate_MarkDepth(int metres) {
+    ResearchState& s = TeamMut();
+    for (const auto& [tier, m] : milestones)
+        if (ResearchGate_TierGatesOnMilestones(tier) || (tier >= kFirstMilestoneTier && tier <= kLastMilestoneTier))
+            for (int l = 0; l < (int)m.lines.size(); ++l)
+                for (const MilestoneOption& o : m.lines[l].options)
+                    if (o.kind == "depth" && o.count <= metres) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
+}
+
+bool ResearchGate_HasDepthLine() {
+    for (const auto& [tier, m] : milestones)
+        for (const MilestoneLine& l : m.lines)
+            for (const MilestoneOption& o : l.options)
+                if (o.kind == "depth") return true;
+    return false;
+}
+
+std::vector<int> ResearchGate_DepthTargets() {
+    std::set<int> targets;
+    for (const auto& [tier, m] : milestones)
+        for (const MilestoneLine& l : m.lines)
+            for (const MilestoneOption& o : l.options)
+                if (o.kind == "depth") targets.insert(o.count);
+    return std::vector<int>(targets.begin(), targets.end());
+}
+
+bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target) {
+    if (depth >= target) { wasDeep = true; return false; }
+    if (wasDeep && depth < kDepthSurfaceM) { wasDeep = false; return true; }
+    return false;
+}
+
+int DepthTracker::Step(bool dead, bool flying, int key, bool hasDepth, float depth, float target) {
+    if (dead || flying) { Reset(); return -1; }
+    if (key != this->key) { Reset(); this->key = key; return -1; } // respawn, teleport or placeAt: a new life
+    if (!hasDepth) return -1;
+    if (depth >= target) { deep = true; peak = std::max(peak, (int)floorf(depth)); return -1; }
+    if (deep && depth < kDepthSurfaceM) { const int p = peak; Reset(); return p; }
+    return -1;
 }
 
 bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int minutes) {
@@ -1254,5 +1298,88 @@ TEST(ResearchGate, LengthPresetScalesDeliveryLineLabel) {
     World_SetLength(WorldLength::Normal);
     EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "deliver 20 copper_ingot");
     ResearchGate_LoadMilestones();
+}
+
+// (dormant) The depth kind parses, validates and labels.
+TEST(ResearchGate, DepthKindParsesValidatesAndLabels) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | depth 100 | Reach 100 m deep and come back | EXP\n", error)) << error;
+    const TierMilestone* m = ResearchGate_Milestone(3);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->lines.size(), 1u);
+    ASSERT_EQ(m->lines[0].options.size(), 1u);
+    EXPECT_EQ(m->lines[0].options[0].kind, "depth");
+    EXPECT_EQ(m->lines[0].options[0].count, 100);
+    EXPECT_EQ(m->lines[0].options[0].what, "");
+    EXPECT_EQ(m->lines[0].track, "EXP");
+    EXPECT_EQ(ResearchGate_LineLabel(m->lines[0]), "reach 100 m deep and come back");
+    EXPECT_TRUE(ResearchGate_HasDepthLine());
+    EXPECT_EQ(ResearchGate_DepthTargets(), std::vector<int>({100}));
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | depth 0 | Reach 0 m deep and come back | EXP\n", error)) << error;
+    EXPECT_NE(ResearchGate_ValidateMilestones().find("depth how deep?"), std::string::npos);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (dormant) MarkDepth latches only at the depth the line asks for.
+TEST(ResearchGate, MarkDepthLatchesOnlyAtDepth) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | depth 100 | Reach 100 m deep and come back | EXP\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    ResearchGate_MarkDepth(99);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 0u);
+    ResearchGate_MarkDepth(100);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({ 3, 0 }), 1u);
+    ResearchGate_SelectTeam(0);
+    ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (dormant) The pure depth-return tracker.
+TEST(ResearchGate, DepthReturnTracker) {
+    bool wasDeep = false;
+    EXPECT_FALSE(ResearchGate_DepthReturn(wasDeep, 50.0f, 100.0f));
+    EXPECT_FALSE(wasDeep);
+    EXPECT_FALSE(ResearchGate_DepthReturn(wasDeep, 100.0f, 100.0f));
+    EXPECT_TRUE(wasDeep);
+    EXPECT_FALSE(ResearchGate_DepthReturn(wasDeep, 60.0f, 100.0f));
+    EXPECT_TRUE(wasDeep);
+    EXPECT_TRUE(ResearchGate_DepthReturn(wasDeep, 4.0f, 100.0f));
+    EXPECT_FALSE(wasDeep);
+    EXPECT_FALSE(ResearchGate_DepthReturn(wasDeep, 4.0f, 100.0f));
+}
+
+// (#3770) Dying deep, then respawning at the surface, must not mark the line.
+TEST(ResearchGate, DepthTrackerDeathAtDepth) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(true, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 1, true, 2.0f, 100.0f), -1);
+}
+// (#3770) Dying deep, then a surface Step with the same key, must not mark the line: only the dead reset clears it.
+TEST(ResearchGate, DepthTrackerDeathSameKey) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(true, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), -1);
+}
+// (#3770) A key change (teleport/placeAt) deep, then the surface, must not mark the line.
+TEST(ResearchGate, DepthTrackerKeyChangeAtDepth) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 130.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 1, true, 2.0f, 100.0f), -1);
+}
+// (#3770) The same life walking deep and back up returns the peak.
+TEST(ResearchGate, DepthTrackerRoundTrip) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 60.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), 120);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), -1);
 }
 #endif

@@ -27,6 +27,7 @@
 #include "world.h"
 #include "headless.h"
 #include "bugreport.h"
+#include "voicechat.h"
 #include "simclock.h"
 #include "utils/logger.h"
 
@@ -355,9 +356,10 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
     enum class SettingsTab { Graphics, Controls, Keys, Audio, Gameplay, Interface, Count };
     SettingsTab settingsTab = SettingsTab::Graphics;
     int settingsRows[(int)SettingsTab::Count] = { 5, 5, 5, 5, 5, 7 };
+    std::vector<std::string> voiceDevices; bool voiceDevicesListed = false; // (#3134) listed when the Audio page opens
     float settingsContentBottom = 0.0f; Rectangle settingsBackRect{}; // the last frame's layout (--shot-settings checks it)
     bool SettingsPage() {
-        if (!gSettingsOpen) { gSettingsOpen = true; Settings_Apply(); }
+        if (!gSettingsOpen) { gSettingsOpen = true; voiceDevicesListed = false; Settings_Apply(); }
         const float s = Scale();
         const float sh = (float)GetScreenHeight(), sw = (float)GetScreenWidth();
         const float backH = 58 * s, backY = sh - backH - 28 * s;
@@ -379,6 +381,7 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
         bool changed = false;
         int rowsDrawn = 0;
         auto next = [&] { y += h + gap; ++rowsDrawn; };
+        if (settingsTab != SettingsTab::Audio) voiceDevicesListed = false;
         switch (settingsTab) {
         case SettingsTab::Graphics: {
             { // Quality preset: Low/High fill the covered fields; anything else is Custom (derived, never picked).
@@ -536,6 +539,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
             // (#3134) voice chat: what we hear, the mic (off until turned on here), and the push-to-talk key or button
             changed |= Toggle({ x, y, w, h }, "Hear players", settings.voiceIncoming); next();
             changed |= Toggle({ x, y, w, h }, "Microphone", settings.voiceMicEnabled); next();
+            { // (#3134) the input device, by name: a click goes to the next one
+                if (!voiceDevicesListed) { voiceDevices = VoiceDevice_List(); voiceDevicesListed = true; }
+                std::string label = settings.voiceDevice.empty() ? "Default" : settings.voiceDevice;
+                if (label.size() > 32) { // clipped, not inside a UTF-8 character
+                    size_t n = 32;
+                    while (n > 0 && ((unsigned char)label[n] & 0xC0) == 0x80) --n;
+                    label = label.substr(0, n) + "...";
+                }
+                const bool missing = !settings.voiceDevice.empty() && std::find(voiceDevices.begin(), voiceDevices.end(), settings.voiceDevice) == voiceDevices.end();
+                if (Button({ x, y, w, h }, TextFormat("Input device: %s%s", label.c_str(), missing ? " (not found)" : ""))) {
+                    voiceDevices = VoiceDevice_List(); // an explicit click looks again
+                    settings.voiceDevice = VoiceDevice_NextName(settings.voiceDevice, voiceDevices);
+                    changed = true;
+                }
+                next();
+            }
             static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
             const bool waited = waiting;
             if (Button({ x, y, w, h }, waiting ? "press a key... (Esc or click keeps the old one)" : TextFormat("Push to talk: %s", PlayerInput_KeyName(settings.voicePttKey)))) waiting = true;
@@ -604,7 +623,13 @@ void Settings_Load() {
         bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
         bool haveLook = false;
         char key[64], val[64];
-        while (fscanf(f, " %63s %63s", key, val) == 2) { // values are numbers, except log_level's word (#514)
+        while (fscanf(f, " %63s", key) == 1) {
+            if (!strcmp(key, "voicedevice")) { // (#3134) a device name: the rest of the line, spaces and all
+                char line[512] = "";
+                if (fgets(line, sizeof line, f)) { line[strcspn(line, "\r\n")] = '\0'; settings.voiceDevice = line[0] == ' ' ? line + 1 : line; }
+                continue;
+            }
+            if (fscanf(f, " %63s", val) != 1) break; // values are numbers, except log_level's word (#514)
             const float v = strtof(val, nullptr);
             if (!strcmp(key, "log_level")) { settings.logLevel = val; continue; }
             if (!strcmp(key, "capture_dir")) { settings.captureDir = val; continue; } // (#2263)
@@ -737,6 +762,8 @@ void Settings_Save() {
     for (const std::string& a : settings.mpRecent) fprintf(f, "mp_recent %s\n", a.c_str());
     fprintf(f, "mp_suit %06x\nmp_port %d\nmp_maxplayers %d\n", settings.mpSuit, settings.mpPort, settings.mpMaxPlayers);
     if (!settings.playerUuid.empty()) fprintf(f, "player_uuid %s\n", settings.playerUuid.c_str()); // (#346)
+    // (#3134) Last: the name may hold spaces, and an older build reads those as further pairs.
+    if (!settings.voiceDevice.empty()) fprintf(f, "voicedevice %s\n", settings.voiceDevice.c_str());
     fclose(f);
 }
 
@@ -880,6 +907,7 @@ void Settings_Apply() {
     static_assert(sizeof(settings.busVolume) / sizeof(settings.busVolume[0]) == (int)AudioBus::Count, "one volume per audio bus");
     for (int b = 1; b < (int)AudioBus::Count; ++b) Audio_SetBusVolume((AudioBus)b, settings.busVolume[b]); // (#1238)
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
+    VoiceDevice_SetName(settings.voiceDevice.c_str()); // (#3134) voicewiring reopens the mic if it changed
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
     Settings_ApplyGraphics();
     if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
@@ -1491,6 +1519,30 @@ TEST(Settings, TheNewQualityOptionsDefaultToOn) { // (#5604) without the preset 
     const GameSettings s;
     EXPECT_TRUE(s.ssao); EXPECT_TRUE(s.contactShadows); EXPECT_TRUE(s.bloom);
     EXPECT_EQ(s.treeNear, 400); EXPECT_EQ(s.terrainAniso, 8); EXPECT_EQ(s.shadowQuality, 2);
+}
+TEST(Settings, VoiceDeviceNameSurvivesSaveAndLoad) { // (#3134) digit-leading names with spaces; the lines around stay whole
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_voice_device";
+    fs::create_directories(dir);
+    fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
+    settings.vsync = false; // Settings_Load applies it, and there is no window here
+    settings.voiceDevice = "3 Mic (USB Audio) volume 0"; settings.volume = 0.5f;
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.voiceDevice, "3 Mic (USB Audio) volume 0");
+    EXPECT_EQ(VoiceDevice_Name(), settings.voiceDevice);
+    EXPECT_FLOAT_EQ(settings.volume, 0.5f);
+    settings.voiceDevice.clear();
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_TRUE(settings.voiceDevice.empty());
+    fs::current_path(old);
+    fs::remove_all(dir);
+    settings = saved;
+    VoiceDevice_SetName(settings.voiceDevice.c_str());
 }
 TEST(Settings, CustomGraphicsSettingsSurviveApplyingAndReloading) { // (#5604)
     namespace fs = std::filesystem;

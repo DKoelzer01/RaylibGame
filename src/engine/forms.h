@@ -17,6 +17,7 @@ struct FormRecipe {
     int outCount = 1;
     std::vector<std::pair<std::string, int>> inputs;      // <material>_<form> ids (or fixed items)
     int ticks = 0, eu = 0;                                // machine recipes
+    int line = 0;                                         // forms.txt line the rule came from
 };
 
 // The recipes the form table gives for the materials (forms.txt and materials.txt as text: tests pass their own).

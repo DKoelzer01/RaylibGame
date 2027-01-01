@@ -32,9 +32,26 @@ PackTable& Packs_Host() {
     return table;
 }
 
+void Packs_AttachLocal(Inventory& inv) { inv.packs = &Packs_Host(); }
+void Packs_Detach(Inventory& inv) { inv.packs = nullptr; }
+
 uint32_t Pack_Number(const std::string& itemData) {
     if (itemData.empty()) return 0;
     return (uint32_t)std::max(0, ItemData::GetInt(itemData, "pk"));
+}
+
+const char* Pack_ItemId(int tier) {
+    static constexpr const char* kIds[kPackTiers] = { "pouch", "backpack_1", "backpack_2", "backpack_3" };
+    return kIds[std::clamp(tier, 0, kPackTiers - 1)];
+}
+
+bool Pack_Make(Inventory& inv, PackTable& table, int tier) {
+    const uint32_t n = table.create(tier);
+    if (inv.addInstance(Pack_ItemId(tier), ItemData::SetInt("", "pk", (int)n)) == -1) {
+        table.lose(n, "no free cell"); // no orphan entry if the holder has nowhere to put it
+        return false;
+    }
+    return true;
 }
 
 void Packs_Save(const PackTable& t, FILE* f) {
@@ -286,5 +303,55 @@ TEST_F(PacksTest, ADestroyedPackTakesItsContentsWithIt) {
     table.lose(n, "test");
     EXPECT_EQ(table.packs.count(n), 0u);
     EXPECT_EQ(inv.count("stone"), 0);
+}
+
+TEST_F(PacksTest, MakingAPackMintsAFreshPkRecord) {
+    Inventory inv;
+    ASSERT_TRUE(Pack_Make(inv, table, 0));
+    ASSERT_TRUE(Pack_Make(inv, table, 2));
+    const InvSlot* pouch = nullptr; const InvSlot* pack2 = nullptr;
+    for (const InvSlot& s : inv.grid()) {
+        if (s.id == "pouch") pouch = &s;
+        if (s.id == "backpack_2") pack2 = &s;
+    }
+    ASSERT_NE(pouch, nullptr);
+    ASSERT_NE(pack2, nullptr);
+    const uint32_t n0 = Pack_Number(pouch->data), n2 = Pack_Number(pack2->data);
+    EXPECT_NE(n0, 0u); EXPECT_NE(n2, 0u); EXPECT_NE(n0, n2);
+    ASSERT_EQ(table.packs.count(n0), 1u); ASSERT_EQ(table.packs.count(n2), 1u);
+    EXPECT_EQ(table.packs[n0].tier, 0);
+    EXPECT_EQ(table.packs[n2].tier, 2);
+    EXPECT_EQ((int)table.packs[n0].cells.size(), Pack_Cells(0));
+    EXPECT_EQ((int)table.packs[n2].cells.size(), Pack_Cells(2));
+    EXPECT_EQ(Pack_Cells(0), 40); EXPECT_EQ(Pack_Cells(2), 80);
+    EXPECT_STREQ(Pack_ItemId(9), "backpack_3");
+    EXPECT_STREQ(Pack_ItemId(-1), "pouch");
+}
+
+TEST_F(PacksTest, AttachLocalAndDetach) {
+    Inventory inv;
+    EXPECT_EQ(inv.packs, nullptr);
+    Packs_AttachLocal(inv);
+    EXPECT_EQ(inv.packs, &Packs_Host());
+    Packs_Detach(inv);
+    EXPECT_EQ(inv.packs, nullptr);
+}
+
+TEST_F(PacksTest, PlainAddNeverMintsAPack) {
+    Inventory inv;
+    inv.add("pouch", 1);
+    EXPECT_EQ(table.packs.size(), 0u);
+    const InvSlot* pouch = nullptr;
+    for (const InvSlot& s : inv.grid()) if (s.id == "pouch") pouch = &s;
+    ASSERT_NE(pouch, nullptr);
+    EXPECT_TRUE(pouch->data.empty());
+    EXPECT_EQ(Pack_Number(pouch->data), 0u);
+}
+
+TEST_F(PacksTest, MakingAPackInAFullInventoryLeavesNoOrphan) {
+    Inventory inv;
+    for (int i = 0; i < Inventory::kSlots; ++i) inv.grid()[i] = InvSlot{ "dirt", 100 };
+    EXPECT_FALSE(Pack_Make(inv, table, 1));
+    EXPECT_EQ(table.packs.size(), 0u);
 }
 #endif
