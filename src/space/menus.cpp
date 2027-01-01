@@ -1150,14 +1150,13 @@ namespace {
             TextField(row(i++), "Password (optional)", mpPassword, 3, 32, kPassChars, true);
         }
         SuitPicker(row(i++), settings.mpSuit);
-        if (!join) { // host only: the address friends on this network use; cached, the port follows portText edits
+        std::string hostAddrLine; // host only, drawn on the message row below, never consuming a row
+        if (!join) { // the address friends on this network use; cached, the port follows portText edits
             static const std::string lan = LanAddress_Best();
-            const Rectangle rr = row(i++);
-            const int fs = (int)(rr.height * 0.4f);
-            const std::string text = lan.empty()
-                ? "No network address found - friends join at 127.0.0.1:" + portText + " (this computer only)"
-                : "Friends on your network join at: " + lan + ":" + portText;
-            DrawText(text.c_str(), (int)(rr.x + (rr.width - MeasureText(text.c_str(), fs)) * 0.5f), (int)(rr.y + (rr.height - fs) * 0.5f), fs, Fade(kText, 0.8f));
+            const std::string portSuffix = portText.empty() ? "" : ":" + portText;
+            hostAddrLine = lan.empty()
+                ? "No network address found - friends join at 127.0.0.1" + portSuffix + " (this computer only)"
+                : "Friends on your network join at: " + lan + portSuffix;
         }
         if (join && !settings.mpRecent.empty()) { // recent addresses: click to fill it in
             const Rectangle rr = row(i++);
@@ -1177,7 +1176,10 @@ namespace {
             i += lines - 1; // Message and the Join/Back rows move below the grid
         }
         const Rectangle go = row(i + 1);
-        Message(row(i).y + 8 * s);
+        if (!join && mpMessage.empty() && !hostAddrLine.empty()) {
+            const int fs = (int)(24 * s);
+            DrawText(hostAddrLine.c_str(), (GetScreenWidth() - MeasureText(hostAddrLine.c_str(), fs)) / 2, (int)(row(i).y + 8 * s), fs, Fade(kText, 0.8f));
+        } else Message(row(i).y + 8 * s);
         const bool nameOk = !settings.mpName.empty();
         const Rectangle bGo = { go.x, go.y, go.width * 0.49f, go.height }, bBack = { go.x + go.width * 0.51f, go.y, go.width * 0.49f, go.height };
         if (join) {
