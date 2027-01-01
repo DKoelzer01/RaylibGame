@@ -213,6 +213,7 @@ namespace {
         PlayerRecordMeta record;    // (#346) their record's id, name, times, and the lines the server keeps as text
         bool creative = false;        // (#823) /gamemode creative (ops): building, digging and placing cost nothing; it may fly
         SkillState skills;           // (#920) XP and perks, counted here from what the server sees (strokes); saved in the record
+        std::unordered_map<int, int> machineRemoveCredits; // (#3361) removals of each part type arming a next place's XP
         bool skillsDirty = true;     // (#920) to send (SkillState): at the join, after XP changes (at most every 2 s; a level-up at once)
         double skillsSentAt = -1e9;
         MagicPlayerState magic;      // (#2400) sight, pool, aspects, studies, strain and burden: this player's, saved in the record
@@ -2011,6 +2012,23 @@ namespace {
         if (ups > 0) it->second.skillsSentAt = -1e9;
         TeamXp(session, event, n);
     }
+    // (#3361 slice 1) A remote machine place pays engineering XP only when a removal of the same type armed a credit
+    // (consumed only on a paying place, so a creative placement neither pays nor consumes a credit).
+    void RemoteMachinePlace(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        auto& credits = it->second.machineRemoveCredits;
+        if (credits[partType] <= 0) return; // no removal credit: no XP
+        --credits[partType];
+        RemoteXp(session, "machine_place");
+    }
+    // (#3361 slice 1) A remote machine removal notes the removal (arming the next place's anti-farm credit); creative earns none.
+    void RemoteNoteMachineRemoved(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        ++it->second.machineRemoveCredits[partType];
+        it->second.skillsDirty = true;
+    }
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
     // teamXpRange). n: the earner's event count after the anti-farming share.
     int teamXpGiven = 0; // tests: shares handed out
@@ -3528,6 +3546,7 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (IsMachine(removed.type)) RemoteNoteMachineRemoved(session, (int)removed.type);
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
@@ -3609,6 +3628,7 @@ namespace {
             before.emplace(item, rm.inventory.amount(item));
             if (!rm.creative) rm.inventory.remove(item, cost);
             BuildTool_ApplyPart(*p, *plot, part);
+            if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
                 PlotSet::MarkFounded(*plot); // (#5422) as BuildTool_Place
