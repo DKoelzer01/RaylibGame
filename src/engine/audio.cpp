@@ -698,12 +698,13 @@ namespace {
         return true;
     }
 
-    // The mixer's own spatialisation for a voice: no HRTF, so the panner (and behind model) apply.
+    // The mixer's own spatialisation for a voice: no HRTF, so the panner (and behind model) apply. An emitter's
+    // attenuation is e->att, the same one VoiceSpatial's e->spatial was computed with.
     AudioSpatial OwnSpatial(int v) {
         const VoiceState& s = vs[v];
         if (s.emitter >= 0) if (const AudioEmitters::Emitter* e = emitters.get(s.emitter); e && e->positional) {
             AudioListener l = listener; l.hrtf = false;
-            return Audio_Spatialize(l, e->pos, s.att);
+            return Audio_Spatialize(l, e->pos, e->att);
         }
         if (!s.positional) return Audio_Spatialize2D(listener);
         AudioListener l = listener; l.hrtf = false;
@@ -714,8 +715,15 @@ namespace {
         VoiceState& s = vs[v];
         // (#1310) A one-shot at a place gets its distance gain here (an emitter's voice volume has it already).
         float gain = s.emitter >= 0 ? gainIn : gainIn * sp.gain;
+        const bool placed = s.positional || (s.emitter >= 0 && emitters.get(s.emitter) && emitters.get(s.emitter)->positional);
+        if (steam && placed && hrtfW < 1.0f && sp.gain > 1e-6f) {
+            // Panned voice: the direct effect covers distance air absorption and occlusion, not the head-shadow
+            // behind factor. own.gain and sp.gain share the distance gain, so their ratio is that factor only.
+            gain *= own.gain / sp.gain;
+        }
         const AudioOcclusion occ = Audio_OcclusionFor(VoiceOcclusion(v, GetTime()));
-        const float alpha = AudioOnePoleAlpha(std::min(sp.cutoffHz, occ.cutoffHz), (float)kRate);
+        const float cutoff = steam && placed && hrtfW < 1.0f ? std::min(sp.cutoffHz, own.cutoffHz) : sp.cutoffHz;
+        const float alpha = AudioOnePoleAlpha(std::min(cutoff, occ.cutoffHz), (float)kRate);
         if (reverbLive && s.kind == VKind::Pcm) {
             // (#1294) The reverb send: the room's wet level, the sound's level with only half its distance loss (a
             // room's reverb is about as loud anywhere in it). Not for UI and music, nor for centred ambience beds.
