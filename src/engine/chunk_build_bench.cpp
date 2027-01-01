@@ -175,7 +175,10 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
                 ChunkMeshData out;
                 build(k, side, out);
                 field.baseDensityBlock(b.origin, b.stride, b.E, b.footprint, base.data());
-                if (side == 0) off = base;
+                if (side == 0) { // the single samples (baseDensityBlock itself takes the block path for the preview)
+                    off.resize(base.size());
+                    field.DensityField::baseDensityBlock(b.origin, b.stride, b.E, b.footprint, off.data());
+                }
                 for (uint64_t* h : { &hash[side], &mesh[side] }) {
                     Fnv(*h, base); Fnv(*h, out.positions); Fnv(*h, out.normals); Fnv(*h, out.colors);
                     Fnv(*h, out.texcoords); Fnv(*h, out.texcoords2); Fnv(*h, out.tangents);

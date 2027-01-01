@@ -39,8 +39,8 @@ public:
     // m inside the ground (< 0: air), with cavities and the passage. The rock detail is in it by the footprint (full to
     // 1 m, none from 2 m, which is the default).
     float solid(Vector3 p, float radius, float footprint = 2.0f) const;
-    // solid() for a whole S^3 block (x fastest, origin + i * stride), with the rock detail; above radius + top + 4 the
-    // value is radius + top - d, as the field's. Returns the samples the detail was worked out for.
+    // solid() for a whole S^3 block (x fastest, origin + i * stride), the same bits; above radius + top + 4 the value is
+    // radius + top - d, as the field's. Returns the samples the detail was worked out for.
     int solidBlock(Vector3 origin, float stride, int S, float footprint, float radius, float top, float* out) const;
     bool water(Vector3 dir, float radius, float& level) const; // standing inland water here
     bool waterNear(Vector3 dir, float radius, float extent) const;
