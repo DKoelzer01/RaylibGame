@@ -197,7 +197,7 @@ Rock lost = scree + what the river wore. "River only" gives set 1's 2D depths ag
 - **Floating** 0. **Seam** 0.05 m at most; under the water up to 0.10 m, by the rounding of stored distances (asked: 0).
 - **Flood-level line, report only:** as written "no" everywhere. Strict: yes for the shale control, river only, 1.5 m over flood level; in "both" that wall's top is 2.5 m over it, outside the window.
 - **Scree:** next to none stays. These banks are steeper than the rest slope, so all but 0.75 m2 runs into the river. No scree foot.
-- **Why the depth comes:** the shale goes back twice, 3.5 m dry and about 3.5 m by the river. This leans on point 7: f starts again at the new face. Fixed before the sum, but it is a choice; counted from the old face the river would get less. Not worked out.
+- **Why the depth comes:** the shale goes back twice, 3.5 m dry and about 3.5 m by the river. This leans on point 7: f starts again at the new face. Fixed before the sum, but it is a choice; counted from the old face the river would get less (worked out later: section 9).
 - **Why the thick bed fails:** dry weathering alone reaches it. Shale goes back 3.5 m, the sandstone's edge 0.5 m, and under it is a wedge on a 45-degree bank, as in set 1. Nothing of the sandstone breaks; the wall over the river stays a slope with a small nose.
 
 ### Where the all-shale bank's steps come from (2D [E], board 16541 item 1; `rock3d_wall.py ... steps`)
@@ -238,7 +238,7 @@ So the three river sections do not hang on how scree is counted; next to none li
 - **Miss 2:** the all-shale control gets upright walls (3.0 m strict).
 - **Steps:** on soft banks near scree's 700 permille limit an even flight of steps forms. It comes from how far scree looks ahead: 2 / 3 / 4 m ahead give steps 2.0 / 3.5 / 4.0 m apart. The true slope softens them (unevenness 0.27 to 0.16 m on the control) and **does not remove them**; it is not used.
 - **All-shale valleys are an open fault.** Neither this run nor a pass clears the rule for them.
-- **Miss 3, expected: the chute** (below). It stays in; another site chosen after seeing the numbers would prove nothing.
+- **Miss 3, expected: the chute** (below). It stays in; another site chosen after seeing the numbers would prove nothing. Beside the miss: the 40 m rule leaves out **873 of its 4,040 m2** of steep ground.
 
 ### The chute in 2D [E] (`rock3d_wall.py ... chute`)
 Export ground of the site, the fall's attack beside the river's as in set 1, every 5 m to metre 45, then every metre, both banks. The flow's own fall of 16 % along the river is left out.
@@ -305,10 +305,12 @@ These three sites hold little of it. An all-shale valley would hold much more, s
 **Stripes in 3D are a missed line:** reported, no tuning of the look-ahead. That would be a question for the user.
 
 ### All other lines
-- Section 6 as it stands: gorge 3+ on both banks, bend 1+ and chute 1+ (2 m clear), 2 to 5 m deep; bend ratio 1.4 with its control under 1.1 (section 7, measure 2); one hardness, no discharge, 0 floating, same bytes over threads and tilings, 1.5 MB per km, 20 s per km on a quiet machine, switch off = same bits. Depth by section 7, measure 1.
+- Section 6 as it stands, but for the two lines worded anew below: gorge 3+ on both banks, bend 1+ and chute 1+ (2 m clear), 2 to 5 m deep; one hardness, 0 floating, same bytes over threads and tilings, 1.5 MB per km. Depth by section 7, measure 1.
+- **Not measured by the run, and listed so in the report:** 20 s per km (needs a quiet machine; later, only if the pictures make the rule worth keeping) and switch off = same bits (needs no site: the export of base and branch is compared apart).
 - **Faces by the strict measure only** (section 8): every metre of height moves less than 0.58 m, back or forward.
 - **Seam** 0.5 m at most at the rim. **Under the water** unchanged but for rounding (up to 0.10 m in 2D); the run gives how far the drawn water line moves, m, and says whether a picture shows it.
-- **Pictures by day:** the three sites near and from 50 m, before and after side by side, and one view along the valley side in low sun, so that steps would show.
+- **Pictures by day:** the three sites near and from 50 m, before and after side by side, and a view along each of the two valley sides in low sun, so that steps would show. Each of these names whether the stripe line judges its bank (in the 2D sums: gorge right and chute right).
+- **Runs:** every site and picture part is a run of its own, so that a slow one does not cost the others; all build one commit, and the report gives it with the binaries' sha256.
 - One run, no constant changed after it. A fresh review of page and code comes first.
 
 ### How the rule is read in 3D (`rock3d_bricks.h`, `Set::wall`; off = set 1's bytes)
@@ -317,9 +319,14 @@ These three sites hold little of it. An all-shale valley would hold much more, s
 - **Scree** goes cell by cell the steepest of eight ways, as set 1's blocks do; 2D has two. Its way has no limit, so tiles can agree only while it stays well under their halo of 76 m; the run gives the longest.
 - **No joint blocks:** by point 5 all rock that breaks is scree, in the river's rounds too, and what rests under flood level within 40 m is carried off. So with the wall step on, the rule of section 1 for blocks that stay in a chute is not used.
 
-**Two lines of section 6 that can't be read as written, Planner to say before the run:**
-- **No discharge, 0 cells changed:** dry weathering has no discharge in it. Proposed: without discharge the river's rounds change nothing after the wall step (same bytes).
-- **Bend ratio 1.4, control under 1.1:** where the wall step works on one bank and not on the other, it moves both figures, whatever the river does. The run prints the ratio as written and the river's own part (retreat after both steps less retreat after the wall step alone). Proposed: the river's own part is what counts.
+### Two lines of section 6, worded anew before the run (board 16681)
+**Bend ratio.** The wall step moves both banks whatever the river does, so **the river's own part counts**: retreat after both steps less retreat after the wall step alone, outer over inner, by the second measure (section 7). Line 1.4; the control (`rate` = 0, own part) under 1.1.
+- This wording reads higher than the first one (made valley: **1.34 against 1.16**, control 1.00) and was chosen after seeing that. **The made valley misses 1.4 both ways. A miss is expected; nothing is tuned after it.**
+- The run prints both ratios side by side, and both banks' retreat in metres (made valley, own part: outer 3.25 m, inner 2.41 m).
+- Own part 1.4 or more but the ratio as first written under it: "met for the river's own part, missed as first written", never simply "met".
+- Inner own part under 0.5 m (one step of the measure; 0 or less included): "not readable", which counts as NOT met. The control is read the same way.
+
+**No discharge.** Dry weathering has no discharge in it, so: **without discharge the river's rounds change nothing after the wall step** (same bytes). This is a code check, not evidence about the rule. The first wording stays where it can hold: wall step off and no discharge, 0 cells changed. Both are unit tests.
 
 ### 2D against 3D on one section
 Chosen before it was worked out: gorge, metre 0, right (the first of section 8). Worked out: the bricks of that one bank for 6 m of river either way, more than the 5.3 m a sandstone bed may stand out, so the unworn sides hold nothing up at the section. **Not the site.**
@@ -337,4 +344,4 @@ So on this section the port does what the 2D sum does, within a cell. It is one 
 - New `rock3d_bricks.h` + test; `layers_rock3d.h` retired; `stacks.h`, `export.h`, later `bakedpreview*` changed. Before any wear: `rock3d_dump.py` (an export's ground out of the sandbox), `rock3d_contacts.py` (contacts and B).
 - Tell **lane 28** (`export.h`: cavity block, brick merge) and **lane 27** (order in `solid`; its `SurfLayer` reads `gaphi`, which goes). Lane 23 keeps routes off the sites.
 - `rock3d_slice.py`: the rule on one cross-section, before a set is run. `rock3d_wall.py`: section 8 on five sections, with pictures; section 9's sums. `rock3d_wall.h`: the trial's measures in 3D.
-- Done for set 1, waits for the Planner on set 2: offline prototype on the three boxes, no game code; per site CPU ray pictures (before / after / one hardness) and a cross-section, which you judge before any export or preview work.
+- Done: set 1 (missed), the 2D sums of set 2 (not run) and of the wall step, and the wall step's port with its measures. **Next: the site run, on the user's word only**; then report and pictures, which you judge before any export or preview work. No game code.
