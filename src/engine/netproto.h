@@ -525,7 +525,8 @@ inline float NetFxRangeM(uint8_t kind, uint64_t owner) {
 struct MsgFire { uint64_t body = 0; DVec3 pos{}; Vector3 dir{ 0, 0, 1 }; float draw = 0.0f; std::string item, data; };
 struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world seconds; id 0 none (events.h)
 
-// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "".
+// SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "", and so does
+// a build without GameNetworkingSockets (no networking, no roster).
 std::string PlayerPublicId(const std::string& uuid);
 struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
 // Fills one roster entry, deriving publicId from uuid via PlayerPublicId; the uuid itself is never copied into the entry.

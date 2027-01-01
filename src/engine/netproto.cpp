@@ -3433,6 +3433,7 @@ TEST(NetProto, SettlerMessagesRoundTripAndRefuseGarbage) { // (#5576)
     c.code = 4; EXPECT_FALSE(RoundTrip(c, cb));
     for (size_t cut = 1; cut < cs.size(); ++cut) { NetReader r(cs.data() + 1, cut - 1); EXPECT_FALSE(NetRead(r, cb)) << "cut " << cut; }
 }
+#ifdef RAYLIBGAME_GNS // (publicid.cpp: no id without it)
 TEST(NetProto, RosterPublicId) {
     const std::string uuid1 = "11111111-2222-3333-4444-555555555555";
     const std::string uuid2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -3453,5 +3454,6 @@ TEST(NetProto, RosterPublicId) {
     EXPECT_EQ(wire.find(uuid1), std::string::npos);
     { NetWriter w; Id(w, NetMsg::Roster); w.varu(1); w.varu(1); w.str("alice"); w.str(std::string(33, 'a')); NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); MsgRoster out; EXPECT_FALSE(NetRead(r, out)); }
 }
+#endif
 
 #endif
