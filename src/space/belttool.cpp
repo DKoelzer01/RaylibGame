@@ -4,6 +4,8 @@
 #include "factory.h"
 #include "gameui.h"
 #include "hostserver.h"
+#include "hotbar.h" // kHotbarSlots, for the hotbar rect the hint clears
+#include "menus.h" // settings.hudPos / showHotbar / showVitals for the hint's clearance
 #include "inventory.h"
 #include "player.h"
 #include "playerinput.h"
@@ -632,6 +634,31 @@ void BeltTool_Draw3D(Scene& world) {
     }
 }
 
+// Keep the hint clear of the hotbar and vitals: unchanged unless it would intersect either (both axes),
+// then 2 px above the highest x-overlapping obstacle (below the lowest such one, clamped, if no room above).
+int BeltHintY(int prefY, int fs, float lineW, Rectangle hotbar, bool showHotbar, Rectangle vitals, bool showVitals, int screenH) {
+    const float x0 = 10.0f; // the hint's left margin
+    auto xOverlaps = [&](Rectangle r) { return 10.0f < r.x + r.width && r.x < 10.0f + lineW; };
+    auto intersects = [&](Rectangle r) { return xOverlaps(r) && (float)prefY < r.y + r.height && r.y < (float)prefY + fs; };
+    const bool hotHit = showHotbar && hotbar.width > 0.0f && intersects(hotbar);
+    const bool vitHit = showVitals && vitals.width > 0.0f && intersects(vitals);
+    if (!hotHit && !vitHit) return prefY;
+    float minTop = 0.0f, maxBottom = 0.0f; bool any = false;
+    auto consider = [&](Rectangle r, bool shown) {
+        if (!shown || r.width <= 0.0f || !xOverlaps(r)) return;
+        if (!any || r.y < minTop) minTop = r.y;
+        if (!any || r.y + r.height > maxBottom) maxBottom = r.y + r.height;
+        any = true;
+    };
+    consider(hotbar, showHotbar);
+    consider(vitals, showVitals);
+    if (!any) return prefY;
+    const int above = (int)minTop - 2 - fs;
+    if (above >= 0) return above;
+    const int below = (int)maxBottom + 2;
+    return std::clamp(below, 0, std::max(0, screenH - fs));
+}
+
 void BeltTool_DrawHUD() {
     const int cx = GetScreenWidth() / 2;
     const char* item = "conveyor";
@@ -648,16 +675,35 @@ void BeltTool_DrawHUD() {
         line = TextFormat("%s  (1 %s a cell, have %d)", mode, item, inventory.count(item));
     }
     DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, col);
-    DrawText(drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
+    const char* hint = drag.on ? "release RMB lay   R corner   V reverse   LMB cancel"
              : TubeMode() ? "drag RMB lay a tube   RMB on a tube filter   LMB on a tube take it up   G leave"
-                     : "drag RMB lay a belt   LMB on a belt take it up   Ctrl+wheel cell conveyor   G leave",
-             10, GetScreenHeight() - 30, 20, Fade(RAYWHITE, 0.7f));
+                     : "drag RMB lay a belt   LMB on a belt take it up   Ctrl+wheel cell conveyor   G leave";
+    Rectangle hotbar{};
+    if (settings.showHotbar) { // (#575) the strip's centre at settings.hudPos[kHudHotbar] (screen fractions)
+        const int size = (int)(64 * GameUI_HudScale());
+        const float w = kHotbarSlots * size + (kHotbarSlots - 1) * (int)(6 * GameUI_HudScale());
+        hotbar = { settings.hudPos[kHudHotbar][0] * GetScreenWidth() - w * 0.5f,
+                   settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f, w, (float)size };
+    }
+    Rectangle vitals{};
+    if (settings.showVitals) vitals = { settings.hudPos[kHudVitals][0] * GetScreenWidth(),
+                                        settings.hudPos[kHudVitals][1] * GetScreenHeight(),
+                                        260.0f * GameUI_HudScale(), 110.0f * GameUI_HudScale() };
+    DrawText(hint, 10, BeltHintY(GetScreenHeight() - 30, 20, (float)MeasureText(hint, 20), hotbar, settings.showHotbar, vitals, settings.showVitals, GetScreenHeight()), 20, Fade(RAYWHITE, 0.7f));
 }
 
 // ---------------------------------------------------------------------------------------------
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 #include "multiblock.h"
+
+TEST(BeltHintLayout, At960x540AboveVitalsAndHotbarAndAt1920Unchanged) {
+    const Rectangle hotbar960{ 276.5f, 483.2f, 407.0f, 38.0f }, vitals960{ 10.0f, 444.0f, 156.0f, 66.0f };
+    EXPECT_EQ(BeltHintY(510, 20, 913.0f, hotbar960, true, vitals960, true, 540), 422);
+    const Rectangle hotbar1920{ 756.5f, 972.8f, 694.0f, 64.0f }, vitals1920{ 20.0f, 888.77f, 260.0f, 110.0f };
+    EXPECT_EQ(BeltHintY(1050, 20, 913.0f, hotbar1920, true, vitals1920, true, 1080), 1050);
+    EXPECT_EQ(BeltHintY(510, 20, 913.0f, hotbar960, false, vitals960, false, 540), 510);
+}
 
 TEST(BeltTool, RoutesStraightOrWithOneCorner) {
     EXPECT_TRUE(BeltTool_Route({ 0, 0, 0 }, { 0, 0, 0 }, true).empty());
