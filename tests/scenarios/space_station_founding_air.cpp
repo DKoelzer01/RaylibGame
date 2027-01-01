@@ -62,13 +62,13 @@ SCENARIO("space/station-founding-air") {
         c.waitingFor("the core to refill the room");
         return Stand(c, *b->first, *b->second, feet, 1).breathable;
     });
-    s.step("without canisters, suit air covers a short trip back", 20.0, [feet](ScenarioCtx& c) {
+    s.step("without canisters, a 70 s trip in vacuum hurts: suit air lasts but vacuum damage starts after 60 s", 20.0, [feet](ScenarioCtx& c) {
         Plot* plot = nullptr; Planetoid* st = Found(c, &plot);
         if (!st) { c.fail("no second station"); return true; }
         c.check("the second station also starts empty", Station_AirReserve(*st) == 0.0f);
-        SurvivalState s = Stand(c, *st, *plot, feet, 5);
-        c.check("suit oxygen drains but lasts", s.oxygen < 100.0f && s.oxygen > 0.0f);
-        c.check("no suffocation on the trip back", s.health == 100.0f);
+        SurvivalState s = Stand(c, *st, *plot, feet, 700);
+        c.check("suit oxygen drains but lasts 70 s", s.oxygen < 100.0f && s.oxygen > 0.0f);
+        c.check("vacuum damage after 60 s", s.health < 100.0f);
         return true;
     });
 }
