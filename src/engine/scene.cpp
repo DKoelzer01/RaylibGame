@@ -1543,7 +1543,14 @@ void Scene::drawScene(int gamestate) {
             // (#3448) Wider glint for ripples under a pixel, calmer far reflections (water.fs). RAYLIBGAME_WATER_FAR_HIGHLIGHT=0: as before (A/B).
             static const bool farCalmAllowed = !(getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT") && getenv("RAYLIBGAME_WATER_FAR_HIGHLIGHT")[0] == '0');
             const int farCalm = farCalmAllowed ? 1 : 0;
-            bindWaterCopy(ssrAllowed && revZ);
+            // Gate on a near body actually drawing water this frame (same set the transparent pass below draws),
+            // so the resolve runs when water comes into view, and bindWaterCopy(false) still clears ssrOn when not.
+            const bool nearWater = std::any_of(objects.begin(), objects.end(), [&](const std::unique_ptr<Object>& obj) {
+                if (!obj || isFar(obj.get())) return false;
+                const Planetoid* p = dynamic_cast<const Planetoid*>(obj.get());
+                return p && p->hasWaterToDraw(ctx);
+            });
+            bindWaterCopy(ssrAllowed && revZ && nearWater);
             for (Shader* s : { &water.shader, &waterSurface.shader }) { // the height surface's program too, when loaded (#3451)
                 if (s->id == 0) continue;
                 Shader& ws = *s;
