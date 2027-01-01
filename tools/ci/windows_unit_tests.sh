@@ -5,9 +5,10 @@
 # new or renamed suite lands there. The tests in tools/ci/known_gtest_failures.txt are left out of every part; part 4's
 # job runs them in a separate report-only step (pr-checks.yml "Known failing unit tests"). Before running, the parts'
 # listed test counts must add up to the whole blocking list's (a suite named in two parts would make them differ).
-# Balanced (#6660, #2516). Windows: the suite times of run 53006761668; Stack.* (hosted Linux times x 1.15, the Windows
-# run was cut off) is in two parts: part 4 runs the tests in stack4, part 2 every other Stack test, new ones too.
-# Predicted seconds: 911 940 993 951 934. Four on Linux, means of runs 52225993247 and 52247099160: 742 710 722 702.
+# Balanced (#6660, #2516) by the suite and test times of runs 53049325145, 53017516767 and 53006761668. Stack.* is split by
+# whole tests. Windows (5): part 4 runs the tests in stack4, part 2 every other Stack test, new ones too. Mean test seconds:
+# 1037 1040 1035 1066 943. Linux (4): part 2 runs the tests in stack2, part 3 every other Stack test, new ones too. Mean test
+# seconds: 987 1078 993 1023. A slow host takes up to about 1.2 times the mean.
 set -uo pipefail
 usage="usage: $0 PART/TOTAL EXE XML   (TOTAL 5 or 4; a bare PART means PART/4)"
 arg=${1:?$usage}
@@ -18,17 +19,20 @@ swe='SweHybrid.*:SweFilm.*:Swe3Share.*:SweColumns.*:SweScenesAuto.*:IpbfBench.*'
 stack4=Stack.JoinedLakeOfAMovedBoxIsTheSame:Stack.JoinedReachMeetsTheRiverAbove:Stack.BasinsApartSameBits
 stack4+=:Stack.JoinedReachesOfATileSameBits:Stack.BasinsLayer24KmNoDeadNodes:Stack.BasinsLayer24KmMatchesDirect
 stack4+=:Stack.BasinsLayerCoastJoinsNoNewBigPockets:Stack.ReachesShareNoGround:Stack.SurfKeepsWetNodes
-stack4+=:Stack.FineLayerSameBitsAtEveryVectorLevel
+stack4+=:Stack.FineLayerSameBitsAtEveryVectorLevel:Stack.JoinedStageSameBits:Stack.BasinsLayer24KmTable
+stack2=Stack.JoinedLakeOfAMovedBoxIsTheSame:Stack.JoinedReachMeetsTheRiverAbove:Stack.BasinsApartSameBits
+stack2+=:Stack.JoinedReachesOfATileSameBits
 skips=() # per part: tests of its suites that another part runs
 case "$total" in
   5) suites=("$swe:SweSites.*:FluidStateHash.*:S0Openings.*"
              'Stack.*:Structures.*'
-             'S0World.*:S0Sites.*'
-             "$stack4:SweReach.*:StructShell.*")
+             'S0World.*:S0Sites.*:StructShell.*'
+             "$stack4:SweReach.*")
      skips[1]=$stack4 ;;
   4) suites=("$swe:S0Cases.*:SweReach.*"
-             'S0Sites.*:S0World.*:S0Openings.*:SweSites.*'
-             'Stack.*:StructShell.*') ;;
+             "S0Sites.*:S0World.*:$stack2"
+             'Stack.*:StructShell.*')
+     skips[2]=$stack2 ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
 case "$part" in [1-9]) ;; *) echo "$usage" >&2; exit 2 ;; esac
