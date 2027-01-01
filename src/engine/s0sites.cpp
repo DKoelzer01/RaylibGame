@@ -9102,6 +9102,48 @@ TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
     for (int t = 0; t < 100; ++t) { l.update(32, 32); l.tick(); ASSERT_EQ(l.massErrorUm(), 0); }
 }
 
+// (#6588) print only
+void Measure6588(const Site& s, const char* name, int t) {
+    const swe::Hybrid& w = *s.window();
+    int64_t h2020 = 0, hmax = 0, counted = 0;
+    double v = 0, vfull = 0;
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const swe::Cells& c = *w.cells(b);
+        for (int k = 0; k < c.nz(); ++k)
+            for (int j = 0; j < c.ny(); ++j)
+                for (int i = 0; i < c.nx(); ++i) {
+                    if (c.solid(i, j, k) || c.fillUm(i, j, k) <= 0) continue;
+                    const int x = w.boxX(b) + i, y = w.boxY(b) + j;
+                    const int64_t h = c.floorUm(k) + std::min<int64_t>(c.fillUm(i, j, k), c.capUm());
+                    hmax = std::max(hmax, h);
+                    if (x == 20 && y == 20) h2020 = std::max(h2020, h);
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double q = c.velE9(i, j, k, a) * 1e-9; v2 += q * q; }
+                    v = std::max(v, std::sqrt(v2));
+                    if (c.fillUm(i, j, k) >= c.openUm(i, j, k)) vfull = std::max(vfull, std::sqrt(v2));
+                }
+    }
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) counted += s.countedUm(i, j);
+    std::printf("M %s tick %d boxes %d h2020 %.2f hmax %.2f water2020 %.2f vmax %.2f vfull %.2f counted %.1f m3\n", name, t, w.boxCount(),
+                h2020 * 1e-6, hmax * 1e-6, s.waterUm(20, 20) * 1e-6, v, vfull, counted * 1e-6);
+}
+
+TEST(S0Sites, Probe6588LidThirtyMetresUnder) {
+    for (const bool all : { false, true }) {
+        std::vector<swe::ColumnRock> cols;
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i)
+                if (all || (i >= 24 && i < 28 && j >= 24 && j < 28)) cols.push_back({ i, j, { { 0, kM }, { 7 * kM, 51 * kM } } });
+        Site s(LidCfg(), std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); }));
+        s.setColumns(swe::RockOf::Ground, cols);
+        s.update(32, 32);
+        std::printf("M origin %d %d lake %d..%d\n", s.originX(), s.originY(), (int)kLake0, (int)kLake1);
+        for (int t = 0; t < 120; ++t) { s.update(32, 32); s.tick(); Measure6588(s, all ? "lid30all" : "lid30part", t); }
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 // (#6562) Rock that leaves a column less room than its water: the rest goes to the water round it. Where all the lake is under
 // such rock it is counted, and comes back when the rock goes
 TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
@@ -9132,7 +9174,8 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
         else EXPECT_EQ(counted(s), 0) << "the water round it has room";
         EXPECT_EQ(Squeezed(s).first, 0);
         EXPECT_EQ(s.massErrorUm(), 0);
-        for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+        Measure6588(s, all ? "noroom-all" : "noroom-part", -1);
+        for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); Measure6588(s, all ? "noroom-all" : "noroom-part", t); }
         EXPECT_EQ(s.totalUm(), total);
         SaveFile file;
         s0sites::SaveSite from(s, 1, 1);
