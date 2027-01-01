@@ -311,8 +311,16 @@ void FlushTubeTranslucent(Matrix model, TubeTranslucent pending) {
 // A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
 // boxes are collected in pending for the plot's single translucent submit, so the items inside stay visible; far
 // ones, or a disabled queue, stay opaque.
+struct TubeGeomCache { std::vector<CInt3> points; int size = 0; std::vector<TubeBox> boxes; std::vector<TubeFrameBox> frames; };
+
 void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera, TubeTranslucent& pending) {
-    for (const TubeBox& t : TubeBoxes(run)) {
+    static std::unordered_map<const ConduitRun*, TubeGeomCache> cache; // main thread only; validated by points+size
+    TubeGeomCache& cached = cache[&run];
+    if (cached.points != run.points || cached.size != run.size) {
+        cached.points = run.points; cached.size = run.size;
+        cached.boxes = TubeBoxes(run); cached.frames = TubeFrameBoxes(run);
+    }
+    for (const TubeBox& t : cached.boxes) {
         const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
         const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
         const Vector3 centre = Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot);
@@ -328,7 +336,7 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
         stats.segments++;
     }
     // (#5387) Opaque frame (alpha 255, kTube): lit/shadowed like other conduits, instead of translucent edges.
-    for (const TubeFrameBox& f : TubeFrameBoxes(run)) {
+    for (const TubeFrameBox& f : cached.frames) {
         if (Vector3Distance(Vector3Scale(Vector3Add(f.lo, f.hi), 0.5f * kSlot), camPlot) > kDrawRange) continue;
         SlotBox(f.lo, f.hi, kTube);
     }
@@ -546,6 +554,23 @@ TEST(BeltModels, TubeFrameBoxesCornerRingDoesNotCrossOpening) {
     boxes = TubeFrameBoxes(run);
     EXPECT_FALSE(anyContains(boxes, 8.0f, 7.1f, 0.0f));
     EXPECT_TRUE(anyContains(boxes, 8.0f, 8.9f, 0.0f));
+}
+TEST(BeltModels, TubeGeometryCachedUntilRunChanges) {
+    ConduitRun run;
+    run.kind = ConduitKind::Tube;
+    run.size = 2;
+    run.points = { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 0, 8 }, { 16, 0, 8 } }; // 3 segments
+    TubeTranslucent pending;
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
+    EXPECT_EQ(pending.boxes.size(), 3u);
+    const Vector3 firstLo = pending.boxes.front().first;
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending); // cached: same 3 boxes again
+    EXPECT_EQ(pending.boxes.size(), 6u);
+    EXPECT_EQ(pending.boxes[3].first.x, firstLo.x); // second call reuses the first call's boxes, in order
+    run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } }; // moved: recomputed
+    DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
+    EXPECT_EQ(pending.boxes.size(), 9u);
+    EXPECT_EQ(pending.boxes.back().first.z, 23.0f); // last segment centred at z=24, size 2: 24 - 2/2
 }
 TEST(BeltModels, OneTranslucentSubmitPerPlot) {
     ConduitRun run;
