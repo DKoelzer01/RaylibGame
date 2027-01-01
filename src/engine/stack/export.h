@@ -134,8 +134,8 @@ inline std::vector<int32_t> PondFillPerNode(const std::vector<int32_t>& h, const
                     const size_t m = at(ni, nj);
                     int32_t cand = std::max(v, h[m]);
                     if (m < pondWater.size() && pondWater[m] && m < pondGroup.size() && pondGroup[m] == gid
-                        && m < pondLevel.size() && pondLevel[m] != bakedfile::kNoLevel)
-                        cand = std::min(cand, pondLevel[m]);
+                        && m < water.size() && water[m] != bakedfile::kNoLevel)
+                        cand = std::min(cand, water[m]);
                     if (cand < fill[atL(ni, nj)]) { fill[atL(ni, nj)] = cand; heap.push({ cand, m }); }
                 }
         }
@@ -155,7 +155,6 @@ inline int32_t PondNodeWater(int32_t own, int32_t pondLevel, int32_t fill, int32
     int32_t w = own;
     const int32_t level = std::min(pondLevel, fill);
     if (level > ground && level > w) w = level;
-    if (w != bakedfile::kNoLevel && w > pondLevel) w = pondLevel;
     return w;
 }
 
@@ -322,7 +321,7 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
             if (!pondWater[k]) continue;
             const int32_t gid = pondGroup[k];
             if (groupCount[gid] >= Lakes::kNodes || groupCut[gid] || borderGids.count(gid)) continue;
-            if (o.water[k] != bakedfile::kNoLevel && o.water[k] > pondLevelAt[k]) o.water[k] = pondLevelAt[k];
+            ;
         }
     return o;
 }
