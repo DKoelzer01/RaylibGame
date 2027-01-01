@@ -1,0 +1,256 @@
+#include "digshape.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace digshape {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kLayerMetres = 0.5; // depth layer thickness, and max tile arc length
+constexpr double kShellMetres = 0.25; // box centre sits half a layer above the surface
+
+// Face frame: U x V = N for every face, so V is always the "up" tangent of a
+// face-centre aim and the six faces tile the sphere without overlap.
+const Vector3 kNormal[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+const Vector3 kAxisU[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}};
+const Vector3 kAxisV[6] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+
+double Dot(const DVec3& a, const DVec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+double Dot(const DVec3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+DVec3 ToD(const Vector3& v) { return {v.x, v.y, v.z}; }
+DVec3 Normalize(const DVec3& v) {
+    const double len = v.length();
+    return len > 0.0 ? v * (1.0 / len) : v;
+}
+Vector3 ToF(const DVec3& v) { return {(float)v.x, (float)v.y, (float)v.z}; }
+DVec3 Cross(const DVec3& a, const DVec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+// Point on the shell radius + 0.25 m at face-local angles (a along U, b along V).
+DVec3 CornerPoint(double radius, uint8_t face, double a, double b) {
+    const DVec3 d = ToD(kNormal[face]) + ToD(kAxisU[face]) * std::tan(a) + ToD(kAxisV[face]) * std::tan(b);
+    return Normalize(d) * (radius + kShellMetres);
+}
+
+} // namespace
+
+int TilesPerEdge(double radius) {
+    int n = 2;
+    // Smallest even n keeping the face's quarter-circumference arc per tile <= 0.5 m.
+    while (radius * (kPi / 2.0) / n > kLayerMetres) n += 2;
+    return n;
+}
+
+Id AimToId(double radius, const DVec3& aim, int size) {
+    Id id;
+    id.size = (size == 2) ? 2 : 1;
+    const DVec3 dir = Normalize(aim);
+    int best = 0;
+    double bestDot = Dot(dir, ToD(kNormal[0]));
+    for (int f = 1; f < 6; ++f) {
+        const double d = Dot(dir, ToD(kNormal[f]));
+        if (d > bestDot) { bestDot = d; best = f; }
+    }
+    id.face = (uint8_t)best;
+    const int n = TilesPerEdge(radius);
+    const double da = (kPi / 2.0) / n; // radians per tile
+    const double a = std::atan(Dot(dir, ToD(kAxisU[best])) / bestDot);
+    const double b = std::atan(Dot(dir, ToD(kAxisV[best])) / bestDot);
+    id.i = (uint32_t)std::clamp((int)std::floor((a + kPi / 4.0) / da), 0, n - 1);
+    id.j = (uint32_t)std::clamp((int)std::floor((b + kPi / 4.0) / da), 0, n - 1);
+    if (id.size == 2) {
+        // A 2x2 block is anchored on an even tile so it never straddles a quad boundary.
+        id.i = std::min(id.i & ~1u, (uint32_t)(n - 2));
+        id.j = std::min(id.j & ~1u, (uint32_t)(n - 2));
+    }
+    id.depth = std::max(0, (int)std::floor((aim.length() - radius) / kLayerMetres));
+    return id;
+}
+
+Box BoxFromId(double radius, const Id& id) {
+    const int n = TilesPerEdge(radius);
+    const double da = (kPi / 2.0) / n; // radians per tile
+    const double a0 = -kPi / 4.0 + id.i * da;
+    const double a1 = -kPi / 4.0 + (id.i + id.size) * da;
+    const double b0 = -kPi / 4.0 + id.j * da;
+    const double b1 = -kPi / 4.0 + (id.j + id.size) * da;
+    const double midA = 0.5 * (a0 + a1);
+    const double midB = 0.5 * (b0 + b1);
+
+    const DVec3 c00 = CornerPoint(radius, id.face, a0, b0);
+    const DVec3 c01 = CornerPoint(radius, id.face, a0, b1);
+    const DVec3 c10 = CornerPoint(radius, id.face, a1, b0);
+    const DVec3 c11 = CornerPoint(radius, id.face, a1, b1);
+    const DVec3 centre = (c00 + c01 + c10 + c11) * 0.25;
+
+    const DVec3 uDir = Normalize(CornerPoint(radius, id.face, a1, midB) -
+                                 CornerPoint(radius, id.face, a0, midB));
+    // Orthogonalise the V edge against U so the box is a true square, not a parallelogram.
+    const DVec3 vRaw = CornerPoint(radius, id.face, midA, b1) - CornerPoint(radius, id.face, midA, b0);
+    const DVec3 vDir = Normalize(vRaw - uDir * Dot(vRaw, uDir));
+
+    Box box;
+    box.centre = centre;
+    box.axisU = ToF(uDir);
+    box.axisV = ToF(vDir);
+    box.axisUp = ToF(Normalize(Cross(uDir, vDir)));
+    // Half extent is the largest corner offset along either tangent axis: the
+    // box then covers the whole spherical quad, neighbours included, with no widening.
+    double h = 0.0;
+    for (const DVec3* c : {&c00, &c01, &c10, &c11}) {
+        const DVec3 d = *c - centre;
+        h = std::max(h, std::max(std::abs(Dot(d, uDir)), std::abs(Dot(d, vDir))));
+    }
+    box.halfU = h;
+    box.halfV = h;
+    box.halfUp = kShellMetres;
+    return box;
+}
+
+Box AimBox(double radius, const DVec3& aim, int size) { return BoxFromId(radius, AimToId(radius, aim, size)); }
+
+bool Contains(const Box& box, const DVec3& p, double eps) {
+    const DVec3 d = p - box.centre;
+    return std::abs(Dot(d, box.axisU)) <= box.halfU + eps &&
+           std::abs(Dot(d, box.axisV)) <= box.halfV + eps &&
+           std::abs(Dot(d, box.axisUp)) <= box.halfUp + eps;
+}
+
+} // namespace digshape
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <cstdio>
+#include <gtest/gtest.h>
+
+namespace {
+
+constexpr double kTestPi = 3.14159265358979323846;
+const Vector3 kTestNormal[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+const Vector3 kTestU[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}};
+const Vector3 kTestV[6] = {{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}};
+
+DVec3 TestPoint(double radius, uint8_t face, double a, double b) {
+    const DVec3 d{(double)kTestNormal[face].x + (double)kTestU[face].x * std::tan(a) +
+                      (double)kTestV[face].x * std::tan(b),
+                  (double)kTestNormal[face].y + (double)kTestU[face].y * std::tan(a) +
+                      (double)kTestV[face].y * std::tan(b),
+                  (double)kTestNormal[face].z + (double)kTestU[face].z * std::tan(a) +
+                      (double)kTestV[face].z * std::tan(b)};
+    return d * ((radius + 0.25) / d.length());
+}
+
+} // namespace
+
+TEST(DigShape, TilesPerEdgeIsEvenAndLargestAtMostCell) {
+    for (double radius : {1.0, 10.0, 100.0, 1000.0, 6371000.0}) {
+        const int n = digshape::TilesPerEdge(radius);
+        EXPECT_GE(n, 2);
+        EXPECT_EQ(n % 2, 0);
+        EXPECT_LE(radius * (kTestPi / 2.0) / n, 0.5 + 1e-12);
+        if (n > 2) EXPECT_GT(radius * (kTestPi / 2.0) / (n - 2), 0.5); // smallest such even n
+    }
+}
+
+TEST(DigShape, SameTileAimPointsGiveIdenticalBox) {
+    const double radius = 100.0;
+    const int n = digshape::TilesPerEdge(radius);
+    const double da = (kTestPi / 2.0) / n;
+    const double a = -kTestPi / 4.0 + (n / 2 + 0.3) * da;
+    const double b = -kTestPi / 4.0 + (n / 2 + 0.6) * da;
+    const digshape::Id id1 = digshape::AimToId(radius, TestPoint(radius, 0, a, b), 1);
+    const digshape::Id id2 = digshape::AimToId(radius, TestPoint(radius, 0, a + 0.2 * da, b - 0.2 * da), 1);
+    EXPECT_EQ(id1, id2);
+    const digshape::Box box1 = digshape::BoxFromId(radius, id1);
+    const digshape::Box box2 = digshape::BoxFromId(radius, id2);
+    EXPECT_DOUBLE_EQ(box1.centre.x, box2.centre.x);
+    EXPECT_DOUBLE_EQ(box1.centre.y, box2.centre.y);
+    EXPECT_DOUBLE_EQ(box1.centre.z, box2.centre.z);
+    EXPECT_DOUBLE_EQ(box1.halfU, box2.halfU);
+    EXPECT_DOUBLE_EQ(box1.halfV, box2.halfV);
+}
+
+TEST(DigShape, RadialMoveChangesNoGridLine) {
+    const double radius = 100.0;
+    const int n = digshape::TilesPerEdge(radius);
+    const double da = (kTestPi / 2.0) / n;
+    const double a = -kTestPi / 4.0 + (n / 2 + 0.3) * da;
+    const double b = -kTestPi / 4.0 + (n / 2 + 0.6) * da;
+    const DVec3 nearPoint = TestPoint(radius, 2, a, b);
+    const DVec3 farPoint = nearPoint * ((radius + 3.0) / (radius + 0.25));
+    const digshape::Id idNear = digshape::AimToId(radius, nearPoint, 1);
+    const digshape::Id idFar = digshape::AimToId(radius, farPoint, 1);
+    EXPECT_EQ(idNear.face, idFar.face);
+    EXPECT_EQ(idNear.i, idFar.i);
+    EXPECT_EQ(idNear.j, idFar.j);
+    EXPECT_EQ(idNear.size, idFar.size);
+}
+
+TEST(DigShape, SizeTwoAnchorsEvenAndDoublesWidth) {
+    const double radius = 100.0;
+    const int n = digshape::TilesPerEdge(radius);
+    const double da = (kTestPi / 2.0) / n;
+    // Centre of tile 2 in both axes: the centre of the 2x2 block anchored at 2.
+    const double a = -kTestPi / 4.0 + 3.0 * da;
+    const double b = -kTestPi / 4.0 + 3.0 * da;
+    const DVec3 aim = TestPoint(radius, 0, a, b);
+    const digshape::Id id2 = digshape::AimToId(radius, aim, 2);
+    EXPECT_EQ(id2.size, 2);
+    EXPECT_EQ(id2.i % 2u, 0u);
+    EXPECT_EQ(id2.j % 2u, 0u);
+    const digshape::Box wide = digshape::BoxFromId(radius, id2);
+    const digshape::Box narrow = digshape::BoxFromId(radius, digshape::AimToId(radius, aim, 1));
+    EXPECT_GT(wide.halfU, 1.5 * narrow.halfU);
+    EXPECT_LT(wide.halfU, 2.5 * narrow.halfU);
+    EXPECT_GT(wide.halfV, 1.5 * narrow.halfV);
+}
+
+TEST(DigShape, NeighboursLeaveNoGap) {
+    const double radius = 100.0;
+    const int n = digshape::TilesPerEdge(radius);
+    const double da = (kTestPi / 2.0) / n;
+    for (const digshape::Id id : {digshape::Id{0, (uint32_t)(n / 2), (uint32_t)(n / 2), 0, 1},
+                                  digshape::Id{0, (uint32_t)(n / 2), 0, 0, 1},
+                                  digshape::Id{1, (uint32_t)(n / 2), 0, 0, 1},
+                                  digshape::Id{0, 0, 0, 0, 1}}) {
+        const digshape::Box box = digshape::BoxFromId(radius, id);
+        const double a0 = -kTestPi / 4.0 + id.i * da;
+        const double a1 = -kTestPi / 4.0 + (id.i + id.size) * da;
+        const double b0 = -kTestPi / 4.0 + id.j * da;
+        const double b1 = -kTestPi / 4.0 + (id.j + id.size) * da;
+        for (int sa = 0; sa < 21; ++sa) {
+            for (int sb = 0; sb < 21; ++sb) {
+                const double a = a0 + (a1 - a0) * sa / 20.0;
+                const double b = b0 + (b1 - b0) * sb / 20.0;
+                EXPECT_TRUE(digshape::Contains(box, TestPoint(radius, id.face, a, b), 1e-4))
+                    << "face " << (int)id.face << " i " << id.i << " j " << id.j;
+            }
+        }
+    }
+}
+
+TEST(DigShape, NeighbourOverlapPrintedAndCornerAtMostThird) {
+    const double radius = 100.0;
+    const int n = digshape::TilesPerEdge(radius);
+    struct Case { const char* label; uint32_t i; uint32_t j; };
+    for (const Case c : {Case{"face-centre", (uint32_t)(n / 2), (uint32_t)(n / 2)},
+                         Case{"edge", 0, (uint32_t)(n / 2)}, Case{"corner", 0, 0}}) {
+        const digshape::Box box1 = digshape::BoxFromId(radius, digshape::Id{0, c.i, c.j, 0, 1});
+        const digshape::Box neighbour = digshape::BoxFromId(radius, digshape::Id{0, c.i + 1, c.j, 0, 1});
+        int inside = 0;
+        for (int su = 0; su < 21; ++su) {
+            for (int sv = 0; sv < 21; ++sv) {
+                const double u = -box1.halfU + 2.0 * box1.halfU * su / 20.0;
+                const double v = -box1.halfV + 2.0 * box1.halfV * sv / 20.0;
+                const DVec3 p = box1.centre + DVec3(box1.axisU) * u + DVec3(box1.axisV) * v;
+                if (digshape::Contains(neighbour, p, 0.0)) ++inside;
+            }
+        }
+        const double fraction = inside / 441.0;
+        std::printf("digshape overlap %s: %.4f\n", c.label, fraction);
+        if (c.i == 0 && c.j == 0) EXPECT_LE(fraction, 0.36);
+    }
+}
+
+#endif // RAYLIBGAME_UNIT_TESTS
