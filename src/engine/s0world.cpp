@@ -311,7 +311,13 @@ struct World::Sim {
         std::printf("D6504X tick %lld wall %.3f cpu %.3f own %.3f help %.3f cells %lld walked %lld massErr %lld\n", (long long)h->tickNo(), wallMs,
                     tickCpuMs + d6504h::helperNs.load() * 1e-6, tickCpuMs, d6504h::helperNs.load() * 1e-6, (long long)h->cells3(),
                     (long long)d6504h::walked.load(), (long long)site->massErrorUm());
-        std::printf("D6504Q tick %lld unconverged %lld rejected %lld\n", (long long)h->tickNo(), (long long)swe::gCGate.unconverged.load(), (long long)swe::gCGate.rejected.load());
+        static int64_t most = INT64_MIN; // (#6504 halving, print only) largest fill over room at a tick end, um
+        for (int b = 0; b < h->boxCount(); ++b) {
+            const swe::Cells& c = *h->cells(b);
+            for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i)
+                if (!c.solid(i, j, k) && c.fillUm(i, j, k) > 0) most = std::max<int64_t>(most, (int64_t)c.fillUm(i, j, k) - c.openUm(i, j, k));
+        }
+        std::printf("D6504Q tick %lld unconverged %lld rejected %lld fillover %lld\n", (long long)h->tickNo(), (long long)swe::gCGate.unconverged.load(), (long long)swe::gCGate.rejected.load(), (long long)most);
     }
     void diag6504Hash() {
         const auto* h = site->window();

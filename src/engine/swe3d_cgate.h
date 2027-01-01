@@ -17,6 +17,9 @@ struct StateIn;
 
 struct CGate {
     static void substep(Cells& c, int64_t dtUs);
+    // (#6504 halving) one box substep of length dtUs. level -1: no halving; 0..6: the piece is 1/2^level of the window's substep
+    enum { kDone, kRetry, kGivenUp, kOther };
+    static int attempt(Cells& c, int64_t dtUs, int level);
     // (14092 p.5) with C on: what the next substep reads of the solver's own, after Cells' state
     static void capture(const Cells& c, StateOut& w);
     static bool restore(Cells& c, StateIn& r);
@@ -39,6 +42,11 @@ bool CGateShadowOn();
 struct CGateTotals { std::atomic<int64_t> substeps{ 0 }, sweeps{ 0 }, fullChanges{ 0 }, unconverged{ 0 }, overMostUm{ 0 };
     std::atomic<int64_t> openMost{ 0 }, openPpm{ 0 }, films{ 0 }, filmUm{ 0 }, filmSubs{ 0 }, filmDtSubs{ 0 }, filmMmS{ 0 }; std::atomic<int64_t> rejected{ 0 }, mostInRow{ 0 }; // (#6504) box substeps the guard rejected; the longest run of them in one box
     int64_t atTick = -1; int atX = 0, atY = 0; // the window tick and box being stepped, for the guard's log line (-1: no window)
+   
+    std::atomic<int64_t> rejectedUs{ 0 };    // (#6504 halving, diag) attempts retried, given up at 1/64, box time asked of substep(), accepted pieces per level
+    std::atomic<int64_t> retried{ 0 }, givenUp{ 0 }, askedUs{ 0 }, level[7]{};
+    // accepted box substeps in which the donor limit cut a pressure cell (P: one with Y > 0), and the largest cut, um
+    std::atomic<int64_t> accepted{ 0 }, cutSubs{ 0 }, cutSubsP{ 0 }, cutMostUm{ 0 }, cutMostPUm{ 0 };
     int force = 0; }; // test hook: 1 the solve counts as unconverged, 2 the mass check fails after the whole substep // largest open decisions, hanging films
 extern CGateTotals gCGate; // since the process started, over every box
 // One line per window tick. raise: the most the 30 m cap has lifted a column's floor; counted: water held off the solver.
