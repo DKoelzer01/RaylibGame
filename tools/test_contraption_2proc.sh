@@ -22,8 +22,9 @@ fi
 ok=1
 "$exe" --host "$tmp/host.sav" --seed 42 --bench 900 --port "$port" --test-contraption > "$tmp/host.log" 2>&1 &
 hp=$!
-# Host readiness: the world must be ready (and the socket listening) before any client joins (300 s deadline).
-while [ $SECONDS -le 300 ] && ! grep -q "world ready" "$tmp/host.log" 2>/dev/null && kill -0 "$hp" 2>/dev/null; do sleep 1; done
+# Host readiness: the socket must be listening before any client joins (300 s deadline from host start).
+stage_start=$(date +%s)
+while (( $(date +%s) - stage_start <= 300 )) && ! grep -q "listening on port" "$tmp/host.log" 2>/dev/null && kill -0 "$hp" 2>/dev/null; do sleep 1; done
 if ! grep -q "listening on port" "$tmp/host.log" 2>/dev/null; then
     echo "test_contraption_2proc: the host never listened -> FAIL"
     kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
@@ -35,8 +36,9 @@ echo "test_contraption_2proc: host up after ${SECONDS} s ($tmp)"
 # Client 1 (bob): drives both drives, then attempts the piston removal while it moves.
 timeout 400 "$exe" --join "127.0.0.1:$port" --name bob --bench 120 --test-contraption > "$tmp/bob.log" 2>&1 &
 bp=$!
-# Start carol only once bob has seen a lift (landed 0), so she joins while the move is still in progress (240 s deadline).
-while [ $SECONDS -le 240 ] && ! grep -q "contraption: client.*landed 0" "$tmp/bob.log" 2>/dev/null && kill -0 "$bp" 2>/dev/null; do sleep 1; done
+# Start carol only once bob has seen a lift (landed 0), so she joins while the move is still in progress (240 s deadline from bob's start).
+stage_start=$(date +%s)
+while (( $(date +%s) - stage_start <= 240 )) && ! grep -q "contraption: client.*landed 0" "$tmp/bob.log" 2>/dev/null && kill -0 "$bp" 2>/dev/null; do sleep 1; done
 if ! grep -q "contraption: client.*landed 0" "$tmp/bob.log" 2>/dev/null; then
     echo "test_contraption_2proc: bob never saw a lift (landed 0) -> FAIL"
     kill "$bp" 2>/dev/null; wait "$bp" 2>/dev/null
@@ -51,12 +53,16 @@ carol_start_line=$(wc -l < "$tmp/host.log" 2>/dev/null || echo 0)
 # Client 2 (carol): same flags, but walks into the moving load.
 RAYLIBGAME_CONTRACTION_WALK=1 timeout 400 "$exe" --join "127.0.0.1:$port" --name carol --bench 120 --test-contraption > "$tmp/carol.log" 2>&1 &
 cp=$!
-# Wait for both clients (500 s total deadline), then stop the host.
-while [ $SECONDS -le 500 ] && { kill -0 "$bp" 2>/dev/null || kill -0 "$cp" 2>/dev/null; }; do sleep 1; done
+# Wait for both clients (500 s deadline from carol's start), then stop the host.
+stage_start=$(date +%s)
+while (( $(date +%s) - stage_start <= 500 )) && { kill -0 "$bp" 2>/dev/null || kill -0 "$cp" 2>/dev/null; }; do sleep 1; done
 kill "$bp" 2>/dev/null; kill "$cp" 2>/dev/null
 wait "$bp" 2>/dev/null; wait "$cp" 2>/dev/null
 kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 
+# (0) Host assembled both drives.
+grep -q "contraption: host assemble piston ok" "$tmp/host.log" || { echo "host: no assemble piston ok line"; ok=0; }
+grep -q "contraption: host assemble bearing ok" "$tmp/host.log" || { echo "host: no assemble bearing ok line"; ok=0; }
 # (1) Host and bob each saw both drives land: piston (anchor 0) and bearing (anchor 3), the placement order.
 for log in host bob; do
     grep -q "contraption:.*anchor 0 .*landed 1" "$tmp/$log.log" || { echo "$log: no piston-anchor (0) landed 1 line"; ok=0; }
@@ -81,7 +87,9 @@ $(grep "contraption: host" "$tmp/host.log" | grep "landed 1" | awk '{ for (i=1;i
 EOF
 fi
 [ "$mid_move" = 1 ] || { echo "carol: no mid-move host line (progress < final) after she started"; ok=0; }
-# (3) Bob's removal was refused and the piston (index 0) is still there in his final plot.
+# (3) Bob sent a removal, it was refused, and the piston (index 0) is still there in his final plot.
+grep -q "contraption: client removal sent" "$tmp/bob.log" || { echo "bob: no removal sent line"; ok=0; }
+grep -q "contraption: client removal sent" "$tmp/carol.log" && { echo "carol: removal sent (must observe only)"; ok=0; }
 grep -q "contraption: client removal refused" "$tmp/bob.log" || { echo "bob: no removal-refused line"; ok=0; }
 if [ -n "${host_piston_type:-}" ]; then
     grep -q "contraption: client part 0 type $host_piston_type" "$tmp/bob.log" || { echo "bob: piston type $host_piston_type missing at part 0 in final plot"; ok=0; }
