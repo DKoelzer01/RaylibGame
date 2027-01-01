@@ -258,7 +258,7 @@ std::vector<Coast> FindBeaches(const PlanetField& f) {
 
 // ---- (#6865) river mouths, crossing rivers, short streams: chosen from the river data, not by eye ----
 struct Lk { Vector3 a, b; float la, lb, wa, wb, da, db; };
-struct Pick { Vector3 dir; const char* kind; std::string info; std::vector<Vector3> mid; std::vector<int> midM; };
+struct Pick { Vector3 dir; const char* kind; std::string info; std::vector<Vector3> mid; std::vector<int> midM; int link = -1; };
 
 float Len(const PlanetField& f, const Lk& l) { return Vector3Distance(Vector3Normalize(l.a), Vector3Normalize(l.b)) * f.radius; }
 Vector3 Along(const Lk& l, float t) { return Vector3Normalize(Vector3Lerp(Vector3Normalize(l.a), Vector3Normalize(l.b), t)); }
@@ -311,11 +311,15 @@ int64_t Q(const Lk& l) { return s0sites::RiverMm3s((int32_t)std::lround(1000.0f 
 // n-th stream whose source and end are within 250 m.
 std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
     std::vector<Lk> ls;
+    std::vector<int> srcIdx; // filtered index -> piece index (forEachLink collection order)
+    int piece = 0;
     f.rivers()->forEachLink([&](const RiverNetwork::Link& l) {
+        const int idx = piece++;
         if (l.inLake) return;
         Lk k{ l.a, l.b, l.la, l.lb, l.wa, l.wb, l.da, l.db };
         if (k.lb > k.la) { std::swap(k.a, k.b); std::swap(k.la, k.lb); std::swap(k.wa, k.wb); std::swap(k.da, k.db); }
         ls.push_back(k);
+        srcIdx.push_back(idx);
     });
     std::vector<int> mouths, inland;
     for (size_t k = 0; k < ls.size(); ++k) {
@@ -385,10 +389,88 @@ std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
         snprintf(buf, sizeof buf, "%s rank %d of %zu: link level %.2f..%.2f m, width %.1f..%.1f m, depth %.2f..%.2f, length %.0f m, natural flow %.3f m3/s; centre at t=%.2f",
                  c.c_str(), rank, from.size(), l.la, l.lb, l.wa, l.wb, l.da, l.db, len, Q(l) * 1e-9, t);
         p.info = buf;
+        p.link = srcIdx[(size_t)k];
         MidPoints(f, ls, k, t, p);
         out.push_back(p);
     }
     return out;
+}
+
+// Ends census (#6865 Q1/Q2): where each river head's chain actually ends.
+void EndsReport(const PlanetField& f, const std::vector<Pick>& picks) {
+    const RiverNetwork* net = f.rivers();
+    std::vector<RiverNetwork::Link> links;
+    net->forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
+    const auto downstream = [&](int idx) { return net->downstreamPiece(idx); };
+    std::vector<char> isHead(links.size(), 1);
+    for (size_t i = 0; i < links.size(); ++i) {
+        const int d = downstream((int)i);
+        if (d >= 0 && d < (int)links.size()) isHead[(size_t)d] = 0;
+    }
+    // Follow a chain to its terminal piece (guard against loops), -1 if none.
+    auto terminal = [&](int idx) {
+        std::vector<char> seen(links.size(), 0);
+        while (idx >= 0 && idx < (int)links.size() && !seen[(size_t)idx]) {
+            seen[(size_t)idx] = 1;
+            const int d = downstream(idx);
+            if (d < 0) return idx;
+            idx = d;
+        }
+        return -1;
+    };
+    enum class End { Sea, Lake, Sink };
+    auto classify = [&](int t) -> End {
+        if (t < 0) return End::Sea;
+        const RiverNetwork::Link& T = links[(size_t)t];
+        float level, outside;
+        int id;
+        if (net->lakeAt(Vector3Normalize(T.b), level, outside, id) && outside < RiverNetwork::kLakeMargin) return End::Lake;
+        if (Vector3Distance(T.a, T.b) * f.radius < 1.0f) return End::Sink; // terminal built with seaCell -1: B = its own position
+        return End::Sea;
+    };
+    // Does any piece starting in lake `id` (its a end) have a chain ending in the sea?
+    auto lakeHasOutlet = [&](int id) {
+        for (size_t i = 0; i < links.size(); ++i) {
+            float level, outside;
+            int got;
+            if (!net->lakeAt(Vector3Normalize(links[i].a), level, outside, got) || got != id) continue;
+            if (classify(terminal((int)i)) == End::Sea) return true;
+        }
+        return false;
+    };
+    int heads = 0, sea = 0, lake = 0, outlet = 0, noOutlet = 0, sink = 0, startInLake = 0;
+    for (size_t i = 0; i < links.size(); ++i) {
+        if (!isHead[i]) continue;
+        ++heads;
+        const int t = terminal((int)i);
+        switch (classify(t)) {
+            case End::Sea: ++sea; break;
+            case End::Sink: ++sink; break;
+            case End::Lake: {
+                ++lake;
+                float level, outside;
+                int id;
+                const bool inLake = t >= 0 && net->lakeAt(Vector3Normalize(links[(size_t)t].b), level, outside, id) && outside < RiverNetwork::kLakeMargin;
+                if (inLake && lakeHasOutlet(id)) ++outlet; else ++noOutlet;
+                break;
+            }
+        }
+        float level, outside;
+        int id;
+        if (links[i].inLake || (net->lakeAt(Vector3Normalize(links[i].a), level, outside, id) && outside < RiverNetwork::kLakeMargin)) ++startInLake;
+    }
+    printf("ENDS: heads %d sea %d lake %d (outlet %d no-outlet %d) sink %d; start-in-lake %d; lakes %d\n",
+           heads, sea, lake, outlet, noOutlet, sink, startInLake, net->lakeCount());
+    for (const Pick& pick : picks) {
+        const bool have = pick.link >= 0 && pick.link < (int)links.size();
+        const int t = have ? terminal(pick.link) : -1;
+        const char* name = t < 0 ? "?" : classify(t) == End::Sea ? "sea" : classify(t) == End::Lake ? "lake" : "sink";
+        const std::string caseName = pick.info.substr(0, pick.info.find(' '));
+        printf("ENDLINK %s: link level %.2f..%.2f -> %s (terminal la %.2f lb %.2f, len %.1f m)\n",
+               caseName.c_str(), have ? links[(size_t)pick.link].la : 0.0f, have ? links[(size_t)pick.link].lb : 0.0f, name,
+               t >= 0 ? links[(size_t)t].la : 0.0f, t >= 0 ? links[(size_t)t].lb : 0.0f,
+               t >= 0 ? Vector3Distance(links[(size_t)t].a, links[(size_t)t].b) * f.radius : 0.0f);
+    }
 }
 
 // what the window's builder reads at its edges, and what it gave
@@ -506,6 +588,7 @@ void Diag(ScenarioCtx& sc) {
     std::vector<Coast> coasts;
     if (cases) {
         picks = Picks(f, cases);
+        if (getenv("S0DIAG_ENDS")) { EndsReport(f, picks); sc.check("ends census printed", true); return; }
         for (const Pick& p : picks) coasts.push_back({ p.kind, p.dir, 0.0f });
     } else coasts = FindBeaches(f);
     const char* only = getenv("S0DIAG_COAST");
