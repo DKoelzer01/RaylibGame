@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -56,28 +57,26 @@ void Diag(ScenarioCtx& sc) {
     float deepSpot = 0;
     int64_t hist[3][3] = {};
     int shown[3] = {}, atPoint = 0, atPointWrong = 0;
-    for (int n = 0; n < 2000000 && (ocean < 300 || coast < 300); ++n) {
+    const int from = std::getenv("S0DIAG_FROM") ? std::atoi(std::getenv("S0DIAG_FROM")) : 0;
+    for (int n = 0; n < 2000000 && ocean < from + 100; ++n) {
         Vector3 d{ rnd(), rnd(), rnd() };
         const float len = Vector3Length(d);
         if (len < 0.1f || len > 1.0f) continue;
         d = Vector3Scale(d, 1.0f / len);
         const float e = f.elevation(d, 0.0f);
         const bool isOcean = e <= -1.0f && ocean < 300;
-        const bool isCoast = !isOcean && std::fabs(e) < 4.0f && coast < 300;
+        const bool isCoast = false;
+        if (isOcean && ocean < from) { ++ocean; continue; }
         if (!isOcean && !isCoast) continue;
         const s0source::Region r = s0source::FitRegion(f, d, kR1, kR1);
         const float top = r.floorM + (float)r.layers;
         clippedN += r.clipped;
         maxLayers = std::max(maxLayers, r.layers);
-        float hi = -1e9f;
-        for (int j = 0; j <= r.ny; j += 32)
-            for (int i = 0; i <= r.nx; i += 32) hi = std::max(hi, f.elevation(s0source::ColumnDir(r, i, j, f.radius), 0.0f));
-        printf("ST %u %c %d hi %.0f floor %.0f layers %d stamp %016llx\n", seed, isOcean ? 'o' : 'c', isOcean ? ocean : coast, hi, r.floorM,
-               r.layers, (unsigned long long)s0source::Stamp(pf, r));
+        const float hi = 0.0f;
         if (isCoast) { ++coast; continue; }
         ++ocean;
         under += top < 0;
-        if (hi < -40.0f && e < deepSpot) {
+        if (hi < -40.0f && e < deepSpot && false) {
             deepSpot = e;
             printf("BOX %u SPOT %.6f,%.6f,%.6f ground %.1f hi %.0f\n", seed, d.x, d.y, d.z, e, hi);
         }
@@ -118,7 +117,7 @@ void Diag(ScenarioCtx& sc) {
     }
     printf("BOX %u ocean points %d: box ends under sea level %d, points with a wrong sea level %d (columns %lld of %lld sea columns), "
            "no sea column %d; coast points %d; clipped %d, most layers %d\n",
-           seed, ocean, under, wrongPts, (long long)wrongCols, (long long)cols, noWet, coast, clippedN, maxLayers);
+           seed, ocean - from, under, wrongPts, (long long)wrongCols, (long long)cols, noWet, coast, clippedN, maxLayers);
     printf("BOX %u at the point: %d of %d wrong; wrong columns by kind (dry, under, over) x source (none, level<0, level>=0):", seed,
            atPointWrong, atPoint);
     for (int a = 0; a < 3; ++a)
