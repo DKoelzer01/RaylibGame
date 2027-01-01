@@ -1060,7 +1060,6 @@ void Cells::passDonor(int j) {
         if (g == SIZE_MAX) {                                   // the external gives
             const External& e = exts[ports[pi].ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
-            m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
             return;
         }
         int64_t want = fOut[g], have = f[g];
