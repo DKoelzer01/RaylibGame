@@ -23,6 +23,23 @@ fi
 export GTEST_TOTAL_SHARDS="$TOTAL_SHARDS" GTEST_SHARD_INDEX="$SHARD_INDEX"
 echo "sanitizer: shard $SHARD_INDEX of $TOTAL_SHARDS"
 
+# Build-only / run-only split: the binary is built once and shared across shards.
+BUILD_ONLY=0
+RUN_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --build-only) BUILD_ONLY=1 ;;
+    --run-only) RUN_ONLY=1 ;;
+  esac
+done
+
+if [ "$RUN_ONLY" -eq 1 ]; then
+  if [ ! -x "./$BUILD_DIR/bin/game_tests_san" ]; then
+    echo "sanitizer: run-only: no binary at ./$BUILD_DIR/bin/game_tests_san" >&2
+    exit 1
+  fi
+else
+
 ARGS=(
   -S . -B "$BUILD_DIR"
   -G "Unix Makefiles"
@@ -39,6 +56,10 @@ echo "sanitizer: build start $(stamp)"
 cmake "${ARGS[@]}"
 nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests_san
 echo "sanitizer: build end $(stamp)"
+if [ "$BUILD_ONLY" -eq 1 ]; then
+  exit 0
+fi
+fi
 
 export ASAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
 # (#6018) UBSan reports every finding in the main run and carries on, so the nightly log lists them all.
@@ -69,7 +90,7 @@ if [ "${#EXCLUDE[@]}" -gt 0 ]; then
 fi
 echo "sanitizer: excluding ${#EXCLUDE[@]} known gtest(s): $FILTER"
 
-test_count=$(nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_list_tests --gtest_filter="$FILTER" 2>/dev/null | grep -c '^  ' || true)
+test_count=$(nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_list_tests --gtest_filter="$FILTER" --gtest_shard_index="$SHARD_INDEX" --gtest_total_shards="$TOTAL_SHARDS" 2>/dev/null | grep -c '^  ' || true)
 echo "sanitizer: shard $SHARD_INDEX of $TOTAL_SHARDS: $test_count test(s) to run"
 rc=0
 echo "sanitizer: tests start $(stamp)"
