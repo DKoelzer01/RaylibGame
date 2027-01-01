@@ -2672,10 +2672,16 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             // (#3250) The horn charge (creatures.txt charge=): from mid range it stands, head down (the wind-up), then rushes straight
             // along the heading it wound up on; a side step is the counter. It drives windUpAt, so whatever breaks off a wind-up
             // (flight, a stagger, a knock) breaks off the charge, and a joined player gets it in the wind-up flag.
+            const bool pounce = cs && cs->pounce > 0.0f; // (#3250) a pounce uses the same wind-up-then-rush machinery, flat along the ground
+            const float rushRange = pounce ? cs->pounce : cs ? cs->charge : 0.0f;
+            const float rushMin = pounce ? cs->pounceMin : cs ? cs->chargeMin : 0.0f;
+            const float rushWind = pounce ? cs->pounceWindUp : cs ? cs->chargeWindUp : 0.0f;
+            const float rushSpeed = pounce ? cs->pounceSpeed : cs ? cs->chargeSpeed : 0.0f;
+            const float rushCooldown = pounce ? cs->pounceCooldown : cs ? cs->chargeCooldown : 0.0f;
             if (a.charging && a.windUpAt < 0.0) { a.charging = false; a.lastCharge = simClock; }
             bool chargeStart = false, chargeHit = false;
-            if (cs && cs->charge > 0.0f && !goingTo && !ranged) {
-                if (!a.charging && a.windUpAt < 0.0 && huntDist >= cs->chargeMin && huntDist <= cs->charge && simClock - a.lastCharge >= cs->chargeCooldown &&
+            if (rushRange > 0.0f && !goingTo && !ranged) {
+                if (!a.charging && a.windUpAt < 0.0 && huntDist >= rushMin && huntDist <= rushRange && simClock - a.lastCharge >= rushCooldown &&
                     (bo.mood == Mood::Chase || bo.mood == Mood::Attack) && Motor_Phase(a.brain.motor, simClock, cs->cooldown) == MotorPhase::Ready && !a.squadDenied &&
                     [&] { // the straight line to the target is free of build parts and rock (checked last: only when it would charge)
                         const float tall = s.size.y * (0.6f + 0.4f * a.age), chest = tall * 0.8f;
@@ -2692,13 +2698,13 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                     if (!chargeStart) {
                         windUp = strike = false;
                         a.heading = a.windUpHeading;
-                        const double t = simClock - a.windUpAt - cs->chargeWindUp; // s into the rush (< 0: still winding up)
-                        speed = t < 0.0 ? 0.0f : cs->chargeSpeed;
+                        const double t = simClock - a.windUpAt - rushWind; // s into the rush (< 0: still winding up)
+                        speed = t < 0.0 ? 0.0f : rushSpeed;
                         if (t >= 0.0) {
                             const Vector3 ahead = Vector3Add(Vector3Scale(east, cosf(a.heading)), Vector3Scale(north, sinf(a.heading)));
                             const bool passed = Vector3DotProduct(toward, ahead) < 0.0f;
                             // over when it reaches the target, has run past it, or has run its length (GUESS: 1.5 x the trigger range)
-                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * cs->charge / cs->chargeSpeed) { strike = chargeHit = true; speed = 0.0f; }
+                            if (huntDist < reach || (passed && huntDist > reach) || t > 1.5f * rushRange / rushSpeed) { strike = chargeHit = true; speed = 0.0f; }
                         }
                     } else speed = 0.0f;
                     steer = false;
@@ -2707,7 +2713,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (windUp) {
                 a.windUpAt = simClock; a.windUpHeading = a.heading; // (#1227) it faces this way until the strike
                 if (cs && bo.windUp > 0.0f) a.windLen = bo.windUp; // (#3092) the running wind-up of this move (a heavy one is longer)
-                if (chargeStart) a.windLen = cs->chargeWindUp;
+                if (chargeStart) a.windLen = rushWind;
                 if (cs) FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, curPos);
                 if (atPlayer && tg->session == 0) { PlayerCue_Play(bo.heavy || chargeStart ? PlayerCue::WindupHeavy : PlayerCue::Windup); // (#3092) a heavy blow: louder, lower
                 const DVec3 at = body->toWorldD(DVec3(a.pos)); // (#1635) a caption, not a toast: "<name> raises its pick", with its direction
@@ -3627,6 +3633,8 @@ static void SegB(Vector3 a, Vector3 b, float w, float d, Color c) {
     rlPopMatrix();
 }
 
+static bool PounceCrouching(const Animal& a); // (#3250) defined below, before Animals_SubmitArt
+
 // ik, lay (#3088): the legs' IK this frame (null, or weight under 0.5: the old cycle).
 template <typename ShadeFn>
 static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, const legs::Result* ik = nullptr, const legs::Layout* lay = nullptr) {
@@ -3659,8 +3667,9 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
     }
     const float t = (float)GameClock();
     const bool resting = a.state == State::Rest, grazing = a.state == State::Graze && a.moveSpeed <= 0.0f;
+    const bool crouching = PounceCrouching(a);
     const float legH = sz.y * (s.biped ? 0.45f : 0.42f);
-    const float lower = resting ? legH * 0.75f : 0.0f;              // folded legs: the body sinks
+    const float lower = crouching ? legH * 0.55f : resting ? legH * 0.75f : 0.0f; // folded legs: the body sinks
     const float swing = std::min(0.75f, a.moveSpeed * 0.22f);       // stride angle grows with speed
     const bool useIk = ik && lay && lay->n > 0 && ik->weight > 0.5f && !resting; // (#3088) feet on the ground, body to them
     if (useIk) { rlPushMatrix(); rlMultMatrixf(MatrixToFloat(ik->figure)); }
@@ -3684,7 +3693,7 @@ static void DrawAnimalModel(const Species& s, const Animal& a, ShadeFn shade, co
         for (int k = 0; k < 5; ++k) box({ 0, bodyY + bodyH + 0.12f * sz.y, len * (0.3f - 0.15f * k) }, { sz.z * 0.08f, sz.y * 0.22f, len * 0.06f }, 180.0f - 20.0f, 0.0f, shade(s.head, 0.8f));
     // Neck and head: forward and up; down to the grass when grazing; a little bob while walking.
     // The neck hangs along -y from its base: a pitch of -125 deg points it forward and up, -55 forward and down.
-    const bool lowered = s.horns && a.windUpAt >= 0.0; // (#3250) winding up or charging: head down, horns forward
+    const bool lowered = (s.horns || crouching) && a.windUpAt >= 0.0; // (#3250) winding up or charging: head down, horns forward
     const float neckPitch = lowered ? -65.0f : grazing ? -55.0f : resting ? -100.0f : -125.0f + 6.0f * sinf(a.gait * 2.0f) * (swing > 0.0f ? 1.0f : 0.0f);
     const Vector3 neckBase = { 0, bodyY + bodyH * 0.75f, len * 0.36f };
     const float neckLen = sz.y * (s.biped ? 0.35f : 0.5f);
@@ -3843,6 +3852,12 @@ static std::shared_ptr<const art::ArtModel> SpeciesArt(const Species& s, const a
     return art::ArtModelFor("creature:" + s.id, entry);
 }
 
+// (#3250) A pouncing animal crouched in its wind-up (speed 0, charging): the pose both draw paths use.
+static bool PounceCrouching(const Animal& a) {
+    const CreatureSpec* cs = Creature_Spec(species[a.species].id);
+    return cs && cs->pounce > 0.0f && a.charging && a.windUpAt >= 0.0 && a.moveSpeed < 0.5f;
+}
+
 // (#2452) Animals drawn by a .glb, posed from their state: idle -> walk -> run blended by speed (the species' walk and run
 // speeds) on the gait's phase, so the feet keep pace with the ground; graze and rest eased in over 0.3 s. GUESS: the
 // blend points and the 0.3 s.
@@ -3923,6 +3938,17 @@ void Animals_SubmitArt(Scene& world) {
             };
             pitch("neck", 70.0f * DEG2RAD);
             if (a.moveSpeed < 0.5f) pitch("legFR", 35.0f * DEG2RAD * std::max(0.0f, sinf(t * 12.0f)));
+        }
+        // (#3250) A pouncing animal crouched in its wind-up: neck pitched down, front legs bent, body dipped. GUESS: the angles and dip.
+        if (PounceCrouching(a) && loco.local.size() == m.nodes.size()) {
+            auto pitch = [&](const char* node, float rad) {
+                const int n = m.nodeIndex(node);
+                if (n >= 0) loco.local[n].r = QuaternionMultiply(loco.local[n].r, QuaternionFromAxisAngle({ 1, 0, 0 }, rad));
+            };
+            pitch("neck", 70.0f * DEG2RAD);
+            pitch("legFR", 35.0f * DEG2RAD);
+            pitch("legFL", 35.0f * DEG2RAD);
+            local = MatrixMultiply(local, MatrixTranslate(0.0f, -0.25f * s.size.y, 0.0f));
         }
         ArtTint tint;
         if (s.blob) { // (#2672) the ooze as its code model: wobbling, smaller once split, its slime and lumps the ore's colours
@@ -4167,6 +4193,11 @@ int Animals_FindNet(uint64_t netId) {
     return -1;
 }
 
+bool Animals_Crouching(uint64_t netId) {
+    const int i = Animals_FindNet(netId);
+    return i >= 0 && PounceCrouching(animals[i]);
+}
+
 void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64_t>& removed) {
     LoadSpecies();
     const double now = GetTime();
@@ -4188,6 +4219,7 @@ void Animals_ApplyNet(const std::vector<AnimalNet>& in, const std::vector<uint64
         a.state = (State)std::min<uint8_t>(n.state, (uint8_t)State::Hunt); a.health = n.health; a.age = n.age;
         a.angryUntil = (n.flags & 2) ? WorldTime() + 1.0 : -1.0;
         a.windUpAt = (n.flags & 4) ? simClock : -1.0;
+        { const CreatureSpec* cs = Creature_Spec(species[a.species].id); a.charging = (n.flags & 4) != 0 && cs && (cs->pounce > 0.0f || cs->charge > 0.0f); }
         { const int id = Elite_FromNetBits(n.flags); a.elite = (uint8_t)(id <= Elites_Count() ? id : 0); } // (#3355) the tell and the name; a client never rolls
     }
 }
