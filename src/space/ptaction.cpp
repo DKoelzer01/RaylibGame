@@ -30,6 +30,7 @@
 
 // Craft state that PtAct_Begin resets but is set further down (craft section): composed tool class and head material.
 static std::string gCraftCls, gCraftHeadMat;
+static bool gJoinedAssemble = false; // the assemble was sent to the server (#5589): no local trial, gain is the only verdict
 // Seconds the action has taken so far, frame dt only: goto, gather and mine never set out.gameSeconds.
 static double gActSeconds = 0.0;
 static bool gActFirst = true;
@@ -317,7 +318,7 @@ void PtAct_Begin(const PtAction& act) {
     gGatherAt = { 0, 0, 0 }; gGatherNext = { 0, 0, 0 }; gGatherLost = 0.0; gGatherTravel = 0.0; gGatherNextDist = 0.0; gGatherLast = 0; gGatherAimUp = 1.0f; gGatherNextAimUp = 1.0f;
     gMinePhase = 0; gMineDepth = gMineDist = gMineTimer = gMineElapsed = 0; gMineNeed = 0;
     gMineDrops.clear(); gMineBefore.clear(); gMineTool.clear();
-    gCraftCls.clear(); gCraftHeadMat.clear();
+    gCraftCls.clear(); gCraftHeadMat.clear(); gJoinedAssemble = false;
     gActSeconds = 0.0; gActFirst = true;
 }
 
@@ -454,6 +455,7 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
         }
 
         if (composed && gAssembleRequest) { // (#5589) joined: the parts above are only requested, not here yet, so no local trial
+            gJoinedAssemble = true;
             bool binds = false;
             for (const auto& in : recipes[idx].inputs) binds = binds || in.first == "fibre_binding";
             for (int k = 0; k < gAct.n; ++k) gAssembleRequest(cls, { head, "wood_handle", binds ? "fibre_binding" : "" });
@@ -1166,10 +1168,15 @@ static bool PtAct_StepInner(Scene& world, PtResult& out) {
     if (gWaitLeft <= 0) {
         // Craft complete
         gDone = true;
-        out.ok = true;
         // Composed: one cell per unit, counted by class and head material.
         out.gained = !gCraftCls.empty() ? PtAct_CountCells(inventory.grid(), gCraftCls, gCraftHeadMat) - gBefore
                                         : PtAct_ItemCount(inventory.grid(), gAct.a) - gBefore;
+        if (gJoinedAssemble && out.gained <= 0) { // joined: the server refused a part craft or the assemble; nothing arrived
+            out.ok = false;
+            out.code = "server_refused";
+        } else {
+            out.ok = true;
+        }
         out.text = "crafted " + gAct.a + " x" + std::to_string(out.gained);
         gScenarioInput = false;
         gFakeHeld = 0;
@@ -1440,6 +1447,33 @@ TEST(PtAct, AJoinedCraftAsksTheServerForThePartsThenTheTool) { // (#5589, #5624)
     EXPECT_FALSE(PtAct_Step(UnitTest::FieldOnlyScene(), out)) << out.code << " " << out.text; // sent: now it waits
     EXPECT_EQ(asked, (std::vector<std::string>{ "wood_handle", "fibre_binding", "tool_pickaxe stone_pick_head wood_handle fibre_binding" }));
     EXPECT_EQ(inventory.count("oak_planks"), 2) << "nothing is made here";
+    gCraftRequest = craft0; gAssembleRequest = assemble0; inventory = inv0; terrainTool.creative = creative0;
+}
+
+TEST(PtAct, JoinedAssembleRefusedGainsNothing) { // (#6732) joined: a refused assemble gains nothing, so it is not ok
+    UnitTest::EnsureItemDB(); Composed_Load();
+    const Inventory inv0 = inventory;
+    const bool creative0 = terrainTool.creative;
+    const auto craft0 = gCraftRequest;
+    const auto assemble0 = gAssembleRequest;
+    const float fixed0 = gFixedFrameTime;
+    terrainTool.creative = false;
+    inventory = Inventory{};
+    inventory.add("stone_pick_head", 1); inventory.add("oak_planks", 2); inventory.add("fibre", 2);
+    gCraftRequest = [&](int, const std::string&, int, bool, bool) {}; // record only: the server never delivers
+    gAssembleRequest = [&](const std::string&, const AssemblySlots&) {};
+    PtAct_Begin({ "craft", "stone_pickaxe", "", 1 });
+    PtResult out;
+    EXPECT_FALSE(PtAct_Step(UnitTest::FieldOnlyScene(), out)) << out.code << " " << out.text;
+    gFixedFrameTime = 1.0f;
+    bool done = false;
+    for (int i = 0; i < 200 && !done; ++i) done = PtAct_Step(UnitTest::FieldOnlyScene(), out);
+    gFixedFrameTime = fixed0;
+    EXPECT_TRUE(done);
+    EXPECT_FALSE(out.ok);
+    EXPECT_EQ(out.code, "server_refused");
+    EXPECT_EQ(out.gained, 0);
+    EXPECT_EQ(PtAct_CountCells(inventory.grid(), "tool_pickaxe", "stone"), 0);
     gCraftRequest = craft0; gAssembleRequest = assemble0; inventory = inv0; terrainTool.creative = creative0;
 }
 
