@@ -1,5 +1,6 @@
 #include "playertext.h"
 #include "headless.h"
+#include <algorithm>
 #include <cstring>
 
 namespace PlayerText {
@@ -111,24 +112,36 @@ void Draw(const char* text, int x, int y, int fontSize, Color color, const Font*
     }
 }
 
+std::vector<int> FallbackCodepoints() {
+    // LoadFontEx takes a list of codepoints, not ranges: enumerate Latin Ext-A, Greek and Cyrillic.
+    std::vector<int> codepoints;
+    for (int cp = 0x0100; cp <= 0x024F; ++cp) codepoints.push_back(cp);
+    for (int cp = 0x0370; cp <= 0x03FF; ++cp) codepoints.push_back(cp);
+    for (int cp = 0x0400; cp <= 0x04FF; ++cp) codepoints.push_back(cp);
+    return codepoints;
+}
+
+Font* LoadFallback(const char* path) {
+    if (!FileExists(path)) {
+        TraceLog(LOG_WARNING, "playertext: fallback font %s not found; using built-in font only", path);
+        return nullptr;
+    }
+    const std::vector<int> codepoints = FallbackCodepoints();
+    Font font = LoadFontEx(path, 32, const_cast<int*>(codepoints.data()), (int)codepoints.size());
+    if (!font.texture.id) {
+        TraceLog(LOG_WARNING, "playertext: fallback font %s failed to load; using built-in font only", path);
+        return nullptr;
+    }
+    return new Font(font);
+}
+
 const Font* Fallback() {
     static Font* cached = nullptr;
     static bool tried = false;
     if (tried) return cached;
     tried = true;
     if (Headless()) return nullptr; // the headless server never loads it
-    const char* path = "resources/fonts/playertext.ttf";
-    if (!FileExists(path)) {
-        TraceLog(LOG_WARNING, "playertext: fallback font %s not found; using built-in font only", path);
-        return nullptr;
-    }
-    int codepoints[] = { 0x0100, 0x024F, 0x0370, 0x03FF, 0x0400, 0x04FF }; // Latin Ext-A, Greek, Cyrillic
-    Font font = LoadFontEx(path, 32, codepoints, 6);
-    if (!font.texture.id) {
-        TraceLog(LOG_WARNING, "playertext: fallback font %s failed to load; using built-in font only", path);
-        return nullptr;
-    }
-    cached = new Font(font);
+    cached = LoadFallback("resources/fonts/playertext.ttf");
     return cached;
 }
 } // namespace PlayerText
@@ -209,7 +222,15 @@ TEST(PlayerText, WrapUsesSameMeasure) {
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0], "AA"); EXPECT_EQ(lines[1], "BB");
 }
-TEST(PlayerText, FallbackMissingReturnsNull) {
-    EXPECT_EQ(PlayerText::Fallback(), nullptr); // resources/fonts/playertext.ttf is not on staging yet
+TEST(PlayerText, FallbackCodepointsCoverCyrillic) {
+    const std::vector<int> codepoints = PlayerText::FallbackCodepoints();
+    ASSERT_EQ(codepoints.size(), 736u);
+    EXPECT_NE(std::find(codepoints.begin(), codepoints.end(), 0x0410), codepoints.end());
+    EXPECT_EQ(codepoints.front(), 0x0100);
+    EXPECT_EQ(codepoints.back(), 0x04FF);
+    for (size_t i = 1; i < codepoints.size(); ++i) EXPECT_LT(codepoints[i - 1], codepoints[i]);
+}
+TEST(PlayerText, LoadFallbackMissingPathReturnsNull) {
+    EXPECT_EQ(PlayerText::LoadFallback("resources/fonts/no-such-playertext-6706.ttf"), nullptr);
 }
 #endif

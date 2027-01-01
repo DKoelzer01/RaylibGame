@@ -15,5 +15,7 @@ int Measure(const char* text, int fontSize, const Font* primary, const Font* fal
 std::string Truncate(const char* text, int maxWidth, int fontSize, const Font* primary, const Font* fallback);
 std::vector<std::string> Wrap(const char* text, int maxWidth, int fontSize, const Font* primary, const Font* fallback);
 void Draw(const char* text, int x, int y, int fontSize, Color color, const Font* primary, const Font* fallback);
+std::vector<int> FallbackCodepoints();
+Font* LoadFallback(const char* path);
 const Font* Fallback(); // loads once; nullptr when headless or the file is missing
 }
