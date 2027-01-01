@@ -365,6 +365,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     tp.emplace(d6504::pOut);
     // 5. back into the game's cells
     double speed = 0;
+    c.diagFaceKe = 0; // (#6504) DIAG reading
     for (int j = 0; j < ny; ++j) c.rowTop[j] = 0;
     std::vector<uint32_t> out_; // what this substep walked, and the last: what it wrote then may have to be written again
     std::set_union(P.touched.begin(), P.touched.end(), P.before.begin(), P.before.end(), std::back_inserter(out_));
@@ -383,6 +384,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             P.gp[a][q] = c.p[a][m];
             if (f >= 1000) speed = std::max({ speed, std::fabs(b.u[a][q]), std::fabs(b.u[a][q + P.st(a)]) });
         }
+        for (int a = 0; a < 3; ++a) { const double lo = b.u[a][q], hi = b.u[a][q + P.st(a)]; c.diagFaceKe += f * 1e-6 * (lo * lo + hi * hi) / 2 / 19.62; }
         P.gf[q] = f;
         c.sup[m] = b.sup[q];
         c.H[m] = f > 0 ? c.floorUm(k) + (int64_t)(b.sup[q] ? b.q[q] : std::max(0.0, b.q[q] - b.cap)) : z;
@@ -412,6 +414,11 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         pt.u = g.in * (int64_t)std::llround(b.u[g.a][g.face] * 1e9);
         e.net += pt.lastIn; e.total += pt.lastIn; e.out += P.out[g.port];
         c.led.ports += pt.lastIn;
+        if (pt.lastIn != 0) {                        // (#6504) DIAG reading
+            const double vx = e.vel[0] * 1e-9, vy = e.vel[1] * 1e-9;
+            c.diagSupply += pt.lastIn * 1e-6 * (e.head * 1e-6 + (vx * vx + vy * vy) / 19.62);
+            c.diagIn += std::max<int64_t>(0, pt.lastIn) * 1e-6;
+        }
     }
     for (size_t e = 0; e < c.exts.size(); ++e) for (int a = 0; a < 2; ++a) c.exts[e].mOut[a] = P.mom[a][e];
     tp.emplace(d6504::pRows);

@@ -197,6 +197,12 @@ class Cells {
 public:
     explicit Cells(const Config3& cfg);
     void setJobs(JobSystem* js) { jobs = js; }
+    // (#6504) DIAG, test readings only (nothing reads them back): what the ports let in since set-up, head (with its speed
+    // head) x volume, m3 x m, and m3; diagFaceKe: the coarse side's motion energy from its face speeds, m3 x m
+    double diagSupply = 0, diagIn = 0, diagFaceKe = 0;
+    int64_t extVelE9(int ext, int axis) const { return exts[ext].vel[axis]; }
+    int64_t extHeadUm(int ext) const { return exts[ext].head; }
+    int portExt(int port) const { return ports[port].ext; }
 
     // ---- Set-up and edits ----
     void setSolid(int i, int j, int k, bool s);      // a solid cell loses its water (counted in edits)
