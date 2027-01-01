@@ -193,6 +193,8 @@ bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
 bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
 inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
+inline constexpr float kLoadNearTreeRange = 300.0f;
+inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
 // (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
 // in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
 struct NodeTrace {
