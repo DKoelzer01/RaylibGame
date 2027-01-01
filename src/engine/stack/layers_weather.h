@@ -7,6 +7,7 @@
 //   WIND     dry flat ground carries low dunes drawn across one direction.
 //   CHANNEL  river nodes get a bed cut into the ground, with pools and shallows. On the ground of a reach that moved (moved_reach.h)
 //            only that river's own water and the side streams' beds are cut, and nothing beside it goes under its level.
+#include <cstdlib>
 #include "layers_valley.h"
 #include "moved_reach.h"
 
@@ -19,6 +20,8 @@ inline void Weather(const Tile& t) {
     const int32_t *h = t.inputs[0], *area = t.inputs[1], *rain = t.inputs[2];
     Columns rock;
     for (int k = 0; k < kColumnFields; ++k) rock.f[k] = t.inputs[3 + k];
+    const char* v = getenv("RAYLIBGAME_STACK_LEVEL"); // (#6809) follow the laid course only under the switch
+    const int32_t* courseWater = v && v[0] == '1' && t.inputs.size() > 3 + (size_t)kColumnFields ? t.inputs[3 + kColumnFields] : nullptr;
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
             const size_t c = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
@@ -27,12 +30,12 @@ inline void Weather(const Tile& t) {
             const int64_t q = t.cell == 5 ? Moved().find5(t.i0 + x, t.j0 + y) : -1;
             const uint8_t kind = q < 0 ? (uint8_t)MovedReach::kElsewhere : Moved().kind[q];
             if (kind == MovedReach::kRiver) d = std::max(-Moved().cut[q], std::min(0, 100 - h[c])); // (not cut under 0: that is the sea)
-            else if (h[c] > 0 && (kind != MovedReach::kStream || area[c] >= 500)) { // (a side stream keeps its bed, and gets no ledge or dune in it)
+            else if (h[c] > 0 && (kind != MovedReach::kStream || area[c] >= 500 || (courseWater && courseWater[c] < 0))) { // (a side stream keeps its bed, and gets no ledge or dune in it)
                 const int64_t gx = h[c + 2] - h[c - 2], gy = h[c + 2 * S] - h[c - 2 * S];
                 const int64_t slope = (int64_t)Isqrt((uint64_t)(gx * gx + gy * gy)) / (4 * t.cell); // permille
                 const int64_t face = std::clamp<int64_t>((slope - 360) * 1024 / 480, 0, 1024);
-                if (area[c] >= 500 && kind != MovedReach::kGround) {
-                    d = -(int32_t)PooledBed(area[c], t.set[5], px, py, t.seed);
+                if ((courseWater ? courseWater[c] < 0 : area[c] >= 500) && kind != MovedReach::kGround) {
+                    d = -(int32_t)PooledBed(courseWater ? std::max<int32_t>(area[c], 1000) : area[c], t.set[5], px, py, t.seed);
                     if (kind == MovedReach::kStream || (kind == MovedReach::kElsewhere && q >= 0)) d = std::max(d, std::min(0, 100 - h[c])); // (not under 0: there the stream's water was gone; same floor inside the moved box, where a kElsewhere node can sit beside the moved river)
                 } else if (face) {
                     // BedHard: the ledges are no contour stripes, their beds wander and come and go (board 11821 item 4)
@@ -53,6 +56,7 @@ inline Layer WeatherLayer() {
     Layer l; l.name = "weather5"; l.version = 2; l.smooth = 4; l.cell = 5; l.halo = 2; l.cpu = Weather;
     l.in = { "height", "area", "rain" };
     for (const char* n : kColumnName) l.in.push_back(n);
+    if (const char* v = getenv("RAYLIBGAME_STACK_LEVEL"); v && v[0] == '1') { l.in.push_back("water"); l.nearest = { "water" }; } // (#6809) the laid course, only under the switch
     l.out = { { "height", "mm" }, { "wear", "mm change" } };
     l.settings = { { "ledge_mm", 2000 }, { "frost_mm", 1500 }, { "frost_m", 500 }, { "dune_mm", 2500 }, { "dry", 800 }, { "bed_mm", 3000 } };
     return l;

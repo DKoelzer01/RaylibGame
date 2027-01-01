@@ -3730,6 +3730,45 @@ TEST(Stack, SampleGridPondClamp) {
     EXPECT_EQ(g.water[at(0, 0)], 2000); // border group: old rule, pond level despite own 1500
 }
 
+TEST(Stack, WeatherFollowsLaidCourseWhenStackLevelOn) {
+    struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = {};
+    auto run = [](bool on) {
+        const int H = 2, S = 9, W = 5;
+        std::vector<int32_t> h((size_t)S * S, 100000), area((size_t)S * S, 0), rain((size_t)S * S, 0), water((size_t)S * S, 100), col((size_t)S * S, 0);
+        for (int j = 0; j < S; ++j) for (int i = 0; i < S; ++i) { area[(size_t)j * S + 2 + H] = 2000; water[(size_t)j * S + 3 + H] = -100; } // old line x=2, laid course x=3 (inputs include the halo)
+        std::vector<const int32_t*> inputs{ h.data(), area.data(), rain.data() };
+        for (int k = 0; k < kColumnFields; ++k) inputs.push_back(col.data());
+        const Layer l = WeatherLayer();
+        if (on) inputs.push_back(water.data());
+        std::vector<int32_t> set; for (const Setting& s : l.settings) set.push_back(s.value);
+        std::vector<int32_t> out0((size_t)W * W, 0), out1((size_t)W * W, 0);
+        Tile t; t.w = W; t.h = W; t.halo = H; t.cell = 5; t.stride = S; t.seed = 42; t.set = set.data(); t.inputs = inputs; t.outputs = { out0.data(), out1.data() };
+        l.cpu(t);
+        return out1; // wear: negative is the channel cut
+    };
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_STACK_LEVEL", "1");
+#else
+    setenv("RAYLIBGAME_STACK_LEVEL", "1", 1);
+#endif
+    const auto on = run(true);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_STACK_LEVEL", "0");
+#else
+    setenv("RAYLIBGAME_STACK_LEVEL", "0", 1);
+#endif
+    const auto off = run(false);
+#ifdef _WIN32
+    _putenv_s("RAYLIBGAME_STACK_LEVEL", "");
+#else
+    unsetenv("RAYLIBGAME_STACK_LEVEL");
+#endif
+    EXPECT_LT(on[2 * 5 + 3], -300) << "no cut on the laid course with the switch on";
+    EXPECT_GE(on[2 * 5 + 2], 0) << "cut stayed on the old line with the switch on";
+    EXPECT_LT(off[2 * 5 + 2], -300) << "no cut on the old line with the switch off";
+    EXPECT_GE(off[2 * 5 + 3], 0) << "cut on the laid course with the switch off";
+}
+
 TEST(Stack, PondFillHollowKeepsLevel) {
     PondFillFixture f(5);
     f.pond(2, 2, 0, 1000, 2000);
