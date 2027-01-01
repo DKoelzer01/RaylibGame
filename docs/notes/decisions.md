@@ -1427,8 +1427,13 @@ Supersedes the Q5 playtest condition in "Magic pass 2 answers" (2026-12-08): `RA
   snapshots).
 - **No special PvP spell caps** (#3697 closed): the existing rule stays (with PvP on, spells hurt other teams only, never
   inside the target's own claim).
-- **Latency-fair parries, defender wins (capped):** the server timestamps inputs and widens the parry window by the
-  defender's latency, up to about 150 ms (GUESS) (#3685).
+- **Latency-fair parries, defender wins (capped):** the parry window keeps its length and moves later by the joined
+  player's round trip, up to about 150 ms (GUESS) (#3685). User ruling 2026-12-21 (board 6406): it does not get
+  longer; very early presses that parried before may now miss. This replaces the 2026-12-11 "widens the parry
+  window" wording. Planner's decision 2026-12-31 (board 16480), revertible, not the user's ruling, for the same held
+  hits: a dodge counts if the player is invulnerable at the strike or at the judging time, and a block counts if the
+  player is blocking and facing the hit at the strike or at the judging time (both from one moment). Planner's decision,
+  revertible: when several apply, the order is parry, dodge, block.
 - **Steam soon** (reverses 2026-11-18 "later"): relay, lobbies, invites and rich presence get queued now; app 480 for
   testing; IP and dedicated servers stay (#323).
 - **Multiplayer is as seamless as single player (user, 2026-12-12, #3907):** practically every "currently host only"
@@ -2629,6 +2634,11 @@ The user saw the pictures and clips and answered seven questions.
   No opening stays shut because of a limit.
 - Every step is its own PR behind a switch that is off. If the coarse solver stays more than 1.5 x slower than today's on mine 42 after its one
   round of speeding up, it ends in this form and the way is decided again.
+- Result, same day: the coarse solver missed that line (3.28 x) and ended in this form. The next way, one shared level for joined full parts without
+  the slot spring, failed its one test round (splash at least 10 m against 3 m, a river 19 % slower) and is ended too; record: branch
+  `diag/s0-6504-group`. Don't restart either as it was.
+- Next, no solver code: the coarse solver runs through the same table of tests, and its time outside the solve (about 90 % of the box step) is taken
+  apart. Then the way is decided; if the only correct way is a slow one, or there is none, the user is asked.
 
 ## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
 
@@ -2649,6 +2659,40 @@ The user saw the pictures and clips and answered seven questions.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
 
+## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
+
+- User: "Go with your recommended". Soft beds weather back over the whole wall, then the river cuts in; this is tried in 3D at the three river places
+  (gorge, bend, chute), after the even steps in all-soft rock are cured.
+- The 2D calculation is recorded as missed: the thick hard bed gave 1.0 m instead of 2 m, and the all-shale control kept upright walls. The three river
+  places reach 3 to 3.5 m.
+- Not chosen: keeping roofs up to about 1.5 m, or placing the overhangs.
+- Planner's order, revertible: one run, then a stop with pictures; the second set of the older prototype (attack weighted by height) is dropped.
+- The even steps could not be cured: the one cure tried (reading the scree from the true slope) made two of the real river banks less even, so it was
+  taken out again. Asked: may the 3D trial run now, with the even steps in soft banks still uncured? User, 2026-12-31, 20:18 CST: "Yes to all".
+  The steps stay a named open fault of the rule.
+
+## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
+
+- User: "Go with your recommended". Block hides a player's voice and text, only for the player who blocks, and the game remembers it.
+- Report waits for the Steam work; today there is nobody a report could go to.
+- Planner's way, revertible: the host works out a public id from the player's uuid with a library hash and sends that in the roster; the uuid itself never
+  goes to another client. The id is the same on every server, so a block holds everywhere; accepted price: two servers can tell it is the same player.
+
+## Hazard gear for cold, dark and vacuum (Planner, revertible, 2026-12-31, #3668)
+
+- Cold, explore route: rare gear slows the loss, it is not immunity; pieces add up to one cap below the tech regulator.
+- Dark: lamps are the tech answer, night-eye the magic one; no darkness penalty is added.
+- Vacuum, magic and explore routes: full protection, but oxygen still runs down. Neither comes earlier than the pressure seal module. The draught warns 60 s
+  and 15 s before it ends; after it, or when the piece is taken off, the normal 60 s of grace starts.
+- Civilization services as a hazard answer wait for that lane's service design.
+
+## One part placed on a full plot: order of the cures (Planner, revertible, 2026-12-31, #6693, #5690)
+
+- First work out machine spots again only where cells changed, then build section meshes on a worker the way the micro meshes do, then drop the second
+  pass over all cells after a base build.
+- A finished mesh is uploaded when it is newer than the one drawn, even if the section was edited since; else dragging a wall would freeze the section.
+- Line: at most 4 ms on top of a frame without a placement.
+
 ## Sounds: synth for now, recorded effects wanted (user, 2026-12-31, 14:51 CST, #1003, #6722)
 
 - On the eight listening clips of the v2 mixer: "I am fine with them being synth for now, but I would ideally like proper sound effects, possibly from
@@ -2656,6 +2700,10 @@ The user saw the pictures and clips and answered seven questions.
 - Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
 - Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
   user's OK first; the user hears synth and recording back to back before the first batch is merged.
+- Asked: may the audio lane search OpenGameArt and freesound with the web page reader, only to make a list of free sounds? User, 2026-12-31, 20:18
+  CST: "Yes to all". A list only; nothing is downloaded from it before the Planner has read it.
+- A site that refuses automated access (403, robots rule, login) is left alone, with every tool and client name. kenney.nl refuses it: its packs come
+  in only if the user downloads them.
 
 ## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
 

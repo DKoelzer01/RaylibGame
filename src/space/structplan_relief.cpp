@@ -893,6 +893,49 @@ TEST(StructRelief, BalconyDeckTouchesTheWall) { // (#3979) a deck a cell off the
     EXPECT_EQ(loose, 0) << "of " << decks << " balcony decks";
 }
 
+TEST(StructRelief, BalconyRailsTouchDeckOrWall) { // (#3979) a rail with no deck below and no wall beside it hangs in the air
+    BuildingStyle st = *StructStyle_Get("medieval");
+    st.relief = { { "balcony", 10 } };
+    const int floorM = BuildMaterialForItem(st.palette.floor.c_str());
+    const int trimM = BuildMaterialForItem(st.palette.trim.c_str());
+    int rails = 0, loose = 0;
+    for (unsigned seed = 0; seed < 30; ++seed) {
+        SpMass m;
+        SpBuilt out;
+        ASSERT_TRUE(SpShellWithRelief(st, "hall", 2, seed, m, out));
+        std::set<std::array<int, 3>> deck, wall;
+        std::vector<std::pair<Int3, CellShape>> fp;
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                if (out.parts[i].type == PartType::Slab2 && out.roles[i] == SpRole::Trim && out.parts[i].material == (uint8_t)floorM)
+                    deck.insert({ c.first.x, c.first.y, c.first.z });
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, SpBuIdx(c.first.x, st.grid), SpBuIdx(c.first.z, st.grid))) { wall.insert({ c.first.x, c.first.y, c.first.z }); break; }
+            }
+        }
+        for (size_t i = 0; i < out.parts.size(); ++i) {
+            if (out.parts[i].type != PartType::Board || out.roles[i] != SpRole::Trim || out.parts[i].material != (uint8_t)trimM) continue;
+            Plot::Footprint(out.parts[i], fp);
+            for (const auto& c : fp) {
+                const Int3 a = c.first;
+                if (a.y < st.storeyCells) continue;
+                bool inside = false;
+                for (const SpRect& v : m.volumes)
+                    if (SpCellIn(v, SpBuIdx(a.x, st.grid), SpBuIdx(a.z, st.grid))) { inside = true; break; }
+                if (inside) continue;
+                ++rails;
+                bool touches = deck.count({ a.x, a.y - 1, a.z })
+                    || wall.count({ a.x + 1, a.y, a.z }) || wall.count({ a.x - 1, a.y, a.z })
+                    || wall.count({ a.x, a.y, a.z + 1 }) || wall.count({ a.x, a.y, a.z - 1 });
+                if (!touches) ++loose;
+            }
+        }
+    }
+    EXPECT_GT(rails, 0);
+    EXPECT_EQ(loose, 0) << "of " << rails << " balcony rails";
+}
+
 TEST(StructRelief, MedievalSillsArePlain) { // (#3979) no window box (winbox) under a medieval window
     const BuildingStyle& st = *StructStyle_Get("medieval"); // the shipped style
     const int oakM = BuildMaterialForItem("oak_planks");

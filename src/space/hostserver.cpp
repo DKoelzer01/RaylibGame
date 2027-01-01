@@ -5,6 +5,7 @@
 #include "compress_safe.h"
 #include "researchgate.h"
 #include "netinterest.h"
+#include "rocktug.h"
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
@@ -50,6 +51,9 @@
 #include "machinetiers.h"
 #include "factory.h"
 #include "settlementfood.h" // (#3780) SettlementFood_HandInsert
+#include "settlerarrival.h" // (#5576) Arrival_Ask
+#include "settlerbody.h"    // (#5576) Settlers
+#include "settlers.h"       // (#5576) Settler_BasePlot
 #include "treeplants.h" // (#4325)
 #include "gamerng.h"
 #include "tools.h"
@@ -227,6 +231,7 @@ namespace {
         uint64_t farmHash = 0;      // (#335) the farm fields last sent to it
         std::string gravesSeen; // (#3700) last MsgGraves bytes sent to this client
         std::string caravanSeen; // (#3700) last MsgCaravanState bytes sent to this client (seq zeroed)
+        std::string settlersSeen; long long settlersAt = 0; // (#5576) the last SettlerState sent (seq zeroed), and when
         std::string walletSeen;  // (#5643) last MsgWallet bytes sent to this client
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
@@ -366,12 +371,14 @@ namespace {
     // health reaches its client in Vitals.
     void Host_StepRemoteStatus(Remote& r, float dt) {
         SurvivalState& sv = r.survival;
-        if (!Combat1_On() || sv.dead) return;
+        if (!Combat1_On()) { r.player.statusSpeed = 1.0f; return; } // as Combat_Step's else branch
+        if (sv.dead) return;
         const float dot = Status_Step(sv.status, dt, r.player.inWater, sv.resist);
         if (dot > 0.0f && !sv.invulnerable) {
             sv.health -= dot;
             sv.lastHarm = sv.status.poison > 0.0f ? "poison" : sv.status.burn > 0.0f ? "burn" : "bleed";
         }
+        r.player.statusSpeed = Status_SpeedFactor(sv.status); // chilled 0.7, frozen 0, back to 1.0 when the effect ends
     }
     bool RemoteLocal(const Remote& r, uint64_t& body, Vector3& local, double& scale); // (below)
     void Host_RemoteMagicEvents(Scene& world, uint32_t session, Remote& r, float dt); // (below, #5327)
@@ -950,6 +957,61 @@ namespace {
         const MsgCaravanState m = Caravan_StateMsg();
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendCaravanTo(conn, it->second, world, m);
     }
+    // (#5576) The settlers to each joined client: those on its body within kSettlerViewM, as one whole list. Sent at 10 Hz
+    // when it changed, and again every 2 s (unreliable: the client drops a settler it hasn't heard of for 6 s).
+    constexpr float kSettlerViewM = 500.0f; // m (GUESS)
+    constexpr float kRecruitSlackM = 1.5f;  // m past kAskReach: the client measures from its eye, and a moment earlier
+    long long lastSettlerSend = 0;
+    uint32_t settlerSeq = 0;
+    int recruits = 0, recruitsRefused = 0;
+    void SendSettlers(const Scene& world) {
+        if (SimTick() - lastSettlerSend < 6) return;
+        lastSettlerSend = SimTick();
+        std::vector<NetSettler> all;
+        for (const Settler& s : Settlers())
+            for (const auto& o : world.objects)
+                if (const auto* p = dynamic_cast<const Planetoid*>(o.get()); p && p->netId && p->name == s.body) {
+                    all.push_back({ s.netId, p->netId, s.pos, s.heading, s.moveSpeed, s.waiting });
+                    break;
+                }
+        for (const auto& [conn, p] : peers) {
+            if (!p.joined) continue;
+            auto rit = remotes.find(p.session);
+            uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, scale)) continue;
+            Remote& r = rit->second;
+            MsgSettlerState m;
+            for (const NetSettler& s : all)
+                if (s.body == body && (float)((s.pos - DVec3(at)).length() * scale) <= kSettlerViewM) m.settlers.push_back(s);
+            NetWriter w; NetWrite(w, m);
+            std::string bytes((const char*)w.bytes.data(), w.bytes.size());
+            const bool same = bytes == r.settlersSeen;
+            if (r.settlersSeen.empty() && m.settlers.empty()) continue; // nothing to tell, nothing told
+            if (same && (SimTick() - r.settlersAt < 120 || m.settlers.empty())) continue;
+            r.settlersSeen = std::move(bytes);
+            r.settlersAt = SimTick();
+            m.seq = ++settlerSeq;
+            NetWriter out; NetWrite(out, m);
+            Net_Send(conn, out.bytes.data(), (uint32_t)out.bytes.size(), false);
+        }
+    }
+    // (#5576) A joined player's E at a survivor: only one still waiting, on the player's body and within reach.
+    void OnRecruit(Scene& world, uint32_t conn, uint32_t session, const MsgRecruit& q) {
+        auto rit = remotes.find(session);
+        uint64_t body = 0; Vector3 at{}; double scale = 1.0;
+        if (rit == remotes.end() || rit->second.survival.dead || !RemoteLocal(rit->second, body, at, scale)) { ++recruitsRefused; return; }
+        const Planetoid* b = Planetoid::findNet(body);
+        bool near = false;
+        for (const Settler& s : Settlers())
+            if (s.netId == q.netId) near = s.waiting && b && s.body == b->name && (s.pos - DVec3(at)).length() * scale <= kAskReach + kRecruitSlackM;
+        const Planetoid* home = nullptr;
+        DVec3 askedAt{};
+        const uint8_t code = near ? Arrival_Ask(world, q.netId, home, askedAt) : 0;
+        if (!code) { ++recruitsRefused; return; }
+        ++recruits;
+        SendMsg(conn, MsgRecruitResult{ code, body, askedAt });
+    }
+
     // (#5643) Each player's copper, the traders' purses and their best prices, when they differ from what was last sent
     // (the join, a deal by anyone, a new trade day).
     void SendWallet(uint32_t conn, Remote& r) {
@@ -970,6 +1032,19 @@ namespace {
     }
     void SendWallets() {
         for (const auto& [conn, p] : peers) if (p.joined) if (auto it = remotes.find(p.session); it != remotes.end()) SendWallet(conn, it->second);
+    }
+    // (#1279) The rocks the tugs hold: the whole set when it changes and once a second (which also covers a ring rock a
+    // client had not built yet); a joining client gets it at once.
+    std::vector<std::pair<uint64_t, bool>> rockTugSent;
+    long long rockTugSentAt = 0;
+    bool rockTugForce = false; // a player joined: send even if unchanged
+    void SendRockTugs(Scene& world) {
+        const MsgRockTugState m = RockTug::State(world.objects);
+        std::vector<std::pair<uint64_t, bool>> now;
+        for (const NetTugRock& k : m.rocks) now.push_back({ k.id, k.tethered });
+        if (!rockTugForce && now == rockTugSent && (now.empty() || SimTick() - rockTugSentAt < 60)) return;
+        rockTugSent = now; rockTugSentAt = SimTick(); rockTugForce = false;
+        for (const auto& [conn, p] : peers) if (p.joined) SendMsg(conn, m);
     }
     // ---- Machines (#332): the factory runs here only; players act on machines by request and see views ----
     // Each player's open machine (watch) gets its full view 5 times a second; the machines working on the plots within
@@ -1646,7 +1721,7 @@ namespace {
             rm.lastFellAt = SimTime();
             PlantDrops drops = TerrainTool_PlantDrops(*b, pl);
             TerrainTool_ScalePlantDrops(drops, pl, StatsOf(rm)); // (#920) the player's Woodcutting and Foraging perks
-            for (const auto& [item, n] : drops.items) rm.inventory.add(item, n);
+            for (const auto& [item, n] : drops.items) rm.inventory.pickUp(item, n); // (#5637)
             const double when = WorldTime();
             b->trees->remove(a.plant, when);
             plantsSeen[b->id] = b->trees->removalsShared(); // (sent here, with who felled it)
@@ -1772,13 +1847,15 @@ namespace {
         }
     }
     uint32_t ConnOf(uint32_t session); // (below)
-    // (#3685) The parry-window widening a remote defender gets: from its connection's measured ping (ms, round trip,
+    // (#3685) How long a remote defender's parryable hit is held: from its connection's measured ping (ms, round trip,
     // GameNetworkingSockets). 0 when there is no connection or the ping is unknown (a unit test, or a stub build).
-    float Host_ParryWidenFor(uint32_t session) {
+    int testPingMs = -1; // (#3685 tests) Host_TestSetPing
+    float Host_ParryHoldFor(uint32_t session) {
+        if (testPingMs >= 0) return Combat_ParryHoldSec(testPingMs);
         const uint32_t c = ConnOf(session);
         NetQueueStatus q;
         if (!c || !Net_QueueStatus(c, q)) return 0.0f;
-        return Combat_ParryWidenSec(q.pingMs);
+        return Combat_ParryHoldSec(q.pingMs);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m); // (below)
     int skillStatesSent = 0, skillSpends = 0, skillSpendsRefused = 0; // (#920 tests)
@@ -1979,6 +2056,76 @@ namespace {
         if (len > 0.0f) { const Vector3 d = body.dirToLocal(pushDelta); m.knockX = d.x * len; m.knockY = d.y * len; m.knockZ = d.z * len; } // dirToLocal normalises: rescale to keep the shove's length
         return m;
     }
+    // (#337) The server's copy of a remote player takes a hit (seenAt: Combat_DamageFor's); its client gets the hit's feel.
+    RemoteHit ApplyRemoteHit(uint32_t session, const DamageEvent& e, double seenAt, const StrikeDefence* atStrike = nullptr) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        Player& pl = rit->second.player;
+        const Vector3 pushBefore = pl.pendingPush;
+        const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, seenAt, atStrike); // (#337; #3433: the remote's perks)
+        const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
+        RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
+        if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
+        for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
+        const uint32_t conn = ConnOf(session);
+        if (!conn || !pl.nearest) return rh;
+        MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
+        m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
+        m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
+        SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
+        ++animalBites;
+        return rh;
+    }
+    // (#3685) A remote's parryable hits wait here until their defender saw them (strike + Host_ParryHoldFor), so a press
+    // on time on its screen counts. The source is kept body-local: the planet turns meanwhile.
+    struct HeldHit { uint32_t session; DamageEvent e; uint64_t body; DVec3 local; double due; StrikeDefence atStrike; };
+    std::vector<HeldHit> heldHits;
+    // (#2643) A player not stepped this frame lags the turning planet: judge the facing from the anchored feet.
+    void AnchorFeet(Remote& r, const Planetoid* b) {
+        uint64_t body = 0; Vector3 feet{}; double scale = 1.0;
+        if (b && RemoteLocal(r, body, feet, scale) && body == b->netId) r.player.position = b->toWorldD(DVec3(feet));
+    }
+    void HoldRemoteHit(uint32_t session, const DamageEvent& e, const Planetoid* b, double due) {
+        StrikeDefence atStrike;
+        if (auto rit = remotes.find(session); rit != remotes.end()) {
+            const DVec3 keep = rit->second.player.position;
+            AnchorFeet(rit->second, b);
+            atStrike = Combat_DefenceNow(rit->second.survival, rit->second.player, e);
+            rit->second.player.position = keep;
+        }
+        heldHits.push_back({ session, e, b ? b->netId : 0, b ? b->toLocalD(e.source) : DVec3{}, due, atStrike });
+    }
+    // Those due by `now`; dropping != 0: all of that session's at once (it is leaving: no dodging a blow by disconnecting).
+    // A dead defender's are dropped. A creature that died or despawned since still landed its blow; only its own side is skipped.
+    void ResolveHeldHits(double now, uint32_t dropping = 0) {
+        for (size_t i = 0; i < heldHits.size();) {
+            if (dropping ? heldHits[i].session != dropping : heldHits[i].due > now + 1e-9) { ++i; continue; }
+            HeldHit h = heldHits[i];
+            heldHits.erase(heldHits.begin() + i);
+            auto rit = remotes.find(h.session);
+            if (rit == remotes.end() || rit->second.survival.dead) continue;
+            Player& pl = rit->second.player;
+            const DVec3 keep = pl.position;
+            if (h.body) {
+                const Planetoid* b = Planetoid::findNet(h.body);
+                if (!b) continue; // that body is gone
+                h.e.source = b->toWorldD(h.local);
+                AnchorFeet(rit->second, b);
+            }
+            const RemoteHit rh = ApplyRemoteHit(h.session, h.e, h.due, &h.atStrike);
+            pl.position = keep;
+            if (h.e.creatureStrike) Animals_NoteRemoteStrike(h.e.sourceId, rh, h.e.amount);
+        }
+    }
+    // A creature's strike at a joined player: judged now, or held for its parry (the outcome then not known yet).
+    RemoteHit RemoteStrike(uint32_t session, const DamageEvent& e) {
+        auto rit = remotes.find(session);
+        if (rit == remotes.end()) return RemoteHit{};
+        const float hold = Combat4_On() && e.parryable && e.hasSource && e.kind != DamageKind::Other ? Host_ParryHoldFor(session) : 0.0f;
+        if (hold <= 0.0f) return ApplyRemoteHit(session, e, -1.0);
+        HoldRemoteHit(session, e, rit->second.player.nearest, SimTime() + hold);
+        return RemoteHit{}; // (#3685) not known yet
+    }
     void SetAnimalTargets(Scene& world) {
         gAnimalTargets.clear();
         for (const Session& s : sessions) {
@@ -2035,25 +2182,7 @@ namespace {
                 else { DamageEvent e; e.amount = 10.0f; Animals_HitEvent(i, e); if (Animals_FindNet(net) < 0) { fell = true; printf("host: creature: fell (bites on players %d)\n", animalBites); } else printf("host: creature: health %.0f\n", Animals_HealthOf(i)); }
             }
         }
-        if (!gAnimalDamageRemote) gAnimalDamageRemote = [](uint32_t session, const DamageEvent& e) -> RemoteHit {
-            auto rit = remotes.find(session);
-            if (rit == remotes.end()) return RemoteHit{};
-            Player& pl = rit->second.player;
-            const Vector3 pushBefore = pl.pendingPush;
-            const DamageResult dr = Combat_DamageFor(rit->second.survival, pl, e, &rit->second.skills, Host_ParryWidenFor(session)); // (#337; #3433: the remote's perks; #3685: latency-fair parry)
-            const Vector3 pushDelta = Vector3Subtract(pl.pendingPush, pushBefore); // (#3907) the shove this hit added
-            RemoteHit rh; rh.known = true; rh.parried = dr.parried; rh.dodged = dr.dodged; rh.blocked = dr.blocked; rh.dealt = dr.dealt;
-            if (rh.parried) Animals_StaggerNet(e.sourceId, PoiseTune::kParryStaggerTime); // (#3433) a parry staggers the creature, as the local path does
-            for (const SkillXpEvent& ev : Combat_DefendEvents(rit->second.survival, e, dr)) RemoteXp(session, ev.event.c_str(), ev.n); // (#3433) the hit pays the remote's defence XP
-            const uint32_t conn = ConnOf(session);
-            if (!conn || !pl.nearest) return rh;
-            MsgDamage m = Host_DamageMsgFeedback(e, dr, *pl.nearest, pushDelta);
-            m.body = pl.nearest->netId; m.local = pl.nearest->toLocalD(e.source);
-            m.status = rh.dealt > 0.0f ? Host_DamageStatusByte(e) : 0; // (#4021) a hit that dealt nothing brings no status
-            SendMsg(conn, m); // still ONE SendMsg of the full MsgDamage; never a second raw packet
-            ++animalBites;
-            return rh;
-        };
+        if (!gAnimalDamageRemote) gAnimalDamageRemote = RemoteStrike;
         if (!gAnimalMissRemote) gAnimalMissRemote = [](uint32_t session, uint64_t creature, const DVec3& source) { // (#3907) hitFx 4: a caption only
             auto rit = remotes.find(session);
             const uint32_t conn = ConnOf(session);
@@ -2096,11 +2225,21 @@ namespace {
         Remote& rm = rit->second;
         std::map<std::string, double> before;
         for (const auto& [item, n] : drops) before[item] = rm.inventory.amount(item);
+        for (const InvSlot& s : gear) if (!s.hasData()) before.emplace(s.id, rm.inventory.amount(s.id));
         std::string got;
         std::vector<InvSlot> spill; // (#5294) what did not fit, a thief's returned goods among it
         for (const auto& [item, n] : drops) {
-            if (const double left = rm.inventory.addAmount(item, n); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
-            got += TextFormat(" +%d %s", n, item.c_str());
+            const double take = rm.inventory.wanted(item, n); // (#5637) loot the player's rules leave is not created
+            if (take <= 0.0) continue;
+            if (const double left = rm.inventory.addAmount(item, take); left > 0.0) spill.push_back(InvSlot{ item, (int64_t)llround(left * 100.0) });
+            got += TextFormat(" +%g %s", take, item.c_str());
+        }
+        for (const InvSlot& s : gear) { // (#5637) a thief's returned plain goods: the player's own, so no pickup rule applies
+            if (s.hasData()) continue;
+            const double n = s.centi / 100.0;
+            const double left = rm.inventory.addAmount(s.id, n, s.heat, true, s.freshLeft);
+            if (left > 0.0) { InvSlot rest = s; rest.centi = (int64_t)llround(left * 100.0); spill.push_back(rest); }
+            got += TextFormat(" +%g %s", n, s.id.c_str());
         }
         for (const Session& s : sessions) if (s.id == session && s.online && s.conn) SendInventoryDeltas(s.conn, rm.inventory, before);
         // (#3352) Gear goes in after the deltas: the instance journal tells the client; adding earlier would double-count.
@@ -2111,7 +2250,7 @@ namespace {
             if (!b || !DropOverflowGear(b->name, at.local, who, s))
                 if (const uint32_t conn = ConnOf(session)) SendMsg(conn, MsgChat{ 0, "Your bag is full and the " + s.id + " could not be set down" });
         };
-        for (const InvSlot& s : gear) GiveGear(session, s);
+        for (const InvSlot& s : gear) if (s.hasData()) GiveGear(session, s);
         for (const InvSlot& s : spill) setDown(s);
         printf("host: session %u felled animal %llx:%s\n", session, (unsigned long long)netId, got.c_str());
         return true;
@@ -2365,6 +2504,15 @@ namespace {
         Send(conn, w);
     }
     template <class M> void SendMsg(uint32_t conn, const M& m) { NetWriter w; NetWrite(w, m); Send(conn, w); }
+    static MsgPickupRules PickupRulesMsg(const PickupFilter& f) { // (#5637)
+        MsgPickupRules m;
+        for (const auto& [item, n] : f.keepUpTo) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
+        return m;
+    }
+    static void SetPickupRules(PickupFilter& f, const MsgPickupRules& m) { // (#5637) a client's whole set; unknown items are dropped
+        f.clear();
+        for (const auto& [item, n] : m.rules) if (itemDB.find(item)) f.keep(item, (int)n);
+    }
     void SendArmourWorn(uint32_t conn, Remote& r) { // (#3345)
         MsgArmourWorn m;
         for (int i = 0; i < kNetArmourSlots; ++i) { m.item[i] = r.survival.worn.id[i]; m.data[i] = r.survival.worn.data[i]; }
@@ -2425,6 +2573,7 @@ namespace {
         if (wasJoined && offline) {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
+            ResolveHeldHits(SimTime(), session); // (#3685)
             SaveRecord(session); remotes.erase(session);
             for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
                 if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
@@ -2831,6 +2980,7 @@ namespace {
         if (!PlayerId_Valid(h.uuid)) { Refuse(conn, NetReject::Malformed, "no player id"); return; }
         if (NameClaimedByOther(h.name, h.uuid)) { Refuse(conn, NetReject::NameTaken, h.name + " belongs to another player on this server"); return; }
         for (Session& x : sessions) if (x.uuid == h.uuid) s = &x;
+        if (s && s->online && s->conn != conn && peers.count(s->conn) && !Net_IsConnected(s->conn)) Drop(s->conn, NetBye::Quit); // (#5822) its old connection is dead but the gone/silent sweep has not run yet: drop the stale session first, then join normally
         if (s && s->online) { Refuse(conn, NetReject::NameTaken, h.name + " is already playing"); return; }
         const int online = (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& x) { return x.online; });
         if (online >= maxPlayers) { Refuse(conn, NetReject::Full, TextFormat("%d players", maxPlayers)); return; }
@@ -2862,10 +3012,11 @@ namespace {
             Remote& rm = remotes[s->id];
             rm.inputs.clear(); rm.lastQueued = 0; rm.lastApplied = 0; rm.carried = 0; rm.budget = 0.0; rm.tick = SimTick();
             rm.farmHash = 0; // (#335) its fields again
-            rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); // (#3700) the new client has none of them
+            rm.gravesSeen.clear(); rm.caravanSeen.clear(); rm.walletSeen.clear(); rm.settlersSeen.clear(); // (#3700) the new client has none of them
             rm.lastBarterReq = rm.lastTradeReq = 0; // (#5643) and counts its requests from 1
         }
         SendArmourWorn(conn, remotes[s->id]); // (#3345) the record's worn armour replicates at join
+        SendMsg(conn, PickupRulesMsg(remotes[s->id].inventory.pickup)); // (#5637) and its pickup rules, so the client shows and edits them
         // Who is here (everyone, the newcomer included), and what the others hold.
         SendRoster();
         for (const auto& [c, other] : peers) if (other.joined && c != conn) SendMsg(c, MsgChat{ 0, s->name + " joined the game" }); // (#2359)
@@ -2914,6 +3065,7 @@ namespace {
         SendRiftChanges(world); // (#3859) the others are up to date first,
         SendRiftEnds(riftSent, true, conn); // then the whole set to the newcomer
         SendCaravanTo(conn, remotes[s->id], world, Caravan_StateMsg()); // (#3781, #3700) and the visiting caravan, if any
+        rockTugForce = true; // (#1279) the next tick sends the held rocks to everyone, the new player too
     }
 
     // ---- Terrain edits (#329) ----
@@ -3114,9 +3266,9 @@ namespace {
             for (const auto& [item, amt] : got.items) { before.emplace(item, rm.inventory.amount(item)); }
             if (got.gem) before.emplace(got.gem, rm.inventory.amount(got.gem));
             if (got.seed) before.emplace(got.seed, rm.inventory.amount(got.seed));
-            for (const auto& [item, amt] : got.items) rm.inventory.addFractional(item, amt);
-            if (got.gem) rm.inventory.add(got.gem, 1);
-            if (got.seed) rm.inventory.add(got.seed, 1);
+            for (const auto& [item, amt] : got.items) rm.inventory.pickUpFractional(item, amt); // (#5637) by the player's rules
+            if (got.gem) rm.inventory.pickUp(got.gem, 1);
+            if (got.seed) rm.inventory.pickUp(got.seed, 1);
             e.carve = true; e.softOnly = softOnly;
             out.flags = 1 | (softOnly ? 8 : 0);
             if (!rm.creative) { // (#920) Mining or Digging XP for the stroke, as a game run here counts it (#883); ground the
@@ -3985,6 +4137,12 @@ namespace {
                 SendMsg(m.conn, MsgRitualResult{ done, def ? def->id : std::string(), text, true });
                 return;
             }
+            case NetMsg::Recruit: { // (#5576) E at a waiting survivor
+                MsgRecruit q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                OnRecruit(*hostWorld, m.conn, it->second.session, q);
+                return;
+            }
             case NetMsg::Study: { // (#5327) a finished study with the magic sight
                 MsgStudy q;
                 if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
@@ -4154,6 +4312,13 @@ namespace {
                 if (!res.ok) { answer(false, res.reason, 0); return; }
                 SendChangedItems(m.conn, rm.inventory, before);
                 answer(true, "", res.qty);
+                return;
+            }
+            case NetMsg::PickupRules: { // (#5637) the player's pickup rules: applied to what they dig, fell and kill, saved in their record
+                MsgPickupRules q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
@@ -4771,6 +4936,7 @@ void Host_Update(Scene& world) {
     for (uint32_t c : silent) Drop(c, NetBye::TimedOut);
     GpuTimer_CpuMark("host: receive, handshakes"); // (#348)
     StepRemotes(world);
+    ResolveHeldHits(SimTime()); // (#3685) after the inputs: a press that just arrived counts
     FlushInstanceDeltas(); // (#1446) items with their own data that changed in a remote player's inventory, to that player
     StepSyncs(world);
     StepBakes(); // (#998)
@@ -4803,11 +4969,6 @@ void Host_Update(Scene& world) {
             }
         }
     }
-    for (auto& [session, r] : remotes) { // (#3668) a hit broke a worn piece (any hit path): its client's armour, for the HUD
-        if (!r.survival.armourBroke) continue;
-        r.survival.armourBroke = false;
-        if (const uint32_t conn = ConnOf(session)) SendArmourWorn(conn, r);
-    }
     SendVitals();         // (#337) and each player's survival numbers, to that player
     SendSkills();         // (#920) and their skills, when they changed
     SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
@@ -4818,8 +4979,10 @@ void Host_Update(Scene& world) {
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
     if (GetTime() >= nextRiftCheck) SendRiftChanges(world); // (#3859) a rift end built, repaired (by anyone) or gone
     SendCaravanChanges(world); // (#3781) and the caravan's visit or stock, if it changed
+    SendSettlers(world);       // (#5576) and the settlers near each player
     SendContraptions();        // (#3839) lifted bodies' progress
     SendWallets();        // (#5643) and each player's copper and the traders' purses, when they changed
+    SendRockTugs(world);  // (#1279)
     SendTeamStates(); // (#604) each player's team, once a second and when it changes
     StepGraves(world);         // (#804) deaths' drops, pickups, decay and the graves list to everyone
     StepTeamQuests(world); // (#338) team books: evaluate, pay, tell, send
@@ -4867,6 +5030,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    heldHits.clear(); testPingMs = -1; // (#3685)
     machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
     machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
     chestViewSent.clear(); claimInside.clear();
@@ -4876,6 +5040,7 @@ void Host_Stop() {
     gTreePlants.cleared = nullptr; treePlantsResync = false; // (#4325)
     treePlantChanges.clear();
     caravanSentRev = 0;
+    rockTugSent.clear(); rockTugForce = false;
     gNetRole = NetRole::Offline;
 }
 
@@ -4884,6 +5049,13 @@ int Host_Joins() { return joins; }
 int Host_Autosaves() { return autosaves; }
 int Host_OnlinePlayers() { return (int)std::count_if(sessions.begin(), sessions.end(), [](const Session& s) { return s.online; }); }
 int Host_Connections() { return (int)peers.size(); }
+void Host_SettlementSay(const Planetoid& body, const std::string& text) {
+    if (!Host_Listening()) return;
+    const Plot* plot = Settler_BasePlot(body);
+    const Claim* claim = plot ? Claims_At(body.name, plot->origin.toFloat()) : nullptr;
+    for (const auto& [conn, p] : peers)
+        if (p.joined && (!claim || TeamOfSession(p.session) == claim->team)) SendMsg(conn, MsgChat{ 0, text });
+}
 void Host_SetLocalClient(uint32_t conn) { localClients.insert(conn); }
 std::vector<NetMessage> Host_TakeLocalClientMessages(uint32_t conn) {
     std::vector<NetMessage> out;
@@ -5081,6 +5253,13 @@ bool Host_TestLook(uint32_t session, Vector3 forwardLocal) { // (#2767 tests) as
     if (Planetoid* b = it->second.player.nearest) it->second.player.forward = b->dirToWorld(it->second.forwardLocal);
     return true;
 }
+void Host_TestSetPing(int ms) { testPingMs = ms; }
+bool Host_TestParryPress(uint32_t session) { // (#3685 tests) a parry tap now, as Combat_BlockStepFor notes one
+    auto it = remotes.find(session);
+    if (it == remotes.end()) return false;
+    it->second.survival.parryStartedAt = SimTime(); it->second.survival.parryLanded = false;
+    return true;
+}
 bool Host_TestKill(uint32_t session) {
     auto it = remotes.find(session);
     if (it == remotes.end() || it->second.survival.dead) return false;
@@ -5189,7 +5368,7 @@ int Host_InstanceCount(uint32_t session, const std::string& item) {
 }
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
-    sessions.clear(); remotes.clear();
+    sessions.clear(); remotes.clear(); heldHits.clear();
     return true;
 }
 
@@ -5771,6 +5950,110 @@ TEST(HostDefence, RemoteParryPaysXp) {
     remotes.erase(id);
 }
 
+// (#3685) A held hit is judged when due, against the press that arrived meanwhile; a dead defender's is dropped.
+TEST(HostDefence, HeldHitWaitsForTheDefender) {
+    if (!Combat4_On()) return;
+    const uint32_t id = 78;
+    Remote& r = remotes[id];
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now);
+    EXPECT_EQ(heldHits.size(), 1u) << "not due";
+    r.survival.parryStartedAt = now + 0.05; // after the strike
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_EQ(r.survival.parries, 1);
+    const float health = r.survival.health;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    r.survival.dead = true;
+    ResolveHeldHits(now + 0.1);
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_FLOAT_EQ(r.survival.health, health);
+    r.survival.dead = false; r.survival.parryStartedAt = -1e9;
+    HoldRemoteHit(id, e, nullptr, now + 0.1);
+    ResolveHeldHits(now, id); // leaving: it lands at once
+    EXPECT_TRUE(heldHits.empty());
+    EXPECT_LT(r.survival.health, health);
+    remotes.erase(id);
+}
+
+// (#3685) A held hit takes a dodge or a block from the strike or from the judging time (Planner, board 16480).
+TEST(HostDefence, HeldHitKeepsEarlyDodgeAndBlock) {
+    if (!Combat4_On()) return;
+    enum class Def { None, Dodge, Block };
+    enum class When { Early, Late };
+    const uint32_t id = 79;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    // One strike at `rtt`; Early: the defence is up at the strike and over after it; Late: it starts after the strike.
+    struct Out { RemoteHit atStrike; float lost, spent; };
+    auto run = [&](int rtt, Def def, When when) {
+        remotes.erase(id);
+        Remote& r = remotes[id];
+        r.player.position = DVec3{ 0, 0, 0 }; r.player.up = Vector3{ 0, 1, 0 }; r.player.forward = Vector3{ 0, 0, 1 };
+        auto set = [&](bool on) {
+            if (def == Def::Dodge) r.survival.dodgeInvuln = on ? DefenseTune::kDodgeInvuln : 0.0f;
+            if (def == Def::Block) r.survival.blocking = on;
+        };
+        const float health = r.survival.health, stamina = r.survival.stamina;
+        Host_TestSetPing(rtt);
+        set(when == When::Early);
+        Out o; o.atStrike = RemoteStrike(id, e);
+        if (rtt > 0) {
+            EXPECT_EQ(heldHits.size(), 1u) << "held";
+            set(when == When::Late);
+            ResolveHeldHits(SimTime() + Combat_ParryHoldSec(rtt));
+        }
+        EXPECT_TRUE(heldHits.empty());
+        o.lost = health - r.survival.health; o.spent = stamina - r.survival.stamina;
+        return o;
+    };
+    for (int rtt : { 150, 200 }) {
+        const Out none = run(rtt, Def::None, When::Early);
+        EXPECT_GT(none.lost, 0.0f) << "neither: the full hit";
+        EXPECT_FLOAT_EQ(none.spent, 0.0f);
+        const Out atOnce = run(0, Def::Block, When::Early);
+        for (When when : { When::Early, When::Late }) {
+            EXPECT_FLOAT_EQ(run(rtt, Def::Dodge, when).lost, 0.0f) << "dodge, rtt " << rtt << " late " << (when == When::Late);
+            const Out block = run(rtt, Def::Block, when);
+            EXPECT_FLOAT_EQ(block.lost, atOnce.lost) << "block, rtt " << rtt << " late " << (when == When::Late);
+            EXPECT_FLOAT_EQ(block.spent, atOnce.spent) << "charged once";
+            EXPECT_LT(block.lost, none.lost);
+        }
+    }
+    // RTT 0: judged at the strike, nothing held; a defence raised after it does nothing.
+    const Out early = run(0, Def::Dodge, When::Early), late = run(0, Def::Dodge, When::Late);
+    EXPECT_TRUE(early.atStrike.known); EXPECT_TRUE(early.atStrike.dodged);
+    EXPECT_TRUE(late.atStrike.known); EXPECT_FALSE(late.atStrike.dodged);
+    EXPECT_TRUE(run(0, Def::Block, When::Early).atStrike.blocked);
+    EXPECT_FALSE(run(0, Def::Block, When::Late).atStrike.blocked);
+    Host_TestSetPing(-1);
+    remotes.erase(id);
+}
+
+// (#3685) Held hits: parry, then dodge, then block; blocking and facing come from one moment.
+TEST(HostDefence, HeldHitOrderAndOneMoment) {
+    if (!Combat4_On()) return;
+    SurvivalState sv; Player p;
+    p.position = DVec3{ 0, 0, 0 }; p.up = Vector3{ 0, 1, 0 }; p.forward = Vector3{ 0, 0, 1 };
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    StrikeDefence both; both.dodging = true; both.guarding = true; both.shieldStops = 0.75f;
+    sv.parryStartedAt = now - 0.05;
+    const DamageResult parried = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(parried.parried); EXPECT_FALSE(parried.dodged); EXPECT_FALSE(parried.blocked);
+    sv.parryStartedAt = -1e9; sv.parryLanded = false;
+    const DamageResult dodged = Combat_DamageFor(sv, p, e, nullptr, now, &both);
+    EXPECT_TRUE(dodged.dodged); EXPECT_FALSE(dodged.blocked);
+    EXPECT_FLOAT_EQ(sv.stamina, 100.0f) << "a dodged hit charges no block";
+    // At the strike: blocking, facing away. At judging: facing it, block down.
+    sv.blocking = true; p.forward = Vector3{ 0, 0, -1 };
+    const StrikeDefence away = Combat_DefenceNow(sv, p, e);
+    EXPECT_FALSE(away.guarding);
+    sv.blocking = false; p.forward = Vector3{ 0, 0, 1 };
+    EXPECT_FALSE(Combat_DamageFor(sv, p, e, nullptr, now, &away).blocked);
+}
+
 TEST(HostStatus, TheHitByteCarriesTheStatusTheHitBrings) {
     DamageEvent heat; heat.type = DamageType::Heat;
     EXPECT_EQ((int)Host_DamageStatusByte(heat), (int)StatusKind::Burn);
@@ -5809,13 +6092,58 @@ TEST(HostStatus, RemoteStatusDamageLandsUnlessInvulnerable) {
     remotes.erase(id);
 }
 
-TEST(HostDefence, ParryWidenIsZeroWithoutAKnownPing) {
-    // (#3685) No session: no connection, no widening.
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(0xF3685u), 0.0f) << "no such session";
+TEST(HostStatus, RemoteStatusSpeedFollowsChillAndReturnsToOne) {
+    const uint32_t id = 0xF4023;
+    Remote& r = remotes[id];
+    r.survival.status.chill = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 0.7f);
+    Host_StepRemoteStatus(r, 1.5f); // chill expires
+    EXPECT_FLOAT_EQ(r.survival.status.chill, 0.0f);
+    EXPECT_FLOAT_EQ(r.player.statusSpeed, 1.0f);
+    remotes.erase(id);
+}
+
+TEST(HostStatus, RemoteStatusBurnAndBleedDamageLand) {
+    const uint32_t id = 0xF4024;
+    Remote& r = remotes[id];
+    r.survival.health = 100.0f;
+    r.survival.status.burn = 2.0f;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - StatusTune::kBurnDps, 1e-4f);
+    EXPECT_STREQ(r.survival.lastHarm, "burn");
+    r.survival.status.bleed = 2.0f;
+    r.survival.status.bleedStacks = 1;
+    Host_StepRemoteStatus(r, 1.0f);
+    EXPECT_NEAR(r.survival.health, 100.0f - 2.0f * StatusTune::kBurnDps - StatusTune::kBleedDps, 1e-4f); // burn still active on second step
+    EXPECT_STREQ(r.survival.lastHarm, "bleed");
+    remotes.erase(id);
+}
+
+TEST(HostDefence, ParryHoldIsZeroWithoutAKnownPing) {
+    // (#3685) No session: no connection, no hold.
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(0xF3685u), 0.0f) << "no such session";
     // A session with a connection but no transport (unit tests never init GameNetworkingSockets): ping unknown, 0.
     const uint32_t id = 0xF3686u; Session s; s.id = id; s.online = true; s.conn = 999u; sessions.push_back(s);
-    EXPECT_FLOAT_EQ(Host_ParryWidenFor(id), 0.0f) << "connection, unknown ping";
+    EXPECT_FLOAT_EQ(Host_ParryHoldFor(id), 0.0f) << "connection, unknown ping";
     sessions.pop_back();
+}
+
+// (#5637) A joined player's rules, as their message sets them, on kill loot: stone left, ore kept up to 2.
+TEST(HostLoot, AJoinedKillersPickupRulesApply) {
+    const uint32_t id = 0xF5637;
+    Session s; s.id = id; s.name = "unit-bob"; sessions.push_back(s);
+    Remote& r = remotes[id];
+    SetPickupRules(r.inventory.pickup, MsgPickupRules{ { { "stone", 0 }, { "iron_ore", 2 }, { "no_such_item", 0 } } });
+    EXPECT_EQ(r.inventory.pickup.keepUpTo.size(), 2u);
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 }, { "oak_log", 3 } }, {});
+    CreditKill(id, 1, { { "stone", 3 }, { "iron_ore", 3 } }, {});
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 0.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("iron_ore"), 2.0);
+    EXPECT_DOUBLE_EQ(r.inventory.amount("oak_log"), 3.0);
+    CreditKill(id, 1, {}, { InvSlot{ "stone", 300 } }); // a thief's returned goods come back whatever the rules say
+    EXPECT_DOUBLE_EQ(r.inventory.amount("stone"), 3.0);
+    remotes.erase(id); sessions.pop_back();
 }
 
 // (#3474) A joined player's kill credit: the drops go into the bag the server keeps for them.

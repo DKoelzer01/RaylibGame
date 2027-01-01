@@ -34,7 +34,7 @@ node rifles           | Rifles and repeaters        | tier 4 | branch combat   |
 node dynamite         | Dynamite (~5 m)             | tier 4 | branch mining   | units 30 | time 15 | packs steam_pack lv_pack | needs blasting_powder | unlocks recipe:dynamite
 node filters | Filters and splitters | tier 4 | branch logistics | units 30 | time 15 | packs steam_pack lv_pack | needs chutes | unlocks machine:splitter recipe:tube
 node overclocking_1   | Overclocking I              | tier 4 | branch efficiency | units 40 | time 15 | packs steam_pack lv_pack | needs basic_circuits | unlocks recipe:overclocker
-node mana_dynamo      | Mana dynamo and scholar's ward | tier 4 | branch magic | units 30 | time 15 | packs steam_pack lv_pack | needs resonance_tuning | unlocks machine:mana_dynamo | tome insight
+node mana_dynamo      | Mana dynamo and scholar's ward | tier 4 | branch magic | units 30 | time 15 | packs steam_pack lv_pack | needs resonance_tuning lv_power | unlocks machine:mana_dynamo | tome insight
 
 # --- Tier 5: MV (MV packs) ---
 node sulfuric_acid    | Sulfuric acid               | tier 5 | core            | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs electric_furnace | unlocks recipe:sulfuric_acid
@@ -46,8 +46,8 @@ node mv_power         | MV transformer and batteries| tier 5 | core            |
 node energy_shield    | Energy shield module        | tier 5 | branch combat   | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs steel_armour | unlocks recipe:shield_module
 node tnt_charge       | TNT quarry charge and detonator | tier 5 | branch mining | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs dynamite | unlocks recipe:tnt_charge recipe:detonator
 node drones           | Drones                      | tier 5 | branch logistics | units 50 | time 20 | packs steam_pack lv_pack mv_pack | needs filters | unlocks machine:drone_port
-node alchemy          | Alchemy and insight runes   | tier 5 | branch magic    | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs mana_dynamo | unlocks machine:mana_mixer machine:infusion_coil
-node transmutation_chamber | Transmutation chambers (LV and MV) | tier 5 | branch magic | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs alchemy | unlocks machine:transmutation_chamber_lv machine:transmutation_chamber_mv
+node alchemy          | Alchemy and insight runes   | tier 5 | branch magic    | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs mana_dynamo mv_power | unlocks machine:mana_mixer machine:infusion_coil
+node transmutation_chamber | Transmutation chambers (LV and MV) | tier 5 | branch magic | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs alchemy mv_power | unlocks machine:transmutation_chamber_lv machine:transmutation_chamber_mv
 node lab_speed_1      | Lab speed I (a faster lab)  | tier 5 | branch efficiency | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs overclocking_1 | unlocks machine:mv_lab
 node steam_turbine    | Steam turbine               | tier 5 | branch efficiency | units 40 | time 20 | packs steam_pack lv_pack mv_pack | needs mv_power | unlocks machine:steam_turbine machine:alternator recipe:steel_shaft recipe:steel_cogwheel recipe:steel_large_cogwheel recipe:steel_gearbox
 

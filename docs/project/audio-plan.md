@@ -22,17 +22,21 @@ One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO
 - Voice chat reversed into scope 2026-12-08 (#3134 voice chat): proximity voice between players, talking to NPCs by voice (#3135 talk to NPCs), TTS and speech-to-text on the in-engine model runtime (#3104 model runtime). No GPL engines: Piper ruled out (#3085 NPC voices).
 - No text pop-ups narrating events (#4024 remove event toasts; ruling 2026-12-12): creature and combat events read by seeing them, hearing them and Subtitles captions.
 - Every important sound gets a matching visual cue (#1017 accessibility baseline).
-- `RAYLIBGAME_AUDIO_V2` becomes the default once E1-E3 (audit, machine cues, captions) have merged and a capture sounds right (user, 2026-12-11, #1003 comment); otherwise the v2 default is the user's call.
+- `RAYLIBGAME_AUDIO_V2` becomes the default once E1-E3 have merged and a capture sounds right (user, 2026-12-11, #1003 comment); otherwise the v2 default is the user's call. The merge requirement (which PRs count is derived, no source lists them):
+  - E1: procedural-sound registry audit (PR #3864) - merged.
+  - E2: machine cues - merged (PRs #4211 machine hum by work rate, #3950 stall and unpowered reasons on joined clients, #4305 work rate on joined clients).
+  - E3: captions, the #4024 remainder (PRs #4073, #4081, #4098, then #5292). #5292 brings the audio event captions; #4024 stays open with a remainder (tool-broke toasts, caption scenarios). Whether that remainder gates the v2 default is an open question to the Planner (board 16729).
+- The sound half of that ruling: the user accepted the eight listening clips as synth for now (2026-12-31). Planner's reading (board 16410): the listening verdict no longer holds the flip, and the new falls and river sounds are judged in a playtest and do not hold it. Recorded effects (#6722) come after the flip.
 
 ## What is open (issues labelled audio)
 
 - #1020 (Steam Audio occlusion, reverb, HRTF + adaptive music) - Tracking, P2; integration on staging; what closes it is not stated.
 - #3206 (generated-PCM source in the mixer, positional, for TTS and voice chat) - Ready, P1; no call plays generated PCM today; the pieces voice builds on.
-- #4024 (remove creature and combat event toasts; caption only through Subtitles) - open, bug; slices merged (PRs #4073, #4081, #4098); the creature-event toasts in `src/space/animals.cpp` now read by caption; what is left (scenarios per event family, the issue's other files) is not checked here.
+- #4024 (remove creature and combat event toasts; caption only through Subtitles) - open, bug; slices merged (PRs #4073, #4081, #4098); #5292 (audio event captions) is open with the remainder (tool-broke toasts, caption scenarios); the creature-event toasts in `src/space/animals.cpp` now read by caption; meteor, landing, overheat, shade and fishing events also read by caption; scenarios per event family are not written.
 - #3134 (proximity voice chat: positional, Opus codec, mute and block tools) - Backlog, L; in scope since 2026-12-08; engine fit (bus, positional voices, network messages) not designed.
 - #3085 (NPC voices by local TTS, spoken commands by STT, optional) - Backlog; Piper ruled out (no GPL engines); runs on the model runtime (#3104 model runtime).
 - #1987 (biome variants 11: variant names in the UI and ambience overrides) - Backlog, P2; audio part: per-variant `ambience.txt` / `music.txt` overrides.
-- #1355 (replicate machine stall cues to multiplayer clients) - Backlog, P3; joined clients hear no stalls today.
+- #1355 (replicate machine stall cues to multiplayer clients) - open; done on staging by PR #3950 (stall reasons) and PR #4305 (work rates).
 - #1319 (a smaller Steam Audio build without Embree and IPP) - Backlog, P3, optional; the official DLL works as is.
 
 ## Done since the first draft
@@ -42,17 +46,15 @@ One API, `src/engine/audio.h`, two engines. v2 is the default; `RAYLIBGAME_AUDIO
 
 ## Proposed order
 
-1. #4024 (remove event toasts): finish the remainder; captions replace narration; part of the E1-E3 set gating the v2 default.
-2. The E1-E3 audit (machine cues, captions; #1003 audio plan) and a playtest capture; then the v2 default ruling.
+1. #4024 (remove event toasts): finish the remainder; captions replace narration; #5292 brings the audio event captions. Whether the remainder gates the v2 default is an open question to the Planner (board 16729).
+2. After E3 (#5292 captions) and that answer: the v2 default; then recorded effects (#6722).
 3. #3206 (generated-PCM source): prerequisite for everything voice.
 4. #3134 (voice chat): design bus, positional voices and network messages; then build with mute and block tools.
 5. #3085 (NPC voices, spoken commands) after #3206 (generated-PCM source) and the model-runtime work.
 6. #1020 (Steam Audio evaluation): state what closes it; #1319 (smaller phonon build) only if DLL size matters.
-7. #1355 (stall cue replication): multiplayer audio parity.
-8. #1987 (biome variant ambience overrides) when the biome variants land.
+7. #1987 (biome variant ambience overrides) when the biome variants land.
 
 ## Open questions
 
 - What does #1020 (Steam Audio and adaptive music) still need before it closes? Its sources do not say.
-- Which issues or PRs are E1-E3 (audit, machine cues, captions) from the 2026-12-11 #1003 comment? No numbers found in the repo or an issue search.
 - design/audio.md (audio design) keeps a build-status table dated 2026-12-08; this file is the status and roadmap going forward; keep them in step.

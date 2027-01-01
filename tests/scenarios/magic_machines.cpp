@@ -10,7 +10,10 @@
 #include "plots.h"
 #include "terraintool.h"
 #include "world.h"
+#include <fstream>
 #include <raymath.h>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -130,5 +133,102 @@ SCENARIO("magic/machines") {
             return true;
         }
         return false;
+    });
+}
+
+// magic/machines-routes: regression guard for the magic-only recipes and their research/tome routes. Data only:
+// the recipes already avoid tech parts and the gates already exist, so this fails only if a data edit breaks them.
+SCENARIO("magic/machines-routes") {
+    s.tags = { "magic", "machines" };
+    s.needsWorld = false;
+    s.step("magic-only recipes and research routes", 10.0, [](ScenarioCtx& c) {
+        // The file's lines, '\r' stripped, blank and '#' comment lines skipped (as in recipes_research_unlocks_resolve.cpp).
+        const auto Lines = [](const char* path) {
+            std::vector<std::string> out;
+            std::ifstream f(path);
+            std::string l;
+            while (std::getline(f, l)) {
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                const std::size_t s = l.find_first_not_of(" \t");
+                if (s != std::string::npos && l[s] != '#') out.push_back(l);
+            }
+            return out;
+        };
+        const auto Tokens = [](const std::string& l) {
+            std::istringstream ws(l);
+            std::vector<std::string> out;
+            std::string tok;
+            while (ws >> tok) out.push_back(tok);
+            return out;
+        };
+        // Part 1: magic-only machines must be hand-craftable without tech parts.
+        const std::set<std::string> tech = { "basic_circuit", "lv_hull", "mv_hull", "lv_motor", "mv_motor", "mv_pump" };
+        for (const char* output : { "mana_siphon", "essence_tank", "cauldron", "transmutation_circle" }) {
+            int count = 0;
+            std::set<std::string> bad;
+            for (const std::string& l : Lines("resources/data/magic_items.txt")) {
+                if (l.find('=') == std::string::npos) continue; // item definitions use '|', recipes use '='
+                const std::vector<std::string> toks = Tokens(l);
+                if (toks.empty() || toks[0] != output) continue;
+                ++count;
+                std::string rest = l.substr(l.find('=') + 1);
+                for (char& ch : rest) if (ch == ',') ch = ' '; // ingredient tokens are the ones before each count
+                std::istringstream ws(rest);
+                std::string tok;
+                bool ingredient = true;
+                while (ws >> tok) {
+                    if (ingredient && tech.count(tok)) bad.insert(tok);
+                    ingredient = !ingredient;
+                }
+            }
+            c.check(std::string(output) + " has exactly one recipe", count == 1, std::to_string(count) + " recipe lines");
+            for (const std::string& part : tech)
+                c.check(std::string(output) + " recipe does not use tech part " + part, !bad.count(part), part);
+        }
+        // Part 2: research nodes and the tome page gate the magic machines.
+        struct Node { std::set<std::string> needs, unlocks; };
+        std::vector<std::pair<std::string, Node>> nodes;
+        for (const std::string& l : Lines("resources/data/research.txt")) {
+            const std::vector<std::string> toks = Tokens(l);
+            if (toks.size() < 2 || toks[0] != "node") continue;
+            Node n;
+            for (std::size_t i = 2; i < toks.size(); ++i) {
+                if (toks[i] == "needs") {
+                    for (++i; i < toks.size() && toks[i] != "unlocks" && toks[i] != "tome" && toks[i] != "|"; ++i) n.needs.insert(toks[i]);
+                    --i;
+                } else if (toks[i] == "unlocks") {
+                    for (++i; i < toks.size() && toks[i] != "tome" && toks[i] != "|"; ++i) n.unlocks.insert(toks[i]);
+                    --i;
+                }
+            }
+            nodes.emplace_back(toks[1], n);
+        }
+        const auto FindNode = [&nodes](const char* name) -> const Node* {
+            for (const auto& [id, n] : nodes) if (id == name) return &n;
+            return nullptr;
+        };
+        const auto Gate = [&c, &FindNode](const char* node, const char* need, const char* unlock) {
+            const Node* n = FindNode(node);
+            c.check(std::string("node ") + node + " needs " + need, n != nullptr && n->needs.count(need) != 0, node);
+            if (unlock) c.check(std::string("node ") + node + " unlocks " + unlock, n != nullptr && n->unlocks.count(unlock) != 0, node);
+        };
+        Gate("mana_dynamo", "resonance_tuning", "machine:mana_dynamo");
+        Gate("mana_dynamo", "lv_power", nullptr);
+        Gate("alchemy", "mana_dynamo", "machine:mana_mixer");
+        Gate("alchemy", "mv_power", "machine:infusion_coil");
+        Gate("transmutation_chamber", "alchemy", "machine:transmutation_chamber_lv");
+        Gate("transmutation_chamber", "mv_power", "machine:transmutation_chamber_mv");
+        bool distilleryResearch = false, distilleryUnlock = false;
+        for (const std::string& l : Lines("resources/data/tome.txt")) {
+            const std::vector<std::string> toks = Tokens(l);
+            if (toks.size() < 2 || toks[0] != "page" || toks[1] != "distillery") continue;
+            for (std::size_t i = 0; i < toks.size(); ++i) {
+                if (toks[i] == "research" && i + 1 < toks.size() && toks[i + 1] == "lv_power") distilleryResearch = true;
+                if (toks[i] == "machine:distillery") distilleryUnlock = true;
+            }
+        }
+        c.check("page distillery has research lv_power", distilleryResearch, "distillery");
+        c.check("page distillery unlocks machine:distillery", distilleryUnlock, "distillery");
+        return true;
     });
 }
