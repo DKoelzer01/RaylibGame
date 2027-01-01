@@ -1828,11 +1828,11 @@ int main(int argc, char** argv)
     itemDB.loadExtra("resources/data/machine_tier_recipes.txt"); // (#1427 L7b) and their recipes, one per tier
     if (Magic_Enabled()) itemDB.loadExtra("resources/data/magic_items.txt"); // (#1250) magic's items load with magic on (the default, #3792); RAYLIBGAME_MAGIC=0 leaves them out
     Research_Load(); // (#1030) the research nodes (validated: problems are printed)
+    if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes), before Ritual_Load: essence reagents validate against Aspects_Find
     if (Magic_Enabled()) Ritual_Load(); // (#1259) the circle rituals (rituals.txt), before milestone validation checks rite ids
     ResearchGate_LoadMilestones(); // (#1271) the tier milestones (tiers.txt); the gate stays off until the ladder's step L6
     ResearchGate_InstallTierGate(); // (#1271 L6b-2)
     ResearchGate_InstallDisassembly(); // (#1427 L7c)
-    if (Magic_Enabled()) Tome_Load(); // (#1251) aspects and tome pages (validated against the research nodes)
     if (Magic_Enabled()) Alchemy_Install(); // (#1254) essences, phials and potions as items, the distillery and cauldron recipes (before the factory loads its tables)
     for (int i = 1; i < argc; ++i) if (std::string(argv[i]) == "--test-team-quests") { CloseWindow(); return TeamQuests_SelfTest() ? 0 : 1; } // (#338) no world needed
     Fluid::LoadKinds("resources/data/fluids.txt"); // water, crude oil, ... (fluid.h)
