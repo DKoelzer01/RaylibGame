@@ -64,6 +64,7 @@ const char* MachineStatusName(MachineStatus s) {
         case MachineStatus::NoDeposit: return "no deposit in reach";
         case MachineStatus::Depleted: return "depleted";
         case MachineStatus::TooClose: return "too close to another drill";
+        case MachineStatus::NoAnchor: return "no anchor in reach";
     }
     return "?";
 }
@@ -427,6 +428,7 @@ struct Machine {
     int fuelEU = 0;                         // generator: EU per tick of the current fuel
     int lockEU = 0, lockCap = 0, lockVolts = 0; // (#2072) a sealed ruin cache's power opener: EU to open, EU a tick at most, min volts
     int tier = 0;                           // (#1427 L7a) its voltage tier (machine_tiers.txt: 0 LV, 1 MV ...; -1 under LV), from its part
+    int material = 0;                       // (#3794) its frame material (Part::material), from machineStep
     int variant = -1;                       // item id: a miner only makes the ore of the deposit under it
     int alt = -1;                           // (#2072) the alternate recipe chosen for it (altIds index), tried before the base ones
     // (#2071) A drill (deposits.txt): the deposit it works (Deposits_Id, 0: none in reach), the units granted from its pool
@@ -522,6 +524,35 @@ static Power PowerOf(const Machine& m) { return m.hatch == kHatchEnergy ? Power:
 // EU a tick its job (a recipe, or a disassembly: #1427 L7c) asks for; -1 with no job
 static int JobEu(const Machine& m);
 
+// (#3794) Grid-mana cost per completed job, from glyph_works.txt (machine, tier name, material, cost):
+// the row for this machine and material, else its first row, else 100. Parsed once.
+int GlyphCrusherManaCost(const Machine& m) {
+    static const std::pair<std::map<std::pair<std::string, int>, int>, std::map<std::string, int>> rows = [] {
+        std::map<std::pair<std::string, int>, int> byMaterial;
+        std::map<std::string, int> first; // file order, so only the first row per machine is kept
+        std::ifstream f("resources/data/glyph_works.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::vector<std::string> cols;
+            std::stringstream ss(line);
+            std::string c;
+            while (std::getline(ss, c, '|')) {
+                const size_t a = c.find_first_not_of(" \t"), b = c.find_last_not_of(" \t\r");
+                cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1));
+            }
+            if (cols.size() < 4) continue;
+            byMaterial[{ cols[0], atoi(cols[2].c_str()) }] = atoi(cols[3].c_str());
+            first.emplace(cols[0], atoi(cols[3].c_str()));
+        }
+        return std::make_pair(std::move(byMaterial), std::move(first));
+    }();
+    const std::string name = PartMachineName(m.type) ? PartMachineName(m.type) : "";
+    if (auto it = rows.first.find({ name, m.material }); it != rows.first.end()) return it->second;
+    if (auto it = rows.second.find(name); it != rows.second.end()) return it->second;
+    return 100;
+}
+
 struct Net {
     std::vector<int> machines; int credit = 0, rr = 0, voltage = kTierLV;
     bool asleep = false; // (#1214) its last pass moved nothing and none of its machines changed since
@@ -599,6 +630,7 @@ struct PlotSim {
     std::vector<SteamUser> steamUsers;
     uint64_t body = 0;
     uint32_t plot = 0, version = 0;
+    uint32_t leyMana = 0, leyAnchors = 0;   // (#3794) host-fed ley grid state (unsaved): mana stock and anchor count
     bool nearPlayer = true;
     std::vector<Machine> machines;
     // (#4876 step 1) Derived region index: rebuilt in ApplyLayout, read-only otherwise.
@@ -1898,6 +1930,7 @@ void ApplyLayout(const LayoutMsg& L) {
         m.tier = i < L.machineTier.size() ? L.machineTier[i] : MachineTiers_PartTier(type, 0, Def(type).volts); // (#1427 L7a)
         m.hatch = i < L.machineHatch.size() ? L.machineHatch[i] : kHatchNone; // (#1429 PR 4)
         m.anvilTier = 1 + (type == PartType::Anvil && i < L.machineStep.size() ? std::min<int>(L.machineStep[i], 2) : 0); // (#5043) the caps for steel and tungsten steel are GUESS values (Forge_AnvilCap)
+        m.material = i < L.machineStep.size() ? L.machineStep[i] : 0; // (#3794) frame material, for glyph works' mana cost
         if (type == PartType::RuinCache) { // (#2072) its variant is its power opener's id (Sync sends only those)
             const CacheOpener* o = i < L.machineVariant.size() ? CacheOpener_Find(L.machineVariant[i]) : nullptr;
             m.variant = -1;
@@ -3057,6 +3090,9 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
         // (#1214) asleep (nothing could start, nothing changed since): the same answer as a search, without one
         if (m.dirty) m.asleep = false;
         if (m.asleep && sleepOn) { m.status = m.drill ? DrillBlocked(ps.body, m) : MachineStatus::Idle; continue; } // (#2071: why a drill waits)
+        if (m.type == PartType::GlyphCrusher) { // (#3794) no anchor, or stock cannot cover the job's cost: no work at all
+            if (ps.leyAnchors == 0 || ps.leyMana < (uint32_t)GlyphCrusherManaCost(m)) { m.status = MachineStatus::NoAnchor; continue; }
+        }
         // Inputs are only checked when a craft starts and taken when it finishes (#193): take an input out
         // meanwhile and the craft is cancelled, its progress lost. Fuel has its own slot (#194).
         auto inputsHere = [&](const Recipe& r) {
@@ -3171,6 +3207,11 @@ void TickPlot(PlotSim& ps, int dt, long long& made, int& active) {
                 if (gradeExtra > 0 && AddItems(trial, kSlots, r.out[0].item, gradeExtra) > 0) fits = false;
             }
             if (!fits) { m.status = MachineStatus::OutputFull; continue; }
+            if (m.type == PartType::GlyphCrusher) { // (#3794) pay the job's grid mana once its outputs fit
+                const int cost = GlyphCrusherManaCost(m);
+                if (ps.leyAnchors == 0 || ps.leyMana < (uint32_t)cost) { m.status = MachineStatus::NoAnchor; continue; }
+                ps.leyMana -= (uint32_t)cost;
+            }
             if (m.drill) {
                 m.depBudget = std::max(0, m.depBudget - 1); m.gradeCarry = gradeCarry;
                 if (gradeExtra > 0) { made += gradeExtra; ps.stats.items[r.out[0].item].made.add(gradeExtra); if (ps.completed.size() < 4096) ps.completed.emplace_back(r.out[0].item, gradeExtra); }
@@ -4762,7 +4803,7 @@ void Factory::Sync(Scene& world) {
                         if (part.type == PartType::ManaSiphon) variant = "jar_none"; // (#1252) idle until the game finds the ley node it stands on
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
-                        if (part.type == PartType::Anvil) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043)
+                        if (part.type == PartType::Anvil || part.type == PartType::GlyphCrusher) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043, #3794)
                     } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
                         const CacheOpener* o = CacheOpenerOf(part);
                         if (o && o->kind == OpenerKind::Power) {
@@ -5129,6 +5170,13 @@ void Factory::SetLockedOutputs(const std::vector<std::string>& outputs) { // (#1
 void Factory::SetMode(uint64_t body, uint32_t plot, int part, int mode) { // (#1271 L6c)
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 14, body, plot, part, -1, mode });
+}
+void Factory::SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors) { // (#3794) host-fed; wakes glyph crushers
+    std::lock_guard<std::mutex> lock(simMutex);
+    PlotSim* p = FindPlot(body, plot);
+    if (!p) return;
+    p->leyMana = stock; p->leyAnchors = anchors;
+    for (Machine& m : p->machines) if (m.type == PartType::GlyphCrusher) { m.dirty = true; m.asleep = false; }
 }
 void Factory::SetPick(uint64_t body, uint32_t plot, int part, const std::string& item) { // (#1271 L6c)
     std::lock_guard<std::mutex> q(queueMutex);
@@ -10018,6 +10066,42 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
     recipesOf[(int)r.machine].pop_back();
     for (int item : wanted) wants[item] = 0;
     plots.clear(); plotIndexDirty = true; pendingStates.clear();
+}
+// (#3794) A glyph crusher needs an anchor and enough grid mana; it pays per completed job, never per tick.
+TEST(Factory, GlyphCrusherNeedsAnchorAndMana) {
+    LoadRecipes();
+    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); plotIndexDirty = true;
+    const size_t nRecipes = tables.recipes.size();
+    decltype(tables.recipes)::value_type r; r.machine = PartType::GlyphCrusher; r.ticks = 20; r.eu = 1;
+    r.in = { Stack{ tables.item("iron_ore"), 2 } };
+    r.out = { Stack{ tables.item("iron_crushed"), 3 } };
+    r.tier = MachineTiers_Tiered(r.machine) ? MachineTiers_First(r.machine) : MachineTiers_ForVolts(Def(r.machine).volts);
+    tables.recipes.push_back(r);
+    recipesOf[(int)r.machine].push_back((int)nRecipes);
+    std::vector<uint8_t>& wants = wantsOf[(int)r.machine];
+    std::vector<int> wanted;
+    for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
+    ApplyLayout(OracleLayout(7, { { PartType::GlyphCrusher, 0, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    Machine& m = ps->machines[ps->byPart.at(0)];
+    int b = 0; InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(m.status, MachineStatus::NoAnchor);
+    EXPECT_EQ(m.progress, 0);
+    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 0);
+    Factory::SetLeyGrid(9, 7, 100, 1);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 3);
+    EXPECT_EQ(ps->leyMana, 0u);
+    InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    for (int t = 0; t < 30; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(m.status, MachineStatus::NoAnchor);
+    tables.recipes.resize(nRecipes);
+    recipesOf[(int)r.machine].pop_back();
+    for (int item : wanted) wants[item] = 0;
+    plots.clear(); plotIndexDirty = true;
 }
 // (#3897) The summary places a composed output one copy a slot with its record, the maker's own slots first, the chests the overflow.
 TEST(Factory, ASummarySimMakesComposedOutputsWithRecords) {
