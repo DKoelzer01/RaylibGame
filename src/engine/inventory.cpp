@@ -1168,6 +1168,19 @@ TEST(ItemDBPartCost, DecorPiecesStayResource) {
     }
 }
 
+TEST(ItemDBPartCost, StoragePartsHaveOwnBlockItems) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const std::pair<PartType, const char*> rows[] = {
+        { PartType::StorageController, "storage_controller" }, { PartType::StorageDrive, "storage_drive" },
+        { PartType::StorageInterface, "storage_interface" }, { PartType::StorageTerminal, "storage_terminal" } };
+    for (const auto& r : rows) {
+        ASSERT_STREQ(PartCostItem(r.first), r.second) << "each storage part costs its own item (#3815)";
+        ASSERT_NE(db.find(r.second), nullptr) << r.second;
+        EXPECT_EQ(db.find(r.second)->kind, ItemKind::Block) << r.second << " is a placeable block";
+    }
+}
+
 TEST(ItemDBData, NoItemIdIsDefinedTwice) { // (#5354) two `piston` lines: the later one silently replaced the first
     std::set<std::string> ids;
     for (const char* path : { "resources/data/items.txt", "resources/data/magic_items.txt" }) {
