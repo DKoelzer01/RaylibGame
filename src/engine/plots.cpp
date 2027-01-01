@@ -5407,8 +5407,8 @@ TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
     ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
     plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
     EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending, not built synchronously
-    for (int i = 0; i < 50 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) { // drain until the worker result lands
-        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+    for (int i = 0; i < 2000 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) { // zero budget every call: the result must still land
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
         std::this_thread::yield();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
