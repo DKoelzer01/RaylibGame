@@ -341,7 +341,18 @@ void FlushTubeTranslucent(Matrix model, Vector3 camPlot, TubeTranslucent pending
 // A tube run (#1695): its size-square segments as boxes, each skipped when its centre is out of draw range. Near
 // boxes are collected in pending for the plot's single translucent submit, so the items inside stay visible; far
 // ones, or a disabled queue, stay opaque.
-struct TubeGeomCache { std::vector<CInt3> points; int size = 0; std::vector<TubeBox> boxes; std::vector<TubeFrameBox> frames; };
+constexpr float kShellInset = 0.02f; // slots: translucent shell inset off the frame bars' planes (#5387)
+
+// Inset a TubeBox's two cross-section faces by kShellInset; the axis faces stay, so consecutive segments
+// (including the corner extension over a joint point) still meet with no gap.
+std::pair<Vector3, Vector3> InsetShellBox(const TubeBox& t, int axis) {
+    Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
+    Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
+    for (int k = 0; k < 3; ++k) if (k != axis) { At(lo, k) += kShellInset; At(hi, k) -= kShellInset; }
+    return { lo, hi };
+}
+
+struct TubeGeomCache { std::vector<CInt3> points; int size = 0; std::vector<TubeBox> boxes; std::vector<TubeFrameBox> frames; std::vector<std::pair<Vector3, Vector3>> shell; };
 
 void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 camera, TubeTranslucent& pending) {
     static std::unordered_map<const ConduitRun*, TubeGeomCache> cache; // main thread only; validated by points+size
@@ -349,8 +360,18 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
     if (cached.points != run.points || cached.size != run.size) {
         cached.points = run.points; cached.size = run.size;
         cached.boxes = TubeBoxes(run); cached.frames = TubeFrameBoxes(run);
+        cached.shell.clear(); // parallel to cached.boxes: same segment walk, same diffs != 1 skip
+        size_t bi = 0;
+        for (size_t i = 0; i + 1 < run.points.size() && bi < cached.boxes.size(); ++i) {
+            const CInt3 a = run.points[i], b = run.points[i + 1];
+            int axis = -1, diffs = 0;
+            for (int k = 0; k < 3; ++k) if (Get(a, k) != Get(b, k)) { axis = k; ++diffs; }
+            if (diffs != 1) continue;
+            cached.shell.push_back(InsetShellBox(cached.boxes[bi++], axis));
+        }
     }
-    for (const TubeBox& t : cached.boxes) {
+    for (size_t bi = 0; bi < cached.boxes.size(); ++bi) {
+        const TubeBox& t = cached.boxes[bi];
         const Vector3 lo{ (float)t.lo.x, (float)t.lo.y, (float)t.lo.z };
         const Vector3 hi{ (float)t.hi.x, (float)t.hi.y, (float)t.hi.z };
         const Vector3 centre = Vector3Scale(Vector3Add(lo, hi), 0.5f * kSlot);
@@ -359,7 +380,7 @@ void DrawTubeRun(const ConduitRun& run, Matrix model, Vector3 camPlot, Vector3 c
         if (dist <= kItemRange && Translucent_Enabled()) {
             const float distanceSq = Vector3DistanceSqr(Vector3Transform(centre, model), camera);
             if (pending.boxes.empty() || distanceSq < pending.nearestSq) pending.nearestSq = distanceSq;
-            pending.boxes.push_back({ lo, hi });
+            pending.boxes.push_back(bi < cached.shell.size() ? cached.shell[bi] : std::make_pair(lo, hi)); // inset shell; face mask reads these
         } else {
             SlotBox(lo, hi, kTube);
         }
@@ -606,7 +627,38 @@ TEST(BeltModels, TubeGeometryCachedUntilRunChanges) {
     run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } }; // moved: recomputed
     DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
     EXPECT_EQ(pending.boxes.size(), 9u);
-    EXPECT_EQ(pending.boxes.back().first.z, 23.0f); // last segment centred at z=24, size 2: 24 - 2/2
+    EXPECT_NEAR(pending.boxes.back().first.z, 23.02f, 1e-5f); // last segment centred at z=24, size 2, shell inset 0.02: 24 - 2/2 + 0.02
+}
+TEST(BeltModels, TubeShellInsetOffFrameBarPlanes) {
+    struct Case { std::vector<CInt3> points; std::vector<int> axes; };
+    const std::vector<Case> cases = {
+        { { { 0, 0, 0 }, { 8, 0, 0 } }, { 0 } },                       // straight run
+        { { { 0, 0, 0 }, { 8, 0, 0 }, { 8, 8, 0 } }, { 0, 1 } },       // corner into a lift
+    };
+    for (const Case& c : cases) {
+        ConduitRun run; run.kind = ConduitKind::Tube; run.size = 2; run.points = c.points;
+        TubeTranslucent pending;
+        DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
+        const std::vector<TubeBox> boxes = TubeBoxes(run);
+        const std::vector<TubeFrameBox> frames = TubeFrameBoxes(run);
+        ASSERT_EQ(pending.boxes.size(), boxes.size());
+        auto coord = [](const Vector3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; };
+        for (size_t bi = 0; bi < boxes.size(); ++bi) {
+            const Vector3 blo{ (float)boxes[bi].lo.x, (float)boxes[bi].lo.y, (float)boxes[bi].lo.z };
+            const Vector3 bhi{ (float)boxes[bi].hi.x, (float)boxes[bi].hi.y, (float)boxes[bi].hi.z };
+            const auto& [slo, shi] = pending.boxes[bi];
+            EXPECT_NEAR(coord(slo, c.axes[bi]), coord(blo, c.axes[bi]), 1e-5f) << "axis lo face must stay";
+            EXPECT_NEAR(coord(shi, c.axes[bi]), coord(bhi, c.axes[bi]), 1e-5f) << "axis hi face must stay";
+            for (int k = 0; k < 3; ++k) if (k != c.axes[bi]) {
+                EXPECT_NEAR(coord(slo, k), coord(blo, k) + 0.02f, 1e-5f) << "cross lo inset";
+                EXPECT_NEAR(coord(shi, k), coord(bhi, k) - 0.02f, 1e-5f) << "cross hi inset";
+                for (const TubeFrameBox& f : frames) { // no shell cross plane in any frame bar plane
+                    EXPECT_GT(std::fabs(coord(slo, k) - coord(f.lo, k)), 1e-4f);
+                    EXPECT_GT(std::fabs(coord(shi, k) - coord(f.hi, k)), 1e-4f);
+                }
+            }
+        }
+    }
 }
 TEST(BeltModels, OneTranslucentSubmitPerPlot) {
     ConduitRun run;
