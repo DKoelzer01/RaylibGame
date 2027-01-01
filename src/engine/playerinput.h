@@ -24,7 +24,7 @@ enum class Act : int {
     Chat,                                             // Enter: the command line (and chat when joined) (#823)
     DropItem, SwapOffHand,                            // Q, F in the game window: drop from the slot under the mouse (Ctrl: the stack), swap it with the off hand (#862)
     LockOn,                                           // unbound by default: the soft lock-on on a creature, toggled (#1216, #1722)
-    Dodge,                                            // unbound by default (Alt is free look): dodge toward the held direction (#1218)
+    Dodge,                                            // unbound by default (free look is MMB, Alt is AltMod): dodge toward the held direction (#1218)
     ShapePicker,                                          // (#3406) hold Q: the build tool's shape picker panel (build mode)
     AltMod,                                            // Alt: wheel modifier and rocket free camera, kept when free look moved to MMB (#1722)
     MagicSight,                                       // Y: magic sight: a tap shows or hides it, a hold studies what you look at (#1249; RAYLIBGAME_MAGIC)
