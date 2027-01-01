@@ -24,7 +24,7 @@
 #   then `-`, then colon-joined negative patterns.
 # The 15 distinct filters' listed test counts must add up to the whole binary's.
 # Devbox sums before this rebalance (seconds): s0b 1821, swe4 1214, swe1 651; the new
-# parts are each about 286-500 s, so no part is over about 600 s. The 840 s timeout stays.
+# parts are projected (not measured) at about 286-500 s each, so no part is over about 600 s. The 840 s timeout stays.
 # Needs RUN (the log folder) and TESTS or OUT (the build folder) in the environment.
 set -uo pipefail
 rest1='Ipbf*'
@@ -32,7 +32,7 @@ rest2='Fluid*:StructShell.*' # no suite of $rest1 or $swe
 s0='S0*'
 s0a='S0Sites.*'
 swe='Swe*'
-# suites of $swe only, each in one of the three
+# suites of $swe only, each in one of the two
 swe2='SweFilm.*:Swe3Deep.*'
 swe3='SweReach.*:SweScenesAuto.*'
 declare -A filters=(
