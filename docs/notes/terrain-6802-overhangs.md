@@ -11,6 +11,7 @@ Marks: **[M]** counted from stored fields, **[R]** read in code or older pages, 
 - **Upright walls are missing.** The steep ground is smooth: it runs at 50 to 60 degrees through hard and soft beds alike. Nothing in its shape shows the beds.
 - So no new pass for big cliffs is needed first. The pass that makes the shelter has to make the wall above it as well.
 - **Cause: water seeping out where limestone lies on a thin shale bed.** That fits about one place per hilly km2 on two seeds and one per 5 km2 on the third.
+- **Old river banks (section i): the last river run does not make the size** (4.0 m deep at most at 3 m clear, no floor under it), and the default bake keeps no record of where a river ran.
 - **Today's support rule can't carry 5 m there:** limestone stops at 4.5 m, because the rule counts at most 4 m of bed. This needs a decision (c).
 
 ## a. Cause
@@ -250,3 +251,41 @@ The Planner said yes to all five (board 17381), with conditions; they are worked
 5. **Shale standing at 60 degrees:** its own issue, not part of this. Recommended: yes.
 
 **Files:** counts in `src/engine/stack/rock3d_dry.h` and `rock3d_dry.py` (they change no ground), run by the test `Rock3dDry.Count`. Broken zones along faults are left out, and streams under 1 km2 are not seen as water.
+
+## i. Old river banks, now dry: size, floor and data (read only)
+Planner's order (board 17595). No sum, no run, no bake code, no world count. Read: the stored bricks of river run 2 (gorge, bend; 5ce8bff11) and the code. Script: `tmp/oldbank/size.py` and `floor.py` in the lane folder. It finds the run's own roofs again (gorge 4.0 m / 34 m, 3.0 / 19, 4.0 / 16; bend 2.3 / 3). Marks as above.
+
+**a. Size and floor: FAIL.** The line is a roof 5 m deep at 3 m clear, at least 15 m long, with a floor fit to build on.
+
+| [M] | Gorge | Bend |
+|---|---|---|
+| Deepest roof at 3 m clear | **4.0 m** (one roof of three; the other two have none) | **none** |
+| Longest stretch 5 m deep | **0 m** | 0 m |
+| At 3 m clear, longest stretch 4 / 2 m deep | 3 / 3 m | 0 / 0 m |
+| At 1 m clear, longest stretch 4 / 3 / 2 m deep | 3 / 24 / 34 m | 0 / 0 / 3 m |
+
+| Floor under the roofs (columns with 1 m clear) [M] | Gorge | Bend |
+|---|---|---|
+| Area | 235 m2, 67 columns of it under water | 73 columns, all over 1 m above the water |
+| Slope over 2 m, middle; 90 % (limit 100 permille) | 596; 771 | not read: no column has 2 m of roofed floor both ways |
+| Share at 100 permille or less | 3 % | - |
+| Longest straight piece fit to build on | 2.5 m | none |
+| Places for 4 x 6 m | 0 | 0 |
+
+- **Fallen rock counted or not: the same figures.** No stored block lies in a roofed column (gorge has 676 block samples elsewhere, bend none). The river rule carries off what comes to rest under flood level within 40 m [R: `rock3d_bricks.h` `lay()`].
+- **The worn bench itself is level and large** (gorge 566 m2, 4 x 6 m fits; bend 347 m2, 22 m long but too narrow), but it lies in front of the roofs: only 53 m2 of it is under one in the gorge.
+- So the river does not make the size beside water, and old banks of this rule will not either.
+
+**What sets the depth.**
+- **Time at one level** first: 8 rounds, at most 1000 mm a round before the rock's weakness [R: `rock3d_river.h`]. The rock page's 2D slice says the same: "The cap and f hold it at 4.0 m in 8 rounds" [R].
+- **Support** is close above: sandstone holds 5.3 m, limestone 4.5 m, with at most 4 m of bed counted [R]. So 5 m is possible only under sandstone 3.6 m thick or more. It does act (gorge: 1,358 cells broke) [R, log]. Which of the two bounds the 4.0 m roofs is not separated; that needs a run [I].
+- **The 10 m ramp** is on the dry wear only. It does not set the gorge's depth: run 1, without it, had 4.0 m too [R]. It did cost the bend (3.0 to 2.3 m) [R].
+
+**b. Is there data on where a river ran earlier: NO.**
+- The default stack draws today's river only. `course10` "only lowers", no terrace or oxbow (`layers_course.h:8`), and its `still` output is 0 (`:297`, `:308`). `fine10` runs with `river = 0` (`fine_erosion.h:95`) and puts out height, loose, flow (`:1669`). `rivers25` puts out today's `down` tree and no older heights (`layers_rivers.h:302`). `weather5`: height, wear (`layers_weather.h:56`) [R].
+- The moving river (`river=1` or `2`, off by default) does know it while it runs: `was` (once under the channel), `sed`, `shut` (step it was left) (`moving_river.h:91-94`, `:416`, `:427`). **No height of that time is kept.** `was`, `shut`, `near` are written only as debug files (`fine_erosion.h:1253-1261`); `MovedReach`, which later layers read, has none of them (`moved_reach.h:14-19`). The track file holds x and y only (`moving_river.h:862`) [R].
+- **Smallest honest source:** that same river's own record, a cut-off bend or a left bed one can see. To add: the bed's level where `was` is set (`moving_river.h:427`), raised with the uplift, and passed on with `was` and `shut` to the layers after it. Level 2 bytes, step 1 byte per 10 m node left: **about 1 to 4 MB per 24 x 24 km world** [E: 240 to 400 km of river, 100 to 300 m swept, before compression].
+- **The price is not the storage.** It needs `river=2` on, which changes the valleys' ground; reaches under 60 nodes of 25 m do not move at all (`reaches.h:72`) [R]. Run time and the change in the ground were not measured here. Left beds also get silted up again, so a left bank may be buried [I].
+- Without that switch nothing visible says where the river ran, and a place picked without it would be chance.
+
+**Stopped here.** No world count: a failed.
