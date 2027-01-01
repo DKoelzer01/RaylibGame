@@ -32,7 +32,12 @@ class Seep(Wall):  # column 0 is the lowest, the hill rises with the column
         a, b = gr.height(x + 5, y) - gr.height(x - 5, y), gr.height(x, y + 5) - gr.height(x, y - 5)
         d = math.hypot(a, b)
         a, b = a / d, b / d
-        self.n, self.zero = (DOWN + UP) // cell, DOWN // cell
+        # one hillside only, from the valley's floor to the crest (corrected after the first run: the far side of the valley had been worn and read as well)
+        line = [gr.height(x + a * m / 2, y + b * m / 2) for m in range(-DOWN // 500, UP // 500)]
+        here = DOWN // 500
+        low = min(range(here), key=lambda k: (line[k], -k))
+        up = max(range(here, len(line)), key=lambda k: (line[k], -k))
+        self.zero, self.n = (here - low) * 500 // cell, (up - low) * 500 // cell
         self.at = [(x + a * (c - self.zero) * cell / 1000, y + b * (c - self.zero) * cell / 1000) for c in range(self.n)]
         self.high = [math.floor(gr.height(*p) * 1000) for p in self.at]
         self.bed = [gr.g['bed'][gr.node(*p)] for p in self.at]
@@ -128,6 +133,21 @@ class Seep(Wall):  # column 0 is the lowest, the hill rises with the column
         return len(h) / self.per, max(abs(h[k + self.run] - h[k]) * 500 for k in range(len(h) - self.run)), max(abs(p - q) for p, q in zip(h, h[1:]))
 
 
+def along(gr, x, y, sl):  # the dip at the bare contact's places within 40 m, each against its own way uphill, as the count has it
+    got = []
+    for v in range(-40, 41, 5):
+        for u in range(-40, 41, 5):
+            p, q = x + u, y + v
+            k = gr.g['bed'][gr.node(p, q)] + sl.top * 1000
+            h = [gr.height(p + i, q + j) * 1000 for i, j in ((5, 0), (-5, 0), (0, 5), (0, -5))]
+            if min(h) < k <= gr.height(p, q) * 1000:
+                g = math.hypot(h[0] - h[1], h[2] - h[3])
+                bx, by = ((gr.g['bed'][gr.node(p + 50 * i, q + 50 * j)] - gr.g['bed'][gr.node(p - 50 * i, q - 50 * j)]) / 100 for i, j in ((1, 0), (0, 1)))
+                got.append((u, v, round((bx * (h[0] - h[1]) + by * (h[2] - h[3])) / g), round(g / 10)))
+    d = sorted(g[2] for g in got)
+    return 'dip along the contact within 40 m: %d places, %d to %d, mean %d; x y dip slope: %s' % (len(d), d[0], d[-1], sum(d) / len(d), ' '.join('%d,%d:%d,%d' % g for g in got)) if d else 'no place'
+
+
 def tell(sl, f, what):
     d, low = measure(sl, f, CLEAR), measure(sl, f, 1)
     up, fl = (sl.upright(f, 'hard', True)[:1] or [(0, 0)])[0], sl.floor(f)
@@ -146,6 +166,7 @@ def main():
     sl = Seep(gr, float(x), float(y), float(water))
     print('%s: contact %.1f m from the site, at %.1f m; roof bed %d m, soft bed %d m, dips out %.0f permille, slope %.0f permille; strength %.2f = thickness %.2f x dip %.2f x slope %.2f x water %.2f' % (
         name, (sl.lip - sl.zero) / sl.per, sl.high[sl.lip] / 1000, sl.thick, sl.soft, sl.dip, sl.slope, sl.strength / 1024, min(sl.part4[:2]) / 1024, *(v / 1024 for v in sl.part4[2:])))
+    print('  hillside from %.0f to %.0f m; %s' % (-sl.zero / sl.per, (sl.n - sl.zero) / sl.per, along(gr, float(x), float(y), sl)))
     f = sl.seep(0)
     tell(sl, f, 'before = no seepage')
     was, shots = f, []
