@@ -474,6 +474,7 @@ struct Machine {
     // (its inputs), an item output hatch one they empty (its outputs), an energy hatch a consumer on its cables drawing what its
     // structures ask (hatchDemand, EU a tick) and passing them their share. Every block may be shared (the user, 2026-11-23).
     uint8_t hatch = 0;                      // kHatch*: its kind (0 not a hatch)
+    uint8_t orient = 0;                     // the part's placed orient (0: identity facing)
     long long hatchDemand = 0;              // an energy hatch: its users' EU a tick this step
     std::map<int, int> reserved;            // an item output hatch: item -> count running recipes will put in it (their room is kept)
     // A controller (MbController): formed (the plot says so and it validates), the machine whose recipes it runs, its jobs
@@ -802,6 +803,7 @@ struct LayoutMsg {
     // (#1429 PR 4) per machine its hatch kind (kHatch*; empty: none); and the formed structures: controller part, the machine
     // whose recipes it runs, its parallel, its voltage tier, its hatches' parts
     std::vector<uint8_t> machineHatch;
+    std::vector<uint8_t> machineOrient; // per machine: its part's orient (facing for its ports)
     std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
@@ -1556,7 +1558,7 @@ MachinePorts ItemPortsOf(const PlotSim& ps) {
         for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
         std::vector<ConduitPortDef> decl = HatchPorts(ps.machines[mi].hatch); // (#3063) hatch ports by kind
         if (decl.empty()) decl = Def(ps.machines[mi].type).ports;
-        for (const ConduitPortAt& p : Conduit_CellPorts(cells, decl)) ports.push_back({ p, (int)mi });
+        for (const ConduitPortAt& p : Conduit_CellPorts(cells, decl, PartFacing(ps.machines[mi].orient))) ports.push_back({ p, (int)mi });
     }
     return ports;
 }
@@ -1891,6 +1893,7 @@ void ApplyLayout(const LayoutMsg& L) {
         auto it = ps->byPart.find(part);
         if (it != ps->byPart.end() && ps->machines[it->second].type == type) m = ps->machines[it->second];
         m.part = part; m.type = type; m.cells = L.machineCells[i];
+        if (i < L.machineOrient.size()) m.orient = L.machineOrient[i];
         m.husk = false; // (#3839)
         m.dirty = true; m.asleep = false; // (#1214) a new layout: everything looks again
         m.in.resize(InSlots(m)); // sized by type (a new machine starts empty)
@@ -1994,7 +1997,7 @@ void ApplyLayout(const LayoutMsg& L) {
             m = std::move(mv->second);
             pendingMoved.erase(mv);
             m.part = part; // (#5426) it may arrive under another index
-            m.cells = laid.cells; m.variant = laid.variant; m.tier = laid.tier; m.hatch = laid.hatch;
+            m.cells = laid.cells; m.orient = laid.orient; m.variant = laid.variant; m.tier = laid.tier; m.hatch = laid.hatch;
             m.lockEU = laid.lockEU; m.lockCap = laid.lockCap; m.lockVolts = laid.lockVolts;
             m.dirty = true; m.asleep = false;
         }
@@ -4723,6 +4726,7 @@ void Factory::Sync(Scene& world) {
                         const auto hv = Multiblock_All().volts.find(hid);
                         L.machines.push_back({ (int)i, part.type });
                         L.machineCells.push_back(std::move(cells));
+                        L.machineOrient.push_back(part.orient);
                         L.machineVariant.push_back("");
                         L.machineTier.push_back(hv != Multiblock_All().volts.end() ? MachineTiers_ByName(hv->second) : 0);
                         L.machineHatch.resize(L.machines.size() - 1, kHatchNone);
@@ -4735,6 +4739,7 @@ void Factory::Sync(Scene& world) {
                         for (auto& c : fp) cells.push_back(c.first);
                         L.machines.push_back({ (int)i, part.type });
                         L.machineCells.push_back(std::move(cells));
+                        L.machineOrient.push_back(part.orient);
                         // (#2071) A drill works the deposit below it within its reach (deposits.txt), its main ore, from the
                         // deposit's finite pool; with none in reach it stands idle ("No deposit in reach").
                         std::string variant;
@@ -4771,6 +4776,7 @@ void Factory::Sync(Scene& world) {
                             for (auto& c : fp) cells.push_back(c.first);
                             L.machines.push_back({ (int)i, part.type });
                             L.machineCells.push_back(std::move(cells));
+                            L.machineOrient.push_back(part.orient);
                             L.machineVariant.push_back(o->id);
                             L.machineTier.push_back(MachineTiers_PartTier(part.type, 0, Def(part.type).volts)); // (sync) machineTier is per machine
                         }
