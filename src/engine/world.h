@@ -85,6 +85,7 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    uint64_t statsSeq = 0;                  // (#5668) incremented once per worldUpdate stats pass, so a stale lodUncovered can be told from a post-(re)load one
     long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
     int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
@@ -190,6 +191,10 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
+inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
+inline constexpr float kLoadNearTreeRange = 300.0f;
+inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
 // (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
 // in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
 struct NodeTrace {

@@ -399,6 +399,7 @@ public:
     int partCount() const { return livePartCount; }
     int sectionCount() const;      // (#3564) sections the plot has (built or not)
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    int microPending() const; // microDirty.size() + inflight in microJobs (locked on microJobs->m) + 1 if microAllDirty && !micro.empty()
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in

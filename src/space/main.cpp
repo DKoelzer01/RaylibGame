@@ -15801,7 +15801,9 @@ int main(int argc, char** argv)
                     static uint64_t barDone0 = 0;
                     static float barTarget = 0.0f, barShown = 0.0f, barLowest = 0.0f, barJump = 0.0f; // the worst step back and forward (tests)
                     static bool barSawRing = false, barClosing = false;
-                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; LoadCancel_Reset(); }
+                    static uint64_t nearBaseSeq = 0; static double nearReadyAt = -1.0, nearUncoveredZeroAt = -1.0; static bool nearLogged = false;
+                    static double nearTreesAt = -1.0; static std::string nearLastHold; static bool worldIdleLogged = false;
+                    if (barFor != loadStart) { barFor = loadStart; barDone0 = WorldJobs().done(); barTarget = barShown = 0.0f; barLowest = barJump = 0.0f; barSawRing = barClosing = false; nearBaseSeq = GetWorldStats().statsSeq; nearReadyAt = nearUncoveredZeroAt = -1.0; nearLogged = false; nearTreesAt = -1.0; nearLastHold.clear(); worldIdleLogged = false; LoadCancel_Reset(); }
                     const size_t pending = WorldJobs().queued() + WorldJobs().running();
                     float ringProgress = 1.0f;
                     const bool preparing = SpawnPreloadPending(&ringProgress); // first load: the 300 m ring around the spawn (#294)
@@ -15826,8 +15828,37 @@ int main(int argc, char** argv)
                     // frames to queue the new place and has built it (where it is built already: at once).
                     ++loadFrames;
                     Soundscape_PreloadStep(); // (#1241) one procedural ambience bed a frame behind the bar, not mid-play
-                    const bool built = !preparing && (spawnLoad ? WorldIdle() && loadFrames >= 3 : WorldIdle() && GetTime() - loadStart > 0.5);
-                    if (built) barClosing = true; // fill to the end first (a few frames), then close
+                    const bool minWait = spawnLoad ? loadFrames >= 3 : GetTime() - loadStart > 0.5;
+                    bool nearBuilt = false;
+                    static const bool loadNearOn = getenv("RAYLIBGAME_LOAD_NEAR") && strcmp(getenv("RAYLIBGAME_LOAD_NEAR"), "1") == 0; // (#5668) near-area rule, exactly "1"
+                    if (loadNearOn && !preparing && minWait && player.nearest) {
+                        const WorldStats& st = GetWorldStats();
+                        const Vector3 camLocal = player.nearest->toLocalD(world.renderOrigin + world.camera.position).toFloat();
+                        int nearReady = 0, nearTotal = 0;
+                        World_NearReadyWithin(*player.nearest, camLocal, 2000.0f, nearReady, nearTotal);
+                        const bool lodFresh = st.statsSeq > nearBaseSeq; // a stats pass after this screen opened, not a pre-reload value
+                        const double elapsed = GetTime() - loadStart;
+                        if (nearTotal > 0 && nearReady == nearTotal && nearReadyAt < 0.0) nearReadyAt = elapsed;
+                        if (lodFresh && st.lodUncovered == 0 && nearUncoveredZeroAt < 0.0) nearUncoveredZeroAt = elapsed;
+                        const bool waterIdle = WorldJobs().submittedOf(JobTag::WaterRebuild) <= WorldJobs().doneOf(JobTag::WaterRebuild) && WorldJobs().submittedOf(JobTag::Fluid) <= WorldJobs().doneOf(JobTag::Fluid);
+                        bool buildingsIdle = true;
+                        if (player.nearest->plots) for (const auto& plot : player.nearest->plots->plots)
+                            if (Vector3Distance(plot->origin.toFloat(), camLocal) < 2000.0f && plot->microPending() != 0) buildingsIdle = false;
+                        bool treesReady = true; int tTotal = 0, tReady = 0;
+                        if (player.nearest->trees) treesReady = player.nearest->trees->tilesNearReady(camLocal, kLoadNearTreeRange, tTotal, tReady);
+                        if (treesReady && nearTreesAt < 0.0) nearTreesAt = elapsed;
+                        nearBuilt = LoadNearComplete(nearReady, nearTotal, st.lodUncovered, lodFresh, waterIdle, buildingsIdle, treesReady);
+                        if (!nearBuilt) {
+                            if (nearTotal <= 0 || nearReady < nearTotal) nearLastHold = "ground";
+                            else if (lodFresh && st.lodUncovered > 0) nearLastHold = TextFormat("lodUncovered=%d", st.lodUncovered);
+                            else if (!waterIdle) nearLastHold = "water";
+                            else if (!buildingsIdle) nearLastHold = "buildings";
+                            else if (!treesReady) nearLastHold = "trees";
+                        }
+                        if (nearBuilt && !nearLogged) { nearLogged = true; TraceLog(LOG_INFO, "loading: near-area rule (#5668) closed the screen: near nodes ready at %.2f s, trees within 300 m ready at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); }
+                    }
+                    const bool built = !preparing && minWait && (WorldIdle() || nearBuilt);
+                    if (built) { if (loadNearOn && !nearBuilt && !worldIdleLogged) { worldIdleLogged = true; TraceLog(LOG_INFO, "loading: closed by WorldIdle, near nodes at %.2f s, trees at %.2f s, last held: %s", nearReadyAt, nearTreesAt, nearLastHold.c_str()); } barClosing = true; } // fill to the end first (a few frames), then close
                     // (#2249) Cancel (or Esc), confirmed in its dialog: back to the menu the load started from, nothing saved.
                     // Only entering a world: a spawn or teleport's screen is mid-game (a respawn, a bed) and has no menu to go
                     // back to. The screen stays up while the dialog is open (the answer decides whether the world opens).
@@ -15848,8 +15879,9 @@ int main(int argc, char** argv)
                             static long loadTimeouts = 0;
                             float preload = 1.0f;
                             const bool preloadPending = SpawnPreloadPending(&preload);
-                            const std::string why = TextFormat("%s; world idle %d, spawn preload %s (%.0f%%)", preparing ? "preparing the spawn" : "building the world",
+                            std::string why = TextFormat("%s; world idle %d, spawn preload %s (%.0f%%)", preparing ? "preparing the spawn" : "building the world",
                                                                WorldIdle() ? 1 : 0, preloadPending ? "pending" : "done", preload * 100.0f);
+                            if (loadNearOn) why += TextFormat("; near nodes %.2f s, trees %.2f s, last held %s", nearReadyAt, nearTreesAt, nearLastHold.empty() ? "-" : nearLastHold.c_str());
                             TraceLog(LOG_WARNING, "loading: the loading screen ended on its %.1f s timeout, not on readiness (%ld so far): %s",
                                      loadTimeoutS, ++loadTimeouts, why.c_str());
                             Scenario_LoadTimedOut(GetTime() - loadStart, why);
