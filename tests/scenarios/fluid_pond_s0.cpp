@@ -251,6 +251,8 @@ SCENARIO("fluid/pond-s0") {
         static unsigned spawns = 0;
         static int deaths = 0;
         static float health = 100.0f;
+        static bool starved = false;
+        if (!starved) { starved = true; survival.food = 0.0f; survival.health = 20.0f; c.note("DIAG: food set to 0 and health to 20, to reach the end the CI run reached by time"); }
         const Vector3 dp = c.body->toLocal((player.position - c.world.renderOrigin).toFloat());
         float depth = 0.0f;
         const bool ok = Depth(*c.body, S.pitS, 0.0f, S.bed - kPitDeepM + 0.3f, depth);
