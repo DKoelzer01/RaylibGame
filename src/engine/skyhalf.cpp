@@ -2,6 +2,7 @@
 #include "envflag.h"
 #include "gpumem.h"
 #include <rlgl.h>
+#include <raymath.h>
 
 extern "C" {
     typedef void (*PfnSkyGetIntegerv)(unsigned int, int*);
