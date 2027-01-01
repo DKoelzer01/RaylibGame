@@ -931,7 +931,7 @@ bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, con
     const Vector3 d = { to.x - from.x, to.y - from.y, to.z - from.z };
     const float len = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
     if (len <= 0.0f) return false;
-    return scene.anyHit(from, { d.x / len, d.y / len, d.z / len }, 0.0f, len, &from);
+    return scene.anyHit(from, { d.x / len, d.y / len, d.z / len }, 0.0f, len, &from, true);
 }
 
 void Audio_PlayOn(Sfx s, AudioBus bus, AudioPriority priority, float volume, float pitch) {

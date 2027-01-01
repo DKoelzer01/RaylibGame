@@ -40,7 +40,11 @@ namespace {
     float Dot(Vector3 a, Vector3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 }
 
-float AudioScene::terrainHit(const Body& b, Vector3 o, Vector3 dir, float lo, float hi, AudioMat* mat) const {
+float AudioTerrainStep(float t, float gapM, bool longRay) {
+    return std::clamp(gapM * 0.5f, 0.25f, longRay && t > 20.0f ? 20.0f : 8.0f);
+}
+
+float AudioScene::terrainHit(const Body& b, Vector3 o, Vector3 dir, float lo, float hi, AudioMat* mat, bool longRay) const {
     const DensityField& f = *b.field;
     const TerrainDeltas* e = b.edits.get();
     auto dens = [&](float t) { return f.density(Local(b, At(o, dir, t)), e); };
@@ -60,7 +64,7 @@ float AudioScene::terrainHit(const Body& b, Vector3 o, Vector3 dir, float lo, fl
         // 0.25-8 m, so open air is crossed in a few samples and a wall thicker than a quarter metre is never stepped over.
         const float gapM = (ISO_LEVEL - d) / DENSITY_GRADIENT / b.localPerMetre;
         prev = t;
-        t = std::min(hi, t + std::clamp(gapM * 0.5f, 0.25f, 8.0f));
+        t = std::min(hi, t + AudioTerrainStep(t, gapM, longRay));
         d = dens(t);
         if (d >= ISO_LEVEL) {
             float a = prev, c = t;
@@ -113,7 +117,7 @@ float AudioScene::plotHit(const Body& b, const GrassBlockPlot& p, Vector3 o, Vec
     return -1.0f;
 }
 
-float AudioScene::closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat, const Vector3* listenerAt) const {
+float AudioScene::closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat, const Vector3* listenerAt, bool longRay) const {
     const Vector3 lis = listenerAt ? *listenerAt : listener;
     // The ends of the ray at a sound (not at the listener) get a margin.
     auto margin = [&](Vector3 end) { const Vector3 d = { end.x - lis.x, end.y - lis.y, end.z - lis.z }; return Len(d) < 0.5f ? 0.05f : kSourceMargin; };
@@ -125,7 +129,7 @@ float AudioScene::closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, Aud
     for (const Body& b : bodies) {
         if (!b.field) continue;
         const float top = best >= 0.0f ? best : hi;
-        const float t = terrainHit(b, o, dir, lo, top, mat ? &m : nullptr);
+        const float t = terrainHit(b, o, dir, lo, top, mat ? &m : nullptr, longRay);
         if (t >= 0.0f && (best < 0.0f || t < best)) { best = t; bestMat = m; }
         if (b.plots)
             for (const GrassBlockPlot& p : *b.plots) {
@@ -283,6 +287,17 @@ public:
     float maxRadius() const override { return 1e6f; }
 };
 
+class SlabField : public DensityField {
+public:
+    float baseDensity(Vector3 p) const override {
+        const float d = p.x < 30.0f ? 30.0f - p.x : (p.x > 34.0f ? p.x - 34.0f : 0.0f); // solid slab x in [30,34]
+        return ISO_LEVEL - d * DENSITY_GRADIENT;
+    }
+    VoxelMaterial material(Vector3, float) const override { return VoxelMaterial::Grass; }
+    Vector3 fallbackUp(Vector3) const override { return { 0, 1, 0 }; }
+    float maxRadius() const override { return 1e6f; }
+};
+
 AudioScene PlaneScene(float listenerHeight) {
     AudioScene s;
     AudioScene::Body b;
@@ -304,6 +319,25 @@ TEST(AudioScene, GroundBlocksRaysThroughItOnly) {
     EXPECT_FALSE(s.anyHit({ 0, 0, 0 }, { 1, 0, 0 }, 0.0f, 50.0f));
     // To a source 6 m down under the ground (a cave below): blocked.
     EXPECT_TRUE(s.anyHit({ 0, 0, 0 }, { 0, -1, 0 }, 0.0f, 7.7f));
+}
+
+TEST(AudioScene, TerrainStepUnchangedToTwentyMetresThenLarger) {
+    EXPECT_FLOAT_EQ(AudioTerrainStep(0.0f, 100.0f, false), 8.0f);
+    EXPECT_FLOAT_EQ(AudioTerrainStep(20.0f, 100.0f, true), 8.0f);
+    EXPECT_FLOAT_EQ(AudioTerrainStep(20.5f, 100.0f, true), 20.0f);
+    EXPECT_FLOAT_EQ(AudioTerrainStep(30.0f, 10.0f, true), 5.0f);
+    EXPECT_FLOAT_EQ(AudioTerrainStep(30.0f, 0.1f, true), 0.25f);
+    EXPECT_FLOAT_EQ(AudioTerrainStep(30.0f, 100.0f, false), 8.0f);
+}
+
+TEST(AudioScene, LongRayStillFindsThickWallBeyondTwentyMetres) {
+    AudioScene s;
+    AudioScene::Body b;
+    b.field = std::make_shared<SlabField>();
+    s.bodies.push_back(b);
+    EXPECT_NEAR(s.closestHit({ 0, 0, 0 }, { 1, 0, 0 }, 0.0f, 60.0f, nullptr, nullptr, true), 30.0f, 0.05f);
+    EXPECT_TRUE(s.anyHit({ 0, 0, 0 }, { 1, 0, 0 }, 0.0f, 60.0f, nullptr, true));
+    EXPECT_NEAR(s.closestHit({ 0, 0, 0 }, { 1, 0, 0 }, 0.0f, 60.0f), 30.0f, 0.05f);
 }
 
 TEST(AudioScene, SourceHalfInTheGroundIsNotOccludedByItself) {

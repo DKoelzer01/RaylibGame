@@ -42,6 +42,11 @@ struct AudioReverbParams { float rt60[3]; float wet; }; // decay times per band 
 const AudioReverbParams& AudioReverbParamsOf(AudioReverbPreset p);
 AudioReverbPreset AudioReverbPresetFromEnclosure(const AudioEnclosure& e);
 
+// (#1020) Step for the density march in terrainHit: half the estimated gap to the surface, 0.25-8 m.
+// A long ray (the mixer's own, not Steam Audio's) past 20 m caps at 20 m; the step stays below the
+// estimated gap, so it still lands before a surface and the density then shrinks the step.
+float AudioTerrainStep(float t, float gapM, bool longRay);
+
 struct AudioScene {
     struct Body {
         std::shared_ptr<const DensityField> field;
@@ -59,8 +64,8 @@ struct AudioScene {
                                                       // inside its machine, a source half in the ground)
     // The first solid along origin + dir t, t in [tMin, tMax] (dir unit, audio space): its t, or a negative number.
     // listenerAt: where the listener is now (audio space), if it moved since the snapshot (default: `listener`).
-    float closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat = nullptr, const Vector3* listenerAt = nullptr) const;
-    bool anyHit(Vector3 o, Vector3 dir, float tMin, float tMax, const Vector3* listenerAt = nullptr) const { return closestHit(o, dir, tMin, tMax, nullptr, listenerAt) >= 0.0f; }
+    float closestHit(Vector3 o, Vector3 dir, float tMin, float tMax, AudioMat* mat = nullptr, const Vector3* listenerAt = nullptr, bool longRay = false) const;
+    bool anyHit(Vector3 o, Vector3 dir, float tMin, float tMax, const Vector3* listenerAt = nullptr, bool longRay = false) const { return closestHit(o, dir, tMin, tMax, nullptr, listenerAt, longRay) >= 0.0f; }
     // (#1020) Is there ground or a part a few metres straight over `at` (audio space)? A few point samples, no ray: a
     // guess, a thin roof or an overhang farther up can be missed.
     bool underCover(Vector3 at) const;
@@ -68,7 +73,7 @@ struct AudioScene {
     AudioEnclosure enclosure(Vector3 at, int rays = 64, float maxDistance = 60.0f) const;
 
 private:
-    float terrainHit(const Body& b, Vector3 o, Vector3 dir, float lo, float hi, AudioMat* mat) const;
+    float terrainHit(const Body& b, Vector3 o, Vector3 dir, float lo, float hi, AudioMat* mat, bool longRay = false) const;
     float plotHit(const Body& b, const GrassBlockPlot& p, Vector3 o, Vector3 dir, float lo, float hi, AudioMat* mat) const;
 };
 
