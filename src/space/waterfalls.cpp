@@ -374,7 +374,7 @@ namespace {
                 const float fallen = trial && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
                 s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, fallen,
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    (float)k / n, trial ? col.flow : -1.0f, std::copysign(std::max(col.lipSpeed, 0.001f), hand),
+                                    (float)k / n, trial ? col.flow * (getenv("S0FALL_WEAK") ? (float)atof(getenv("S0FALL_WEAK")) : 1.0f) : -1.0f, std::copysign(std::max(col.lipSpeed, 0.001f), hand),
                                     wide }); // -1: the old look (waterfall.fs)
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
