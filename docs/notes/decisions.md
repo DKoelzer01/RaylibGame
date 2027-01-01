@@ -2639,8 +2639,10 @@ The user saw the pictures and clips and answered seven questions.
   `diag/s0-6504-group`. Don't restart either as it was.
 - Next, no solver code: the coarse solver runs through the same table of tests, and its time outside the solve (about 90 % of the box step) is taken
   apart. Then the way is decided; if the only correct way is a slow one, or there is none, the user is asked.
-- Result of that, late 2026-12-31: the same coarse solver, with the same bits, now meets the time line: mine 42 over 200 ticks 1.08 x today's (line
-  1.5 x). Ticks 1 to 100 take 1.55 x. So it is ported, in steps, each its own PR behind a switch that is off.
+- Late 2026-12-31: the coarse solver was first reported as inside the time line (1.08 x on mine 42) and its port was ordered. Both are WITHDRAWN: the
+  "today's solver" in that comparison very likely ran with a rule that staging does not have, so the time is unknown and is measured again.
+- The port is on hold. Of the three scenes below, the two with a slab in the lake are calm; when the slab is taken out, the box rejects every
+  substep and stands still. Nothing is ported before the cause is known and all three pass.
 - Before the first port PR: three scenes (a lid 30 m under the surface, a slab up to 51 m, a slab taken out of a resting lake) and a one-page plan.
 - Settling is judged by what real water does. The old settling lines came from today's over-damped solver and are void. No drag on slow water.
 - A box never stops stepping, also with a source in a closed full room.
@@ -2664,9 +2666,8 @@ The user saw the pictures and clips and answered seven questions.
   the retention that exists, not by a second set of rules.
 - #6170 (pieces of one edit appear one by one): the pieces of a LARGE edit are swapped together, at most 2 s after its first piece. Digging and other
   small edits are never held back. The limit between small and large comes from measured counts. The upload is kept apart from the swap.
-- #5668, reopened the same day (PR #6766): "only the parent" made the near ground come later, because there were too many covers. Now measured against
-  off: parents within 50 m of the player, covers three levels up beyond that. Misses its lines = the cover way stops. Urgent is the ground under the
-  PLAYER, not under the camera.
+- #5668, later the same day: the cover way above is ENDED (PR #6766, not merged). "Only the parent" made the near ground come later, and the mix with
+  coarser covers missed two of its lines. Instead, a load inside the game (F9) shows the loading screen until the ground is in, as the menu's load does.
 
 ## Overhangs along rivers: the wall step is tried in 3D (user, 2026-12-31, 16:36 CST, #2516)
 
