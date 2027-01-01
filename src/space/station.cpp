@@ -257,7 +257,16 @@ float Station_AirReserve(const Planetoid& body) {
 }
 
 bool Station_NoAir(const Planetoid& body) {
-    for (const Station& s : stations) if (s.body == body.id) return s.reserve <= 0.0f;
+    for (Station& s : stations) {
+        if (s.body != body.id) continue;
+        if (s.reserve > 0.0f) return false;
+        if (body.plots) // an empty reserve still leaves a pressurised room breathable: no warning for it
+            for (auto& plot : body.plots->plots) {
+                PlotAir& pa = EnsureAir(s, *plot);
+                for (float p : pa.pressure) if (p >= 0.5f) return false;
+            }
+        return true;
+    }
     return false;
 }
 
@@ -559,6 +568,27 @@ TEST(StationReserve, AddAirClampsAndTheLineSetsIt) { // (#1275; no Scene: the st
     EXPECT_EQ(Station_AirReserve(body), 12.5f);
     fclose(f);
     lastStationLoaded = false;
+    stations.pop_back();
+}
+
+TEST(StationNoAir, BreathableRoomWithEmptyReserveIsNotNoAir) {
+    Planetoid body("station", DVec3(0, 0, 0), std::make_shared<EmptyField>(6.0f), 6.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot p;
+    for (int z = 0; z < 5; ++z)
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 5; ++x)
+                if (x == 0 || y == 0 || z == 0 || x == 4 || y == 4 || z == 4) p.place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
+    body.plots->plots.push_back(std::make_unique<Plot>(std::move(p)));
+    Station s;
+    s.body = body.id; // reserve 0.0f
+    stations.push_back(s);
+    Plot* plot = body.plots->plots.front().get();
+    ASSERT_EQ(EnsureAir(stations.back(), *plot).rooms.size(), 1u);
+    stations.back().air[plot->id].pressure[0] = 0.8f;
+    EXPECT_FALSE(Station_NoAir(body)); // breathable room: no warning despite the empty reserve
+    stations.back().air[plot->id].pressure[0] = 0.4f;
+    EXPECT_TRUE(Station_NoAir(body)); // below half an atmosphere: warning
     stations.pop_back();
 }
 
