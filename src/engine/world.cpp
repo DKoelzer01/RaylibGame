@@ -1548,8 +1548,9 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         for (const NodeKey& k : unzoomed) if (auto it = p.nodes.find(k); it != p.nodes.end()) { keep.push_back(k); it->second->lastWanted = now; }
     }
 
-    // (#5668) Cover requests: a desired node that is not ready leaves a hole, so ask for its parent (one level
-    // coarser, never further up) to fill it meanwhile. Nothing draws the covers yet (step 2).
+    // (#5668) Cover requests: a desired node that is not ready leaves a hole, so ask for a coarser node to fill it
+    // meanwhile: the parent within 50 m of the player, the ancestor up to 3 levels up beyond, which never holds a
+    // node of those 50 m (no cover lies over another kind). Nothing draws the covers yet (step 2).
     {
         auto parentOf = [](const NodeKey& k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
         auto inBox = [](const NodeKey& k, const Vector3& pt) {
@@ -1560,14 +1561,15 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         const Vector3 feet = p.toLocalD(player.position).toFloat();
         const Vector3 up = p.flat ? Vector3{ 0, 1, 0 } : Vector3Normalize(feet);
         const Vector3 below = Vector3Subtract(feet, Vector3Scale(up, 1.0f / p.scale)); // 1 m under the feet
-        // (#5668) TEMPORARY measurement switch until the Planner picks an arm. RG_COVERS: off | near (parents only
-        // within 50 m of the player) | up<N> (the ancestor N levels up); unset: the parent, everywhere.
+        // (#5668) TEMPORARY measurement switch. RG_COVERS=off: no covers.
         static const char* arm = getenv("RG_COVERS");
-        static const bool coversOff = arm && std::string(arm) == "off", coversNear = arm && std::string(arm) == "near";
-        static const int coverUp = arm && arm[0] == 'u' && arm[1] == 'p' ? std::max(1, atoi(arm + 2)) : 1;
+        static const bool coversOff = arm && std::string(arm) == "off";
+        constexpr int kCoverUp = 3;
+        constexpr float kParentCoverRange = 50.0f; // m round the player
         // Retention wins: what the previous draw list holds (itself or an ancestor, or anything inside the parent)
         // is left alone. Built on the first unready node only, so a settled view pays nothing for it.
         FlatKeySet prevDrawn, prevDrawnWithin;
+        FlatKeySet holdsNear; // every ancestor of a desired node within kParentCoverRange
         bool prevBuilt = false;
         auto buildPrev = [&] {
             prevBuilt = true;
@@ -1578,6 +1580,11 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
                 for (NodeKey k = c->key; k.level <= p.rootLevel; k = parentOf(k))
                     if (!prevDrawnWithin.insert(k)) break;
             }
+            holdsNear.reset(desired.size() / 4);
+            for (NodeKey k : desired) {
+                if (DistanceToBox(feet, k.origin(), Vector3AddValue(k.origin(), k.size())) * p.scale > kParentCoverRange) continue;
+                while (k.level < p.rootLevel) { k = parentOf(k); if (!holdsNear.insert(k)) break; }
+            }
         };
         struct CoverCand { float rank; NodeKey par; bool urgent; };
         std::unordered_map<NodeKey, CoverCand> cover; // by parent: urgent if any of its children is
@@ -1585,12 +1592,11 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         std::vector<NodeKey> held; // covers asked for before, not now: kept while a node under them is unready
         for (const NodeKey& k : desired) {
             if (coversOff || k.level >= p.rootLevel) continue;
-            if (coversNear && DistanceToBox(feet, k.origin(), Vector3AddValue(k.origin(), k.size())) * p.scale > 50.0f) continue;
             auto it = p.nodes.find(k);
             if (it != p.nodes.end() && it->second->ready) continue;
             if (!prevBuilt) buildPrev();
             NodeKey par = parentOf(k); // the cover
-            for (int i = 1; i < coverUp && par.level < p.rootLevel; ++i) par = parentOf(par);
+            for (int i = 1; i < kCoverUp && par.level < p.rootLevel && !holdsNear.count(parentOf(par)); ++i) par = parentOf(par);
             bool covered = prevDrawnWithin.count(par) != 0;
             for (NodeKey a = k; !covered && a.level <= p.rootLevel; a = parentOf(a)) covered = prevDrawn.count(a) != 0;
             if (covered) { // not asked for now, but one already there must not be dropped in mid-build
@@ -1606,6 +1612,16 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
             // evicted and asked for again every selection, ahead of the child it covers.
             p.lodPendCover.push_back(par);
         }
+        // A far cover that ended up inside a parent cover of the near ground gives way to it: nothing twice.
+        p.lodPendCover.erase(std::remove_if(p.lodPendCover.begin(), p.lodPendCover.end(), [&](const NodeKey& c) {
+            if (holdsNear.count(c)) return false;
+            for (NodeKey a = c; a.level < p.rootLevel;) {
+                a = parentOf(a);
+                if (!holdsNear.count(a)) continue;
+                if (auto over = cover.find(a); over != cover.end()) { over->second.urgent |= cover.at(c).urgent; return true; }
+            }
+            return false;
+        }), p.lodPendCover.end());
         p.lodCoverSet.reset(p.lodPendCover.size() + held.size());
         for (const NodeKey& k : p.lodPendCover) p.lodCoverSet.insert(k);
         for (const NodeKey& k : held) { p.lodCoverSet.insert(k); p.nodes.at(k)->lastWanted = now; }
@@ -5178,18 +5194,84 @@ TEST(LodCover, UnderThePlayerGoesFirstWithAFarCamera) {
     EXPECT_GT(p->lodPendCover.size(), 32u) << "more covers than one selection asks for, so the order matters";
     const NodeKey cover{ under->level + 1, under->x >> 1, under->y >> 1, under->z >> 1 };
     EXPECT_EQ(p->requestedVersion.count(cover), 1u);
-    // A neighbour under the same cover gets drawn while the cover is still building: the cover is not asked for
-    // again, but a node under it is unready, so it stays.
+    player.position = was;
+    Jobs().clearQueued(); // the builds are not wanted: let the running ones finish and drop their results
+    while (Jobs().running() > 0) std::this_thread::yield();
+    World_ClearStreamingQueues();
+}
+
+// (#5668) A neighbour under the same cover gets drawn while the cover is still building: the cover is not asked for
+// again, but a node under it is unready, so it stays.
+TEST(LodCover, StaysWhileANodeUnderItIsUnready) {
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 16000.0f);
+    const Vector3 feet = Vector3Scale({ 1, 0, 0 }, p->radius * PlanetoidField::MEAN_SURFACE);
+    const DVec3 was = player.position;
+    player.position = p->toWorldD(DVec3(feet));
+    const Vector3 cam = p->toWorld(Vector3Add(feet, { 2.0f, 0, 0 }));
+    UpdateLod(*p, cam);
+    const NodeKey* under = nullptr;
+    for (const NodeKey& k : p->lodPendDesired) {
+        const Vector3 lo = k.origin(), hi = Vector3AddValue(lo, k.size());
+        if (feet.x >= lo.x && feet.y >= lo.y && feet.z >= lo.z && feet.x < hi.x && feet.y < hi.y && feet.z < hi.z) under = &k;
+    }
+    ASSERT_NE(under, nullptr);
+    const NodeKey cover{ under->level + 1, under->x >> 1, under->y >> 1, under->z >> 1 };
+    ASSERT_EQ(p->lodCoverSet.count(cover), 1u);
     Chunk drawn;
     drawn.key = { under->level, under->x ^ 1, under->y, under->z };
     p->drawList = { &drawn };
     p->lodDirty = true;
     p->lodPhase = 0;
-    UpdateLod(*p, p->toWorld(Vector3Add(cam, { 2.0f, 0, 0 })));
+    UpdateLod(*p, cam);
     EXPECT_EQ(p->lodCoverSet.count(cover), 1u) << "a cover in mid-build was dropped";
+    EXPECT_EQ(p->nodes.count(cover), 1u);
     p->drawList.clear();
     player.position = was;
-    Jobs().clearQueued(); // the builds are not wanted: let the running ones finish and drop their results
+    Jobs().clearQueued();
+    while (Jobs().running() > 0) std::this_thread::yield();
+    World_ClearStreamingQueues();
+}
+
+// (#5668) The selection itself: parents within 50 m of the player, up to 3 levels up beyond, no cover of one kind
+// over the other (a cover holding a near node is a parent cover and no other cover lies inside it), and no gap.
+TEST(LodCover, ParentsNearThreeUpBeyondWithoutOverlap) {
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 16000.0f);
+    const Vector3 feet = Vector3Scale({ 1, 0, 0 }, p->radius * PlanetoidField::MEAN_SURFACE);
+    const DVec3 was = player.position;
+    player.position = p->toWorldD(DVec3(feet));
+    UpdateLod(*p, p->toWorld(Vector3Add(feet, { 2.0f, 0, 0 })));
+    auto up = [](NodeKey k) { return NodeKey{ k.level + 1, k.x >> 1, k.y >> 1, k.z >> 1 }; };
+    FlatKeySet covers, parents, holdsNear;
+    covers.reset(p->lodPendCover.size()); parents.reset(p->lodPendDesired.size()); holdsNear.reset(16);
+    for (const NodeKey& k : p->lodPendCover) covers.insert(k);
+    std::vector<NodeKey> near;
+    for (const NodeKey& k : p->lodPendDesired) {
+        parents.insert(up(k));
+        const Vector3 lo = k.origin(), hi = Vector3AddValue(lo, k.size());
+        if (Vector3Distance(feet, Vector3Clamp(feet, lo, hi)) * p->scale > 50.0f) continue;
+        near.push_back(k);
+        for (NodeKey a = k; a.level < p->rootLevel;) { a = up(a); holdsNear.insert(a); }
+    }
+    ASSERT_FALSE(near.empty());
+    for (const NodeKey& k : near) EXPECT_EQ(covers.count(up(k)), 1u) << "a node within 50 m without its parent";
+    int overlaps = 0, wide = 0, gaps = 0, threeUp = 0;
+    for (const NodeKey& c : p->lodPendCover) {
+        if (holdsNear.count(c)) { wide += !parents.count(c); continue; }
+        for (NodeKey a = c; a.level < p->rootLevel;) { a = up(a); overlaps += covers.count(a) && holdsNear.count(a); }
+    }
+    for (const NodeKey& k : p->lodPendDesired) {
+        bool any = false;
+        int n = 0;
+        for (NodeKey a = k; a.level < p->rootLevel && !any;) { a = up(a); ++n; any = covers.count(a) != 0; }
+        gaps += !any && k.level < p->rootLevel;
+        threeUp += any && n == 3;
+    }
+    EXPECT_EQ(wide, 0) << "a cover over the near ground that is more than a parent";
+    EXPECT_EQ(overlaps, 0) << "a far cover inside a near one";
+    EXPECT_EQ(gaps, 0) << "a desired node with no cover over it";
+    EXPECT_GT(threeUp, 0) << "nothing beyond 50 m is covered three levels up";
+    player.position = was;
+    Jobs().clearQueued();
     while (Jobs().running() > 0) std::this_thread::yield();
     World_ClearStreamingQueues();
 }
