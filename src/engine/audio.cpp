@@ -54,6 +54,11 @@ namespace {
         float seconds = 0.0f;
         bool fromFile = false, missing = false;
         int musicVoice = -1;        // the voice playing the stream (one at a time)
+        // Numbered variants (name_1, name_2, ...): one-shots pick one per play so repeats do not sound identical.
+        std::vector<std::vector<float>> variants;
+        std::vector<float> variantSeconds;
+        int lastVariant = -1;
+        uint32_t variantRand = 0x9E3779B9u; // own xorshift32 state, reseeded if it reaches 0
     };
     std::vector<SoundDef> table;    // index = sound id; the Sfx first
 
@@ -536,10 +541,70 @@ namespace {
         return std::filesystem::file_size(path, ec) > (1u << 20) && !ec;
     }
 
+    // Pick the next variant for a one-shot: own xorshift32 state only, never the game RNG, no lock, no allocation.
+    // Avoids repeating lastVariant when there is more than one variant to choose from.
+    int PickVariant(SoundDef& d) {
+        if (d.variants.empty()) return -1;
+        if (d.variants.size() == 1) { d.lastVariant = 0; return 0; }
+        if (d.lastVariant < 0) { d.lastVariant = 0; return 0; } // first pick: base variant, before the RNG runs
+        uint32_t x = d.variantRand;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        if (x == 0) x = 0x9E3779B9u;
+        d.variantRand = x;
+        int pick = (int)(x % d.variants.size());
+        if (pick == d.lastVariant) pick = (pick + 1) % (int)d.variants.size();
+        d.lastVariant = pick;
+        return pick;
+    }
+
+    // The PCM and voice length for the next play of a one-shot: the picked variant, or nullptr when there
+    // is no pool (the caller then uses d.pcm / d.seconds). Pure selection: no device, no allocation.
+    const std::vector<float>* PickVariantPcm(SoundDef& d, float& seconds) {
+        const int pick = PickVariant(d);
+        if (pick < 0) return nullptr;
+        seconds = d.variantSeconds[pick];
+        return &d.variants[pick];
+    }
+
+    // The variant pool for one entry: the base PCM first (when given), then name_1, name_2, ... from
+    // AudioFindVariants (audiomixer.cpp). Returns false, leaving both outputs untouched, when no numbered
+    // file loads, so a name without numbered files keeps its single base sound.
+    bool LoadVariantPool(const std::string& dir, const char* name, const std::vector<float>* basePcm,
+                         std::vector<std::vector<float>>& variants, std::vector<float>& variantSeconds) {
+        std::vector<std::string> paths;
+        AudioFindVariants(dir, name, paths);
+        std::vector<std::vector<float>> numbered;
+        for (const std::string& p : paths) {
+            std::vector<float> pcm;
+            if (!LoadPcmFile(p, pcm)) continue; // skip a file that fails to load, keep the rest
+            numbered.push_back(std::move(pcm));
+        }
+        if (numbered.empty()) return false;
+        if (basePcm && !basePcm->empty()) {
+            variants.push_back(*basePcm);
+            variantSeconds.push_back((float)basePcm->size() / kRate);
+        }
+        for (std::vector<float>& pcm : numbered) {
+            variantSeconds.push_back((float)pcm.size() / kRate);
+            variants.push_back(std::move(pcm));
+        }
+        return true;
+    }
+
     // The asset slot for one entry: a file replaces the procedural sound (or makes a sound that has none).
     void LoadFromFile(SoundDef& d, bool allowStream) {
         const std::string path = AudioFindAsset("resources/audio", d.name.c_str());
-        if (path.empty()) return;
+        if (path.empty()) {
+            // No base file: the numbered variants join any procedural base in the pool; with no base at
+            // all they alone make the sound exist (d.pcm falls back to variants[0]).
+            if (!LoadVariantPool("resources/audio", d.name.c_str(), d.pcm.empty() ? nullptr : &d.pcm, d.variants, d.variantSeconds)) return;
+            if (d.pcm.empty()) {
+                d.pcm = d.variants[0];
+                d.seconds = d.variantSeconds[0];
+            }
+            d.fromFile = true;
+            return;
+        }
         if (allowStream && WantsStream(d.name, path)) {
             Music m = LoadMusicStream(path.c_str());
             if (!IsMusicValid(m)) { LOG_WARN("Audio", "could not stream %s\n", path.c_str()); return; }
@@ -552,6 +617,8 @@ namespace {
             if (!LoadPcmFile(path, pcm)) { LOG_WARN("Audio", "could not load %s: keeping the procedural sound\n", path.c_str()); return; }
             d.pcm = std::move(pcm);
             d.seconds = (float)d.pcm.size() / kRate;
+            // Numbered variants belong to PCM one-shots only, never to a stream.
+            LoadVariantPool("resources/audio", d.name.c_str(), &d.pcm, d.variants, d.variantSeconds);
         }
         d.fromFile = true;
         LOG_INFO("Audio", "asset slot: %s is '%s'%s\n", path.c_str(), d.name.c_str(), d.stream ? " (streamed)" : "");
@@ -567,7 +634,7 @@ namespace {
         s = VoiceState{};
     }
 
-    void StartVoice(int v, int sound, bool loop, float pitch) {
+    void StartVoice(int v, int sound, bool loop, float pitch, const std::vector<float>* variantPcm = nullptr) {
         StopVoiceRaw(v);
         SoundDef& d = table[sound];
         VoiceState& s = vs[v];
@@ -586,8 +653,8 @@ namespace {
             return;
         }
         VoiceDsp& q = dsp[v];
-        q.data = d.pcm.data();
-        q.len = (uint32_t)d.pcm.size();
+        q.data = variantPcm ? variantPcm->data() : d.pcm.data();
+        q.len = (uint32_t)(variantPcm ? variantPcm->size() : d.pcm.size());
         q.loop = loop;
         q.cursor = 0;
         q.lp = q.lpR = 0.0f;
@@ -843,10 +910,12 @@ namespace {
     void PlayOneShot(int sound, AudioBus bus, AudioPriority priority, float volume, float pitch, const DVec3* pos, const AudioAttenuation& att) {
         if (sound < 0 || sound >= (int)table.size() || table[sound].missing) return;
         if (pos && Audio_Spatialize(listener, *pos, att).gain <= 0.0f) return; // out of earshot: no voice spent
-        const SoundDef& d = table[sound];
-        const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, d.seconds);
+        SoundDef& d = table[sound];
+        float len = d.seconds;
+        const std::vector<float>* variantPcm = PickVariantPcm(d, len); // before mixer.play: the pick sets the voice length
+        const int v = mixer.play(GetTime(), sound, bus, priority, volume, pitch, len);
         if (v < 0) return; // dropped: every voice holds a higher priority
-        StartVoice(v, sound, false, pitch);
+        StartVoice(v, sound, false, pitch, variantPcm);
         vs[v].emitter = -1;
         vs[v].positional = pos != nullptr;
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
@@ -1425,6 +1494,105 @@ TEST(AudioRegistry, BorrowedEffectsKeepTheSynthUnderTheirOwnName) {
         EXPECT_FALSE(Audio_HasProcedural(b.name)) << "taken by a named sound: " << b.name;
         // None has a recording today; drop a name from this check when it gets one.
         EXPECT_EQ(AudioFindAsset("resources/audio", b.name), "") << b.name;
+    }
+}
+
+TEST(AudioRegistry, PickVariantNeverRepeatsImmediately) {
+    SoundDef d;
+    d.variants.assign(3, std::vector<float>(1, 0.0f));
+    int prev = -1;
+    for (int i = 0; i < 200; ++i) {
+        const int pick = PickVariant(d);
+        EXPECT_GE(pick, 0);
+        EXPECT_LT(pick, 3);
+        EXPECT_NE(pick, prev);
+        prev = pick;
+    }
+}
+
+TEST(AudioRegistry, PickVariantSingleAndNone) {
+    SoundDef d;
+    EXPECT_EQ(PickVariant(d), -1);
+    d.variants.assign(1, std::vector<float>(1, 0.0f));
+    EXPECT_EQ(PickVariant(d), 0);
+    EXPECT_EQ(PickVariant(d), 0);
+}
+
+TEST(AudioRegistry, VariantPoolLoadAndPick) {
+    const std::string dir = UnitTest::ScratchDir();
+    auto writeWav = [&](const std::string& path, int samples, int16_t value) {
+        FILE* fp = fopen(path.c_str(), "wb");
+        ASSERT_NE(fp, nullptr);
+        const uint32_t dataBytes = (uint32_t)samples * 2;
+        char hdr[44] = {};
+        std::memcpy(hdr, "RIFF", 4);
+        uint32_t u32 = 36 + dataBytes; std::memcpy(hdr + 4, &u32, 4);
+        std::memcpy(hdr + 8, "WAVEfmt ", 8);
+        u32 = 16; std::memcpy(hdr + 16, &u32, 4);
+        uint16_t u16 = 1; std::memcpy(hdr + 20, &u16, 2); // PCM
+        u16 = 1; std::memcpy(hdr + 22, &u16, 2);           // mono
+        u32 = 44100; std::memcpy(hdr + 24, &u32, 4);
+        u32 = 44100 * 2; std::memcpy(hdr + 28, &u32, 4);
+        u16 = 2; std::memcpy(hdr + 32, &u16, 2);
+        u16 = 16; std::memcpy(hdr + 34, &u16, 2);
+        std::memcpy(hdr + 36, "data", 4);
+        u32 = dataBytes; std::memcpy(hdr + 40, &u32, 4);
+        ASSERT_EQ(fwrite(hdr, 1, 44, fp), 44u);
+        for (int i = 0; i < samples; ++i) ASSERT_EQ(fwrite(&value, 2, 1, fp), 1u);
+        fclose(fp);
+    };
+    writeWav(dir + "/dig.wav", 441, 8192);
+    writeWav(dir + "/dig_1.wav", 882, 16384);
+    writeWav(dir + "/dig_2.wav", 1323, -24576);
+    SoundDef d;
+    d.name = "dig";
+    ASSERT_TRUE(LoadPcmFile(dir + "/dig.wav", d.pcm));
+    ASSERT_TRUE(LoadVariantPool(dir, "dig", &d.pcm, d.variants, d.variantSeconds));
+    ASSERT_EQ(d.variants.size(), 3u);
+    ASSERT_EQ(d.variantSeconds.size(), 3u);
+    EXPECT_EQ(d.variants[0].size(), 441u);
+    EXPECT_EQ(d.variants[1].size(), 882u);
+    EXPECT_EQ(d.variants[2].size(), 1323u);
+    EXPECT_FLOAT_EQ(d.variantSeconds[0], 441.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[1], 882.0f / kRate);
+    EXPECT_FLOAT_EQ(d.variantSeconds[2], 1323.0f / kRate);
+    EXPECT_NEAR(d.variants[0][0], 0.25f, 1e-3f);
+    EXPECT_NEAR(d.variants[1][0], 0.5f, 1e-3f);
+    EXPECT_NEAR(d.variants[2][0], -0.75f, 1e-3f);
+    const float amp[3] = { 0.25f, 0.5f, -0.75f };
+    int prev = -1;
+    bool seen[3] = {};
+    for (int i = 0; i < 200; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(d, len);
+        ASSERT_NE(picked, nullptr);
+        int idx = -1;
+        for (int k = 0; k < 3; ++k) if (picked == &d.variants[k]) idx = k;
+        ASSERT_GE(idx, 0) << "pick must be a pool entry, not d.pcm";
+        EXPECT_FLOAT_EQ(len, d.variantSeconds[idx]);
+        EXPECT_NEAR((*picked)[0], amp[idx], 1e-3f);
+        EXPECT_NE(idx, prev);
+        seen[idx] = true;
+        prev = idx;
+    }
+    EXPECT_TRUE(seen[0] && seen[1] && seen[2]);
+    // Only dig_1 added beside a base: the pool is base + dig_1 and the picks alternate.
+    const std::string only = dir + "/only";
+    std::filesystem::create_directories(only);
+    writeWav(only + "/dig_1.wav", 882, 16384);
+    SoundDef e;
+    e.name = "dig";
+    e.pcm.assign(100, 0.125f);
+    ASSERT_TRUE(LoadVariantPool(only, "dig", &e.pcm, e.variants, e.variantSeconds));
+    ASSERT_EQ(e.variants.size(), 2u);
+    EXPECT_EQ(e.variants[0], e.pcm);
+    EXPECT_EQ(e.variants[1].size(), 882u);
+    for (int i = 0; i < 20; ++i) {
+        float len = -1.0f;
+        const std::vector<float>* picked = PickVariantPcm(e, len);
+        ASSERT_NE(picked, nullptr);
+        EXPECT_EQ(picked, &e.variants[i % 2]);
+        EXPECT_FLOAT_EQ(len, e.variantSeconds[i % 2]);
     }
 }
 
