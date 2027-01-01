@@ -542,11 +542,22 @@ bool renameSelected = false; // (#2238) Ctrl+A selected the whole name
                 DrawRectangleLines((int)(x + w * 0.72f), (int)(y + h * 0.28f), (int)(w * 0.26f), (int)(h * 0.44f), GRAY);
             }
             next();
-            { // the capture device: "Default" is index 0 in the list, device i is i + 1
-                std::vector<const char*> names; names.push_back("Default");
-                for (int i = 0; i < VoiceDevice_DeviceCount(); ++i) if (const char* n = VoiceDevice_DeviceName(i)) names.push_back(n);
-                int sel = std::clamp(settings.voiceDevice < 0 ? 0 : settings.voiceDevice + 1, 0, (int)names.size() - 1);
-                if (Choice({ x, y, w, h }, "Microphone device", names.data(), (int)names.size(), sel)) { settings.voiceDevice = sel == 0 ? -1 : sel - 1; changed = true; }
+            { // the capture device: one button cycles Default, then each device in order
+                int sel = -1; // empty (or a missing name) shows Default, never the last device
+                if (!settings.voiceDevice.empty())
+                    for (int i = 0; i < VoiceDevice_DeviceCount(); ++i) if (const char* n = VoiceDevice_DeviceName(i)) if (n == settings.voiceDevice) { sel = i; break; }
+                const char* display = sel < 0 ? "Default" : VoiceDevice_DeviceName(sel);
+                if (!display) display = "Default";
+                std::string clipped = display;
+                if (clipped.size() > 24) clipped = clipped.substr(0, 24) + "...";
+                if (Button({ x, y, w, h }, TextFormat("Microphone device: %s (click: next)", clipped.c_str()))) {
+                    const int count = VoiceDevice_DeviceCount();
+                    const int next = sel + 1; // Default (-1) -> device 0, device i -> i + 1, last device -> Default
+                    if (next >= count) settings.voiceDevice = "";
+                    else if (const char* n = VoiceDevice_DeviceName(next)) settings.voiceDevice = n;
+                    else settings.voiceDevice = "";
+                    changed = true;
+                }
             }
             next();
             static bool waiting = false; // for the next key or button, as on the Keys tab (Back is not drawn meanwhile)
@@ -631,7 +642,15 @@ void Settings_Load() {
             if (!strcmp(key, "voicemic")) { settings.voiceMicEnabled = v != 0.0f; continue; } // (#3134)
             if (!strcmp(key, "voicepttkey")) { settings.voicePttKey = Menu_VoiceKeyAllowed((int)v) ? (int)v : 0; continue; } // (#3134)
             if (!strcmp(key, "voicein")) { settings.voiceIncoming = v != 0.0f; continue; } // (#3134)
-            if (!strcmp(key, "voicedevice")) { settings.voiceDevice = std::max(-1, (int)v); continue; }
+            if (!strcmp(key, "voicedevice")) { // by name now: "-" is default; a numeric old index is ignored (leave empty)
+                std::string name = val; // a device name may contain spaces: take the rest of the line
+                char rest[64];
+                if (fgets(rest, sizeof(rest), f)) { std::string r = rest; while (!r.empty() && (r.back() == '\n' || r.back() == '\r')) r.pop_back(); if (!r.empty()) name += r; }
+                if (name == "-") settings.voiceDevice = "";
+                else if (name[0] >= '0' && name[0] <= '9') { /* old index save: leave empty */ }
+                else settings.voiceDevice = name;
+                continue;
+            }
             if (!strcmp(key, "llm")) { settings.llmMode = std::clamp((int)v, 0, 2); continue; } // (#3116)
             if (!strncmp(key, "volume_", 7)) { // (#1238) a bus volume
                 for (int b = 1; b < (int)AudioBus::Count; ++b) if (!strcmp(key + 7, AudioBus_Key((AudioBus)b))) settings.busVolume[b] = std::clamp(v, 0.0f, 1.0f);
@@ -728,7 +747,7 @@ void Settings_Save() {
     fprintf(f, "reduceflashing %d\n", settings.reduceFlashing ? 1 : 0);
     fprintf(f, "voicemic %d\nvoicepttkey %d\n", settings.voiceMicEnabled ? 1 : 0, settings.voicePttKey); // (#3134)
     fprintf(f, "voicein %d\n", settings.voiceIncoming ? 1 : 0); // (#3134)
-    fprintf(f, "voicedevice %d\n", settings.voiceDevice);
+    fprintf(f, "voicedevice %s\n", settings.voiceDevice.empty() ? "-" : settings.voiceDevice.c_str());
     fprintf(f, "holdtocast %d\n", settings.holdToCast ? 1 : 0); // (#2923)
     fprintf(f, "aimpreview %d\n", settings.aimPreview ? 1 : 0); // (#2918)
     fprintf(f, "colorvision %d\n", settings.colorVision); // (#1432)
@@ -895,7 +914,12 @@ void Settings_Apply() {
     static_assert(sizeof(settings.busVolume) / sizeof(settings.busVolume[0]) == (int)AudioBus::Count, "one volume per audio bus");
     for (int b = 1; b < (int)AudioBus::Count; ++b) Audio_SetBusVolume((AudioBus)b, settings.busVolume[b]); // (#1238)
     Subtitles_SetLevel((SubtitleLevel)std::clamp(settings.subtitles, 0, 2)); // (#1244)
-    VoiceDevice_SetSelectedDevice(settings.voiceDevice); // selection takes effect at the next device start; never reopen while active
+    { // resolve the stored name to an index; empty or a missing name falls back to default (-1)
+        int sel = -1;
+        if (!settings.voiceDevice.empty())
+            for (int i = 0; i < VoiceDevice_DeviceCount(); ++i) if (const char* n = VoiceDevice_DeviceName(i)) if (n == settings.voiceDevice) { sel = i; break; }
+        VoiceDevice_SetSelectedDevice(sel); // selection takes effect at the next device start; never reopen while active
+    }
     UiPalette_Set((ColorVision)std::clamp(settings.colorVision, 0, 2)); // (#1432)
     Settings_ApplyGraphics();
     if (Headless()) { FramePacer_SetTarget(kSimHz); SetFrameTarget(kSimHz); } // #326: a server (hidden window) ticks at the sim rate: vsync never throttles a hidden window, so "uncapped" spun a core
@@ -1555,11 +1579,11 @@ TEST(Settings, VoiceDeviceSurvivesSaveAndLoad) {
     const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_voice_device";
     fs::create_directories(dir);
     fs::current_path(dir); // Settings_Save and Settings_Load use settings.txt where they are run
-    settings.voiceDevice = 2; settings.vsync = false; // Settings_Load applies it, and there is no window here
+    settings.voiceDevice = "Fake Mic"; settings.vsync = false; // Settings_Load applies it, and there is no window here
     Settings_Save();
     settings = GameSettings{};
     Settings_Load();
-    EXPECT_EQ(2, settings.voiceDevice);
+    EXPECT_EQ("Fake Mic", settings.voiceDevice);
     fs::current_path(old);
     fs::remove_all(dir);
     settings = saved; Settings_ApplyGraphics();

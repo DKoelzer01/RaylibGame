@@ -43,7 +43,7 @@ struct GameSettings {
     float volume = 0.35f;
     float busVolume[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }; // (#1238) per AudioBus (audiomixer.h); [0] Master is `volume`. Audio v2 only
     bool voiceMicEnabled = false;  // (#3134) voice chat: the mic is OFF until the player enables it (user decision 2026-12-17)
-    int voiceDevice = -1;          // (#3134) selected voice capture device; -1: none chosen
+    std::string voiceDevice;       // (#3134) selected voice capture device by name; empty = default; a missing name falls back to default
     int voicePttKey = 0;           // (#3134) push-to-talk key or mouse binding code (playerinput.h); 0: none bound
     bool voiceIncoming = true;     // (#3134) hear other players (ruling 2026-12-17: on by default)
     int subtitles = 1;              // (#1244) sound subtitles: 0 off, 1 important (default, user decision), 2 all. Audio v2 only
