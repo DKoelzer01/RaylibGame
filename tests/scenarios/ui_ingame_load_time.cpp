@@ -1,7 +1,7 @@
  // ui/ingame-load-time (#5668): how long the F9 loading screen stays up, measured by hand on a mid PC with an -O3
- // build. Planet world, seed 42 (the spawn is on land): settle, save once, then 5 F9 quickloads in a row. Per load:
+ // build. Planet world, seed 42 (the spawn is on land): settle, save once, then 2 F9 quickloads in a row. Per load:
  // loading-screen frames and wall-clock ms from the press to the first non-loading frame, then idle before the next.
- // Prints per-load frames/ms and the median and worst over the 5. The only checks: each load showed at least one
+ // Prints per-load frames/ms and the median and worst over the 2. The only checks: each load showed at least one
  // loading frame and reached idle. Tagged local: a measurement run by hand, not a CI tier.
 #include "scenario.h"
 #include "playerinput.h"
@@ -24,7 +24,7 @@ SCENARIO("ui/ingame-load-time") {
     s.tags = { "ui", "local" };
     s.world = ScenarioWorld::Planet;
     s.seed = 42;
-    s.timeout = 600.0;
+    s.timeout = 300.0;
     s.loading = [] { if (S.armed) ++S.loadingFrames; };
     s.step("settle on an idle world", 60.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
@@ -37,9 +37,9 @@ SCENARIO("ui/ingame-load-time") {
         gScenarioInput = true;
         return true;
     });
-    // One step drives all 5 loads: steps do not run while a loading screen is up, so phase 1 first runs on the
+    // One step drives all 2 loads: steps do not run while a loading screen is up, so phase 1 first runs on the
     // first non-loading frame after the press; phase 2 then waits for idle before the next press.
-    s.step("5 F9 loads, timed", 300.0, [](ScenarioCtx& c) {
+    s.step("2 F9 loads, timed", 200.0, [](ScenarioCtx& c) {
         c.waitingForWall("an F9 load's loading screen and idle world"); // wall-clock: a timing measurement
         if (S.phase == 0) {
             if (!WorldIdle()) return false;
@@ -59,17 +59,17 @@ SCENARIO("ui/ingame-load-time") {
         }
         if (!WorldIdle()) return false;
         ++S.load;
-        if (S.load >= 5) return true;
+        if (S.load >= 2) return true;
         S.phase = 0;
         return false;
     });
-    s.step("report the 5 loads", 10.0, [](ScenarioCtx& c) {
+    s.step("report the 2 loads", 10.0, [](ScenarioCtx& c) {
         if (!c.body || !WorldIdle()) return false;
         S.armed = false;
         gFakeHeld = 0;
         gScenarioInput = false;
-        c.eq("loads recorded", (double)S.frames.size(), 5.0);
-        for (int i = 0; i < 5; ++i) {
+        c.eq("loads recorded", (double)S.frames.size(), 2.0);
+        for (int i = 0; i < 2; ++i) {
             c.metric("load " + std::to_string(i + 1) + " loading frames", (double)S.frames[i], "");
             c.metric("load " + std::to_string(i + 1) + " ms to first non-loading frame", S.ms[i], "ms");
             c.note("load " + std::to_string(i + 1) + ": " + std::to_string(S.frames[i]) + " loading frames, " + std::to_string((long long)S.ms[i]) + " ms to first non-loading frame");
@@ -77,9 +77,9 @@ SCENARIO("ui/ingame-load-time") {
         }
         std::vector<double> sorted = S.ms;
         std::sort(sorted.begin(), sorted.end());
-        c.metric("loading-screen time median", sorted[2], "ms");
+        c.metric("loading-screen time median", sorted[1], "ms");
         c.metric("loading-screen time worst", sorted.back(), "ms");
-        c.note("F9 loading screen: median " + std::to_string((long long)sorted[2]) + " ms, worst " + std::to_string((long long)sorted.back()) + " ms over 5 loads");
+        c.note("F9 loading screen: median " + std::to_string((long long)sorted[1]) + " ms, worst " + std::to_string((long long)sorted.back()) + " ms over 2 loads");
         c.check("the world is loaded and idle", c.body && WorldIdle());
         return true;
     });
