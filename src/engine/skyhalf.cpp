@@ -68,6 +68,8 @@ bool SkyHalf_Draw(Model& dome, const Shader& upsample, Vector3 sunDir) {
     dome.materials[0].shader = upsample;
     const float rect[4] = { (float)vp[0], (float)vp[1], 1.0f / (float)vp[2], 1.0f / (float)vp[3] };
     SetShaderValue(upsample, GetShaderLocation(upsample, "viewRect"), rect, SHADER_UNIFORM_VEC4);
+    const float halfSize[2] = { (float)gW, (float)gH };
+    SetShaderValue(upsample, GetShaderLocation(upsample, "halfSize"), halfSize, SHADER_UNIFORM_VEC2);
     SetShaderValue(upsample, GetShaderLocation(upsample, "sunDir"), &sunDir, SHADER_UNIFORM_VEC3);
     rlSetBlendMode(RL_BLEND_ALPHA_PREMULTIPLY);
     DrawModel(dome, Vector3{ 0, 0, 0 }, 1.0f, WHITE);
