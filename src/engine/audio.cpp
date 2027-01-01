@@ -205,27 +205,21 @@ namespace {
             if (w > 0.0f && blend > 0.0f) {
                 // The own-panner version reads the direct output, so build it before ProcessBinaural overwrites d.left.
                 float gl, gr;
-                HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
+                HrtfPanGainsUnity(d.pan.load(std::memory_order_relaxed), gl, gr);
                 for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
                 SteamAudio::ProcessBinaural(d.fx, d.left, d.left, d.right, p);
                 if (w < 1.0f) // crossfaded against the HRTF by the pick's weight
                     for (int i = 0; i < n; ++i) { d.left[i] = w * d.left[i] + (1.0f - w) * d.dryL[i]; d.right[i] = w * d.right[i] + (1.0f - w) * d.dryR[i]; }
             } else if (blend > 0.0f) { // positional but outside the HRTF pick: own panner on the direct output, no HRTF
                 float gl, gr;
-                HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
+                HrtfPanGainsUnity(d.pan.load(std::memory_order_relaxed), gl, gr);
                 for (int i = 0; i < n; ++i) { d.dryL[i] = d.left[i] * gl; d.dryR[i] = d.left[i] * gr; }
                 memcpy(d.left, d.dryL, sizeof d.left);
                 memcpy(d.right, d.dryR, sizeof d.right);
             } else { // non-positional: unity, no panner (the direct output is already unity)
                 memcpy(d.right, d.left, sizeof d.right);
             }
-        } else if (w < 1.0f) { // no Steam Audio: the mixer's own panner
-            float gl, gr;
-            HrtfPanGains(d.pan.load(std::memory_order_relaxed), gl, gr);
-            for (int i = 0; i < n; ++i) { d.dryL[i] = d.block[i] * gl; d.dryR[i] = d.block[i] * gr; }
-            memcpy(d.left, d.dryL, sizeof d.left);
-            memcpy(d.right, d.dryR, sizeof d.right);
-        } else {
+        } else { // no effect (library missing): plain copy, raylib pans the stream itself, as on staging
             memcpy(d.left, d.block, sizeof d.left);
             memcpy(d.right, d.block, sizeof d.right);
         }
@@ -851,7 +845,8 @@ namespace {
         vs[v].emitter = -1;
         vs[v].positional = pos != nullptr;
         if (pos) { vs[v].pos = *pos; vs[v].anchor = Audio_AnchorOf(*pos); vs[v].att = att; }
-        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch, OwnSpatial(v), hrtfPick.weight(v));
+        ApplyVoice(v, mixer.gain(v), VoiceSpatial(v), mixer.voice(v).pitch, OwnSpatial(v),
+                   pos ? hrtfPick.startWeight(v) : hrtfPick.weight(v));
         Subtitles_OnSound(d.name, pos, listener); // (#1244)
     }
 
@@ -1604,6 +1599,7 @@ TEST(AudioMixCost, AllVoicesPerSecondOfAudio) {
             voices[v].fx = SteamAudio::CreateVoice(v);
             EXPECT_NE(nullptr, voices[v].fx);
             voices[v].blend.store(1.0f);
+            voices[v].hrtfWeight.store(1.0f); // measure the HRTF path, not the panner
             voices[v].dir[0].store(0.6f); voices[v].dir[2].store(-0.8f);
         }
         printf("mix cost, steam audio HRTF path, %d voices (no occlusion simulation, no reverb): %.3f ms CPU per second of audio\n",
