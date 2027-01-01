@@ -13,8 +13,13 @@ int GlyphAdvance(const Font* font, int codepoint, int fontSize) {
     for (int i = 0; i < font->glyphCount; ++i)
         if (font->glyphs && font->glyphs[i].value == codepoint) { idx = i; break; }
     if (idx < 0 || idx >= font->glyphCount || !font->glyphs) return -1;
-    const int adv = (int)((float)font->glyphs[idx].advanceX * (float)fontSize / (float)font->baseSize);
-    return adv > 0 ? adv : 1;
+    if (font->baseSize <= 0) return -1;
+    // raylib's default font has advanceX 0 and keeps the advance in the glyph rect width instead.
+    float w = font->glyphs[idx].advanceX;
+    if (w == 0 && font->recs) w = font->recs[idx].width;
+    if (w <= 0) return -1; // both advanceX and rec width 0: glyph the font lacks
+    // fontSize / 10 px is DrawText's inter-letter spacing, added per glyph so Layout x and Measure agree.
+    return (int)(w * (float)fontSize / (float)font->baseSize) + fontSize / 10;
 }
 int BoxAdvance(int fontSize) { return fontSize > 0 ? (fontSize * 3) / 5 : 0; }
 // Decode one UTF-8 code point at s (NUL-terminated). Returns its byte length, or 0 when the byte is invalid
@@ -130,11 +135,20 @@ const Font* Fallback() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+#include <tuple>
 namespace {
 Font MakeFont(std::initializer_list<std::pair<int, int>> glyphs, std::vector<GlyphInfo>& store) {
     store.clear();
     for (auto [value, adv] : glyphs) { GlyphInfo g{}; g.value = value; g.advanceX = adv; store.push_back(g); }
     Font f{}; f.baseSize = 10; f.glyphCount = (int)store.size(); f.glyphs = store.data(); return f;
+}
+Font MakeFontRecs(std::initializer_list<std::tuple<int, int, float>> glyphs, std::vector<GlyphInfo>& store, std::vector<Rectangle>& recs) {
+    store.clear(); recs.clear();
+    for (auto [value, adv, width] : glyphs) {
+        GlyphInfo g{}; g.value = value; g.advanceX = adv; store.push_back(g);
+        recs.push_back(Rectangle{ 0, 0, width, 0 });
+    }
+    Font f{}; f.baseSize = 10; f.glyphCount = (int)store.size(); f.glyphs = store.data(); f.recs = recs.data(); return f;
 }
 } // namespace
 TEST(PlayerText, MeasureEqualsLayoutAdvance) {
@@ -147,8 +161,24 @@ TEST(PlayerText, MeasureEqualsLayoutAdvance) {
     EXPECT_EQ(cells[0].font, 0); EXPECT_EQ(cells[1].font, 1); EXPECT_EQ(cells[2].font, 1);
     int sum = 0; for (const auto& c : cells) sum += c.advance;
     EXPECT_EQ(PlayerText::Measure(line, 10, &primary, &fallback), sum);
-    EXPECT_EQ(sum, 45);
-    EXPECT_EQ(cells[4].x, 35);
+    EXPECT_EQ(sum, 50); // 4 x 11 + 6; spec's 55 was inconsistent with cells[4].x = 39
+    EXPECT_EQ(cells[4].x, 39);
+}
+TEST(PlayerText, RecWidthUsedWhenAdvanceZero) {
+    std::vector<GlyphInfo> pStore; std::vector<Rectangle> pRecs;
+    Font primary = MakeFontRecs({ { 'A', 0, 10.0f }, { ' ', 0, 5.0f } }, pStore, pRecs);
+    const auto cells = PlayerText::Layout("A A", 10, &primary, nullptr);
+    ASSERT_EQ(cells.size(), 3u);
+    EXPECT_EQ(cells[0].advance, 11); EXPECT_EQ(cells[1].advance, 6); EXPECT_EQ(cells[2].advance, 11);
+    EXPECT_EQ(PlayerText::Measure("A A", 10, &primary, nullptr), 28);
+}
+TEST(PlayerText, EmptyGlyphIsMissing) {
+    std::vector<GlyphInfo> pStore; std::vector<Rectangle> pRecs;
+    Font primary = MakeFontRecs({ { 'A', 0, 0.0f } }, pStore, pRecs);
+    const auto cells = PlayerText::Layout("A", 10, &primary, nullptr);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0].font, -1);
+    EXPECT_EQ(cells[0].advance, 6); // BoxAdvance(10)
 }
 TEST(PlayerText, TruncateCutsLongCyrillicInsideBox) {
     std::vector<GlyphInfo> pStore, fStore;
@@ -169,7 +199,7 @@ TEST(PlayerText, BadUtf8NeitherCrashesNorHangs) {
     EXPECT_EQ(cells[0].codepoint, -1); EXPECT_EQ(cells[0].font, -1);
     EXPECT_EQ(cells[1].codepoint, 'A'); EXPECT_EQ(cells[1].font, 0);
     EXPECT_EQ(cells[2].codepoint, -1);
-    EXPECT_EQ(PlayerText::Measure("\xFF" "A" "\xC3", 10, &primary, &fallback), 6 + 10 + 6);
+    EXPECT_EQ(PlayerText::Measure("\xFF" "A" "\xC3", 10, &primary, &fallback), 6 + 11 + 6);
 }
 TEST(PlayerText, WrapUsesSameMeasure) {
     std::vector<GlyphInfo> pStore, fStore;
