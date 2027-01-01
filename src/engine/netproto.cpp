@@ -662,6 +662,10 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
 void NetWrite(NetWriter& w, const MsgShower& m) { Id(w, NetMsg::Shower); w.f64(m.start); w.f64(m.end); w.u32(m.id); }
 bool NetRead(NetReader& r, MsgShower& m) { m.start = r.f64(); m.end = r.f64(); m.id = r.u32(); return Done(r); }
 
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid) {
+    MsgRoster::Entry e; e.session = session; e.name = name; e.publicId = PlayerPublicId(uuid); return e;
+}
+
 constexpr size_t kMaxRoster = 64, kMaxNameLen = 32, kMaxItemLen = 48, kMaxPublicIdLen = 32;
 void NetWrite(NetWriter& w, const MsgRoster& m) {
     Id(w, NetMsg::Roster);
@@ -3414,9 +3418,12 @@ TEST(NetProto, RosterPublicId) {
     EXPECT_NE(id1, uuid1);
     for (char c : id1) EXPECT_TRUE((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) << c;
     EXPECT_TRUE(PlayerPublicId("").empty());
-    MsgRoster a, b; a.players = { { 1, "alice", id1 } }; std::vector<uint8_t> bytes;
+    MsgRoster a, b; a.players = { RosterEntryFor(1, "alice", uuid1) }; std::vector<uint8_t> bytes;
     ASSERT_TRUE(RoundTrip(a, b, &bytes));
-    EXPECT_EQ(b.players[0].publicId, id1);
+    EXPECT_EQ(b.players[0].session, 1u);
+    EXPECT_EQ(b.players[0].name, "alice");
+    EXPECT_EQ(b.players[0].publicId, PlayerPublicId(uuid1));
+    EXPECT_NE(b.players[0].publicId, uuid1);
     const std::string wire((const char*)bytes.data(), bytes.size());
     EXPECT_EQ(wire.find(uuid1), std::string::npos);
     { NetWriter w; Id(w, NetMsg::Roster); w.varu(1); w.varu(1); w.str("alice"); w.str(std::string(33, 'a')); NetReader r(w.bytes.data() + 1, w.bytes.size() - 1); MsgRoster out; EXPECT_FALSE(NetRead(r, out)); }

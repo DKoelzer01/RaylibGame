@@ -2521,7 +2521,7 @@ namespace {
     // a handful of names, and a client never has to merge).
     void SendRoster() {
         MsgRoster r;
-        for (const Session& s : sessions) if (s.online) r.players.push_back({ s.id, s.name, PlayerPublicId(s.uuid) });
+        for (const Session& s : sessions) if (s.online) r.players.push_back(RosterEntryFor(s.id, s.name, s.uuid));
         SendToJoined(r);
     }
 

@@ -522,6 +522,8 @@ struct MsgShower { double start = 0.0, end = 0.0; uint32_t id = 0; }; // world s
 // SHA-256 of fixed label "raylibgame/public-id/v1:" plus uuid, first 16 bytes as 32 lowercase hex chars; empty uuid gives "".
 std::string PlayerPublicId(const std::string& uuid);
 struct MsgRoster { struct Entry { uint32_t session = 0; std::string name; std::string publicId; }; std::vector<Entry> players; }; // everyone online
+// Fills one roster entry, deriving publicId from uuid via PlayerPublicId; the uuid itself is never copied into the entry.
+MsgRoster::Entry RosterEntryFor(uint32_t session, const std::string& name, const std::string& uuid);
 struct MsgLoadout { // session: 0 from a client
     uint32_t session = 0; std::string held; bool headlamp = false; uint8_t suitTier = 0;
     uint32_t suitColor = 0;          // 0xRRGGBB, picked when joining (#341); 0: the default suit
