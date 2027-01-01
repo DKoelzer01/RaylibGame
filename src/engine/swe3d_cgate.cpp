@@ -31,6 +31,11 @@ bool CGateOn() {
 }
 
 namespace {
+#ifdef CGATE_ORIG_TU
+constexpr const char* kSide = "old";
+#else
+constexpr const char* kSide = "new";
+#endif
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
     int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; int64_t rejected[CBox::kRejectKinds] = {}, inRow = 0; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
@@ -45,6 +50,8 @@ int GuardMode() {
 constexpr int64_t kOverSlackUm = 100000; // a cell that gained water and ends this far over its room: rejected (converged runs: 4 um)
 const char* const kWhy[] = { "kept", "solve unconverged", "fill out of range", "overfill", "mass" };
 int EnvInt(const char* n, int d) { const char* e = std::getenv(n); return e ? std::atoi(e) : d; }
+// (#6504 time) RAYLIBGAME_6504_NOKEEP=1 (timing): no snapshot for a rejected substep; a rejection then ends the process
+bool NoKeep() { static const bool on = EnvInt("RAYLIBGAME_6504_NOKEEP", 0) != 0; return on; }
 }
 
 struct CGatePorts { // what of CBox the seam needs
@@ -56,6 +63,8 @@ struct CGatePorts { // what of CBox the seam needs
     std::vector<uint32_t> keptAt;         // their indices, in the order saved
     std::vector<uint64_t> keptBits;
     std::vector<uint32_t> touched, before; // (used cells) every entry walked in this substep, and in the one before
+    std::vector<uint64_t> geo, geoWas;    // (#6504 time) the ports' cells and floor shares, this substep's and the last's
+    std::vector<uint64_t> walkBits;       // (#6504 time) the walked entries as bits, set for one substep's port speeds
     std::vector<uint8_t> solWas;          // the terrain the box arrays hold
     std::vector<int32_t> shareWas;
     int64_t inRow = 0; int lastWhy = 0;   // rejections in a row, and the last one's reason (the log; not state)
@@ -128,14 +137,18 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     } else
         for (const Ghost& g : was) { b.gh[g.g] = 0; b.f[g.g] = 0; b.sup[g.g] = 0; b.sol[g.g] = 1; }
     // the ports' cells (the same test as step 2)
-    b.ghostList.clear();
+    b.ghostList.clear(); // (#6504 time) only the wet ones are walked for their own sake; a dry one when water is near it
+    P.geo.clear();
     for (const Cells::Port& pt : c.ports) {
         const Cells::External& e = c.exts[pt.ext];
         const int a = pt.dir == PortDir::Down ? 2 : pt.dir == PortDir::West || pt.dir == PortDir::East ? 0 : 1;
         const bool far = pt.dir == PortDir::East || pt.dir == PortDir::North;
         const size_t cell = b.at(pt.i, pt.j, pt.k);
         if (b.sol[cell] || (a == 2 ? e.bed >= c.floorUm(pt.k) : e.bed >= c.floorUm(pt.k) + cap)) continue;
-        b.ghostList.push_back((uint32_t)(far ? cell + P.st(a) : cell - P.st(a)));
+        const size_t g = far ? cell + P.st(a) : cell - P.st(a);
+        const int64_t share = a == 2 ? 0 : std::max<int64_t>(0, e.bed - c.floorUm(pt.k));
+        if (a == 2 ? e.head >= c.floorUm(pt.k) : std::min<int64_t>(e.head - c.floorUm(pt.k) - share, cap - share) > 0) b.ghostList.push_back((uint32_t)g);
+        P.geo.push_back((uint64_t)g << 32 | (uint64_t)share);
     }
     std::vector<uint32_t> walk;
     if (whole) b.everything(walk);
@@ -149,13 +162,28 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         }
         for (const uint32_t q : b.thin) b.near2(q);
         for (const uint32_t q : b.ghostList) b.near2(q);
+        if (P.geo != P.geoWas) { // (#6504 time) a port that came, went or changed its floor: its neighbours once, wet or not
+            std::vector<uint64_t> x = P.geo, y = P.geoWas, d;
+            std::sort(x.begin(), x.end()); std::sort(y.begin(), y.end());
+            std::set_symmetric_difference(x.begin(), x.end(), y.begin(), y.end(), std::back_inserter(d));
+            for (const uint64_t v : d) b.near2((size_t)(v >> 32));
+        }
         std::vector<uint32_t> now;
         b.collect(now);
         std::set_union(now.begin(), now.end(), b.U.begin(), b.U.end(), std::back_inserter(walk));
     }
     b.U = walk; P.touched = walk;
-    if (b.guard) { P.keepStart(); P.keep(walk); } // before anything below writes q or u
-    b.grew = [&] { P.touch(b.P); if (b.guard) P.keep(b.P); };
+    P.geoWas.swap(P.geo);
+    P.walkBits.assign((b.n + 63) / 64, 0);
+    for (const uint32_t q : walk) P.walkBits[q >> 6] |= uint64_t(1) << (q & 63);
+    if (std::getenv("RAYLIBGAME_6504_WALKLOG")) { // (#6504 time) how many entries the passes walk, every 100th box substep
+        static int64_t calls = 0, sum = 0;
+        sum += (int64_t)walk.size();
+        if (++calls % 100 == 0) { std::printf("D6504W %s box substeps %lld walked a substep %lld\n", kSide, (long long)calls, (long long)(sum / 100)); sum = 0; }
+    }
+    const bool keep = b.guard && !NoKeep();
+    if (keep) { P.keepStart(); P.keep(walk); } // before anything below writes q or u
+    b.grew = [&] { P.touch(b.P); if (keep) P.keep(b.P); };
     auto inBox = [&](size_t q, int& i, int& j, int& k) {
         i = (int)(q % P.st(1)) - 1; j = (int)(q % P.st(2) / P.st(1)) - 1; k = (int)(q / P.st(2)) - 1;
         return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz;
@@ -199,7 +227,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         b.sol[g] = 0; b.gh[g] = 1; b.sh[g] = (double)share; b.cc[g] = (double)(cap - share);
         b.f[g] = f; b.sup[g] = sup; b.q[g] = (double)q; b.X[g] = (double)(q - share); b.D[g] = 0;
         const int in = far ? -1 : 1;
-        b.u[a][face] = in * (double)pt.u * 1e-9;
+        if (P.walkBits[face >> 6] >> (face & 63) & 1) b.u[a][face] = in * (double)pt.u * 1e-9;
         P.gs.push_back({ g, face, a, in, n, f, sup });
     }
     tp.emplace(d6504::pIn);
@@ -335,6 +363,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         if (!why && (has - had != ports || gCGate.force == 2)) why = CBox::kMass;
     }
     if (why) {
+        if (NoKeep()) { std::printf("D6504R REJECTED (%s) with no snapshot: the run is void\n", kWhy[why]); std::fflush(stdout); std::abort(); }
         P.putBack(); // the solver's own: face speeds, pressure start values, pieces
         for (auto& v : P.acc) std::fill(v.begin(), v.end(), 0);
         b.all = true; P.before.clear();
@@ -462,10 +491,14 @@ void CGateShadow::substep(Cells& c, int64_t dtUs) {
         return v;
     };
     same("books", books(t), books(c));
-    std::vector<uint8_t> was, is;
-    { StateOut w{ was }; CGateOrig::capture(t, w); }
-    { StateOut w{ is }; CGate::capture(c, w); }
-    same("solver-arrays", was, is);
+    std::vector<std::pair<const void*, size_t>> was, is;
+    CGateOrig::spans(t, was); CGate::spans(c, is);
+    if (compared == breakAt && !was.empty()) *(uint8_t*)was[0].first ^= 1;
+    if (was.size() != is.size()) bad += " solver-arrays";
+    else for (size_t n = 0; n < was.size(); ++n) {
+        bytes += (int64_t)was[n].second;
+        if (was[n].second != is[n].second || std::memcmp(was[n].first, is[n].first, was[n].second) != 0) bad += " solver-array-" + std::to_string(n);
+    }
     if (!bad.empty()) {
         if (++differing <= 20) std::printf("D6504V DIFFERENT at box substep %lld (tick %lld):%s\n", (long long)compared, (long long)gCGate.atTick, bad.c_str());
     }
@@ -473,6 +506,12 @@ void CGateShadow::substep(Cells& c, int64_t dtUs) {
         std::printf("D6504V box substeps compared %lld, differing %lld, bytes %lld\n", (long long)compared, (long long)differing, (long long)bytes);
         std::fflush(stdout);
     }
+}
+
+void CGate::spans(const Cells& c, std::vector<std::pair<const void*, size_t>>& out) { // what capture() writes, as raw bytes
+    out.clear();
+    if (!c.gate) return;
+    c.gate->p.arrays([&](const auto& v) { out.push_back({ v.data(), v.size() * sizeof v[0] }); });
 }
 
 void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {

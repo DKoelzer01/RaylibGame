@@ -1,4 +1,4 @@
-// (#6504) DIAG, never merged: the prototype as it was before the used-cells change (commit b37278f83, swe3d_cgate.cpp and
+// (#6504) DIAG, never merged: the prototype as it was before the band-only round (commit f2b839be6, swe3d_cgate.cpp and
 // swe3d_cproto.cpp word for word, renamed), run beside the new one on the same input (RAYLIBGAME_6504_SHADOW=1).
 #include "diag6504time.h"
 #include "jobsystem.h"
@@ -65,6 +65,11 @@ bool CGateOn() {
 }
 
 namespace {
+#ifdef CGATE_ORIG_TU
+constexpr const char* kSide = "old";
+#else
+constexpr const char* kSide = "new";
+#endif
 struct TickStats { int64_t substeps = 0, rounds = 0, pending = 0, sweeps = 0, sweepsMost = 0, fullChanges = 0, unconverged = 0, leftUm = 0, overUm = 0, boxes = 0;
     int64_t openMost = 0, openPpm = 0, films = 0, filmUm = 0, filmSubs = 0, filmDtSubs = 0, filmMmS = 0; int64_t rejected[CBox::kRejectKinds] = {}, inRow = 0; }; // open: decisions after round 3; film*: hanging films
 TickStats gTick; // boxes step one after another on the window's tick
@@ -86,10 +91,23 @@ struct CGatePorts { // what of CBox the seam needs
     std::vector<Ghost> gs;
     std::vector<int64_t> gp[3], gf;       // per cell: the momentum and fill last written to Cells (else: someone else did)
     std::vector<uint8_t> full;
-    std::vector<uint8_t> kept;            // (#6504) arrays() as the substep found them, for a rejected one
+    std::vector<uint8_t> kept;            // (#6504) the walked entries of arrays() as the substep found them, for a rejected one
+    std::vector<uint32_t> keptAt;         // their indices, in the order saved
+    std::vector<uint64_t> keptBits;
+    std::vector<uint32_t> touched, before; // (used cells) every entry walked in this substep, and in the one before
+    std::vector<uint8_t> solWas;          // the terrain the box arrays hold
+    std::vector<int32_t> shareWas;
     int64_t inRow = 0; int lastWhy = 0;   // rejections in a row, and the last one's reason (the log; not state)
-    void keep() { kept.clear(); arrays([&](const auto& v) { const uint8_t* p = (const uint8_t*)v.data(); kept.insert(kept.end(), p, p + v.size() * sizeof v[0]); }); }
-    void putBack() { size_t at = 0; arrays([&](auto& v) { std::memcpy(v.data(), kept.data() + at, v.size() * sizeof v[0]); at += v.size() * sizeof v[0]; }); }
+    void keepStart() { kept.clear(); keptAt.clear(); keptBits.assign((b.n + 63) / 64, 0); }
+    void keep(const std::vector<uint32_t>& add) { // those not saved yet
+        for (const uint32_t q : add) {
+            if (keptBits[q >> 6] >> (q & 63) & 1) continue;
+            keptBits[q >> 6] |= uint64_t(1) << (q & 63); keptAt.push_back(q);
+            arrays([&](const auto& v) { const uint8_t* p = (const uint8_t*)(v.data() + q); kept.insert(kept.end(), p, p + sizeof v[0]); });
+        }
+    }
+    void putBack() { size_t at = 0; for (const uint32_t q : keptAt) arrays([&](auto& v) { std::memcpy(v.data() + q, kept.data() + at, sizeof v[0]); at += sizeof v[0]; }); }
+    void touch(const std::vector<uint32_t>& add) { std::vector<uint32_t> both; std::set_union(touched.begin(), touched.end(), add.begin(), add.end(), std::back_inserter(both)); touched.swap(both); }
     std::vector<int64_t> acc[3], left, in, mom[2], out; // per face; per external; per port
     size_t st(int a) const { return b.st[a]; }
     // every array the next substep reads (the prototype's CBox::io, and the seam's own)
@@ -98,6 +116,7 @@ struct CGatePorts { // what of CBox the seam needs
         for (int a = 0; a < 3; ++a) { each(gp[a]); each(b.u[a]); each(b.rem[a]); each(b.pv[a]); each(b.tr[a]); }
     }
     CGatePorts(int nx, int ny, int nz, int cellMm) : b(nx, ny, nz, cellMm) {
+        b.sparse = true;
         b.gh.assign(b.n, 0); full.assign(b.n, 0); gf.assign(b.n, 0);
         for (int a = 0; a < 3; ++a) { gp[a].assign(b.n, 0); acc[a].assign(b.n, 0); }
         b.maxSweeps = EnvInt("RAYLIBGAME_6504_SWEEPS", 200000);
@@ -125,28 +144,81 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     b.guard = GuardMode();
     b.forceFail = gCGate.force == 1;
     tp.emplace(d6504::pKeep);
-    if (b.guard) P.keep(); // before anything below writes q or u
     tp.emplace(d6504::pIn);
+    // (used cells) terrain changed: everything once. Else the entries near water (the game's or the box's) and near the ports
+    const bool terrain = c.sol != P.solWas || c.share != P.shareWas;
+    if (terrain) { P.solWas = c.sol; P.shareWas = c.share; b.all = true; }
+    const bool whole = b.all;
+    std::vector<Ghost> was; was.swap(P.gs);
     // 1. rock, shares and water as the game has them; the padding shut
-    for (size_t q = 0; q < b.n; ++q) {
-        if (b.gh[q]) { b.gh[q] = 0; b.f[q] = 0; b.sup[q] = 0; }
-        b.sol[q] = 1;
+    if (whole) {
+        for (size_t q = 0; q < b.n; ++q) {
+            if (b.gh[q]) { b.gh[q] = 0; b.f[q] = 0; b.sup[q] = 0; }
+            b.sol[q] = 1;
+        }
+        b.thin.clear();
+        for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+            const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
+            const int64_t s = c.shareAt(m);
+            b.sol[q] = c.sol[m];
+            b.sh[q] = (double)s; b.cc[q] = (double)(cap - s);
+            if (!c.sol[m] && cap - s <= 1000) b.thin.push_back((uint32_t)q);
+        }
+    } else
+        for (const Ghost& g : was) { b.gh[g.g] = 0; b.f[g.g] = 0; b.sup[g.g] = 0; b.sol[g.g] = 1; }
+    // the ports' cells (the same test as step 2)
+    b.ghostList.clear();
+    for (const Cells::Port& pt : c.ports) {
+        const Cells::External& e = c.exts[pt.ext];
+        const int a = pt.dir == PortDir::Down ? 2 : pt.dir == PortDir::West || pt.dir == PortDir::East ? 0 : 1;
+        const bool far = pt.dir == PortDir::East || pt.dir == PortDir::North;
+        const size_t cell = b.at(pt.i, pt.j, pt.k);
+        if (b.sol[cell] || (a == 2 ? e.bed >= c.floorUm(pt.k) : e.bed >= c.floorUm(pt.k) + cap)) continue;
+        b.ghostList.push_back((uint32_t)(far ? cell + P.st(a) : cell - P.st(a)));
     }
-    for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-        const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
-        const int64_t s = c.shareAt(m);
-        b.sol[q] = c.sol[m];
-        b.sh[q] = (double)s; b.cc[q] = (double)(cap - s);
+    std::vector<uint32_t> walk;
+    if (whole) b.everything(walk);
+    else {
+        b.bits.resize((b.n + 63) / 64, 0);
+        for (size_t m0 = 0, end = c.f.size(); m0 < end; m0 += 64) { // the game's water, found by blocks
+            const size_t m1 = std::min(end, m0 + 64);
+            int32_t any = 0;
+            for (size_t m = m0; m < m1; ++m) any |= c.f[m];
+            if (any) for (size_t m = m0; m < m1; ++m) if (c.f[m] != 0) b.near2(b.at((int)(m % nx), (int)(m / nx % ny), (int)(m / ((size_t)nx * ny))));
+        }
+        for (const uint32_t q : b.thin) b.near2(q);
+        for (const uint32_t q : b.ghostList) b.near2(q);
+        std::vector<uint32_t> now;
+        b.collect(now);
+        std::set_union(now.begin(), now.end(), b.U.begin(), b.U.end(), std::back_inserter(walk));
+    }
+    b.U = walk; P.touched = walk;
+    if (std::getenv("RAYLIBGAME_6504_WALKLOG")) { // (#6504 time) how many entries the passes walk, every 100th box substep
+        static int64_t calls = 0, sum = 0;
+        sum += (int64_t)walk.size();
+        if (++calls % 100 == 0) { std::printf("D6504W %s box substeps %lld walked a substep %lld\n", kSide, (long long)calls, (long long)(sum / 100)); sum = 0; }
+    }
+    if (b.guard) { P.keepStart(); P.keep(walk); } // before anything below writes q or u
+    b.grew = [&] { P.touch(b.P); if (b.guard) P.keep(b.P); };
+    auto inBox = [&](size_t q, int& i, int& j, int& k) {
+        i = (int)(q % P.st(1)) - 1; j = (int)(q % P.st(2) / P.st(1)) - 1; k = (int)(q / P.st(2)) - 1;
+        return i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz;
+    };
+    for (const uint32_t q : walk) {
+        int i, j, k;
+        if (!inBox(q, i, j, k)) continue;
+        const size_t m = c.idx(i, j, k);
         b.f[q] = c.sol[m] ? 0 : c.f[m];
         if (c.sol[m]) b.q[q] = 0, b.pc[q] = 0, b.own[q] = 0;
     }
-    for (int k = nz; k-- > 0;) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) { // a first guess where there is none yet
-        const size_t q = b.at(i, j, k), t = q + P.st(2);
+    for (size_t at_ = walk.size(); at_-- > 0;) { // a first guess where there is none yet, from the top down
+        const size_t q = walk[at_], t = q + P.st(2);
+        int i, j, k;
+        if (!inBox(q, i, j, k)) continue;
         if (!b.sol[q] && b.q[q] == 0) b.q[q] = b.f[q] < b.cc[q] ? b.sh[q] + (double)b.f[q] : b.cap + (b.sol[t] ? 0 : b.q[t]);
     }
     tp.emplace(d6504::pPortsSet);
     // 2. the ports: a cell beyond the face, its head the 2D column's surface as it was before this substep
-    P.gs.clear();
     for (int n = 0; n < (int)c.ports.size(); ++n) {
         const Cells::Port& pt = c.ports[n];
         const Cells::External& e = c.exts[pt.ext];
@@ -181,26 +253,28 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         const double now = c.f[m] > 0 ? (double)(c.p[a][m] / c.f[m]) : 0, was = P.gf[q] > 0 ? (double)(P.gp[a][q] / P.gf[q]) : 0;
         return (now - was) * 1e-9;
     };
-    for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i)
+    for (const uint32_t q_ : walk) {
+        int i, j, k;
+        if (!inBox(q_, i, j, k)) continue;
         for (int a = 0; a < 3; ++a) {
             const int bi = i - (a == 0), bj = j - (a == 1), bk = k - (a == 2);
             if (bi < 0 || bj < 0 || bk < 0 || b.sol[b.at(i, j, k)] || b.sol[b.at(bi, bj, bk)]) continue;
             const double d = (delta(a, i, j, k) + delta(a, bi, bj, bk)) / 2;
             if (d != 0) b.u[a][b.at(i, j, k)] += d;
         }
+    }
     tp.emplace(d6504::pPortsSet);
     // 4. step, the ports put back before and limited after each of the prototype's own substeps
     P.left.assign(c.exts.size(), 0); P.in.assign(c.ports.size(), 0); P.out.assign(c.ports.size(), 0);
     for (int a = 0; a < 2; ++a) P.mom[a].assign(c.exts.size(), 0);
     for (size_t e = 0; e < c.exts.size(); ++e) P.left[e] = std::max<int64_t>(0, c.exts[e].avail);
-    for (auto& v : P.acc) std::fill(v.begin(), v.end(), 0);
     const double vmax = c.cfg.maxSpeedMmS * 1e-3;
     b.portsIn = [&] {
         for (const Ghost& g : P.gs) {
             b.f[g.g] = g.f; b.fc[g.g] = std::min<double>((double)g.f, b.cc[g.g]);
             b.sup[g.g] = g.sup; b.air[g.g] = 0; b.pc[g.g] = 0; b.own[g.g] = 0;
         }
-        for (int a = 0; a < 3; ++a) for (double& v : b.u[a]) v = std::max(-vmax, std::min(vmax, v));
+        for (int a = 0; a < 3; ++a) for (const uint32_t q : b.P) { double& v = b.u[a][q]; v = std::max(-vmax, std::min(vmax, v)); }
     };
     b.portsOut = [&] {
         std::vector<int64_t> want(c.exts.size(), 0);
@@ -217,7 +291,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
             }
         }
         for (const Ghost& g : P.gs) { const int e = c.ports[g.port].ext; if (want[e] > 0) { P.left[e] -= std::min(want[e], P.left[e]); want[e] = 0; } }
-        for (int a = 0; a < 3; ++a) for (size_t q = 0; q < b.n; ++q) P.acc[a][q] += b.T[a][q];
+        for (int a = 0; a < 3; ++a) for (const uint32_t q : b.P) P.acc[a][q] += b.T[a][q];
     };
     // the fixed system (14019 p.2): a port is a level cell whose head never moves, no lower than the face's own lip
     b.portsFixed = [&] {
@@ -281,7 +355,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     gSolve.ms += b.solMs; gSolve.build += b.buildMs; gSolve.subs += gTick.substeps - subs0; gSolve.threads = b.solveThreads();
     size_t& most = gSolve.boxes[&P];
     most = std::max(most, b.solCells);
-    b.portsIn = nullptr; b.portsOut = nullptr; b.portsFixed = nullptr; b.each = nullptr;
+    b.portsIn = nullptr; b.portsOut = nullptr; b.portsFixed = nullptr; b.each = nullptr; b.grew = nullptr;
     ++gTick.boxes;
     gTick.unconverged += b.capped - capped; gCGate.unconverged += b.capped - capped;
     gTick.leftUm = std::max(gTick.leftUm, (int64_t)b.cappedLeft);
@@ -291,9 +365,11 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     if (!why && b.guard) { // the second nets, on what is about to be written back: range, overfill, mass (exact)
         __int128 had = 0, has = 0, ports = 0;
         for (const int64_t v : P.in) ports += v;
-        for (int k = 0; k < nz && !why; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-            const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
-            if (b.sol[q]) continue;
+        for (size_t at_ = 0; at_ < P.touched.size() && !why; ++at_) {
+            const size_t q = P.touched[at_];
+            int i, j, k;
+            if (!inBox(q, i, j, k) || b.sol[q]) continue;
+            const size_t m = c.idx(i, j, k);
             const int64_t f = b.f[q];
             if (f < 0 || f > INT32_MAX) why = CBox::kRange;
             else if (f > c.f[m] && (double)f > b.cc[q] + (double)kOverSlackUm) why = CBox::kOverfill;
@@ -304,6 +380,8 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     }
     if (why) {
         P.putBack(); // the solver's own: face speeds, pressure start values, pieces
+        for (auto& v : P.acc) std::fill(v.begin(), v.end(), 0);
+        b.all = true; P.before.clear();
         ++gTick.rejected[why];
         const int64_t n = ++gCGate.rejected;
         ++P.inRow;
@@ -332,8 +410,13 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     // 5. back into the game's cells
     double speed = 0;
     for (int j = 0; j < ny; ++j) c.rowTop[j] = 0;
-    for (int k = 0; k < nz; ++k) for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
-        const size_t q = b.at(i, j, k), m = c.idx(i, j, k);
+    std::vector<uint32_t> out_; // what this substep walked, and the last: what it wrote then may have to be written again
+    std::set_union(P.touched.begin(), P.touched.end(), P.before.begin(), P.before.end(), std::back_inserter(out_));
+    for (const uint32_t q_ : out_) {
+        const size_t q = q_;
+        int i, j, k;
+        if (!inBox(q, i, j, k)) continue;
+        const size_t m = c.idx(i, j, k);
         if (b.sol[q]) { c.sup[m] = 0; P.gf[q] = 0; for (int a = 0; a < 3; ++a) P.gp[a][q] = 0; continue; }
         const int64_t f = b.f[q], z = c.floorUm(k) + c.shareAt(m);
         c.f[m] = (int32_t)f;
@@ -353,12 +436,16 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         }
     }
     gCGate.overMostUm = std::max<int64_t>(gCGate.overMostUm.load(), gTick.overUm);
-    for (int k = 0; k <= nz; ++k) for (int j = 0; j <= ny; ++j) for (int i = 0; i <= nx; ++i) {
-        const size_t q = b.at(i, j, k);
+    for (const uint32_t q_ : out_) {
+        const size_t q = q_;
+        const int i = (int)(q % P.st(1)) - 1, j = (int)(q % P.st(2) / P.st(1)) - 1, k = (int)(q / P.st(2)) - 1;
+        if (i < 0 || j < 0 || k < 0 || i > nx || j > ny || k > nz) continue;
         if (j < ny && k < nz) c.tx[c.fxi(i, j, k)] = (int32_t)P.acc[0][q];
         if (i < nx && k < nz) c.ty[c.fyi(i, j, k)] = (int32_t)P.acc[1][q];
         if (i < nx && j < ny) c.tz[c.fzi(i, j, k)] = (int32_t)P.acc[2][q];
     }
+    for (const uint32_t q : out_) for (int a = 0; a < 3; ++a) P.acc[a][q] = 0;
+    P.before.swap(P.touched);
     // 6. the ports' books, as serialPortTotals
     for (Cells::External& e : c.exts) { e.net = 0; e.out = 0; e.mOut[0] = e.mOut[1] = 0; }
     for (Cells::Port& pt : c.ports) { pt.lastIn = 0; pt.u = 0; }
@@ -385,6 +472,12 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     c.simUs += dtUs;
 }
 
+void CGate::spans(const Cells& c, std::vector<std::pair<const void*, size_t>>& out) { // what capture() writes, as raw bytes
+    out.clear();
+    if (!c.gate) return;
+    c.gate->p.arrays([&](const auto& v) { out.push_back({ v.data(), v.size() * sizeof v[0] }); });
+}
+
 void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {
     if (!o.gate) return;
     if (!c.gate) c.gate = Make(c.cfg);
@@ -394,7 +487,7 @@ void CGate::adopt(Cells& c, const Cells& o, int di, int dj) {
             for (int i = 0; i < o.cfg.nx; ++i) {
                 if (!c.open(i + di, j + dj, k) || o.sol[o.idx(i, j, k)]) continue;
                 const size_t a = Q.b.at(i, j, k), q = P.b.at(i + di, j + dj, k);
-                P.b.q[q] = Q.b.q[a]; P.b.own[q] = Q.b.own[a]; P.full[q] = Q.full[a]; P.gf[q] = Q.gf[a];
+                P.b.all = true; P.b.q[q] = Q.b.q[a]; P.b.own[q] = Q.b.own[a]; P.full[q] = Q.full[a]; P.gf[q] = Q.gf[a];
                 for (int ax = 0; ax < 3; ++ax) {
                     P.gp[ax][q] = Q.gp[ax][a]; P.b.pv[ax][q] = Q.b.pv[ax][a]; P.b.tr[ax][q] = Q.b.tr[ax][a];
                     const int bi = i - (ax == 0), bj = j - (ax == 1), bk = k - (ax == 2);
@@ -420,6 +513,7 @@ void CGate::capture(const Cells& c, StateOut& w) {
 bool CGate::restore(Cells& c, StateIn& r) {
     if (r.u() == 0) return r.ok;
     c.gate = Make(c.cfg);
+    c.gate->p.b.all = true;
     c.gate->p.arrays([&](auto& v) {
         if (r.u() != v.size()) r.fail();
         for (auto& x : v) {
@@ -460,3 +554,4 @@ void CGatePrintTick(int64_t tick, int64_t raiseMostUm, int raisedCols, int64_t c
 }
 
 } // namespace swe
+

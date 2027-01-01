@@ -4,7 +4,10 @@
 #define SWE3D_CGATE_H
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace swe {
 
@@ -18,6 +21,7 @@ struct CGate {
     static void capture(const Cells& c, StateOut& w);
     static bool restore(Cells& c, StateIn& r);
     static void adopt(Cells& c, const Cells& o, int di, int dj); // a window rebuild: the face speeds and pieces come along
+    static void spans(const Cells& c, std::vector<std::pair<const void*, size_t>>& out); // (#6504 time) the shadow compare
 };
 bool CGateOn();
 #ifndef CGATE_ORIG_TU // swe3d_cgate_orig.cpp renames CGate to CGateOrig, which gives it these
@@ -27,6 +31,7 @@ struct CGateOrig {
     static void capture(const Cells& c, StateOut& w);
     static bool restore(Cells& c, StateIn& r);
     static void adopt(Cells& c, const Cells& o, int di, int dj);
+    static void spans(const Cells& c, std::vector<std::pair<const void*, size_t>>& out);
 };
 struct CGateShadow { static void substep(Cells& c, int64_t dtUs); };
 bool CGateShadowOn();
