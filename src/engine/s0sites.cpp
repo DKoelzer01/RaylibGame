@@ -2371,17 +2371,73 @@ void Site::pourOff(std::map<size_t, std::pair<int64_t, int64_t>>& off) {
              (double)moved * 1e-6, (double)stayed * 1e-6);
 }
 
+// (#6504 c-look, diag) D6504_LOOK=1: print only
+static bool Look6504() { static const bool on = std::getenv("D6504_LOOK") != nullptr; return on; }
+static std::map<size_t, std::pair<int64_t, uint64_t>> gSettled6504; // per column: settle calls, the last one's tick
+void Site::dump6504(const char* tag, int i, int j) const {
+    const int W = cfg.window, x = i - ox, y = j - oy;
+    const size_t q = (size_t)y * W + x;
+    const int b = h->boxAt(x, y);
+    const int64_t sim = h->columnWaterUm(x, y), f = h->bedUm(x, y);
+    const auto [kb, kl2] = h->runK6504(x, y);
+    const auto sp = gSettled6504.find(q);
+    std::printf("D6504L %s col world (%d,%d) window (%d,%d) counted %lld um | sim water %lld um, cap %lld | solver bed %lld trueBed %lld top %lld lid %lld | kb %d kl %d | settle calls %lld last at window tick %llu (now %llu)\n",
+                tag, i, j, x, y, (long long)counted[q], (long long)sim, (long long)cfg.capUm, (long long)f, (long long)trueUm[q], (long long)topUm[q],
+                (long long)h->probe(x, y).lidUm, kb, kl2, sp == gSettled6504.end() ? 0ll : (long long)sp->second.first,
+                sp == gSettled6504.end() ? 0ull : (unsigned long long)sp->second.second, (unsigned long long)h->tickNo());
+    std::printf("D6504L %s   rock:", tag);
+    for (const swe::SolidSpan& s : ground[q].spans()) std::printf(" [%.3f, %.3f]", s.z0Um * 1e-6, s.z1Um * 1e-6);
+    std::printf(" m\n");
+    const int64_t down = std::min(sim, f - trueUm[q] - counted[q]), a = counted[q] - (f - trueUm[q]), room = cfg.capUm - sim, up = std::min(a, room);
+    std::printf("D6504L %s   settle: over cap sim-cap %lld | down min(sim, f-true-counted) %lld | up min(counted-(f-true) %lld, cap-sim %lld) = %lld\n", tag,
+                (long long)(sim - cfg.capUm), (long long)down, (long long)a, (long long)room, (long long)up);
+    if (b < 0) {
+        std::printf("D6504L %s   not in a box: depth %lld um, surface %.3f m\n", tag, (long long)h->g.depthUm(x, y), h->g.surfaceUm(x, y) * 1e-6);
+        return;
+    }
+    const swe::Cells& c = *h->cells(b);
+    const auto r = h->boxRect(b);
+    const int cx = x - h->boxX(b), cy = y - h->boxY(b), kl = std::min(kl2, c.nz());
+    std::printf("D6504L %s   box %d window x %d..%d y %d..%d nz %d, columns to the box edge %d\n", tag, b, r[0], r[2], r[1], r[3], c.nz(),
+                std::min({ x - r[0], r[2] - 1 - x, y - r[1], r[3] - 1 - y }));
+    // the cells, as runs of one kind: rock, empty, part, full, over
+    auto kind = [&](int k) { if (c.solid(cx, cy, k)) return 0; const int64_t v = c.fillUm(cx, cy, k), o = c.openUm(cx, cy, k); return v <= 0 ? 1 : v < o ? 2 : v == o ? 3 : 4; };
+    static const char* const names[] = { "rock", "empty", "part", "full", "over" };
+    std::printf("D6504L %s   cells (k floor m..):", tag);
+    for (int k = 0; k < c.nz();) {
+        const int n = kind(k);
+        int e = k;
+        int64_t sum = 0;
+        while (e < c.nz() && kind(e) == n) sum += n ? std::max(0, c.fillUm(cx, cy, e)) : 0, ++e;
+        std::printf(" %d-%d(%.3f..) %s %.3f;", k, e - 1, c.cellFloorUm(cx, cy, k) * 1e-6, names[n], sum * 1e-6);
+        k = e;
+    }
+    // what Hybrid::pourUm would find (the same walk, nothing written)
+    int k = kl - 1;
+    while (k > kb && !(c.fillUm(cx, cy, k) > 0 && c.fillUm(cx, cy, k - 1) >= c.openUm(cx, cy, k - 1) / 2)) --k;
+    int64_t space = 0;
+    for (; k < kl; ++k) space += std::max<int64_t>(0, c.openUm(cx, cy, k) - c.fillUm(cx, cy, k));
+    std::printf("\nD6504L %s   room pourUm would see below kl: %.3f m\n", tag, space * 1e-6);
+}
+
 void Site::settle(int i, int j) {
     const int W = cfg.window;
     const size_t q = (size_t)j * W + i;
     if (wall[q]) return;
     int64_t sim = h->columnWaterUm(i, j);
+    static int said = 0;
+    auto say = [&](const char* branch, int64_t before, int64_t um) {
+        if (Look6504() && said++ < 120) std::printf("D6504L SETTLE window tick %llu col world (%d,%d): %s moved %lld um, sim before %lld, counted now %lld\n",
+                                                   (unsigned long long)h->tickNo(), ox + i, oy + j, branch, (long long)um, (long long)before, (long long)counted[q]);
+    };
+    if (Look6504()) ++gSettled6504[q].first, gSettled6504[q].second = h->tickNo();
     if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
         const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
         sim -= got;
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
+        say("over-cap", sim + got, got);
     }
     const int64_t f = h->bedUm(i, j);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
@@ -2391,6 +2447,7 @@ void Site::settle(int i, int j) {
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
+        say("down", sim + got, got);
     }
     // (#6634) and back up: counted water over the floor's room (a floor clamped at the window's top, an earlier cap) is in no
     // solver and on no floor
@@ -2400,6 +2457,7 @@ void Site::settle(int i, int j) {
         counted[q] -= put;
         countedSum -= put;
         loadedUm += put;
+        say("up", sim - put, put);
     }
     refloor |= SimFloorUm(trueUm[q], topUm[q], sim + counted[q], f, cfg.capUm) != f;
     // (#6427) a dry cellar without a box is rock again (box -> buried)
@@ -9935,6 +9993,53 @@ struct ScRun {
     double msSum = 0, msMost = 0; int msTicks = 0, msOver50 = 0, msMostAt = -1; // (#6504 halving) the window tick's wall time
     int64_t fillOver = INT64_MIN;            // largest fill over room at the end of a tick, um
     int64_t msMostRetries = 0; int retryTicks = 0; // retried attempts in the worst tick; ticks with any
+    std::vector<std::pair<int, int>> seen6504;     // (c-look) columns ever counted in this run
+    bool said41 = false;
+    void look(int t) { // (#6504 c-look) print only
+        if (!std::getenv("D6504_LOOK") || std::string(name) != "C") return;
+        const swe::Hybrid& w = *s.window();
+        std::vector<double> open;
+        double most = -1e9; int mi = 0, mj = 0;
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i) {
+                if (s.countedUm(i, j) > 0 && std::find(seen6504.begin(), seen6504.end(), std::make_pair(i, j)) == seen6504.end()) {
+                    seen6504.push_back({ i, j });
+                    std::printf("D6504L FIRST counted at tick %d\n", done);
+                    s.dump6504("first", i, j);
+                }
+                const int x = i - s.originX(), y = j - s.originY(), b = w.boxAt(x, y);
+                double surf = 0;
+                if (b >= 0) {
+                    const swe::Cells& c = *w.cells(b);
+                    const int cx = x - w.boxX(b), cy = y - w.boxY(b);
+                    for (int k = 0; k < c.nz(); ++k)
+                        if (!c.solid(cx, cy, k) && c.fillUm(cx, cy, k) > 10000) surf = std::max(surf, (c.cellFloorUm(cx, cy, k) + std::min(c.fillUm(cx, cy, k), c.openUm(cx, cy, k))) * 1e-6);
+                } else if (w.g.depthUm(x, y) > 10000) surf = w.g.surfaceUm(x, y) * 1e-6;
+                if (surf > most) most = surf, mi = i, mj = j;
+                if (!ScSlab(i, j)) open.push_back(surf);
+            }
+        if (most >= 40.9999 && !said41) { said41 = true; std::printf("D6504L LEVEL41 tick %d: highest %.6f m at (%d,%d)\n", done, most, mi, mj); s.dump6504("level41", mi, mj); }
+        if (done == 6 || done == 40 || done == 120) std::printf("D6504L HIGHEST tick %d: %.6f m at (%d,%d), sim %lld um counted %lld um\n", done, most, mi, mj, (long long)(s.waterUm(mi, mj) - s.countedUm(mi, mj)), (long long)s.countedUm(mi, mj));
+        if (done == 120 || done == 2400 || done == 4800)
+            for (const auto& [i, j] : seen6504) s.dump6504(done == 120 ? "t120" : done == 2400 ? "t2400" : "t4800", i, j);
+        if (done % 400 == 0) {
+            std::sort(open.begin(), open.end());
+            std::printf("D6504L SPREAD tick %d: lowest %.3f median %.3f highest %.3f (%zu open columns), highest of all %.3f at (%d,%d)\n", done, open.front(),
+                        open[open.size() / 2], open.back(), open.size(), most, mi, mj);
+        }
+        if (done == 2400) {
+            std::printf("D6504L AT60 ");
+            cost();
+        }
+        std::fflush(stdout);
+    }
+    void cost() const {
+        const swe::CGateTotals& g = swe::gCGate;
+        std::printf("ms per tick mean %.3f worst %.3f over %d ticks, over 50 ms %d | largest fill over room %lld um | since the mark: accepted box substeps %lld, cut a pressure cell in %lld (Y > 0: %lld), largest cut %lld um, retried %lld, given up %lld\n",
+                    msTicks ? msSum / msTicks : 0.0, msMost, msTicks, msOver50, (long long)fillOver, (long long)(g.accepted - acc0), (long long)(g.cutSubs - cut0),
+                    (long long)(g.cutSubsP - cutP0), (long long)g.cutMostUm.load(), (long long)(g.retried - ret0), (long long)g.givenUp.load());
+    }
+    int64_t acc0 = swe::gCGate.accepted.load(), cut0 = swe::gCGate.cutSubs.load(), cutP0 = swe::gCGate.cutSubsP.load(), ret0 = swe::gCGate.retried.load();
     void run(int ticks, const Sc6504& e0) {
         double iv = 0, il = 0, ic = 0;
         for (int t = 0; t < ticks; ++t) {
@@ -9955,6 +10060,7 @@ struct ScRun {
             }
             end = ScTake(s);
             done = t + 1;
+            look(t);
             for (int b = 0; b < s.window()->boxCount(); ++b) {
                 const swe::Cells& c = *s.window()->cells(b);
                 for (int k = 0; k < c.nz(); ++k) for (int j = 0; j < c.ny(); ++j) for (int i = 0; i < c.nx(); ++i)
@@ -10018,7 +10124,7 @@ void Scene6504(char scene) {
     if (threads > 1) js = std::make_unique<JobSystem>((unsigned)threads - 1); // and the caller
     Config c = Small();
     c.layers = 52;
-    c.capUm = 40 * kM;
+    c.capUm = ScEnv("D6504_CAP", 40) * kM;
     c.pinSwap = true; // a later window comes in at the same tick on any thread count
     Site s(c, std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); }), js.get());
     s.setColumns(swe::RockOf::Ground, ScRock(lid, 51 * kM));
@@ -10098,6 +10204,9 @@ void Scene6504(char scene) {
         for (int i = kLake0; i < kLake1; ++i) lake += s.waterUm(i, j) * 1e-6;
     const double calm = 1 + lake / kLakeCols;
     s.setColumns(swe::RockOf::Ground, ScRock(0, 0));
+    swe::gCGate.cutMostUm = 0; swe::gCGate.cutMostPUm = 0; // (c-look, print only) the largest cut from the removal on
+    if (std::getenv("D6504_HALF")) swe::gCGate.half = 1;
+    r.acc0 = swe::gCGate.accepted; r.cut0 = swe::gCGate.cutSubs; r.cutP0 = swe::gCGate.cutSubsP; r.ret0 = swe::gCGate.retried;
     const Sc6504 e0 = ScTake(s);
     std::printf("SC C REMOVAL level before %.3f calm end level %.3f hole %.1f m3 | E before %.3f just after %.3f MJ\n", pre.level, calm,
                 16 * (calm - 3), pre.total(), e0.total());
@@ -10105,6 +10214,9 @@ void Scene6504(char scene) {
     r.print(0, e0, e0.v3, e0.level, e0.counted, e0, 0);
     r.run(ticks, e0);
     r.sum();
+    std::printf("D6504L END ");
+    r.cost();
+    swe::gCGate.half = 0;
     ScBox(s, "C", ticks, 51 * kM);
     const double off = std::max(std::abs(r.end.openMin - calm), std::abs(r.end.openMax - calm));
     std::printf("SC C LINES energy max over removal %+.3f MJ | highest water %.3f = %.3f over the level at removal (hole depth %.3f) | end "

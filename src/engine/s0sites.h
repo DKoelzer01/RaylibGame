@@ -336,6 +336,7 @@ public:
     bool loaded(int i, int j) const;                     // the window simulates this column
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
+    void dump6504(const char* tag, int i, int j) const;  // (#6504, print only) one column and what settle would do
     int64_t underUm(int i, int j) const;                 // of a loaded column: its true bed under the window's floor, >= countedUm
     // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (not snapped to the solver's
     // steps); (#5854) where placed parts stand on it, the solver's bed over them, so water on a floor of blocks is drawn on

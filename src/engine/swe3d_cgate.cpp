@@ -124,7 +124,8 @@ void CGate::substep(Cells& c, int64_t dtUs) {
     if (!c.gate) c.gate = Make(c.cfg);
     if (!CBox::coarseOn() || HalveOff()) { attempt(c, dtUs, -1); return; }
     gCGate.askedUs += dtUs;
-    int r = attempt(c, dtUs, 0);
+    const int least = gCGate.half; // (#6504 c-look) 1: no full-length attempt
+    int r = least ? kRetry : attempt(c, dtUs, 0);
     if (r == kDone) { ++gCGate.level[0]; return; }
     if (r == kOther) return;
     std::vector<Cells::External> sum = c.exts;
@@ -157,7 +158,7 @@ void CGate::substep(Cells& c, int64_t dtUs) {
         for (size_t q = 0; q < ty.size(); ++q) ty[q] += c.ty[q];
         for (size_t q = 0; q < tz.size(); ++q) tz[q] += c.tz[q];
         pos += size;
-        if (level > 0 && pos % (2 * size) == 0) --level;
+        if (level > least && pos % (2 * size) == 0) --level;
     }
     for (size_t e = 0; e < sum.size(); ++e) {
         Cells::External& x = c.exts[e];

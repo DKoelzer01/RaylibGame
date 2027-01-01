@@ -573,6 +573,7 @@ public:
     // the water column (i, j) holds, um per footprint: its 2D depth, or in a box the sum of its cells' fills (overfill
     // and water above a gap included): exactly the 2D depth it gets when its box gives it back (demote)
     int64_t columnWaterUm(int i, int j) const;
+    std::pair<int, int> runK6504(int i, int j) const { const size_t q = (size_t)j * g.nx() + i; return { kb2[q], kl2[q] }; } // (#6504, print only)
     // (#6504) the part of it that shows: in a box each cell's fill up to what the cell holds, the compressed surplus not
     int64_t columnDrawnUm(int i, int j) const;
     // (#6427) A cellar column: rock under a roof that holds water apart from the column's own. The 2D column (and

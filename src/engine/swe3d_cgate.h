@@ -47,6 +47,7 @@ struct CGateTotals { std::atomic<int64_t> rejectedUs{ 0 }; // (#6504 c2, diag) b
     std::atomic<int64_t> retried{ 0 }, givenUp{ 0 }, askedUs{ 0 }, level[7]{};
     // accepted box substeps in which the donor limit cut a pressure cell (P: one with Y > 0), and the largest cut, um
     std::atomic<int64_t> accepted{ 0 }, cutSubs{ 0 }, cutSubsP{ 0 }, cutMostUm{ 0 }, cutMostPUm{ 0 };
+    int half = 0;   // (#6504 c-look, diag) every box substep of the coarse solver starts at half length
     int force = 0; }; // test hook: 1 the solve counts as unconverged, 2 the mass check fails after the whole substep // largest open decisions, hanging films
 extern CGateTotals gCGate; // since the process started, over every box
 // One line per window tick. raise: the most the 30 m cap has lifted a column's floor; counted: water held off the solver.
