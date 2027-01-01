@@ -523,7 +523,7 @@ namespace {
         Planetoid* body = PadBody(fs);
         Plot* plotPtr = PadPlot(fs);
         if (!body || !plotPtr) return false;
-        if (!Contraption_ReleasePlot(body->netId, plotPtr->id)) { // (#3839) the load would be left behind
+        if (!Contraption_PlotCanLeave(body->netId, plotPtr->id)) { // (#3839) the load would be left behind
             GameUI_Toast("A drive here is extended or moving: let it come back first");
             fs.throttle = 0.0f;
             fs.autopilot = RocketAutopilot::Off;
@@ -537,12 +537,16 @@ namespace {
         if (HasPad(*plotPtr)) {
             std::vector<PartEdit> edits;
             split = SplitRocket(*plotPtr, moved, edits);
+            // The gate above passed, so this cannot refuse: drop only the anchors that flew, keep the drives that stay.
+            Contraption_ReleaseMoved(body->netId, fromPlot, moved);
             if (Host_Listening()) { // joined players see the pad stay
                 Host_BroadcastPartEdits(*body, *plotPtr, edits);
                 std::vector<Int3> skin;
                 for (const auto& kv : split->micro) skin.push_back(kv.first);
                 Host_BroadcastMicroCleared(*body, *plotPtr, skin);
             }
+        } else if (!Contraption_ReleasePlot(body->netId, plotPtr->id)) { // no pad: the whole plot flies
+            return false; // the gate above passed, so this cannot refuse either
         }
         const Plot& flying = split ? *split : *plotPtr;
         // Frame and mass.
@@ -1870,6 +1874,8 @@ double Rocket_TestStationGap() {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "rotationplot.h"
+#include "unit_helpers.h"
 
 TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {
     // not ready -> false in all cases
@@ -2034,6 +2040,51 @@ TEST(RocketPad, TheSplitLeavesThePadAndWeighsOnlyTheRocket) {
     EXPECT_EQ(rocket->micro.size(), 2u);
     EXPECT_EQ(rocket->damage.at(engine), 0.5f);
     EXPECT_FLOAT_EQ(Rocket_Stats(*rocket, nullptr).dryMass, dry);
+}
+
+TEST(RocketPad, SplitKeepsStayingDriveDropsLeavingOne) {
+    Rocket_Reset();
+    Contraption_Reset();
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto body = std::make_unique<Planetoid>("padlaunch", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 4326u, 1000.0f);
+    body->netId = 900;
+    body->plots = std::make_unique<PlotSet>();
+    Planetoid* bodyPtr = body.get();
+    Plot* plot = bodyPtr->plots->createAt(7u, Vector3{ 0.0f, 1000.0f, 0.0f });
+    ASSERT_NE(plot, nullptr);
+    plot->east = { 1, 0, 0 }; plot->up = { 0, 1, 0 }; plot->north = { 0, 0, -1 };
+    for (int x = -3; x <= 2; ++x)
+        for (int z = -1; z <= 2; ++z) ASSERT_GE(plot->place(Part{ PartType::LaunchPad, Int3{ x, 0, z }, 0 }), 0);
+    ASSERT_GE(plot->place(Part{ PartType::RocketEngine, Int3{ 0, 1, 0 }, 0 }), 0);
+    ASSERT_GE(plot->place(Part{ PartType::Cockpit, Int3{ 0, 4, 0 }, 0 }), 0); // 2x2x2, one empty row above the engine: the drive's load must not chain into it (its cells sit on pads)
+    const int flying = plot->place(RotationPlot_PartAt(PartType::Piston, Int3{ -2, 5, 0 }, RotationPlot_OrientFor({ 1, 0, 0 })));
+    ASSERT_GE(plot->place(Part{ PartType::Cube, Int3{ -1, 5, 0 }, 0 }), 0); // touches the cockpit's top row: flies
+    const int staying = plot->place(RotationPlot_PartAt(PartType::Piston, Int3{ 4, 5, 0 }, RotationPlot_OrientFor({ -1, 0, 0 }))); // PartAt: the flipped footprint shifts a cell, so a raw origin would sit on the cube
+    const int stayingCube = plot->place(Part{ PartType::Cube, Int3{ 3, 5, 0 }, 0 }); // isolated: stays
+    ASSERT_GE(flying, 0); ASSERT_GE(staying, 0); ASSERT_GE(stayingCube, 0);
+    Contraption c; const char* why = nullptr;
+    ASSERT_TRUE(Contraption_Assemble(*plot, 900, staying, c, &why)) << (why ? why : "staying drive assembles");
+    ASSERT_TRUE(Contraption_Assemble(*plot, 900, flying, c, &why)) << (why ? why : "flying drive assembles");
+    ASSERT_EQ(Contraption_All().size(), 2u);
+    world.objects.push_back(std::move(body));
+    BoardPad(bodyPtr->id, 7u);
+    ASSERT_TRUE(Launch(Flight(), world));
+    EXPECT_EQ(Flight().state, RocketState::Flying);
+    ASSERT_EQ(Contraption_All().size(), 1u) << "only the staying drive keeps a record";
+    EXPECT_EQ(Contraption_All()[0].anchor, staying);
+    EXPECT_EQ(Contraption_All()[0].netId, 900u);
+    EXPECT_EQ(Contraption_All()[0].plotId, 7u);
+    Plot* pad = bodyPtr->plots->byId(7u);
+    ASSERT_NE(pad, nullptr);
+    EXPECT_EQ(pad->parts[staying].type, PartType::Piston);
+    EXPECT_EQ(pad->parts[stayingCube].type, PartType::Cube);
+    Planetoid* veh = Planetoid::find(Flight().vehicleId);
+    ASSERT_NE(veh, nullptr); ASSERT_TRUE(veh->plots && !veh->plots->plots.empty());
+    EXPECT_EQ(veh->plots->plots[0]->parts[flying].type, PartType::Piston);
+    world.objects.clear();
+    Contraption_Reset();
+    Rocket_Reset();
 }
 
 TEST(RocketOrbit, ThresholdAboveFrameUpSwitch) {
