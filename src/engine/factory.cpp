@@ -14,6 +14,7 @@
 #include "beltsim.h"
 #include "beltsync.h"
 #include "tubesim.h"
+#include "storagesim.h"
 #include "conduitnet.h"
 #include "multiblock.h"
 #include "pipetanknet.h"
@@ -658,6 +659,12 @@ struct PlotSim {
     std::vector<std::pair<int, int>> tubeLoads;  // (line, machine), line order
     std::vector<char> tubeLoaderIdle;            // runtime only, as beltLoaderIdle
     std::vector<std::vector<int>> tubesInto;     // per machine the lines that end in it
+    // (#3815) Storage networks from Fiber runs, rebuilt by BuildStorage: per network its drives, the controller
+    // machine index, the drive parts parallel to net.drives, and (network, machine) interfaces in part order.
+    std::vector<StorageNetwork> storageNets;
+    std::vector<int> storageCtrl;
+    std::vector<std::vector<int>> storageDriveParts;
+    std::vector<std::pair<int, int>> storageIfaces;
     PhaseMs phaseMs{};                           // (#4876 step 0) timers only: its last TickPlot's phases
 };
 
@@ -1632,6 +1639,79 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     }
 }
 
+// (#3815) Storage networks from Fiber runs: each run's endpoints are interpolated cell by cell (integer steps), the
+// cells flood into 6-neighbour sets in first-seen order, and a set joins a network only when it touches a
+// StorageController. The first controller by part order controls; later controllers, and drives/interfaces/terminals
+// on a set without a controller, are inert. A drive keeps its contents across a rebuild when its part stays in the
+// same network (same controller part).
+void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
+    // Capture old drives by part, keyed by controller part: a drive's contents survive only in the same network.
+    std::map<std::pair<int, int>, StorageDrive> old; // (controller part, drive part) -> drive
+    for (size_t n = 0; n < ps.storageNets.size() && n < ps.storageCtrl.size() && n < ps.storageDriveParts.size(); ++n)
+        for (size_t d = 0; d < ps.storageNets[n].drives.size() && d < ps.storageDriveParts[n].size(); ++d)
+            old[{ ps.machines[ps.storageCtrl[n]].part, ps.storageDriveParts[n][d] }] = ps.storageNets[n].drives[d];
+    std::vector<Int3> cells; // Fiber cells, first-seen order
+    std::unordered_set<Int3> seen;
+    for (const ConduitRun& r : L.belts) {
+        if (r.kind != ConduitKind::Fiber || r.points.size() < 2) continue;
+        const CInt3 ca0 = Conduit_CellOf(r.points.front()), cb0 = Conduit_CellOf(r.points.back());
+        const Int3 ca{ ca0.x, ca0.y, ca0.z }, cb{ cb0.x, cb0.y, cb0.z };
+        const int steps = std::max({ std::abs(cb.x - ca.x), std::abs(cb.y - ca.y), std::abs(cb.z - ca.z) });
+        for (int s = 0; s <= steps; ++s) {
+            const Int3 c{ steps ? ca.x + (cb.x - ca.x) * s / steps : ca.x, steps ? ca.y + (cb.y - ca.y) * s / steps : ca.y, steps ? ca.z + (cb.z - ca.z) * s / steps : ca.z };
+            if (seen.insert(c).second) cells.push_back(c);
+        }
+    }
+    // Machine cells -> machine index, for face-adjacency lookups.
+    std::unordered_map<Int3, std::vector<int>> cellMachines;
+    for (size_t i = 0; i < ps.machines.size(); ++i)
+        for (const Int3& c : ps.machines[i].cells) cellMachines[c].push_back((int)i);
+    const int kDirs[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    ps.storageNets.clear(); ps.storageCtrl.clear(); ps.storageDriveParts.clear(); ps.storageIfaces.clear();
+    std::unordered_set<Int3> visited;
+    for (const Int3& start : cells) {
+        if (!visited.insert(start).second) continue;
+        std::vector<Int3> set, stack{ start }; // flood one 6-neighbour set
+        while (!stack.empty()) {
+            const Int3 c = stack.back(); stack.pop_back(); set.push_back(c);
+            for (const auto& d : kDirs) {
+                const Int3 n{ c.x + d[0], c.y + d[1], c.z + d[2] };
+                if (seen.count(n) && visited.insert(n).second) stack.push_back(n);
+            }
+        }
+        // Touching machines: face-adjacent to a set cell, ascending machine index (= part order).
+        std::vector<int> touching;
+        for (const Int3& c : set)
+            for (const auto& d : kDirs) {
+                const auto it = cellMachines.find({ c.x + d[0], c.y + d[1], c.z + d[2] });
+                if (it != cellMachines.end()) for (int mi : it->second) touching.push_back(mi);
+            }
+        std::sort(touching.begin(), touching.end());
+        touching.erase(std::unique(touching.begin(), touching.end()), touching.end());
+        int ctrl = -1;
+        for (int mi : touching) if (ps.machines[mi].type == PartType::StorageController) { ctrl = mi; break; }
+        if (ctrl < 0) continue; // no controller: the whole set is inert
+        StorageNetwork net; std::vector<int> driveParts;
+        const size_t ni = ps.storageNets.size();
+        for (int mi : touching) {
+            switch (ps.machines[mi].type) {
+                case PartType::StorageDrive: {
+                    Storage_AddDrive(net, StorageTier::MV); // capacity 65536 items
+                    const auto it = old.find({ ps.machines[ctrl].part, ps.machines[mi].part });
+                    if (it != old.end()) net.drives.back().contents = it->second.contents;
+                    driveParts.push_back(ps.machines[mi].part);
+                    break;
+                }
+                case PartType::StorageInterface: ps.storageIfaces.push_back({ (int)ni, mi }); break;
+                default: break; // controller (first one controls, later ones inert) and terminals: no entry, no state
+            }
+        }
+        ps.storageNets.push_back(std::move(net));
+        ps.storageCtrl.push_back(ctrl);
+        ps.storageDriveParts.push_back(std::move(driveParts));
+    }
+}
+
 // (#1695) The plot's tube lines from its runs, keeping items as BuildBelts does. A tube carries from its first point to its
 // last. Its first point on a machine's item port is loaded from that machine; its last point on one feeds that machine,
 // else it feeds every other tube whose centreline passes through that point (short of that tube's end), in run id order.
@@ -2061,6 +2141,7 @@ void ApplyLayout(const LayoutMsg& L) {
     BuildBelts(*ps, L); // (#1735 PR 3)
     rest(applyMs[kApBelts]);
     BuildTubes(*ps, L); // (#1695)
+    BuildStorage(*ps, L); // (#3815)
     ps->tubeSync = TubeSync_Fits(ps->beltRuns, ps->belts, ps->tubeRuns, ps->tubes); ps->tubeSkipLogged = false;
     rest(applyMs[kApTubes]);
     ps->rot.Set(L.rotation); // (#1269)
@@ -4642,6 +4723,8 @@ uint64_t StateHash(const PlotSim& ps) {
     mix((long long)ps.rot.Hash()); // (#1269) the shaft networks' speeds, statuses and cranks
     for (const BeltLine& b : ps.belts) mix(Belt_Checksum(b)); // (#1735 PR 3) every item on every belt
     for (size_t i = 0; i < ps.tubes.size(); ++i) { mix(Tube_Checksum(ps.tubes[i])); mix(ps.tubeSrcRR[i]); } // (#1695)
+    for (const StorageNetwork& net : ps.storageNets) // (#3815) each drive's capacity, then contents ascending by item id
+        for (const StorageDrive& d : net.drives) { mix(d.capacity); for (const auto& [item, count] : d.contents) { mix(item); mix(count); } }
     for (int mi : ps.drills) { const Machine& m = ps.machines[mi]; mix((long long)m.deposit); mix(m.depBudget); mix(m.gradeCarry); mix(m.tooClose); } // (#2071)
     return h;
 }
@@ -12829,5 +12912,45 @@ TEST(Factory, CampfireBeltFoodPaysNobody) {
         results.clear(); cursorResults.clear();
     }
     plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, StorageBuildFromFiber) { // (#3815) storage networks are built from Fiber runs
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto fiberRun = [] {
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        return r;
+    };
+    auto layout = [&](const std::vector<PartType>& types) {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        for (size_t i = 0; i < types.size(); ++i) {
+            L.machines.push_back({ (int)i, types[i] });
+            L.machineCells.push_back({ { (int)i * 2, 0, 0 }, { (int)i * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        L.belts = { fiberRun() };
+        return L;
+    };
+    const std::vector<PartType> types{ PartType::Chest, PartType::StorageInterface, PartType::StorageDrive,
+                                       PartType::StorageController, PartType::StorageInterface, PartType::Chest, PartType::Generator };
+    MbReset();
+    ApplyLayout(layout(types));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    EXPECT_EQ(ps.storageCtrl, (std::vector<int>{ 3 }));
+    EXPECT_EQ(ps.storageDriveParts, (std::vector<std::vector<int>>{ { 2 } }));
+    EXPECT_EQ(ps.storageIfaces, (std::vector<std::pair<int, int>>{ { 0, 1 }, { 0, 4 } }));
+    ASSERT_EQ(ps.storageNets[0].drives.size(), 1u);
+    EXPECT_EQ(ps.storageNets[0].drives[0].capacity, 65536);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    ApplyLayout(layout(types));
+    PlotSim& ps2 = *FindPlot(9, 7);
+    ASSERT_EQ(ps2.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 3);
+    MbReset();
+    ApplyLayout(layout({ PartType::Chest, PartType::StorageInterface, PartType::StorageDrive }));
+    EXPECT_TRUE(FindPlot(9, 7)->storageNets.empty());
+    MbReset();
 }
 #endif
