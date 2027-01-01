@@ -174,6 +174,8 @@ jobs:
     # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
     # (#5377) s0a/s0b split out of rest3, so the job cap rises 175 -> 205 for the two extra 15-min steps.
     timeout-minutes: 205
+    outputs:
+      build: ${{ steps.build.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,7 +248,7 @@ jobs:
     needs: [plan, package]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
-      && (needs.package.result == 'success' || needs.package.result == 'skipped')
+      && (needs.package.outputs.build == 'success' || needs.package.result == 'skipped')
       && (needs.plan.outputs.gpu != 'false' || needs.plan.outputs.scenarios != '' || inputs.extra_scenarios != '') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: ${{ needs.plan.outputs.tier == 'affected' && 90 || 210 }} # (#3408) full: build + GPU checks + fluid + drawing scenarios
@@ -476,7 +478,7 @@ jobs:
     # (#2706) A PR's run with no affected scenario and no server test has nothing for the runner.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
-      && (needs.package.result == 'success' || needs.package.result == 'skipped')
+      && (needs.package.outputs.build == 'success' || needs.package.result == 'skipped')
       && !(needs.plan.outputs.tier == 'affected' && needs.plan.outputs.scenarios == '' && needs.plan.outputs.server != 'true') }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     # (#2416) The full tier (nightly, pushes, tier=full) takes ~3 h on the loaded runner: 210 min (GUESS), the rest 120.
@@ -927,7 +929,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && needs.plan.outputs.tier != 'affected'
-      && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+      && (needs.package.outputs.build == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 180
     steps:
@@ -1011,7 +1013,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true'
       && github.event_name == 'workflow_dispatch' && inputs.perf
-      && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+      && (needs.package.outputs.build == 'success' || needs.package.result == 'skipped') }}
     runs-on: [self-hosted, linux, raylibgame-linux, gpu]
     timeout-minutes: 240
     env:
@@ -1155,7 +1157,7 @@ jobs:
   regression:
     name: Regression (--only headless, shard ${{ matrix.shard }}/8)
     needs: [plan, package, linux-cpu, perf] # (#3408) perf's exclusive GPU lock first; a skipped perf is fine (!cancelled)
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
+    if: ${{ !cancelled() && needs.package.outputs.build == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 120
     strategy:
