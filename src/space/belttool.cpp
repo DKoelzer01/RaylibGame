@@ -430,7 +430,7 @@ void Replan() {
 bool BeltTool_Update(Scene& world, const PlayerInput& in) {
     // Ctrl/Alt+wheel on the conveyor: belts or the old cell conveyor (they work side by side until conveyors convert, #2052).
     if (buildTool.active && buildTool.part == (int)PartType::Conveyor && in.enabled && in.wheel != 0.0f
-        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT))) {
+        && (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || in.down(Act::AltMod))) { // Ctrl or the bound Alt (#1722)
         beltMode = !beltMode;
         drag = Drag{};
         GameUI_Toast(beltMode ? "Belts: drag RMB to lay a run" : "Cell conveyors (the old kind): RMB places one");
