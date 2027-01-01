@@ -297,12 +297,12 @@ std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
 struct TubeTranslucent { std::vector<std::pair<Vector3, Vector3>> boxes; float nearestSq = 0.0f; };
 
 // (#5387) Which flush pass rasterizes one kFaces face of the slot box [lo, hi), for camPlot in plot-frame
-// world units (slots * kSlot, as DrawTubeRun compares it). kFaces order: 0 z-lo, 1 z-hi, 2 y-lo, 3 y-hi,
-// 4 x-hi, 5 x-lo. The windings point inward locally, but the plot frame is left-handed (plots.cpp:1474-1475)
+// world units (slots * kSlot, as DrawTubeRun compares it). kFaces order: 0 z-lo, 1 z-hi, 2 y-lo, 3 x-hi,
+// 4 y-hi, 5 x-lo. The windings point inward locally, but the plot frame is left-handed (plots.cpp:1474-1475)
 // so winding mirrors in render space: the first pass (cull FRONT, frontPass false) draws the faces the
 // camera is on the inward side of, the front pass (cull BACK) the faces it is on the outward side of.
 bool TubeFaceInPass(int face, Vector3 lo, Vector3 hi, Vector3 camPlot, bool frontPass) {
-    static constexpr int kAxis[6] = { 2, 2, 1, 1, 0, 0 };
+    static constexpr int kAxis[6] = { 2, 2, 1, 0, 1, 0 };
     static constexpr bool kHi[6] = { false, true, false, true, true, false };
     const int axis = kAxis[face];
     const float plane = (kHi[face] ? (axis == 0 ? hi.x : axis == 1 ? hi.y : hi.z)
@@ -627,30 +627,40 @@ TEST(BeltModels, OneTranslucentSubmitPerPlot) {
 }
 TEST(BeltModels, TubeFacePassMask) {
     const Vector3 lo{ 0, 0, 0 }, hi{ 2, 2, 2 }; // slots; planes at 0 and 2*kSlot
-    auto triangles = [&](Vector3 cam, bool frontPass) {
-        int faces = 0;
-        for (int f = 0; f < 6; ++f) if (TubeFaceInPass(f, lo, hi, cam, frontPass)) ++faces;
-        return faces * 2;
-    };
-    // Camera outside on -x: only the x-lo face (5) is on its outward side -> front pass; the other 5 -> first pass.
-    const Vector3 outside{ -kSlot, kSlot, kSlot };
-    EXPECT_EQ(triangles(outside, true), 2);
-    EXPECT_EQ(triangles(outside, false), 10);
-    EXPECT_TRUE(TubeFaceInPass(5, lo, hi, outside, true));
-    EXPECT_FALSE(TubeFaceInPass(5, lo, hi, outside, false));
-    EXPECT_TRUE(TubeFaceInPass(4, lo, hi, outside, false));
-    EXPECT_FALSE(TubeFaceInPass(4, lo, hi, outside, true));
-    // Camera inside the box: every face is on its inward side -> all 12 triangles in the first pass, none in the front pass.
-    const Vector3 inside{ kSlot, kSlot, kSlot };
-    EXPECT_EQ(triangles(inside, true), 0);
-    EXPECT_EQ(triangles(inside, false), 12);
+    // Derive each face's plane from kFaces and the corner list (FlushTubeTranslucent's tables): the
+    // coordinate all four vertices share. A camera just outside that plane must be in the front pass,
+    // just inside in the first pass. This catches a face tied to the wrong axis or hi/lo side.
+    static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
+                                           { 1, 5, 6, 2 }, { 2, 6, 7, 3 }, { 3, 7, 4, 0 } };
+    const Vector3 v[8] = { { lo.x * kSlot, lo.y * kSlot, lo.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, lo.z * kSlot },
+                           { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
+                           { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
+                           { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
+    auto coord = [](const Vector3& p, int axis) { return axis == 0 ? p.x : axis == 1 ? p.y : p.z; };
     for (int f = 0; f < 6; ++f) {
-        EXPECT_TRUE(TubeFaceInPass(f, lo, hi, inside, false)) << "face " << f;
-        EXPECT_FALSE(TubeFaceInPass(f, lo, hi, inside, true)) << "face " << f;
+        int axis = -1;
+        float shared = 0.0f;
+        for (int a = 0; a < 3 && axis < 0; ++a) {
+            if (coord(v[kFaces[f][0]], a) == coord(v[kFaces[f][1]], a) &&
+                coord(v[kFaces[f][1]], a) == coord(v[kFaces[f][2]], a) &&
+                coord(v[kFaces[f][2]], a) == coord(v[kFaces[f][3]], a)) {
+                axis = a; shared = coord(v[kFaces[f][0]], a);
+            }
+        }
+        EXPECT_GE(axis, 0) << "face " << f << " shares no coordinate";
+        if (axis < 0) continue;
+        const bool isHi = shared == coord(hi, axis) * kSlot;
+        const float plane = shared;
+        auto camAt = [&](float c) {
+            Vector3 cam{ kSlot, kSlot, kSlot };
+            if (axis == 0) cam.x = c; else if (axis == 1) cam.y = c; else cam.z = c;
+            return cam;
+        };
+        EXPECT_TRUE(TubeFaceInPass(f, lo, hi, camAt(plane + (isHi ? kSlot : -kSlot)), true)) << "face " << f;
+        EXPECT_FALSE(TubeFaceInPass(f, lo, hi, camAt(plane + (isHi ? kSlot : -kSlot)), false)) << "face " << f;
+        EXPECT_FALSE(TubeFaceInPass(f, lo, hi, camAt(plane + (isHi ? -kSlot : kSlot)), true)) << "face " << f;
+        EXPECT_TRUE(TubeFaceInPass(f, lo, hi, camAt(plane + (isHi ? -kSlot : kSlot)), false)) << "face " << f;
     }
-    // Each face in exactly one pass, for both cameras: front + first = one full box (12).
-    EXPECT_EQ(triangles(outside, true) + triangles(outside, false), 12);
-    EXPECT_EQ(triangles(inside, true) + triangles(inside, false), 12);
 }
 
 TEST(BeltModels, FrameItemColourCachesPerType) {
