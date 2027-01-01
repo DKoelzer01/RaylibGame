@@ -891,7 +891,7 @@ TEST(SkillsData, EverySkillHasATreeAndEveryStatIsReadByTheGame) { // (#919)
     for (const SynergyDef& y : Skills_Synergies()) // (#3362)
         for (const auto& [stat, v] : y.effects) EXPECT_TRUE(kRead.count(stat)) << y.id << ": " << stat << " is read nowhere";
     for (const SkillDef& s : Skills_All())
-        if (s.id != "arcane") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#3675) its tree comes with #2407
+        if (s.id != "arcane" && s.id != "engineering") EXPECT_TRUE(withTree.count(s.id)) << s.id << " has no perks"; // (#3675) arcane's tree comes with #2407; (#3361) engineering's tree is a later slice
 }
 
 TEST(SkillsSynergy, LockedUntilBothSkillsReach30AndSurvivesTheSave) { // (#3362)
@@ -1005,7 +1005,7 @@ TEST(SkillsData, ExcavationMergesMiningAndDigging) { // (#167) the two skills ar
     EXPECT_EQ(Skills_Find("digging"), nullptr);
     EXPECT_EQ(Skills_FindPerk("quick_pick")->skill, "excavation");
     EXPECT_EQ(Skills_FindPerk("quick_spade")->skill, "excavation");
-    EXPECT_EQ(Skills_All().size(), 20u); // (#1613) smithing, (#3361) husbandry and cooking, (#3675) arcane
+    EXPECT_EQ(Skills_All().size(), 21u); // (#1613) smithing, (#3361) husbandry, cooking and engineering, (#3675) arcane
     SkillState s;
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp mining 2478.5"));
     ASSERT_TRUE(Skills_LoadLine(s, "skill_xp digging 12.25"));
