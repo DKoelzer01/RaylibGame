@@ -5159,10 +5159,8 @@ TEST(LodSweep, CoverSetSparesBuildingNode) {
 // selection, though far more than its 32 covers are nearer to the camera.
 TEST(LodCover, UnderThePlayerGoesFirstWithAFarCamera) {
     auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 16000.0f);
-    const auto* pf = dynamic_cast<const PlanetField*>(p->field.get());
-    ASSERT_NE(pf, nullptr);
-    auto ground = [&](Vector3 dir) { dir = Vector3Normalize(dir); return Vector3Scale(dir, pf->radius + pf->elevation(dir, 1.0f)); };
-    const Vector3 cam = ground({ 1, 0, 0 }), feet = ground({ pf->radius, 200.0f, 0 });
+    auto ground = [&](Vector3 dir) { return Vector3Scale(Vector3Normalize(dir), p->radius * PlanetoidField::MEAN_SURFACE); };
+    const Vector3 cam = ground({ 1, 0, 0 }), feet = ground({ p->radius * PlanetoidField::MEAN_SURFACE, 200.0f, 0 });
     const DVec3 was = player.position;
     player.position = p->toWorldD(DVec3(feet));
     UpdateLod(*p, p->toWorld(Vector3Add(cam, { 2.0f, 0, 0 })));
