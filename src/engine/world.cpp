@@ -709,6 +709,7 @@ bool Planetoid::useFarSphere(const RenderContext& ctx) const {
 // (#3564) Delta fold threshold: base cells / 64, clamped to [32, 1024]. Town plots fold at 32, mega plots at 1024.
 constexpr int kGrassCompactMin = 32, kGrassCompactMax = 1024;
 constexpr int kGrassIdleFoldMaxBase = 16384; // (#3564) cells: larger plots fold only past GrassCompactLimit (compact() copies the base)
+constexpr int kGrassBaseCellsPerSync = 4096; // (#6693) cells: base-build budget per sync, spread over syncs
 static int GrassCompactLimit(const GrassPlotState& st) {
     const int n = st.cells.base ? (int)st.cells.base->size() : 0;
     return std::max(kGrassCompactMin, std::min(kGrassCompactMax, n / 64));
@@ -743,12 +744,35 @@ GrassBlockerStats& GrassBlocker_Stats() { static GrassBlockerStats s; return s; 
 static void SyncGrassBlockers(Planetoid& p) {
     bool changed = false;
     for (const auto& pl : p.plots->plots) changed = changed || !pl->changedCells.empty();
-    if (!changed) {
+    // (#6693) Collect pending bases before building any: a plot with cells but no base in any of the three sets.
+    std::vector<const Plot*> pending;
+    for (const auto& pl : p.plots->plots) {
+        if (pl->cells.empty()) continue;
+        auto it = p.grassStates.find(pl->id);
+        if (it == p.grassStates.end() || (!it->second.cells.base && !it->second.solid.base && !it->second.full.base)) pending.push_back(pl.get());
+    }
+    const bool hadPendingBases = !pending.empty();
+    std::stable_sort(pending.begin(), pending.end(), [](const Plot* a, const Plot* b) {
+        const double da = a->origin.x * a->origin.x + a->origin.y * a->origin.y + a->origin.z * a->origin.z;
+        const double db = b->origin.x * b->origin.x + b->origin.y * b->origin.y + b->origin.z * b->origin.z;
+        return da < db;
+    });
+    std::unordered_set<uint32_t> builtBase;
+    {
+        long total = 0;
+        for (const Plot* pl : pending) {
+            if (!builtBase.empty() && total + (long)pl->cells.size() > kGrassBaseCellsPerSync) break; // budget: at least one, nearest first
+            GrassBuildBase(*pl, p.grassStates[pl->id]);
+            builtBase.insert(pl->id);
+            total += (long)pl->cells.size();
+        }
+    }
+    if (!changed && !hadPendingBases) {
         // (#3564) Idle frame: fold leftover deltas into the base. No publish: held snapshots are immutable.
-        bool pending = false;
+        bool pendingFold = false;
         for (const auto& kv : p.grassStates)
-            if (GrassSmallBase(kv.second) && (!kv.second.cells.delta.empty() || !kv.second.solid.delta.empty() || !kv.second.full.delta.empty())) { pending = true; break; }
-        if (!pending) return;
+            if (GrassSmallBase(kv.second) && (!kv.second.cells.delta.empty() || !kv.second.solid.delta.empty() || !kv.second.full.delta.empty())) { pendingFold = true; break; }
+        if (!pendingFold) return;
         PROFILE_SCOPE("grass blockers");
         for (auto& kv : p.grassStates)
             if (GrassSmallBase(kv.second)) { kv.second.cells.compact(); kv.second.solid.compact(); kv.second.full.compact(); }
@@ -756,31 +780,35 @@ static void SyncGrassBlockers(Planetoid& p) {
     }
     PROFILE_SCOPE("grass blockers");
     // (#3564) apply: O(changed) per edit, not O(plot)
+    std::unordered_set<uint32_t> processed;
     for (const auto& pl : p.plots->plots) {
         if (pl->changedCells.empty()) continue;
-        GrassPlotState& st = p.grassStates[pl->id];
-        if (!st.cells.base && !st.solid.base && !st.full.base) GrassBuildBase(*pl, st); // first edit after a load
+        if (builtBase.count(pl->id)) { processed.insert(pl->id); continue; } // (#6693) base already holds current cells: no re-apply
+        auto it = p.grassStates.find(pl->id);
+        if (it == p.grassStates.end() || (!it->second.cells.base && !it->second.solid.base && !it->second.full.base)) continue; // (#6693) deferred base: leave changedCells
+        GrassPlotState& st = it->second;
         GrassBlocker_Stats().grassBlockerCells += (long)pl->changedCells.size(); // (#3564) cells applied, not the whole plot
         for (const Int3 c : pl->changedCells) {
-            const auto it = pl->cells.find(c); // the CURRENT cells map and parts: O(1)
-            const bool present = it != pl->cells.end();
-            const bool blk = present && PartBlocksSky(pl->parts[it->second.part]);
-            st.cells.set(c, present); st.solid.set(c, blk); st.full.set(c, blk && it->second.shape.full);
+            const auto it2 = pl->cells.find(c); // the CURRENT cells map and parts: O(1)
+            const bool present = it2 != pl->cells.end();
+            const bool blk = present && PartBlocksSky(pl->parts[it2->second.part]);
+            st.cells.set(c, present); st.solid.set(c, blk); st.full.set(c, blk && it2->second.shape.full);
             if (present) st.radius = std::max(st.radius, sqrtf((float)(c.x * c.x + c.y * c.y + c.z * c.z)) * kCellSize + kCellSize);
         }
         // (#3564) at most one fold per plot per sync, after every changed cell is applied
         if ((int)st.cells.delta.size() >= GrassCompactLimit(st)) { ++gGrassCompacts; st.cells.compact(); st.solid.compact(); st.full.compact(); }
+        processed.insert(pl->id);
     }
     // (#3564) publish: shared immutable bases, copied deltas
     ++GrassBlocker_Stats().grassBlockerRebuilds; // (#3564) one snapshot publish (the cells it applied are counted above)
     auto snap = std::make_shared<GrassBlockers>();
     for (const auto& pl : p.plots->plots) {
         auto it = p.grassStates.find(pl->id);
-        if (it != p.grassStates.end() && pl->changedCells.empty() && GrassSmallBase(it->second)
+        if (it == p.grassStates.end()) continue; // (#6693) stateless plots get no base build here
+        if (pl->changedCells.empty() && GrassSmallBase(it->second)
             && (!it->second.cells.delta.empty() || !it->second.solid.delta.empty() || !it->second.full.delta.empty()))
             { it->second.cells.compact(); it->second.solid.compact(); it->second.full.compact(); } // (#3564)
         if (pl->cells.empty()) continue; // as the old loop did (line 603)
-        if (it == p.grassStates.end()) { GrassPlotState st; GrassBuildBase(*pl, st); it = p.grassStates.emplace(pl->id, std::move(st)).first; }
         GrassBlockPlot g;
         g.origin = pl->origin; g.east = pl->east; g.up = pl->up; g.north = pl->north;
         g.cells = it->second.cells; g.solid = it->second.solid; g.full = it->second.full; // (#908) solid: roofs shade the ground
@@ -789,7 +817,7 @@ static void SyncGrassBlockers(Planetoid& p) {
     }
     Grass_SetBlockers(static_cast<const DensityField*>(p.field.get()), snap);
     for (const auto& pl : p.plots->plots) {
-        if (pl->changedCells.empty()) continue;
+        if (pl->changedCells.empty() || !processed.count(pl->id)) continue; // (#6693) remesh only processed plots
         Vector3 lo{ 1e30f, 1e30f, 1e30f }, hi{ -1e30f, -1e30f, -1e30f };
         for (const Int3& c : pl->changedCells) {
             const Vector3 at = pl->toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
@@ -4625,6 +4653,78 @@ TEST(GrassSync, SmallPlotsCompactWhenIdleAndMatchFromScratch) {
             EXPECT_EQ(snap->at(i).solid.count(c), k < 3);
             EXPECT_EQ(snap->at(i).full.count(c), k < 3);
         }
+}
+
+// (#6693) A base built this sync already holds the current cells: the sync must not re-apply them.
+TEST(GrassSync, BaseBuildIsNotFollowedByReapply) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    auto pl = b->plots->createAt(1, Vector3{ 0.0f, 60000.0f, 0.0f });
+    ASSERT_NE(pl, nullptr);
+    for (int k = 0; k < 50; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k, 0, 0 }, 0, 0 }), 0);
+    GrassBlocker_Stats().grassBlockerCells = 0;
+    SyncGrassBlockers(*b);
+    EXPECT_EQ(GrassBlocker_Stats().grassBlockerCells, 0L);
+    const auto& st = b->grassStates.at(1);
+    EXPECT_TRUE(st.cells.delta.empty() && st.solid.delta.empty() && st.full.delta.empty());
+    ASSERT_TRUE(st.cells.base);
+    EXPECT_EQ((int)st.cells.base->size(), 50);
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    ASSERT_EQ(snap->size(), 1u);
+    for (int x = -1; x <= 50; ++x) {
+        const Int3 c{ x, 0, 0 };
+        EXPECT_EQ(snap->at(0).cells.count(c), x >= 0 && x < 50);
+        EXPECT_EQ(snap->at(0).solid.count(c), x >= 0 && x < 50);
+        EXPECT_EQ(snap->at(0).full.count(c), x >= 0 && x < 50);
+    }
+}
+
+// (#6693) Base builds spread over syncs by the cell budget, nearest origin first.
+TEST(GrassSync, BaseBuildsSpreadNearestFirst) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    for (int id = 1; id <= 6; ++id) {
+        auto pl = b->plots->createAt((uint32_t)id, Vector3{ 32.f * id, 60000.f, 0.f });
+        ASSERT_NE(pl, nullptr);
+        for (int k = 0; k < 2000; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k % 256, 0, k / 256 }, 0, 0 }), 0);
+    }
+    SyncGrassBlockers(*b);
+    EXPECT_EQ(b->grassStates.size(), 2u);
+    EXPECT_TRUE(b->grassStates.count(1) && b->grassStates.count(2));
+    const auto snap1 = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap1, nullptr);
+    EXPECT_EQ(snap1->size(), 2u);
+    for (int i = 0; i < 4 && b->grassStates.size() < 6; ++i) SyncGrassBlockers(*b);
+    EXPECT_EQ(b->grassStates.size(), 6u);
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    EXPECT_EQ(snap->size(), 6u);
+    for (int id = 1; id <= 6; ++id) {
+        const auto& st = b->grassStates.at((uint32_t)id);
+        ASSERT_TRUE(st.cells.base);
+        EXPECT_EQ((int)st.cells.base->size(), 2000);
+    }
+}
+
+// (#6693) When the last pending bases finish with no changed cells, the sync still publishes.
+TEST(GrassSync, LastPendingBasesPublishWithoutChanges) {
+    auto b = MakeBody({ 0.0, 0.0, 0.0 }, { 0.0f, 0.0f, 0.0f });
+    b->plots = std::make_unique<PlotSet>();
+    for (int id = 1; id <= 4; ++id) {
+        auto pl = b->plots->createAt((uint32_t)id, Vector3{ 32.f * id, 60000.f, 0.f });
+        ASSERT_NE(pl, nullptr);
+        for (int k = 0; k < 2000; ++k) ASSERT_GE(pl->place(Part{ PartType::Cube, Int3{ k % 256, 0, k / 256 }, 0, 0 }), 0);
+    }
+    SyncGrassBlockers(*b);
+    EXPECT_EQ(b->grassStates.size(), 2u);
+    for (auto& pl : b->plots->plots) pl->changedCells.clear();
+    SyncGrassBlockers(*b);
+    EXPECT_EQ(b->grassStates.size(), 4u);
+    const auto snap = Grass_BlockersOf(static_cast<const DensityField*>(b->field.get()));
+    ASSERT_NE(snap, nullptr);
+    EXPECT_EQ(snap->size(), 4u);
+    for (const auto& g : *snap) EXPECT_EQ(g.cells.count(Int3{ 0, 0, 0 }), 1u);
 }
 
 // (#3532) A chunk header with byte counts larger than the file is refused.

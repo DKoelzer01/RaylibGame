@@ -169,6 +169,7 @@ extern "C" __declspec(dllimport) int __stdcall MessageBoxA(void*, const char*, c
 #include "questtree.h"
 #include "ring_test.h"
 #include "rocket.h"
+#include "rocktug.h"  // (#1279)
 #include "s0terrain.h" // (#5827) JoinRefusal
 #include "jobsystem.h"
 #include "rocket_test.h"
@@ -3850,7 +3851,7 @@ int main(int argc, char** argv)
                         TerrainTool_Update(world, PlayerInput::None(), true); // aim only
                         uint64_t id = 0;
                         if (!TerrainTool_AimingPlant(&id)) {
-                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk: FAIL\n"); benchChop = false; }
+                            if (++chopMisses > 30) { printf("bench: --test-chop: could not aim at the trunk -> FAIL\n"); benchChop = false; }
                         } else {
                             if (!chopId) { chopId = id; chopWood0 = inventory.count("any_log"); }
                             ++chopSwings;
@@ -6285,7 +6286,7 @@ int main(int argc, char** argv)
                         }
                     printf("\nbench: recipes: ore outside smelting/processing (#214): %zu", oreUses.size());
                     for (const auto& s : oreUses) printf("  [%s]", s.c_str());
-                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "PASS" : "FAIL");
+                    printf("\nbench: recipes: %s\n", missing.empty() && oreUses.empty() ? "-> PASS" : "-> FAIL");
                     benchRecipes = false;
                 } else if (benchShotTabs > 0 && (benchShotTabs > 1 || WorldIdle())) {
                     // --shot-tabs: screenshots of the Quest tree (some progress) and Suit tabs.
@@ -11346,8 +11347,32 @@ int main(int argc, char** argv)
                     Image view = LoadImageFromScreen();
                     EndDrawing();
                     Color* px = LoadImageColors(view);
-                    if (FlatPicture(px, (long)view.width * view.height))
+                    if (FlatPicture(px, (long)view.width * view.height)) {
                         printf("bench: the 3D view is one flat colour (%d %d %d) -> FAIL\n", px ? px[0].r : 0, px ? px[0].g : 0, px ? px[0].b : 0);
+                        // (#6710) Evidence for the failure: what ran, where the camera was, and the frame itself.
+                        const DVec3 eye = ViewEye(world);
+                        double height = -1.0;
+                        const Planetoid* best = nullptr; float bestD = 1e30f;
+                        for (const auto& o : world.objects) {
+                            const Planetoid* p = dynamic_cast<const Planetoid*>(o.get());
+                            if (!p || !p->field) continue;
+                            const float d = Vector3Length(p->toLocal(world.camera.position)) - p->field->maxRadius();
+                            if (d < bestD) { bestD = d; best = p; }
+                        }
+                        if (best && bestD < 500.0f) {
+                            const Vector3 local = best->toLocal(world.camera.position);
+                            const float r = Vector3Length(local);
+                            const Vector3 dir = Vector3Normalize(local);
+                            for (float d = 0.0f; d <= 500.0f; d += 1.0f)
+                                if (best->field->density(Vector3Scale(dir, r - d), best->edits.get()) >= ISO_LEVEL) { height = d; break; }
+                        }
+                        std::string args;
+                        for (int i = 0; i < argc; ++i) { if (i) args += ' '; args += argv[i]; }
+                        const std::string path = FlatEvidencePath(Scenario_Active() ? Scenario_RunDir() : std::string());
+                        ExportImage(view, path.c_str());
+                        printf("bench: flat view evidence: %s | camera %.1f %.1f %.1f, %.1f m over the ground | saved %s\n",
+                               args.c_str(), eye.x, eye.y, eye.z, height, path.c_str());
+                    }
                     UnloadImageColors(px);
                     UnloadImage(view);
                 }
@@ -11722,6 +11747,7 @@ int main(int argc, char** argv)
             {
             MAIN_BUDGET("factory", 1.0); // the factory's main-thread side: sync, research, magic, blueprints
             Factory::Sync(world);                                // machine layouts in, items out
+            RockTug::Update(world);                               // (#1279) rock tugs tether and anchor Belt rocks
             ResearchLabs_Update(world, SimTime());                // (#1193) labs: steered to their team's queue, their units counted
             ResearchGate_Update();                                // (#1271 L6b) machine recipes the research has not unlocked
             MagicMachines_Update(world, SimTime());               // (#1252) magic: siphons on their nodes, the research table's reach
@@ -14492,8 +14518,9 @@ int main(int argc, char** argv)
             if (step == 7 || GetTime() - t0 > 180.0) {
                 const bool ok = invited && together && bobsKept && healthSeen && chatToTeam && chatNotOthers && masked && unmasked && carolRefused && kicked;
                 printf("bench: teams (#604): invite seen %d, accepted into one team %d (bob's own progress kept %d; bob online with health %d); team chat to the team %d, not others %d, a listed word masked %d, unmasked with the filter off %d; "
-                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; step %d -> %s\n",
-                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked, step, ok ? "PASS" : "FAIL");
+                       "a non-owner's kick refused %d; the owner's kick: a team of one again, with a copy of the progress %d; alice %s teamMsgs %d; bob %s teamMsgs %d; carol %s teamMsgs %d; step %d -> %s\n",
+                       invited, together, bobsKept, healthSeen, chatToTeam, chatNotOthers, masked, unmasked, carolRefused, kicked,
+                       NetClient_StateName(alice.state), alice.teamMsgs, NetClient_StateName(bob.state), bob.teamMsgs, NetClient_StateName(carol.state), carol.teamMsgs, step, ok ? "PASS" : "FAIL");
                 for (NetClient* c : { &alice, &bob, &carol }) NetClient_Disconnect(*c);
                 benchTeams = false;
             }

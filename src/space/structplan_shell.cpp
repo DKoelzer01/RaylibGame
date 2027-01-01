@@ -701,6 +701,7 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     if (!StructPlan_Parse(text, p, err)) { issues.push_back({ "V2", err }); return false; }
     const SpMass m = StructPlan_Mass(p, seed);
     const SpLayout L = StructPlan_LayoutV2(p, m, seed);
+    out.culture = brief.culture; out.sizeClass = brief.size;
     std::vector<SpDoor> doors;
     StructPlan_DoorsV2(p, m, L, doors, issues);
     const bool ok = StructPlan_BuildShellV2(p, m, L, doors, out);

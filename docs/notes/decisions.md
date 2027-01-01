@@ -2634,6 +2634,11 @@ The user saw the pictures and clips and answered seven questions.
   No opening stays shut because of a limit.
 - Every step is its own PR behind a switch that is off. If the coarse solver stays more than 1.5 x slower than today's on mine 42 after its one
   round of speeding up, it ends in this form and the way is decided again.
+- Result, same day: the coarse solver missed that line (3.28 x) and ended in this form. The next way, one shared level for joined full parts without
+  the slot spring, failed its one test round (splash at least 10 m against 3 m, a river 19 % slower) and is ended too; record: branch
+  `diag/s0-6504-group`. Don't restart either as it was.
+- Next, no solver code: the coarse solver runs through the same table of tests, and its time outside the solve (about 90 % of the box step) is taken
+  apart. Then the way is decided; if the only correct way is a slow one, or there is none, the user is asked.
 
 ## Trader rows: the goods filter only reports (Planner, revertible, 2026-12-31, #3087)
 
@@ -2662,6 +2667,9 @@ The user saw the pictures and clips and answered seven questions.
   places reach 3 to 3.5 m.
 - Not chosen: keeping roofs up to about 1.5 m, or placing the overhangs.
 - Planner's order, revertible: one run, then a stop with pictures; the second set of the older prototype (attack weighted by height) is dropped.
+- The even steps could not be cured: the one cure tried (reading the scree from the true slope) made two of the real river banks less even, so it was
+  taken out again. Asked: may the 3D trial run now, with the even steps in soft banks still uncured? User, 2026-12-31, 20:18 CST: "Yes to all".
+  The steps stay a named open fault of the rule.
 
 ## Voice chat: block and report (user, 2026-12-31, 16:36 CST, #3134)
 
@@ -2692,6 +2700,10 @@ The user saw the pictures and clips and answered seven questions.
 - Recorded effects replace the synth sounds in small batches through the asset slot (#6722).
 - Planner's conditions, revertible: CC0 only, because the repository is public and a plain file is passed on with it; attribution licences need the
   user's OK first; the user hears synth and recording back to back before the first batch is merged.
+- Asked: may the audio lane search OpenGameArt and freesound with the web page reader, only to make a list of free sounds? User, 2026-12-31, 20:18
+  CST: "Yes to all". A list only; nothing is downloaded from it before the Planner has read it.
+- A site that refuses automated access (403, robots rule, login) is left alone, with every tool and client name. kenney.nl refuses it: its packs come
+  in only if the user downloads them.
 
 ## Magic-only machines: mana cost and frames (user, 2026-12-31, 14:56 CST, #3794)
 

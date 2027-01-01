@@ -44,9 +44,10 @@ struct Batch {
     std::vector<Inst> insts;
     std::vector<Matrix> globalPool, jointPool;
     unsigned jointSsbo = 0;
+    GLsizeiptr jointCapacity = 0; // allocated bytes in jointSsbo; survives clear(), reset by release()
     bool jointsUploaded = false;
     void clear() { insts.clear(); globalPool.clear(); jointPool.clear(); jointsUploaded = false; }
-    void release() { clear(); if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; } }
+    void release() { clear(); if (jointSsbo) { glDeleteBuffers(1, &jointSsbo); jointSsbo = 0; } jointCapacity = 0; }
 };
 Batch queued, now;
 // (#4846) Instanced drawing. Instances of one model with one tint share a draw per node primitive (the depth pass reads no
@@ -60,6 +61,7 @@ std::vector<Group> groups; // scratch, kept for their capacity
 std::vector<Run> runs;
 std::vector<DrawRec> records;
 unsigned recordSsbo = 0;
+GLsizeiptr recordCapacity = 0; // allocated bytes in recordSsbo; reset by ArtDraw_Unload with the buffer
 constexpr int kInstanceBinding = 25; // art.vs's Instances block (splat_fx's Sparks share 25: both bind before each use)
 constexpr int kJointBinding = 20; // art.vs's Joints block (bindings 0-15 are the compute passes')
 // art.vs: layout(std430, binding = 20, row_major) buffer Joints { mat4 joints[]; }: jointPool (a vector of raylib Matrix) is uploaded whole, so one Matrix must be one mat4 (16 floats, 64 B, no padding).
@@ -225,8 +227,14 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
     { const int loc = GetShaderLocation(sh, "flatLight"); if (loc >= 0) glUniform1f(loc, flatLight); } // uniforms persist: set every call
     if (!b.jointsUploaded && !b.jointPool.empty()) {
         if (!b.jointSsbo) glGenBuffers(1, &b.jointSsbo);
+        const GLsizeiptr needed = (GLsizeiptr)(b.jointPool.size() * sizeof(Matrix));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, b.jointSsbo);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(b.jointPool.size() * sizeof(Matrix)), b.jointPool.data(), GL_STREAM_DRAW);
+        if (needed > b.jointCapacity) { // grow: re-specify storage; otherwise rewrite in place
+            glBufferData(GL_SHADER_STORAGE_BUFFER, needed, b.jointPool.data(), GL_STREAM_DRAW);
+            b.jointCapacity = needed;
+        } else {
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, needed, b.jointPool.data());
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         b.jointsUploaded = true;
     }
@@ -241,8 +249,14 @@ int DrawAll(Batch& b, Shader& sh, const Matrix& viewProj, bool withMaterial, flo
     int primDraws = 0;
     if (!records.empty()) {
         if (!recordSsbo) glGenBuffers(1, &recordSsbo);
+        const GLsizeiptr needed = (GLsizeiptr)(records.size() * sizeof(DrawRec));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, recordSsbo);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)(records.size() * sizeof(DrawRec)), records.data(), GL_STREAM_DRAW);
+        if (needed > recordCapacity) { // grow: re-specify storage; otherwise rewrite in place
+            glBufferData(GL_SHADER_STORAGE_BUFFER, needed, records.data(), GL_STREAM_DRAW);
+            recordCapacity = needed;
+        } else {
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, needed, records.data());
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kInstanceBinding, recordSsbo);
     }
@@ -373,6 +387,7 @@ void ArtDraw_Unload() {
     cache.clear();
     queued.release(); now.release();
     if (recordSsbo) { glDeleteBuffers(1, &recordSsbo); recordSsbo = 0; }
+    recordCapacity = 0;
     groups.clear(); runs.clear(); records.clear();
     lit.unload(); depth.unload();
     shadersLoaded = false;

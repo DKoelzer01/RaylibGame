@@ -117,6 +117,7 @@ enum class NetMsg : uint8_t {
     CaravanState = 82,  // server -> clients (#3781): the visiting caravan (visit active, end, stand, stock); at join and on every change
     ForgeAction = 83,   // client -> server (#1613): a stroke, the finish, the Quick forge switch or a Quick strike at an anvil; the host checks reach, claims and the hammer, and replays it
     ForgeState = 84,    // server -> the player watching an anvil (#1613): its forge session (grid, heat, strokes), or none, when it changes
+    RockTugState = 85,  // host -> clients (#1279): every rock a rock tug holds (the whole set), on change, once a second and at join
     HitResult = 86,     // server -> the attacking client (#3391): what its own hit on a creature dealt, as the host resolved it
     VoiceChat = 87,     // either way (#3134): one 20 ms Opus frame, unreliable; the host relays it to players within kNetVoiceRangeM (85 is another open PR's)
     Study = 88,         // client -> server (#5327): a finished study with the magic sight; the server finds the target itself and counts it (85 is another open PR's)
@@ -442,6 +443,11 @@ struct MsgBarterResult { uint32_t reqId = 0; bool applied = false; std::string r
 // the player's own Smithing level and held hammer. ForgeState: active 0 = no session on that anvil (the grid fields are then 0).
 constexpr int kNetForgeCells = 96; // kForgeW * kForgeH (forge.h)
 struct MsgForgeAction { uint64_t body = 0; uint32_t plot = 0; int32_t part = -1; uint8_t op = 0, stroke = 0; int8_t x = 0, y = 0, dx = 0, dy = 0; };
+// (#1279) Every rock the host's rock tugs hold (the whole set): a client releases any held rock not listed. pos and vel are
+// absolute (world m, m/s) at world time `worldTime`.
+constexpr size_t kNetRockTugMax = 256;
+struct NetTugRock { uint64_t id = 0; DVec3 pos{}; Vector3 vel{}; bool tethered = false; };
+struct MsgRockTugState { double worldTime = 0.0; std::vector<NetTugRock> rocks; };
 struct MsgForgeState {
     uint64_t body = 0; uint32_t plot = 0; int32_t part = -1;
     bool active = false, quick = false, finished = false;
@@ -874,6 +880,8 @@ void NetWrite(NetWriter& w, const MsgRecruitResult& m);
 bool NetRead(NetReader& r, MsgRecruitResult& m);
 void NetWrite(NetWriter& w, const MsgHitResult& m);    // (#3391)
 bool NetRead(NetReader& r, MsgHitResult& m);
+void NetWrite(NetWriter& w, const MsgRockTugState& m); // (#1279)
+bool NetRead(NetReader& r, MsgRockTugState& m);
 void NetWrite(NetWriter& w, const MsgFlareThrow& m);   // (#2079)
 bool NetRead(NetReader& r, MsgFlareThrow& m);
 void NetWrite(NetWriter& w, const MsgFluidAction& m);
