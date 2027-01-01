@@ -9108,6 +9108,91 @@ TEST(S0Sites, ASaveWithASlabLoadsAtRestOnBothSidesOfIt) {
     for (int t = 0; t < 100; ++t) { l.update(32, 32); l.tick(); ASSERT_EQ(l.massErrorUm(), 0); }
 }
 
+// (#6588 measurement) print only
+struct M6588 {
+    double h2020 = 0, openMin = 1e9, openMax = -1e9, openMean = 0, hmax = 0, vmax = 0, vfull = 0, counted = 0, overDepth = 0, overSurf = -1e9;
+};
+M6588 Take6588(const Site& s, double slabTop) {
+    M6588 m;
+    const swe::Hybrid& w = *s.window();
+    int open = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) {
+            const bool slab = i >= 24 && i < 28 && j >= 24 && j < 28;
+            double surf = -1, over = 0;
+            bool boxed = false;
+            for (int b = 0; b < w.boxCount(); ++b) {
+                const swe::Cells& c = *w.cells(b);
+                const int x = i - s.originX() - w.boxX(b), y = j - s.originY() - w.boxY(b);
+                if (x < 0 || y < 0 || x >= c.nx() || y >= c.ny()) continue;
+                boxed = true;
+                for (int k = 0; k < c.nz(); ++k) {
+                    if (c.solid(x, y, k) || c.fillUm(x, y, k) <= 0) continue;
+                    const double z = c.floorUm(k) * 1e-6, f = std::min<int64_t>(c.fillUm(x, y, k), c.capUm()) * 1e-6;
+                    m.hmax = std::max(m.hmax, z + f);
+                    if (f > 0.001) surf = std::max(surf, z + f);
+                    if (slab && z >= slabTop - 1e-6) { over += f; if (f > 0.001) m.overSurf = std::max(m.overSurf, z + f); }
+                    double v2 = 0;
+                    for (int a = 0; a < 3; ++a) { const double q = c.velE9(x, y, k, a) * 1e-9; v2 += q * q; }
+                    m.vmax = std::max(m.vmax, std::sqrt(v2));
+                    if (c.fillUm(x, y, k) >= c.openUm(x, y, k)) m.vfull = std::max(m.vfull, std::sqrt(v2));
+                }
+            }
+            if (!boxed) surf = 1.0 + (s.waterUm(i, j) - s.countedUm(i, j)) * 1e-6;
+            m.counted += s.countedUm(i, j) * 1e-6;
+            m.overDepth = std::max(m.overDepth, over);
+            if (i == 20 && j == 20) m.h2020 = surf;
+            if (!slab) { m.openMin = std::min(m.openMin, surf); m.openMax = std::max(m.openMax, surf); m.openMean += surf; ++open; }
+        }
+    m.openMean /= open;
+    return m;
+}
+std::vector<swe::ColumnRock> Slab6588(int64_t from, int64_t to) {
+    std::vector<swe::ColumnRock> cols;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) cols.push_back({ i, j, { { 0, kM }, { from, to } } });
+    return cols;
+}
+std::shared_ptr<FnSource> Src6588() {
+    return std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); });
+}
+void Print6588(const char* name, int t, const M6588& m, const Site& s) {
+    std::printf("M %s tick %d boxes %d h2020 %.3f open %.3f/%.3f/%.3f hmax %.2f vmax %.2f vfull %.2f counted %.1f overDepth %.3f overSurf %.3f err %lld\n",
+                name, t, s.window()->boxCount(), m.h2020, m.openMin, m.openMean, m.openMax, m.hmax, m.vmax, m.vfull, m.counted, m.overDepth,
+                m.overSurf, (long long)s.massErrorUm());
+}
+
+TEST(S0Sites, M6588StoredThenSlab) {
+    const int64_t shapes[3][2] = { { 3, 51 }, { 3, 38 }, { 18, 19 } };
+    for (const auto& sh : shapes) {
+        const double top = (double)sh[1];
+        Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+        s.update(32, 32);
+        for (int t = 0; t < 5; ++t) { s.update(32, 32); s.tick(); }
+        for (int t = 0; t < 100 && s.loaded(24, 24); ++t) { s.update(300, 300); s.tick(); }
+        ASSERT_FALSE(s.loaded(24, 24));
+        const double stored = s.waterUm(24, 24) * 1e-6;
+        const int64_t total = s.totalUm();
+        s.setColumns(swe::RockOf::Ground, Slab6588(sh[0] * kM, sh[1] * kM));
+        for (int t = 0; t < 100 && !s.loaded(24, 24); ++t) { s.update(32, 32); if (!s.loaded(24, 24)) s.tick(); }
+        ASSERT_TRUE(s.loaded(24, 24));
+        std::printf("M stored slab %d..%d stored24 %.3f totalSame %d\n", (int)sh[0], (int)sh[1], stored, (int)(s.totalUm() == total));
+        const std::string name = "stored" + std::to_string((int)sh[1]);
+        M6588 m = Take6588(s, top);
+        Print6588(name.c_str(), -1, m, s);
+        double pkDepth = m.overDepth, pkSurf = m.overSurf, vmax = 0;
+        for (int t = 0; t < 2400; ++t) {
+            s.update(32, 32); s.tick();
+            m = Take6588(s, top);
+            pkDepth = std::max(pkDepth, m.overDepth); pkSurf = std::max(pkSurf, m.overSurf); vmax = std::max(vmax, m.vmax);
+            if (t % 200 == 199 || t == 0) Print6588(name.c_str(), t, m, s);
+        }
+        std::printf("SUM %s overDepth peak %.3f overSurf peak %.3f end depth %.3f end surf %.3f open mean end %.3f vmax %.2f\n", name.c_str(), pkDepth,
+                    pkSurf, m.overDepth, m.overSurf, m.openMean, vmax);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
+}
+
 // (#6562) Rock that leaves a column less room than its water: the rest goes to the water round it. Where all the lake is under
 // such rock it is counted, and comes back when the rock goes
 TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
