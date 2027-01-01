@@ -95,6 +95,17 @@ NetLinkStats Net_GetLinkStats() { return linkStats; }
 int Net_HeldMessages() { return (int)held.size(); }
 std::vector<std::pair<uint32_t, NetTraffic>> Net_Traffic() { return { traffic.begin(), traffic.end() }; }
 void Net_ResetTraffic() { traffic.clear(); }
+
+std::string Net_FormatConnStats(const char* label, const NetQueueStatus& q) {
+    auto rate = [](float bps) { char b[32]; if (bps < 1024) snprintf(b, sizeof b, "%d B", (int)bps); else if (bps < 1024 * 1024) snprintf(b, sizeof b, "%.1f KB", bps / 1024.0); else snprintf(b, sizeof b, "%.1f MB", bps / 1048576.0); return std::string(b); };
+    char ping[32], loss[48];
+    if (q.pingMs < 0) snprintf(ping, sizeof ping, "--"); else snprintf(ping, sizeof ping, "%d ms", q.pingMs);
+    if (q.connectionQuality >= 0.0f) snprintf(loss, sizeof loss, "%.1f%%", (1.0f - q.connectionQuality) * 100.0f);
+    else snprintf(loss, sizeof loss, "--");
+    char line[256];
+    snprintf(line, sizeof line, "%s ping %s, loss %s, up %s/s, down %s/s", label ? label : "conn", ping, loss, rate(q.sentBytesPerSec).c_str(), rate(q.recvBytesPerSec).c_str());
+    return line;
+}
 // #327's test call: the default conditions, through the seeded layer (it was GNS's global fake lag and loss: not seedable).
 void Net_SetFakeConditions(int lagMs, float lossPercent) { NetConditions c = defaultCond; c.lagMs = (float)lagMs; c.lossPct = lossPercent; Net_SetConditions(c); }
 
@@ -288,6 +299,9 @@ bool Net_QueueStatus(uint32_t conn, NetQueueStatus& out) {
     out.pendingUnreliable = st.m_cbPendingUnreliable;
     out.sentUnacked = st.m_cbSentUnackedReliable;
     out.pingMs = st.m_nPing;
+    out.connectionQuality = st.m_flConnectionQualityLocal;
+    out.sentBytesPerSec = st.m_flOutBytesPerSec;
+    out.recvBytesPerSec = st.m_flInBytesPerSec;
     return true;
 }
 
@@ -418,6 +432,19 @@ TEST(Net, SteamAddressConnectReturnsZero) {
 }
 // (#3702) The send buffer is deliberate: #776's 8 MiB.
 TEST(Net, SendLimitsAreDeliberate) { EXPECT_EQ(Net_SendLimits().sendBufferBytes, 8 * 1024 * 1024); }
+// (#2357) The debug-UI line: ping, loss % from connectionQuality (0.987 -> 1.3%), byte rates with B/KB scaling; unknown ping or quality < 0 shows "--".
+TEST(Net, FormatConnStats) {
+    NetQueueStatus q; q.pingMs = 12; q.connectionQuality = 0.987f; q.sentBytesPerSec = 2048.0f; q.recvBytesPerSec = 512.0f;
+    const std::string s = Net_FormatConnStats("conn 7", q);
+    EXPECT_NE(s.find("conn 7"), std::string::npos) << s;
+    EXPECT_NE(s.find("ping 12 ms"), std::string::npos) << s;
+    EXPECT_NE(s.find("loss 1.3%"), std::string::npos) << s;
+    EXPECT_NE(s.find("up 2.0 KB/s"), std::string::npos) << s;
+    EXPECT_NE(s.find("down 512 B/s"), std::string::npos) << s;
+    const std::string none = Net_FormatConnStats("conn 9", NetQueueStatus{});
+    EXPECT_NE(none.find("ping --"), std::string::npos) << none;
+    EXPECT_NE(none.find("loss --"), std::string::npos) << none;
+}
 // (#4758) Only the sync/bake bulk streamers are lane 1; everything else is gameplay (lane 0).
 TEST(Net, LaneForMsg) {
     EXPECT_EQ(Net_LaneForMsg(NetMsg::SyncIndex), 1);
@@ -515,4 +542,10 @@ TEST(Net, ALateReceiveReportsTheMessagesAge) {
     EXPECT_LE(in[0].age, 30.0);
 }
 #endif
+// (#6823) Only a joined client is refused an in-game load; Offline and Host load as before.
+TEST(Net, InGameLoadAllowed) {
+    EXPECT_FALSE(InGameLoadAllowed(NetRole::Client));
+    EXPECT_TRUE(InGameLoadAllowed(NetRole::Offline));
+    EXPECT_TRUE(InGameLoadAllowed(NetRole::Host));
+}
 #endif

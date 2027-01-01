@@ -25,7 +25,8 @@ out vec2 fragUV;
 out vec4 fragColor;
 out vec2 fragFlow;
 out vec4 trialFog;    // rgb the fog's colour, a its share
-out vec2 trialLight;  // x the sun's light, y how far the eye looks down on the point (0 .. 1)
+out vec4 trialLight;  // x the sun's light, y how far the eye looks down on the point (0 .. 1), z how near the eye is
+                      // (1 up to 18 m, 0 from 35 m: the close-up detail), w where the streams behind show, m across
 
 void main() {
     fragPosition = vertexPosition;
@@ -34,7 +35,7 @@ void main() {
     fragColor = vertexColor;
     fragFlow = vertexFlow;
     trialFog = vec4(0.0);
-    trialLight = vec2(0.0);
+    trialLight = vec4(0.0);
     if (fallTrial != 0) {
         vec3 n = normalize(vertexNormal);
         float dist = length(viewPos - vertexPosition), fogDist = dist;
@@ -46,8 +47,11 @@ void main() {
             fogDist = max(0.0, min(t1, fogDist) - max(t0, 0.0));
         }
         trialFog = vec4(SkyPhysFog(vertexPosition, viewPos, fogColor), clamp(1.0 - exp(-fogDist * fogDensity), 0.0, 1.0));
-        trialLight = vec2(0.45 + 0.55 * max(dot(n, sunDir), 0.0) + 0.25 * max(dot(-n, sunDir), 0.0),
-                          smoothstep(0.45, 0.75, dot(fallUp, -rd)));
+        // a second layer of streams kBackM behind the sheet, seen along the view ray; n is level on the hanging part
+        const float kBackM = 0.45;
+        float shift = dot(rd, cross(fallUp, n)) * sign(vertexFlow.y) * kBackM / max(abs(dot(rd, n)), 0.35);
+        trialLight = vec4(0.45 + 0.55 * max(dot(n, sunDir), 0.0) + 0.25 * max(dot(-n, sunDir), 0.0),
+                          smoothstep(0.45, 0.75, dot(fallUp, -rd)), 1.0 - smoothstep(18.0, 35.0, dist), shift);
     }
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }

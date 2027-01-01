@@ -337,6 +337,7 @@ public:
     int64_t waterUm(int i, int j) const;                 // simulated + counted, else the store's; -1: never visited
     int64_t countedUm(int i, int j) const;               // of a loaded column: the part the window does not simulate
     int64_t underUm(int i, int j) const;                 // of a loaded column: its true bed under the window's floor, >= countedUm
+    int64_t rockScans() const { return nRockScans; }     // (#6776) columns whose rock was read to keep their water: lidded ones
     // The ground as drawn: the source's bed, or the top of the ground a terrain edit set (not snapped to the solver's
     // steps); (#5854) where placed parts stand on it, the solver's bed over them, so water on a floor of blocks is drawn on
     // the blocks. -1: outside the window.
@@ -393,7 +394,8 @@ private:
         // (#6244) window * window: the water a column may be left out of a save with: what its first visit generates where
         // nothing was edited and no river runs; -1: it is always saved
         std::vector<int64_t> plainUm;
-        struct Left { int32_t q; int64_t um, bed; }; // (#6244) a column a loaded save left out: the water and bed it had
+        struct Left { int32_t q; int64_t um, bed; bool open; }; // (#6244) a column a loaded save left out: the water and bed it
+                                                               // had; (#6776) open: generated with no roof
         std::vector<Left> left;
         std::vector<int64_t> trueUm;  // window * window: the true bed, as the solver would snap it
         std::vector<int64_t> topUm;   // window * window: the highest floor the column can have
@@ -419,6 +421,7 @@ private:
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
         struct Src { int i, j; int64_t rate, velX = 0, velY = 0, lowRate = -1; }; // lowRate >= 0: the live rate, see Build
         std::vector<Src> srcs;
+        std::vector<int32_t> sea; // (#6916) a mouth window's generated sea: what its settle takes water from, see Settle
         // a river's cross-section: n columns from (i, j) across the flow (axis 0: along x, sign), with its discharge
         struct Section { int i, j, n, axis, sign; int64_t rate; };
         std::vector<Section> sections; // only while the window has an inflow
@@ -455,6 +458,11 @@ private:
         std::array<int64_t, 256> bed{}; // the true bed um was last kept over
         std::bitset<256> plain;         // (#6244) um is still what a first visit generates: not saved (only of seen ones)
         std::array<int64_t, 256> under{}; // (#6427) the water in the column's cellar, beside um
+        // (#6776) surfaced: um was kept by a window, so bed + um + rockUnder (0 without an entry) is the surface it had, and
+        // over a lid it comes back no higher. Not set (an old save, a far first visit): up to bed + the cap. rockUnder: the
+        // rock between the bed and that surface, nonzero only. takeAt / pourAt leave both as stored: the surface moves with um.
+        std::bitset<256> surfaced;
+        std::map<int, int64_t> rockUnder;
     };
     using Bits = std::map<uint32_t, std::bitset<256>>; // per column, by TileKey
     static bool Has(const Bits& b, int i, int j);
@@ -464,6 +472,8 @@ private:
     int64_t pourAt(int i, int j, int64_t um);
 
     bool covers(int x0, int y0, int px, int py) const; // a window at (x0, y0)
+    void keepSurface(Tile& t, int c, int x, int y, int64_t um, int64_t trueBed) const; // (#6776) x, y: window column
+    mutable int64_t nRockScans = 0;
     std::map<uint32_t, Tile> savedTiles() const;
     Ledger savedLedger() const;
     std::vector<Known> known(int nx, int ny) const; // of the window at (nx, ny), row by row
@@ -657,8 +667,9 @@ private:
 // window. The game's glue holds one beside its Site and returns it from s0save::gHost.current. To load: build a Site, and
 // before its first update() call s0save::Load(s0save::PathFor(worldSave), saveSite); on any result but Ok build the Site
 // again (it fills as new).
-// (#6427) the words of a save (Site::saveIo) hold cellar water: they need s0save::kVersion
-bool HasCellarWater(const std::vector<uint8_t>& words);
+// The version the words of a save (Site::saveIo) need: s0save::kRockVersion with rock under water (#6776), else
+// kCellarVersion with cellar water (#6427), else kPlainVersion.
+uint32_t WordsVersion(const std::vector<uint8_t>& words);
 
 class SaveSite final : public s0save::Site {
 public:

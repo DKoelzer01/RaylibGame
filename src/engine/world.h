@@ -85,6 +85,7 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    uint64_t statsSeq = 0;                  // (#5668) incremented once per worldUpdate stats pass, so a stale lodUncovered can be told from a post-(re)load one
     long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
     int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
@@ -190,6 +191,10 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
+inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
+inline constexpr float kLoadNearTreeRange = 300.0f;
+inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
 // (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
 // in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
 struct NodeTrace {
@@ -213,6 +218,11 @@ size_t World_LastEditTouchedNodes();
 struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
 void World_WatchLastEdit();
 EditArrivalStats World_EditArrivalStats();
+// (#6170 step 1) Edit batches: record-only bookkeeping of which nodes a rebuild request belongs to.
+struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
+void World_AdvanceEditFrame();
+std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
+std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
 double World_ArrivalNowMs();
 long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
@@ -242,6 +252,8 @@ void RequestRemesh(Planetoid& planetoid, Vector3 localCentre, float radius, floa
 std::vector<TerrainDeltas::Key> Regions_List(const TerrainDeltas& deltas);
 std::vector<uint8_t> Region_Encode(const TerrainDeltas& deltas, TerrainDeltas::Key region);
 uint64_t Region_Hash(const std::vector<uint8_t>& bytes);
+// (#3699) One hash per edited region (Region_Hash of its RGN5 bytes), sorted by region key.
+std::vector<std::pair<TerrainDeltas::Key, uint64_t>> TerrainRegionHashes(const TerrainDeltas& deltas);
 bool Region_Install(Planetoid& planetoid, TerrainDeltas::Key region, const uint8_t* data, size_t size);
 
 // Physics helpers (render-space points). Distance is approximate: (ISO - density) / |gradient|.
@@ -324,6 +336,9 @@ void World_AddUnloadHook(std::function<void()> hook);
 // is refused with nothing touched: false, and LastLoadError() says why (for the load screen). An older save (13 on) gets the
 // backup first and is upgraded in memory; gSaveNoticeHook then gets "Save upgraded from version N; dropped: ..." (the game toasts it).
 bool LoadWorldSave(Scene& world);
+// (#5668) Set by an in-game load (F9, the debug menu's Load button) instead of calling LoadWorldSave directly:
+// main.cpp's menu block consumes it as a LoadGame action, so the load goes through enterGame's loading screen.
+inline bool gInGameLoadRequested = false;
 const std::string& LastLoadError(); // why the last LoadWorldSave failed ("" when it did not, or failed for no stated reason)
 inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).

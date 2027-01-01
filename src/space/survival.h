@@ -132,6 +132,8 @@ struct SuitStats; class Inventory; struct ResearchState;
 // not a note, or the node takes no more from notes (nothing consumed). No UI: local play and the server share it.
 int Survival_ReadNoteFor(const std::string& id, Inventory& inventory, ResearchState& team);
 bool Survival_UseItemFor(const std::string& id, SurvivalState& survival, Inventory& inventory, const SuitStats& stats, bool local, float cookedScale = 1.0f); // cookedScale (#3361): that player's food_value perk
+// (#3907) A joined client's MsgVitals sick flag (32): starts the 60 s sick window the host's raw-meat eat set, only on the not-sick to sick transition. True when newly sick.
+bool Survival_ApplySickFlag(SurvivalState& survival, bool sick);
 bool Survival_IsFood(const std::string& id);  // resources/data/foods.txt
 float Survival_FoodValue(const std::string& id);
 int Survival_ShelfDays(const std::string& id); // (#3802) shelf days from foods.txt column 4; 0 = not food
@@ -156,6 +158,7 @@ bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, floa
 void Survival_DrawHUD();
 int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the best of the suit, a heat draught and worn armour
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the better of the two, no stacking
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the smaller of the suit's cold share and worn armour's capped coldShare
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)

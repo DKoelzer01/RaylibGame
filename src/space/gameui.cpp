@@ -615,7 +615,7 @@ struct ContainerGrid : SlotGrid {
             emptying = !s.empty();
             const int64_t placed = put(i, moving, moving.centi);
             emptying = false;
-            if (placed < moving.centi) { ++inventory.muted; if (moving.hasData()) inventory.addInstance(moving.id, moving.data, moving.heat); else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; }
+            if (placed < moving.centi) { ++inventory.muted; bool spill = false; if (moving.hasData()) spill = inventory.addInstance(moving.id, moving.data, moving.heat) < 0; else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; if (spill) Combat_Drop(LocalSession(), moving); } // full: the record spills as a pile at the feet, not lost
         }
     }
 };
@@ -2419,7 +2419,7 @@ static void DrawStats() {
         { "Jet fuel", TextFormat("x%.2f", su.jetFuel) }, { "Thrust", TextFormat("x%.2f", su.jetThrust) },
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
-        { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
+        { "Cold felt", TextFormat("%.0f%%", Survival_ColdShare(su, survival.worn) * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472, #3668) worn cold_share armour counts, as in the hunger drain
         { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
@@ -2843,7 +2843,14 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
             cursorCredited = true;
             return;
         }
-        ++inventory.muted; inventory.addInstance(id, data, heat); --inventory.muted;
+        ++inventory.muted;
+        if (inventory.addInstance(id, data, heat) < 0) { // full: the record spills as a pile at the feet, not lost
+            InvSlot dropped; dropped.id = id; dropped.centi = 100; dropped.heat = heat; dropped.data = data;
+            --inventory.muted;
+            Combat_Drop(LocalSession(), dropped);
+            return;
+        }
+        --inventory.muted;
         return;
     }
     if (cursorStack.empty()) {
@@ -3009,7 +3016,7 @@ void GameUI_DrawHUD(Scene& world) {
     }
     if (inventory.overflowed) { GameUI_Toast("Inventory full: some items were lost"); inventory.overflowed = false; }
     DrawPickups(); // #208
-    StatusBar_Draw(ForgePlay_LeftPanel()); // (#1777) status effects, left edge (also while piloting)
+    StatusBar_Draw(ForgePlay_LeftPanel(), &LocalSession().survival.status); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
         DrawHudToast();

@@ -297,6 +297,30 @@ namespace {
                 (unsigned long long)mine, (unsigned long long)host);
         fclose(f);
     }
+    // (#3699) Pure desync dump from two (body, region key) -> hash tables: a header counting every difference
+    // (differing, missing on either side), then at most 20 detail lines in sorted key order. Empty when equal.
+    std::vector<std::string> DesyncDumpLines(const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& mine,
+                                             const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& host) {
+        std::vector<std::pair<uint64_t, uint64_t>> keys;
+        for (const auto& [k, v] : mine) keys.push_back(k);
+        for (const auto& [k, v] : host) if (!mine.count(k)) keys.push_back(k);
+        std::vector<std::string> detail;
+        for (const auto& k : keys) {
+            const auto mi = mine.find(k), hi = host.find(k);
+            if (mi != mine.end() && hi != host.end() && mi->second == hi->second) continue;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "resync desync body %llu region %llu mine %016llx host %016llx%s%s",
+                          (unsigned long long)k.first, (unsigned long long)k.second,
+                          (unsigned long long)(mi == mine.end() ? 0 : mi->second),
+                          (unsigned long long)(hi == host.end() ? 0 : hi->second),
+                          mi == mine.end() ? " missing locally" : "", hi == host.end() ? " missing on host" : "");
+            detail.push_back(buf);
+        }
+        if (detail.empty()) return {};
+        std::vector<std::string> out{ "resync desync: " + std::to_string(detail.size()) + " regions differ" };
+        for (size_t i = 0; i < detail.size() && i < 20; ++i) out.push_back(detail[i]);
+        return out;
+    }
     // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 10 (the
     // server takes one per 10 s); unset or not a number: 10 minutes.
     double ResyncEvery(const char* s) {
@@ -356,8 +380,23 @@ namespace {
                     if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
             }
         }
+        if (held) {
+            std::map<std::pair<uint64_t, uint64_t>, uint64_t> host;
+            for (const NetSyncEntry& e : c.syncIndex) if (e.kind == NetSyncKind::Region) host[{ e.body, e.key }] = e.hash;
+            for (const std::string& line : DesyncDumpLines(held->mine, host)) printf("%s\n", line.c_str());
+        }
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
+    }
+    // (#3134) A from-0 "[team] <name>: <text>" line from a blocked roster session is hidden on this client only.
+    bool TeamChatFromBlocked(const NetClient& c, const std::string& text) {
+        if (text.rfind("[team] ", 0) != 0) return false;
+        uint32_t bestSession = 0; size_t bestLen = 0; bool have = false; // the longest roster name this line starts with
+        for (const auto& [session, rosterName] : c.roster) {
+            const std::string prefix = "[team] " + rosterName + ": ";
+            if (text.rfind(prefix, 0) == 0 && rosterName.size() > bestLen) { bestSession = session; bestLen = rosterName.size(); have = true; }
+        }
+        return have && NetClient_SessionBlocked(c, bestSession);
     }
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
@@ -432,6 +471,8 @@ namespace {
             }
             case NetMsg::Shower: { MsgShower s; if (NetRead(r, s)) c.shower = s; return; }
             case NetMsg::Chat: { MsgChat m; if (c.state == NetClient::State::Joined && NetRead(r, m)) {
+                if (m.from != 0 && NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked player: drop on this client only
+                if (m.from == 0 && TeamChatFromBlocked(c, m.text)) return; // (#3134) blocked teammate's [team] line: drop on this client only
                 if (m.from == 0) { // host/system: keep the leading indent (a cache's "  " reward lines, RuinCache_TakeHostLine) but still sanitise the rest
                     size_t indent = 0; while (indent < m.text.size() && m.text[indent] == ' ') ++indent;
                     m.text = m.text.substr(0, indent) + TextSafe_Sanitize(m.text.substr(indent), TextKind::Chat);
@@ -440,6 +481,7 @@ namespace {
             case NetMsg::VoiceChat: { // (#3134) a nearby player's voice frame
                 MsgVoiceChat m;
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (NetClient_SessionBlocked(c, m.from)) return; // (#3134) blocked voice is neither queued nor counted
                 ++c.voiceMsgs;
                 c.voice.push_back(std::move(m)); if (c.voice.size() > 64) c.voice.pop_front();
                 return;
@@ -1014,6 +1056,7 @@ namespace {
                 if (dead && !sv.dead) { sv.dead = true; sv.deathTime = SimTime(); }
                 else if (!dead && sv.dead) sv.dead = false; // (respawned: the server put the player at the start; its state carries it)
                 sv.deaths = v.deaths;
+                Survival_ApplySickFlag(sv, (v.flags & 32) != 0); // (#3907) sick from raw meat: the host's flag, the client's drain and SICK indicator follow it
                 if (((v.flags & 128) != 0) != terrainTool.creative) GameMode_SetCreative((v.flags & 128) != 0); // (#823) the server's /gamemode for us
                 return;
             }
@@ -1547,6 +1590,10 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds) {
+    return !wantPeer || peerReady || waitedSeconds >= deadlineSeconds;
+}
+
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
     MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
@@ -1907,7 +1954,79 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
     SendMsg(c, a);
 }
 
+bool SlowLoop_IsSlow(double totalSeconds) { return totalSeconds > kSlowLoopSeconds; }
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused) {
+    if (state == NetClient::State::Connecting || state == NetClient::State::AwaitingWelcome) return "connecting";
+    if (bake == NetClient::Bake::Fetching) return "bake download";
+    if (loading) return "loading screen";
+    if (paused) return "pause menu";
+    if (inGame) return "in game";
+    return "world generation";
+}
+std::string SlowLoop_Summary(const SlowLoopStats& prior) {
+    if (prior.count == 0) return "no prior iterations";
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "prior %lld iterations avg %.2f s, largest under %.2f s %.2f s",
+                  prior.count, prior.Average(), kSlowLoopSeconds, prior.maxUnder);
+    return buf;
+}
+double SlowLoop_LoadAvg1() {
+#if defined(__linux__)
+    std::FILE* f = std::fopen("/proc/loadavg", "r");
+    if (!f) return -1.0;
+    double load = -1.0;
+    if (std::fscanf(f, "%lf", &load) != 1) load = -1.0;
+    std::fclose(f);
+    return load;
+#else
+    return -1.0;
+#endif
+}
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg) {
+    char loadBuf[32];
+    if (loadAvg >= 0) std::snprintf(loadBuf, sizeof loadBuf, "load 1m %.2f", loadAvg);
+    else std::snprintf(loadBuf, sizeof loadBuf, "load n/a");
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "slow loop: %s %.2f s (net %.2f s, world %.2f s, draw commands %.2f s, EndDrawing %.2f s, other %.2f s) [%s; %s]",
+                  phase.c_str(), total, net, world, drawCmd, endDrawing,
+                  std::max(0.0, total - net - world - drawCmd - endDrawing),
+                  SlowLoop_Summary(prior).c_str(), loadBuf);
+    return buf;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(SlowLoop, ThresholdAndPhaseAndLine) { // (#2720)
+    EXPECT_FALSE(SlowLoop_IsSlow(5.0));
+    EXPECT_TRUE(SlowLoop_IsSlow(5.01));
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Connecting, NetClient::Bake::None, false, false), "connecting");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::Fetching, false, false), "bake download");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, true), "in game");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false), "world generation");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false, true), "pause menu");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, false, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 1.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 1.00 s, EndDrawing 0.00 s, other 0.50 s) [no prior iterations; load n/a]");
+    EXPECT_EQ(SlowLoop_Line("connecting", 6.0, 9.0, 0.0, 0.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: connecting 6.00 s (net 9.00 s, world 0.00 s, draw commands 0.00 s, EndDrawing 0.00 s, other 0.00 s) [no prior iterations; load n/a]");
+}
+TEST(SlowLoop, SplitDrawStatsAndLoadFormat) {
+    SlowLoopStats stats;
+    stats.Add(0.1); stats.Add(0.3); stats.Add(7.0);
+    EXPECT_EQ(stats.count, 3);
+    EXPECT_NEAR(stats.Average(), 2.47, 0.01);
+    EXPECT_DOUBLE_EQ(stats.maxUnder, 0.3);
+    EXPECT_EQ(SlowLoop_Summary(stats), "prior 3 iterations avg 2.47 s, largest under 5.00 s 0.30 s");
+    EXPECT_EQ(SlowLoop_Summary(SlowLoopStats{}), "no prior iterations");
+    SlowLoopStats prior; prior.Add(0.1); prior.Add(0.3);
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 0.60 s, EndDrawing 0.40 s, other 0.50 s) [prior 2 iterations avg 0.20 s, largest under 5.00 s 0.30 s; load n/a]");
+    std::string loaded = SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, 1.5);
+    EXPECT_EQ(loaded.substr(loaded.size() - std::string("load 1m 1.50]").size()), "load 1m 1.50]");
+    double load = SlowLoop_LoadAvg1();
+    EXPECT_TRUE(load == -1.0 || load >= 0.0);
+}
 // ---- Unit tests (#1446): a client follows the server's items with their own data ----
 #include "unit_helpers.h"
 
@@ -1979,6 +2098,26 @@ TEST(NetClientResync, TheAutomaticOneLeavesARecurringDifferenceAlone) {
     EXPECT_FALSE(ResyncKnown(c, 1, 3, 11, 21)) << "another region";
     c.resyncQuiet = false;
     EXPECT_FALSE(ResyncKnown(c, 1, 2, 11, 21)) << "a typed /resync fetches all that differs";
+}
+
+TEST(NetClientResync, DumpLinesListsDifferencesAndCapsAt20) {
+    using Table = std::map<std::pair<uint64_t, uint64_t>, uint64_t>;
+    const Table same{ {{1, 2}, 0xaa}, {{1, 3}, 0xbb} };
+    EXPECT_TRUE(DesyncDumpLines(same, same).empty());
+    const Table mine{ {{1, 2}, 0xaa}, {{1, 3}, 0x11}, {{2, 1}, 0x22} };
+    const Table host{ {{1, 2}, 0xaa}, {{1, 3}, 0x33}, {{3, 1}, 0x44} };
+    const std::vector<std::string> lines = DesyncDumpLines(mine, host);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "resync desync: 3 regions differ");
+    EXPECT_EQ(lines[1], "resync desync body 1 region 3 mine 0000000000000011 host 0000000000000033");
+    EXPECT_EQ(lines[2], "resync desync body 2 region 1 mine 0000000000000022 host 0000000000000000 missing on host");
+    EXPECT_EQ(lines[3], "resync desync body 3 region 1 mine 0000000000000000 host 0000000000000044 missing locally");
+    Table manyMine, manyHost;
+    for (uint64_t k = 1; k <= 25; ++k) { manyMine[{7, k}] = k; manyHost[{7, k}] = k + 100; }
+    const std::vector<std::string> capped = DesyncDumpLines(manyMine, manyHost);
+    EXPECT_EQ(capped.size(), 21u);
+    EXPECT_EQ(capped[0], "resync desync: 25 regions differ");
+    EXPECT_EQ(capped[20], "resync desync body 7 region 20 mine 0000000000000014 host 0000000000000078");
 }
 
 TEST(NetClientResync, OnlyAnInstalledRefetchIsRemembered) {
@@ -2252,6 +2391,51 @@ TEST(NetClientChat, ReceivedChatIsSanitised) {
     deliver(MsgChat{ 0, "  a\xE2\x80\xAE" "b" }); // bidi override in an indented host line: removed, indent kept
     ASSERT_FALSE(c.chat.empty());
     EXPECT_EQ(c.chat.back().text, "  ab");
+}
+// (#3134) A blocked player's chat and voice are dropped on this client only; system and unblocked lines still arrive.
+TEST(NetClientBlock, BlockedChatAndVoiceDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.rosterPublicIds[7] = "pub-bad";
+    c.rosterPublicIds[8] = "pub-good";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 7, "hi" });
+    deliver(MsgChat{ 0, "system line" });
+    deliver(MsgChat{ 8, "hello" });
+    deliver(MsgVoiceChat{ 7, 1, kNetVoiceContinue, { 1, 2, 3 } });
+    deliver(MsgVoiceChat{ 8, 1, kNetVoiceContinue, { 4, 5, 6 } });
+    EXPECT_EQ(c.chat.size(), 2u);
+    EXPECT_EQ(c.voice.size(), 1u);
+    EXPECT_EQ(c.voiceMsgs, 1);
+    ASSERT_FALSE(c.voice.empty());
+    EXPECT_EQ(c.voice.back().from, 8u);
+    settings = savedSettings;
+}
+// (#3134) A blocked teammate's [team] line is dropped; an unblocked teammate's [team] line and a join line naming the blocked player are shown.
+TEST(NetClientBlock, TeamChatBlockedDroppedOthersShown) {
+    const GameSettings savedSettings = settings;
+    NetClient c; c.state = NetClient::State::Joined;
+    c.roster[7] = "badname"; c.roster[8] = "goodname";
+    c.roster[9] = "a: b"; c.roster[10] = "x: y"; c.roster[11] = "x";
+    c.rosterPublicIds[7] = "pub-bad"; c.rosterPublicIds[8] = "pub-good";
+    c.rosterPublicIds[9] = "pub-a-b"; c.rosterPublicIds[10] = "pub-x-y"; c.rosterPublicIds[11] = "pub-x";
+    BlockList_Block(settings, 0, "pub-bad", "badname");
+    BlockList_Block(settings, 0, "pub-a-b", "a: b");
+    BlockList_Block(settings, 0, "pub-x", "x");
+    auto deliver = [&](const auto& msg) { NetWriter wr; NetWrite(wr, msg); NetMessage m; m.data = wr.bytes; OnMessage(c, m); };
+    deliver(MsgChat{ 0, "[team] badname: secret" });
+    deliver(MsgChat{ 0, "[team] goodname: hello" });
+    deliver(MsgChat{ 0, "badname joined the team" });
+    deliver(MsgChat{ 0, "[team] a: b: hidden" });
+    deliver(MsgChat{ 0, "[team] x: y: shown" });
+    deliver(MsgChat{ 0, "[team] x: hidden" });
+    EXPECT_EQ(c.chat.size(), 3u);
+    ASSERT_EQ(c.chat.size(), 3u);
+    EXPECT_EQ(c.chat[0].text, "[team] goodname: hello");
+    EXPECT_EQ(c.chat[1].text, "badname joined the team");
+    EXPECT_EQ(c.chat[2].text, "[team] x: y: shown");
+    settings = savedSettings;
 }
 #endif
 
@@ -2621,6 +2805,14 @@ MsgContraption DriveMsg(const Contraption& c, bool landed, bool full) {
 }
 } // namespace
 
+#endif
+
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session) {
+    const auto it = c.rosterPublicIds.find(session);
+    return it != c.rosterPublicIds.end() && BlockList_IsBlocked(settings, 0, it->second);
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
 TEST(NetClientContraption, LiftProgressLandingAndALateJoinAreApplied) {
     const NetRole was = gNetRole;
     const DVec3 playerWas = player.position;
@@ -2700,5 +2892,14 @@ TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
     EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
     LeyGridStoreClear(s);
     EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
+}
+
+TEST(TestJoinBarrier, StartsWithoutPeerOnReadyOrDeadline) {
+    EXPECT_TRUE(TestJoin_ShouldStart(false, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 149.9, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, true, 0.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 150.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 200.0, 150.0));
 }
 #endif

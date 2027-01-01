@@ -8,7 +8,7 @@
 //   and a tower shield (95%, +-75, 100 ms, walk x0.7 while raised).
 // - Parry: a block raised within the shield's window before a parryable melee hit or bite stops it completely, costs no
 //   stamina and staggers the attacker (2 s, #1217).
-// - Dodge: double-tap a direction (on by default, Settings), or the dodge key (unbound by default: Alt is free look). A 0.45 s
+// - Dodge: double-tap a direction (on by default, Settings), or the dodge key (unbound by default: free look is MMB, Alt is AltMod). A 0.45 s
 //   step of 3 m with 0.2 s of invulnerability for 20 stamina; on the ground only, not while winded. It cancels the first
 //   half of a melee wind-up and the last third of a recovery (#1216).
 // RAYLIBGAME_COMBAT4=0: off (today: no parry, dodge, sprint cost or winded state; the wooden shield as before).

@@ -26,11 +26,14 @@
 
 namespace s0save {
 
-// 7: a site's tile may carry cellar water (s0sites, #6427), older versions load with none. Written only when some does: a file
-// without cellar water is version 6, which older builds read. 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
+// 8: a site's tile may carry the rock under its water (s0sites, #6776), older versions load with none. 7: it may carry cellar
+// water (#6427), older versions load with none. A file is written with the lowest version that holds it: rock under water 8,
+// else cellar water 7, else 6, which older builds read. 6: the bucket's topped-up tally ends s0world::Saved (#6427), a version 5 loads it as 0; 5: the window's motion after a site's words (#6368); 4: the save's serial (#6244). 3 (no serial) and 4 still load, their
 // water at rest.
-constexpr uint32_t kVersion = 7;      // the newest this build reads
-constexpr uint32_t kPlainVersion = 6; // what it writes without cellar water
+constexpr uint32_t kPlainVersion = 6;  // what it writes without cellar water or rock under water
+constexpr uint32_t kCellarVersion = 7; // with cellar water only
+constexpr uint32_t kRockVersion = 8;   // with rock under water
+constexpr uint32_t kVersion = kRockVersion; // the newest this build reads
 
 // One function for both directions, so saving and loading cannot drift apart: a site calls these on every state field,
 // in a fixed order. After a failure (loading only) reads give zeros and empty lists, so loops over them end.

@@ -11,6 +11,7 @@
 #include "voicechat.h"
 #include "voicecodec.h"
 #include "voiceruntime.h"
+#include "menus.h"
 
 namespace {
 
@@ -32,6 +33,7 @@ bool g_mic = false, g_micFailed = false, g_ptt = false;
 std::string g_appliedName; // the device name of the last open attempt
 bool g_incoming = true;
 std::set<uint32_t> g_muted; // sessions; the host gives a rejoining player the same one
+std::set<uint32_t> g_blocked;
 std::map<uint32_t, int> g_volume; // session -> percent; absent: 100
 
 void OnCaptured(const unsigned char* opus, int len) { // capture thread
@@ -80,6 +82,7 @@ void Stop() {
     g_runtime = g_runtimeFailed = false;
     for (Speaker& s : g_speakers) s = Speaker{};
     g_muted.clear();
+    g_blocked.clear();
     g_volume.clear();
     g_client = nullptr;
 }
@@ -100,6 +103,13 @@ void VoiceWiring_SetIncoming(bool on) {
 void VoiceWiring_SetMuted(uint32_t session, bool muted) {
     if (!muted) { g_muted.erase(session); return; }
     g_muted.insert(session);
+    const int slot = VoiceWiring_SlotOf(session);
+    if (slot >= 0) Drop(g_speakers[slot]);
+}
+
+void VoiceWiring_SetBlocked(uint32_t session, bool blocked) {
+    if (!blocked) { g_blocked.erase(session); return; }
+    g_blocked.insert(session);
     const int slot = VoiceWiring_SlotOf(session);
     if (slot >= 0) Drop(g_speakers[slot]);
 }
@@ -153,7 +163,7 @@ bool VoiceWiring_PopOutgoing(std::vector<uint8_t>& out) {
 
 void VoiceWiring_Receive(std::deque<MsgVoiceChat>& heard, float dt) {
     for (const MsgVoiceChat& m : heard) {
-        if (!g_incoming || VoiceWiring_Muted(m.from)) continue;
+        if (!g_incoming || VoiceWiring_Muted(m.from) || g_blocked.count(m.from)) continue;
         const int slot = TakeSlot(m.from);
         if (slot < 0) continue;
         VoiceRuntime_OnPacket(slot, m.seq, m.opus.data(), (int)m.opus.size());
@@ -178,6 +188,9 @@ void VoiceWiring_Update(NetClient& c, bool joined, float dt, const DVec3& listen
     VoiceWiring_SetMic(micAllowed && micOn && pttKey > 0, pttHeld);
     std::vector<uint8_t> frame;
     while (VoiceWiring_PopOutgoing(frame)) NetClient_SendVoice(c, frame.data(), (int)frame.size());
+    g_blocked.clear();
+    for (const auto& [session, id] : c.rosterPublicIds)
+        if (!id.empty() && BlockList_IsBlocked(settings, 0, id)) g_blocked.insert(session);
     VoiceWiring_Receive(c.voice, dt);
     VoiceRuntime_Update(dt, listener.toFloat());
 }
@@ -287,6 +300,19 @@ TEST(VoiceWiring, CapturedFramesQueueOnlyWhilePushToTalk) {
     EXPECT_FALSE(VoiceWiring_Transmitting());
     EXPECT_EQ(1, g_opens);
     EXPECT_EQ(1, g_closes);
+    VoiceWiring_Shutdown();
+    VoiceDevice_SetBackend(nullptr);
+}
+
+TEST(VoiceWiring, BlockedSessionDecodesNothing) {
+    Reset();
+    std::deque<MsgVoiceChat> heard; heard.push_back({101, 1, kNetVoiceContinue, {1}});
+    VoiceWiring_SetBlocked(101, true);
+    VoiceWiring_Receive(heard, 0.02f);
+    EXPECT_EQ(VoiceWiring_SlotOf(101), -1);
+    VoiceWiring_SetBlocked(101, false); heard.push_back({101, 1, kNetVoiceContinue, {1}});
+    VoiceWiring_Receive(heard, 0.02f);
+    EXPECT_GE(VoiceWiring_SlotOf(101), 0);
     VoiceWiring_Shutdown();
     VoiceDevice_SetBackend(nullptr);
 }

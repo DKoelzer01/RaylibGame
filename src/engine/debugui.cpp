@@ -4,6 +4,7 @@
 #include "profiler.h"
 #include "terraintool.h"
 #include "audio.h"
+#include "net.h"
 
 #include "imgui.h"
 #include "rlImGui.h"
@@ -167,6 +168,21 @@ void DebugUI_Draw(Scene& world) {
             ImGui::Text("Avg chunk build: %.2f ms   last world load: %.2f s", s.avgBuildMs, s.lastGenerationSeconds);
         }
 
+        // --- Network (#2357): one line per live connection (a client: its server; a host: each player) ---
+        if (ImGui::CollapsingHeader("Network")) {
+            if (!Net_Available() || Net_ConnectionCount() == 0) {
+                ImGui::TextDisabled("no multiplayer connection");
+            } else {
+                for (const auto& [conn, traffic] : Net_Traffic()) {
+                    (void)traffic; // totals only; the line uses the live status below
+                    NetQueueStatus q;
+                    if (!Net_IsConnected(conn) || !Net_QueueStatus(conn, q)) continue;
+                    const std::string label = "conn " + std::to_string(conn);
+                    ImGui::TextUnformatted(Net_FormatConnStats(label.c_str(), q).c_str());
+                }
+            }
+        }
+
         // --- Terrain tool ---
         if (ImGui::CollapsingHeader("Terrain tool")) {
             ImGui::Checkbox("Terraform tool (debug: old brush, any material)", &terrainTool.terraform);
@@ -175,7 +191,7 @@ void DebugUI_Draw(Scene& world) {
             ImGui::SliderFloat("Strokes / s", &terrainTool.strokesPerSecond, 1.0f, 30.0f, "%.0f");
             if (ImGui::Button("Save (F5)")) SaveWorld(world);
             ImGui::SameLine();
-            if (ImGui::Button("Load (F9)")) LoadWorldSave(world);
+            if (ImGui::Button("Load (F9)")) { if (!gInGameLoadRequested) gInGameLoadRequested = true; } // (#5668) enterGame's loading screen, via main.cpp
         }
 
         // --- World generation ---

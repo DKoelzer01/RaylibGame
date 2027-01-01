@@ -125,6 +125,8 @@ jobs:
           bash tools/ci/fifth_select.tests.sh
           bash tools/ci/fifth_workflow.tests.sh
           bash tools/ci/push_base.tests.sh
+          bash tools/ci/test_fetch_git.sh
+          bash tools/ci/test_pinned_deps.sh
 
   windows:
     name: Windows build + unit tests (w64devkit)

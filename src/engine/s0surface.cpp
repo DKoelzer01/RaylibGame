@@ -13,6 +13,7 @@
 #include "voxel.h"
 #include "world.h"
 
+#include "external/glad.h"
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -571,7 +572,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 const size_t o = col[m];
                 const bool mine = label[m] == l;
                 bool run = !Wet(s.col[o]) && !film[o] && (!only || (*only)[o]) && !s.cutAt((int)(o % nx), (int)(o / nx)) &&
-                           std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z;
+                           std::fabs(out.ground[o] - ground) <= kGroundJoinM && out.ground[o] < v.z && s.col[o].bedM <= v.z;
                 for (int w = 0; run && w < 4; ++w)
                     if (label[w] == l && lipBetween(o, col[w])) run = false;
                 if (!mine && !run) continue;
@@ -808,6 +809,7 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
     if (sheets)
         for (const fallstrands::Sheet& sh : *sheets) {
             hung.insert(sh.lips.begin(), sh.lips.end());
+            if (sh.covered) continue; // (#6033) nor a wall there: the long sheet hangs from the same lip
             for (int k = 0; k < sh.faces; ++k)
                 aprons.push_back({ (size_t)sh.lipColumn[k].second * nx + sh.lipColumn[k].first, { &sh, k } });
         }
@@ -828,6 +830,15 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
             const fallstrands::Vertex &first = sh.v[(size_t)r * w], &last = sh.v[(size_t)r * w + sh.faces];
             float& along = acrossY ? v.y : v.x;
             along = std::clamp(along, (acrossY ? first.y : first.x) + in, (acrossY ? last.y : last.x) - in);
+            // (#6033) trial: the run past the lip comes to nothing at the sides, where the streams are too thin to hide it:
+            // it stood out into the air as a tongue and a flat triangle, and cast a contact shadow on the rock
+            if (fallstrands::TrialSheet(sh)) {
+                const float keep = std::min(1.0f, std::min(e, sh.faces - e) / fallstrands::kTrialApronEndColumns);
+                const fallstrands::Vertex& lip = sh.v[(size_t)w + e];
+                v.x = lip.x + keep * (v.x - lip.x);
+                v.y = lip.y + keep * (v.y - lip.y);
+                v.z = lip.z + keep * (v.z - lip.z);
+            }
             if (r == 1) return v; // as the surface's corners there
             const fallstrands::Vertex &a = sh.v[q - w], &b = sh.v[q];
             const float len = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
@@ -1934,6 +1945,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
     batch.setUniform(c.waterHandLoc, &all, SHADER_UNIFORM_INT);
     batch.setUniform(c.waterTexOriginLoc, &tex, SHADER_UNIFORM_VEC3);
     batch.setUniform(c.waterClipLoc, noClip, SHADER_UNIFORM_VEC3);
+    // (#6033) The water stencil (scene.cpp) keeps the first water drawn on a pixel. Over a step that can be the pool below,
+    // emitted before the lip's water in the same tile or an earlier one: the lip was then missing from above, a panel with
+    // ruled edges onto the pool. One height surface needs no claim among its own tiles: depth decides. Trial only for now.
+    const bool byDepth = fallstrands::TrialOn() && glad_glStencilFunc;
+    if (byDepth) glad_glStencilFunc(GL_ALWAYS, 0, 0xFF); // still counted, so that other water stays off it
     for (; next < order.size() && order[next].first <= d2; ++next) {
         const size_t k = (size_t)order[next].second;
         const ::Mesh& mesh = isWindow ? gScreen.tiles[k].gpu.mesh : gMesh;
@@ -1955,6 +1971,7 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
     }
+    if (byDepth) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // as BeginWaterStencil has it
     batch.setUniform(loc, &on, SHADER_UNIFORM_INT);
 }
 
@@ -2023,6 +2040,29 @@ TEST(S0Surface, WetColumnsAndTheirBanksOnly) {
         EXPECT_FLOAT_EQ(v.z, 2.0f); // level over the bank too
         EXPECT_FLOAT_EQ(v.nz, 1.0f);
     }
+}
+
+TEST(S0Surface, ShaftCornersStayAtWaterLevel) {
+    // (#6471) A 3 x 3 wet block in a dry ring of high columns, ground as Site::groundUm reports it for a 1.5 m box carve:
+    // the ring's solver bed stays 3 m, but the dug spans' top is the carve floor, 1 m, below the 2 m water. A wall
+    // column is not open ground, so every wet column's four corners stay at the water level.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 3.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    const std::vector<int64_t> ground(25, 1000000);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i)
+            EXPECT_EQ(m.drawn[j * 5 + i] != 0, i >= 1 && i <= 3 && j >= 1 && j <= 3) << i << "," << j;
+    int corners = 0;
+    for (const s0surface::Vertex& v : m.verts) {
+        if (v.x < 0.99f || v.x > 4.01f || v.y < 0.99f || v.y > 4.01f) continue;
+        ++corners;
+        EXPECT_NEAR(v.z, 2.0f, 0.01f) << "corner at " << v.x << "," << v.y;
+    }
+    EXPECT_GT(corners, 0);
 }
 
 // (#6427) a cellar under an 8 x 8 roof at 4 m, its floor at 1 m, under columns 2..5 both ways

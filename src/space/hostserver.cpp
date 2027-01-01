@@ -4,6 +4,7 @@
 #include "conjurefield.h"
 #include "compress_safe.h"
 #include "researchgate.h"
+#include "undergroundsites.h"
 #include "netinterest.h"
 #include "rocktug.h"
 #include "netguard.h"
@@ -239,6 +240,7 @@ namespace {
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
         DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
+        long long siteNextTick = 0; // (#3770) site-enter scan, once a second per remote, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -579,6 +581,23 @@ namespace {
         DVec3 local;
         return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
     }
+    // (#3134) One listener's relay gate, shared by RelayVoice and its byte-count test: joined, not the speaker,
+    // on the speaker's body, within kNetVoiceRangeM once the body's scale is applied.
+    struct VoiceListener { bool joined; uint32_t session; uint64_t body; Vector3 at; double scale; };
+    bool VoiceRelayEligible(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth, const VoiceListener& l) {
+        return l.joined && l.session != v.from && l.body == fromBody &&
+               Vector3Distance(l.at, mouth) * (float)l.scale <= kNetVoiceRangeM;
+    }
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#3134) Bytes one frame costs the host for one speaker: the serialized frame times the eligible listeners.
+    size_t VoiceRelayFrameBytes(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth,
+                                const std::vector<VoiceListener>& listeners) {
+        NetWriter w; NetWrite(w, v);
+        size_t n = 0;
+        for (const VoiceListener& l : listeners) if (VoiceRelayEligible(v, fromBody, mouth, l)) ++n;
+        return n * w.bytes.size();
+    }
+#endif
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -589,7 +608,8 @@ namespace {
             if (!p.joined || p.session == v.from) continue;
             auto rit = remotes.find(p.session);
             uint64_t body = 0; Vector3 at{}; double s = 1.0;
-            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) ||
+                !VoiceRelayEligible(v, from, mouth, VoiceListener{ p.joined, p.session, body, at, s })) continue;
             Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
         }
     }
@@ -657,6 +677,18 @@ namespace {
             if (rit == remotes.end() || !rit->second.player.nearest) continue;
             const Planetoid* b = rit->second.player.nearest;
             gInterestCentres.push_back({ (uint64_t)b->id, b->toLocalD(rit->second.player.position).toFloat(), (uint32_t)s.id }); // (#2716) who: their shower timer
+            if (ResearchGate_HasSiteLine() && SimTick() >= rit->second.siteNextTick) { // (#3770) site milestone: once a second per remote, and only with a site line
+                rit->second.siteNextTick = SimTick() + llround(1.0 / SimDt());
+                if (const auto* pf = dynamic_cast<const PlanetField*>(b->field.get())) {
+                    const Vector3 local = b->toLocalD(rit->second.player.position).toFloat();
+                    std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, local, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                    if (const std::string kind = SiteEnterKind(under, local); !kind.empty()) {
+                        ResearchGate_SelectTeam(TeamOfSession(s.id));
+                        ResearchGate_MarkSiteEnter(kind);
+                        ResearchGate_SelectTeam(0);
+                    }
+                }
+            }
         }
     }
     // A client's swing at an animal: the animal must be on its player's body and within reach of the server's player (+ the
@@ -2046,6 +2078,7 @@ namespace {
         const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
     }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
@@ -2275,6 +2308,15 @@ namespace {
         if (!gAnimalKillCredit) gAnimalKillCredit = [](uint32_t session, uint64_t netId, const std::vector<std::pair<std::string, int>>& drops, const std::vector<InvSlot>& gear) { return CreditKill(session, netId, drops, gear); }; // (#3474)
         if (!gAnimalKillInsight) gAnimalKillInsight = [](uint32_t session, int tier) { // (#3666)
             if (const int team = TeamOfSession(session)) Research_AddInsight(Research_Team(team), tier * kInsightPerKillTier);
+        };
+        if (!gAnimalKillMilestone) gAnimalKillMilestone = [](uint32_t session, const std::string& species, bool hostile) { // (#3770)
+            const int team = TeamOfSession(session);
+            if (!team) return;
+            std::vector<std::string> done;
+            ResearchGate_SelectTeam(team);
+            ResearchGate_MarkKill(species, hostile, &done);
+            ResearchGate_SelectTeam(0);
+            if (const uint32_t conn = ConnOf(session)) for (const std::string& line : done) SendMsg(conn, MsgChat{ 0, line }); // as kMachineActHandIn (:1597)
         };
         if (!gAnimalGearCredit) gAnimalGearCredit = [](uint32_t session, const InvSlot& s) { return GiveGear(session, s); }; // (#3421)
         if (!gAnimalSessionLevel) gAnimalSessionLevel = [](uint32_t session) { auto r = remotes.find(session); return r == remotes.end() ? 0 : Skills_CombatLevel(r->second.skills); };
@@ -3942,6 +3984,23 @@ namespace {
             for (size_t i = (size_t)pg * kSyncIndexPage; i < n && i < (size_t)(pg + 1) * kSyncIndexPage; ++i) x.entries.push_back(job.items[i].e);
             SendMsg(conn, x);
         }
+        static std::vector<NetSyncEntry> prevEntries;
+        static bool havePrev = false;
+        if (havePrev) {
+            size_t changedRegions = 0, plots = 0;
+            for (const NetSyncEntry& e : entries) {
+                if (e.kind == NetSyncKind::Plots) { ++plots; continue; }
+                bool same = false;
+                for (const NetSyncEntry& p : prevEntries)
+                    if (p.kind == NetSyncKind::Region && p.body == e.body && p.key == e.key && p.hash == e.hash) { same = true; break; }
+                if (!same) ++changedRegions;
+            }
+            HostLog("join sync %u: changed since previous snapshot: %zu regions, %zu plots entries", job.snapshot, changedRegions, plots);
+        } else {
+            HostLog("join sync %u: no previous snapshot", job.snapshot);
+        }
+        prevEntries = entries;
+        havePrev = true;
         HostLog("join sync %u for session %u: %zu entries, %.1f MB as stored, indexed in %.0f ms (on a worker)", job.snapshot, job.session, n, raw / 1048576.0, (GetTime() - job.started) * 1000.0);
     }
     void OnSyncWant(Scene& world, uint32_t conn, const MsgSyncWant& w) {
@@ -4760,7 +4819,18 @@ bool Host_Start(uint16_t port, std::string& status) {
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data, int64_t fresh) { // (#1102: an amount)
         auto rit = remotes.find(to);
         if (rit == remotes.end() || count <= 0) return;
-        if (!data.empty()) { rit->second.inventory.addInstance(item, data, heat); return; } // (#1446) one item with its record: the journal tells its client
+        if (!data.empty()) { // (#1446) one item with its record: the journal tells its client
+            if (rit->second.inventory.addInstance(item, data, heat) < 0) { // a full inventory: drop it at their feet, not lose it
+                uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+                Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr;
+                if (body) {
+                    std::string who;
+                    for (const Session& s : sessions) if (s.id == to) who = s.name;
+                    Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who);
+                }
+            }
+            return;
+        }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
         rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
@@ -5184,6 +5254,14 @@ double Host_InventoryAmount(uint32_t session, const std::string& item) {
 }
 int Host_PartsApplied() { return partsApplied; }
 void Host_BroadcastPartEdits(const Planetoid& body, const Plot& plot, const std::vector<PartEdit>& edits) { SendPartEdits(body.netId, plot.id, edits); } // (#1684)
+void Host_BroadcastMicroCleared(const Planetoid& body, const Plot& plot, const std::vector<Int3>& cells) {
+    for (const Int3& c : cells) {
+        MsgPlotEdit out; out.session = 0; out.seq = 0; out.body = body.netId; out.plot = plot.id; out.op = NetPartOp::Micro;
+        out.micro.mode = 1; out.micro.x = c.x * kMicroBits; out.micro.y = c.y * kMicroBits; out.micro.z = c.z * kMicroBits;
+        out.micro.boxes.push_back(NetMicroBox{ 0, 0, 0, kMicroBits, kMicroBits, kMicroBits });
+        SendToJoined(out);
+    }
+}
 static MsgTerrainEdit TerrainMsg(uint64_t body, const TerrainEdit& e) { // the server's own (session 0)
     MsgTerrainEdit out;
     out.body = body; out.center = DVec3(e.center); out.radius = e.radius; out.paint = (int8_t)e.paint; out.strength = e.strength; out.maxTier = e.maxTier;
@@ -5491,12 +5569,12 @@ TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     p.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
     const std::vector<Vector3> locals = LeyGrid_StoneLocals(p);
     ASSERT_EQ(locals.size(), 2u);
-    EXPECT_EQ(locals[0].x, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).x);
-    EXPECT_EQ(locals[0].y, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).y);
-    EXPECT_EQ(locals[0].z, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).z);
-    EXPECT_EQ(locals[1].x, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).x);
-    EXPECT_EQ(locals[1].y, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).y);
-    EXPECT_EQ(locals[1].z, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).z);
+    EXPECT_EQ(locals[0].x, 1.25f);
+    EXPECT_EQ(locals[0].y, 0.25f);
+    EXPECT_EQ(locals[0].z, 1.75f);
+    EXPECT_EQ(locals[1].x, 0.25f);
+    EXPECT_EQ(locals[1].y, 0.25f);
+    EXPECT_EQ(locals[1].z, 0.25f);
 }
 TEST(HostServer, LeyGridSnapshotHasOneMessagePerSeenBody) {
     leyGridSeen.clear();
@@ -6809,4 +6887,30 @@ TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
     EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
 }
 #endif
+
+// (#3134) Relay byte count: 20 ms frames, 50/s, nominal 60-byte Opus frame (24 kbit/s).
+TEST(HostServer, VoiceRelayBytesForFourAndEightPlayersAndNothingBeyondFiftyMetres) {
+    const MsgVoiceChat frame{ 1, 1, kNetVoiceContinue, std::vector<uint8_t>(60, 7) };
+    NetWriter w; NetWrite(w, frame);
+    const size_t frameBytes = w.bytes.size(); // id + from + seq + talk + varu length + opus
+    EXPECT_EQ(frameBytes, 71u);
+    const auto perListenerPerSecond = [&](int players) {
+        std::vector<VoiceListener> all;
+        for (int i = 0; i < players; ++i) all.push_back(VoiceListener{ true, (uint32_t)(i + 1), 42, Vector3{ (float)(i * 7), 0, 0 }, 1.0 }); // 7 m apart: all 8 within 50 m
+        const size_t oneSpeaker = VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, all);
+        EXPECT_EQ(oneSpeaker, (size_t)(players - 1) * frameBytes) << "every other player in range gets the frame";
+        return (size_t)(players - 1) * frameBytes * 50; // 50 frames/s
+    };
+    const size_t four = perListenerPerSecond(4), eight = perListenerPerSecond(8);
+    printf("voice relay: 4 players = %zu bytes/listener/s, 8 players = %zu bytes/listener/s\n", four, eight);
+    EXPECT_EQ(four, 3u * 71u * 50u);
+    EXPECT_EQ(eight, 7u * 71u * 50u);
+    const auto only = [&](const VoiceListener& l) { return VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, { l }); };
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 51, 0, 0 }, 1.0 }), 0u) << "51 m: nothing";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 50, 0, 0 }, 1.0 }), frameBytes) << "50 m exactly: in range";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 30, 0, 0 }, 2.0 }), 0u) << "scale doubles the distance";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 43, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "another body";
+    EXPECT_EQ(only(VoiceListener{ false, 2, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "not joined";
+    EXPECT_EQ(only(VoiceListener{ true, 1, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "the speaker";
+}
 #endif

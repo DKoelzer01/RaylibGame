@@ -232,7 +232,8 @@ GearBenchResult GearBench_Salvage(Inventory& inv, int cell) {
     if (rarity < 1) { result.error = "nothing to salvage from a Common item"; return result; }
     const int n = GearBench_SalvageYield(rarity, Gear_TierOf(cls, data));
     const std::string shard = GearBench_ShardId(rarity);
-    Inventory trial = inv; trial.journal = false; trial.onAdded = nullptr; ++trial.muted;
+    PackTable scratch;
+    Inventory trial = inv.trial(scratch); trial.journal = false; trial.onAdded = nullptr; ++trial.muted;
     trial.takeInstance(cell);
     if (trial.addAmount(shard, n) > 0.0) { result.error = "no room for the shards"; return result; }
     inv.takeInstance(cell);

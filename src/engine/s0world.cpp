@@ -132,9 +132,9 @@ void Saved::io(s0save::Io& io) {
 }
 
 uint32_t Saved::version() {
-    for (const Stored& s : regions)
-        if (s0sites::HasCellarWater(s.words)) return s0save::kVersion;
-    return s0save::kPlainVersion;
+    uint32_t need = s0save::kPlainVersion;
+    for (const Stored& s : regions) need = std::max(need, s0sites::WordsVersion(s.words));
+    return need;
 }
 
 int64_t Saved::totalUm() const {
@@ -3188,8 +3188,9 @@ TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
     EXPECT_GT(rest, 0);
 }
 
-// (#6427) the file is version 7 only while there is cellar water; opened again it is version 6 and loads exactly
-TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
+// (#6427) the file carries the version its water needs: cellar water 7, (#6776) rock under water 8, neither 6; opened again it
+// is version 6 and loads exactly
+TEST(S0World, TheSaveCarriesTheVersionItsWaterNeeds) {
     HomeBody ta;
     Planetoid& a = ta.p;
     const int ci = kMid + 4, cj = kMid;
@@ -3232,6 +3233,11 @@ TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
     run(40);
     ASSERT_EQ(w->site()->cellarUm(ci, cj), 0);
     EXPECT_EQ(w->site()->massErrorUm(), 0);
+    EXPECT_EQ(version(), 8u) << "(#6776) water stands over the rest of the roof: its rock is saved";
+    std::vector<swe::ColumnRock> open = room;
+    for (swe::ColumnRock& r : open) r.solid = { { 0, 4000000 } };
+    w->SetColumns(a, swe::RockOf::Ground, open);
+    run(40);
     EXPECT_EQ(version(), 6u) << "opened again";
     const int64_t total = w->site()->totalUm();
     s0world::Saved from, to;
@@ -5737,6 +5743,26 @@ TEST(S0World, APourInADugRoomGoesIn) { PourInScene({ FlatRoofed, FlatRoofedRock 
 
 TEST(S0World, APourOnTopOfARoofIsRefused) { PourInScene({ FlatRoofed, FlatRoofedRock }, kMid + 0.5f, kMid + 0.5f, 8.6f, false); }
 
+// (#6825) a room open to a shaft through its west entrance: no closed gap, so the roof columns' bed is the room floor
+Column OpenRoomColumn(int i, int j) {
+    if (i >= kMid - 1 && i <= kMid + 1 && j >= kMid - 1 && j <= kMid + 1) return Col(4, 6, 10);
+    if (i == kMid - 2 && j == kMid) return Col(4, 6, 13);
+    if (i == kMid - 3 && j == kMid) return Col(4);
+    return Col(10);
+}
+bool OpenRoomRock(float x, float y, float z) {
+    if (x >= kMid - 1 && x < kMid + 2 && y >= kMid - 1 && y < kMid + 2) return z < 4 || (z >= 6 && z < 10);
+    if (x >= kMid - 2 && x < kMid - 1 && y >= kMid && y < kMid + 1) return z < 4 || z >= 6;
+    if (x >= kMid - 3 && x < kMid - 2 && y >= kMid && y < kMid + 1) return z < 4;
+    return z < 10;
+}
+TEST(S0World, APourThroughARoofOverAnOpenRoomIsRefused) {
+    PourInScene({ OpenRoomColumn, OpenRoomRock }, kMid + 0.5f, kMid + 0.5f, 10.2f, false);
+}
+TEST(S0World, APourAtTheEdgeOfAnOpenRoomGoesToAFreeNeighbour) {
+    PourInScene({ OpenRoomColumn, OpenRoomRock }, kMid - 1 + 0.5f, kMid + 0.5f, 10.2f, true, -1, -1);
+}
+
 TEST(S0World, APourUnderANaturalOverhangGoesIn) {
     PourInScene({ [](int i, int) { return i <= kMid ? Col(2, 6, 7) : Col(2); },
                   [](float x, float, float z) { return z < 2 || (x < kMid + 1 && z >= 6 && z < 7); } },
@@ -5795,6 +5821,35 @@ TEST(S0World, AnOutletsBookedPourOntoARoofStaysBooked) {
     ASSERT_NE(w.site(), nullptr);
     EXPECT_EQ(w.earlyBook().sum(), m3) << "the roofed one only";
     EXPECT_EQ(w.site()->totalUm() + w.heldUm() + w.site()->ledger().evaporated, 2 * m3);
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
+}
+
+Column OpenRoomFarColumn(int i, int j) {
+    if (i >= kMid + 99 && i <= kMid + 101 && j >= kMid - 1 && j <= kMid + 1) return Col(4, 6, 10);
+    if (i == kMid + 98 && j == kMid) return Col(4, 6, 13);
+    if (i == kMid + 97 && j == kMid) return Col(4);
+    return Col(10);
+}
+bool OpenRoomFarRock(float x, float y, float z) {
+    if (x >= kMid + 99 && x < kMid + 102 && y >= kMid - 1 && y < kMid + 2) return z < 4 || (z >= 6 && z < 10);
+    if (x >= kMid + 98 && x < kMid + 99 && y >= kMid && y < kMid + 1) return z < 4 || z >= 6;
+    if (x >= kMid + 97 && x < kMid + 98 && y >= kMid && y < kMid + 1) return z < 4;
+    return z < 10;
+}
+TEST(S0World, AnOutletsBookedPourOntoAnOpenRoomStaysBooked) {
+    const OnlyEnv only;
+    gRoof = { OpenRoomFarColumn, OpenRoomFarRock };
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf([](int i, int j) { return gRoof.column(i, j); }));
+    w.solid = RoofRock;
+    w.Step(a, Player(kMid), 0.0);
+    const int64_t m3 = s0spot::kUmPerM3;
+    EXPECT_EQ(w.Pour(a, At(kMid + 100.5f, kMid + 0.5f, 10.2f), m3, 1), m3);
+    for (int t = 0; t < 20; ++t) Lockstep(w, a, Player(kMid + 90));
+    ASSERT_NE(w.site(), nullptr);
+    EXPECT_EQ(w.earlyBook().sum(), m3) << "the roofed one only";
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm() + w.site()->ledger().evaporated, m3);
     EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 

@@ -94,9 +94,15 @@ void ResearchGate_MarkCiv(const std::string& kind, const std::string& what = "",
 // (#4312) A find happened outside a lab hand-in (the rocket flight reached its altitude): every milestone line of
 // tiers 3-7 with that find id is marked done, like ResearchGate_MarkBuild.
 void ResearchGate_MarkFind(const std::string& what);
+void ResearchGate_MarkRite(const std::string& id);
+void ResearchGate_MarkSiteEnter(const std::string& kind);
+void ResearchGate_MarkKill(const std::string& species, bool hostile, std::vector<std::string>* doneLines = nullptr);
+bool ResearchGate_HasKillLine(); // any loaded milestone option has kind == "kill"
+std::string ResearchGate_KillProgress(const MilestoneLine& l, const ResearchState& s);
 constexpr float kDepthSurfaceM = 5.0f; // "back at the surface" = depth under this (m)
 void ResearchGate_MarkDepth(int metres); // (dormant) go that deep and return: every depth line with count <= metres is marked done
 bool ResearchGate_HasDepthLine(); // any loaded milestone option has kind == "depth"
+bool ResearchGate_HasSiteLine(); // any loaded milestone option has kind == "site"
 std::vector<int> ResearchGate_DepthTargets(); // the distinct depth counts of all loaded depth options, sorted ascending
 bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target); // pure tracker: reached target, then back under kDepthSurfaceM
 // (#3770) One player's depth milestone, in memory only. Step(dead, flying, key, hasDepth, depth, target) clears on

@@ -1,0 +1,1 @@
+Act::AltMod inserted before MagicSight in the Act enum (#1722, default Left Alt): every Act after it shifts by one, so the held and pressed Act bits in MsgInput change meaning on the wire. Peers on different protocol versions must not mix.

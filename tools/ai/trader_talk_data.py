@@ -27,7 +27,7 @@ hand-written outputs ({"key": "lines:<id>", "out": {...}}), for tests. Without i
 datagen/capacity.py (--capacity DIR); the models that answered are listed in RUN/teacher-model.txt. lines and assemble
 keep training away from the held-out lines and the pilot's test lines.
 """
-import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading
+import argparse, collections, hashlib, json, os, random, re, subprocess, sys, tempfile, threading, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -201,6 +201,14 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     return out
 
 
+class WorkerError(Exception):
+    """One or more workers raised; .errors is [(item, exception)] in completion order."""
+
+    def __init__(self, errors):
+        super().__init__(f"{len(errors)} worker error(s)")
+        self.errors = errors
+
+
 class Teacher:
     """One model call: ask(key, messages, schema) -> parsed JSON. Stand-in outputs or borrowed Qwen4 slots."""
 
@@ -219,7 +227,8 @@ class Teacher:
 
     def ask(self, key, messages, schema, temperature, seed):
         if self.canned is not None:
-            return self.canned.get(key)
+            out = self.canned.get(key)
+            return out if isinstance(out, dict) else None  # all schemas are objects: non-object is no answer
         body = {"model": "x", "messages": messages, "temperature": temperature, "top_p": 0.95, "max_tokens": 200,
                 "reasoning_effort": "none", "seed": seed,
                 "response_format": {"type": "json_schema",
@@ -228,7 +237,11 @@ class Teacher:
         try:
             d, _ = self.capacity.call(ep, body, timeout=300)
             self.note(ep, str(d.get("model")))
-            return json.loads(d["choices"][0]["message"]["content"])
+            out = json.loads(d["choices"][0]["message"]["content"])
+            if not isinstance(out, dict):
+                print(f"{key}: non-object answer", file=sys.stderr)
+                return None  # all schemas are objects: non-object is no answer
+            return out
         except Exception as e:  # a failed call is asked again by the next run of the step
             print(f"{key}: {str(e)[:120]}", file=sys.stderr)
             return None
@@ -243,7 +256,7 @@ class Teacher:
                 f.write(f"{ep} {model}\n")
 
     def each(self, items, fn):
-        q, lock = list(reversed(items)), threading.Lock()
+        q, lock, errors = list(reversed(items)), threading.Lock(), []
 
         def worker():
             while True:
@@ -251,13 +264,22 @@ class Teacher:
                     if not q:
                         return
                     x = q.pop()
-                fn(x, lock)
+                try:
+                    fn(x, lock)
+                except Exception as exc:  # keep draining: remaining items still run, then fail the run
+                    with lock:
+                        errors.append((x, exc))
 
         ws = [threading.Thread(target=worker) for _ in range(self.workers)]
         for w in ws:
             w.start()
         for w in ws:
             w.join()
+        if errors:
+            for item, exc in errors:
+                print(f"worker failed for {item!r}:", file=sys.stderr)
+                traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+            raise WorkerError(errors)
 
 
 def obj(**props):
@@ -446,7 +468,11 @@ def cmd_lines(a):
             groups.setdefault(p.get("visit", p["id"]), []).append(p)
     # One visit's turns one after another (later turns need the earlier lines);
     # different visits may still run in parallel.
-    teacher.each(list(groups.values()), lambda group, lock: [one(p, lock) for p in group])
+    try:
+        teacher.each(list(groups.values()), lambda group, lock: [one(p, lock) for p in group])
+    except WorkerError:
+        missing = {p["id"] for group in groups.values() for p in group} - {r["id"] for r in jsonl(path)}
+        sys.exit(f"worker failed: {len(missing)} line(s) missing: {', '.join(sorted(missing))}")
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         for round in range(3):  # at most 3 decide rounds; re-ask only after rounds 1-2
             cases = jsonl(path)
@@ -476,7 +502,11 @@ def cmd_lines(a):
                 if pid in plan:
                     todo.append((plan[pid], f"A line like {case['player']} was not understood as this; "
                                             "follow the required form exactly."))
-            teacher.each(todo, lambda item, lock: one(item[0], lock, (round + 1) * ATTEMPTS, item[1]))
+            try:
+                teacher.each(todo, lambda item, lock: one(item[0], lock, (round + 1) * ATTEMPTS, item[1]))
+            except WorkerError:
+                missing = {item[0]["id"] for item in todo} - {r["id"] for r in jsonl(path)}
+                sys.exit(f"worker failed: {len(missing)} line(s) missing: {', '.join(sorted(missing))}")
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -512,23 +542,30 @@ def history_text(history):
 
 
 def reply_messages(row, rejected=None, reason="", case=None):
+    cat = case.get("cat") if isinstance(case, dict) else None
+    cure = cat in ("insult", "offworld")
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
               "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
-              "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+              + ("Speak in the trader's voice" if cure else "Answer what the customer said, in the trader's voice")
+              + ", and keep to the decided result: accept says yes and "
               "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
               "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
               "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
-              "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
-              "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+              "refuse says no, "
+              + ("talk uses only the facts in the prompt" if cure else "talk answers the line using only the facts in the prompt (if goods are listed and asked "
+              "about, name them)")
+              + " and never agrees to or closes a deal. When the trader sells, the trader gives the "
               "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
               "Never name a price, a coin or a count other than "
               "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
               "repeat the customer's words. Nothing from outside this world. Vary how you open.")
     system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
-    system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
-               "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+    if not cure:
+        system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
+                   "mentioned - then the business.")
+    system += (" Never invent what they did not say, and never copy a sentence "
                "from the prompt.")
     if kind == "counter":
         if case is not None:
@@ -556,10 +593,10 @@ def reply_messages(row, rejected=None, reason="", case=None):
         system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
                    "the trader's life, say it does not know what "
                    "the prompt does not cover, and do not copy a prompt sentence.")
-    if isinstance(case, dict) and case.get("cat") == "insult":
-        system += (" When the customer is rude or mocking, do not agree with it, accept it or repeat it as true. "
-                   "Object to it or brush it off in character, in plain words that follow from the line the customer gave "
-                   "and make sense on their own. Keep the decided result: no deal.")
+    if cat == "insult":
+        system += ' When the customer is rude or mocking, do not agree with it, accept it or repeat it as true. Stay calm or firm, in the trader\'s own words: object to it or brush it off in character, in plain words that make sense on their own. Never repeat or play with the insult: do not use its words or pictures and do not joke about it. Never run down your own goods, stall or self. Short is fine. Keep the decided result: no deal. Here the PROMPT\'s "talk: answer what they said" asks for no more than this.'
+    if cat == "offworld":
+        system += ' The customer speaks of something from outside this world. The trader does not know the word: say so, or pass over it, then say something of the trader\'s own world, such as the stall, the goods, the place or the day, only as the PROMPT gives it. Never claim to know what the thing is or how it works. Do not use their word for it. Show no sympathy for their trouble with it and make no joke on it. Short is fine. Here the PROMPT\'s "talk: answer what they said" asks for no more than this.'
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if ht := history_text(row.get("history")):
         user += "\n\n" + ht
@@ -904,8 +941,14 @@ def cmd_replies(a):
         say = [" ".join(c.split()) for c in out["say"]]
         append(path, {"id": row["id"], "attempt": attempt, "mood": out["mood"], "say": say,
                       "faults": tg.reply_faults(row["user"], out["mood"], say)}, lock)
+        appended.add(row["id"])
 
-    teacher.each(todo, one)
+    appended = set()  # ids actually appended this run, for the missing count on worker failure
+    try:
+        teacher.each(todo, one)
+    except WorkerError:
+        missing = [item for item in todo if item[0]["id"] not in appended]
+        sys.exit(f"worker failed: {len(missing)} replie(s) missing")
     places = {r["id"]: (r["place"], r["time"]) for r in prompts}
     check = []
     for r in latest(a.run).values():
@@ -1267,7 +1310,14 @@ def cmd_judge(a):
                 row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
             append(path, row, lock)
 
-    teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
+    todo = [r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done]
+    try:
+        teacher.each(todo, one)
+    except WorkerError:
+        judged_now = {(r["id"], r["attempt"]) for r in jsonl(path)}
+        missing = [r for r in todo if (r["id"], r["attempt"]) not in judged_now]
+        sys.exit(f"worker failed: {len(missing)} judgement(s) missing: "
+                 f"{', '.join(sorted(r['id'] for r in missing))}")
     rows = jsonl(path)
     latest = {}
     for r in rows:  # latest attempt per id only, over all judged rows, not only this run

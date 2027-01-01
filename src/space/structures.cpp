@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "researchgate.h"
 #include "yards.h"
 #include "arcangle.h"
 #include "structplan.h" // (#3159) plan pools
@@ -2414,6 +2415,15 @@ void DiscoverNear(Scene& world, Planetoid& body, Vector3 me) {
 
 void Structures_SetEnabled(bool on) { structuresOn = on; }
 
+std::string SiteEnterKind(const std::vector<UndergroundSite>& under, Vector3 local) {
+    for (const UndergroundSite& s : under) {
+        if (!s.exists) continue;
+        if (UndergroundSites_BoxDistance(s, local) == 0.0f)
+            return s.era == UndergroundEra::Colony ? "mine" : (s.era == UndergroundEra::Native ? "ruin" : "");
+    }
+    return "";
+}
+
 double lastUpdateMs = 0.0; // tests (#1791): main-thread time of the last Structures_Update
 Scene* gStructuresWorld = nullptr; // (#1692) the world Structures_Update last ran in: Structures_ReadFragment's renderOrigin
 void Structures_Update(Scene& world) {
@@ -2432,7 +2442,11 @@ void Structures_Update(Scene& world) {
     // Only the authority generates (#164 design, MP): a client gets the structures as plot and terrain edits. It builds
     // round the local player and every interest centre (#318: a server's players).
     if (Net_IsAuthority()) {
-        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me); }
+        if (onFoot) { PROFILE_SCOPE("st: BuildAround"); BuildAround(world, *body, me); BuildUnderground(*body, me);
+            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                std::vector<UndergroundSite> under; UndergroundSites_Near(*pf, me, 32.0f, under); // 32 m covers the box half-diagonal ~18 m
+                if (const std::string kind = SiteEnterKind(under, me); !kind.empty()) ResearchGate_MarkSiteEnter(kind);
+            } }
         for (const InterestCentre& ic : gInterestCentres)
             if (Planetoid* b = Planetoid::find(ic.body)) { BuildAround(world, *b, ic.local); BuildUnderground(*b, ic.local); FillNear(*b, ic.local); } // (#3480) loot round every player, not only the local one
     } else if (body) MirrorUniqueSites(*body, me, onFoot); // (#5698)
@@ -3614,6 +3628,53 @@ bool Structures_TestPlacement(const Planetoid& body, float range, uint64_t& hash
            ruin.any ? sets[ruin.set].name.c_str() : "(no ruin)", dr, (unsigned long long)hash, ok && ring ? "ok" : "WRONG");
     return ok && ring;
 }
+RiverFootprintCount Structures_RiverFootprintCount(const Planetoid& body, float range) {
+    RiverFootprintCount r;
+    // Count only (#6764): scan as Structures_TestPlacement, then sample both edges of each site's footprint
+    // (spacing <= 2 m, both ends hit) and count a site once if river or lake water (never sea or ponds) is there.
+    Ensure();
+    const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
+    if (!pf || sets.empty()) return r;
+    const Vector3 start = StartOf(*pf, body.seed);
+    Vector3 t1, t2; TangentAxes(start, t1, t2);
+    std::unordered_set<uint64_t> seen;
+    std::vector<Site> found;
+    const int R = (int)ceilf(range / (kTile * 0.5f)) + 1;
+    for (int a = -R; a <= R; ++a)
+        for (int b = -R; b <= R; ++b) {
+            Vector3 centre;
+            const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(start, Vector3Add(Vector3Scale(t1, a * kTile * 0.5f / pf->radius), Vector3Scale(t2, b * kTile * 0.5f / pf->radius)))), pf->radius, &centre);
+            if (!seen.insert(tile).second) continue;
+            const Site s = SiteOf(*pf, tile, centre, pf->radius, start, body.name);
+            if (s.any && GroundDistance(s.dir, start, pf->radius) <= range) found.push_back(s);
+        }
+    for (int k = 0; k < 2; ++k) { const Site s = RingSite(*pf, start, k); if (s.any) found.push_back(s); }
+    for (const Site& s : found) {
+        ++r.total;
+        const Set& S = sets[s.set];
+        Vector3 u1, u2; TangentAxes(s.dir, u1, u2);
+        const float half = 0.5f * kCellSize * std::max(SiteSize(S).x, SiteSize(S).z);
+        const int n = std::max(1, (int)ceilf(2.0f * half / 2.0f));
+        bool touching = false;
+        for (int i = 0; i <= n && !touching; ++i)
+            for (int j = 0; j <= n && !touching; ++j) {
+                const float u = -half + i * (2.0f * half / n), v = -half + j * (2.0f * half / n);
+                const Vector3 d = Vector3Normalize(Vector3Add(s.dir, Vector3Add(Vector3Scale(u1, u / pf->radius), Vector3Scale(u2, v / pf->radius))));
+                if (const RiverNetwork* net = pf->rivers()) {
+                    float lv = 0.0f, out = 0.0f;
+                    touching = (net->lakeAt(d, lv, out) && out < RiverNetwork::kLakeMargin && lv > pf->elevation(d) - 0.5f) ||
+                               [&] { RiverNetwork::Hit h = net->nearest(d, 60.0f); return h.found && h.dist <= h.halfWidth && h.level > pf->elevation(d) - 0.5f; }();
+                } else {
+                    const PlanetField::WaterSource ws = pf->waterSourceAt(d);
+                    touching = (ws.kind == 1 || ws.kind == 2) && ws.level > pf->elevation(d) - 0.5f;
+                }
+            }
+        if (touching) ++r.touching;
+    }
+    printf("river-footprint-count: %d of %d generated buildings touch river or lake water (range %.0f m)\n", r.touching, r.total, range);
+    return r;
+}
+
 bool Structures_TestMineshaft(Planetoid& body, Vector3 nearLocal, float range, MineshaftInfo& out) {
     out = MineshaftInfo{};
     const auto* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -5823,5 +5884,16 @@ TEST(Structures, LoadLootKeepsUnknownItems) { // (#5681) LoadLoot keeps entries 
     bool inDungeon = false;
     for (const LootEntry& e : lootTables["dungeon_rare"]) if (e.item == "first_sight_page") { inDungeon = true; EXPECT_EQ(e.lo, 1); EXPECT_EQ(e.hi, 1); EXPECT_FLOAT_EQ(e.chance, 0.3f); }
     EXPECT_TRUE(inDungeon) << "first_sight_page was dropped from dungeon_rare at load time";
+}
+
+TEST(Structures, SiteEnterKind) {
+    UndergroundSite colony; colony.exists = true; colony.era = UndergroundEra::Colony;
+    colony.dir = {1, 0, 0}; colony.side = {0, 0, 1}; colony.up = {0, 1, 0}; colony.centre = {100, 200, 300};
+    UndergroundSite native; native.exists = true; native.era = UndergroundEra::Native;
+    native.dir = {1, 0, 0}; native.side = {0, 0, 1}; native.up = {0, 1, 0}; native.centre = {500, 200, 300};
+    const std::vector<UndergroundSite> under{ colony, native };
+    EXPECT_EQ(SiteEnterKind(under, {100, 200, 300}), "mine");
+    EXPECT_EQ(SiteEnterKind(under, {500, 200, 300}), "ruin");
+    EXPECT_EQ(SiteEnterKind(under, {0, 0, 0}), "");
 }
 #endif
