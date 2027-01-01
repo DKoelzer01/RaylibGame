@@ -1,6 +1,7 @@
 // water/s0-blend (#6033): a wavy lake with a 2.5 m step at x=10, seen from six sides, with the trial on and off
 // (RAYLIBGAME_FALL_TRIAL set by the run, not here): the pictures are for a person to compare. A made-up source:
-// the bed is wavy, the depth is constant, so the surface is wavy ±0.25 m.
+// the bed is wavy, the depth is constant, so the surface is wavy ±0.25 m. So that two runs compare pixel by pixel:
+// the game clock stands, and S0 is held at its first view from tick 40 on.
 #include "scenario.h"
 #include "s0surface.h"
 #include "s0world.h"
@@ -28,10 +29,10 @@ struct Lake : s0sites::ColumnSource {
                     c.bedUm = 13000000;
                     c.depthUm = 0;
                 } else if (x < 10) { // upper lake
-                    c.bedUm = 6000000 + (int)wave;
+                    c.bedUm = 8500000 + (int)wave;
                     c.depthUm = 1500000;
                 } else { // lower lake: 2.5 m step at x=10
-                    c.bedUm = 4500000 + (int)wave;
+                    c.bedUm = 7000000 + (int)wave;
                     c.depthUm = 500000;
                 }
                 out[j * s0sites::kChunk + i] = c;
@@ -65,6 +66,13 @@ Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
     const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(S.anchor.up, S.anchor.radius),
                                                   Vector3Add(Vector3Scale(S.anchor.east, x), Vector3Scale(S.anchor.north, y))));
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
+}
+
+// called every step: the same drawn clock every frame, and the water of the same tick for both runs
+void Freeze() {
+    gGameClock = 1000.0;
+    const s0world::World* w = s0world::Active();
+    if (w && w->view().now && w->view().now->tick >= 40) s0world::HoldForSave();
 }
 
 void AtStart(ScenarioCtx& c) {
@@ -102,9 +110,11 @@ void LookFrom(ScenarioCtx& c, float eyeX, float eyeY, float eyeZ, float tx = 0.0
 }
 
 bool View(ScenarioCtx& c, const char* name, float eyeX, float eyeY, float eyeZ, float tx, float ty, float tz) {
+    Freeze();
     LookFrom(c, eyeX, eyeY, eyeZ, tx, ty, tz);
     if (c.t < 1.0 || !WorldIdle()) return false;
     c.check("the window has tiles", s0surface::Window().tiles > 0, std::to_string(s0surface::Window().tiles));
+    c.note(std::string(name) + ": s0 tick " + std::to_string(s0world::Active()->view().now->tick));
     c.shot(name, 100.0);
     return true;
 }
@@ -115,7 +125,7 @@ SCENARIO("water/s0-blend") {
     s.tags = { "world", "water" };
     s.world = ScenarioWorld::Planet;
     s.args = { "--day" };
-    s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_ANIMALS", "0" } };
     s.timeout = 600.0;
     s.needsRender = true;
     s.step("a source", 60.0, [](ScenarioCtx& c) {
@@ -128,15 +138,17 @@ SCENARIO("water/s0-blend") {
     });
     s.step("the window is drawn", 300.0, [](ScenarioCtx& c) {
         AtStart(c);
+        Freeze();
         return Drawing() && WorldIdle();
     });
-    s.step("east", 30.0, [](ScenarioCtx& c) { return View(c, "east", 30.0f, 0.0f, 1.2f, 0.0f, 0.0f, 0.2f); });
-    s.step("west", 30.0, [](ScenarioCtx& c) { return View(c, "west", -30.0f, 0.0f, 1.2f, 0.0f, 0.0f, 0.2f); });
-    s.step("north", 30.0, [](ScenarioCtx& c) { return View(c, "north", 0.0f, 30.0f, 1.2f, 0.0f, 0.0f, 0.2f); });
-    s.step("south", 30.0, [](ScenarioCtx& c) { return View(c, "south", 0.0f, -30.0f, 1.2f, 0.0f, 0.0f, 0.2f); });
-    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, 0.0f, 25.0f, 0.0f, 0.0f, 0.2f); });
-    s.step("under", 30.0, [](ScenarioCtx& c) { return View(c, "under", 0.0f, 0.0f, -0.6f, 12.0f, 0.0f, 0.2f); });
+    s.step("east", 30.0, [](ScenarioCtx& c) { return View(c, "east", 30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("west", 30.0, [](ScenarioCtx& c) { return View(c, "west", -30.0f, 0.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("north", 30.0, [](ScenarioCtx& c) { return View(c, "north", 0.0f, 30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("south", 30.0, [](ScenarioCtx& c) { return View(c, "south", 0.0f, -30.0f, 10.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("above", 30.0, [](ScenarioCtx& c) { return View(c, "above", 0.0f, -3.0f, 32.0f, 0.0f, 0.0f, 3.0f); });
+    s.step("under", 30.0, [](ScenarioCtx& c) { return View(c, "under", -10.0f, 0.0f, 4.2f, 12.0f, 0.0f, 4.4f); });
     s.step("restore", 10.0, [](ScenarioCtx&) {
+        s0world::EndSaveHold();
         s0world::SetMaker(nullptr);
         return true;
     });
