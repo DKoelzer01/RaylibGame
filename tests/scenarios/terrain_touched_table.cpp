@@ -47,15 +47,28 @@ SCENARIO("terrain/touched-table") {
           c.metric("explosion (crater r=3.5): touched nodes", n, "nodes");
           c.metric("explosion (crater r=3.5): nodes alive", (double)p.nodes.size(), "nodes");
           c.check("explosion touches at least one node", n >= 1.0); }
-        // A big gap cut in a placed wall (probe's case): a tall wall of 81 fills r=2.5 on a 9x9 grid,
-        // then 81 carves r=3 on the same centres cut the gap through it.
+        // A big gap cut in a placed wall, the geometry of the tmp/sky-hole-probe dry case: 51 fills r=2.5
+        // (17 columns every 2 m along the wall, centres 0/2/4 m above each column's ground), then 81
+        // carves r=3 (9 along x 3 across x 3 heights above the middle's ground). The wall stands 10 m
+        // across from the line of the edits above.
+        const Vector3 across = Vector3CrossProduct(d, side);
+        auto wallDir = [&](float along, float x) {
+            return Vector3Normalize(Vector3Add(ground, Vector3Add(Vector3Scale(side, along), Vector3Scale(across, 10.0f + x))));
+        };
+        auto groundR = [&](const Vector3& dir) { return c.field->radius + c.field->elevation(dir); };
         std::vector<TerrainEdit> wall;
-        for (float s = -12.0f; s <= 12.0f; s += 3.0f)
-            for (float up = 1.5f; up <= 25.5f; up += 3.0f) wall.push_back(fill(at(s, up), 2.5f));
-        measure("placed wall (fill x81, r=2.5)", wall);
+        for (int j = -16; j <= 16; j += 2)
+            for (float up = 0.0f; up <= 4.0f; up += 2.0f) {
+                const Vector3 dir = wallDir((float)j, 0.0f);
+                wall.push_back(fill(Vector3Scale(dir, groundR(dir) + up), 2.5f));
+            }
+        measure("placed wall (fill x51, r=2.5)", wall);
+        const float midR = groundR(wallDir(0.0f, 0.0f));
         std::vector<TerrainEdit> gap;
-        for (float s = -12.0f; s <= 12.0f; s += 3.0f)
-            for (float up = 1.5f; up <= 25.5f; up += 3.0f) gap.push_back(dig(at(s, up), 3.0f));
+        for (int j = -4; j <= 4; ++j)
+            for (float x = -1.5f; x <= 1.5f; x += 1.5f)
+                for (float up = 3.0f; up <= 7.0f; up += 2.0f)
+                    gap.push_back(dig(Vector3Scale(wallDir((float)j, x), midR + up), 3.0f));
         measure("big gap in placed wall (carve x81, r=3)", gap);
         return true;
     });
