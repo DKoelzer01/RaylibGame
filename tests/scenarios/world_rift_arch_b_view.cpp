@@ -1,5 +1,5 @@
 // world/rift-arch-b-view (#3859): the grey box of the large rift arch at Terra's first rift end (seed 42), with a
-// 1.75 m brick marker (player-sized) beside it, seen close from the front and back, at 45 degrees, and from 60 m.
+// 1.75 m brick marker (player-sized) beside it, seen close from the front and back, at 45 degrees, and from 50 m.
 // Run with --scenario-no-record and the recorder's own flags; the recording starts on cue.
 #include "scenario.h"
 #include "player.h"
@@ -8,6 +8,7 @@
 #include "world.h"
 #include <raymath.h>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 struct State { bool any = false; Vector3 at{}, start{}, middle{}, face{}, ground{}; RiftArch arch; } S;
@@ -40,8 +41,8 @@ void Look(ScenarioCtx& c, float dist, float side, float lift = 0.0f) {
 SCENARIO("world/rift-arch-b-view") {
     s.tags = { "visual", "structures" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day", "--record-on-cue" };
-    s.env = { { "RAYLIBGAME_RIFT_ARCH", "rift_b" } };
+    s.args = { "--day", "--record-on-cue", "--sun-elev", "1" };
+    s.env = { { "RAYLIBGAME_RIFT_ARCH", "rift_b" }, { "RAYLIBGAME_RIFT_ARCH_DUSK", "1" } };
     s.timeout = 600.0;
     s.needsRender = true;
 
@@ -108,14 +109,21 @@ SCENARIO("world/rift-arch-b-view") {
             c.note(TextFormat("ground over the sight line at 200 m on the chosen side: %.1f m", Blocked(c, S.face, 200.0f)));
         }
         Look(c, 10.0f, 0.0f);
-        return c.t > 3.0 && WorldIdle();
+        if (c.t <= 3.0 || !WorldIdle()) return false;
+        // The sun direction is in world axes, the arch's ground in the body's.
+        const Vector3 up = c.body->dirToWorld(Vector3Normalize(S.ground));
+        const float sine = std::clamp(Vector3DotProduct(Vector3Normalize(c.world.sunDirection), up), -1.0f, 1.0f);
+        const float measured = asinf(sine) * RAD2DEG;
+        c.note(TextFormat("sun elevation at the arch: %.2f deg (requested 1)", measured));
+        c.check("sun elevation at the arch within 0.5 deg of 1", fabsf(measured - 1.0f) <= 0.5f, TextFormat("measured %.2f deg", measured));
+        return true;
     });
-    // Front and back close-ups, a 45-degree view, and one from 60 m (the old 200 m back view was hidden by a rock).
+    // Front and back close-ups, a 45-degree view, and one from 50 m (the old 200 m back view was hidden by a rock).
     struct View { const char* label; float dist; float side; const char* grab; };
     for (const View v : { View{ "the front, close", 10.0f, 0.0f, "arch-b-front-10m" },
                           View{ "behind, close", -10.0f, 0.0f, "arch-b-back-10m" },
                           View{ "at 45 degrees", 15.0f, 1.0f, "arch-b-45deg" },
-                          View{ "the front, 60 m", 60.0f, 0.0f, "arch-b-front-60m" },
+                          View{ "the front, 50 m", 50.0f, 0.0f, "arch-b-front-50m" },
                           View{ "the front, 200 m", 200.0f, 0.0f, "arch-b-front-200m" } }) {
         s.step(TextFormat("seen from %s", v.label), 120.0, [v](ScenarioCtx& c) {
             if (!S.any) return true;
