@@ -335,7 +335,7 @@ bool Blueprint_Keys(Planetoid* body, Plot* lookingAt) {
             Blueprint_AddToTeam(team, Blueprint_Text(*lookingAt, name));
             Blueprint_Reload();
             GameUI_Toast(TextFormat("Saved %s, and to your team's blueprints (N to place it)", path.c_str()));
-            Audio_Play(Sfx::Build, 0.4f, 1.6f);
+            Audio_Play(Sfx::BlueprintSave, 0.4f, 1.6f);
         }
         return true;
     }

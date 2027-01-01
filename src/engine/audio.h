@@ -6,7 +6,14 @@
 #include "frames.h"
 
 // Tiny procedural sound-effect set: generated at startup, no audio assets needed yet.
-enum class Sfx { Dig, Build, Craft, Jump, Pickup, Error, Fanfare, Count }; // Fanfare: a tier reached (#226)
+// (#6722) Everything after Fanfare is an event that borrows another effect's synth under a name of its own, so a recording
+// of dig, build or pickup is not heard there (the table kBorrowed in audio.cpp: a file of its own name can give it one).
+enum class Sfx { Dig, Build, Craft, Jump, Pickup, Error, Fanfare, // Fanfare: a tier reached (#226)
+    Chop, Dismantle, FluidPour, KeystoneDrop, RubbleLand, ShotBreak,                                   // dig's synth
+    TreeFall, Headlamp, Telescope, Equip, FlareThrow, TrapPlate, AnvilStrike, BlueprintSave,           // build's synth
+    ItemMove, ItemDrop, ItemUse, NoteRead, BedSet, PlantSeed, AnimalFeed, FishingCast, FluidScoop,     // pickup's synth
+    ContainerOpen, PhialUse, AnvilPlace, HandPump, CacheOpen, VaultUnlock, LeverPull, Rift,
+    Count };
 
 // The audio engine v2 (#1238, plan #1003): buses, a 32-voice pool with priorities, ducking and the asset slot
 // (resources/audio/<name>.wav|ogg|flac|mp3 replaces a procedural sound). On by default; RAYLIBGAME_AUDIO_V2=0 keeps
