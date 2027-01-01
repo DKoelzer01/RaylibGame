@@ -1815,9 +1815,18 @@ int main(int argc, char** argv)
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
-        const double slowT0 = GetTime(); double slowNet = 0.0, slowDrawStart = 0.0; static SlowLoopStats slowStats;
+        static SlowLoopStats slowStats; static double slowPrevEnd = 0.0; static std::string slowLastWhat; static float slowLastProgress = 0.0f; static bool slowSummaryPrinted = false;
+        const double slowEntry = GetTime();
+        if (!slowLastWhat.empty() && (std::string(what) != slowLastWhat || progress < slowLastProgress)) { // a new wait supersedes the previous one: its summary, then fresh stats
+            if (!slowSummaryPrinted && gNetRole == NetRole::Client) printf("slow loop: world generation ended: %s\n", SlowLoop_Summary(slowStats).c_str());
+            slowStats = SlowLoopStats{}; slowSummaryPrinted = false;
+        }
+        slowLastWhat = what; slowLastProgress = progress;
+        const double slowT0 = slowPrevEnd > 0.0 ? slowPrevEnd : slowEntry; // from the previous callback's end, so a stall between callbacks is seen
+        double slowNet = 0.0, slowDrawStart = 0.0;
+        auto slowReport = [&](double drawCmd, double endDrawing) { const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line("world generation", total, slowNet, 0.0, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); if (gNetRole == NetRole::Client) slowStats.Add(total); slowPrevEnd = GetTime(); };
         if (gJoin.conn) { const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0; } // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
-        if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); slowStats.Add(GetTime() - slowT0); return; }
+        if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); slowReport(0.0, 0.0); return; }
         static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
         // (#4058) No-draw test modes only (gHeadless / gNoRender): drawing a loading frame costs far
         // more than the loading work it reports, so draw at most 10/s. A skipped call sleeps 5 ms
@@ -1825,7 +1834,7 @@ int main(int argc, char** argv)
         // FramePacer_Wait, so without it the main thread would spin. Normal runs draw every call.
         static const bool slowDraw = gHeadless || gNoRender;
         static double lastDraw = 0.0;
-        if (slowDraw && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowStats.Add(GetTime() - slowT0); return; }
+        if (slowDraw && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowReport(0.0, 0.0); return; }
         lastDraw = GetTime();
         FpsLog_Frame("bake");
         static double lastPrint = -10.0;
@@ -1844,7 +1853,8 @@ int main(int argc, char** argv)
         if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0; FramePacer_Wait(); // (#1583) the cap raylib held before
-        const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line("world generation", total, slowNet, 0.0, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total);
+        slowReport(drawCmd, endDrawing);
+        if (progress >= 1.0f && gNetRole == NetRole::Client) { printf("slow loop: world generation ended: %s\n", SlowLoop_Summary(slowStats).c_str()); slowSummaryPrinted = true; }
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
