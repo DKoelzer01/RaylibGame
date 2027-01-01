@@ -1056,10 +1056,15 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
 bool Plot::canPlace(const Part& p) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
+    // (#6786) A cell a conduit run occupies (belt or tube, from the run's own slots) blocks the part too.
+    ConduitOccupancy occ;
+    if (!belts.empty())
+        for (const ConduitRun& r : belts) occ.add(r);
     // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
     // part, they refuse it. Removing a part never takes the bits with it.
     for (const auto& c : fp) {
         if (cells.count(c.first)) return false;
+        if (!belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
         if (!micro.empty() && microBlocks(c.first, c.second)) return false;
     }
     return true;
@@ -3649,6 +3654,28 @@ TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
     EXPECT_TRUE(res.ok) << res.why;
     ASSERT_EQ(res.joinsRuns.size(), 1u);
     EXPECT_EQ(res.joinsRuns[0], 1);
+}
+
+TEST(PlotBelts, CanPlaceRefusesBeltCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addBelt(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the belt's floor layer is in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the belt is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceRefusesTubeCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addRun(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the tube's slots are in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the tube is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
 }
 
 TEST(PlotBelts, VerticalRunSaveLoad) {
