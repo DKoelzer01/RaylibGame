@@ -624,6 +624,19 @@ class Data(unittest.TestCase):
                 self.assertNotIn(word, direction)
             self.assertNotIn("5", direction)
 
+    def test_reply_messages_insult_instruction(self):
+        def sys_for(case):
+            return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
+        insult = sys_for({"cat": "insult"})
+        self.assertIn("When the customer is rude or mocking, do not agree with it, accept it or repeat it as true", insult)
+        self.assertIn("Object to it or brush it off in character", insult)
+        self.assertIn("Keep the decided result: no deal.", insult)
+        tail = insult[insult.index("When the customer is rude or mocking"):]
+        self.assertNotIn('"', tail)
+        self.assertNotIn("'", tail)
+        for case in ({"cat": "chat"}, {"cat": "offer"}, {"cat": "question"}, None):
+            self.assertNotIn("rude or mocking", sys_for(case))
+
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
         user = td.reply_messages(row, rejected={"say": ["Take the bread."]}, reason="it closes or reverses the deal")[1]["content"]

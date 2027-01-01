@@ -556,6 +556,10 @@ def reply_messages(row, rejected=None, reason="", case=None):
         system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
                    "the trader's life, say it does not know what "
                    "the prompt does not cover, and do not copy a prompt sentence.")
+    if isinstance(case, dict) and case.get("cat") == "insult":
+        system += (" When the customer is rude or mocking, do not agree with it, accept it or repeat it as true. "
+                   "Object to it or brush it off in character, in plain words that follow from the line the customer gave "
+                   "and make sense on their own. Keep the decided result: no deal.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if ht := history_text(row.get("history")):
         user += "\n\n" + ht
