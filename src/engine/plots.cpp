@@ -107,6 +107,7 @@ constexpr const char* kPartSaveNames[] = {
     "SteamTurbine", "Alternator", // (#5966) appended
     "RockTug", // (#1279) appended
     "AnchorStone", // (#6727) appended
+    "StorageController", "StorageDrive", "StorageInterface", "StorageTerminal", // (#3815) appended
     "GlyphCrusher", // (#3794) appended
     "GlyphMover", // (#3794) appended
 };
@@ -241,6 +242,8 @@ const char* PartName(PartType t) {
         case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
         case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::RockTug: return "rock tug"; // (#1279)
+        case PartType::StorageController: return "storage controller"; case PartType::StorageDrive: return "storage drive"; // (#3815)
+        case PartType::StorageInterface: return "storage interface"; case PartType::StorageTerminal: return "storage terminal";
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -385,6 +388,8 @@ const char* PartCostItem(PartType t) {
         case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::GantryShaft: return "gantry_shaft"; case PartType::GantryCarriage: return "gantry_carriage"; // (#3839)
         case PartType::SawHead: return "saw_head"; // (#6060)
+        case PartType::StorageController: return "storage_controller"; case PartType::StorageDrive: return "storage_drive"; // (#3815)
+        case PartType::StorageInterface: return "storage_interface"; case PartType::StorageTerminal: return "storage_terminal"; // (#3815)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -577,6 +582,8 @@ static Color PartColor(PartType t) {
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RockTug: return { 160, 170, 185, 255 }; // (#1279) the item colour
+        case PartType::StorageController: return { 90, 110, 150, 255 }; case PartType::StorageDrive: return { 130, 140, 160, 255 }; // (#3815) GUESS
+        case PartType::StorageInterface: return { 110, 130, 110, 255 }; case PartType::StorageTerminal: return { 150, 130, 90, 255 }; // (#3815) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -677,6 +684,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: case PartType::RockTug: return PatMetal; // (#1275, #3839, #4326, #1279)
         case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: return PatMetal; // (#3815)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -763,6 +771,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
         case PartType::DockingPort: // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) one full cell each
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
@@ -3820,9 +3829,34 @@ TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
     EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::AnchorStone + 1, (int)PartType::StorageController); // (#3815)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
     EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 30);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 34);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::StorageController, (int)PartType::AnchorStone + 1);
+    EXPECT_EQ((int)PartType::StorageDrive, (int)PartType::StorageController + 1);
+    EXPECT_EQ((int)PartType::StorageInterface, (int)PartType::StorageDrive + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::StorageInterface + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    const struct { PartType t; const char* save; const char* name; } rows[] = {
+        { PartType::StorageController, "StorageController", "storage controller" },
+        { PartType::StorageDrive, "StorageDrive", "storage drive" },
+        { PartType::StorageInterface, "StorageInterface", "storage interface" },
+        { PartType::StorageTerminal, "StorageTerminal", "storage terminal" } };
+    for (const auto& r : rows) {
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_EQ(PartFromSaveName(r.save), r.t);
+        EXPECT_STREQ(PartName(r.t), r.name);
+        EXPECT_FALSE(IsMachine(r.t));
+        EXPECT_EQ(PartMachineName(r.t), nullptr);
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells);
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_TRUE(cells[0].second.full);
+    }
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
@@ -4229,6 +4263,7 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
     EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
@@ -4277,6 +4312,7 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
     EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);

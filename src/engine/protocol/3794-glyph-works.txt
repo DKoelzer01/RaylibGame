@@ -1,1 +1,1 @@
-#3794 glyph works: GlyphCrusher and GlyphMover appended before PartType::Count; existing ids unchanged. No message format change, no kSaveVersion bump.
+#3794 glyph works: GlyphCrusher and GlyphMover appended before PartType::Count, after the #3815 storage parts; existing ids unchanged. No message format change, no kSaveVersion bump.
