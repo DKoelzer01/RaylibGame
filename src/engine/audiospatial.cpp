@@ -400,17 +400,43 @@ TEST(HrtfPick, HysteresisKeepsIncumbent) {
     EXPECT_FALSE(p.selected(11));
 }
 
-TEST(HrtfPick, FadeSteps) {
+TEST(HrtfPick, NewVoiceTakesTargetAtOnce) {
     HrtfPick p;
     float dist[1] = { 1.0f }; bool want[1] = { true };
-    p.Update(dist, want, 1, 0.1f);
-    EXPECT_NEAR(p.weight(0), 0.4f, 1e-4f);
-    p.Update(dist, want, 1, 0.1f);
-    EXPECT_NEAR(p.weight(0), 0.8f, 1e-4f);
-    p.Update(dist, want, 1, 0.1f);
+    p.Update(dist, want, 1, 0.1f); // new sound with free slots: no fade-in
+    EXPECT_TRUE(p.selected(0));
     EXPECT_FLOAT_EQ(p.weight(0), 1.0f);
     want[0] = false; // unwanted: weight resets at once, no fade-out
     p.Update(dist, want, 1, 0.1f);
+    EXPECT_FALSE(p.selected(0));
+    EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
+}
+
+TEST(HrtfPick, FadeSteps) {
+    HrtfPick p; // already-playing voices crossing the limit fade, both ways
+    float dist[13]; bool want[13];
+    for (int v = 0; v < 13; ++v) { dist[v] = (float)v + 1.0f; want[v] = true; }
+    p.Update(dist, want, 13, 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(11), 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(12), 0.0f);
+    dist[12] = 1.0f; // clearly nearer than the farthest incumbent (11)
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_NEAR(p.weight(12), 0.4f, 1e-4f);
+    EXPECT_NEAR(p.weight(11), 0.6f, 1e-4f);
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_NEAR(p.weight(12), 0.8f, 1e-4f);
+    EXPECT_NEAR(p.weight(11), 0.2f, 1e-4f);
+    p.Update(dist, want, 13, 0.1f);
+    EXPECT_FLOAT_EQ(p.weight(12), 1.0f);
+    EXPECT_FLOAT_EQ(p.weight(11), 0.0f);
+}
+
+TEST(HrtfPick, ResetClearsPick) {
+    HrtfPick p;
+    float dist[1] = { 1.0f }; bool want[1] = { true };
+    p.Update(dist, want, 1, 1.0f);
+    EXPECT_TRUE(p.selected(0));
+    p.reset(0);
     EXPECT_FALSE(p.selected(0));
     EXPECT_FLOAT_EQ(p.weight(0), 0.0f);
 }

@@ -55,18 +55,23 @@ public:
         for (int v = 0; v < n; ++v) {
             if (!want[v]) continue; // already reset above
             const float target = m_selected[v] ? 1.0f : 0.0f;
-            if (m_weight[v] < target) m_weight[v] = std::min(target, m_weight[v] + step);
+            if (target > 0.0f && !m_wasWanted[v]) m_weight[v] = target; // new sound: no fade-in, free slots included
+            else if (m_weight[v] < target) m_weight[v] = std::min(target, m_weight[v] + step);
             else if (m_weight[v] > target) m_weight[v] = std::max(target, m_weight[v] - step);
             m_weight[v] = std::min(1.0f, std::max(0.0f, m_weight[v]));
         }
+        for (int v = 0; v < kMaxVoices; ++v) m_wasWanted[v] = v < n && want[v];
     }
 
     bool selected(int v) const { return v >= 0 && v < kMaxVoices && m_selected[v]; }
     float weight(int v) const { return v >= 0 && v < kMaxVoices ? m_weight[v] : 0.0f; }
+    // A reused voice slot: drop the previous sound's pick and weight (audio.cpp StartVoice/BeginRingVoice).
+    void reset(int v) { if (v >= 0 && v < kMaxVoices) { m_selected[v] = false; m_weight[v] = 0.0f; m_wasWanted[v] = false; } }
 
 private:
     bool m_selected[kMaxVoices] = {};
     float m_weight[kMaxVoices] = {};
+    bool m_wasWanted[kMaxVoices] = {}; // wanted at the previous Update (a new sound vs a crossing)
 };
 
 // Constant-power stereo pan: pan 1 = left, 0 = right, 0.5 = centre.
