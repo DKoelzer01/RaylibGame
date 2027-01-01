@@ -9376,6 +9376,137 @@ TEST(S0Sites, M6588Slab51Minute) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// (#6588 measurement, m5) print only: the slab to 51 m over 60 s, plain, with the rest-state write, and no slab
+void Cell6588(const Site& s, int b, int x, int y, int k) {
+    const swe::Hybrid& w = *s.window();
+    const swe::Cells& c = *w.cells(b);
+    std::printf("column %d,%d floor %.1f", s.originX() + w.boxX(b) + x, s.originY() + w.boxY(b) + y, c.floorUm(k) * 1e-6);
+    if (c.solid(x, y, k)) { std::printf(" SOLID\n"); return; }
+    std::printf(" fill %.4f open %.4f share %.4f head %.4f sup %d v %.3f %.3f %.3f tIn x %d %d y %d %d z %d %d\n", c.fillUm(x, y, k) * 1e-6,
+                c.openUm(x, y, k) * 1e-6, c.shareUm(x, y, k) * 1e-6, c.headUm(x, y, k) * 1e-6, (int)c.supported(x, y, k),
+                c.velE9(x, y, k, 0) * 1e-9, c.velE9(x, y, k, 1) * 1e-9, c.velE9(x, y, k, 2) * 1e-9, c.transferXUm(x, y, k),
+                -c.transferXUm(x + 1, y, k), c.transferYUm(x, y, k), -c.transferYUm(x, y + 1, k), c.transferZUm(x, y, k), -c.transferZUm(x, y, k + 1));
+}
+void Run6588(const char* name, bool slab, bool rest) {
+    Site s(LidCfg(), Src6588());
+    if (slab) s.setColumns(swe::RockOf::Ground, Slab6588(3 * kM, 51 * kM));
+    s.update(32, 32);
+    const int64_t total = s.totalUm();
+    swe::Hybrid& w = *const_cast<swe::Hybrid*>(s.window());
+    const M6588 m0 = Take6588(s, 51);
+    Print6588(name, -1, m0, s);
+    for (int b = 0; b < w.boxCount(); ++b) {
+        const auto r = w.boxRect(b);
+        std::printf("M %s box %d world %d..%d x %d..%d nz %d\n", name, b, s.originX() + r[0], s.originX() + r[2], s.originY() + r[1],
+                    s.originY() + r[3], w.cells(b)->nz());
+    }
+    if (rest) {
+        struct Cell { int b, x, y, k; int64_t add; };
+        std::vector<Cell> lid;
+        for (int b = 0; b < w.boxCount(); ++b) {
+            swe::Cells& c = *w.cells(b);
+            for (int j = 24; j < 28; ++j)
+                for (int i = 24; i < 28; ++i) {
+                    const int x = i - s.originX() - w.boxX(b), y = j - s.originY() - w.boxY(b);
+                    if (x < 0 || y < 0 || x >= c.nx() || y >= c.ny()) continue;
+                    for (int k = 0; k < c.nz(); ++k)
+                        if (!c.solid(x, y, k) && c.floorUm(k) < 3 * kM && c.floorUm(k) >= kM) lid.push_back({ b, x, y, k, 0 });
+                }
+        }
+        const double open = kLakeCols - 16, n = (double)lid.size();
+        const double level = (m0.openMean + n * 3.0 / 50 / open) / (1 + n / 50 / open);
+        const int64_t over = (int64_t)std::llround((level - 3.0) / 50 * 1e6);
+        int64_t need = 0, fmin = INT64_MAX, fmax = 0;
+        for (Cell& q : lid) {
+            swe::Cells& c = *w.cells(q.b);
+            const int64_t f = c.fillUm(q.x, q.y, q.k);
+            fmin = std::min(fmin, f); fmax = std::max(fmax, f);
+            q.add = c.openUm(q.x, q.y, q.k) + over - f;
+            need += q.add;
+        }
+        std::vector<std::pair<int, int>> far;
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i)
+                if (std::max(std::abs(2 * i - 51), std::abs(2 * j - 51)) >= 16) far.push_back({ i, j });
+        std::printf("M %s lid cells %zu fill before %.4f..%.4f level %.4f over %.4f need %.3f m3 far columns %zu\n", name, lid.size(),
+                    fmin * 1e-6, fmax * 1e-6, level, over * 1e-6, need * 1e-6, far.size());
+        ASSERT_GT(need, 0);
+        int64_t got = 0;
+        for (size_t n2 = 0; n2 < far.size(); ++n2)
+            got += s.takeUm(far[n2].first, far[n2].second, need / (int64_t)far.size() + (n2 < (size_t)(need % (int64_t)far.size()) ? 1 : 0));
+        ASSERT_EQ(got, need);
+        for (const Cell& q : lid) w.cells(q.b)->editFillUm(q.x, q.y, q.k, q.add);
+        ASSERT_EQ(s.totalUm(), total);
+        ASSERT_EQ(s.massErrorUm(), 0);
+        Print6588(name, -1, Take6588(s, 51), s);
+    }
+    double lo = 1e9, hi = -1e9, pk = 0, pkOpen = 0, pk2d = 0, vlast = 0, counted = m0.counted, pkCounted = m0.counted, hmax = 0;
+    int first1 = -1, firstCount = m0.counted > 0 ? -1 : -2, badTicks = 0;
+    for (int t = 0; t < 2400; ++t) {
+        s.update(32, 32); s.tick();
+        const M6588 m = Take6588(s, 51);
+        if (s.massErrorUm() != 0 || s.totalUm() != total) ++badTicks;
+        // outside the slab: 3D cells, and the 2D columns no box holds
+        double vo = 0, v2d = 0, best = -1;
+        int bb = 0, bx = 0, by = 0, bk = 0;
+        for (int b = 0; b < w.boxCount(); ++b) {
+            const swe::Cells& c = *w.cells(b);
+            for (int k = 0; k < c.nz(); ++k)
+                for (int y = 0; y < c.ny(); ++y)
+                    for (int x = 0; x < c.nx(); ++x) {
+                        if (c.solid(x, y, k) || c.fillUm(x, y, k) <= 0) continue;
+                        const int i = s.originX() + w.boxX(b) + x, j = s.originY() + w.boxY(b) + y;
+                        double v2 = 0;
+                        for (int a = 0; a < 3; ++a) { const double q = c.velE9(x, y, k, a) * 1e-9; v2 += q * q; }
+                        if (!(i >= 24 && i < 28 && j >= 24 && j < 28)) vo = std::max(vo, std::sqrt(v2));
+                        if (v2 > best) { best = v2; bb = b; bx = x; by = y; bk = k; }
+                    }
+        }
+        for (int j = kLake0; j < kLake1; ++j)
+            for (int i = kLake0; i < kLake1; ++i) {
+                if (w.boxAt(i - s.originX(), j - s.originY()) >= 0) continue;
+                const swe::ColumnProbe p = w.probe(i - s.originX(), j - s.originY());
+                v2d = std::max(v2d, std::hypot((double)p.uMmS, (double)p.vMmS) * 1e-3);
+            }
+        pk = std::max(pk, m.vmax); pkOpen = std::max(pkOpen, vo); pk2d = std::max(pk2d, v2d); hmax = std::max(hmax, m.hmax);
+        counted = m.counted; pkCounted = std::max(pkCounted, m.counted);
+        if (firstCount == -2 && m.counted > 0) { firstCount = t; std::printf("M %s COUNT first tick %d %.2f m3\n", name, t, m.counted); }
+        if (t < 3 || t % 100 == 99) { Print6588(name, t, m, s); std::printf("M %s tick %d voutside3d %.3f v2d %.3f\n", name, t, vo, v2d); }
+        if (first1 < 0 && std::sqrt(std::max(0.0, best)) >= 1) {
+            first1 = t;
+            const swe::Cells& c = *w.cells(bb);
+            std::printf("FIRST %s tick %d box %d boxes %d |v| %.3f ", name, t, bb, w.boxCount(), std::sqrt(best));
+            Cell6588(s, bb, bx, by, bk);
+            const int d[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
+            for (const auto& o : d) {
+                const int x = bx + o[0], y = by + o[1], k = bk + o[2];
+                std::printf("  n %d,%d,%d ", o[0], o[1], o[2]);
+                if (x < 0 || y < 0 || k < 0 || x >= c.nx() || y >= c.ny() || k >= c.nz()) std::printf("outside box\n");
+                else Cell6588(s, bb, x, y, k);
+            }
+        }
+        // the cells under and beside the lid over the first ticks, the same ones in both runs
+        if (slab && (t < 3 || t == 10 || t == 40))
+            for (int b = 0; b < w.boxCount(); ++b) {
+                const swe::Cells& c = *w.cells(b);
+                for (const int i : { 23, 24, 25 })
+                    for (int k = 0; k < c.nz(); ++k) {
+                        const int x = i - s.originX() - w.boxX(b), y = 25 - s.originY() - w.boxY(b);
+                        if (x < 0 || y < 0 || x >= c.nx() || y >= c.ny() || c.floorUm(k) < kM || c.floorUm(k) > 3 * kM) continue;
+                        std::printf("LID %s tick %d ", name, t);
+                        Cell6588(s, b, x, y, k);
+                    }
+            }
+        if (t >= 2000) { lo = std::min(lo, m.h2020); hi = std::max(hi, m.h2020); vlast = std::max(vlast, m.vmax); }
+    }
+    std::printf("SUM %s vmax peak %.3f last10s %.3f voutside3d peak %.3f v2d peak %.3f h2020 last10s %.3f..%.3f hmax %.2f counted end %.2f peak %.2f first %d first1 %d badTicks %d err %lld\n",
+                name, pk, vlast, pkOpen, pk2d, lo, hi, hmax, counted, pkCounted, firstCount, first1, badTicks, (long long)s.massErrorUm());
+    EXPECT_EQ(badTicks, 0);
+}
+TEST(S0Sites, M6588Rest51Plain) { Run6588("plain", true, false); }
+TEST(S0Sites, M6588Rest51Rested) { Run6588("rested", true, true); }
+TEST(S0Sites, M6588Rest51NoSlab) { Run6588("noslab", false, false); }
+
 TEST(S0Sites, M6588StoredThenSlab) {
     const int64_t shapes[3][2] = { { 3, 51 }, { 3, 38 }, { 18, 19 } };
     for (const auto& sh : shapes) {
