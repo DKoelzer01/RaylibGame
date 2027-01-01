@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum class AudioBus : uint8_t { Master, Effects, Creatures, Machines, Ambience, Music, UI, Voice, Count };
 // Critical: alarms and creature telegraphs. They are never dropped (they steal any other voice, the oldest critical one
@@ -70,5 +71,8 @@ private:
 // The asset slot: resources/audio/<name>.wav|.ogg|.flac|.mp3 replaces the procedural sound of that name. Returns the first
 // file found in `dir` (in that order), or "" when there is none.
 std::string AudioFindAsset(const std::string& dir, const char* name);
+// Numbered variants of a sound name: paths for name_1, name_2, ... in index order (same extension order as
+// AudioFindAsset), stopping at the first missing index. Appends to out; empty when name_1 is absent.
+void AudioFindVariants(const std::string& dir, const char* name, std::vector<std::string>& out);
 
 #endif
