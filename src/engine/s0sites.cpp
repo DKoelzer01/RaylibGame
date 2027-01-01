@@ -9452,6 +9452,88 @@ void RestAfter6588(Site& s) {
 
 // (#6562) Rock that leaves a column less room than its water: the rest goes to the water round it. Where all the lake is under
 // such rock it is counted, and comes back when the rock goes
+// (#6588 floor measurement) print only. Splits each lake column's counted water: the part under the raised floor (floor - true
+// bed of 1 m), the part over the floor's room that is over the cap, and the rest (over the floor's room, under the cap)
+void Floor6588(const Site& s, const char* run, int t) {
+    const swe::Hybrid& w = *s.window();
+    const int64_t cap = s.config().capUm, calm = kM + s.totalUm() / kLakeCols;
+    const char* name[4] = { "floor-calm", "floor-off", "over-cap", "other" };
+    double um3[4] = {}, total = 0;
+    int dom[4] = {}, any[4] = {}, n = 0, raised = 0, offHigh = 0, offLow = 0, boxed = 0;
+    int64_t rmin = INT64_MAX, rmax = 0, smin = INT64_MAX, smax = 0;
+    for (int j = kLake0; j < kLake1; ++j)
+        for (int i = kLake0; i < kLake1; ++i) {
+            const int x = i - s.originX(), y = j - s.originY();
+            const int64_t counted = s.countedUm(i, j), f = w.bedUm(x, y), raise = f - kM;
+            if (raise > 0) ++raised;
+            if (counted == 0) continue;
+            const int64_t sim = s.waterUm(i, j) - counted, surf = f + sim;
+            const int64_t under = std::max<int64_t>(0, std::min(counted, raise)), rest = counted - under;
+            const int64_t over = std::clamp<int64_t>(sim + counted - cap, 0, rest);
+            const bool calmOk = std::llabs(surf - calm) <= kM / 10;
+            int64_t part[4] = { calmOk ? under : 0, calmOk ? 0 : under, over, rest - over };
+            int best = 0;
+            for (int c = 0; c < 4; ++c) {
+                um3[c] += part[c] * 1e-6;
+                any[c] += part[c] > 0;
+                if (part[c] > part[best]) best = c;
+            }
+            ++dom[best];
+            ++n;
+            total += counted * 1e-6;
+            boxed += w.boxAt(x, y) >= 0;
+            if (under > 0) {
+                rmin = std::min(rmin, raise), rmax = std::max(rmax, raise);
+                smin = std::min(smin, surf), smax = std::max(smax, surf);
+                if (!calmOk) ++(surf > calm ? offHigh : offLow);
+            }
+            if (t == 600 || t == 100)
+                std::printf("FC %s tick %d col %d,%d floor %.3f raise %.3f sim %.3f surf %.3f counted %.3f under %.3f overcap %.3f other %.3f "
+                            "boxed %d %s\n", run, t, i, j, f * 1e-6, raise * 1e-6, sim * 1e-6, surf * 1e-6, counted * 1e-6, under * 1e-6,
+                            over * 1e-6, (rest - over) * 1e-6, (int)(w.boxAt(x, y) >= 0), name[best]);
+        }
+    std::printf("FS %s tick %d calm %.3f counted %.2f m3 %d cols (boxed %d) raisedfloors %d |", run, t, calm * 1e-6, total, n, boxed, raised);
+    for (int c = 0; c < 4; ++c) std::printf(" %s %.2f m3 %d dom %d any |", name[c], um3[c], dom[c], any[c]);
+    std::printf(" under-floor raise %.2f..%.2f surf %.2f..%.2f offhigh %d offlow %d\n", rmax ? rmin * 1e-6 : 0.0, rmax * 1e-6,
+                rmax ? smin * 1e-6 : 0.0, smax * 1e-6, offHigh, offLow);
+}
+
+TEST(S0Sites, Floor6588Load) {
+    auto rock = [](bool there) {
+        std::vector<swe::ColumnRock> cols;
+        for (int j = 24; j < 28; ++j)
+            for (int i = 24; i < 28; ++i)
+                cols.push_back({ i, j, there ? std::vector<swe::SolidSpan>{ { 0, kM }, { 3 * kM, 51 * kM } } : std::vector<swe::SolidSpan>{ { 0, kM } } });
+        return cols;
+    };
+    const auto src = std::make_shared<FnSource>([](int i, int j) { return InLake(i, j) ? Ground(kM, 35900000) : Ground(60 * kM); });
+    Site s(LidCfg(), src);
+    s.setColumns(swe::RockOf::Ground, rock(true));
+    s.update(32, 32);
+    const int64_t total = s.totalUm();
+    for (int t = 0; t < 20; ++t) { s.update(32, 32); s.tick(); }
+    SaveFile file;
+    s0sites::SaveSite from(s, 1, 1);
+    ASSERT_TRUE(s0save::Save(file.path, from));
+    Site l(s.config(), src);
+    s0sites::SaveSite into(l, 1, 1);
+    ASSERT_EQ(s0save::Load(file.path, into), s0save::Result::Ok);
+    l.setColumns(swe::RockOf::Ground, rock(true));
+    l.update(32, 32);
+    ASSERT_NE(l.window(), nullptr);
+    for (Site* a : { &s, &l }) {
+        const char* run = a == &l ? "loaded" : "live";
+        Floor6588(*a, run, -1);
+        a->setColumns(swe::RockOf::Ground, rock(false));
+        Floor6588(*a, run, 0);
+        for (int t = 0; t < 600; ++t) {
+            a->update(32, 32); a->tick();
+            ASSERT_EQ(a->totalUm(), total) << "tick " << t;
+            if (t == 99 || t == 599) Floor6588(*a, run, t + 1);
+        }
+    }
+}
+
 TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
     for (const bool all : { false, true }) {
         SCOPED_TRACE(all);
@@ -9523,7 +9605,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
                 }
                 return o * 1e-6;
             };
-            for (int t = 0; t < 2400; ++t) {
+            for (int t = 0; t < 4800; ++t) {
                 const double was = over();
                 const int sw = g6588Swaps;
                 a->update(32, 32);
@@ -9532,6 +9614,7 @@ TEST(S0Sites, WaterWithNoRoomGoesAsideOrIsCountedAndComesBack) {
                 ASSERT_EQ(a->totalUm(), total) << "tick " << t;
                 EXPECT_EQ(a->massErrorUm(), 0) << "tick " << t;
                 if (t < 600 ? t % 10 == 9 : t % 100 == 99) Energy6588(*a, t + 1, "-");
+                if (t == 99 || t == 599 || t == 2399 || t == 4799) Floor6588(*a, "slab-removal", t + 1);
             }
             swe::g6588Print = false;
             Dump6588(*a, "after-600-live");
