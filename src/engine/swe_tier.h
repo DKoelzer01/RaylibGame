@@ -457,6 +457,7 @@ struct RockColumns {
 class RockEdits {
 public:
     void set(RockOf what, const ColumnRock& c);
+    bool has(int i, int j) const { return cols.count({ j, i }) > 0; } // rock was sent for the column
     // the column's opening under its water had no room (ColumnsDone::shut): solid up to bedUm until the next set of it
     void shut(int i, int j, int64_t bedUm) { cols[{ j, i }].shutUm = bedUm; }
     void unshut(int i, int j); // the pin off again, for a column to be sent once more
