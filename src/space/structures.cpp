@@ -5315,7 +5315,7 @@ TEST(Structures, JoinedPlayerSeesTheMovedGate) {
 
     FILE* f = tmpfile();
     ASSERT_TRUE(f != nullptr);
-    body.plots->save(f, 0, false); // as Plots_Blob
+    body.plots->save(f); // as Plots_Blob
     rewind(f);
     body.plots = std::make_unique<PlotSet>();
     ASSERT_TRUE(body.plots->load(f));

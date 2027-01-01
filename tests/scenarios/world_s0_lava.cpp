@@ -115,7 +115,6 @@ SCENARIO("world/s0-lava") {
         const s0sites::Site* site = s0world::Active()->site();
         c.check("the crust took no water from S0", site->totalUm() == S.um, TextFormat("%lld, before %lld", (long long)site->totalUm(), (long long)S.um));
         c.check("exact window mass", site->massErrorUm() == 0, std::to_string(site->massErrorUm()));
-        c.shot("1_crust", 100.0);
         s0world::SetMaker(nullptr);
         return true;
     });

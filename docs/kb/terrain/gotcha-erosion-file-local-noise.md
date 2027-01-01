@@ -1,6 +1,6 @@
 ---
 id: terrain.gotcha-erosion-file-local-noise
-title: erosion.cpp's ValueNoise and Hash3 are file-local: a test in another file must use SimplexNoise::noise
+title: "erosion.cpp's ValueNoise and Hash3 are file-local: a test in another file must use SimplexNoise::noise"
 kind: gotcha
 area: terrain
 topics: [erosion, noise, tests, worldgen]
@@ -8,7 +8,7 @@ sources: [src/engine/erosion.cpp:ValueNoise, src/engine/erosion.cpp:Hash3, src/e
 paths: [src/engine/erosion.cpp, src/engine/SimplexNoise.h, CMakeLists.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 9be6fe77 kb-progression-terrain-cards-3893d
+verified: 2026-12-28 701cb44bc coordinator-24
 status: draft
 ---
 **Symptom.** A unit test written in another file calls `ValueNoise` or `Hash3` from src/engine/erosion.cpp and does not compile or link.

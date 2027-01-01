@@ -277,6 +277,10 @@ public:
     // (#4176 l) The tier switch (swe_tier.h): set the velocity of one face, 1e-9 m/s (axis 0: the x face i, the west
     // face of column i; axis 1: the y face j, the south face of row j). Wakes the face's tile. Not counted anywhere.
     void setFaceVelE9(int axis, int i, int j, int64_t vE9);
+    // (#6651) one face's discharge from the current velocity and depths, pass 0's formula; Hybrid::rebuild calls it
+    // after writing face velocities so velXMmS reads the new speed at once, before the next substep.
+    void refreshFaceDischarge(int axis, int i, int j);
+    int64_t faceDischarge(int axis, int i, int j, bool cutHere) const; // pass 0's q for one face, without writing it; cutHere: the face's tile has a cut
     // (#4903) column (i, j)'s film does not dry in the running window (swe3d.h Coupled: the columns beside a 3D box, whose
     // water this grid does not see)
     void holdFilm(int i, int j) { fed[idx(i, j)] |= kSupplied; }
@@ -359,6 +363,19 @@ public:
     static constexpr int kHashBlock = 16;
     uint64_t stateHash() const;
     uint64_t stateHashFull() const;
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#5348) test access only: rows where the flag differs from "holds a kFilmPend mark", and one column's marks
+    int filmFlagMismatches() const {
+        int rows = 0;
+        for (int j = 0; j < cfg.ny; ++j) {
+            bool hasMark = false;
+            for (int i = 0; i < cfg.nx; ++i) if (fed[(size_t)j * (size_t)cfg.nx + (size_t)i] & kFilmPend) { hasMark = true; break; }
+            if ((filmRowPend[(size_t)j] != 0) != hasMark) ++rows;
+        }
+        return rows;
+    }
+    uint8_t fedAt(int i, int j) const { return fed[(size_t)j * (size_t)cfg.nx + (size_t)i]; }
+#endif
     int64_t hashWords() const { return hashWordsN; }   // state words stateHash has read since set-up (tests: its work)
     int64_t hashBlocks() const { return hashBlocksN; } // blocks stateHash has recomputed since set-up
     int hashBlockCount() const { return hbX * hbY; }
@@ -496,8 +513,12 @@ private:
     // (#4903) per column, this window's marks: flowing (or a sink's), supplied from outside the faces (#6220), and, at the
     // window's end only, reached from a supply (dryFilms)
     static constexpr uint8_t kMoved = 1, kSupplied = 2, kReached = 4;
+    // (#5348) spread over the window by row: the scan marks only 0 < h < film; the drying decision is taken at the
+    // window's end, so a save in the middle of a window carries the mark in the saved fed array
+    static constexpr uint8_t kFilmPend = 8;
     std::vector<uint8_t> fed;
     int64_t filmUs = 0;                 // time into the window
+    std::vector<uint8_t> filmRowPend;   // (#5348) rows scanned this window holding a kFilmPend column (fed carries the mark)
     int64_t nSub = 0, simUs = 0;
     // Per-substep coefficients (64-bit binary scale)
     int64_t curDtUs = 0;

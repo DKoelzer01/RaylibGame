@@ -1,6 +1,7 @@
 #include "survival.h"
 #include "../engine/factory.h"
 #include "uipalette.h"
+#include "colourcues.h"
 #include "magicdiscovery.h" // (#1250) the First Sight page is read like a consumable is used
 #include "potions.h" // (#1254) drunk like a consumable; their effects on the suit's figures
 #include "alchemy.h" // (#5294) PotionEffect, for the HUD cold test
@@ -282,13 +283,14 @@ bool Survival_BedSpawnFor(const SurvivalState& survival, Planetoid*& body, Vecto
     return true;
 }
 
-// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
-// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 float Survival_GasDrain(bool ventGas, uint8_t caveGas, const SuitStats& stats, const ArmourWorn& worn) {
     const float drain = ventGas || caveGas == (uint8_t)CaveGasKind::CO2 ? 3.0f : caveGas == (uint8_t)CaveGasKind::Methane ? 1.5f : 1.0f;
     return drain > 1.0f && (stats.gasFilter || Armour_Totals(worn).gasFilter) ? 1.0f : drain;
 }
+int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn) { return std::max(stats.heat, Armour_Totals(worn).heat); }
 
+// #337: one player's survival step - the local player (Survival_Update), or a remote one a server simulates (local false: no
+// UI, sounds, quests, rocket or ship; the weather and temperature at that player). Single player runs exactly as before.
 void Survival_Update(Scene& world, float dt, const PlayerInput& in) {
     survival.invulnerable = LocalSession().terrainTool.creative; // (#1561) creative: no damage, no death (a server sets its players')
     Survival_StepFor(world, dt, in, survival, player, inventory, Potion_Suit(Potion_Local(), Suit_Stats()), true); // (#1254) potions: water breathing, cold resistance
@@ -418,11 +420,12 @@ void Survival_StepFor(Scene& world, float dt, const PlayerInput& in, SurvivalSta
             depth = pf->radius + pf->elevation(Vector3Normalize(p.toFloat())) - (float)p.length();
         }
         survival.heatLevel = Survival_HeatLevel(depth, survival.temperature);
-        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, stats.heat, dt);
+        const int heatRating = Survival_HeatRating(stats, survival.worn);
+        survival.heat = Survival_HeatStep(survival.heat, survival.heatLevel, heatRating, dt);
         if (survival.heat >= 100.0f) { survival.health -= kHeatDamagePerSec * dt; survival.lastHarm = "heat"; }
         if (survival.heat >= 50.0f && !survival.heatWarned) {
             survival.heatWarned = true;
-            if (local) { GameUI_Toast(survival.heatLevel - stats.heat >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
+            if (local) { GameUI_Toast(survival.heatLevel - heatRating >= 2 ? "Heat: the suit can't stand this - get higher, fast" : "Heat building up: the suit can't stand this depth"); Audio_Play(Sfx::Error, 0.4f); }
         } else if (survival.heat < 25.0f) survival.heatWarned = false;
     }
 
@@ -464,11 +467,14 @@ static void Bar(int x, int y, int w, const char* label, float value, Color c, bo
     const bool flash = warn && fmodf((float)GetTime(), 0.8f) < 0.4f;
     DrawRectangle(x, y, (int)(w * value / 100.0f), bh, flash ? Ui().bad : c);
     DrawRectangleLines(x, y, w, bh, Fade(RAYWHITE, 0.4f));
-    DrawText(TextFormat("%s %3.0f", label, value), x + (int)(6 * hudS), y + (int)hudS, (int)(14 * hudS), RAYWHITE);
+    const char* text = TextFormat("%s %3.0f", label, value);
+    const int tx = x + (int)(6 * hudS), ty = y + (int)hudS, size = (int)(14 * hudS), edge = std::max(1, (int)hudS);
+    for (const Vector2& o : UiCue_LabelShadowOffsets()) DrawText(text, tx + (int)o.x * edge, ty + (int)o.y * edge, size, UiCue_LabelShadow()); // (#5306)
+    DrawText(text, tx, ty, size, RAYWHITE);
 }
 
 bool Survival_VitalsShown() { return settings.showVitals; } // (#575)
-int Survival_HudHeatRating() { return Potion_Suit(Potion_Local(), Suit_Stats()).heat; } // (#3668) the rating the survival step uses
+int Survival_HudHeatRating() { return Survival_HeatRating(Potion_Suit(Potion_Local(), Suit_Stats()), LocalSession().survival.worn); } // (#3668) the rating the survival step uses
 SuitStats Survival_HudSuit() { return Potion_Suit(Potion_Local(), Suit_Stats()); } // (#5294) the figures the survival step uses
 
 void Survival_DrawHUD() {
@@ -805,6 +811,20 @@ static int DrawWrapped(const std::string& text, int x, int y, int chars, int siz
 namespace { std::vector<std::pair<int, int>> pins; }
 const std::vector<std::pair<int, int>>& QuestBook_Pins() { return pins; }
 bool QuestBook_Pinned(int tier, int task) { return std::find(pins.begin(), pins.end(), std::make_pair(tier, task)) != pins.end(); }
+std::string QuestBook_PinnedNeed(const std::string& item, double kept) {
+    for (const auto& [t, k] : pins) {
+        if (k >= QuestBook_TaskCount(t) || QuestBook_TaskDone(t, k)) continue;
+        const Task& task = tiers[t].tasks[k];
+        if (task.kind != "get" && task.kind != "place") continue;
+        const double n = task.kind == "get" ? task.n : 1.0;
+        bool needs = task.kind == "get" && ItemMatches(task.target, item) && n > kept;
+        for (const Recipe& r : itemDB.recipes())
+            if (!needs && r.output == task.target)
+                for (const auto& in : r.inputs) needs = needs || (ItemMatches(in.first, item) && in.second * std::ceil(n / std::max(1, r.outputCount)) > kept);
+        if (needs) return task.text;
+    }
+    return "";
+}
 bool QuestBook_Pin(int tier, int task, bool on) {
     const auto it = std::find(pins.begin(), pins.end(), std::make_pair(tier, task));
     if (!on) { if (it != pins.end()) pins.erase(it); return true; }

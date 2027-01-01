@@ -47,6 +47,8 @@ bool GameUI_DatabaseOpen();
 void GameUI_Draw(Scene& world);  // inside rlImGuiBegin()/rlImGuiEnd()
 void GameUI_DrawHudArrange(); // (#575) the Arrange HUD overlay: outlines, drag handling and the Done button (call after every HUD widget)
 void GameUI_DrawHUD(Scene& world); // plain raylib 2D HUD (status, toasts)
+Rectangle ToastReserveRectFor(float W, float H, float ax, float ay, int fs, float textW); // (#6513) pure: one line at the anchor, width max(half the screen, textW), centred
+Rectangle GameUI_ToastReserveRect(); // (#6513) the toast's place, reserved even when no toast is up; zero when toasts are off
 void GameUI_Toast(const char* text);
 bool GameUI_ToastReady(); // (#3780) toasts are on and none is up: one shown now is neither dropped nor replaces another
 void GameUI_TestExpireToast(); // (#3780) tests: the toast that is up has run out

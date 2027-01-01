@@ -214,8 +214,7 @@ uint iHash(uvec2 c) {
     return h ^ (h >> 16u);
 }
 float wHash(vec2 c) {
-    if (lookC) return float(iHash(uvec2(ivec2(c))) & 0xFFFFu) / 65535.0; // (#6038)
-    return fract(sin(dot(c, vec2(127.1, 311.7))) * 43758.5453);
+    return float(iHash(uvec2(ivec2(c))) & 0xFFFFu) / 65535.0; // (#6038) integer hash, the same on every GPU
 }
 float wNoise(vec2 uv, float per) {
     vec2 i = floor(uv), f = fract(uv);
@@ -299,8 +298,7 @@ float causticEdge(vec2 p, float t) {
             vec2 g = vec2(float(i), float(j));
             vec2 cell = ip + g;
             vec2 o;
-            if (lookC) { uint h = iHash(uvec2(ivec2(cell))); o = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65535.0; }
-            else o = fract(sin(vec2(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3))) * 43758.5453));
+            { uint h = iHash(uvec2(ivec2(cell))); o = vec2(float(h & 0xFFFFu), float(h >> 16u)) / 65535.0; } // (#6038) integer hash, the same on every GPU
             o = 0.5 + 0.35 * sin(t * vec2(0.6, 0.83) + 6.2831853 * o);
             vec2 r = g + o - fp;
             float d = dot(r, r);
@@ -368,34 +366,36 @@ void main()
     // restarting every 4 s half a period apart and cross-faded, so a speed that varies across the channel never
     // shears the pattern. Plus crests across the current running downstream, stronger where it is fast.
     vec3 fdir = fragFlow.xyz;
-    float speed = fragFlow.w;
-    // (#2493) A current the vertices agree on: each vertex's direction is a unit vector, so the interpolated one is shorter
-    // where they disagree (a filling pit's inflow swirls from vertex to vertex). Advected that far (up to ~9 m) a direction
-    // swinging across one triangle sheared the pattern into crumpled shards with foam on their edges. Such water draws
-    // still; a current the vertices agree on (length near 1: rivers, chutes, falls) keeps its full look.
-    speed *= smoothstep(0.6, 0.95, length(fdir));
-    speed *= 1.0 - film; // (#3446) a film carries no pattern and no flow foam
-    if (s0Blend != 0 && fragKind == 0 && speed > 0.01) speed = s0EdgeSpeed(fragPosition, speed);
-    // (#1164) The speed the pattern moves at: slow water still visibly moving, fast water capped (user: "slow rivers barely
-    // show movement, fast is too extreme"). 0.05 m/s reads ~0.5 m/s, 0.5 -> 0.87, 2 -> 1.4, capped at 2.2 (5 m/s on). The
-    // real speed still sets the streaks' strength and the foam.
-    float vspeed = speed > 0.01 ? min(2.2, 0.3 + 0.8 * sqrt(speed)) : 0.0;
+    float gate = smoothstep(0.6, 0.95, length(fdir)); // foam only, never displacement
+    float patSpeed = fragFlow.w * (1.0 - film); // ungated pattern speed (foam speed below is gated)
+    // Edge blend on the pattern speed too, faded in on the ungated speed: a hard > 0.01 step would jump the
+    // blend where the gate closes. Still water (patSpeed 0) stays still.
+    if (s0Blend != 0 && fragKind == 0)
+        patSpeed = mix(patSpeed, s0EdgeSpeed(fragPosition, patSpeed), smoothstep(0.01, 0.05, patSpeed));
+    float foamSpeed = fragFlow.w * gate * (1.0 - film);
+    if (s0Blend != 0 && fragKind == 0 && foamSpeed > 0.01) foamSpeed = s0EdgeSpeed(fragPosition, foamSpeed);
+    float flowOn = gate * smoothstep(0.01, 0.05, patSpeed); // gate: bump, streak, crest and streak brightness only
+    vec3 fd = length(fdir) > 1e-4 ? normalize(fdir) : vec3(0.0);
+    float vspeed = min(2.2, 0.3 + 0.8 * sqrt(patSpeed));
     const float T = 4.0;
     float ph0 = fract(time / T), ph1 = fract(time / T + 0.5);
-    vec3 p0 = p - fdir * vspeed * ph0 * T, p1 = p - fdir * vspeed * ph1 * T;
+    vec3 p0 = p - fd * vspeed * ph0 * T, p1 = p - fd * vspeed * ph1 * T;
     vec3 b0 = vec3(sin(p0.x * k * 7.0 + time * 1.3) + sin(p0.z * k * 5.0 - time * 1.1), 0.0,
                    sin(p0.z * k * 9.0 + time * 0.9) + sin(p0.y * k * 6.0 + time * 1.7));
     vec3 b1 = vec3(sin(p1.x * k * 7.0 + time * 1.3) + sin(p1.z * k * 5.0 - time * 1.1), 0.0,
                    sin(p1.z * k * 9.0 + time * 0.9) + sin(p1.y * k * 6.0 + time * 1.7));
+    vec3 still = vec3(sin(p.x * k * 7.0 + time * 1.3) + sin(p.z * k * 5.0 - time * 1.1), 0.0,
+                      sin(p.z * k * 9.0 + time * 0.9) + sin(p.y * k * 6.0 + time * 1.7));
     float w1 = abs(ph0 * 2.0 - 1.0);           // 1 when b0 restarts (ph0 wraps): b1 alone then, mid-cycle
-    vec3 bump = mix(b0, b1, w1) * 0.025;
+    vec3 bump = mix(still, mix(b0, b1, w1), flowOn) * 0.025;
     // Moving water (#677): streaks long along the current, carried downstream at its speed (the same two cross-faded
     // copies, restarting every 2 s), tilting the normal across and along the flow and, where it runs fast, foam. The
     // strength rises on a log scale (0.05 m/s already shows) so a slow drain reads as moving, not as still water. The
     // tilt is in world space (fragFlowW): the body-aligned direction added to a world normal tilted it the wrong way
     // on a turned body. Projected into the surface, so steps and falls show it too (the mesher points their current
     // down the surface).
-    float foam = 0.0, streak = 0.0, flowAmt = 0.0;
+    float flowAmt = clamp(log2(1.0 + patSpeed / 0.05) / log2(41.0), 0.0, 1.0) * smoothstep(0.01, 0.05, patSpeed);
+    float foam = 0.0, streak = 0.0;
     bool v6 = foamRule == 2 && fragS0 > 0.5; // old water keeps the foam from speed alone, as it was
     vec3 fallAt = vec3(0.0); // fetched once below, and reused by both blocks that need it
     float speedFoam = 0.0;   // the foam from speed alone, which v6 fades into at the box's edge
@@ -405,12 +405,10 @@ void main()
         vec2 q = vec2(dot(d, s0East), dot(d, s0North));
         fallAt = texture(s0Fall, (q / max(s0Frame.y + hh, 1.0) * s0Frame.x - s0Origin + s0FoamShift) / 256.0).rgb;
     }
-    if (speed > 0.01) {
-        vec3 fd = normalize(fdir);
+    if (foamSpeed > 0.01) {
         vec3 fw = fragFlowW - n * dot(fragFlowW, n);
         fw = dot(fw, fw) > 1e-6 ? normalize(fw) : vec3(0.0);
         vec3 side = cross(n, fw);
-        flowAmt = clamp(log2(1.0 + speed / 0.05) / log2(41.0), 0.0, 1.0) * smoothstep(0.01, 0.05, speed);
         const float TF = 2.0;
         float q0 = fract(time / TF), q1 = fract(time / TF + 0.5);
         float s0 = streaks(p - fd * vspeed * q0 * TF, fd), s1 = streaks(p - fd * vspeed * q1 * TF + vec3(7.31, 3.17, 5.53), fd);
@@ -420,23 +418,50 @@ void main()
         // many crests over time (a resting film drew a stripe mosaic); each copy now restarts every TF, so the phase
         // difference stays under vspeed * TF * 4 rad however long the water has been drawn.
         float c0 = dot(p, fd) * 4.0 - vspeed * q0 * TF * 4.0, c1 = dot(p, fd) * 4.0 - vspeed * q1 * TF * 4.0 + 2.1;
-        float crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
-        bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt);
+        // (#6638) steepness once, for the crest blend below and the v6 block: 23 to 37 degrees is a falling face.
+        vec3 up = sunOccluder.w > 0.0 ? normalize(fragPosition - sunOccluder.xyz) : vec3(0.0, 1.0, 0.0);
+        float ny = fragS0 > 0.5 ? max(dot(n0, up), 0.2) : 1.0;
+        float face = fragS0 > 0.5 ? smoothstep(0.08, 0.2, 1.0 - ny) : 0.0;
+        float crest;
+        if (fragS0 > 0.5) {
+            // Fixed-direction crests: the phase no longer turns with fd, so a turning current cannot squeeze
+            // crests into a line. The current's angle picks two neighbouring directions, cross-faded.
+            vec3 d = fragPosition - s0Anchor;
+            vec2 cl = vec2(dot(d, s0East), dot(d, s0North));
+            vec2 fen = vec2(dot(fragFlowW, s0East), dot(fragFlowW, s0North));
+            float ang = atan(fen.y, fen.x); if (ang < 0.0) ang += 6.2831853;
+            float sect = ang / 0.7853982; // 45 degrees per sector
+            int i = int(floor(sect)); if (i > 7) i = 7;
+            float fr = sect - float(i);
+            float wa = 1.0 - fr, wb = fr;
+            float wn = sqrt(wa * wa + wb * wb); wa /= wn; wb /= wn;
+            crest = 0.0;
+            for (int j = 0; j < 2; ++j) {
+                int di = j == 0 ? i : (i + 1) % 8;
+                vec2 dir = vec2(cos(float(di) * 0.7853982), sin(float(di) * 0.7853982));
+                float ph = dot(cl, dir) * 4.0 + float(di) * 2.4;
+                float ci = mix(cos(ph - vspeed * q0 * TF * 4.0), cos(ph - vspeed * q1 * TF * 4.0 + 2.1), abs(q0 * 2.0 - 1.0));
+                crest += (j == 0 ? wa : wb) * ci;
+            }
+            // (#6638) on a steep face the horizontal phase barely changes down the drop, so blend back to the
+            // dot(p, fd) crests that run down the face; under 23 degrees face is 0 and this changes nothing.
+            crest = mix(crest, mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0)), face);
+        } else {
+            crest = mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0));
+        }
+        bump += (side * streak * 0.5 + fw * (crest * 0.25 + streak * 0.3)) * (0.03 + 0.07 * flowAmt) * flowOn;
         // (#6036) The power lost per metre of width: discharge (speed x depth) x head loss a metre, the bed friction's
         // (Manning, n 0.035) or, on a surface that falls along the flow, that fall. Thresholds in m^2/s, tuned on pictures.
-        float air = 0.0, steepness = 0.0, flatAir = 0.0, face = 0.0;
+        float air = 0.0, steepness = 0.0, flatAir = 0.0;
         if (v6) {
-            vec3 up = sunOccluder.w > 0.0 ? normalize(fragPosition - sunOccluder.xyz) : vec3(0.0, 1.0, 0.0);
-            float ny = max(dot(n0, up), 0.2);
             vec3 along = fragFlowW - up * dot(fragFlowW, up);
             along = dot(along, along) > 1e-6 ? normalize(along) : vec3(0.0);
             float fall = max(dot(n0 - up * dot(n0, up), along), 0.0) / ny;
             float h = clamp(fragDepth, 0.1, 4.0);
-            float friction = 0.035 * 0.035 * speed * speed / pow(h, 1.3333);
+            float friction = 0.035 * 0.035 * foamSpeed * foamSpeed / pow(h, 1.3333);
             steepness = smoothstep(0.0005, 0.006, 1.0 - ny); // about 2 to 6 degrees
-            air = smoothstep(0.03, 0.45, speed * h * max(friction, fall * steepness));
-            flatAir = smoothstep(0.06, 0.8, speed * h * fall * steepness); // strands: only where much height is lost
-            face = smoothstep(0.08, 0.2, 1.0 - ny);                        // 23 to 37 degrees: a falling face
+            air = smoothstep(0.03, 0.45, foamSpeed * h * max(friction, fall * steepness));
+            flatAir = smoothstep(0.06, 0.8, foamSpeed * h * fall * steepness); // strands: only where much height is lost
         }
         // (#6036) what the field carries here: from falls' landings and from where the water lost height upstream
         float land = 0.0;
@@ -449,7 +474,7 @@ void main()
             land = texture(s0Foam, fuv).r;
         }
         // Whitewater: from ~1 m/s on the streaks' high parts, at most 60% (falls, >= 3 m/s from the mesher).
-        foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((speed - 1.0) / 2.0, 0.0, 1.0)) * clamp((speed - 1.0) / 3.0, 0.0, 0.6);
+        foam = smoothstep(0.04, 0.25, streak + 0.1 * clamp((foamSpeed - 1.0) / 2.0, 0.0, 1.0)) * clamp((foamSpeed - 1.0) / 3.0, 0.0, 0.6);
         speedFoam = foam;
         if (v6) {
             // The noise is most of the pass's cost, so only what can show is sampled (the same picture): cover is at most
@@ -475,7 +500,7 @@ void main()
                         // the cross-fade narrows the noise's spread: widened back, so the cover does not pulse
                         float sn = 0.501 + (mix(strandNoise(t0, fd), strandNoise(t1, fd), mx) - 0.501) / sqrt(mx * mx + (1.0 - mx) * (1.0 - mx));
                         float edge = 0.501 + 0.04 * log((1.0 - cover) / max(cover, 1e-4)); // the noise's quantile
-                        float wide = max(soft, 0.07 * max(1.0 - smoothstep(2.0, 2.8, speed), thin));
+                        float wide = max(soft, 0.07 * max(1.0 - smoothstep(2.0, 2.8, foamSpeed), thin));
                         strand = smoothstep(edge - wide, edge + wide, sn) * (1.0 - thin);
                     }
                     foam = mix(strand, cover, far) * 0.85; // far: the mean
@@ -498,11 +523,15 @@ void main()
     if (waveFade > 0.0) {
         vec3 nb = normalize(cross(dpx, dpy));
         float amp = (fragGen > 0.5 ? 1.25 : 0.75) + 0.8 * flowAmt; // (#6036) open water / pond / flowing
-        float hw = waveHeight(p, nb, time, amp, 1.0 - smoothstep(10.0, 30.0, dist), smoothstep(6.0, 25.0, dist)) * waveFade;
+        float fineFade = 1.0 - smoothstep(10.0, 30.0, dist);
+        float swell = smoothstep(6.0, 25.0, dist);
+        float h1 = waveHeight(p, nb, time, 1.0, fineFade, swell);
+        float ampEff = lookC ? amp : 1.0;
         vec3 dwx = dFdx(fragPosition), dwy = dFdy(fragPosition);
         vec3 r1 = cross(dwy, n), r2 = cross(n, dwx);
         float det = dot(dwx, r1);
-        if (abs(det) > 1e-10) n = normalize(n - sign(det) * (dFdx(hw) * r1 + dFdy(hw) * r2) / abs(det));
+        // amp/waveFade stay outside the derivative: unit-amplitude wave derivatives, scaled after differentiating.
+        if (abs(det) > 1e-10) n = normalize(n - sign(det) * (ampEff * waveFade * (dFdx(h1) * r1 + dFdy(h1) * r2)) / abs(det));
     }
 
     float nv = abs(dot(n, v));                                    // also seen from below
@@ -577,7 +606,7 @@ void main()
     }
     // The current's streaks also shade the water itself (lighter and darker bands), so they show under an overcast sky
     // where the reflection is flat; foam is lit, pale and mostly opaque.
-    color *= 1.0 + streak * 0.8 * flowAmt;
+    color *= 1.0 + streak * 0.8 * flowAmt * flowOn; // flowOn fades the streak's brightness with the gate too
     // (#1164 part 2) Shore foam on the sea and lakes (generated water: dug pools and streams have none): a lacy band where
     // the water is under ~0.4 m deep, surging in and out, out to ~90 m. (#423) The depth is signed (negative under the
     // sand), so the band's edge is where the interpolated depth crosses 0.03 m inside each triangle: a straight line along
@@ -596,7 +625,7 @@ void main()
         float flat_ = smoothstep(0.6, 0.85, dot(n0, s0Up)); // the pool, not the falling face
         float land = smoothstep(0.1, 0.7, f.g) * flat_ * (1.0 - smoothstep(0.0, 0.45, f.r));
         if (land > 0.01) {
-            vec3 fd = speed > 0.01 ? normalize(fdir) : vec3(0.0);
+            vec3 fd = foamSpeed > 0.01 ? normalize(fdir) : vec3(0.0);
             vec3 go = fd * min(vspeed, 1.5) * 0.8; // moving with the water; short, so a turning current stretches little
             float q0 = fract(time / 0.8), q1 = fract(time / 0.8 + 0.5), mx = abs(q0 * 2.0 - 1.0);
             vec3 a0 = p - go * q0, a1 = p - go * q1 + vec3(3.7, 1.9, 8.3);

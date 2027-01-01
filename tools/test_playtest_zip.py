@@ -12,7 +12,7 @@ pz = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pz)
 
 ALL_JOBS = (["Static checks", "Windows build + unit tests (w64devkit)", "Linux build (headless server, GNS)"]
-            + [f"Windows unit tests {n}/4" for n in range(1, 5)]
+            + [f"Windows unit tests {n}/5" for n in range(1, 6)]
             + [f"Linux unit tests {n}/4" for n in range(1, 5)]
             + [f"Null-GL scenarios {n}/8" for n in range(1, 9)])
 
@@ -40,19 +40,19 @@ class NotGreen(unittest.TestCase):
         self.assertEqual(self.check({}), (42, None))
 
     def test_windows_shard_failure_refused(self):
-        run_id, why = self.check({"Windows unit tests 2/4": "failure"})
+        run_id, why = self.check({"Windows unit tests 2/5": "failure"})
         self.assertIsNone(run_id)
-        self.assertIn("Windows unit tests 2/4: failure", why)
+        self.assertIn("Windows unit tests 2/5: failure", why)
 
     def test_windows_shard_missing_refused(self):
-        run_id, why = self.check({"__missing__": {"Windows unit tests 3/4"}})
+        run_id, why = self.check({"__missing__": {"Windows unit tests 5/5"}})
         self.assertIsNone(run_id)
-        self.assertIn("Windows unit tests 3/4: missing", why)
+        self.assertIn("Windows unit tests 5/5: missing", why)
 
     def test_windows_shard_skipped_refused(self):
-        run_id, why = self.check({"Windows unit tests 1/4": "skipped"})
+        run_id, why = self.check({"Windows unit tests 1/5": "skipped"})
         self.assertIsNone(run_id)
-        self.assertIn("Windows unit tests 1/4: skipped", why)
+        self.assertIn("Windows unit tests 1/5: skipped", why)
 
 
 if __name__ == "__main__":

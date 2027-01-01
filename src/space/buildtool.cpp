@@ -1251,7 +1251,7 @@ void BuildTool_Draw3D(Scene& world) {
     };
     std::vector<std::pair<Int3, CellShape>> fp;
     Plot::Footprint(aim.part, fp);
-    if (Blueprint_Active()) Blueprint_DrawGhost(body, *frame, aim.part.origin, true, world.renderOrigin); // the whole blueprint instead of one part
+    if (Blueprint_Active()) Blueprint_DrawGhost(body, *frame, aim.part.origin, Blueprint_Fits(*frame, *Blueprint_Active(), aim.part.origin), world.renderOrigin); // the whole blueprint instead of one part
     else ghost(*frame, fp, aim.canPlace ? Fade(Ui().good, 0.28f) : Fade(Ui().bad, 0.30f), aim.canPlace ? Ui().good : Ui().bad, !aim.canPlace, aim.isFree ? &aim.free : nullptr);
     if (aim.removePlot && aim.removePart >= 0) {
         Plot::Footprint(aim.removePlot->parts[aim.removePart], fp);
@@ -1808,6 +1808,65 @@ std::vector<std::string> WrapItemList(const char* prefix, const std::string& lis
     return lines;
 }
 
+// (#6513) The machine panel's box (as DrawRectangle takes it: x-8, y-6, w, h). First place wholly on screen and
+// touching nothing: today's place, then the same x moved up, then mirrored left of the crosshair (each at today's y,
+// then moved up). None fits: the on-screen one with the least overlap. Pure: unit-tested.
+Rectangle MachineHud_PanelRect(float screenW, float screenH, float w, float h, const std::vector<Rectangle>& obstructions) {
+    constexpr float kMargin = 8.0f;
+    const auto overlap = [](const Rectangle& a, const Rectangle& b) {
+        return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    };
+    const auto area = [&](const Rectangle& p) {
+        float total = 0.0f;
+        for (const Rectangle& o : obstructions) {
+            if (o.width <= 0 || o.height <= 0 || !overlap(p, o)) continue;
+            total += (std::min(p.x + p.width, o.x + o.width) - std::max(p.x, o.x)) * (std::min(p.y + p.height, o.y + o.height) - std::max(p.y, o.y));
+        }
+        return total;
+    };
+    const auto onScreen = [&](const Rectangle& p) { return p.x >= kMargin && p.y >= kMargin && p.x + p.width <= screenW - kMargin && p.y + p.height <= screenH - kMargin; };
+    const auto clampTo = [&](Rectangle p) { p.x = std::clamp(p.x, kMargin, std::max(kMargin, screenW - kMargin - p.width)); p.y = std::clamp(p.y, kMargin, std::max(kMargin, screenH - kMargin - p.height)); return p; };
+    // Move up until clear of every obstruction that shares this x range; then clamp.
+    const auto movedUp = [&](Rectangle p) {
+        for (const Rectangle& o : obstructions) {
+            if (o.width <= 0 || o.height <= 0) continue;
+            if (p.x < o.x + o.width && o.x < p.x + p.width && o.y + o.height > p.y) p.y = std::min(p.y, o.y - kMargin - p.height);
+        }
+        return clampTo(p);
+    };
+    const Rectangle right{ screenW / 2 + 20 - 8, screenH / 2 + 40 - 6, w, h }; // text origin +20,+40, box at x-8, y-6
+    const Rectangle left{ screenW / 2 - 20 - w, right.y, w, h }; // right edge at centre - 20
+    for (const Rectangle& p : { right, movedUp(right), left, movedUp(left) })
+        if (onScreen(p) && area(p) <= 0.0f) return p;
+    Rectangle best = clampTo(right);
+    for (const Rectangle& p : { clampTo(movedUp(right)), clampTo(left), clampTo(movedUp(left)) })
+        if (area(p) < area(best)) best = p;
+    return best;
+}
+
+Rectangle AnvilGridBlock(float screenW, float screenH, float panelW, Rectangle column) { // (#6513) the forge grid's rect when it falls back to the left edge, else empty: the anvil readout keeps off it while a session is shown
+    const Rectangle grid = ForgeHud_PanelRect(screenW, screenH, panelW, (float)kForgeHudH, column, {});
+    return grid.x <= kForgeHudEdge ? grid : Rectangle{};
+}
+// (#6513) The obstructions a machine panel must keep clear of: the toast's reserved place, the position caption,
+// the minimap and a small square round the crosshair. The caption is last frame's (Machine_DrawHUD draws first); a
+// zero rect is skipped, so the first frame is safe.
+std::vector<Rectangle> MachineHud_Obstructions() {
+    std::vector<Rectangle> obs;
+    const Rectangle toast = GameUI_ToastReserveRect();
+    if (toast.width > 0) obs.push_back(toast);
+    // The caption is only drawn while the minimap is shown, and mapCaption is never cleared: gate on
+    // Nav_MinimapShown() (as ForgePlay_Draw does) so a hidden minimap does not leave a stale caption.
+    if (Nav_MinimapShown()) {
+        const Rectangle caption = GameUI_MapCaptionRect();
+        if (caption.width > 0) obs.push_back(caption);
+    }
+    const Rectangle minimap = Nav_MinimapRect();
+    if (minimap.width > 0) obs.push_back(minimap);
+    obs.push_back({ (float)GetScreenWidth() / 2 - 12, (float)GetScreenHeight() / 2 - 12, 24, 24 }); // the crosshair
+    return obs;
+}
+
 void Machine_DrawHUD() {
     if (GameUI_ContainerOpen()) return; // the open screen watches its own machine
     if (farmAim.on) { // (#1085) farmland ground or a crop
@@ -1815,16 +1874,22 @@ void Machine_DrawHUD() {
         return;
     }
     if (machineAim.part < 0) return;
+    const auto panelBox = [&](float w, float h, Rectangle extra = {}) { // (#6513) measure first, then draw at the shared rect
+        std::vector<Rectangle> obs = MachineHud_Obstructions();
+        if (extra.width > 0) obs.push_back(extra); // (#6513) the forge grid's left fallback, while a session is shown
+        return MachineHud_PanelRect((float)GetScreenWidth(), (float)GetScreenHeight(), w, h, obs);
+    };
     if (machineAim.type == PartType::MbController) { // (#1429 PR 3)
         const Planetoid* cb = Planetoid::find(machineAim.body);
         const Plot* cp = cb && cb->plots ? cb->plots->byId(machineAim.plot) : nullptr;
         const MbDef* cd = cp && machineAim.part < (int)cp->parts.size() ? Multiblock_DefForController(cp->parts[machineAim.part]) : nullptr;
         const bool on = cp && std::binary_search(cp->formed.begin(), cp->formed.end(), machineAim.part);
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         if (on || !cd) {
             const std::string altLine = TeamAltsForAim().empty() ? std::string() // (#5558)
                 : AltLine(Factory::View(machineAim.body, machineAim.plot, machineAim.part).alt);
-            DrawRectangle(x - 8, y - 6, 480, altLine.empty() ? 52 : 72, Fade(BLACK, 0.55f));
+            const Rectangle box = panelBox(480, altLine.empty() ? 52 : 72);
+            const int x = (int)box.x + 8, y = (int)box.y + 6;
+            DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
             if (!altLine.empty()) DrawText(altLine.c_str(), x, y + 44, 16, Color{ 150, 230, 170, 255 });
             // (#2224) A stretchable one says how far it is stretched: "3 of 6 layers".
             std::string layers;
@@ -1839,7 +1904,9 @@ void Machine_DrawHUD() {
         const MbPlan plan = Multiblock_Plan(*cd, Multiblock_All(), r);
         constexpr int kRows = 6;
         const int rows = std::min((int)plan.need.size(), kRows) + ((int)plan.need.size() > kRows ? 1 : 0);
-        DrawRectangle(x - 8, y - 6, 460, 72 + rows * 20 + 22, Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(460, 72 + rows * 20 + 22);
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText(TextFormat("%s controller: not formed", cd->name.c_str()), x, y, 20, SKYBLUE);
         DrawText(r.problem.c_str(), x, y + 24, 16, Color{ 255, 190, 110, 255 });
         int ly = y + 48, shown = 0;
@@ -1859,8 +1926,9 @@ void Machine_DrawHUD() {
         return;
     }
     if (machineAim.type == PartType::Lever) { // (#1641 slice 2c)
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
-        DrawRectangle(x - 8, y - 6, 300, 52, Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(300, 52);
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText("lever", x, y, 20, SKYBLUE);
         DrawText("RMB / E to pull it", x, y + 24, 16, RAYWHITE);
         return;
@@ -1897,16 +1965,18 @@ void Machine_DrawHUD() {
         return;
     }
     if (machineAim.type == PartType::Gate) { // (#1641) a vault door
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
-        DrawRectangle(x - 8, y - 6, 340, 52, Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(340, 52);
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText("vault door: locked", x, y, 20, SKYBLUE);
         DrawText(inventory.count("dungeon_key") > 0 ? "RMB / E to unlock with your dungeon key" : "it needs a dungeon key", x, y + 24, 16, RAYWHITE);
         return;
     }
     if (machineAim.type == PartType::HandPump) {
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool pumping = GetTime() - handPumpAt < 0.15; // worked this frame or the last few (#571)
-        DrawRectangle(x - 8, y - 6, 380, pumping ? 76 : 52, Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(380, pumping ? 76 : 52);
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText(pumping ? "hand pump: PUMPING" : "hand pump", x, y, 20, pumping ? Color{ 120, 200, 255, 255 } : SKYBLUE);
         DrawText(TextFormat("hold RMB to pump %.0f L/s into its pipes", kHandPumpRate * 1000.0f), x, y + 24, 16, RAYWHITE);
         if (pumping) { // a bar that runs with each stroke (a stroke a second) and the litres sent this go
@@ -1919,14 +1989,15 @@ void Machine_DrawHUD() {
     }
     if (IsRotationPart(machineAim.type) && !IsMachine(machineAim.type)) { // (#1269) a shaft line: its speed and its network's load
         const RotationView rv = Factory::RotationLookAt(machineAim.body, machineAim.plot, machineAim.part);
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
         const bool crank = machineAim.type == PartType::HandCrank;
         const bool limited = rv.valid && rv.limit[0]; // (#5636)
         Planetoid* aimBody = Planetoid::find(machineAim.body); // (#5636) wood, iron or steel
         const Plot* aimPlot = aimBody && aimBody->plots ? aimBody->plots->byId(machineAim.plot) : nullptr;
         const Part* aimed = aimPlot && machineAim.part < (int)aimPlot->parts.size() ? &aimPlot->parts[machineAim.part] : nullptr;
         const char* water = machineAim.type == PartType::WaterWheel && aimPlot && rv.rpm == 0.0f ? RotationSources_WheelHint(*aimBody, *aimPlot, machineAim.part) : nullptr; // (#6008)
-        DrawRectangle(x - 8, y - 6, 420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0), Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(420, (crank ? 100 : 76) + (limited ? 20 : 0) + (water ? 20 : 0));
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText(aimed && IsMetalPart(*aimed) ? TextFormat("%s %s", IsSteelPart(*aimed) ? "steel" : "iron", PartName(machineAim.type)) : PartName(machineAim.type), x, y, 20, SKYBLUE);
         if (!rv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         const Color amber = { 255, 190, 70, 255 };
@@ -1942,8 +2013,9 @@ void Machine_DrawHUD() {
     }
     if (machineAim.type == PartType::Cable) { // its power network (#570): what feeds it and what flowed in the last tick
         const CableView cv = Factory::Cable(machineAim.body, machineAim.plot, machineAim.cell);
-        const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40;
-        DrawRectangle(x - 8, y - 6, 400, 76, Fade(BLACK, 0.55f));
+        const Rectangle box = panelBox(400, 76);
+        const int x = (int)box.x + 8, y = (int)box.y + 6;
+        DrawRectangle(box.x, box.y, box.width, box.height, Fade(BLACK, 0.55f));
         DrawText("cable", x, y, 20, SKYBLUE);
         if (!cv.valid) { DrawText("...", x, y + 24, 16, RAYWHITE); return; }
         if (cv.voltage <= 0) { DrawText("no power: nothing feeds this cable", x, y + 24, 16, Fade(RAYWHITE, 0.75f)); return; }
@@ -1957,7 +2029,7 @@ void Machine_DrawHUD() {
     }
     const MachineView v = Factory::View(machineAim.body, machineAim.plot, machineAim.part);
     const bool chest = machineAim.type == PartType::Chest;
-    const int x = GetScreenWidth() / 2 + 20, y = GetScreenHeight() / 2 + 40, w = 420;
+    const int w = 420;
     // The item lists ("coal x3200, stone x40, ...", totals per item) wrap inside the panel; past kMaxLines the rest is
     // counted (#567: a full chest ran off the screen).
     const bool holdsItems = PartHoldsItems(machineAim.type); // (#6478) drives, bed and hatches have no slots: no in:/out:
@@ -1974,7 +2046,6 @@ void Machine_DrawHUD() {
     const bool anvil = machineAim.type == PartType::Anvil;
     const std::vector<std::string> hint = !anvil ? std::vector<std::string>{} : ForgeHud_Wrap(BuildTool_IsHammer(terrainTool.heldTool) ? "RMB hammers (a head: your own strokes)   O take the finished piece" : "RMB puts the held metal on   RMB empty-handed takes it off   a hammer in hand to forge" /* (#1613) */, w - 16, [](const std::string& t) { return MeasureText(t.c_str(), 16); });
     const int lines = (int)(in.size() + out.size()) + (runLine.empty() ? 0 : 1) + (altLine.empty() ? 0 : 1) + (depLine.empty() ? 0 : 1) + (anvil ? (int)hint.size() - 1 : 0);
-    float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
     std::string bearingRpm, bearingSlowed; // (#5711) bearing only, while turning; each field drawn on its own row
     bool hasBearing = false;
     if (machineAim.type == PartType::Bearing && v.rotation) {
@@ -1991,15 +2062,38 @@ void Machine_DrawHUD() {
         lastBearingSlowed = hasBearing ? bearingSlowed : std::string();
     }
     const int bearingH = hasBearing ? 22 * (1 + (!bearingSlowed.empty() ? 1 : 0)) : 0; // (#5711) one 22 px row per drawn line
-    DrawRectangle(x - 8, y - 6, w, 72 + 20 * lines, Fade(BLACK, 0.55f));
+    // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
+    const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
+    std::string note; // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
+    { static PartType noteFor = PartType::Count; static std::string cached; static double noteAt = -10.0;
+      if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { cached = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
+      note = cached; }
+    const int totalH = 72 + 20 * lines + (v.rotation ? 22 : 0) + bearingH + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22) + (note.empty() ? 0 : 22);
+    Rectangle gridBlock{}; // (#6513) the forge grid's left fallback, while a session is shown: the readout keeps off it
+    if (anvil) {
+        Factory::ForgeSessionView fv;
+        if (Factory::ForgeSession(machineAim.body, machineAim.plot, machineAim.part, fv) && fv.pattern) {
+            const int cap = std::min(fv.anvilCap, Factory::SmithingSkillCap());
+            const int q = Forge_Quality(fv.state, *fv.pattern, fv.anvilCap, Factory::SmithingSkillCap());
+            const std::string title = std::string("Forging: ") + fv.pattern->id;
+            const std::string quality = TextFormat("now %d%% %s (cap %d%%)", q, Forge_Grade(q), cap);
+            const int panelW = ForgeHud_PanelWidth(std::max(MeasureText(title.c_str(), 16), MeasureText(quality.c_str(), 16)));
+            Rectangle column{};
+            if (Nav_MinimapShown()) column = ForgeHud_Union(Nav_MinimapRect(), GameUI_MapCaptionRect());
+            const Rectangle grid = AnvilGridBlock((float)GetScreenWidth(), (float)GetScreenHeight(), (float)panelW, column);
+            if (grid.width > 0) gridBlock = grid;
+        }
+    }
+    const Rectangle box = panelBox(w, totalH, gridBlock); // (#6513) the whole readout, every extra row included
+    const int x = (int)box.x + 8, y = (int)box.y + 6;
+    float bottom = (float)(y + 66 + 20 * lines); // of the whole readout
+    DrawRectangle(box.x, box.y, box.width, 72 + 20 * lines, Fade(BLACK, 0.55f));
     DrawText(TextFormat("%s: %s", PartName(machineAim.type), hasBearing ? "turning" : (v.valid ? MachineStatusName(v.status) : "...")), x, y, 20, SKYBLUE);
     if (v.duration > 0) {
         DrawRectangle(x, y + 26, 300, 8, Fade(RAYWHITE, 0.2f));
         DrawRectangle(x, y + 26, 300 * v.progress / v.duration, 8, ORANGE);
     }
     int ty = y + 40;
-    // (#5966) why an alternator gives nothing on a slow line (from the view's speed and limit, so a joined player has it)
-    const std::string slowHint = v.rotation && machineAim.type == PartType::Alternator && !v.rotJam[0] ? Rotation::SlowHint(Rotation::kAlternator.minRpm, (int)v.rpm, v.rotLimit) : std::string();
     if (v.rotation) { // (#1269) the shaft it runs on
         DrawRectangle(x - 8, y + 66 + 20 * lines, w, 22, Fade(BLACK, 0.55f));
         bottom += 22;
@@ -2027,9 +2121,7 @@ void Machine_DrawHUD() {
             DrawText(slowHint.c_str(), x, hy + 2, 16, Color{ 255, 190, 70, 255 });
         }
     }
-    { // (#1271 L6b) recipes of this machine the research has not unlocked, and what unlocks them
-        static PartType noteFor = PartType::Count; static std::string note; static double noteAt = -10.0;
-        if (noteFor != machineAim.type || GetTime() - noteAt > 1.0) { note = ResearchGate_MachineLockNote(machineAim.type); noteFor = machineAim.type; noteAt = GetTime(); }
+    { // (#1271 L6b) the note measured above
         if (!note.empty()) {
             const int ny = y + 66 + 20 * lines + (v.rotation ? 22 : 0) + bearingH + (v.rotation && v.rotLimit[0] ? 22 : 0) + (slowHint.empty() ? 0 : 22);
             DrawRectangle(x - 8, ny - 2, w, 22, Fade(BLACK, 0.55f));
@@ -2051,7 +2143,7 @@ void Machine_DrawHUD() {
         if (noItems[0]) DrawText(noItems, x, ty, 16, Fade(RAYWHITE, 0.7f));
     }
     else DrawText(chest ? "RMB open   I put items in   O take all" : "RMB open   I put items in   O take the output", x, ty, 16, Fade(RAYWHITE, 0.7f));
-    if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ (float)(x - 8), (float)(y - 6), (float)w, bottom - (y - 6) }); // (#1613 slice 3) its forge grid, with a session
+    if (anvil) ForgePlay_Draw(machineAim.body, machineAim.plot, machineAim.part, Rectangle{ box.x, box.y, (float)w, bottom - box.y }); // (#1613 slice 3) its forge grid, with a session; (#6513) the moved readout
 }
 
 // The world is going (#902): the aim points into its bodies and plots.
@@ -2083,6 +2175,87 @@ TEST(AnvilHammer, TheGateReadsTheJobNotTheOutputList) {
     Factory::SetRemote(false);
     inventory.grid()[0] = was; terrainTool.heldTool = held; terrainTool.creative = creative;
 }
+// (#6513) The panel's place: on screen, clear of the toast reserve, the caption, the minimap and the crosshair, at
+// both window sizes, for every branch's size (tallest: the not-formed controller list) and for moved toasts/captions.
+// The reserve is modelled here as the pure function sees it: one line high, half the screen wide, at the anchor.
+namespace {
+bool PanelClear(const Rectangle& p, const std::vector<Rectangle>& obs, float sw, float sh) {
+    if (p.x < 8 || p.y < 8 || p.x + p.width > sw - 8 || p.y + p.height > sh - 8) return false;
+    for (const Rectangle& o : obs)
+        if (o.width > 0 && o.height > 0 && p.x < o.x + o.width && o.x < p.x + p.width && p.y < o.y + o.height && o.y < p.y + p.height) return false;
+    return true;
+}
+Rectangle CrosshairSq(float sw, float sh) { return { sw / 2 - 12, sh / 2 - 12, 24, 24 }; }
+Rectangle ToastReserve(float sw, float sh, float ax, float ay, int fs) { return ToastReserveRectFor(sw, sh, ax, ay, fs, 0.0f); } // no toast up: fs = 20 * HudScale: 12 at 0.6, 40 at 2.0
+}
+TEST(MachinePanel, ThePanelStaysClearAtBothSizes) {
+    const std::vector<std::pair<float, float>> sizes = { { 480, 52 }, { 480, 72 }, { 460, 72 + 6 * 20 + 22 }, { 300, 52 }, { 340, 52 }, { 380, 76 }, { 420, 140 }, { 400, 76 }, { 420, 160 } }; // every branch, tallest first
+    for (const Vector2 s : { Vector2{ 960, 540 }, Vector2{ 1920, 1080 } }) {
+        const Rectangle caption{ s.x - 240, 384, 220, 60 }; // the position caption at its default place (top right)
+        const Rectangle minimap{ s.x - 210, 112, 190, 356 };
+        for (const int fs : { 12, 40 }) {
+            const std::vector<Rectangle> obs = { ToastReserve(s.x, s.y, 0.5f, 0.70f, fs), caption, minimap, CrosshairSq(s.x, s.y) };
+            for (const auto& [w, h] : sizes) EXPECT_TRUE(PanelClear(MachineHud_PanelRect(s.x, s.y, w, h, obs), obs, s.x, s.y)) << s.x << "x" << s.y << " " << w << "x" << h << " fs " << fs;
+        }
+        // Moved: toast to the middle and to the top, caption moved down the right edge.
+        for (const Rectangle t : { ToastReserve(s.x, s.y, 0.5f, 0.5f, 20), ToastReserve(s.x, s.y, 0.5f, 0.05f, 20) })
+            for (const auto& [w, h] : sizes) {
+                const std::vector<Rectangle> obs = { t, CrosshairSq(s.x, s.y) };
+                EXPECT_TRUE(PanelClear(MachineHud_PanelRect(s.x, s.y, w, h, obs), obs, s.x, s.y)) << "toast moved " << w << "x" << h;
+            }
+        const std::vector<Rectangle> moved = { ToastReserve(s.x, s.y, 0.5f, 0.70f, 20), Rectangle{ s.x - 240, 300, 220, 60 }, CrosshairSq(s.x, s.y) };
+        for (const auto& [w, h] : sizes) EXPECT_TRUE(PanelClear(MachineHud_PanelRect(s.x, s.y, w, h, moved), moved, s.x, s.y)) << "caption moved " << w << "x" << h;
+    }
+}
+TEST(MachinePanel, TheAnvilReadoutNeverHidesTheForgeGrid) { // (#6513) tall readout + session: the grid falls left, the readout keeps off it
+    const auto overlaps = [](const Rectangle& a, const Rectangle& b) { return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height; };
+    for (const Vector2 s : { Vector2{ 960, 540 }, Vector2{ 1920, 1080 } }) {
+        const Rectangle minimap{ s.x - 210, 112, 190, 356 };
+        const Rectangle caption{ s.x - 240, 384, 220, 60 };
+        const Rectangle column = ForgeHud_Union(minimap, caption);
+        for (int h = 112; h <= 252; h += 20) {
+            std::vector<Rectangle> obs = { ToastReserve(s.x, s.y, 0.5f, 0.70f, 20), caption, minimap, CrosshairSq(s.x, s.y) };
+            const Rectangle block = AnvilGridBlock(s.x, s.y, (float)kForgeHudMinW, column);
+            if (block.width > 0) obs.push_back(block);
+            const Rectangle readout = MachineHud_PanelRect(s.x, s.y, 420, (float)h, obs);
+            const Rectangle grid = ForgeHud_PanelRect(s.x, s.y, (float)kForgeHudMinW, (float)kForgeHudH, column, readout);
+            EXPECT_FALSE(overlaps(readout, grid)) << s.x << "x" << s.y << " h " << h;
+            // The price at 960x540: no free place, so the readout takes the least overlap over the top of the
+            // minimap; the crosshair, caption and toast place stay clear, and at 1920x1080 so does the minimap.
+            EXPECT_FALSE(overlaps(readout, CrosshairSq(s.x, s.y))) << "crosshair " << s.x << " h " << h;
+            EXPECT_FALSE(overlaps(readout, caption)) << "caption " << s.x << " h " << h;
+            EXPECT_FALSE(overlaps(readout, ToastReserve(s.x, s.y, 0.5f, 0.70f, 20))) << "toast " << s.x << " h " << h;
+            if (s.x == 1920) EXPECT_FALSE(overlaps(readout, minimap)) << "minimap 1920 h " << h;
+            EXPECT_GE(readout.x, 0); EXPECT_GE(readout.y, 0);
+            EXPECT_LE(readout.x + readout.width, s.x); EXPECT_LE(readout.y + readout.height, s.y);
+            EXPECT_GE(grid.x, 0); EXPECT_GE(grid.y, 0);
+            EXPECT_LE(grid.x + grid.width, s.x); EXPECT_LE(grid.y + grid.height, s.y);
+        }
+    }
+}
+TEST(MachinePanel, ThePanelDoesNotHopWhenTheToastComesAndGoes) { // the reserve is always there: same input, same rect
+    // The reserve width is max(half the screen, the toast text), via the production ToastReserveRectFor:
+    // no toast and a toast narrower than half the screen give the same reserve, so the panel stays
+    // put; a wider toast widens the reserve and the panel still clears it.
+    const std::vector<Rectangle> downObs = { ToastReserveRectFor(960, 540, 0.5f, 0.70f, 20, 0.0f), CrosshairSq(960, 540) };
+    const Rectangle down = MachineHud_PanelRect(960, 540, 420, 112, downObs); // no toast up: the reserve alone
+    EXPECT_TRUE(down.y + down.height <= 378); // above the reserve, not on the panel's old place
+    const Rectangle narrowReserve = ToastReserveRectFor(960, 540, 0.5f, 0.70f, 20, 300.0f); // toast up, narrower than half
+    EXPECT_EQ(narrowReserve.x, downObs[0].x); EXPECT_EQ(narrowReserve.width, downObs[0].width);
+    const std::vector<Rectangle> narrowObs = { narrowReserve, CrosshairSq(960, 540) };
+    EXPECT_EQ(MachineHud_PanelRect(960, 540, 420, 112, narrowObs).x, down.x);
+    EXPECT_EQ(MachineHud_PanelRect(960, 540, 420, 112, narrowObs).y, down.y);
+    const Rectangle wideReserve = ToastReserveRectFor(960, 540, 0.5f, 0.70f, 20, 700.0f); // toast up, wider than half
+    EXPECT_EQ(wideReserve.width, 700.0f); EXPECT_EQ(wideReserve.x + wideReserve.width / 2, 480.0f); // wider, still centred
+    const std::vector<Rectangle> wideObs = { wideReserve, CrosshairSq(960, 540) };
+    EXPECT_TRUE(PanelClear(MachineHud_PanelRect(960, 540, 420, 112, wideObs), wideObs, 960, 540));
+}
+TEST(MachinePanel, TheFallbackPicksTheLeastOverlapOnScreen) { // a set that really can't fit: still on screen, least overlap
+    const std::vector<Rectangle> obs = { Rectangle{ 0, 0, 960, 540 }, CrosshairSq(960, 540) }; // everything blocked
+    const Rectangle p = MachineHud_PanelRect(960, 540, 460, 242, obs);
+    EXPECT_GE(p.x, 8); EXPECT_GE(p.y, 8); EXPECT_LE(p.x + p.width, 952); EXPECT_LE(p.y + p.height, 532);
+}
+
 // (#6478) The common panel's item lines show only for parts the factory gives slots: every IsMachine type, and none of
 // the other types reaching the panel (contraption drives via IsContraptionDrive, bed, hatches).
 TEST(MachinePanel, HoldsItemsOnlyForMachinesReachingThePanel) {

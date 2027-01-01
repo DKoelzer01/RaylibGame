@@ -6,6 +6,7 @@
 
 #include "dvec3.h"
 #include "stationvolumes.h"
+#include <string>
 #include <vector>
 
 enum class SpaceCue {
@@ -13,6 +14,12 @@ enum class SpaceCue {
     HatchOpen, HatchShut, Pressurise, Vent, Count
 };
 
+// One-shot cue levels from resources/data/sound_levels.txt ("name value" per line, '#' comments).
+// Missing file or a bad line keeps that cue's default in kCues.
+bool SpaceSound_ParseLevels(const std::string& text, std::vector<std::pair<std::string, float>>& out);
+bool SpaceSound_ApplyLevels(const std::vector<std::pair<std::string, float>>& levels);
+float SpaceSound_Volume(SpaceCue c);
+bool SpaceSound_LoadLevels(const char* path = "resources/data/sound_levels.txt");
 const char* SpaceSound_Name(SpaceCue c);
 void SpaceSound_Play(SpaceCue c, float pitch = 1.0f);
 void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal); // placed (v2 only)

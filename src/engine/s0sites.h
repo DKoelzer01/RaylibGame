@@ -10,8 +10,10 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
-// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
-// evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
+// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring evens its
+// surface with the water outside, both ways, at most to level; a river column only takes back, never gives, and where the
+// river leaves the window by that side it does neither (#6643).
+// What leaves goes downhill from the column just
 // outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
 // columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
 // the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
@@ -323,6 +325,8 @@ public:
     int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
     int unsteadyBuilds() const { return nUnsteady; }    // built windows dropped: their river did not settle in time
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
+    int lastTicks3D() const { return settle3D; }        // of those, the ticks run with the 3D boxes
+    bool lastLate() const { return lateT; }              // the last swapped-in window went live out of its tick budget
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
@@ -409,6 +413,7 @@ private:
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
+        std::vector<uint8_t> outCross; // window * window: bit s set where the column's flow or cross leaves by side s
         std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
@@ -586,6 +591,7 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<uint8_t> outCross;               // window * window, with wall: bit s where the column leaves by side s
     std::vector<Exit> exits;                     // see Built
     // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
     int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
@@ -605,9 +611,6 @@ private:
     };
     static constexpr int64_t kSending = -1, kGivenUp = INT64_MAX;
     std::map<std::pair<int, int>, Shut> shutCols;
-    // (#6562) By region column (j, i), in the window: the um of its count that found no room anywhere (pourOff). settle() gives
-    // it back when there is some
-    std::map<std::pair<int, int>, int64_t> noRoom;
     int64_t ticked = 0; // ticks run, over every window (the window's own tickNo starts again after a move with no overlap)
     int nGivenUp = 0;
     bool deep = false;
@@ -622,7 +625,8 @@ private:
     std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
-    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
+    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0, settle3D = 0;
+    bool lateT = false;
     int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change
     double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;

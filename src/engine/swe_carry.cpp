@@ -20,6 +20,8 @@ int64_t Grid::carry(const Grid& o, int x0, int y0, const std::vector<uint8_t>& k
             h[k] = o.h[a];
             setCut(i, j, o.cut(i + x0, j + y0));
             fed[k] = o.fed[a];
+            if (h[k] > 0 && h[k] < kFilmDryUm) fed[k] |= kFilmPend;   // (#5348) do as copyFrom: a carried film column gets the mark, so the row flag follows the mark and survives a save
+            if (fed[k] & kFilmPend) filmRowPend[(size_t)j] = 1;       // a film that appeared in the source after its row's scan waits there, but is decided at this window's end in the carried grid, as on staging
         }
     // the grid is fresh: every tile is awake and every hash block dirty already
     auto xFace = [&](int i, int j, int oi) {

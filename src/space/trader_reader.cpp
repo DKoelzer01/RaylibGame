@@ -287,7 +287,9 @@ bool PriceAsk(const std::string& f) {
                     "whatre you charging", "youre charging", "you charging", "you asking", "price on", "price of",
                     "price for", "price per", "whats the price", "what is the price", "your price", "whats the damage",
                     "name your price", "name yer price", "name your coin", "whats it cost", "what does it cost",
-                    "what do you want for", "whats your offer", "what would it take", "worth to you", "what will you pay",
+                    "what do you want for", "what u charge", "what you charge", "what do you charge", "what u charging",
+                    "what you charging", "u charge", "you charge", "charge for", "what u want for", "what you want for",
+                    "what do u want for", "whats your offer", "what would it take", "worth to you", "what will you pay",
                     "what do you pay", "what you paying", "what are you paying", "how much you offering", "going for" });
 }
 
@@ -825,6 +827,25 @@ TEST(TraderReader, PilotLines3087) {
     EXPECT_EQ(r.count, 5);
     EXPECT_TRUE(r.wrongSide);   // the player sells salt, which Otto only sells: PlanTalk refuses
     EXPECT_FALSE(r.doubt);
+}
+
+TEST(TraderReader, PriceQuestionsNamingStockGoodsOffer) {
+    EXPECT_EQ(Read("what do you want for the rope"), "question rope 0 0 offer");
+    EXPECT_EQ(Read("how much for a loaf of bred"), "question bread 0 0 offer");
+    TraderRecord t = Otto();
+    t.stock.push_back({ "torch", 40, 12 });
+    const TraderReading r = Trader_ReadLine("what u charge for torches", t);
+    EXPECT_EQ(r.cls, TraderLineClass::Question);
+    EXPECT_TRUE(r.priceAsk);
+    EXPECT_EQ(r.good, "torch");
+    EXPECT_EQ(Trader_Decide(r, t, TradeRel_Outer()).step, TraderStep::OfferWait);
+    const TraderReading plain = Trader_ReadLine("do you have torches?", t);
+    EXPECT_FALSE(plain.priceAsk);
+    EXPECT_EQ(plain.cls, TraderLineClass::Offer);
+    EXPECT_EQ(Trader_Decide(plain, t, TradeRel_Outer()).step, TraderStep::OfferWait);
+    const TraderReading none = Trader_ReadLine("what do you want for a sword?", t);
+    EXPECT_TRUE(none.good.empty());
+    EXPECT_EQ(Trader_Decide(none, t, TradeRel_Outer()).step, TraderStep::Talk);
 }
 
 TEST(TraderReader, TalkAboutADealNeverMoves) {

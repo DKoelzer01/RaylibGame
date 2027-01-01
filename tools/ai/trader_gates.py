@@ -38,6 +38,35 @@ def words(s):
     return re.findall(r"[a-z0-9]+", s.lower())
 
 
+def good_base(word):
+    """The GOODS name of a lower-case word (plurals too; loaf and loaves are bread), or None."""
+    if word in ("loaf", "loaves"):
+        return "bread"
+    for g in GOODS:
+        if word in (g, g + "s", g + "es"):
+            return g
+    return None
+
+
+def goods_in(text):
+    return {good_base(w) for w in words(text)} - {None}
+
+
+def unallowed_goods(row):
+    """Goods an assembled row's reply names that its prompt does not show (#3087).
+
+    Allowed: a good in this turn's user block or in an earlier turn's user block held in history, player lines
+    included. The system prompt and earlier trader replies allow nothing.
+    """
+    say = " ".join(row["parsed"]["say"])
+    shown = [row["d"]] + [h["d"] for h in row.get("history") or []]
+    unallowed = goods_in(say) - goods_in(" ".join(shown))
+    unallowed.discard("hide")  # hide/hides as a verb, not the good
+    if "salt flats" in say.lower():
+        unallowed.discard("salt")  # the place phrase, not the good
+    return sorted(unallowed)
+
+
 def turn_parts(user):
     """(action, count, player line) of the game's user turn."""
     m = re.search(r"^decided: (\S+)$", user, re.M)
@@ -191,9 +220,24 @@ def reply_faults(user, mood, say):
 
 
 def prompt_differences(examples, prompts):
-    """Examples whose system or user turn is not, byte for byte, what the game's builder wrote for their id."""
-    return sum(1 for e in examples
-               if e.get("history") or prompts.get(e.get("id")) != (e.get("system"), e.get("d")))
+    """Examples whose system, user or history is not, byte for byte, what the game's builder wrote for their id.
+
+    Prompt values may be (system, user) or (system, user, history) tuples (len 2 means history []),
+    or dicts with system/user/history."""
+    n = 0
+    for e in examples:
+        p = prompts.get(e.get("id"))
+        if isinstance(p, dict):
+            expected = (p.get("system"), p.get("user"), p.get("history") or [])
+        elif isinstance(p, (tuple, list)) and len(p) == 3:
+            expected = (p[0], p[1], p[2])
+        elif isinstance(p, (tuple, list)) and len(p) == 2:
+            expected = (p[0], p[1], [])
+        else:
+            expected = None
+        if expected != (e.get("system"), e.get("d"), e.get("history") or []):
+            n += 1
+    return n
 
 
 def rule_breaks(examples):
@@ -416,7 +460,7 @@ def main(argv=None):
         sys.exit("empty train or val")
     sets = [gate_set(p) for p in a.gate_set]
     players, said = [s for p, _ in sets for s in p], [s for _, r in sets for s in r]
-    prompts = {r["id"]: (r["system"], r["user"]) for r in jsonl(a.prompts)}
+    prompts = {r["id"]: (r["system"], r["user"], r.get("history") or []) for r in jsonl(a.prompts)}
     rows, info = training_gates(train, val, players, said, prompts)
     print(f"train {len(train)}, val {len(val)}, gate set player lines {len(players)}, replies {len(said)}")
     for name, v, limit, ok in rows:

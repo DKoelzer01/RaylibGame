@@ -12,6 +12,7 @@
 #include "ores.h"
 #include "particles.h"
 #include "plots.h"
+#include "terrainarena.h" // (#5718) FarTexFactor
 #include "terrainmaterial.h"
 #include "gputimer.h"
 #include "gpucompute.h"
@@ -368,13 +369,10 @@ Scene::Scene(std::string name, bool isActive)
     if (SkyHalf_On()) skyHalfShader.reloadIfChanged(true);
     atmosphereDome = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
 
-    shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
-    shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     wideShadows = EnvFlagOr("RAYLIBGAME_WIDE_SHADOWS", true); // #3042: "0", "false" or "off" also turn it off
     if (const char* e = getenv("RAYLIBGAME_WIDE_EVERY")) wideEvery = std::max(1, atoi(e)); // (#1163) A/B: 4 was the old cadence
-    if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
-    terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
-    terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+    // (#5243) The shadow maps are made at the first draw (ensureShadowMaps), not here: a scene that
+    // is never drawn (the main menu) then holds no shadow maps at all.
 
     depth.reloadIfChanged(true);
     // First-load failure leaves depth.shader default (id 0, locs null): do not install it, or
@@ -418,6 +416,7 @@ void Scene::applyLightingShader() {
     locAmbient    = GetShaderLocation(s, "ambient");
     locShadowRes  = GetShaderLocation(s, "shadowMapResolution");
     locTexScale   = GetShaderLocation(s, "texScale");
+    locTexFarFactor = GetShaderLocation(s, "texFarFactor"); // (#5718)
     locPalette    = GetShaderLocation(s, "palette");
     locFogColor   = GetShaderLocation(s, "fogColor");
     locFogDensity = GetShaderLocation(s, "fogDensity");
@@ -605,9 +604,19 @@ static WaterLocs& WaterLocsFor(Shader& s) {
     return w;
 }
 
+void Scene::ensureShadowMaps() { // (#5243) once, at the first draw: the three 2048 depth maps and their terrain slots
+    if (shadowMapsMade) return;
+    shadowMapsMade = true;
+    shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
+    terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
+    terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+}
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;
     if (Headless()) { ++gHeadlessSkippedDraws; return; } // #311: no GPU work at all (the bench camera is set by the tests)
+    ensureShadowMaps(); // (#5243) first draw only; a never-drawn scene allocates nothing
     opaqueDrawn = 0; // (#4839) reset each frame
     PROFILE_FUNCTION();
     ++gUniformFrame; // (#4854) per-item uniform locations are fetched afresh each frame
@@ -919,6 +928,8 @@ void Scene::drawScene(int gamestate) {
         }
     }
     SetShaderValue(s, locTexScale, &texScale, SHADER_UNIFORM_FLOAT);
+    { const float farFactor = (float)FarTexFactor(texScale); // (#5718) whole repeats over the wrap period
+      SetShaderValue(s, locTexFarFactor, &farFactor, SHADER_UNIFORM_FLOAT); }
     SetShaderValue(s, locPalette, &materialPalette, SHADER_UNIFORM_INT);
     // Atmosphere: by day near a planet the air hazes distant terrain toward the horizon sky colour and
     // lights shadows a little (sky ambient); both fade with altitude and at night. Under the sea the

@@ -8,6 +8,7 @@
 #include "swe_div.h"
 
 #include "jobsystem.h"
+#include "profiler.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -569,8 +570,8 @@ void Cells::substep(int64_t dtUs) {
         if (on) proc.push_back(j);
     }
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
-    forRows([this](int j) { passHeads(j); });
-    forRows([this](int j) { passFaces(j); });
+    { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
+    { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
     serialExternalLimits();
     forRows([this](int j) { passImpulse(j); });
     forRows([this](int j) { passDonor(j); });
@@ -1059,6 +1060,9 @@ void Cells::passDonor(int j) {
         if (g == SIZE_MAX) {                                   // the external gives
             const External& e = exts[ports[pi].ext];
             if (e.give > e.avail) { T = (int32_t)DivI128((i128)T * e.avail, e.give); left = 0; }
+            m[a] = (int64_t)T * InSign(pt.dir) * pt.u;         // its velocity: the port's, along the axis
+            if (a < 2)                                        // (#6647) side ports only: the entering water also
+                m[1 - a] = (int64_t)T * e.vel[1 - a];         // takes the outside column's speed along the edge
             return;
         }
         int64_t want = fOut[g], have = f[g];
@@ -1428,8 +1432,12 @@ void Coupled::substepBox(int64_t dtUs) {
         // the 2D velocity coming at the box: on the column's far face (its face on the seam is the box's, not the grid's)
         const int64_t d = g.depthUm(i2, j2);
         auto vel = [&](int64_t q) { return d > g.config().wetEpsUm ? (int64_t)((i128)q * 1000000 / d) : 0; };
-        const int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
-        const int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        int64_t vx = i2 < ox ? vel(g.qxE9(i2, j2)) : i2 >= ox + c.nx() ? vel(g.qxE9(i2 + 1, j2)) : 0;
+        int64_t vy = j2 < oy ? vel(g.qyE9(i2, j2)) : j2 >= oy + c.ny() ? vel(g.qyE9(i2, j2 + 1)) : 0;
+        // (#6647) the speed along the edge too, from the column's two ordinary faces on that axis (a face that is
+        // 0 because another box stands there is not covered)
+        if (i2 < ox || i2 >= ox + c.nx()) vy = (vel(g.qyE9(i2, j2)) + vel(g.qyE9(i2, j2 + 1))) / 2;
+        if (j2 < oy || j2 >= oy + c.ny()) vx = (vel(g.qxE9(i2, j2)) + vel(g.qxE9(i2 + 1, j2))) / 2;
         c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
     c.substep(dtUs);
@@ -1558,6 +1566,29 @@ TEST(Swe3LakeAtRest, CavesBitExact) {
         std::printf("[ swe3 ] lake at rest, level %.2f m: %d capped cells held, hash %016llx\n", level * 1e-6, capped,
                     (unsigned long long)h0);
     }
+}
+
+// (#6640) Probe only: the five passes of one Cells::substep are separate profiler zones, and timing changes no water.
+TEST(Swe3LakeAtRest, PassZonesSplitTheSubstep) {
+    auto make = [&](bool timed) {
+        Cells c(C3(24, 20, 16));
+        CaveTerrain(c, 11, 1, 4, 15, 5);
+        c.fillToLevelUm(9500000);
+        Profiler_Enable(timed);
+        if (timed) Profiler_Reset();
+        for (int n = 0; n < 20; ++n) c.substep(10000);
+        // Zones sit in the ring until a frame drains them, and queries report -1 once off: drain first, stay on.
+        if (timed) PROFILE_FRAME(); else Profiler_Enable(false);
+        return c.stateHash();
+    };
+    const uint64_t plain = make(false), timed = make(true);
+    EXPECT_EQ(plain, timed);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passHeads"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passFaces"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passImpulse"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passLimit"), 0.0);
+    EXPECT_GE(Profiler_ZoneMeanMs("swe3d: passCells"), 0.0);
+    Profiler_Enable(false);
 }
 
 // The pop gate: a level that is not a multiple of the slot stiffness (capped cells get a rounded overfill), 2 s of

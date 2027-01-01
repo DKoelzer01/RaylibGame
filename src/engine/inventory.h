@@ -66,6 +66,10 @@ extern int (*gFoodShelfDays)(const std::string& id); // (#3802) shelf days of fo
 // consult it.
 extern double (*gSpoilRateScale)();
 
+struct InvSlot;
+// (#3802) Ages one tracked stack by dtTicks (scaled by the ward hook); true when it just turned into rot.
+bool SpoilStack(InvSlot& s, int64_t dtTicks);
+
 // (#3802) The freshness of `a` hundredths at `fa` ticks joined by `b` at `fb`, by amount. A tracked side wins over an
 // untracked (-1) one.
 int64_t MixFresh(int64_t a, int64_t fa, int64_t b, int64_t fb);
@@ -112,7 +116,7 @@ inline ItemGlow Item_Glow(const InvSlot& s) { return s.empty() ? ItemGlow{} : It
 
 // (#5637) The pickup filter: per material collect (no rule, the default), keep up to N, or leave. It applies to what
 // digging, drops and pickups would create (Inventory::pickUp), never to crafting, trading, machine takes or graves.
-// Not saved and not sent yet; a joined player's digging is not filtered yet.
+// Saved in the player record; a joined player's rules go to the host (MsgPickupRules), which applies them.
 struct PickupFilter {
     std::unordered_map<std::string, int> keepUpTo; // item -> the most to hold; 0 = leave; no entry = collect
     void collect(const std::string& id) { keepUpTo.erase(id); }
@@ -153,7 +157,9 @@ public:
     void noteObtained(const std::string& id, double amount, const std::string& data = std::string());
     // (#5637) Pickups go in through these: only what the filter allows. What it leaves is not created (a pile keeps it).
     PickupFilter pickup;
-    double wanted(const std::string& id, double amount) const { return pickup.allowed(id, this->amount(id) + countInstances(id), amount); }
+    const InvSlot* onHand = nullptr; // the stack on the window's cursor: it counts toward "keep up to N"; the game window sets it
+    double carried(const std::string& id) const { return this->amount(id) + countInstances(id) + (onHand && !onHand->empty() && onHand->id == id ? onHand->amount() : 0.0); }
+    double wanted(const std::string& id, double amount) const { return pickup.allowed(id, carried(id), amount); }
     void pickUp(const std::string& id, int count) { addAmount(id, wanted(id, count)); }
     double pickUpFractional(const std::string& id, float amount); // as addFractional; returns what the filter let through
     void cool(float dt);           // hot stacks cool to nothing over kCoolSeconds (#580)

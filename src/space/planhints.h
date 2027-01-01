@@ -4,7 +4,7 @@
 #include "llm/aivalidate_plan.h"
 struct SiteBrief;
 struct LlmRequest;
-// Plan-hints LLM call (#4124): building hints through Llm_Submit, the trader pattern (Trader_RequestTrade).
+// Plan-hints LLM call (#4124): building hints through Llm_Submit, the trader talk pattern.
 // Hints never carry culture, biome, builder, kind, position, orientation, seeds or terrain: PlanHints has no such fields.
 bool Plan_LlmEnabled();  // true when env flag RAYLIBGAME_PLAN_LLM is set (EnvFlagOr, default false)
 
