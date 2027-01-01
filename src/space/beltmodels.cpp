@@ -259,33 +259,9 @@ std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
         At(lo, v) = vlo; At(hi, v) = vhi;
         boxes.push_back({ lo, hi });
     };
-    for (size_t si = 0; si < segs.size(); ++si) { // 4 corner bars, spanning the segment's full [lo, hi] along its axis
-        const Seg& seg = segs[si];
+    for (const Seg& seg : segs) { // 4 corner bars, spanning the segment's full [lo, hi] along its axis
         int u, v; crossAxes(seg.axis, u, v);
-        float alo = get(seg.lo, seg.axis), ahi = get(seg.hi, seg.axis);
-        const CInt3 a = run.points[si], b = run.points[si + 1];
-        if (seg.axis == 1) { // (#5387) a vertical bar stops at a horizontal neighbour's corner point instead of running
-            // size/2 into its cross-section, where it would share face planes with that segment's bars.
-            if (si > 0 && segs[si - 1].axis != 1) { // start corner
-                const float c = (float)Get(a, 1);
-                if (Get(a, 1) < Get(b, 1)) alo = std::max(alo, c); else ahi = std::min(ahi, c);
-            }
-            if (si + 1 < segs.size() && segs[si + 1].axis != 1) { // end corner
-                const float c = (float)Get(b, 1);
-                if (Get(b, 1) < Get(a, 1)) alo = std::max(alo, c); else ahi = std::min(ahi, c);
-            }
-        } else { // A horizontal bar stops at a vertical neighbour's cross-section face: its corner bars would
-            // otherwise run through the joint cube and overlap the vertical bars' corner posts there.
-            const float half = (float)run.size / 2.0f; // slots
-            if (si > 0 && segs[si - 1].axis == 1) { // start corner
-                if (Get(a, seg.axis) < Get(b, seg.axis)) alo = std::max(alo, (float)Get(a, seg.axis) + half);
-                else ahi = std::min(ahi, (float)Get(a, seg.axis) - half);
-            }
-            if (si + 1 < segs.size() && segs[si + 1].axis == 1) { // end corner
-                if (Get(b, seg.axis) > Get(a, seg.axis)) ahi = std::min(ahi, (float)Get(b, seg.axis) - half);
-                else alo = std::max(alo, (float)Get(b, seg.axis) + half);
-            }
-        }
+        const float alo = get(seg.lo, seg.axis), ahi = get(seg.hi, seg.axis);
         for (int su = 0; su < 2; ++su) for (int sv = 0; sv < 2; ++sv) {
             const float ulo = su ? get(seg.hi, u) - t : get(seg.lo, u), uhi = su ? get(seg.hi, u) : get(seg.lo, u) + t;
             const float vlo = sv ? get(seg.hi, v) - t : get(seg.lo, v), vhi = sv ? get(seg.hi, v) : get(seg.lo, v) + t;
@@ -615,34 +591,6 @@ TEST(BeltModels, TubeFrameBoxesCornerRingDoesNotCrossOpening) {
     EXPECT_FALSE(anyContains(boxes, 8.0f, 7.1f, 0.0f));
     EXPECT_TRUE(anyContains(boxes, 8.0f, 8.9f, 0.0f));
 }
-TEST(BeltModels, TubeFrameBoxesLiftCornerBarsDoNotOverlap) {
-    ConduitRun run;
-    run.kind = ConduitKind::Tube;
-    run.size = 2; // slots: t = 0.2
-    auto check = [&](std::vector<CInt3> points, bool up) {
-        run.points = points;
-        std::vector<TubeFrameBox> boxes = TubeFrameBoxes(run);
-        std::vector<TubeFrameBox> bars; // a bar's extent along its axis is the segment length (>= 7), a ring's is t
-        for (const TubeFrameBox& b : boxes)
-            if (std::max({ b.hi.x - b.lo.x, b.hi.y - b.lo.y, b.hi.z - b.lo.z }) >= 7.0f) bars.push_back(b);
-        ASSERT_EQ(bars.size(), 8u); // 4 per segment
-        for (size_t i = 0; i < bars.size(); ++i)
-            for (size_t j = i + 1; j < bars.size(); ++j) {
-                const TubeFrameBox& a = bars[i], b = bars[j];
-                EXPECT_FALSE(std::min(a.hi.x, b.hi.x) - std::max(a.lo.x, b.lo.x) > 1e-4f &&
-                             std::min(a.hi.y, b.hi.y) - std::max(a.lo.y, b.lo.y) > 1e-4f &&
-                             std::min(a.hi.z, b.hi.z) - std::max(a.lo.z, b.lo.z) > 1e-4f)
-                    << "bars overlap in volume: " << i << " and " << j;
-            }
-        bool clipped = false;
-        for (const TubeFrameBox& b : bars)
-            if (up ? (std::abs(b.lo.y) < 1e-4f && b.hi.y > 7.9f) : (std::abs(b.hi.y - 8.0f) < 1e-4f && b.lo.y < 0.1f)) clipped = true;
-        EXPECT_TRUE(clipped) << "vertical bar clipped to the corner point";
-    };
-    check({ { 0, 0, 0 }, { 8, 0, 0 }, { 8, 8, 0 } }, true);  // lift up
-    check({ { 0, 8, 0 }, { 8, 8, 0 }, { 8, 0, 0 } }, false); // lift down
-}
-
 TEST(BeltModels, TubeGeometryCachedUntilRunChanges) {
     ConduitRun run;
     run.kind = ConduitKind::Tube;
