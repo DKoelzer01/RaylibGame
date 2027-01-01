@@ -161,11 +161,13 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
 
     std::ifstream recipes(recipesPath);
     if (!recipes) { LOG_ERROR("Items", "Cannot open %s\n", recipesPath); return false; }
+    int lineNo = 0;
     while (std::getline(recipes, line)) {
+        ++lineNo;
         line = Trim(line);
         if (line.empty() || line[0] == '#') continue;
         const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
+        if (eq == std::string::npos) { LOG_WARN("Items", "%s:%d: recipe line without '=' dropped: '%s'\n", recipesPath, lineNo, line.c_str()); rejectedList.push_back(line); continue; }
         Recipe r;
         std::istringstream out(line.substr(0, eq));
         out >> r.output >> r.outputCount >> r.variant; // (#1614) "lv_motor 1 blueprint_lv_motor = ...": a cheaper variant, known with its blueprint
@@ -178,7 +180,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
         bool valid = find(r.output) != nullptr && !r.inputs.empty();
         for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
         if (valid) recipeList.push_back(r);
-        else { LOG_WARN("Items", "recipes: unknown item in '%s'\n", line.c_str()); rejectedList.push_back(line); }
+        else { LOG_WARN("Items", "%s:%d: recipe dropped, unknown item in '%s'\n", recipesPath, lineNo, line.c_str()); rejectedList.push_back(line); }
     }
     // (#1614) The form table's hand recipes (forms.txt): every metal's plates, rods, wire, gears, screws and springs by hand,
     // where recipes.txt has no recipe for that output
@@ -192,6 +194,7 @@ bool ItemDB::load(const char* itemsPath, const char* recipesPath) {
             bool valid = true;
             for (auto& in : r.inputs) valid = valid && find(in.first) != nullptr;
             if (valid) { recipeList.push_back(r); made.insert(r.output); }
+            else LOG_WARN("Items", "forms.txt:%d: hand form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str());
         }
     }
     // Placeable parts (machines, conveyors, cables, rocket parts) are blocks: stacks of 256. Not the parts only the world
@@ -1238,6 +1241,30 @@ TEST(ItemDBPartCost, DecorPiecesStayResource) {
         ASSERT_NE(db.find(item), nullptr);
         EXPECT_EQ(db.find(item)->kind, ItemKind::Resource) << "stone_brick must stay a Resource (#3727)";
     }
+}
+
+TEST(ItemDBData, RecipeLineWithoutEqualsIsRejected) {
+    { std::ofstream f("recipe_no_equals_items.txt"); f << "stone | Stone | resource | 1,2,3 | rock\n"; }
+    { std::ofstream f("recipe_no_equals_recipes.txt"); f << "stone 1 = stone 1\nbroken_line_without_equals\n"; }
+    ItemDB db;
+    ASSERT_TRUE(db.load("recipe_no_equals_items.txt", "recipe_no_equals_recipes.txt"));
+    ASSERT_EQ(db.recipes().size(), 1u) << "the good recipe still loads";
+    ASSERT_EQ(db.rejected().size(), 1u) << "the no-'=' line is reported, not silently dropped";
+    EXPECT_EQ(db.rejected()[0], "broken_line_without_equals");
+}
+
+TEST(ItemDBData, ShippedRecipeLinesHaveEquals) {
+    std::ifstream f("resources/data/recipes.txt");
+    ASSERT_TRUE(f.is_open());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        EXPECT_NE(line.find('='), std::string::npos) << "dropped recipe line: " << line;
+    }
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    EXPECT_TRUE(db.rejected().empty()) << "shipped recipes.txt drops nothing";
 }
 
 TEST(ItemDBData, NoItemIdIsDefinedTwice) { // (#5354) two `piston` lines: the later one silently replaced the first
