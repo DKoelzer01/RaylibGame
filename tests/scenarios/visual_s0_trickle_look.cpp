@@ -1,0 +1,126 @@
+// visual/s0-trickle-look: a narrow, shallow channel over a ledge, so the lip flow falls into the
+// trickle range and the trickle face is pictured near and from 50 m. Picture only, no assertions.
+#include "scenario.h"
+#include "s0world.h"
+#include "voxel.h"
+#include "waterfalls.h"
+#include "worldtypes.h"
+#include <raymath.h>
+#include <cmath>
+#include <memory>
+#include <string>
+
+namespace {
+
+constexpr int kRegion = 1024, kMid = kRegion / 2;
+constexpr int kFallX = 40; // the ledge, m east of the start
+
+struct TrickleChannel : s0sites::ColumnSource {
+    void chunk(int cx, int cy, s0sites::Column* out) const override {
+        for (int j = 0; j < s0sites::kChunk; ++j)
+            for (int i = 0; i < s0sites::kChunk; ++i) {
+                const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
+                const bool wet = y >= -2 && y < 2, upper = x < kFallX; // 4 m wide channel
+                s0sites::Column c;
+                c.bedUm = !wet ? 13000000 : upper ? 9000000 : 5000000; // 4 m ledge to the pool
+                c.depthUm = !wet ? 0 : upper ? 200000 : 500000;         // 0.2 m over the ledge
+                out[j * s0sites::kChunk + i] = c;
+            }
+    }
+};
+
+struct State {
+    s0world::Anchor anchor;
+    bool haveAnchor = false;
+} S;
+
+static float lastQ = -1; // largest trickle q seen, m^2/s; -1 until one is seen
+
+void SetSource() {
+    s0world::SetMaker([](const Planetoid& body, const s0world::Anchor& a) -> s0world::Job {
+        const auto pf = std::dynamic_pointer_cast<const PlanetField>(body.field);
+        const float floor = a.radius + pf->elevation(a.up) - 5.0f;
+        if (!S.haveAnchor) S.anchor = a;
+        S.haveAnchor = true;
+        return [floor](s0world::Region& r, std::string&) {
+            r.source = std::make_shared<TrickleChannel>();
+            r.cfg.regionNx = r.cfg.regionNy = kRegion;
+            r.cfg.layers = 16;
+            r.floorRadius = floor;
+            return true;
+        };
+    });
+}
+
+// body-local, x m east and y m north of the first anchor, z m over the real ground there
+Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
+    const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(S.anchor.up, S.anchor.radius),
+                                                  Vector3Add(Vector3Scale(S.anchor.east, x), Vector3Scale(S.anchor.north, y))));
+    return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
+}
+
+void AtStart(ScenarioCtx& c) {
+    if (S.haveAnchor) {
+        c.camera(OnGround(c, -14.0f, -10.0f, 14.0f), OnGround(c, 4.0f, 0.0f, 0.0f), S.anchor.up);
+        return;
+    }
+    const Vector3 d = c.spawnDirLocal();
+    const Vector3 up = Vector3Normalize(Vector3CrossProduct(d, { 0.0f, 0.0f, 1.0f }));
+    const float ground = c.field->radius + c.field->elevation(d);
+    c.camera(Vector3Scale(d, ground + 20.0f), Vector3Scale(d, ground), up);
+}
+
+} // namespace
+
+SCENARIO("visual/s0-trickle-look") {
+    s.tags = { "visual", "water" };
+    s.world = ScenarioWorld::Planet;
+    s.needsRender = true;
+    s.timeout = 900.0;
+    s.args = { "--day" };
+    s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_FALL_TRIAL", "1" } };
+    s.step("to the ledge", 60.0, [](ScenarioCtx& c) {
+        S = State{};
+        lastQ = -1;
+        AtStart(c);
+        if (c.t < 3.0) return false;
+        SetSource();
+        return true;
+    });
+    s.step("the trickle runs", 600.0, [](ScenarioCtx& c) {
+        static bool reported = false;
+        static float reportedT = 0.0f;
+        c.camera(OnGround(c, kFallX + 10.0f, -6.0f, 5.0f), OnGround(c, kFallX - 2.0f, 0.0f, 0.0f), S.anchor.up);
+        if (reported) {
+            if (c.t - reportedT < 2.0f || Waterfalls_WindowSheets() <= 0) return false;
+            c.shot("1_trickle_near", 100.0);
+            return true;
+        }
+        const s0world::World* w = s0world::Active();
+        if (w && w->view().now && w->view().now->tick >= 40) {
+            float q = -1.0f;
+            for (const s0snap::Drop& d : w->view().now->trickle)
+                if (d.q > 0.0f && d.q < 0.05f && d.q > q) q = d.q;
+            if (q >= 0.0f) {
+                lastQ = q;
+                c.metric("trickle face flow (m^2/s)", (double)q);
+                c.note(TextFormat("trickle face flow %.4f m^2/s (under the 0.05 m^2/s trickle limit)", q));
+                reported = true;
+                reportedT = c.t;
+                return false;
+            }
+        }
+        if (c.t > 300.0f) {
+            c.shot("1_trickle_near", 100.0);
+            return true;
+        }
+        return false;
+    });
+    s.step("from 50 m", 60.0, [](ScenarioCtx& c) {
+        c.camera(OnGround(c, kFallX + 50.0f, -10.0f, 8.0f), OnGround(c, kFallX, 0.0f, 0.0f), S.anchor.up);
+        if (c.t < 2.0f) return false;
+        if (lastQ >= 0.0f) c.metric("trickle face flow (m^2/s)", (double)lastQ);
+        c.shot("2_trickle_50m", 100.0);
+        return true;
+    });
+}
