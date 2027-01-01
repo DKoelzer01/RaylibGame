@@ -1099,6 +1099,10 @@ void Scene::drawScene(int gamestate) {
         static const bool skyAfterOpaque = EnvFlag("RAYLIBGAME_SKY_AFTER_OPAQUE");
         const bool skyLate = skyAfterOpaque && revZ && drawSkybox;
         auto drawDome = [&]() {
+            // First-load failure leaves atmosphereShader default (id 0, locs null): the body
+            // below writes as.locs[...] and would segfault. Skip the whole dome: no sky is drawn
+            // until a reload succeeds. (#6178)
+            if (atmosphereShader.shader.id == 0) return;
             // The sky (and the sun disc, also in space) blended over the stars.
             {   // (#4854) the dome's uniform block, timed on its own; the draw below stays outside the zone
                 PROFILE_SCOPE("sky dome uniforms");
@@ -1286,13 +1290,17 @@ void Scene::drawScene(int gamestate) {
                 SetShaderValue(*s, L.time, &now, SHADER_UNIFORM_FLOAT);
             }
             ctx.waterSurfaceShader = waterSurface.shader.id ? &waterSurface.shader : nullptr;
-            waterMaterial.shader = ws;
-            ctx.waterMaterial = &waterMaterial;
-            const WaterLocs& Lw = WaterLocsFor(ws);
-            ctx.waterTexOriginLoc = Lw.texOrigin;
-            ctx.waterClipLoc = Lw.clipMax;
-            ctx.waterOccluderLoc = Lw.sunOccluder;
-            ctx.waterHandLoc = Lw.hfMode;
+            // First-load failure leaves ws default (id 0, locs null): installing it would let
+            // ChunkBatch read null locs. Leave ctx.waterMaterial null so drawTransparent skips. (#6178)
+            if (ws.id != 0) {
+                waterMaterial.shader = ws;
+                ctx.waterMaterial = &waterMaterial;
+                const WaterLocs& Lw = WaterLocsFor(ws);
+                ctx.waterTexOriginLoc = Lw.texOrigin;
+                ctx.waterClipLoc = Lw.clipMax;
+                ctx.waterOccluderLoc = Lw.sunOccluder;
+                ctx.waterHandLoc = Lw.hfMode;
+            }
         };
         prepareWater();
         static const bool ssrAllowed = EnvFlagOr("RAYLIBGAME_WATER_SSR", true); // #3042
