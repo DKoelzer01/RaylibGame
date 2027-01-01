@@ -1,5 +1,6 @@
 #include "wardfx.h"
 
+#include "animclock.h"
 #include "scene.h"
 #include "spellicons.h"
 #include "worldtypes.h"
@@ -22,7 +23,7 @@ namespace {
     std::vector<Rune> runes;
     std::unordered_map<uint32_t, std::vector<Hit>> hits;      // dome id -> live ripples (oldest first)
     std::unordered_map<uint32_t, float> pulses;               // rune id -> seconds since its trigger
-    float fxClock = 0.0f;                                       // game seconds, for the runes' breath and the shimmer
+    double fxClock = 0.0;                                     // game seconds, for the runes' breath and the shimmer
     int domesDrawn = 0, runesDrawn = 0;
 
     HotShader shader{ "resources/ward.vs", "resources/ward.fs" };
@@ -54,7 +55,8 @@ namespace {
     void DrawDomes(Scene& world) {
         if (domes.empty() || !EnsureGpu()) return;
         SetShaderValue(shader.shader, locView, &world.camera.position, SHADER_UNIFORM_VEC3);
-        SetShaderValue(shader.shader, locTime, &fxClock, SHADER_UNIFORM_FLOAT);
+        const float now = WrappedClock(fxClock, kWardClockPeriod);
+        SetShaderValue(shader.shader, locTime, &now, SHADER_UNIFORM_FLOAT);
         rlDrawRenderBatchActive();
         rlDisableDepthMask();          // translucent: tested against the ground, writes no depth
         rlDisableBackfaceCulling();    // the far side shows through the near one (a bubble, not a ball)
@@ -110,7 +112,7 @@ namespace {
             const Vector3 centre = Vector3Transform({ 0, 0, 0 }, model);
             if (!world.inView(centre, r.size)) continue;
             const auto p = pulses.find(r.id);
-            const float glow = WardFx_RuneGlow(fxClock, p == pulses.end() ? -1.0f : p->second);
+            const float glow = WardFx_RuneGlow(WrappedClock(fxClock, 3.0), p == pulses.end() ? -1.0f : p->second);
             const Vector3 n = Vector3Normalize(r.normal);
             const Vector3 ref = fabsf(n.y) < 0.9f ? Vector3{ 0, 1, 0 } : Vector3{ 1, 0, 0 };
             const Vector3 ax = Vector3Scale(Vector3Normalize(Vector3CrossProduct(n, ref)), 0.5f * r.size);
@@ -172,7 +174,7 @@ float WardFx_RuneGlow(float t, float sinceTrigger) {
 }
 
 void WardFx_Update(float dt) {
-    fxClock = fmodf(fxClock + dt, 3600.0f);
+    fxClock += dt; // (#4843) wrapped where it is read: the dome and the runes have no common period
     for (auto it = hits.begin(); it != hits.end();) {
         for (Hit& h : it->second) h.age += dt;
         auto& v = it->second;
@@ -224,5 +226,15 @@ TEST(WardFx, RunesBreatheAndFlashOnTrigger) {
     EXPECT_LT(hi, 1.0f) << "an idle rune is dimmer than a triggered one";
     EXPECT_GT(WardFx_RuneGlow(0.0f, 0.0f), 1.5f) << "a trigger flashes";
     EXPECT_FLOAT_EQ(WardFx_RuneGlow(0.0f, kRunePulseS), WardFx_RuneGlow(0.0f, -1.0f)) << "and the flash ends";
+}
+TEST(AnimClock, EveryWrapPeriodHoldsWholeCyclesOfItsRates) { // (#4843)
+    const auto whole = [](double cycles) { return std::abs(cycles - std::round(cycles)) < 1e-9; };
+    const double tau = 4.0 * std::acos(0.0); // raylib's PI is a float: too coarse here
+    // trees.vs, grass.vs, lighting.fs's lava, ambience.cpp's flicker (rad/s)
+    for (double r : { 0.7, 0.9, 1.2, 1.3, 2.0, 4.0, 11.0, 13.0, 27.3, 31.0 }) EXPECT_TRUE(whole(r * kSinClockPeriod / tau)) << r;
+    EXPECT_TRUE(whole(0.05 * kWardClockPeriod / tau)) << "ward.fs";
+    // waterfall.fs: cells scrolled per wrap, in repeats of the 32-cell lattice
+    for (double r : { 0.5, 0.7, 1.3 }) EXPECT_TRUE(whole(r * kWaterfallClockPeriod / 32.0)) << r;
+    for (double r : { 2.0, 3.0, 9.0 }) EXPECT_TRUE(whole(r / 255.0 * kWaterfallClockPeriod / 32.0)) << r;
 }
 #endif

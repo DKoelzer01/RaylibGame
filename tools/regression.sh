@@ -50,13 +50,13 @@ fi
 cd "$dir"
 A="--bodies resources/data/bodies_asteroids.txt"
 log="$(mktemp)"
-run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" | tee -a "$log"; echo "--- $(( $(date +%s) - t0 )) s"; }
+run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; local out rc; out="$(mktemp)"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" > "$out"; rc=${PIPESTATUS[0]}; [ -s "$out" ] && tee -a "$log" < "$out"; if [ "$rc" -eq 124 ] || [ "$rc" -ge 128 ]; then echo "bench: $* -> FAIL (exit $rc)" | tee -a "$log"; elif ! grep -qE 'PASS|FAIL|SKIP' "$out"; then local a; for a in "$@"; do case "$a" in --test-*) echo "bench: $* -> FAIL (no verdict)" | tee -a "$log"; break ;; esac; done; fi; rm -f "$out"; echo "--- $(( $(date +%s) - t0 )) s"; }
 # want TAG: does this run include tests tagged TAG? (with --list: print the line instead, the caller skips the test)
 # (#2694) Shards by cost: the tests of the run are listed (--list, one shard), each costs its seconds from
 # tools/regression_costs.txt (90 s when unlisted), longest first goes to the lightest shard. Without the file, or listing
 # nothing: every Nth test, as before (the slow ones landed in one shard: 67-78 min against a 35-40 min design).
 assign=()
-if [ "$shard_n" -gt 1 ] && [ -z "$list" ] && [ -f "$here/tools/regression_costs.txt" ]; then
+if [ "$shard_n" -gt 1 ] && [ -f "$here/tools/regression_costs.txt" ]; then # (--list too: it prints what the shard runs)
     assign=($(bash "$here/tools/regression.sh" "$set_name" ${only:+--only "$only"} --list 2> /dev/null | tr -d '\r' | awk -v n="$shard_n" -v costs="$here/tools/regression_costs.txt" '
         BEGIN { while ((getline l < costs) > 0) { p = index(l, " | "); if (l ~ /^#/ || p == 0) continue; k[++nk] = substr(l, 1, p - 1); v[nk] = substr(l, p + 3) + 0 } }
         { c = 90; best = 0; for (j = 1; j <= nk; ++j) if (index($0, k[j]) && length(k[j]) > best) { best = length(k[j]); c = v[j] }
@@ -257,6 +257,11 @@ multiplayer() {
     if netscript headless tools/test_server_admin.sh; then
         echo "=== tools/test_server_admin.sh" | tee -a "$log"
         EXE="$gexe" bash "$here/tools/test_server_admin.sh" 2>&1 | grep "=== test_server_admin" | sed 's/=== test_server_admin: \([A-Z]*\).*/bench: server admin end to end (#345): -> \1/' | tee -a "$log"
+    fi
+    # A join before a dedicated server's warm-up ends (#2824): "server is starting", a retry, then joined.
+    if netscript headless tools/test_server_starting.sh; then
+        echo "=== tools/test_server_starting.sh" | tee -a "$log"
+        EXE="$gexe" bash "$here/tools/test_server_starting.sh" 2>&1 | grep "=== test_server_starting" | sed 's/=== test_server_starting: \([A-Z]*\).*/bench: join during the server warm-up (#2824): -> \1/' | tee -a "$log"
     fi
     # --join end to end: a host and two clients as separate processes (#341 core); only with a GNS build.
     if netscript headless tools/test_join.sh; then

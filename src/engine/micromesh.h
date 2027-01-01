@@ -3,6 +3,7 @@
 #include "microcell.h"
 #include "plots.h"
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 struct MicroMask;
 // Faces: 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z.
@@ -18,6 +19,7 @@ struct MicroSectionInput {
     std::unordered_map<Int3, MicroCell> cells; // copies: the section's micro cells and the ring of cells around it
     std::unordered_map<Int3, MicroMask> masks; // part shape raster of cells holding a part (same range)
     std::unordered_map<Int3, float> sky; // per micro cell sky exposure 0..1; missing = 1
+    std::unordered_set<Int3> sunShut; // (#4881) cells Minimal gives no direct sun: y carries +2
     std::vector<Color> matColor; // by material id; alpha = pattern id
     bool far = false; // far LOD: downsample cells by 4x4x4-bit blocks before meshing
 };

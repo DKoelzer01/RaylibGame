@@ -43,6 +43,8 @@ struct DamageEvent {
     bool fromBehind = false;      // landed on the target's back (a slash bleeds)
     bool fromFront = false;       // (#1227) came at the target's face (a front shield can take it)
     bool crit = false; // (#3356) rolled a critical hit: amount and extraAmount are already multiplied
+    bool creatureStrike = false; // (#3685) a creature's melee strike: held for a remote's parry, its leech and bite memory run when it resolves
+    uint8_t shot = 0; // (#3907) a creature's shot: 1 stone, 2 spear, 3 dart (ProjKind + 1); 0 not a shot. Only names the caption.
 };
 
 struct DamageResult {
@@ -77,12 +79,24 @@ void Combat_ApplyArmourPerks(SurvivalState& sv, const SkillState& skills);
 void Combat_BlockStepFor(SurvivalState& sv, const SkillState& skills, const std::string& offHandId, bool rmbBlocks, bool rmbDown, float dt, bool announceParry);
 void Combat_MoveStepFor(SurvivalState& sv, Player& p, const SkillState& skills, const std::string& offHandId, float dt, const PlayerInput& in);
 bool Combat_IsShield(const std::string& id);
-// (#3685) parryWiden: seconds added to the parry window for a defender's latency (Combat_ParryWidenSec); 0 for the local player.
-DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double parryWiden = 0.0); // (#337) any player's state (a server's remote players)
-// (#3685) Latency-fair parries (ruling 2026-12-11: the defender wins): the parry window widens by the one-way latency,
-// half the round-trip ping (ms), capped at kParryLatencyWidenCapSec. A GUESS for the cap. Unknown ping (< 0) widens nothing.
-constexpr float kParryLatencyWidenCapSec = 0.15f;
-float Combat_ParryWidenSec(int pingMs);
+// (#3685) The defence a player had up as a held hit struck. A dodge or a block then still counts when the hit is judged
+// (Planner's decision 2026-12-31, board 16480).
+struct StrikeDefence {
+    bool dodging = false;    // a dodge's invulnerability was running
+    bool guarding = false;   // blocking and facing the source, both at that moment
+    float shieldStops = 0.0f; // that block's share
+};
+StrikeDefence Combat_DefenceNow(const SurvivalState& survival, const Player& player, const DamageEvent& e);
+// (#3685) seenAt: the sim time the parry is judged at, for a hit a server held until its defender saw it; < 0: now.
+// atStrike: that held hit's defence at the strike (nullptr: not held); then the order is parry, dodge, block.
+DamageResult Combat_DamageFor(SurvivalState& survival, Player& player, const DamageEvent& e, const SkillState* skills = nullptr, double seenAt = -1.0, const StrikeDefence* atStrike = nullptr); // (#337) any player's state (a server's remote players)
+// (#1776) A parry: the window opened at pressAt overlaps the attack's live span [strikeAt - hitWindow, strikeAt].
+bool Combat_ParryOverlaps(double pressAt, double window, double strikeAt, double hitWindow);
+// (#3685) Latency-fair parries (ruling 2026-12-11: the defender wins, capped): a server holds a remote player's parryable
+// hit this long, its round-trip ping (ms) capped at kParryLatencyCapSec (a GUESS), and judges it then: the defender saw
+// the strike half a round trip late and its press takes another half to arrive. Unknown ping (< 0): no hold.
+constexpr float kParryLatencyCapSec = 0.15f;
+float Combat_ParryHoldSec(int pingMs);
 // (#3433) The defence XP one hit pays, in order: "parry" or "block", and "armour_hit_" + the load class ("light", "medium" or
 // "heavy") for a blow the armour stopped; n = Skills_CombatXpScale(Skills_DamageTier(e.amount), 0) for each.
 std::vector<SkillXpEvent> Combat_DefendEvents(const SurvivalState& sv, const DamageEvent& e, const DamageResult& r);
@@ -120,6 +134,7 @@ void Combat_DrawGraves(Scene& world);
 void Combat_Reset();                          // a new world: no graves
 void Combat_Save(FILE* f);
 bool Combat_LoadLine(const char* tok, FILE* f);
+void Combat_LoadDone(int64_t savedAt);       // (#3553) shift owned graves' decay clocks by the time since savedAt (0: unknown, none)
 
 // ---- Graves in multiplayer (#804; the user's rules, 2026-11-18 on #337) ----
 // death_drops (a server setting, --death-drops): by the world's difficulty (single player's rules, #165), keep everything,
@@ -144,6 +159,8 @@ bool Combat_SameTeam(const std::string& a, const std::string& b);
 // Decay (server): the names online now keep their team's graves fresh; a grave whose owner's team has been away 14 days is
 // removed with what it holds. Returns the graves removed.
 int Combat_UpdateGraveOwners(const std::vector<std::string>& online, int64_t now);
+// (#3802) Authority only, in sim ticks: food on the ground (dropped piles) ages and rots; graves stay frozen.
+void Combat_SpoilPiles(int64_t dtTicks);
 // Replication (#804, NetMsg 31): the graves (not dropped piles) as the server lists them, and a client's mirror of them
 // (drawn; its own and its team's get a compass waypoint and a toast when new). Version: bumps on every change.
 struct GraveInfo { uint32_t id = 0; std::string body; DVec3 local{}; std::string owner, name; uint8_t style = 0; int64_t diedAt = 0;

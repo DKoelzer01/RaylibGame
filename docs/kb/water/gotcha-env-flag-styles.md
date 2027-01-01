@@ -1,28 +1,32 @@
 ---
 id: water.gotcha-env-flag-styles
-title: Water env switches parse their value four different ways
+title: Water env switches parse their value in several different ways
 kind: gotcha
 area: water
 topics: [env, switches, ab-testing]
-sources: [src/engine/envflag.h, src/engine/frames.cpp:Frames_On, src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:ShutOn, "#751", "CLAUDE.md Build and run", "src/engine/fluidkernel.cpp:Pass::colPair"]
+sources: [src/engine/envflag.h, src/engine/frames.cpp:Frames_On, src/engine/fluidkernel.h:FluidKernel::Params, src/engine/fluid.cpp:ShutOn, "#751", "CLAUDE.md Build and run", src/space/scenario.cpp:SetEnv]
 paths: [src/engine/envflag.h, src/engine/fluid.cpp, src/engine/fluidkernel.h, src/engine/frames.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-13 75a02bd6 kb-cards-water-batch2-3893c
+verified: 2026-12-22 dd25b264 kbpilot-w1
 status: draft
 ---
 Symptom: an A/B run silently runs the default path. #751 (env switches test only presence): `FLUID_CPU=0` selected the
 CPU kernel and sent two investigations the wrong way.
 
-Four styles are in use; read the line before you set a value:
-- `EnvFlag("X")`: off when unset, "", "0", "false", "off" (e.g. `FLUID_CPU`, `RAYLIBGAME_FLUID_LOCKSTEP`).
+Several styles are in use; read the line before you set a value:
+- `EnvFlag("X")`: off when unset, "", "0", "false", "off" (e.g. `RAYLIBGAME_CPU_LOD`, `RAYLIBGAME_FLUID_LOCKSTEP`).
 - `EnvFlagOr("X", true)`: on unless set to an off value (`FLUID_COLUMNS`, `RAYLIBGAME_FLUID_PRESSURE`).
 - `!(getenv("X") && getenv("X")[0] == '0')`: on unless the value starts with `0`; "off" does **not** turn it off
   (`RAYLIBGAME_WATER_SHUT`, most `RAYLIBGAME_RIVER_*`, `RAYLIBGAME_FRAMES` since F8a #2114).
 - `e && e[0] == '1'`: on only when the value starts with `1`; "true" does **not** turn it on (`RAYLIBGAME_AUDIO_V2`, audio.cpp:Audio_V2).
+- `getenv(...) && atoi(...) == 0` turns it off (`RAYLIBGAME_FLUID_LEVEL`, `RAYLIBGAME_FLUID_GROUPS`): "off" or an empty value also turns it off.
 
-Also: some names have no `RAYLIBGAME_` prefix (`FLUID_CPU`, `FLUID_COLUMNS`, `FLUID_NOADVECT`); a typo runs the default
+Also: some names have no `RAYLIBGAME_` prefix (`FLUID_COLUMNS`, `FLUID_NOADVECT`; `FLUID_CPU` is gone with the GPU sim, #4907); a typo runs the default
 with no warning; most are read once at first use, so a later change does
-nothing. In a scenario set them in `s.env`.
+nothing. A scenario's `s.env` is applied after static init: a switch read at file scope (`FLUID_ADVECT_Q`,
+`RAYLIBGAME_CPU_LOD`, `RAYLIBGAME_CPU_FAR`, `RAYLIBGAME_CPU_SLOTS`)
+ignores it; set those in the process environment. `FLUID_COL_QUARTER` is read once at file scope, so a scenario's env
+is ignored.
 
-A function-local `static const bool x = EnvFlag("X")` inside a per-cell function still runs the thread-safe-initialisation guard check on every call - the static caches the value, not the check. `Pass::colPair` (fluidkernel.cpp) reads FLUID_ADVECT_Q and FLUID_COL_QUARTER that way. Hoist such reads to file scope so they happen once at load; precedent: the file-scope `static const bool columns = EnvFlagOr("FLUID_COLUMNS", true)` (fluid.cpp). EnvFlag is inline in envflag.h, visible wherever fluidkernel.h is included.
+Do not move a read to file scope if a scenario must be able to set it: a function-local `static` reads it on first use.

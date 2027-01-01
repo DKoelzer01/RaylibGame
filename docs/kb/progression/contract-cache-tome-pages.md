@@ -1,6 +1,6 @@
 ---
 id: progression.contract-cache-tome-pages
-title: caches.txt tome-page draws: eligibility, weights, first_sight excluded
+title: "caches.txt tome-page draws: eligibility, weights, first_sight excluded"
 kind: contract
 area: progression
 topics: [caches, tome, magic]
@@ -8,7 +8,7 @@ sources: [resources/data/caches.txt, resources/data/loot.txt, src/space/magicdis
 paths: [resources/data/caches.txt, resources/data/loot.txt, src/space/magicdiscovery.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-12 ddcb6fa9 kb-review-6
+verified: 2026-12-22 37dbf6d2b coordinator-15-kbp1
 status: draft
 ---
 `resources/data/caches.txt`: a ruin cache draws tome pages with weight `page 6` (cache small), `page 8` (vault), `page 10`

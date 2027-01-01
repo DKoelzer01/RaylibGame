@@ -3,6 +3,7 @@
 
 #include "animals.h"
 #include "audio.h"
+#include "playercues.h"
 #include "buildtool.h"
 #include "combat.h"
 #include "damagenumbers.h"
@@ -342,7 +343,8 @@ void Ranged_Frame(Scene& world, const PlayerInput& in, Planetoid* here) {
     gNextThrow = SimTime() + shot.launcher->rate;
     ++gThrows;
     ++terrainTool.swings; // (the hands animate a swing)
-    Audio_Play(Sfx::Jump, 0.35f, 1.7f);
+    const bool bow = shot.launcher->cls == LauncherClass::Bow || shot.launcher->cls == LauncherClass::Crossbow;
+    PlayerCue_Play(bow ? PlayerCue::BowShot : PlayerCue::Throw);
 }
 
 void Ranged_Draw3D(Scene& world) {

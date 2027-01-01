@@ -1,12 +1,15 @@
 // net/armour-worn (#3345): the host replicates each player's worn armour set. The game hosts (--host; needs a
 // GameNetworkingSockets build, else one SKIP check passes) and bob joins over real sockets. The host gives him a head piece,
 // bob wears it (op 1), the head slot shows the piece and the host counted the op. Bob takes it off (op 2) and the slot is
-// empty again. A piece for a slot he doesn't hold is refused by the host.
+// empty again. A piece for a slot he doesn't hold is refused by the host. He wears it
+// again, the host bites him, and his copy of the piece shows the wear.
 #include "scenario.h"
 #include "hostserver.h"
 #include "netclient.h"
 #include "net.h"
 #include "armour.h"
+#include "animals.h"
+#include "combat.h"
 #include "world.h"
 #include <algorithm>
 #include <string>
@@ -27,6 +30,7 @@ struct State {
     double sentAt = -1.0; // when this step's request went out (-1: not yet)
     uint32_t sid = 0;     // (#3345) bob's session id (set at join)
     bool skip = false;
+    bool hit = false;
 } S;
 bool Joined(const NetClient& n) { return n.state == NetClient::State::Joined; }
 void UpdateAll() { RealTime(); if (S.bob.state != NetClient::State::Idle) NetClient_Update(S.bob); }
@@ -40,8 +44,8 @@ SCENARIO("net/armour-worn") {
     s.step("bob joins", 40.0, [](ScenarioCtx& c) {
         c.waitingFor("an idle world");
         if (c.T < 1.0 || !WorldIdle()) return false;
-        if (!Host_Listening()) { // (the harness has no SKIP verdict: one passing check, said plainly)
-            c.check("SKIP: not listening (a build without GameNetworkingSockets)", true);
+        if (!Host_Listening()) { // (#3435: a skip without GNS, a failure with it)
+            Scenario_NotListening(c);
             S.skip = true; return true;
         }
         if (S.bob.state == NetClient::State::Idle) {
@@ -101,6 +105,29 @@ SCENARIO("net/armour-worn") {
         if (c.clock - S.sentAt < 1.5) return false;
         c.check("nothing worn in the chest", S.bob.worn.id[1].empty());
         c.eq("the host refused it", Host_ArmourOpsRefused(), 1);
+        S.sentAt = -1.0;
+        return true;
+    });
+    s.step("a hit's wear reaches him", 20.0, [](ScenarioCtx& c) {
+        if (S.skip) return true;
+        if (S.sentAt < 0.0) { // (once: he wears the head piece again, 1.5 s, then the host's bite on him)
+            NetClient_SendArmourOp(S.bob, 1, 0, "armour_head", Armour_DefaultData("bronze", 110));
+            S.sentAt = c.clock;
+            return false;
+        }
+        UpdateAll();
+        if (!S.hit) {
+            c.waitingFor("1.5 s for the ArmourWorn reply");
+            if (c.clock - S.sentAt < 1.5) return false;
+            c.eq("worn unused", ArmourStatsOf("armour_head", S.bob.worn.data[0]).wear, 0);
+            DamageEvent e; e.amount = 5.0f; e.kind = DamageKind::Melee;
+            if (!c.check("the host hit him", gAnimalDamageRemote && gAnimalDamageRemote(S.sid, e).dealt > 0.0f)) return true;
+            S.hit = true; S.sentAt = c.clock;
+            return false;
+        }
+        c.waitingFor("1.5 s for the worn set after the hit");
+        if (c.clock - S.sentAt < 1.5) return false;
+        c.check("bob sees the piece's wear", ArmourStatsOf("armour_head", S.bob.worn.data[0]).wear > 0);
         S.sentAt = -1.0;
         return true;
     });

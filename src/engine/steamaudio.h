@@ -46,6 +46,8 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
 bool StartSimulation();             // after Load; false: not available (then nothing is occluded)
 void StopSimulation();
 bool Simulating();
+bool Occluding();                   // the simulation's results are applied to the voices
+void DebugBypassOcclusion(bool on); // (#1020) tests: not applied, so the mixer's own rays occlude
 struct SimVoice { bool active = false; DVec3 pos{}; };  // a positional voice and where it is (global)
 // Main thread, once a frame: the world snapshot, the listener (global, its axes) and every voice.
 void SetSimInputs(std::shared_ptr<const AudioScene> scene, const DVec3& listener, const float ahead[3], const float up[3],

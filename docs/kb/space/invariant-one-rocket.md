@@ -8,11 +8,12 @@ sources: [src/space/rocket.cpp:Rocket_Reset, src/space/rocket.cpp:Rocket_Save, s
 paths: [src/space/rocket.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-21 1230c568 Space
+verified: 2026-12-22 dd25b264 coordinator-15 fact-check
 status: reviewed
 ---
-All flight state (state, com, vel, rotation, throttle, fuel, flightTime, warp, autopilot, damage, the frame state)
-is file-level in an anonymous namespace of `src/space/rocket.cpp`. It is one `FlightState` record per vehicle: `flights`
+All flight state (state, com, vel, rotation, throttle, flightTime, warp, autopilot, damage, the frame state)
+is file-level in an anonymous namespace of `src/space/rocket.cpp`;
+fuel, air and part damage are on the rocket's plot. Flight state is one `FlightState` record per vehicle: `flights`
 is a `std::map<uint64_t, FlightState>` keyed by the vehicle body's Planetoid id (0 is the boarded pad rocket, which has no
 vehicle body yet). `activeId` names the boarded flight, else the last launched one, and `Flight()` returns its record.
 The API has no rocket handle: `Rocket_Boarded()`, `Rocket_Telemetry(world)`, `Rocket_SetThrottle(...)` all mean the

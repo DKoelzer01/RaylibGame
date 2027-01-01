@@ -18,6 +18,7 @@
 #include "player.h"
 #include "playersession.h"
 #include "projectiles.h"
+#include "skills.h"
 #include "simclock.h"
 #include "spellcarriers.h"
 #include "spelldeck.h"
@@ -160,6 +161,7 @@ SCENARIO("magic/spell-bolt") {
         if (S.hitTick < 0) S.hitTick = SimTick();
         if (SimTick() - S.hitTick < 30) return false;   // a refund, if one came, would be here by now
         c.lt("hit: ticks from the Cast event to the hit", (double)(S.hitTick - S.castTick), 60.5);
+        c.gt("hit: the bolt paid Arcane XP (#3675)", LocalSession().skills.xp["arcane"], 0.0);
         c.between("hit: health lost (Burn 12; the burn status may add a little)", S.hp0 - Animals_HealthOf(Idx()), 12.0 - 1e-3, 16.0);
         c.eq("hit: one creature event of the projectile core", Projectiles_Events(ProjEvent::Creature) - S.creatureEvents0, 1);
         c.gt("hit: a shot flew", S.mostShots - S.shots0, 0.5);

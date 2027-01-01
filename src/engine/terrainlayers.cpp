@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -348,11 +349,46 @@ Image GenerateTerrainLayerDetail(int layer, const Image& albedo) {
     return img;
 }
 
+// RAYLIBGAME_TERRAIN_ANISO (#4889, for A/B runs): anisotropy of the terrain layer arrays only. A whole number is rounded
+// down to 8, 4, 2 or 1; unset, not a number or below 1 keeps the default 8.
+static int ParseTerrainAniso(const char* v) {
+    if (!v) return 8;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end == v || *end != '\0' || n < 1) return 8;
+    return n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
+}
+
+static int gAnisoSetting = 8;      // (#5604) Settings > Ground filtering
+static TextureArray gLoadedLayers; // the arrays a changed setting is applied to
+
+int TerrainLayers_Aniso() {
+    static const char* const env = std::getenv("RAYLIBGAME_TERRAIN_ANISO"); // read once
+    return env ? ParseTerrainAniso(env) : gAnisoSetting;
+}
+
+static void ApplyTerrainAniso(unsigned int id) {
+    if (!id || !glad_glBindTexture || !glad_glTexParameterf || !GL_Caps().anisotropic) return; // only where supported (#286)
+    glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, id);
+    glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, std::min((float)TerrainLayers_Aniso(), GL_Caps().maxAnisotropy));
+    glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, 0);
+}
+
+void TerrainLayers_SetAniso(int setting) {
+    setting = setting >= 8 ? 8 : setting >= 4 ? 4 : setting >= 2 ? 2 : 1;
+    if (setting == gAnisoSetting) return;
+    gAnisoSetting = setting;
+    ApplyTerrainAniso(gLoadedLayers.id);
+    ApplyTerrainAniso(gLoadedLayers.detailId);
+}
+
 TextureArray LoadTerrainLayers(int size) {
     TextureArray t;
     if (!glad_glTexImage3D || !glad_glGenTextures) { LOG_WARN("Terrain", "texture arrays unavailable\n"); return t; }
     t.size = size;
     t.layers = LayerCount;
+    const int anisoSetting = TerrainLayers_Aniso();
+    const float aniso = std::min((float)anisoSetting, GL_Caps().maxAnisotropy);
     glad_glGenTextures(1, &t.id);
     glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, t.id);
     GpuMemTag gm254_("terrain textures"); // VRAM accounting (#302)
@@ -371,7 +407,7 @@ TextureArray LoadTerrainLayers(int size) {
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAG_FILTER_, (int)GL_LINEAR_);
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_WRAP_S_, (int)GL_REPEAT_);
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_WRAP_T_, (int)GL_REPEAT_);
-    if (glad_glTexParameterf && GL_Caps().anisotropic) glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, std::min(8.0f, GL_Caps().maxAnisotropy)); // only where supported (#286)
+    if (glad_glTexParameterf && GL_Caps().anisotropic) glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, aniso); // only where supported (#286)
     // Detail array: normal XY, roughness, AO per layer (assets/textures/terrain/<name>_detail.png overrides).
     const double t0 = GetTime();
     glad_glGenTextures(1, &t.detailId);
@@ -392,14 +428,16 @@ TextureArray LoadTerrainLayers(int size) {
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAG_FILTER_, (int)GL_LINEAR_);
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_WRAP_S_, (int)GL_REPEAT_);
     glad_glTexParameteri(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_WRAP_T_, (int)GL_REPEAT_);
-    if (glad_glTexParameterf && GL_Caps().anisotropic) glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, std::min(8.0f, GL_Caps().maxAnisotropy)); // only where supported (#286)
+    if (glad_glTexParameterf && GL_Caps().anisotropic) glad_glTexParameterf(GL_TEXTURE_2D_ARRAY_, GL_TEXTURE_MAX_ANISOTROPY_, aniso); // only where supported (#286)
     glad_glBindTexture(GL_TEXTURE_2D_ARRAY_, 0);
-    LOG_INFO("Terrain", "%d terrain layers (%dx%d) in texture array %u, detail maps %u (%.0f ms)\n", LayerCount, size, size, t.id, t.detailId,
-                (GetTime() - t0) * 1000.0);
+    LOG_INFO("Terrain", "%d terrain layers (%dx%d) in texture array %u, detail maps %u, aniso setting %d (%.0f ms)\n", LayerCount, size, size, t.id, t.detailId,
+                anisoSetting, (GetTime() - t0) * 1000.0);
+    gLoadedLayers = t;
     return t;
 }
 
 void UnloadTextureArray(TextureArray& t) {
+    if (t.id == gLoadedLayers.id) gLoadedLayers = TextureArray{};
     if (t.id && glad_glDeleteTextures) glad_glDeleteTextures(1, &t.id);
     if (t.detailId && glad_glDeleteTextures) glad_glDeleteTextures(1, &t.detailId);
     t = TextureArray{};
@@ -423,6 +461,7 @@ void UnbindTextureArray(int unit) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1859 L1-L4): every terrain layer tiles without a seam ----
 #include <gtest/gtest.h>
+#include <utility>
 
 // Mean colour step (|dR|+|dG|+|dB|) between line a and line b (columns, or rows), each pixel first averaged with its 15
 // neighbours along the line (wrapping): the per-pixel grain averages out, a seam across the line stays whole.
@@ -480,5 +519,11 @@ TEST(TerrainLayers, StoneHasNoLevelBands) {
     const double rows = spread(true), cols = spread(false);
     EXPECT_LE(rows, 1.5 * cols + 1.0) << "stone row-mean spread " << rows << " vs column-mean spread " << cols;
     UnloadImage(img);
+}
+
+TEST(TerrainLayers, AnisoSettingParsesAndClamps) {
+    for (const char* v : { (const char*)nullptr, "", "x", "2x", "0", "-4" }) EXPECT_EQ(ParseTerrainAniso(v), 8) << (v ? v : "(unset)");
+    const std::pair<const char*, int> cases[] = { { "1", 1 }, { "2", 2 }, { "3", 2 }, { "4", 4 }, { "7", 4 }, { "8", 8 }, { "16", 8 } };
+    for (const auto& [v, want] : cases) EXPECT_EQ(ParseTerrainAniso(v), want) << v;
 }
 #endif

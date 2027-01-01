@@ -15,8 +15,13 @@ const std::vector<int>& Support_Sideways();
 // (#3728) The pieces with no support, indices ascending. Flood from the ground: every cell at
 // y <= groundY is grounded. Support climbs (a cell above a supported cell keeps a fresh budget of
 // its own material) and runs sideways while the supporting cell has budget: sideways[m] pieces,
-// one spent per piece along the run. A multi-cell piece is supported when any of its cells is.
+// one spent per piece along the run; a cell keeps the largest budget any path brings it. A multi-cell piece is supported when any of its cells is.
 // Fixed neighbour order: up, +x, -x, +z, -z.
 std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY);
+
+// (#3728) Posts for the shell: the Cube pieces of `postMaterial` to add, straight columns from groundY up to
+// under an unsupported piece, through free cells only. Greedy, lowest piece index first. A piece with no clear
+// column and no supported neighbour stays unsupported.
+std::vector<Part> Support_PlanPosts(const std::vector<Part>& pieces, int groundY, uint8_t postMaterial);
 
 #endif

@@ -8,7 +8,9 @@
 #   essence <aspect> | glow <0..1> | text <what it is good for>        (look and use per aspect; colour from aspects.txt)
 #   potion <id> | <name> | brew <aspect> <n>, <aspect> <n> | makes <n> | effect <kind> [amount] | seconds <s>
 #        | colour <RRGGBB> | once_a_day | text <one line>
-# Effects: heal <health>, night_vision, water_breathing, cold_resist, mining_haste <speed factor>, cleanse_burden <burden>.
+# Effects: heal <health>, night_vision, water_breathing, cold_resist, mining_haste <speed factor>, cleanse_burden <burden>,
+# heat_resist <rating 1|2> (#3668: the suit heat rating it gives against the depth heat; the better of it and the suit's),
+# gas_filter (#3668: gas no longer drains oxygen faster; the air stays unbreathable).
 
 set tank_measures   256   # an essence tank holds this many measures of one aspect
 set jar_measures    8     # measures of essence one full mana jar pours into a tank
@@ -25,7 +27,7 @@ essence water   | glow 0.5 | text Flows: breathing draughts.
 essence fire    | glow 0.9 | text Warms and lights: hearth and night-eye draughts.
 essence air     | glow 0.6 | text Lifts: breathing draughts.
 essence life    | glow 0.7 | text Mends: healing, and with Order the cleansing draught.
-essence frost   | glow 0.6 | text Cools.
+essence frost   | glow 0.6 | text Cools: quench draughts.
 essence storm   | glow 0.9 | text Crackles.
 essence rot     | glow 0.3 | text Breaks down.
 essence void    | glow 0.2 | text Empties.
@@ -34,7 +36,7 @@ essence crystal | glow 0.8 | text Rings clear.
 essence plant   | glow 0.5 | text Grows: healing draughts.
 essence beast   | glow 0.4 | text Endures: hearth draughts.
 essence light   | glow 1.0 | text Shows: night-eye draughts.
-essence order   | glow 0.7 | text Settles: the cleansing draught.
+essence order   | glow 0.7 | text Settles: the cleansing and clearbreath draughts.
 essence motion  | glow 0.6 | text Quickens.
 essence aether  | glow 0.8 | text Pure power: made by the mana mixer and the infusion coil.
 
@@ -42,5 +44,7 @@ potion healing         | Healing draught   | brew life 2, plant 2  | makes 2 | e
 potion night_vision    | Night-eye draught | brew light 2, fire 1  | makes 2 | effect night_vision      | seconds 180 | colour f0e070 | text See in the dark for 3 minutes.
 potion water_breathing | Gill draught      | brew water 2, air 2   | makes 2 | effect water_breathing   | seconds 120 | colour 50b0e0 | text Breathe under water for 2 minutes.
 potion cold_resist     | Hearth draught    | brew fire 2, beast 2  | makes 2 | effect cold_resist       | seconds 300 | colour e08040 | text The cold doesn't touch you for 5 minutes.
+potion heat_resist     | Quench draught    | brew frost 2, water 2 | makes 2 | effect heat_resist 1     | seconds 300 | colour 80e0d0 | text Stand the heat down to 500 m for 5 minutes.
+potion gas_filter      | Clearbreath draught | brew air 2, order 2 | makes 2 | effect gas_filter      | seconds 300 | colour b0f0b0 | text Gas no longer drains your oxygen faster; you still need oxygen. 5 minutes.
 potion mining_haste    | Delver's draught  | brew metal 2, earth 2 | makes 2 | effect mining_haste 1.5  | seconds 120 | colour a0a0b0 | text Dig and chop half as fast again for 2 minutes.
 potion cleansing       | Cleansing draught | brew life 2, order 2  | makes 1 | effect cleanse_burden 15 | seconds 0   | colour e8f0ff | once_a_day | text Lifts 15 burden; it works once a day.

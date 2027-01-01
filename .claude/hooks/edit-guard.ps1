@@ -1,6 +1,7 @@
 # (#3612) PreToolUse (Edit|Write|MultiEdit|NotebookEdit): the code_worker rule as a hook. A manual edit under src/, tests/,
 # resources/ or tools/ of a checkout is refused unless build/manual-edit.txt (gitignored) names an exception from
-# docs/notes/code-worker.md on its first line: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join.
+# docs/notes/code-worker.md on its first line: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join,
+# or claude-only (only before Thu 2026-12-24 11:00 CST).
 # Fail open: any error exits 0. Off switch: RAYLIBGAME_EDIT_GUARD=0. Stands down while the user-level runner is installed and
 # this is the project copy (like lookup-hint.ps1). Pure functions: edit-guard-classify.ps1; tests: edit-guard.tests.ps1.
 $ErrorActionPreference = 'SilentlyContinue'
@@ -34,6 +35,6 @@ try {
         $line = Get-Content -LiteralPath $m -TotalCount 1
         if (Test-EditGuardException ([string]$line)) { exit 0 }
     }
-    [Console]::Error.WriteLine('edit-guard: manual edits to src/, tests/, resources/, tools/ need a declared exception (docs/notes/code-worker.md). Declare it: write build/manual-edit.txt in the checkout; its first line names one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join. The PR body must repeat it: "manual edit: <file>, <why code_worker couldn''t>". Off: RAYLIBGAME_EDIT_GUARD=0.')
+    [Console]::Error.WriteLine('edit-guard: manual edits to src/, tests/, resources/, tools/ need a declared exception (docs/notes/code-worker.md). Declare it: write build/manual-edit.txt in the checkout; its first line names one of: failed-twice, visual-loop, big-refactor, protocol-save, server-down, one-line, hook-tests, merge-join, claude-only (until Thu 2026-12-24 11:00 CST). The PR body must repeat it: "manual edit: <file>, <why code_worker couldn''t>". Off: RAYLIBGAME_EDIT_GUARD=0.')
     exit 2
 } catch { exit 0 }

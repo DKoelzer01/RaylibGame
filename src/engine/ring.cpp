@@ -17,6 +17,13 @@
 
 float RingRockGravity(float radius) { return std::clamp(0.8f + 0.006f * radius, 0.8f, 4.0f); }
 
+float BandAirVeil(float altitude, float airHeight, float sunUp) {
+    if (airHeight <= 0.0f) return 0.0f;
+    const float t = std::clamp((sunUp + 0.10f) / 0.12f, 0.0f, 1.0f);
+    const float day = t * t * (3.0f - 2.0f * t); // scene.cpp's day factor
+    return std::pow(std::clamp(1.0f - altitude / airHeight, 0.0f, 1.0f), 1.5f) * day; // scene.cpp's atmDensity
+}
+
 namespace {
     constexpr int kVariants = 12;
     constexpr int kLevels = 2;            // 0: 320 triangles (near), 1: 80 (far)
@@ -275,6 +282,7 @@ void RingSystem::promote(Scene& world, int rock) {
     p->orbitPhase = r.phase;
     p->ringNo = ringNo;
     p->ringRock = rock;
+    if (auto* f = dynamic_cast<PlanetoidField*>(std::const_pointer_cast<DensityField>(p->field).get())) f->metalRich = true; // (#2788)
     p->parent = &world.rootObject;
     auto st = dormant.find(rock);
     if (st != dormant.end()) {
@@ -448,6 +456,18 @@ void RingSystem::drawBand(Scene& world, const RenderContext& ctx) {
     rlSetUniform(GetShaderLocation(sh, "sunOccluder"), occ, RL_SHADER_UNIFORM_VEC4, 1);
     const float seedF = (float)(ringNo * 13 + 7);
     rlSetUniform(GetShaderLocation(sh, "seed"), &seedF, RL_SHADER_UNIFORM_FLOAT, 1);
+    // (#6614) The air veil, from the scene's atmosphere and the sun
+    // (ctx.sunDir is scene.cpp's normalized sunDirection, same sign). 0 when the air is off.
+    float airVeil = 0.0f;
+    if (world.atmosphere.enabled) {
+        const Vector3 rel = Vector3Subtract(world.camera.position, world.atmosphere.centre);
+        const float d = Vector3Length(rel);
+        if (d > 1e-3f) {
+            const float sunUp = Vector3DotProduct(Vector3Scale(rel, 1.0f / d), ctx.sunDir);
+            airVeil = BandAirVeil(d - world.atmosphere.radius, world.atmosphere.height, sunUp);
+        }
+    }
+    rlSetUniform(GetShaderLocation(sh, "airVeil"), &airVeil, RL_SHADER_UNIFORM_FLOAT, 1);
     rlDisableBackfaceCulling();
     rlDisableDepthMask();
     rlEnableColorBlend();

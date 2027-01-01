@@ -1415,7 +1415,7 @@ TEST(MultiblockForming, SavesAsPlots6AndOldSavesLoadUnformed) {
     PlotSet set;
     auto plot = std::make_unique<Plot>();
     plot->id = 3; plot->origin = DVec3(0.0, 100.0, 0.0);
-    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, 1 };
+    plot->up = { 0, 1, 0 }; plot->east = { 1, 0, 0 }; plot->north = { 0, 0, -1 };
     const int ctl = PlaceTank(*plot, { 10, 5, 10 }, 0, 1);
     Multiblock_SetFormed(*plot, ctl, true);
     set.plots.push_back(std::move(plot));

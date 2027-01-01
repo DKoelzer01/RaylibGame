@@ -21,7 +21,7 @@ Put a wooden shield in the off-hand cell of the inventory and hold RMB to block:
 Big hits knock you back.
 
 # Tools and wear
-Your first tools are stone: pick up loose stones with LMB (1-2 stone each); craft a stone_pick_head, stone_axe_head or stone_hoe_head and haft it into a tool_pickaxe, tool_axe or tool_hoe in the Crafting tab.
+Your first tools are stone: pick up loose stones with LMB (1-2 stone each); craft a stone_pick_head, stone_axe_head or stone_hoe_head then click the pickaxe, axe or hoe cell on the Crafting screen and assemble the tool_pickaxe, tool_axe or tool_hoe there from the head, wood handles and fibre binding.
 Tools wear with use and show a warning when nearly worn out; repair them in the inventory before they break. A tool that breaks leaves your hotbar.
 Better tools (bronze, iron, steel...) dig harder rock and work faster.
 

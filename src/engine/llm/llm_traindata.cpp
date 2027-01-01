@@ -127,6 +127,7 @@ bool LlmTrainDataLoad(const std::string& path, const LlmTokenizer& t, const LlmT
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 #include <filesystem>
 #include <fstream>
 
@@ -136,7 +137,7 @@ protected:
         Tok_FixtureParts(&tokens, &merges, &types);
         std::string err;
         ASSERT_TRUE(Tok_FromParts(tokens, merges, types, "qwen2", -1, 510, 508, &t, &err));
-        path = (std::filesystem::temp_directory_path() / "raylibgame_traindata_3205.jsonl").string();
+        path = (std::filesystem::path(UnitTest::ScratchDir()) / "traindata.jsonl").string();
     }
     void TearDown() override { std::remove(path.c_str()); }
     void Write(const std::string& text) const {

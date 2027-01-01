@@ -38,7 +38,7 @@ class PlanetField;
 
 enum class ScenarioWorld { Sandbox, Planet };
 
-struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; };
+struct ScenarioCheck { std::string name, op, expected, detail; double value = 0.0; bool pass = false; bool recorded = false; }; // recorded: a shot that became its baseline, compared with nothing (#4997)
 // (#2187) The verdict reason for failed checks: "<n> of <m> checks failed: <name>; <name>; <name> and N more". It names
 // the failed checks so a known-failure line (tools/ci/known_failures*.txt) can match one check, not the whole scenario.
 std::string FailedChecksReason(const std::vector<ScenarioCheck>& checks);
@@ -70,6 +70,7 @@ struct ScenarioCtx {
     void metric(const std::string& name, double v, const std::string& unit = "", bool lowerIsBetter = true); // reported only
     void note(const std::string& text);       // printed and kept in results.json
     void fail(const std::string& reason);     // ends the scenario now: FAIL
+    void skip(const std::string& reason);     // ends the scenario now: SKIP (red: exit 1); FAIL instead if a check already failed
     void waitingFor(const std::string& what); // the heartbeat says so (the deadline pauses while the world isn't idle anyway)
     // (#2335) The step waits on wall-clock work the world's idle state doesn't show: real sockets, the factory's 20 Hz
     // thread, a once-a-second log line, the audio device. Until the step ends (or says c.waitingFor), its deadline counts
@@ -81,7 +82,7 @@ struct ScenarioCtx {
     // Visual checks (#870 visual tier): grab the screen now as NAME.png (in the run's shots/ folder) and compare it with the
     // baseline on the share (Scenario_BaselineDir()/<scenario>/NAME.png), both shrunk to 320x180: the check fails when more
     // than tolerancePct % of the pixels differ by more than 24 of 255 in any channel. No baseline yet, or
-    // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, noted). On a failure the shot and a
+    // RAYLIBGAME_BASELINE_UPDATE=1: the shot becomes the baseline (the check passes, "recorded, not compared"). On a failure the shot and a
     // difference image stay in shots/ and the recording is kept.
     bool shot(const std::string& name, double tolerancePct = 3.0);
     // (#2451) The same for an image the scenario composed (a contact sheet of several views): saved as shots/NAME.png and
@@ -100,9 +101,11 @@ struct ScenarioCtx {
     // no-render run, without the HDR scene target or in a null-GL build. Never changes what is drawn.
     bool pictureCheck(const std::string& view, const PictureLimits& lim);
     // (#1015) State hashes against goldens: one check per subsystem, "hash LABEL SUBSYSTEM", against the line
-    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" in tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
+    // "<scenario> LABEL SUBSYSTEM <16 hex digits>" (ScenarioDef::goldenName in place of the scenario, when set) in
+    // tests/scenarios/golden_hashes.txt. Subsystems: "factory" (every plot's
     // machines, item networks and shafts: Factory::StateHash), "edits" (body 0's terrain edits, as the save encodes them),
-    // "water" (the fluid snapshot's fill and flags, brick by brick). No golden yet: the check fails and prints the line to
+    // "water" (the fluid snapshot's fill and flags, brick by brick), "s0water" (#5854: S0's visited columns and ledger, the
+    // window's 2D, 3D and box state, its place and tick; fails when S0 holds no water). No golden yet: the check fails and prints the line to
     // add; RAYLIBGAME_GOLDEN_UPDATE=1 passes instead and writes the updated file into the run's folder (never the checkout:
     // #1908), to copy over the checked-in one. A golden needs a run that
     // repeats: the factory in lockstep (s.env RAYLIBGAME_FACTORY_LOCKSTEP=1), the fluid with RAYLIBGAME_FLUID_LOCKSTEP=1.
@@ -123,6 +126,12 @@ struct ScenarioCtx {
     void camera(Vector3 eyeLocal, Vector3 targetLocal, Vector3 upLocal);
 };
 
+// (#3435) A net scenario found its host not listening. On a build without GameNetworkingSockets that is a red SKIP
+// (ScenarioCtx::skip). On a build with it the host failed to start (network init, or its port is taken by another game):
+// the scenario fails. The caller then ends its step as before.
+void Scenario_NotListening(ScenarioCtx& c);
+const char* Scenario_NotListeningFailure(bool netAvailable); // the failure reason, or nullptr when it is a skip (unit-tested)
+
 struct ScenarioStep {
     std::string name;
     double deadline = 60.0;                   // on ScenarioCtx::clock: sim seconds after the step began, less any held by
@@ -132,6 +141,7 @@ struct ScenarioStep {
 
 struct ScenarioDef {
     std::string name, file;
+    std::string goldenName;                   // the name in golden_hashes.txt; empty: name. Variants that must hash alike share one
     std::vector<std::string> tags;
     ScenarioWorld world = ScenarioWorld::Sandbox;
     unsigned seed = 42;
@@ -205,7 +215,10 @@ inline bool gScenarioCamera = false;
 // (#3237) A scenario draws its own 2D text over the frame (labels, bars; the gym replay's move names): called each frame
 // after the nameplates, only while the HUD draws. Scenarios that set it clear it again.
 inline void (*gScenarioDraw2D)() = nullptr;
-std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines
+// (#5165) Called inside the frame once the 3D view (and hands) is on screen, before any HUD: where a scenario reads a picture
+// without the HUD. A step runs before BeginDrawing, where the back buffer is not this frame's. The callee clears it.
+inline void (*gScenarioGrabScene)() = nullptr;
+std::string Scenario_BaselineDir(); // RAYLIBGAME_BASELINES, default //DEWEYSERVER/files/claude-media/raylib-baselines, else <results>/baselines
 std::string Scenario_RunDir();      // (#1693) this run's folder (results.json, shots/): where saves/golden-write puts golden-v<N>/
 
 #endif

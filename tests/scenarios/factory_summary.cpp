@@ -16,11 +16,13 @@ namespace {
 Plot* plot = nullptr;
 uint64_t bodyId = 0;
 long long tick0 = 0, nearTicks = 0, awayTick = 0;
+long long sandTick = 0, leaveTick = 0; // (#5118) the tick the last Sand() is from: rates use it, not Ticks()
 long long sandAtWarm = 0, sandAtLeave = 0;
 bool estimatedSeen = false;
 Vector3 ground0{}, up0{}, east0{};
 long long Sand(bool* estimated = nullptr) {
     const FactoryStatsView v = Factory::StatsView(StatWindow::Minute, true, bodyId, plot->id);
+    sandTick = v.tick;
     for (const StatLine& l : v.items) if (l.item == "sand") { if (estimated) *estimated = l.estimated; return l.made; }
     return 0;
 }
@@ -64,11 +66,11 @@ SCENARIO("factory/summary-ingame") {
         Factory::Sync(c.world);
         const long long t = Ticks() - tick0;
         c.waitingFor(TextFormat("%lld / %d ticks near", t, 90 * kTicksPerSecond));
-        if (t >= 60 * kTicksPerSecond && sandAtWarm == 0) { sandAtWarm = Sand(); nearTicks = Ticks(); }
+        if (t >= 60 * kTicksPerSecond && sandAtWarm == 0) { sandAtWarm = Sand(); nearTicks = sandTick; }
         if (t < 90 * kTicksPerSecond) return false;
         const long long sand = Sand();
-        nearTicks = Ticks() - nearTicks;
-        sandAtLeave = sand;
+        nearTicks = sandTick - nearTicks;
+        sandAtLeave = sand; leaveTick = sandTick;
         c.metric("near rate (sand a minute)", (double)(sand - sandAtWarm) * 60.0 * kTicksPerSecond / std::max(1LL, nearTicks), "/min", false);
         sandAtWarm = sand - sandAtWarm; // (now: sand made in the measured near ticks)
         // The camera leaves: 2.5 km east, 300 m up (the plot is "near" within 1000 m).
@@ -95,8 +97,8 @@ SCENARIO("factory/summary-ingame") {
         Sand(&est);
         c.waitingFor("the plot's sand is no longer estimated (the plot is advanced to now)");
         if (est) return false;
-        const long long away = Ticks() - awayTick;
         const long long made = Sand() - sandAtLeave;
+        const long long away = sandTick - leaveTick;
         const double expected = (double)sandAtWarm * away / std::max(1LL, nearTicks);
         c.metric("sand made away", (double)made, "", false);
         c.metric("at the near rate", expected, "", false);

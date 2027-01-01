@@ -6,7 +6,7 @@
 // (uint8, r in the low byte). GL 4.3 has no 8-bit storage types, so the bytes are unpacked by hand.
 // Binding 21 is free: 0-15 are the compute passes' buffers, 20 is art.vs's Joints.
 layout(std430, binding = 21) readonly buffer Splats { uint words[]; };
-layout(std430, binding = 23) readonly buffer Sorted { uint idx[]; }; // (#3834 step 3) draw order: splat_sort.comp's output, identity when compute is off
+layout(std430, binding = 23) readonly buffer Sorted { uint idx[]; }; // (#3834 step 3) draw order: splat_sort.comp's output, identity when compute is off or RAYLIBGAME_SPLAT_SORT=0
 
 uniform mat4 uView;
 uniform mat4 uProj;

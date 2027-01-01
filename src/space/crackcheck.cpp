@@ -1,6 +1,7 @@
 // --crack-check (#725), shared by main.cpp and the visual/crack-check scenario: see crackcheck.h.
 #include "crackcheck.h"
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 // --crack-check (#725): magenta (the clear colour, nothing drawn) pixels that are holes in the terrain, not open sky. With
@@ -43,3 +44,36 @@ long CrackHoles(const Color* px, int w, int h, int step, long* skyOut, const std
     if (skyOut) *skyOut = sky;
     return total - sky;
 }
+
+std::string FlatEvidencePath(const std::string& runDir) {
+    return runDir.empty() ? "bench_flat_view.png" : runDir + "/flat_view.png";
+}
+
+bool FlatPicture(const Color* px, long n) {
+    long other = 0;
+    for (long i = 1; i < n; ++i)
+        other += std::abs(px[i].r - px[0].r) > 4 || std::abs(px[i].g - px[0].g) > 4 || std::abs(px[i].b - px[0].b) > 4;
+    return other * 1000 <= n;
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+TEST(FlatEvidencePath, RunFolderWhenThereIsOne) {
+    EXPECT_EQ(FlatEvidencePath("/runs/ci/scenarios/part1/fluid_x"), "/runs/ci/scenarios/part1/fluid_x/flat_view.png");
+    EXPECT_EQ(FlatEvidencePath(""), "bench_flat_view.png");
+}
+
+TEST(FlatPicture, OneColourIsFlatAndADrawnViewIsNot) {
+    std::vector<Color> px(2000, Color{ 0, 0, 0, 255 });
+    EXPECT_TRUE(FlatPicture(px.data(), (long)px.size()));
+    EXPECT_TRUE(FlatPicture(nullptr, 0));
+    px[1] = { 4, 4, 4, 255 };                                 // within the tolerance
+    px[2] = px[3] = { 200, 200, 200, 255 };                   // 2 in 2000: still flat
+    EXPECT_TRUE(FlatPicture(px.data(), (long)px.size()));
+    px[4] = { 0, 0, 5, 255 };                                 // the third one that differs
+    EXPECT_FALSE(FlatPicture(px.data(), (long)px.size()));
+    for (size_t i = 0; i < px.size(); ++i) px[i] = { (unsigned char)(i % 256), 90, 40, 255 };
+    EXPECT_FALSE(FlatPicture(px.data(), (long)px.size()));
+}
+#endif

@@ -22,6 +22,7 @@ enum class NetMsg : uint8_t;
 struct NetMessage {
     uint32_t conn = 0;             // the connection it came on
     std::vector<uint8_t> data;
+    double age = 0.0;              // (#5403) s it waited in the transport's queue before Net_Receive took it
 };
 
 bool Net_Available();                                  // built with ENABLE_GNS
@@ -63,11 +64,9 @@ std::string Net_RemoteAddress(uint32_t conn);           // "ip:port" of the othe
 // default NetConditions below (seed kept), so a run replays.
 void Net_SetFakeConditions(int lagMs, float lossPercent);
 
-// (#3702) Deliberate send limits; the GNS arm applies the buffer one.
+// (#3702) The send limit the GNS arm applies; the send rates stay at the GNS defaults.
 struct NetSendLimits {
     int32_t sendBufferBytes = 0;        // send buffer, bytes
-    int32_t sendRateMinBytesPerSec = 0; // send-rate floor, bytes per second
-    int32_t sendRateMaxBytesPerSec = 0; // send-rate ceiling, bytes per second
 };
 NetSendLimits Net_SendLimits();
 

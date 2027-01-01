@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -90,15 +91,12 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             const auto found = owner.find(n);
             if (found == owner.end()) continue;
             const int k = found->second;
-            if (supported[k]) continue;
-            if (d == 0) { // climbing: the cell above gets its own material's fresh budget
-                supported[k] = 1;
-                budget[k] = sidewaysOf(pieces[owner[cells[k]]].material);
-            } else {
-                if (budget[j] <= 0) continue; // the run has spent its sideways budget
-                supported[k] = 1;
-                budget[k] = budget[j] - 1;
-            }
+            // Climbing: the cell above gets its own material's fresh budget. Sideways: one less than the supporter's.
+            const int next = d == 0 ? sidewaysOf(pieces[owner[cells[k]]].material) : budget[j] - 1;
+            if (next < 0) continue; // the run has spent its sideways budget
+            if (supported[k] && budget[k] >= next) continue; // a later path may still bring a larger budget
+            supported[k] = 1;
+            budget[k] = next;
             qi.push_back(k);
         }
     }
@@ -110,6 +108,35 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
     for (int i = 0; i < (int)pieces.size(); ++i)
         if (!supportedPiece[i]) out.push_back(i);
     return out;
+}
+
+std::vector<Part> Support_PlanPosts(const std::vector<Part>& pieces, int groundY, uint8_t postMaterial) {
+    std::set<Int3, Int3Less> taken;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& p : pieces) {
+        Plot::Footprint(p, fp);
+        for (const auto& c : fp) taken.insert(c.first);
+    }
+    std::vector<Part> all = pieces;
+    for (bool added = true; added;) {
+        added = false;
+        for (int i : Support_FindUnsupported(all, groundY)) {
+            Plot::Footprint(all[i], fp);
+            for (const auto& c : fp) {
+                bool clear = c.first.y > groundY;
+                for (int y = groundY; clear && y < c.first.y; ++y) clear = !taken.count({ c.first.x, y, c.first.z });
+                if (!clear) continue;
+                for (int y = groundY; y < c.first.y; ++y) {
+                    all.push_back(Part{ PartType::Cube, { c.first.x, y, c.first.z }, 0, postMaterial });
+                    taken.insert({ c.first.x, y, c.first.z });
+                }
+                added = true;
+                break;
+            }
+            if (added) break; // flood again: one post often holds its neighbours too
+        }
+    }
+    return std::vector<Part>(all.begin() + pieces.size(), all.end());
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -165,5 +192,47 @@ TEST(Support, StoneRowAtGroundLevelHolds) {
     std::vector<Part> pieces;
     for (int x = 0; x <= 4; ++x) pieces.push_back(Part{ PartType::Cube, { x, 0, 0 }, 0, (uint8_t)stone });
     EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty()); // a wall on the ground holds
+}
+
+TEST(Support, LaterPathFromBelowRefreshesTheBudget) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    std::vector<Part> pieces;
+    auto add = [&](int x, int y, int z) { pieces.push_back(Part{ PartType::Cube, { x, y, z }, 0, oak }); };
+    for (int y = 0; y <= 3; ++y) add(0, y, 0);    // the near post
+    for (int x = 1; x <= 11; ++x) add(x, 3, 0);   // its run: (10,3,0) is reached first, with nothing left
+    add(10, 0, 16);                               // the long way round to under (10,3,0)
+    for (int z = 8; z <= 16; ++z) add(10, 1, z);
+    for (int z = 0; z <= 8; ++z) add(10, 2, z);
+    EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty()); // (11,3,0) hangs off the refreshed (10,3,0)
+}
+
+TEST(Support, PostsHoldALongWoodRun) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    std::vector<Part> pieces{ Part{ PartType::Cube, { 0, 0, 0 }, 0, oak }, Part{ PartType::Cube, { 0, 1, 0 }, 0, oak } };
+    for (int x = 1; x <= 15; ++x) pieces.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, oak });
+    const std::vector<Part> posts = Support_PlanPosts(pieces, 0, oak);
+    ASSERT_EQ(posts.size(), 1u);
+    EXPECT_EQ(posts[0].origin.x, 11); // under the first piece past the budget
+    EXPECT_EQ(posts[0].origin.y, 0);
+    pieces.insert(pieces.end(), posts.begin(), posts.end());
+    EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty());
+}
+
+TEST(Support, PostsOnlyGoThroughFreeCells) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    const std::vector<Part> pieces{
+        Part{ PartType::Cube, { 3, 0, 0 }, 0, stone }, // grounded, in the way below the next one
+        Part{ PartType::Cube, { 3, 2, 0 }, 0, stone }, // a gap under it: its column is not clear
+        Part{ PartType::Cube, { 6, 2, 0 }, 0, stone }, // clear to the ground: a two-cell post
+    };
+    const std::vector<Part> posts = Support_PlanPosts(pieces, 0, stone);
+    ASSERT_EQ(posts.size(), 2u);
+    for (int y = 0; y < 2; ++y) {
+        EXPECT_EQ(posts[y].origin.x, 6);
+        EXPECT_EQ(posts[y].origin.y, y);
+    }
 }
 #endif // RAYLIBGAME_UNIT_TESTS

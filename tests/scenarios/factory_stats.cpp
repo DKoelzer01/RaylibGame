@@ -54,9 +54,9 @@ SCENARIO("factory/stats") {
         Factory::SetSpeed(20);
         Factory::InsertFuel(c.body->id, plot->id, gen, "coal", 16);
         Factory::Insert(c.body->id, plot->id, mac, "stone", 10);
-        Factory::WaitTicks(2);
+        Factory::WaitTicks(kTicksPerSecond + 2); // (#5118) past a roll that saw the plot: the figures are rolled ones
         const FactoryStatsView v = PlotView();
-        ticksA = Factory::Stats().ticks; statusA = StatusTicks(Kind(v, PartType::Macerator));
+        ticksA = v.tick; statusA = StatusTicks(Kind(v, PartType::Macerator));
         tierA = QuestBook_TierSeconds(QuestBook_Tier()); simA = SimTime();
         return true;
     });
@@ -75,7 +75,7 @@ SCENARIO("factory/stats") {
         Factory::WaitTicks(kTicksPerSecond + 2);
         Factory::Sync(c.world);
         const FactoryStatsView v = PlotView();
-        const long long ticksB = Factory::Stats().ticks;
+        const long long ticksB = v.tick; // (#5118) the tick the ticks per status are from
         const StatLine* stone = Line(v, "stone");
         const StatLine* sand = Line(v, "sand");
         const StatLine* coal = Line(v, "coal");

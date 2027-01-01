@@ -308,6 +308,15 @@ void SpellEditor_Layout(SpellGraph& g) {
     }
 }
 
+const std::vector<SpellTemplate>& SpellEditor_Templates() {
+    static const std::vector<SpellTemplate> templates = {
+        { "Burning touch", "g1/rt@1_4,to@11_4,bu@21_4/0.0-1,1.0-2" },
+        { "Self heal", "g1/rt@1_4,se@11_4,he@21_4/0.0-1,1.0-2" },
+        { "Frost bolt", "g1/rt@1_4,bo@11_4,ch@21_4/0.0-1,1.0-2" },
+    };
+    return templates;
+}
+
 SpellGraph SpellEditor_FromProgram(const std::string& program) {
     SpellGraph g;
     if (program.empty() || !SpellGraph_Parse(program, g) || g.nodes.empty()) {
@@ -448,7 +457,8 @@ std::vector<CastRow> SpellEditor_CastTree(const SpellPlan& p, int step) {
     return rows;
 }
 
-std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus) {
+std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, const FocusType& focus, float delayScale, float rechargeScale) {
+    const int delayMs = (int)std::lround(focus.delayMs * delayScale), rechargeMs = (int)std::lround(focus.rechargeMs * rechargeScale);
     std::string casts = "-", depth = "-";
     if (plan) {
         int c = 0, d = 0;
@@ -457,8 +467,8 @@ std::string SpellEditor_BudgetLine(const SpellGraph& g, const SpellPlan* plan, c
         casts = std::to_string(c); depth = std::to_string(d);
     }
     return "Parts " + std::to_string(std::max(0, (int)g.nodes.size() - 1)) + "/" + std::to_string(focus.maxNodes) + ", casts " + casts + "/" +
-           std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", focus.delayMs / 1000.0) +
-           " s, wait " + F("%g", std::max(focus.delayMs, focus.rechargeMs) / 1000.0) + " s";
+           std::to_string(focus.maxExpanded) + ", depth " + depth + "/" + std::to_string(focus.maxDepth) + ", delay " + F("%g", delayMs / 1000.0) +
+           " s, wait " + F("%g", std::max(delayMs, rechargeMs) / 1000.0) + " s";
 }
 
 SpellHudLine SpellEditor_HudLine(int slot, const SpellPlan* plan, int deckPos) {
@@ -562,6 +572,7 @@ int SpellEditor_DraftCount() { return (int)Drafts().size(); }
 
 #include "foci.h"
 #include "mana.h"
+#include "spellplans.h"  // SpellTokens_UnlockedMask
 
 namespace {
 // The playtest spell (spec 2.3): Cast -> Power -> Touch -> Burn, and on hit: Self -> Heal.
@@ -695,6 +706,21 @@ TEST(SpellEditor, CycleMarksItsWiresAndBlocksInscribe) {
     EXPECT_EQ(SpellEditor_CycleWires(g), std::vector<bool>(2, false));
 }
 
+TEST(SpellEditor, TemplatesCompileOnAWandAndTheFirstNeedsNoPage) {
+    Tables();
+    ASSERT_TRUE(Tome_Load());
+    const std::vector<SpellTemplate>& all = SpellEditor_Templates();
+    ASSERT_FALSE(all.empty());
+    const TomeState none;
+    const std::vector<bool> fresh = SpellTokens_UnlockedMask(none, false);
+    for (const SpellTemplate& t : all) {
+        const SpellGraph g = SpellEditor_FromProgram(t.program);
+        EXPECT_GT(g.nodes.size(), 1u) << t.name;
+        EXPECT_TRUE(SpellEditor_Check(g, Focus("wand"), nullptr).ok) << t.name;
+    }
+    EXPECT_TRUE(SpellEditor_Check(SpellEditor_FromProgram(all[0].program), Focus("wand"), &fresh).ok);
+}
+
 TEST(SpellEditor, PlaytestSpellBuiltByEdits) {
     Tables();
     SpellGraph g = RootOnly();
@@ -738,6 +764,8 @@ TEST(SpellEditor, BudgetLineShowsTheRealWait) {
     SpellGraph g = RootOnly();
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand")), "Parts 0/6, casts -/4, depth -/1, delay 0.25 s, wait 0.8 s");
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("staff")), "Parts 0/10, casts -/12, depth -/2, delay 0.35 s, wait 1.2 s");
+    // (#3675) the copy's affixes shorten both
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand"), 0.92f, 0.75f), "Parts 0/6, casts -/4, depth -/1, delay 0.23 s, wait 0.6 s");
 }
 
 TEST(SpellEditor, CastTreeListsNodesTriggersAndChildren) {

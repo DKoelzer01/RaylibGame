@@ -3,6 +3,7 @@
 // river network, shader compile, arena reserve, spawn preload...). Any thread may record; the list is small and mutexed.
 #ifndef STARTPHASES_H
 #define STARTPHASES_H
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -25,6 +26,13 @@ inline void Accum(const std::string& name, double ms, const std::string& what) {
         if (p.name == name) { p.ms += ms; p.count += 1; p.detail = std::to_string(p.count) + " " + what; return; }
     S().list.push_back({ name, "1 " + what, ms, 1 });
 }
+// Accum of the enclosing scope's wall time (a shader load with several ways out).
+struct Timed {
+    const char* name; const char* what;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    Timed(const char* n, const char* w) : name(n), what(w) {}
+    ~Timed() { Accum(name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), what); }
+};
 inline std::vector<StartPhase> Snapshot() { std::lock_guard<std::mutex> l(S().mx); return S().list; }
 inline void Clear() { std::lock_guard<std::mutex> l(S().mx); S().list.clear(); }
 inline std::string JsonEscape(const std::string& s) {

@@ -4,6 +4,8 @@
 #include "fluid_render.h"
 #include "gpucompute.h"
 #include "object.h"
+#include "scene.h"
+#include "shadercheck.h"
 #include "waterfield.h"
 #include "worldtypes.h"
 #include "external/glad.h"
@@ -307,14 +309,15 @@ void UnbindTiles() {
     glActiveTexture(GL_TEXTURE0);
 }
 
+const char* kProbeFs = "#version 330\nout vec4 finalColor;\nvoid main() { finalColor = vec4(0.0); }\n";
+
 // The feedback program of RunProbe: the real vertex shader, linked to capture what it gives the fragment shader.
 unsigned gProbeProgram = 0;
 bool MakeProbeProgram() {
     if (gProbeProgram) return true;
     char* vs = LoadFileText("resources/water_surface.vs");
     if (!vs) return false;
-    static const char* kFs = "#version 330\nout vec4 finalColor;\nvoid main() { finalColor = vec4(0.0); }\n";
-    const unsigned v = rlCompileShader(vs, RL_VERTEX_SHADER), f = rlCompileShader(kFs, RL_FRAGMENT_SHADER);
+    const unsigned v = rlCompileShader(vs, RL_VERTEX_SHADER), f = rlCompileShader(kProbeFs, RL_FRAGMENT_SHADER);
     UnloadFileText(vs);
     if (!v || !f) return false;
     const unsigned p = glCreateProgram();
@@ -332,6 +335,15 @@ bool MakeProbeProgram() {
 }
 
 } // namespace
+
+// --check-shaders: the probe program, built exactly as MakeProbeProgram builds it.
+std::vector<ShaderCheck_Unit> WaterHF_EmbeddedShaders() {
+    char* vs = LoadFileText("resources/water_surface.vs");
+    if (!vs) return {};
+    const std::string vsSrc = vs;
+    UnloadFileText(vs);
+    return { { "water_surface probe", vsSrc, kProbeFs, false, true } };
+}
 
 bool WaterHF::JoinRuleOn() { static const bool on = EnvFlag("RAYLIBGAME_WATER_HF_JOIN"); return on; }
 
@@ -430,6 +442,7 @@ void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const f
     if (ctx.bindSunLighting) ctx.bindSunLighting(sh); // shadows on the water, as the chunks' (leaves unit 0 active)
     Fluid::BindKindUniforms(sh);
     const int locTile = rlGetLocationUniform(sh.id, "tile"), locOrigin = rlGetLocationUniform(sh.id, "tileOrigin"), locTex = rlGetLocationUniform(sh.id, "chunkTexOrigin");
+    const int locShut = rlGetLocationUniform(sh.id, "tileShut"); // (#4881)
     const int locE = rlGetLocationUniform(sh.id, "siteE"), locN = rlGetLocationUniform(sh.id, "siteN"), locU = rlGetLocationUniform(sh.id, "siteU");
     const double period = 1.0 / std::max(ctx.texScale, 1e-6f);
     const auto wrap = [period](double v) { return (float)(fmod(fmod(v, period) + period, period)); };
@@ -440,6 +453,9 @@ void WaterHF::DrawTiles(const Planetoid& body, const RenderContext& ctx, const f
         const Vector3 tex = { wrap(t.origin.x), wrap(t.origin.y), wrap(t.origin.z) };
         rlSetUniform(locTile, &t.tile, RL_SHADER_UNIFORM_INT, 1);
         rlSetUniform(locOrigin, &off, RL_SHADER_UNIFORM_VEC3, 1);
+        const Vector3 mid = Vector3Add(off, Vector3Scale(Vector3Add(t.e, t.n), 8.0f * cs)); // (#4881) one probe a tile
+        const float shut = Scene_SunShutAt(Vector3Transform(mid, model)) > 0.0f ? 1.0f : 0.0f;
+        rlSetUniform(locShut, &shut, RL_SHADER_UNIFORM_FLOAT, 1);
         rlSetUniform(locTex, &tex, RL_SHADER_UNIFORM_VEC3, 1);
         rlSetUniform(locE, &t.e, RL_SHADER_UNIFORM_VEC3, 1);
         rlSetUniform(locN, &t.n, RL_SHADER_UNIFORM_VEC3, 1);

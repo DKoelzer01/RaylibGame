@@ -1,6 +1,6 @@
 ---
 id: lighting.sky-light-ambient
-title: Sky light, ambient and moonlight: how dark places get dark
+title: "Sky light, ambient and moonlight: how dark places get dark"
 kind: subsystem
 area: lighting
 topics: [lighting, caves, night, ambient, moon, switch]
@@ -17,7 +17,7 @@ Three terms decide how bright an unlit surface is.
 
 **Ambient.** A base ambient of 1/255 that fades to 0 under an atmosphere and stays on airless bodies (#897); under air the sky adds ambient by day. Hemisphere ambient and ground bounce come from `hemisphere.glsl`. Cloud cover and lightning lift the ambient a little.
 
-**Night.** Deep in twilight (sun about 5 degrees under the horizon) with a moon up, the moon takes over the one directional light and its shadow cascades (#224); the sky keeps the real sun. Direct moonlight is 0.025 of the sun at full moon. The moonlit-sky ambient scale is 0.06 (#1166; earlier 0.09, 0.12, 0.25), halved while the moon lights directly. Contact shadows are at most 0.4 strong by day and off by moonlight.
+**Night.** Deep in twilight (sun about 5 degrees under the horizon) with a moon up, the moon takes over the one directional light and its shadow cascades (#224); the sky keeps the real sun. Direct moonlight is 0.025 of the sun at full moon. The moonlit-sky ambient scale is 0.06 (#1166; earlier 0.09, 0.12, 0.25), halved while the moon lights directly. Contact shadows are at most 0.4 strong by day and off by moonlight. Far bodies and rings are always lit by the real sun: the far pass sets `sunDir` and `ctx.sunDir` from `sunDirection`, not from `lightDirection` (the moon at night, #1859). Keep it so when changing the light source.
 
 **Light from lamps** is separate: `lighting.local-lights` and `lighting.light-grid`.
 

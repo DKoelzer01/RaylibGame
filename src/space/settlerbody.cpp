@@ -1,10 +1,12 @@
 // Placeholder humanoid settlers (#3776 slice 2 part 1): the definitions of settlerbody.h.
 #include "settlerbody.h"
+#include "settlersched.h" // (#5270) SettlerSched_Forget
 #include "net.h" // (#310) gNetRole: a client receives its settlers by replication (part 3)
 #include "scene.h"    // Scene::objects: which bodies are in this scene
 #include "worldtypes.h" // Planetoid: the body each settler stands on
 #include <algorithm>
 #include <cmath>    // cosf, sinf: the heading to facing
+#include <cstring>
 #include <vector>
 
 std::vector<Settler>& Settlers() { static std::vector<Settler> v; return v; }
@@ -38,6 +40,99 @@ int Settler_Spawn(const std::string& bodyName, const SettlerGoals& goals) {
         Settlers().push_back(s);
     }
     return n;
+}
+
+uint64_t Settler_SpawnAt(const std::string& bodyName, DVec3 pos, bool waiting) {
+    if (gNetRole == NetRole::Client || (int)Settlers().size() >= kSettlerCap) return 0;
+    Settler s;
+    s.netId = NetId_Allocate(NetKind::Settler);
+    s.body = bodyName;
+    s.pos = pos;
+    s.waiting = waiting;
+    Settlers().push_back(s);
+    return s.netId;
+}
+
+bool Settler_Remove(uint64_t netId) {
+    std::vector<Settler>& all = Settlers();
+    const auto it = std::find_if(all.begin(), all.end(), [&](const Settler& s) { return s.netId == netId; });
+    if (it == all.end()) return false;
+    SettlerSched_Forget(netId); // before the erase: the planner's owner is an index into this list
+    all.erase(it);
+    return true;
+}
+
+static_assert(kNetSettlersMax == (size_t)kSettlerCap, "the settler list on the wire holds every settler");
+static uint32_t sMirrorSeq = 0; // (#5576) the newest SettlerState applied
+constexpr double kMirrorSnapM = 5.0; // a jump this long (a recruit moved to the base) is not walked
+
+void Settlers_ResetMirror() { sMirrorSeq = 0; Settlers().clear(); }
+
+bool Settlers_ApplyMirror(const MsgSettlerState& m, double now) {
+    if (m.seq <= sMirrorSeq) return false;
+    sMirrorSeq = m.seq;
+    std::vector<Settler> next;
+    for (const NetSettler& n : m.settlers) {
+        const Planetoid* body = Planetoid::findNet(n.body);
+        if (!body) continue; // not built yet: the host's repeat brings it again
+        Settler s;
+        const auto old = std::find_if(Settlers().begin(), Settlers().end(), [&](const Settler& o) { return o.netId == n.netId; });
+        const bool known = old != Settlers().end() && old->body == body->name && (old->pos - n.pos).length() < kMirrorSnapM;
+        if (known) s = *old;
+        else { s.netId = n.netId; s.body = body->name; s.pos = n.pos; s.heading = n.heading; }
+        s.netPos = n.pos.toFloat(); s.netHeading = n.heading; s.netSeen = now;
+        s.moveSpeed = n.moveSpeed; s.waiting = n.waiting;
+        next.push_back(s);
+    }
+    Settlers().swap(next);
+    return true;
+}
+
+void Settlers_ClientStep(float dt, double now) {
+    std::vector<Settler>& all = Settlers();
+    // (netSeen < 0: not from the host's list, left alone)
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const Settler& s) { return s.netSeen >= 0.0 && now - s.netSeen > kSettlerNetTimeout; }), all.end());
+    const float k = 1.0f - expf(-dt / 0.1f); // lists come 10 a second
+    for (Settler& s : all) {
+        if (s.netSeen < 0.0) continue;
+        s.pos += (DVec3(s.netPos) - s.pos) * (double)k;
+        s.heading += remainderf(s.netHeading - s.heading, 2.0f * PI) * k;
+    }
+}
+
+SettlerArrival& Settlers_Arrival() { static SettlerArrival a; return a; }
+
+// "settler <netId> <waiting> <x> <y> <z> <heading> <body name to end of line>"; the schedule state is not saved.
+void Settlers_Save(FILE* f) {
+    for (const Settler& s : Settlers())
+        fprintf(f, "settler %llu %d %.17g %.17g %.17g %.9g %s\n", (unsigned long long)s.netId, s.waiting ? 1 : 0, s.pos.x, s.pos.y, s.pos.z, s.heading, s.body.c_str());
+    fprintf(f, "settler_arrival %.17g %d\n", Settlers_Arrival().nextTime, Settlers_Arrival().survivorPlaced ? 1 : 0);
+}
+
+// A malformed line is consumed and adds nothing.
+bool Settlers_LoadLine(FILE* f, const char* tok) {
+    const bool arrival = strcmp(tok, "settler_arrival") == 0;
+    if (!arrival && strcmp(tok, "settler") != 0) return false;
+    std::string rest; // the whole line: the body name may hold spaces
+    for (int c; (c = fgetc(f)) != EOF && c != '\n';) rest += (char)c;
+    if (!rest.empty() && rest.back() == '\r') rest.pop_back();
+    if (arrival) {
+        double next = 0.0; int placed = 0;
+        if (sscanf(rest.c_str(), " %lf %d", &next, &placed) == 2 && std::isfinite(next)) Settlers_Arrival() = { next, placed != 0 };
+        return true;
+    }
+    unsigned long long netId = 0; int waiting = 0, nameAt = -1;
+    Settler s;
+    if (sscanf(rest.c_str(), " %llu %d %lf %lf %lf %f %n", &netId, &waiting, &s.pos.x, &s.pos.y, &s.pos.z, &s.heading, &nameAt) != 6 || nameAt < 0) return true;
+    s.body = rest.c_str() + nameAt;
+    if (s.body.empty() || NetId_Kind(netId) != NetKind::Settler || (int)Settlers().size() >= kSettlerCap) return true;
+    if (!std::isfinite(s.pos.x) || !std::isfinite(s.pos.y) || !std::isfinite(s.pos.z) || !std::isfinite(s.heading)) return true;
+    for (const Settler& o : Settlers()) if (o.netId == netId) return true;
+    s.netId = netId;
+    s.waiting = waiting != 0;
+    NetId_Note(netId);
+    Settlers().push_back(s);
+    return true;
 }
 
 // (#3776 slice 2 part 1) One settler as an avatar state, drawn through the avatar rig like a humanoid creature
@@ -131,6 +226,56 @@ TEST(SettlerBody, SubmitArtWithNoSettlersAppendsNothing) {
     out.push_back(AvatarState{}); // a sentinel: SubmitArt appends, it does not clear
     Settler_SubmitArt(UnitTest::FieldOnlyScene(), out);
     EXPECT_EQ(out.size(), 1u);
+}
+
+TEST(SettlerBody, AClientMirrorsEasesAndExpiresTheList) { // (#5576)
+    Settlers_ResetMirror();
+    Planetoid* body = new Planetoid("mirror5576", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->netId = 557600;
+    const uint64_t a = NetId_Make(NetKind::Settler, 1), b = NetId_Make(NetKind::Settler, 2);
+    MsgSettlerState m;
+    m.seq = 2;
+    m.settlers = { { a, body->netId, DVec3{ 0.0, 100.0, 0.0 }, 0.0f, 0.0f, true }, { b, 999999, DVec3{}, 0.0f, 0.0f, false } };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 10.0));
+    ASSERT_EQ(Settlers().size(), 1u); // a settler on a body this client doesn't have is left out
+    EXPECT_EQ(Settlers()[0].body, "mirror5576");
+    EXPECT_TRUE(Settlers()[0].waiting);
+    m.seq = 1; m.settlers.clear();
+    EXPECT_FALSE(Settlers_ApplyMirror(m, 10.0)); // late
+    EXPECT_EQ(Settlers().size(), 1u);
+    m.seq = 3; m.settlers = { { a, body->netId, DVec3{ 1.0, 100.0, 0.0 }, 1.0f, 1.5f, false } };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 11.0));
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.x, 0.0); // walked there, not jumped
+    Settlers_ClientStep(0.05f, 11.0);
+    EXPECT_GT(Settlers()[0].pos.x, 0.0);
+    EXPECT_LT(Settlers()[0].pos.x, 1.0);
+    m.seq = 4; m.settlers[0].pos = DVec3{ 50.0, 100.0, 0.0 };
+    ASSERT_TRUE(Settlers_ApplyMirror(m, 12.0));
+    EXPECT_DOUBLE_EQ(Settlers()[0].pos.x, 50.0); // too far to walk
+    Settlers_ClientStep(0.05f, 12.0 + kSettlerNetTimeout + 1.0);
+    EXPECT_TRUE(Settlers().empty());
+    Settlers_ResetMirror();
+    delete body;
+}
+
+TEST(SettlerBody, SpawnAtAndRemove) {
+    Settlers().clear();
+    const uint64_t a = Settler_SpawnAt("b", DVec3{ 1.0, 2.0, 3.0 }, true);
+    const uint64_t b = Settler_SpawnAt("b", DVec3{ 4.0, 5.0, 6.0 }, false);
+    ASSERT_NE(a, 0u);
+    EXPECT_GT(b, a);
+    EXPECT_TRUE(Settlers()[0].waiting);
+    EXPECT_FALSE(Settler_Remove(b + 1));
+    EXPECT_TRUE(Settler_Remove(a));
+    ASSERT_EQ(Settlers().size(), 1u);
+    EXPECT_EQ(Settlers()[0].netId, b);
+    while ((int)Settlers().size() < kSettlerCap) ASSERT_NE(Settler_SpawnAt("b", DVec3{}, false), 0u);
+    EXPECT_EQ(Settler_SpawnAt("b", DVec3{}, false), 0u); // cap reached
+    Settlers().clear();
+    const NetRole role = gNetRole;
+    gNetRole = NetRole::Client;
+    EXPECT_EQ(Settler_SpawnAt("b", DVec3{}, false), 0u);
+    gNetRole = role;
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

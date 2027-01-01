@@ -8,7 +8,7 @@ sources: [src/engine/fluid.cpp:MaybeRelease, src/engine/fluid.cpp:Classify, src/
 paths: [src/engine/fluid.cpp, src/engine/rivers.cpp, src/engine/world.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kb-factcheck-w2
 status: reviewed
 ---
 A river is infinite generated water. When ground is **added** into it (`Fluid::OnTerrainEdit(..., adds = true)`, sent by
@@ -23,7 +23,7 @@ that reach (#361):
 - the **downstream edge** is a sink (`kSource | kStatic | kSink`) held at the generated level; what it takes in is
   counted (`Site::Release::sinkUnits`; the kernels' per-slot buffer is `sinkOut`).
 
-**River flow below (#656, `UpdateRiverFlow`).** Once per wall second, bake-native networks only: the sink's intake
+**River flow below (#656, `UpdateRiverFlow`).** Once per second of sim time (every `20 * kSubsteps` steps, #4177), bake-native networks only: the sink's intake
 against the springs' output gives a `share` (smoothed 0.3). Share over 0.6 = natural flow (`clearReachFlow`); else the
 link below gets `setReachFlow(piece, share / 0.6)`. So a dam that holds the river dries it downstream; removed, it
 comes back. Spring output follows the upstream link's flow.

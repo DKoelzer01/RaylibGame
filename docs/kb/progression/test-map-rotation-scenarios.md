@@ -1,14 +1,14 @@
 ---
 id: progression.test-map-rotation-scenarios
-title: Scenarios for rotation: cranks, shafts, wheels and rotation machines
+title: "Scenarios for rotation: cranks, shafts, wheels and rotation machines"
 kind: test-map
 area: progression
 topics: [tests, scenarios, rotation]
-sources: [tests/scenarios/factory_rotation.cpp, tests/scenarios/factory_rotation_age.cpp, tests/scenarios/factory_rotation_sources.cpp, tests/scenarios/factory_rotary_sieve.cpp, tests/scenarios/factory_rotary_pump.cpp, tools/ci/known_failures.txt, tools/ci/nightly_scenarios.txt]
+sources: [tests/scenarios/factory_rotation.cpp, tests/scenarios/factory_rotation_age.cpp, tests/scenarios/factory_rotation_sources.cpp, tests/scenarios/factory_rotary_sieve.cpp, tests/scenarios/factory_rotary_pump.cpp, tools/ci/nightly_scenarios.txt]
 paths: [tests/scenarios/factory_rotation.cpp, tests/scenarios/factory_rotation_age.cpp, tests/scenarios/factory_rotation_sources.cpp, tests/scenarios/factory_rotary_sieve.cpp, tests/scenarios/factory_rotary_pump.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b5be3c6c Progression
+verified: 2026-12-22 dbbcdab67 kbp3-g2
 status: reviewed
 ---
 Five sandbox scenarios; parts are placed with `BuildTool_Place` and `RotationPlot_PartAt`, cranks turned with
@@ -22,8 +22,8 @@ Five sandbox scenarios; parts are placed with `BuildTool_Place` and `RotationPlo
 | `factory/rotary-sieve` | 13 gravel give 13 sand and exactly 1 iron ore (13 x 8% carried per machine) |
 | `factory/rotary-pump` | at 32 RPM the pump lifts 0.5 m^3 every 25 s (20 L/s): the boiler has its first 500 L after about 25 s, the pond loses what the boiler gained; uncranked it stops |
 
-**Runner state.** `factory/rotation` is a known failure (`tools/ci/known_failures.txt`, 1-3 of 27 checks in about 15%
-of runs). `factory/rotation-sources` runs only in the full tier (`tools/ci/nightly_scenarios.txt`, 104 s).
+**Runner state.** `factory/rotation-sources` is in `tools/ci/nightly_scenarios.txt` (104 s): the batch and affected
+tiers leave it out unless it is named (its file changed, a `scenario_map.txt` line, a dispatch's extra scenarios).
 
 **Do not** call `Factory::WaitTicks` every frame to read a view: `factory_rotary_pump.cpp:Watch` notes it ran the pump
 about 6x faster than sim time. `factory/rotation-sources` touches Water's fluid sim: see `progression.contract-water`.

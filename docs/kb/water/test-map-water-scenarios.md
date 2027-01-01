@@ -8,10 +8,12 @@ sources: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_
 paths: [tests/scenarios/water_river_bank_dig.cpp, tests/scenarios/water_river_trench.cpp, tests/scenarios/water_river_dry.cpp, tests/scenarios/water_river_on_ground.cpp, tests/scenarios/water_shore_dig.cpp, tests/scenarios/water_beach.cpp, tests/scenarios/water_diagonal_corner.cpp, tests/scenarios/water_film_on_tiles.cpp]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 fa7f157d water-session
+verified: 2026-12-22 dd25b264 kbpilot-w1
 status: reviewed
 ---
 Tag `local` means run by name only (`water.test-map-where-tests-run`).
+
+Only the scenarios below; other `tests/scenarios/water_*.cpp` are not covered here.
 
 Planet scenarios:
 - `water/river-bank-dig` (tags `water`, `local`): at the nearest river 1.5 m deep or more, a hole
@@ -33,7 +35,7 @@ Planet scenarios:
 Sandbox scenarios (tags `fluid`, `water`, `build`; `--day`):
 - `water/diagonal-corner` (`needsRender`): a walled 2 x 2 m pen whose inner walls meet only diagonally, filled for
   4 s. Asserts > 10 checks, pen triangles drawn > 0, 0 simulated samples wet outside the corner, 0 water-mesh
-  triangles past the corner. Null-GL shards (known failure there, #1773) and the
-  runner.
+  triangles past the corner (counted only once the pen's wet-sample count has settled; also asserts that gate opened).
+  Null-GL shards and the runner; no known-failure line (#1773 is closed).
 - `water/film-on-tiles`: a 4 x 4 m pad of cubes under an 8 s pour. Asserts > 20 samples inside the film, 0 of them
   drawn less than 5 mm over the tiles' top. In `nogl_exclude.txt`: runner only.

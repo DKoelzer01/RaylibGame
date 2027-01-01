@@ -286,6 +286,8 @@ bool Tome_SpendItem(const TomeState& team, MagicPlayerState& me, Inventory& inv,
 
 TEST(Tome, TheShippedTablesLoadAndValidate) {
     ASSERT_TRUE(Research_Load());
+    ASSERT_TRUE(Mana_Load()); // the whole token table: an earlier test may have left a partial one
+    ASSERT_TRUE(SpellTokens_Load());
     ASSERT_TRUE(Tome_Load()) << "resources/data/aspects.txt and tome.txt (tests run from the repo root)";
     EXPECT_EQ(Tome_Validate(), "");
     EXPECT_EQ(Aspects_All().size(), 17u) << "the doc's 17 aspects to start";

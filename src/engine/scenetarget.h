@@ -48,12 +48,16 @@ void SceneTarget_Unload();
 void SceneTarget_SetTonemap(int curve);
 int SceneTarget_Tonemap();
 void SceneTarget_SetBrightness(float ev); // (#1166) Settings > Brightness: stops, -1..+1
+// (#5604) Settings > Effects; RAYLIBGAME_SSAO, _CONTACT_SHADOWS and _BLOOM win. The getter gives what draws.
+void SceneTarget_SetPostEffects(bool ssao, bool contact, bool bloom);
+void SceneTarget_PostEffects(bool& ssao, bool& contact, bool& bloom);
 // (#1610) Settings > Anti-aliasing: the scene target's MSAA samples (0: none) and FXAA (after the tonemap). Live: a new
 // sample count re-creates the target at the next frame. Force (--aa) makes later Set calls no-ops (benches, captures).
 // (#3430, #1924 B2) taa: the temporal mode (--aa taa, Settings value 4): the scene is drawn with one sample (samples and fxaa are
 // ignored), its projection jittered, and SceneTarget_End resolves it against the history (resources/post/taa.fs). Not the default.
 void SceneTarget_SetAntiAliasing(int samples, bool fxaa, bool taa = false);
 void SceneTarget_ForceAntiAliasing(int samples, bool fxaa, bool taa = false);
+void SceneTarget_InEffect(int& samples, bool& fxaa, bool& taa, float& scale, int& tonemap); // (#5170) the scene's, for the start-up settings line
 int SceneTarget_Samples();
 bool SceneTarget_Fxaa();
 // (#3383, #1924) Render scale: the 3D scene is drawn at round(output x scale) per side (0.25..1) and the last pass upscales it
@@ -88,5 +92,9 @@ void SceneTarget_TaaFrame(const Taa::Pose& cur, const Taa::Pose* prevInNow, cons
 float SceneTarget_RenderScale();                 // the scale in effect
 void SceneTarget_RenderSize(int& w, int& h);     // the scene target's size now (0, 0 before the first frame)
 void SceneTarget_OutputSize(int& w, int& h);     // the window size the last frame was upscaled to
+// (#4268 B4) Jitter offset: render pixels -> output pixels; a non-positive size passes that axis through.
+void TaaJitterToOutputPixels(float jx, float jy, int renderW, int renderH, int outW, int outH, float& ox, float& oy);
+// (#4268 B4) History textures' size: the output size, or the render size when unknown.
+void TaaHistorySize(int renderW, int renderH, int outW, int outH, int& w, int& h);
 
 #endif

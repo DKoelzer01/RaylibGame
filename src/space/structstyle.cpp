@@ -105,6 +105,7 @@ const std::map<std::string, BuildingStyle>& BuildStyles() {
                 else if (key == "win_trim") s.winTrim = val;
                 else if (key == "frame_posts") s.framePosts = std::atoi(val.c_str());
                 else if (key == "durability_bias") s.durabilityBias = std::atof(val.c_str());
+                else if (key == "clear_above") s.clearAbove = std::atof(val.c_str()); // (#3980)
                 else if (key == "win_frame") s.windowFrame = val;
                 else if (key == "win_w") s.windowW = std::atoi(val.c_str());
                 else if (key == "win_h") s.windowH = std::atoi(val.c_str());

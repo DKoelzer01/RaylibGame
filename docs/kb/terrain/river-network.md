@@ -4,13 +4,16 @@ title: The river network, terrain side
 kind: subsystem
 area: terrain
 topics: [rivers, waterfalls, lakes, erosion]
-sources: [src/engine/rivers.h:RiverNetwork, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/erosion.h:PlanetErosion, "#547", "#641", "#2523", "#2524", "#631", "#2525"]
+sources: [src/engine/rivers.h:RiverNetwork, src/engine/voxel.cpp:PlanetField::rivers, src/engine/voxel.cpp:PlanetField::elevation, src/engine/erosion.h:PlanetErosion, "#547", "#641", "#2523", "#2524", "#631", "#2525", src/engine/rivers.cpp:RiverNetwork::forEachFallNear, src/engine/rivers.cpp:BackSlopeWalk, "#4042", "decisions.md 2026-12-25"]
 paths: [src/engine/rivers.h, src/engine/rivers.cpp, src/engine/voxel.cpp, src/engine/erosion.cpp]
 confidence: code-verified
 supersedes: []
 verified: 2026-12-04 b86e3ffe Terrain
 status: reviewed
 ---
+**Going forward (user, 2026-12-25):** rivers are to be solved inside the multi-pass bake, replacing the run-time channel and valley cut below (today's code). Build nothing new the old way: no landform added at run time.
+Ruling: docs/notes/decisions.md "Terrain: every landform comes out of one bake, in several passes"; plan: `claude-media/notes/terrain/2026-12-25-bake-plan.md`.
+
 `RiverNetwork` decides where rivers and lakes are and at what level; Terrain shapes the ground to fit. The water that
 is drawn and simulated belongs to Water (`water.generated-water`, `water.river-release`).
 
@@ -41,3 +44,12 @@ each a plunge pool and floor width. The user's ruling: below a fall the rock dec
 Rules: water only cuts the ground (`terrain.elevation`). A change in `rivers.cpp` or in any function the build samples
 changes the stored network: check `world/rivers-stored` and the join test. Check a river change at several places
 along a river, not at its head (`water.gotcha-check-the-spot`). Tests: `terrain.test-map-world-surface`.
+
+**Falls near a point.** `forEachFallNear(dir, reach, fn)`: `dir` is a unit direction and the distance is the chord on the
+R-sphere to the lip direction, so a lip's height does not matter. It reads only the pieces indexed in `dir`'s cell, so a
+very large `reach` does not return every fall.
+
+**Unit-testing private loops.** The tests in `rivers.cpp` are not friends of `RiverNetwork`. Put the loop body in a
+helper in the file's anonymous namespace and call it from both (`GradeProfile`, `KahnTopo`, `UpToSea`, `DownToSea`,
+`BackSlopeWalk`). The parent-graph walks are capped or use a visited set (#4042;
+`Rivers.CyclicParentGraphLoopsTerminateWithinCaps`): keep a new walk bounded too.

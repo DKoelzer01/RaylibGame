@@ -23,6 +23,7 @@ AiEvalRunOut AiEval_RunAll(const std::vector<AiEvalCase>& cases, const AiEvalGen
             r.genOk = true;
             r.genSec = seconds;
             r.genTokens = tokens;
+            r.reply = reply;
             AiEval_ScoreCase(c, reply, &r);
         } else {
             r.genOk = false;
