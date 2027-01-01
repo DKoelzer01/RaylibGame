@@ -160,6 +160,7 @@ struct Config3 {
     int maxSpeedMmS = 40000;     // speed cap (40 m/s: an 80 m fall)
     bool seamMomentum = true;    // water leaving through a port hands its horizontal momentum to the 2D side (Coupled);
                                  // off: it arrives at rest (an A/B)
+    bool group6504 = false;      // (#6504) DIAG, never merged: roofed full cells share one level, no K spring (swe3d_group6504.cpp)
     bool sleep = true;           // skip rows of cells where nothing can change (exact; off only for tests)
 };
 
@@ -261,6 +262,12 @@ public:
     int step(int64_t dtUs);           // CFL-limited substeps, as Grid::step
     void substep(int64_t dtUs);
     int64_t cflLimitUs() const;       // the longest substep the CFL and maxSubstepUs allow now
+
+    // (#6504) DIAG, never merged: what the ports let in since set-up, head (with its speed head) x volume, m3 x m, and m3
+    double diagSupply = 0, diagIn = 0;
+    int64_t extVelE9(int ext, int axis) const { return exts[ext].vel[axis]; }
+    int64_t extHeadUm(int ext) const { return exts[ext].head; }
+    int portExt(int port) const { return ports[port].ext; }
 
     // ---- Reads ----
     const Config3& config() const { return cfg; }

@@ -1194,6 +1194,11 @@ void Cells::serialPortTotals() {
         e.net += pt.lastIn;
         e.total += pt.lastIn;
         led.ports += pt.lastIn;
+        if (pt.lastIn != 0) {                        // (#6504) DIAG
+            const double vx = e.vel[0] * 1e-9, vy = e.vel[1] * 1e-9;
+            diagSupply += pt.lastIn * 1e-6 * (e.head * 1e-6 + (vx * vx + vy * vy) / 19.62);
+            diagIn += std::max<int64_t>(0, pt.lastIn) * 1e-6;
+        }
         if (pt.lastIn != 0 || pt.u != 0) wakeRow(pt.j);
         if (pt.lastIn < 0) {
             // the face's momentum flux (+axis) is T * v of the donor cell; what left the box is minus its inward part
