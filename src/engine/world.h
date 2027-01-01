@@ -316,6 +316,9 @@ void World_AddUnloadHook(std::function<void()> hook);
 // is refused with nothing touched: false, and LastLoadError() says why (for the load screen). An older save (13 on) gets the
 // backup first and is upgraded in memory; gSaveNoticeHook then gets "Save upgraded from version N; dropped: ..." (the game toasts it).
 bool LoadWorldSave(Scene& world);
+// (#5668) Set by an in-game load (F9, the debug menu's Load button) instead of calling LoadWorldSave directly:
+// main.cpp's menu block consumes it as a LoadGame action, so the load goes through enterGame's loading screen.
+inline bool gInGameLoadRequested = false;
 const std::string& LastLoadError(); // why the last LoadWorldSave failed ("" when it did not, or failed for no stated reason)
 inline std::function<void(const std::string&)> gSaveNoticeHook;
 // (#943) The last LoadWorldSave's phases (ms): the world regenerated from the seed, and the saved edits (region deltas).
