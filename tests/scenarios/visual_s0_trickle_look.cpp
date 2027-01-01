@@ -4,6 +4,7 @@
 #include "s0world.h"
 #include "voxel.h"
 #include "waterfalls.h"
+#include "world.h"
 #include "worldtypes.h"
 #include <raymath.h>
 #include <cmath>
@@ -20,10 +21,10 @@ struct TrickleChannel : s0sites::ColumnSource {
         for (int j = 0; j < s0sites::kChunk; ++j)
             for (int i = 0; i < s0sites::kChunk; ++i) {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
-                const bool wet = y >= -2 && y < 2, upper = x < kFallX; // 4 m wide channel
+                const bool wet = y >= -1 && y < 1, upper = x < kFallX; // 2 m wide channel: one thin streak
                 s0sites::Column c;
                 c.bedUm = !wet ? 13000000 : upper ? 9000000 : 5000000; // 4 m ledge to the pool
-                c.depthUm = !wet ? 0 : upper ? 200000 : 500000;         // 0.2 m over the ledge
+                c.depthUm = !wet ? 0 : upper ? 20000 : 500000;         // 0.02 m over the ledge: q near 0.005 m^2/s
                 out[j * s0sites::kChunk + i] = c;
             }
     }
@@ -59,6 +60,22 @@ Vector3 OnGround(ScenarioCtx& c, float x, float y, float z) {
     return Vector3Scale(d, c.field->radius + c.field->elevation(d) + z);
 }
 
+void ReportQ(ScenarioCtx& c, float q, const char* when) {
+    c.metric("trickle face flow (m^2/s)", (double)q);
+    c.note(TextFormat("trickle face flow %.5f m^2/s at %s (under the 0.05 m^2/s trickle limit)", q, when));
+}
+
+// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): a box east of the lip,
+// x in [kFallX, kFallX + 10], y in [-3, 3], 5 m deep, so the sheet falls on a real rock face with a foot at its bottom.
+void CarveLedge(ScenarioCtx& c) {
+    TerrainEdit e{};
+    e.center = OnGround(c, kFallX + 5.0f, 0.0f, -2.0f);
+    e.carve = true; e.box = true; e.half = { 5.0f, 3.0f, 3.0f };
+    e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
+    e.radius = Vector3Length(e.half);
+    ApplyTerrainEdits(*c.body, &e, 1, EditCause::Test);
+}
+
 void AtStart(ScenarioCtx& c) {
     if (S.haveAnchor) {
         c.camera(OnGround(c, -14.0f, -10.0f, 14.0f), OnGround(c, 4.0f, 0.0f, 0.0f), S.anchor.up);
@@ -87,12 +104,20 @@ SCENARIO("visual/s0-trickle-look") {
         SetSource();
         return true;
     });
+    s.step("carve a real ledge", 60.0, [](ScenarioCtx& c) {
+        static bool carved = false;
+        if (!S.haveAnchor) return false;
+        if (!carved) { CarveLedge(c); carved = true; }
+        c.waitingFor("the carved ledge built");
+        return c.t > 3.0 && WorldIdle();
+    });
     s.step("the trickle runs", 600.0, [](ScenarioCtx& c) {
         static bool reported = false;
         static float reportedT = 0.0f;
-        c.camera(OnGround(c, kFallX + 10.0f, -6.0f, 5.0f), OnGround(c, kFallX - 2.0f, 0.0f, 0.0f), S.anchor.up);
+        c.camera(OnGround(c, kFallX + 8.0f, -4.0f, 6.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
         if (reported) {
             if (c.t - reportedT < 2.0f || Waterfalls_WindowSheets() <= 0) return false;
+            if (lastQ >= 0.0f) ReportQ(c, lastQ, "the near shot");
             c.shot("1_trickle_near", 100.0);
             return true;
         }
@@ -103,8 +128,7 @@ SCENARIO("visual/s0-trickle-look") {
                 if (d.q > 0.0f && d.q < 0.05f && d.q > q) q = d.q;
             if (q >= 0.0f) {
                 lastQ = q;
-                c.metric("trickle face flow (m^2/s)", (double)q);
-                c.note(TextFormat("trickle face flow %.4f m^2/s (under the 0.05 m^2/s trickle limit)", q));
+                ReportQ(c, q, "first seen");
                 reported = true;
                 reportedT = c.t;
                 return false;
@@ -117,9 +141,9 @@ SCENARIO("visual/s0-trickle-look") {
         return false;
     });
     s.step("from 50 m", 60.0, [](ScenarioCtx& c) {
-        c.camera(OnGround(c, kFallX + 50.0f, -10.0f, 8.0f), OnGround(c, kFallX, 0.0f, 0.0f), S.anchor.up);
+        c.camera(OnGround(c, kFallX + 50.0f, -8.0f, 10.0f), OnGround(c, kFallX, 0.0f, -1.0f), S.anchor.up);
         if (c.t < 2.0f) return false;
-        if (lastQ >= 0.0f) c.metric("trickle face flow (m^2/s)", (double)lastQ);
+        if (lastQ >= 0.0f) ReportQ(c, lastQ, "the 50 m shot");
         c.shot("2_trickle_50m", 100.0);
         return true;
     });
