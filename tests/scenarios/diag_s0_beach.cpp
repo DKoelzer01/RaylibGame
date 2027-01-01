@@ -854,6 +854,39 @@ void Diag(ScenarioCtx& sc) {
         Inflow(c, *w, "t=4800");
         Hashes(c, *w, "t=4800");
         Low(c, snaps[0], snaps.back());
+        if (const char* dir = getenv("S0CMP")) { // the first run writes its end state, the next compares with it
+            const std::string path = std::string(dir) + "/s0cmp-" + std::to_string(sc.body->seed) + "-" + std::to_string(n);
+            std::vector<int64_t> end;
+            for (const auto& k : snaps.back().c) end.push_back((int64_t)k.um);
+            if (FILE* in = fopen(path.c_str(), "rb")) {
+                std::vector<int64_t> ref(end.size());
+                if (fread(ref.data(), 8, ref.size(), in) == ref.size()) {
+                    int river = 0, dry = 0, dryRef = 0, onlyDry = 0, off05 = 0, off20 = 0;
+                    double worst = 0, sum = 0, sumRef = 0;
+                    for (int y = 0; y < kN; ++y)
+                        for (int x = 0; x < kN; ++x) {
+                            const size_t q = (size_t)y * kN + x;
+                            if (c.gen(kMid - kHalf + x, kMid - kHalf + y).flow == s0sites::Flow::None) continue;
+                            ++river;
+                            const double d = std::fabs((double)(end[q] - ref[q])) * 1e-6;
+                            dry += end[q] <= kWet;
+                            dryRef += ref[q] <= kWet;
+                            onlyDry += end[q] <= kWet && ref[q] > 100000;
+                            off05 += d > 0.05;
+                            off20 += d > 0.2;
+                            worst = std::max(worst, d);
+                            sum += end[q] * 1e-6;
+                            sumRef += ref[q] * 1e-6;
+                        }
+                    printf("R CMP %s: river cols %d; dry %d (settled %d), dry here and over 0.1 m settled %d; off over 0.05 m %d, over 0.2 m %d, worst %.3f m; water %.1f (settled %.1f) m3\n",
+                           c.tag.c_str(), river, dry, dryRef, onlyDry, off05, off20, worst, sum, sumRef);
+                }
+                fclose(in);
+            } else if (FILE* o = fopen(path.c_str(), "wb")) {
+                fwrite(end.data(), 8, end.size(), o);
+                fclose(o);
+            }
+        }
         if (cases) Mids(c, picks[n], snaps);
         Detail(c, snaps, dried1200);
     }
