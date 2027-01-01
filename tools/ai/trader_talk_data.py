@@ -201,6 +201,14 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     return out
 
 
+class WorkerError(Exception):
+    """One or more workers raised; .errors is [(item, exception)] in completion order."""
+
+    def __init__(self, errors):
+        super().__init__(f"{len(errors)} worker error(s)")
+        self.errors = errors
+
+
 class Teacher:
     """One model call: ask(key, messages, schema) -> parsed JSON. Stand-in outputs or borrowed Qwen4 slots."""
 
@@ -219,7 +227,8 @@ class Teacher:
 
     def ask(self, key, messages, schema, temperature, seed):
         if self.canned is not None:
-            return self.canned.get(key)
+            out = self.canned.get(key)
+            return out if isinstance(out, dict) else None  # all schemas are objects: non-object is no answer
         body = {"model": "x", "messages": messages, "temperature": temperature, "top_p": 0.95, "max_tokens": 200,
                 "reasoning_effort": "none", "seed": seed,
                 "response_format": {"type": "json_schema",
@@ -228,7 +237,11 @@ class Teacher:
         try:
             d, _ = self.capacity.call(ep, body, timeout=300)
             self.note(ep, str(d.get("model")))
-            return json.loads(d["choices"][0]["message"]["content"])
+            out = json.loads(d["choices"][0]["message"]["content"])
+            if not isinstance(out, dict):
+                print(f"{key}: non-object answer", file=sys.stderr)
+                return None  # all schemas are objects: non-object is no answer
+            return out
         except Exception as e:  # a failed call is asked again by the next run of the step
             print(f"{key}: {str(e)[:120]}", file=sys.stderr)
             return None
@@ -243,7 +256,7 @@ class Teacher:
                 f.write(f"{ep} {model}\n")
 
     def each(self, items, fn):
-        q, lock = list(reversed(items)), threading.Lock()
+        q, lock, errors = list(reversed(items)), threading.Lock(), []
 
         def worker():
             while True:
@@ -251,13 +264,19 @@ class Teacher:
                     if not q:
                         return
                     x = q.pop()
-                fn(x, lock)
+                try:
+                    fn(x, lock)
+                except Exception as exc:  # keep draining: remaining items still run, then fail the run
+                    with lock:
+                        errors.append((x, exc))
 
         ws = [threading.Thread(target=worker) for _ in range(self.workers)]
         for w in ws:
             w.start()
         for w in ws:
             w.join()
+        if errors:
+            raise WorkerError(errors)
 
 
 def obj(**props):
@@ -446,7 +465,11 @@ def cmd_lines(a):
             groups.setdefault(p.get("visit", p["id"]), []).append(p)
     # One visit's turns one after another (later turns need the earlier lines);
     # different visits may still run in parallel.
-    teacher.each(list(groups.values()), lambda group, lock: [one(p, lock) for p in group])
+    try:
+        teacher.each(list(groups.values()), lambda group, lock: [one(p, lock) for p in group])
+    except WorkerError:
+        missing = {p["id"] for group in groups.values() for p in group} - {r["id"] for r in jsonl(path)}
+        sys.exit(f"worker failed: {len(missing)} line(s) missing: {', '.join(sorted(missing))}")
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         for round in range(3):  # at most 3 decide rounds; re-ask only after rounds 1-2
             cases = jsonl(path)
@@ -476,7 +499,11 @@ def cmd_lines(a):
                 if pid in plan:
                     todo.append((plan[pid], f"A line like {case['player']} was not understood as this; "
                                             "follow the required form exactly."))
-            teacher.each(todo, lambda item, lock: one(item[0], lock, (round + 1) * ATTEMPTS, item[1]))
+            try:
+                teacher.each(todo, lambda item, lock: one(item[0], lock, (round + 1) * ATTEMPTS, item[1]))
+            except WorkerError:
+                missing = {item[0]["id"] for item in todo} - {r["id"] for r in jsonl(path)}
+                sys.exit(f"worker failed: {len(missing)} line(s) missing: {', '.join(sorted(missing))}")
     else:
         print("decide check skipped")
     print(f"cases: {len(jsonl(path))}")
@@ -911,8 +938,14 @@ def cmd_replies(a):
         say = [" ".join(c.split()) for c in out["say"]]
         append(path, {"id": row["id"], "attempt": attempt, "mood": out["mood"], "say": say,
                       "faults": tg.reply_faults(row["user"], out["mood"], say)}, lock)
+        appended.add(row["id"])
 
-    teacher.each(todo, one)
+    appended = set()  # ids actually appended this run, for the missing count on worker failure
+    try:
+        teacher.each(todo, one)
+    except WorkerError:
+        missing = [item for item in todo if item[0]["id"] not in appended]
+        sys.exit(f"worker failed: {len(missing)} replie(s) missing")
     places = {r["id"]: (r["place"], r["time"]) for r in prompts}
     check = []
     for r in latest(a.run).values():

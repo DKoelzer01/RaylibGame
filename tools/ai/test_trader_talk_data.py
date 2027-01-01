@@ -735,6 +735,103 @@ class Data(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][1], expected)
 
+    def test_teacher_each_collects_worker_errors(self):
+        with tempfile.TemporaryDirectory() as run:
+            t = td.Teacher(argparse.Namespace(run=run, stand_in=os.path.join(run, "unused.jsonl")))
+            t.workers = 1
+            seen = []
+
+            def fn(x, lock):
+                seen.append(x)
+                if x == 1:
+                    raise RuntimeError("boom")
+
+            with self.assertRaises(td.WorkerError) as cm:
+                t.each([0, 1, 2], fn)
+            self.assertEqual(seen, [0, 1, 2])
+            self.assertEqual(len(cm.exception.errors), 1)
+            self.assertEqual(cm.exception.errors[0][0], 1)
+            self.assertIsInstance(cm.exception.errors[0][1], RuntimeError)
+
+    def test_lines_bare_string_answer_is_no_answer(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "a1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:a1", "out": "hello"}])
+            quiet("lines", run, "--stand-in", stand)
+            self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
+            self.assertTrue(td.jsonl(os.path.join(run, "rejected.jsonl")))
+
+    def _dying_teacher(self, bad_key):
+        import threading
+        RealTeacher = td.Teacher
+
+        class FakeTeacher:
+            def __init__(self, a):
+                self.workers = 2
+
+            def ask(self, key, messages, schema, temperature, seed):
+                if key == bad_key:
+                    raise RuntimeError("dead")
+                prefix = "lines:" if key.startswith("lines:") else "replies:"
+                return {"line": "good morning friend"} if prefix == "lines:" else \
+                    {"mood": "warm", "say": ["A good day to you."]}
+
+            def each(self, items, fn):
+                real = RealTeacher.__new__(RealTeacher)
+                real.workers = 2
+                real.each(items, fn)
+
+        return FakeTeacher
+
+    def test_lines_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "a1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}},
+                            {"id": "a2", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            real = td.Teacher
+            td.Teacher = self._dying_teacher("lines:a1")
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    quiet("lines", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher = real
+            self.assertIn("1", str(cm.exception))
+            self.assertIn("missing", str(cm.exception))
+
+    def test_replies_bare_string_answer_is_no_answer(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "replies:r1", "out": "hello"}])
+            quiet("replies", run, "--stand-in", stand)
+            self.assertEqual(td.jsonl(os.path.join(run, "replies.jsonl")), [])
+
+    def test_replies_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "chat", "ctx": {"action": "talk"}},
+                            {"id": "r2", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"},
+                            {"id": "r2", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"}])
+            real = td.Teacher
+            td.Teacher = self._dying_teacher("replies:r1")
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    quiet("replies", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher = real
+            self.assertIn("1", str(cm.exception))
+            self.assertIn("missing", str(cm.exception))
+
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:
             stand = os.path.join(run, "stand.jsonl")
