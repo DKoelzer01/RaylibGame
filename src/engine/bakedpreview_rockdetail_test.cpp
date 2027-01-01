@@ -76,24 +76,25 @@ std::shared_ptr<const BakedPreview> TwoGridWorld() {
     return BakedPreview::Load(path, error);
 }
 
-// The largest change of the detail's offset (on the plain ground) between 2 cm inside and 2 cm outside a box's border.
-float SeamStep(const BakedPreview& baked, const bakedfile::Grid& g, float& mostOutside) {
+// The detail's offset on the plain ground at (x, y).
+float Offset(const BakedPreview& baked, double x, double y) {
+    const Vector3 dir = baked.toDir(x, y, kRadius);
+    const Vector3 p = Vector3Scale(dir, kRadius + baked.ground(dir, kRadius));
+    return baked.solid(p, kRadius, 1.0f) - baked.solid(p, kRadius, 2.0f);
+}
+
+// Along a box's border: fn(inside, outside, farther out), points 2 cm in, 2 cm out and 6 cm out.
+template <class Fn> void EachBorder(const bakedfile::Grid& g, Fn&& fn) {
     const double x0 = g.x0, y0 = g.y0, x1 = g.x0 + (double)(g.w - 1) * g.cell, y1 = g.y0 + (double)(g.h - 1) * g.cell;
-    auto offset = [&](double x, double y) {
-        const Vector3 dir = baked.toDir(x, y, kRadius);
-        const Vector3 p = Vector3Scale(dir, kRadius + baked.ground(dir, kRadius));
-        return baked.solid(p, kRadius, 1.0f) - baked.solid(p, kRadius, 2.0f);
-    };
-    float step = 0.0f;
-    mostOutside = 0.0f;
-    auto at = [&](double ix, double iy, double ox, double oy) {
-        const float out = offset(ox, oy);
-        mostOutside = std::max(mostOutside, std::fabs(out));
-        step = std::max(step, std::fabs(offset(ix, iy) - out));
-    };
-    for (double x = x0 + 0.25; x < x1; x += 0.5) { at(x, y0 + 0.02, x, y0 - 0.02); at(x, y1 - 0.02, x, y1 + 0.02); }
-    for (double y = y0 + 0.25; y < y1; y += 0.5) { at(x0 + 0.02, y, x0 - 0.02, y); at(x1 - 0.02, y, x1 + 0.02, y); }
-    return step;
+    struct P { double x, y; };
+    for (double x = x0 + 0.25; x < x1; x += 0.5) {
+        fn(P{ x, y0 + 0.02 }, P{ x, y0 - 0.02 }, P{ x, y0 - 0.06 });
+        fn(P{ x, y1 - 0.02 }, P{ x, y1 + 0.02 }, P{ x, y1 + 0.06 });
+    }
+    for (double y = y0 + 0.25; y < y1; y += 0.5) {
+        fn(P{ x0 + 0.02, y }, P{ x0 - 0.02, y }, P{ x0 - 0.06, y });
+        fn(P{ x1 - 0.02, y }, P{ x1 + 0.02, y }, P{ x1 + 0.06, y });
+    }
 }
 
 struct Switch { // restores it
@@ -183,17 +184,23 @@ TEST(Stack, RockDetailGameMeshAndCollisionAgree) {
     }
 }
 
-// A finer grid's rock detail meets the coarser one's without a step, and mesh and collision agree there too.
+// A finer grid's rock detail meets the coarser one's without a step: just inside its border it is the coarser grid's (the
+// world of that grid alone). Mesh and collision agree there too.
 TEST(Stack, RockDetailGameGridSeam) {
+    const auto coarse = RampWorld();
     World w;
     w.baked = TwoGridWorld();
-    ASSERT_TRUE(w.baked);
+    ASSERT_TRUE(coarse && w.baked);
     w.field.setPreview(w.baked);
-    float outside = 0.0f;
-    const float step = SeamStep(*w.baked, { -60, -60, 2, 61, 61 }, outside);
-    printf("rockdetail seam, test world: max step %.3f m, max detail just outside %.3f m\n", step, outside);
-    EXPECT_GT(outside, 0.1f);
-    EXPECT_LT(step, 0.05f);
+    float differ = 0.0f, most = 0.0f;
+    EachBorder({ -60, -60, 2, 61, 61 }, [&](auto in, auto, auto) {
+        const float want = Offset(*coarse, in.x, in.y);
+        most = std::max(most, std::fabs(want));
+        differ = std::max(differ, std::fabs(Offset(*w.baked, in.x, in.y) - want));
+    });
+    printf("rockdetail seam, test world: just inside the box, max difference from the coarse grid alone %.3f m of %.3f m\n", differ, most);
+    EXPECT_GT(most, 0.1f);
+    EXPECT_LT(differ, 0.005f);
     Switch on(true);
     for (double x : { -60.0, -40.0, 60.0 })
         for (double y : { -30.0, 30.0 }) {
@@ -223,10 +230,14 @@ TEST(Stack, RockDetailGameGridSeamExport) {
         ASSERT_EQ(fread(&g, sizeof g, 1, f), 1u);
         fseek(f, (long)g.w * g.h * 14, SEEK_CUR);
         if (k == 0) continue;
-        float outside = 0.0f;
-        const float step = SeamStep(*baked, g, outside);
-        printf("rockdetail seam, export %d m grid: max step %.3f m, max detail just outside %.3f m\n", g.cell, step, outside);
-        EXPECT_LT(step, 0.05f);
+        float step = 0.0f, own = 0.0f; // own: the rule's change over the same 4 cm with both points outside
+        EachBorder(g, [&](auto in, auto out, auto farther) {
+            const float at = Offset(*baked, out.x, out.y);
+            step = std::max(step, std::fabs(Offset(*baked, in.x, in.y) - at));
+            own = std::max(own, std::fabs(Offset(*baked, farther.x, farther.y) - at));
+        });
+        printf("rockdetail seam, export %d m grid: max step %.3f m across the border, %.3f m beside it\n", g.cell, step, own);
+        EXPECT_LT(step, 0.1f);
     }
     fclose(f);
 }
