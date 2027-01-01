@@ -12,6 +12,8 @@
 #include "playerinput.h"
 #include "suit.h"
 #include "questtree.h"
+#include "teamquests.h" // (#2358) mirroring the host's own events into its team's book
+#include "playerrecord.h" // Teams_Of, PlayerId_Local
 #include "weather.h"
 #include "rocket.h"
 #include "structures.h" // (#1692) map_fragment
@@ -626,6 +628,8 @@ namespace {
 
 void Objectives_MarkVisitedBody(int i) { Q().visitedBodies.insert(i); }
 
+int HostQuestTeam(); // defined below, before the QuestBook_* mutators
+
 void Objectives_Update(Scene& world) {
     if (Rocket_Telemetry(world).periapsis > kRocketOrbitAltitude && Rocket_Boarded()) Q().reachedOrbit = true;
     // Visiting: within 2 radii of any body other than the start one.
@@ -641,13 +645,29 @@ void Objectives_Update(Scene& world) {
             index++;
         }
     }
+    if (const int team = HostQuestTeam()) { // (#2358) the host's orbit/visits count for its team too
+        QuestBookState& tb = TeamQuests_Book(team);
+        tb.reachedOrbit = tb.reachedOrbit || Q().reachedOrbit;
+        tb.visitedBodies.insert(Q().visitedBodies.begin(), Q().visitedBodies.end());
+        tb.visitedMoon = tb.visitedMoon || Q().visitedMoon;
+        tb.visitedRing = tb.visitedRing || Q().visitedRing;
+    }
     QuestBook_Update();
 }
 
 QuestBookState& QuestBook_LocalState() { return localBook; }
 void QuestBook_Select(QuestBookState* b) { book = b ? b : &localBook; }
 QuestBookState& QuestBook_Selected() { return Q(); }
-void QuestBook_NotePlaced(const std::string& item) { Q().placed.insert(item); }
+// (#2358) A listen host's own events also count for its team: the team id when the local book is selected on a
+// host, else 0 (a TeamQuests_* call selects a team book, so this never re-mirrors; single player has no host).
+int HostQuestTeam() {
+    if (gNetRole != NetRole::Host || &QuestBook_Selected() != &QuestBook_LocalState()) return 0;
+    return Teams_Of(PlayerId_Local());
+}
+void QuestBook_NotePlaced(const std::string& item) {
+    Q().placed.insert(item);
+    if (const int team = HostQuestTeam()) TeamQuests_NotePlaced(team, item);
+}
 // (#1728) Only what some "get" asks for, and only up to the most it asks: a factory finishes thousands of crafts, and every
 // change to a team's book is resent to its members.
 double QuestBook_MadeCap(const std::string& item) {
@@ -668,10 +688,17 @@ void QuestBook_NoteMade(const std::string& item, double n) {
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
+    if (const int team = HostQuestTeam()) TeamQuests_Made(team, item, n);
 }
 bool QuestBook_Met(const std::string& kind, const std::string& target, double n) { Task t; t.kind = kind; t.target = target; t.n = n; return TaskMet(t); }
-void QuestBook_Count(const std::string& event, double n) { Q().counts[event] += n; }
-void QuestBook_AtLeast(const std::string& event, double v) { double& c = Q().counts[event]; c = std::max(c, v); }
+void QuestBook_Count(const std::string& event, double n) {
+    Q().counts[event] += n;
+    if (const int team = HostQuestTeam()) TeamQuests_Count(team, event, n);
+}
+void QuestBook_AtLeast(const std::string& event, double v) {
+    double& c = Q().counts[event]; c = std::max(c, v);
+    if (const int team = HostQuestTeam()) TeamQuests_AtLeast(team, event, v);
+}
 double QuestBook_CountOf(const std::string& event) { auto it = Q().counts.find(event); return it == Q().counts.end() ? 0.0 : it->second; }
 int QuestBook_Tier() { return Q().tier; }
 void QuestBook_SetTier(int t) { Q().tier = std::max(0, t); }
@@ -1300,6 +1327,32 @@ TEST(Survival, ARemotePlayersNoteGrantsTheirTeamAndStaysAtTheCap) {
     EXPECT_EQ(inv.count(kNote), 1) << "a refused note is kept";
     EXPECT_EQ(theirs.progress["wire_drawing"], 5);
     Research_Reset();
+}
+
+// (#2358) A host's own events count once in the local book and once in its team's; offline, the team gets nothing.
+TEST(Survival, HostLocalEventsMirrorIntoTeamBook) {
+    const NetRole before = gNetRole;
+    TeamQuests_Reset();
+    int team = Teams_Of(PlayerId_Local());
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), "Host");
+    QuestBook_Reset();
+    gNetRole = NetRole::Host;
+    QuestBook_Count("host_mirror_eat", 2.0);
+    QuestBook_NotePlaced("host_mirror_kiln");
+    QuestBook_AtLeast("host_mirror_pen", 3.0);
+    EXPECT_DOUBLE_EQ(QuestBook_CountOf("host_mirror_eat"), 2.0);
+    QuestBookState& tb = TeamQuests_Book(team);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 2.0) << "the team's book sees the host's event";
+    EXPECT_EQ(tb.counts["host_mirror_pen"], 3.0);
+    EXPECT_TRUE(tb.placed.count("host_mirror_kiln"));
+    QuestBook_Count("host_mirror_eat", 1.0);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 3.0) << "once per event, not twice";
+    gNetRole = NetRole::Offline;
+    QuestBook_Count("host_mirror_eat", 1.0);
+    EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 3.0) << "offline: no mirror";
+    gNetRole = before;
+    TeamQuests_Reset();
+    QuestBook_Reset();
 }
 
 // (#1728) A "get" task counts the larger of what was obtained and what the book's machines finished, per item (a wildcard sums
