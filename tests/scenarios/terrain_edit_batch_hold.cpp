@@ -134,7 +134,7 @@ SCENARIO("terrain/edit-batch-hold") {
         if (World_HeldBatchCount(c.body->id) == 1) RequestRemesh(*c.body, gGround, 1.5f);
         if (gFreshAt < 0.0 && AllFresh(c)) gFreshAt = World_ArrivalNowMs() - gStartMs; // ms
         if (World_HeldBatchCount(c.body->id) == 0 && World_StagedNodeCount(c.body->id) == 0 && WorldIdle()) {
-            if (gFreshAt < 0.0) gFreshAt = World_ArrivalNowMs() - gStartMs;
+            if (gFreshAt < 0.0) gFreshAt = 1e9; // never became fresh: must fail, not record the release time
             c.check("release within 2000.0 ms", gFreshAt <= 2000.0, std::to_string(gFreshAt));
             gPhase = 2; // second half: a fresh dig flushes the batch
             Dig(c, gGround, 1.5f, EditCause::Player);
@@ -144,7 +144,7 @@ SCENARIO("terrain/edit-batch-hold") {
         return false;
     });
 
-    s.step("late member swaps together", 120.0, [](ScenarioCtx& c) {
+    s.step("second dig while a batch is held: members never mix fresh and stale", 120.0, [](ScenarioCtx& c) {
         EnsureStarted(c);
         if (gSkip) return true;
         if (gPhase == 0) {
@@ -171,9 +171,32 @@ SCENARIO("terrain/edit-batch-hold") {
         return false;
     });
 
+    s.step("player dig flushes a fully staged held batch in that frame", 120.0, [](ScenarioCtx& c) {
+        EnsureStarted(c);
+        if (gSkip) return true;
+        if (gPhase == 0) {
+            if (!Settled(c)) return false;
+            Dig(c, gGround, 1.5f, EditCause::Fluid);
+            CaptureBatch(c);
+            gPhase = 1;
+            return false;
+        }
+        if (World_HeldBatchCount(c.body->id) == 1 && !gMembers.empty() &&
+            World_StagedNodeCount(c.body->id) == gMembers.size()) {
+            Dig(c, gGround, 1.5f, EditCause::Player); // flush: held members must swap in this same call
+            c.check("player dig flushes held members immediately", AllFresh(c));
+            return true;
+        }
+        return false;
+    });
+
     s.step("hold/release/flush order needs no GL", 120.0, [](ScenarioCtx& c) {
         EnsureStarted(c); // runs even when gSkip: the hold bookkeeping is CPU-only
         if (gPhase == 0) {
+            if (gGround.x == 0.0f && gGround.y == 0.0f && gGround.z == 0.0f) { // no-GPU skip left no ground
+                const Vector3 d = Vector3Normalize(c.spawnDirLocal());
+                gGround = Vector3Scale(d, c.field->radius + c.field->elevation(d));
+            }
             if (!Settled(c)) return false;
             Dig(c, gGround, 1.5f, EditCause::Fluid);
             c.check("one batch held immediately", World_HeldBatchCount(c.body->id) == 1);
