@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -101,6 +102,23 @@ bool SpaceSound_LoadLevels(const char* path) {
 }
 
 const char* SpaceSound_Name(SpaceCue c) { return (int)c < (int)SpaceCue::Count ? kCues[(int)c].name : "?"; }
+
+float SpaceSound_Level(const char* name, float fallback) {
+    static bool loaded = false;
+    static std::map<std::string, float> levels;
+    if (!loaded) {
+        loaded = true;
+        std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+        if (in) {
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            std::vector<std::pair<std::string, float>> parsed;
+            SpaceSound_ParseLevels(text, parsed);
+            for (const auto& p : parsed) levels[p.first] = p.second;
+        }
+    }
+    const auto it = levels.find(name);
+    return it != levels.end() ? it->second : fallback;
+}
 
 void SpaceSound_Play(SpaceCue c, float pitch) {
     EnsureLevelsLoaded();
@@ -205,6 +223,13 @@ TEST(SpaceSounds, ARoomVentsWhenMostOfItsAirIsGone) {
     EXPECT_EQ(SpaceSound_VentedRoom({ room }, { 1.0f }, { smaller }, { 1.0f }), -1);
     EXPECT_EQ(SpaceSound_VentedRoom({ room }, { 0.2f }, {}, {}), -1); // it had no air to lose
 }
+TEST(SpaceSounds, LevelFallsBackAndReadsShippedFile) {
+    EXPECT_FLOAT_EQ(SpaceSound_Level("no_such_cue", 0.42f), 0.42f);
+    EXPECT_FLOAT_EQ(SpaceSound_Level("space_board", 0.99f), 0.6f);
+    EXPECT_FLOAT_EQ(SpaceSound_Level("machine_stall", 0.99f), 0.6f);
+    EXPECT_FLOAT_EQ(SpaceSound_Level("spell_windup", 0.99f), 0.8f);
+}
+
 TEST(SpaceSounds, LevelsFileOverridesDefaultsOnly) {
     std::vector<std::pair<std::string, float>> out;
     ASSERT_TRUE(SpaceSound_ParseLevels("# c\nspace_board 0.9\nspace_exit=-1\nspace_fuel nan\nspace_warp inf\nspace_autopilot junk\nunknown_cue 0.5\nspace_air_low 0.7 extra\n", out));

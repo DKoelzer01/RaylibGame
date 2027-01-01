@@ -2,12 +2,15 @@
 #include "voicechat.h"
 #include "voicecodec.h"
 #include <external/miniaudio.h> // raylib 5.5 bundles miniaudio (raudio.c compiles it into libraylib.a); declarations only, no MINIAUDIO_IMPLEMENTATION.
+#include <algorithm>
+#include <cstring>
 
 namespace {
 
 const VoiceDeviceBackend* g_backend = nullptr; // the backend the next Start opens; nullptr = built-in miniaudio backend
 const VoiceDeviceBackend* g_active = nullptr;  // the backend the current Start opened; nullptr = not started
 void* g_state = nullptr;                       // the state open handed out, given back to close
+std::string g_name;                            // the chosen input device; "" = default
 
 void MaDataCallback(ma_device* device, void* output, const void* input, ma_uint32 frameCount) {
     (void)device; (void)output;
@@ -22,21 +25,52 @@ ma_device_config MiniaudioConfig() {
     cfg.dataCallback = MaDataCallback;
     return cfg;
 }
-struct MaCapture { ma_device device; };
-bool MaOpen(void** state) {
+struct MaCapture { ma_context context; ma_device device; bool ownContext = false; };
+void MaFree(MaCapture* mc) {
+    if (mc->ownContext) ma_context_uninit(&mc->context);
+    delete mc;
+}
+// The capture devices of a context; the array belongs to the context.
+bool MaDevices(ma_context* context, ma_device_info*& infos, ma_uint32& count) {
+    return ma_context_get_devices(context, nullptr, nullptr, &infos, &count) == MA_SUCCESS;
+}
+bool MaOpen(const char* name, void** state) {
     auto* mc = new MaCapture();
-    const ma_device_config cfg = MiniaudioConfig();
-    if (ma_device_init(nullptr, &cfg, &mc->device) != MA_SUCCESS) { delete mc; return false; }
-    if (ma_device_start(&mc->device) != MA_SUCCESS) { ma_device_uninit(&mc->device); delete mc; return false; }
+    ma_device_config cfg = MiniaudioConfig();
+    ma_device_id id;
+    if (*name) { // a named device: find its id; false when it is gone (the caller then opens the default)
+        if (ma_context_init(nullptr, 0, nullptr, &mc->context) != MA_SUCCESS) { delete mc; return false; }
+        mc->ownContext = true;
+        ma_device_info* infos = nullptr;
+        ma_uint32 count = 0, i = 0;
+        if (MaDevices(&mc->context, infos, count))
+            while (i < count && strcmp(infos[i].name, name) != 0) ++i;
+        if (i >= count) { MaFree(mc); return false; }
+        id = infos[i].id;
+        cfg.capture.pDeviceID = &id; // copied by ma_device_init
+    }
+    if (ma_device_init(mc->ownContext ? &mc->context : nullptr, &cfg, &mc->device) != MA_SUCCESS) { MaFree(mc); return false; }
+    if (ma_device_start(&mc->device) != MA_SUCCESS) { ma_device_uninit(&mc->device); MaFree(mc); return false; }
     *state = mc;
     return true;
 }
 void MaClose(void* state) {
     auto* mc = static_cast<MaCapture*>(state);
     ma_device_uninit(&mc->device); // stops the device, joins its thread
-    delete mc;
+    MaFree(mc);
 }
-const VoiceDeviceBackend kMiniaudioBackend = { MaOpen, MaClose };
+void MaList(std::vector<std::string>& names) {
+    auto* context = new ma_context(); // large: not on the stack
+    if (ma_context_init(nullptr, 0, nullptr, context) == MA_SUCCESS) {
+        ma_device_info* infos = nullptr;
+        ma_uint32 count = 0;
+        if (MaDevices(context, infos, count))
+            for (ma_uint32 i = 0; i < count; ++i) names.emplace_back(infos[i].name);
+        ma_context_uninit(context);
+    }
+    delete context;
+}
+const VoiceDeviceBackend kMiniaudioBackend = { MaOpen, MaClose, MaList };
 
 // The encoder the capture core calls: captured frames go straight to Opus (voicecodec.cpp).
 int CodecEncode(const float* pcm960, unsigned char* out, int cap) {
@@ -49,12 +83,31 @@ void VoiceDevice_SetBackend(const VoiceDeviceBackend* backend) {
     g_backend = backend;
 }
 
+void VoiceDevice_SetName(const char* name) { g_name = name ? name : ""; }
+const std::string& VoiceDevice_Name() { return g_name; }
+
+std::vector<std::string> VoiceDevice_List() {
+    const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend;
+    std::vector<std::string> all, names;
+    if (backend->list) backend->list(all);
+    for (const std::string& n : all)
+        if (!n.empty() && std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+    return names;
+}
+
+std::string VoiceDevice_NextName(const std::string& current, const std::vector<std::string>& names) {
+    if (current.empty()) return names.empty() ? "" : names.front();
+    auto it = std::find(names.begin(), names.end(), current);
+    if (it == names.end() || ++it == names.end()) return "";
+    return *it;
+}
+
 bool VoiceDevice_Start() {
     if (g_active) return true; // already started
     const VoiceDeviceBackend* backend = g_backend ? g_backend : &kMiniaudioBackend; // built-in backend
     if (!VoiceCodec_Init()) return false; // Opus unavailable: do not open the device
     void* st = nullptr;
-    if (!backend->open(&st)) { VoiceCodec_Shutdown(); return false; }
+    if (!backend->open(g_name.c_str(), &st) && (g_name.empty() || !backend->open("", &st))) { VoiceCodec_Shutdown(); return false; }
     g_active = backend;
     g_state = st;
     VoiceCapture_SetEncoder(&CodecEncode); // captured frames encode through Opus from now on
@@ -82,7 +135,7 @@ bool g_failOpen = false; // set by a test to make FakeOpen fail
 
 // Stands in for a real device: stores the state, and unless told to fail feeds two
 // 20 ms frames of 960 samples at 0.5f through the capture core (simulating the device thread).
-bool FakeOpen(void** state) {
+bool FakeOpen(const char*, void** state) {
     *state = nullptr;
     if (g_failOpen) return false;
     float pcm[kVoiceFrameSamples];
@@ -97,7 +150,7 @@ void FakeClose(void* state) {
     ++g_closeCount;
 }
 
-const VoiceDeviceBackend kFakeBackend = { FakeOpen, FakeClose };
+const VoiceDeviceBackend kFakeBackend = { FakeOpen, FakeClose, nullptr };
 
 // Returns 12 fake bytes per frame so the send path sees a positive length.
 int FakeEncode(const float* pcm960, unsigned char* out, int cap) {
@@ -114,9 +167,9 @@ void FakeSend(const unsigned char* opus, int len) {
 }
 
 struct PumpState {};
-bool PumpOpen(void** state) { *state = new PumpState(); return true; }
+bool PumpOpen(const char*, void** state) { *state = new PumpState(); return true; }
 void PumpClose(void* state) { delete static_cast<PumpState*>(state); }
-const VoiceDeviceBackend kPumpBackend = { PumpOpen, PumpClose }; // no feed at open
+const VoiceDeviceBackend kPumpBackend = { PumpOpen, PumpClose, nullptr }; // no feed at open
 
 unsigned char g_pkts[8][kVoiceOutCap];
 int g_lens[8];
@@ -262,6 +315,39 @@ TEST(VoiceDeviceCodec, StopShutsCodecDown) {
     float pcm[kVoiceFrameSamples];
     for (int i = 0; i < kVoiceFrameSamples; ++i) pcm[i] = 0.2f;
     EXPECT_EQ(-1, VoiceCodec_Encode(pcm, buf, kVoiceOutCap));
+}
+
+std::vector<std::string> g_openedNames; // every open call's name
+bool NamedOpen(const char* name, void** state) {
+    g_openedNames.emplace_back(name);
+    *state = nullptr;
+    return strcmp(name, "Gone Mic") != 0;
+}
+void NamedList(std::vector<std::string>& names) { names = { "3 Mic (USB)", "", "Headset", "Headset" }; }
+const VoiceDeviceBackend kNamedBackend = { NamedOpen, FakeClose, NamedList };
+
+TEST(VoiceDevice, MissingNamedDeviceFallsBackToDefault) {
+    VoiceDevice_SetBackend(&kNamedBackend);
+    VoiceDevice_SetName("Gone Mic");
+    g_openedNames.clear();
+    EXPECT_TRUE(VoiceDevice_Start());
+    EXPECT_EQ((std::vector<std::string>{ "Gone Mic", "" }), g_openedNames);
+    EXPECT_EQ("Gone Mic", VoiceDevice_Name()); // the choice is kept
+    VoiceDevice_Stop();
+    VoiceDevice_SetName(nullptr);
+    VoiceDevice_SetBackend(nullptr);
+}
+
+TEST(VoiceDevice, ListAndCycleByName) {
+    VoiceDevice_SetBackend(&kNamedBackend);
+    const std::vector<std::string> names = VoiceDevice_List();
+    EXPECT_EQ((std::vector<std::string>{ "3 Mic (USB)", "Headset" }), names);
+    EXPECT_EQ("3 Mic (USB)", VoiceDevice_NextName("", names));
+    EXPECT_EQ("Headset", VoiceDevice_NextName("3 Mic (USB)", names));
+    EXPECT_EQ("", VoiceDevice_NextName("Headset", names));
+    EXPECT_EQ("", VoiceDevice_NextName("Gone Mic", names));
+    EXPECT_EQ("", VoiceDevice_NextName("", {}));
+    VoiceDevice_SetBackend(nullptr);
 }
 
 } // namespace

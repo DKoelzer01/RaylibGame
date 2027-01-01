@@ -144,7 +144,7 @@ void DebugUI_Draw(Scene& world) {
                     if (testWind < 0) { testWind = Audio_EmitterCreate(Audio_Sound("wind"), AudioBus::Ambience, AudioPriority::Low, {}, false); Audio_EmitterSetPlaying(testWind, true); }
                     else { Audio_EmitterDestroy(testWind); testWind = -1; }
                 }
-            } else ImGui::TextDisabled("RAYLIBGAME_AUDIO_V2=1: buses and voices");
+            } else ImGui::TextDisabled("old engine (RAYLIBGAME_AUDIO_V2=0): no buses or voices");
         }
 
         if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -175,7 +175,7 @@ void DebugUI_Draw(Scene& world) {
             ImGui::SliderFloat("Strokes / s", &terrainTool.strokesPerSecond, 1.0f, 30.0f, "%.0f");
             if (ImGui::Button("Save (F5)")) SaveWorld(world);
             ImGui::SameLine();
-            if (ImGui::Button("Load (F9)")) LoadWorldSave(world);
+            if (ImGui::Button("Load (F9)")) { if (!gInGameLoadRequested) gInGameLoadRequested = true; } // (#5668) enterGame's loading screen, via main.cpp
         }
 
         // --- World generation ---

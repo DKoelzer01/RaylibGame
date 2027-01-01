@@ -50,7 +50,7 @@ namespace {
         st = St::Waiting;
         biteWait = 4.0f + 8.0f * Rand();
         Splash(b, water, 4);
-        Audio_Play(Sfx::Pickup, 0.4f, 0.6f);
+        Audio_Play(Sfx::FishingCast, 0.4f, 0.6f);
         GameUI_Toast("Cast: wait for a bite, then RMB");
     }
 

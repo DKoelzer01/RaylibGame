@@ -1758,8 +1758,13 @@ TEST(Llm, WeightsStatusBypassDevUnchanged) {
     EXPECT_TRUE(Llm_WeightsStatus(&line));
     EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
     LlmWeightsBypassForTests(0);
+#ifdef RAYLIBGAME_RELEASE_BUILD
+    EXPECT_FALSE(Llm_WeightsStatus(&line));
+    EXPECT_EQ(line, "install error: models/manifest.txt missing or does not name a base file");
+#else
     EXPECT_TRUE(Llm_WeightsStatus(&line));
     EXPECT_EQ(line, "weights: models/llm_engine_test.rbm, no manifest");
+#endif
     LlmWeightsBypassForTests(-1); // restore: follow the env var again
 }
 

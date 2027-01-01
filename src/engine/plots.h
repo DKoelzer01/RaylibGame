@@ -108,6 +108,10 @@ enum class PartType : uint8_t {
     SawHead,                                                           // (#6060) on a moving contraption, fells the grown trees it sweeps (appended)
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
+    AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
+    StorageController, StorageDrive, StorageInterface, StorageTerminal, // (#3815) storage-network parts: data only, not machines yet
+    GlyphCrusher,                                                      // (#3794) a glyph crusher machine (appended)
+    GlyphMover,                                                        // (#3794) a glyph mover machine (appended)
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -135,7 +139,8 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Dynamo: case PartType::Motor: case PartType::SteamLab: case PartType::Bloomery: case PartType::SteamAssembler: case PartType::LvAssembler:
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
-        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug:
+        case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug: case PartType::GlyphCrusher: case PartType::GlyphMover:
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) solid boxes
         // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
         case PartType::Piston:
             return S0Water::Wall;
@@ -153,6 +158,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Shrine: case PartType::TransmutationCircle: case PartType::Table: case PartType::Shelf: case PartType::Bench: case PartType::Seat:
         case PartType::Arch: case PartType::Column: case PartType::WindowFrame: case PartType::Decor: case PartType::DecorTall: case PartType::LaunchPad:
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort:
+        case PartType::AnchorStone:
             return S0Water::AsBefore;
         case PartType::Count: break;
     }
@@ -168,7 +174,7 @@ inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController &&
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug || t == PartType::GlyphCrusher || t == PartType::GlyphMover; }
 // (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
 // the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
 inline bool PartHoldsItems(PartType t) { return IsMachine(t); }
@@ -308,7 +314,7 @@ public:
     uint32_t version = 0;               // bumped on every place / remove (the factory resyncs)
     uint64_t farVersion = 0;            // (#3564 B) bumped by markDirty; the far tile cache compares it
     DVec3 origin;                       // body-local, the corner of cell (0,0,0)
-    Vector3 east, up, north;            // body-local unit axes: plot x, y, z
+    Vector3 east{ 1.0f, 0.0f, 0.0f }, up{ 0.0f, 1.0f, 0.0f }, north{ 0.0f, 0.0f, 1.0f }; // body-local unit axes: plot x, y, z
 
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
@@ -370,13 +376,13 @@ public:
     static Int3 SingleCellOrigin(const Part& p, Int3 cell);
     // A beam as the single cubes it is placed as (#200): one per cell of its footprint, same material.
     static void SplitBeam(const Part& beam, std::vector<Part>& out);
-    bool canPlace(const Part& p) const;
-    int place(const Part& p);           // part index, or -1 if blocked
+    bool canPlace(const Part& p, bool existing = false) const; // existing: re-placing a part already there skips the conduit refusal
+    int place(const Part& p, bool existing = false);           // part index, or -1 if blocked
     // (#3839) Put a part back into its own slot: idx must be a dead slot (type Count). False, plot untouched, when the slot
     // is live or out of range or the part is blocked. place() only ever appends; a lifted body keeps its indices with this.
     bool restore(int idx, const Part& p);
     bool putAt(int idx, const Part& p); // (#3839) restore, padding the plot with dead slots up to idx first
-    int placeFree(const Part& p, const FreeXform& x); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
+    int placeFree(const Part& p, const FreeXform& x, bool existing = false); // (#3289) part index, or -1 if the part is not free-placeable or place refused it
     // (#3289) The pose of the part at `cell` when its drawn cube leaves the grid cube, else null. The mesher culls no face
     // against such a cell. Collision and picking stay on the grid cell.
     const FreeXform* freeMovedAt(Int3 cell) const;

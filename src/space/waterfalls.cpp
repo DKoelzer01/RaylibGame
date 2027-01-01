@@ -6,6 +6,7 @@
 #include "particles.h"
 #include "player.h"
 #include "rivers.h"
+#include "scenetarget.h"
 #include "s0sound.h"
 #include "s0surface.h"
 #include "s0terrain.h"
@@ -161,6 +162,7 @@ namespace {
 // (#6014) the river's water under it (s0surface.h), so it only fades in white as it falls; with a foam band and spray at the foot. Drawn under S0 (s0world::DrawOn).
 namespace {
     constexpr float kFootFadeM = 0.8f;  // the sheet's opacity goes to 0 over this height down to the pool
+    constexpr float kTrialFootM = 1.6f; // (#6033) GUESS: the trial's sheet churns into dense white over this height (waterfall.fs)
     constexpr float kBandEndM = 0.5f;   // (#6014) the foot's foam band goes this far past the sheet's two ends, fading
     constexpr float kBandLiftM = 0.07f; // over the pool's ripples
     constexpr float kBoilM = 0.8f;      // the boil at the foot stands at most this high (GUESS)
@@ -343,6 +345,7 @@ namespace {
         s0Verts.clear();
         s0Falls.clear();
         for (const fallstrands::Sheet& sh : sheets) {
+            if (sh.covered) continue; // (#6033)
             const int n = sh.faces;
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
             Frame fr{};
@@ -352,6 +355,8 @@ namespace {
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
             const bool trial = fallstrands::TrialSheet(sh); // (#6033)
+            // which way u runs against cross(up, down), for the trial's parallax (waterfall.vs): its sign goes with the speed
+            const float hand = Vector3DotProduct(Vector3CrossProduct(fr.up, fr.down), fr.across) < 0 ? -1.0f : 1.0f;
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
             float depth = 0;
             for (float d : sh.depth) depth += d / (float)sh.depth.size();
@@ -359,8 +364,8 @@ namespace {
             const unsigned char wide = (unsigned char)(128 + std::min(n, 31) + 32 * std::clamp((int)(depth / 0.2f), 0, 3));
             auto put = [&](int r, int k) {
                 const size_t q = (size_t)r * (n + 1) + k;
-                // the sheet fades out into the foam instead of being cut by the water's plane
-                const float soft = std::clamp((sh.v[q].z - foot.z) / kFootFadeM, 0.0f, 1.0f);
+                // the sheet fades out into the foam instead of being cut by the water's plane; the trial's gets the height
+                const float soft = std::clamp((sh.v[q].z - foot.z) / (trial ? kTrialFootM : kFootFadeM), 0.0f, 1.0f);
                 const Vector3 out = Vector3Add(Vector3Add(Vector3Scale(src.east, sh.n[q].x), Vector3Scale(src.north, sh.n[q].y)),
                                                Vector3Scale(src.up, sh.n[q].z));
                 // u: metres across from the first face's end; edge: 0 .. 1 from one side to the other (waterfall.fs)
@@ -369,7 +374,8 @@ namespace {
                 const float fallen = trial && r == 0 ? -fallstrands::kOverlapM : sh.fallen[q];
                 s0Verts.push_back({ local(sh.v[q]) + DVec3(Vector3Scale(out, kOffM)), out, k * snap.cellM, fallen,
                                     std::clamp(sh.fallen[q] / std::max(sh.dropM, 0.1f), 0.0f, 1.0f), soft,
-                                    (float)k / n, trial ? col.flow : -1.0f, col.lipSpeed, wide }); // -1: the old look (waterfall.fs)
+                                    (float)k / n, trial ? col.flow : -1.0f, std::copysign(std::max(col.lipSpeed, 0.001f), hand),
+                                    wide }); // -1: the old look (waterfall.fs)
             };
             for (int r = 0; r < fallstrands::kRows; ++r)
                 for (int k = 0; k < n; ++k) {
@@ -505,6 +511,7 @@ namespace {
                                        { v.flow, v.lipSpeed } });
             }
             vao = UploadTrial();
+            if (vao) SceneTarget_ClearCoverage(); // before the sheets write theirs (below)
         }
         BeginShaderMode(shader.shader);
         rlBegin(RL_TRIANGLES);
@@ -513,11 +520,17 @@ namespace {
             if (vao) { // (#6033) this fall's sheet from the vertex array, then its foot band from the batch, in order
                 rlEnd();
                 rlDrawRenderBatchActive();
+                // the sheet writes its opacity into the frame's alpha, the translucent coverage (as glass does): contact
+                // shadows and AO are worked out from the depth afterwards, and without it those of the lip's ground behind
+                // were painted over the sheet as a dotted dark line. Before the binds: a change of blend mode drops them.
+                rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA, RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+                rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
                 rlEnableShader(shader.shader.id);
                 rlSetUniformMatrix(shader.shader.locs[SHADER_LOC_MATRIX_MVP], MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection()));
                 rlEnableVertexArray(trialVao);
                 rlDrawVertexArray((int)at, (int)(fall.end - at));
                 rlDisableVertexArray();
+                rlSetBlendMode(RL_BLEND_ALPHA);
                 rlBegin(RL_TRIANGLES);
                 at = fall.end;
             }
@@ -539,6 +552,7 @@ namespace {
         EndShaderMode();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
+        if (vao) SceneTarget_HoldCoverage(true); // what onDraw3D draws after this is opaque: its alpha is not coverage
     }
 }
 
@@ -623,7 +637,7 @@ void Waterfalls_Update(Scene& world, float dt) {
     oldRoared.clear();
     for (size_t k = 0; k < near.size() && (int)oldRoared.size() < kSounding; ++k)
         if (nearDist[k] < 220.0f && !S0HoldsFall(near[k], *p, *pf)) oldRoared.push_back(near[k]);
-    if (Audio_V2()) {
+    if (Audio_Active()) {
         int* em = soundEm;
         static int snd = -2;
         if (snd == -2) snd = Audio_Sound("bed_waterfall");

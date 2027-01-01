@@ -23,6 +23,7 @@ constexpr int kMaxVoices = 32;      // AudioMixer::kVoices
 // Loads the library, creates the context and the default HRTF. False (and the fallback) when it isn't there.
 bool Load(bool offline = false);   // offline: also on the headless platform build (tests that drive Process with no device, #1724)
 void Shutdown();
+void DebugLibraryName(const char* name); // test hook: Load opens this instead (a missing library); null = the real one
 bool Active();
 const char* Status();               // "4.8.1, HRTF" / "not found (phonon.dll)" / "off (RAYLIBGAME_STEAM_AUDIO=0)"
 
@@ -36,6 +37,10 @@ struct Params {
     float spatialBlend = 1.0f;      // 0 = dry stereo, 1 = fully binaural
     float air[3] = { 1, 1, 1 };     // air absorption per band
 };
+// mono (kBlock) -> monoOut (kBlock): direct effect only (air absorption, occlusion/transmission)
+void ProcessDirect(VoiceFx* v, const float* mono, float* monoOut, const Params& p);
+// mono (kBlock) -> left, right (kBlock each): binaural (HRTF) effect only
+void ProcessBinaural(VoiceFx* v, const float* mono, float* left, float* right, const Params& p);
 // mono (kBlock) -> left, right (kBlock each)
 void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p);
 

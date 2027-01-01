@@ -218,6 +218,9 @@ struct VoiceFx {
     float occ = 1.0f, trans[3] = { 1, 1, 1 };
 };
 
+namespace { const char* debugLibraryName = nullptr; }
+void DebugLibraryName(const char* name) { debugLibraryName = name; }
+
 bool Load(bool offline) {
     if (active) return true;
 #if RAYLIBGAME_HEADLESS_PLATFORM
@@ -226,12 +229,13 @@ bool Load(bool offline) {
 #endif
     if (const char* e = getenv("RAYLIBGAME_STEAM_AUDIO"); !offline && e && e[0] == '0') { status = "off (RAYLIBGAME_STEAM_AUDIO=0)"; return false; }
 #if defined(_WIN32)
-    lib = DynLib_Open("phonon.dll");
-    if (!lib) { status = "not found (phonon.dll: tools/fetch_steamaudio.sh)"; return false; }
+    const char* libName = "phonon.dll";
 #else
-    lib = DynLib_Open("libphonon.so");
-    if (!lib) { status = "not found (libphonon.so: tools/fetch_steamaudio.sh)"; return false; }
+    const char* libName = "libphonon.so";
 #endif
+    if (debugLibraryName) libName = debugLibraryName;
+    lib = DynLib_Open(libName);
+    if (!lib) { status = std::string("not found (") + libName + ": tools/fetch_steamaudio.sh)"; return false; }
     std::string missing;
 #define SA_LOAD(n) fn.n = reinterpret_cast<decltype(fn.n)>(DynLib_Symbol(lib, #n)); if (!fn.n) missing += " " #n;
     SA_FUNCS(SA_LOAD)
@@ -313,12 +317,11 @@ void ResetVoice(VoiceFx* v) {
     for (float& t : v->trans) t = 1.0f;
 }
 
-void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+void ProcessDirect(VoiceFx* v, const float* mono, float* monoOut, const Params& p) {
     memcpy(v->in, mono, sizeof v->in);
     float* inCh[1] = { v->in };
     float* midCh[1] = { v->mid };
-    float* outCh[2] = { v->left, v->right };
-    IPLAudioBuffer in{ 1, kBlock, inCh }, mid{ 1, kBlock, midCh }, out{ 2, kBlock, outCh };
+    IPLAudioBuffer in{ 1, kBlock, inCh }, mid{ 1, kBlock, midCh };
 
     IPLDirectEffectParams dp{};
     dp.flags = IPL_DIRECTEFFECTFLAGS_APPLYAIRABSORPTION;
@@ -347,6 +350,14 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
         for (int b = 0; b < 3; ++b) dp.transmission[b] = v->trans[b];
     }
     fn.iplDirectEffectApply(v->direct, &dp, &in, &mid);
+    memcpy(monoOut, v->mid, sizeof v->mid);
+}
+
+void ProcessBinaural(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+    memcpy(v->mid, mono, sizeof v->mid);
+    float* midCh[1] = { v->mid };
+    float* outCh[2] = { v->left, v->right };
+    IPLAudioBuffer mid{ 1, kBlock, midCh }, out{ 2, kBlock, outCh };
 
     IPLBinauralEffectParams bp{};
     bp.direction = { p.dir[0], p.dir[1], p.dir[2] };
@@ -357,6 +368,11 @@ void Process(VoiceFx* v, const float* mono, float* left, float* right, const Par
     fn.iplBinauralEffectApply(v->binaural, &bp, &mid, &out);
     memcpy(left, v->left, sizeof v->left);
     memcpy(right, v->right, sizeof v->right);
+}
+
+void Process(VoiceFx* v, const float* mono, float* left, float* right, const Params& p) {
+    ProcessDirect(v, mono, v->in, p); // (scratch: v->in is free once the direct effect has read it)
+    ProcessBinaural(v, v->in, left, right, p);
 }
 
 // ---- Occlusion and transmission (#1293) ----

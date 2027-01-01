@@ -6,6 +6,8 @@
 // functions they call (MoveFocus, PickFocused, Close); the key wiring in Draw() is covered by reading, not here.
 #include "scenario.h"
 #include "buildtool.h"
+#include "inventory.h"
+#include "plots.h"
 #include "player.h"
 #include "playerinput.h"
 #include "playersession.h"
@@ -54,6 +56,7 @@ void AddReleaseStep(ScenarioDef& s) {
 
 void Restore() {
     buildTool.active = false;
+    buildTool.material = 0;
     gScenarioInput = false;
     ShapePicker::Reset();
 }
@@ -113,6 +116,21 @@ SCENARIO("ui/shape-picker-shot") {
     s.timeout = 90.0;
 
     AddOpenSteps(s);
+
+    s.step("carried materials, pick a second one", 10.0, [](ScenarioCtx& c) {
+        inventory.add("stone_brick", 12);
+        inventory.add("glass", 8);
+        inventory.add("oak_planks", 5);
+        buildTool.material = BuildMaterialForItem("stone_brick");
+        const std::vector<ShapePicker::CarriedMaterial> carried = ShapePicker::CarriedMaterials(inventory.all());
+        c.gt("at least three carried materials", (int)carried.size(), 2);
+        bool hasStone = false;
+        for (const auto& m : carried) if (m.item == "stone_brick") hasStone = true;
+        c.check("stone brick is carried", hasStone);
+        ShapePicker::PickMaterial("glass");
+        c.eq("picking glass changes buildTool.material", buildTool.material, BuildMaterialForItem("glass"));
+        return true;
+    });
 
     s.step("picture of the panel", 10.0, [](ScenarioCtx& c) {
         c.waitingFor("a few frames of the open panel");

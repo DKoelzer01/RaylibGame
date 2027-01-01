@@ -156,6 +156,7 @@ bool Survival_OnLandingFor(SurvivalState& survival, const SuitStats& stats, floa
 void Survival_DrawHUD();
 int Survival_HudHeatRating();        // (#3668) the heat rating the HUD shows: the best of the suit, a heat draught and worn armour
 int Survival_HeatRating(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the better of the two, no stacking
+float Survival_ColdShare(const SuitStats& stats, const ArmourWorn& worn); // (#3668) the smaller of the suit's cold share and worn armour's capped coldShare
 bool Survival_VitalsShown(); // (#575) settings.showVitals: the vitals bars hide when it is off
 SuitStats Survival_HudSuit(); // (#5294) the suit with potion effects, as the HUD shows it
 const char* Survival_BiomeName();   // the biome where the player stands: "Birch grove (Forest)" ("" off-planet; #1977)

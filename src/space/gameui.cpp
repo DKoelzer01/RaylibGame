@@ -332,7 +332,7 @@ static void ReturnCursorStack() {
     inventory.overflowed = false;
     if (Combat_Drop(LocalSession(), left)) {
         cursorStack = InvSlot{}; cursorCredited = false;
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f); // as DropCursor (UI bus, #5256)
+        Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f); // as DropCursor (UI bus, #5256)
     } else cursorStack = left;
 }
 // Getting rid of things when the grid is full (#564). The bin deletes the held stack; the last one binned can be taken
@@ -353,7 +353,7 @@ static void DropCursor(int64_t centi) {
     if (!Combat_Drop(LocalSession(), s)) return;
     cursorStack.centi -= s.centi;
     if (cursorStack.centi <= 0) cursorStack = InvSlot{};
-    Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
+    Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
 }
 
 // ---- The slot grids the item rules act on (#862: slotrules.h, Minecraft's rules + Mouse Tweaks') ----
@@ -445,7 +445,7 @@ struct PlayerGrid : SlotGrid {
             c.centi -= (int64_t)n * 100 + frac;
             if (c.centi <= 0) c = InvSlot{};
             MachineAct_Insert(container.body, container.plot, container.part, id, n, false, frac, {}, fr);
-            Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
             return;
         }
         const bool toHotbar = i < Inventory::kGrid;
@@ -492,7 +492,7 @@ struct PlayerGrid : SlotGrid {
         if (!Combat_Drop(LocalSession(), s)) return;
         c.centi -= s.centi;
         if (c.centi <= 0) c = InvSlot{};
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
+        Audio_PlayOn(Sfx::ItemDrop, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.6f);
     }
 };
 // One part of the open container's screen (which: 0 inputs / a chest's storage, 1 outputs, 2 fuel), as of the view taken
@@ -556,7 +556,7 @@ struct ContainerGrid : SlotGrid {
                 if (!(v.mode == 1 && container.type == PartType::LvAssembler) && !anvil) return 0; // only an assembler taking things apart, or an anvil, takes an item with its own record
                 MachineAct_Insert(container.body, container.plot, container.part, held.id, 1, false, 0, held.data);
             }
-            Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
             return 100;
         }
         const int64_t amount = std::min({ centi, held.centi, room(i, held.id) });
@@ -565,7 +565,7 @@ struct ContainerGrid : SlotGrid {
         if (which == 2) MachineAct_Insert(container.body, container.plot, container.part, held.id, n, true);
         else if (container.type == PartType::Chest) MachineAct_InsertSlot(container.body, container.plot, container.part, held.id, n, i, frac, {}, held.freshLeft);
         else MachineAct_Insert(container.body, container.plot, container.part, held.id, n);
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
         return (int64_t)n * 100 + frac;
     }
     int64_t take(int i, int64_t centi, InvSlot& held) override {
@@ -574,14 +574,14 @@ struct ContainerGrid : SlotGrid {
         if (s.hasData() || held.hasData()) { // (#1446 2b) an item with its record comes alone, onto an empty hand
             if (!held.empty()) return 0;
             MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, 1);
-            Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
+            Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
             return 0; // (next tick, onto the hand with its record)
         }
         if (s.centi < 100) { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); return 0; } // (#1102) only a fraction: to the inventory (the hand holds whole items here)
         const int n = (int)std::clamp<int64_t>(centi / 100, 1, s.centi / 100);
         chargeCircleStrain(i, n);
         MachineAct_TakeSlot(container.body, container.plot, container.part, i, which, n);
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
         return 0; // (next tick, onto the hand)
     }
     void moveOut(int i, int64_t centi) override { // to the inventory
@@ -589,7 +589,7 @@ struct ContainerGrid : SlotGrid {
         if (s.empty()) return;
         if (centi < s.centi && container.type == PartType::Chest && which == 0) MachineAct_Take(container.body, container.plot, container.part, s.id, (int)std::max<int64_t>(1, centi / 100));
         else { chargeCircleStrain(i, 0); MachineAct_TakeSlot(container.body, container.plot, container.part, i, which); } // (a machine's slot: all of it)
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     void pullIn(int i, int64_t centi) override { // that item from the inventory into this slot
         const InvSlot s = at(i);
@@ -913,7 +913,7 @@ static bool depositKey = false;
 static void DepositNearby() {
     const int kinds = Storage_Deposit(*uiWorld);
     GameUI_Toast(kinds > 0 ? TextFormat("Deposited %d kind%s of item into nearby chests", kinds, kinds > 1 ? "s" : "") : "Nothing here matches what the nearby chests hold");
-    if (kinds > 0) Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.5f, 0.8f);
+    if (kinds > 0) Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.5f, 0.8f);
 }
 
 // cell: a cell's size (px): 54 beside another screen; the Inventory screen sizes it to fill its area (#887).
@@ -1594,7 +1594,7 @@ static void DrawContainer() {
     ImGui::Spacing();
     if (ImGui::Button("Put in all (I)") || PlayerInput_BindingPressed(Act::Insert)) {
         // (#332) joined: one request, the server puts in all it takes (one per item would run into the rate limit)
-        if (MachineAct_Remote()) { gMachineRequest(container.body, container.plot, container.part, 2, std::string(), 0, 0, 0); Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f); }
+        if (MachineAct_Remote()) { gMachineRequest(container.body, container.plot, container.part, 2, std::string(), 0, 0, 0); Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f); }
         const auto all = MachineAct_Remote() ? decltype(inventory.all()){} : inventory.all(); // copy: we remove while walking it
         int kinds = 0;
         for (const auto& kv : all) {
@@ -1606,13 +1606,13 @@ static void DrawContainer() {
             for (const InvSlot& s : inventory.grid()) if (s.id == kv.first && s.freshLeft >= 0) { const int64_t amt = std::max<int64_t>(1, s.centi); fr = fr < 0 ? s.freshLeft : (fr * wsum + s.freshLeft * amt) / (wsum + amt); wsum += amt; }
             if (inventory.remove(kv.first, kv.second)) { MachineAct_Insert(container.body, container.plot, container.part, kv.first, kv.second, false, 0, {}, fr); ++kinds; }
         }
-        if (kinds > 0) Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
+        if (kinds > 0) Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 0.8f);
     }
     ImGui::SameLine();
     if (ImGui::Button("Take all (O)") || PlayerInput_BindingPressed(Act::Extract)) {
         if (chest) for (int i = 0; i < (int)v.inSlots.size(); ++i) { if (v.inSlots[i].second > 0 || (i < (int)v.inCenti.size() && v.inCenti[i] > 0)) MachineAct_TakeSlot(container.body, container.plot, container.part, i, 0); }
         else MachineAct_Extract(container.body, container.plot, container.part);
-        Audio_PlayOn(Sfx::Pickup, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
+        Audio_PlayOn(Sfx::ItemMove, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     ImGui::TextDisabled(chest ? "Click an inventory stack to store it; click a slot to take it" : "Click an inventory stack to load it (Shift+click: into the fuel slot); click a slot to take it");
 }
@@ -2246,7 +2246,7 @@ static void SuitSlot(float cell) {
     if (ImGui::InvisibleButton("suit", ImVec2(cell, cell)) && !OpenIfAlt(Suit_Worn()) && !cursorStack.empty() && Suit_IsSuit(cursorStack.id)) {
         const std::string id = cursorStack.id;
         ReturnCursorStack();
-        if (Suit_Wear(id)) Audio_PlayOn(Sfx::Build, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
+        if (Suit_Wear(id)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.2f);
     }
     const bool hover = ImGui::IsItemHovered();
     dl->AddRectFilled(p, q, IM_COL32(30, 36, 48, 230), 4.0f);
@@ -2306,9 +2306,9 @@ static void ArmourSlotUI(int slot, float cell) {
             if (Armour_SlotOfClass(cursorStack.id) == slot && !cursorStack.data.empty()) {
                 const std::string id = cursorStack.id, data = cursorStack.data;
                 ReturnCursorStack();
-                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_PlayOn(Sfx::Build, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f);
+                if (Armour_Wear(survival.worn, inventory, id, data)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f);
             }
-            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_PlayOn(Sfx::Build, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f); }
+            else if (cursorStack.empty() && !worn.empty()) { if (Armour_TakeOff(survival.worn, inventory, (ArmourSlot)slot)) Audio_PlayOn(Sfx::Equip, AudioBus::UI, AudioPriority::Normal, 0.4f, 1.3f); }
         }
     }
     const bool hover = ImGui::IsItemHovered() || gTestHoverArmour == slot; // (#1220) a scenario shows an armour slot's tooltip
@@ -2419,7 +2419,7 @@ static void DrawStats() {
         { "Jet fuel", TextFormat("x%.2f", su.jetFuel) }, { "Thrust", TextFormat("x%.2f", su.jetThrust) },
         { "Walk", TextFormat("x%.2f", su.walk) }, { "Lamp", TextFormat("x%.2f", su.lamp) },
         { "Hunger", TextFormat("x%.2f", su.food) }, { "Underwater O2", TextFormat("x%.1f", su.underwater) },
-        { "Cold felt", TextFormat("%.0f%%", su.cold * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472)
+        { "Cold felt", TextFormat("%.0f%%", Survival_ColdShare(su, survival.worn) * 100.0f) }, { "Heat rating", su.heat >= 2 ? "2: any depth" : su.heat == 1 ? "1: to 500 m down" : "0: above 250 m" }, // (#1472, #3668) worn cold_share armour counts, as in the hunger drain
         { "Grip", su.grip ? "on" : "off" }, { "Ore scanner", su.scanner ? "on" : "off" } };
     // (#887, #1148) Labels in a column as wide as the longest one, never wrapped (stretched columns squeezed them to a letter
     // a line in a narrow panel); two stats to a row only where both pairs fit, else one.
@@ -3009,7 +3009,7 @@ void GameUI_DrawHUD(Scene& world) {
     }
     if (inventory.overflowed) { GameUI_Toast("Inventory full: some items were lost"); inventory.overflowed = false; }
     DrawPickups(); // #208
-    StatusBar_Draw(ForgePlay_LeftPanel()); // (#1777) status effects, left edge (also while piloting)
+    StatusBar_Draw(ForgePlay_LeftPanel(), &LocalSession().survival.status); // (#1777) status effects, left edge (also while piloting)
     if (ship.piloted) {
         DrawText(TextFormat("SHIP  %.0f m/s", relSpeed(ship.velocity)), w - 220, 70, 20, SKYBLUE);
         DrawHudToast();
@@ -3134,6 +3134,17 @@ bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window do
 void GameUI_OpenDatabase(const std::string& id) { tubeFilter.open = false; inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
 bool GameUI_DatabaseOpen() { return inventoryOpen && databaseOpen; }
 
+// (#6734) pure: the hint line's rect at the preferred y, moved below the hotbar (or above it when no room below) so it never
+// crosses the slots; the caller widens the hotbar rect left to include the off hand.
+static Rectangle KeyHintsRect(int x, float lineW, int fs, Rectangle hotbar, int screenH, int prefY) {
+    int y = std::clamp(prefY, 0, std::max(0, screenH - fs));
+    if (hotbar.width > 0.0f && y < hotbar.y + hotbar.height && y + fs > hotbar.y) {
+        const int below = (int)(hotbar.y + hotbar.height) + 2;
+        if (below + fs <= screenH) y = below;
+        else { const int above = (int)hotbar.y - fs - 2; y = above >= 0 ? above : std::clamp(below, 0, std::max(0, screenH - fs)); }
+    }
+    return { (float)x, (float)y, lineW, (float)fs };
+}
 // (#827) The key hints line along the bottom: from the key bindings (so a rebound key shows as it is), at the interface
 // size; Settings > Gameplay > Key hints: Auto (fades out after your first 2 hours played in this world), Always, Off.
 static void DrawKeyHints(int x, int y) {
@@ -3156,7 +3167,10 @@ static void DrawKeyHints(int x, int y) {
     const float s = GameUI_HudScale(); // (#925) the HUD's size
     int fs = (int)(20 * s);
     while (fs > 12 && x + MeasureText(line.c_str(), fs) > GetScreenWidth() - (int)(8 * s)) fs -= 2; // (#891: as large as the screen's width allows)
-    DrawText(line.c_str(), x, std::min(y, GetScreenHeight() - fs - (int)(8 * s)), fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
+    Rectangle clear = settings.showHotbar ? HudWidgetRect(kHudHotbar) : Rectangle{}; // (#6734) clear of the hotbar and off hand
+    if (clear.width > 0.0f) clear.x -= (float)(int)(82 * s); // off hand: one slot plus its gap, left of the hotbar
+    const Rectangle r = KeyHintsRect(x, (float)MeasureText(line.c_str(), fs), fs, clear, GetScreenHeight(), y);
+    DrawText(line.c_str(), (int)r.x, (int)r.y, fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
 }
 void GameUI_InstallKeyHints() { gKeyHintsHook = DrawKeyHints; }
 
@@ -3179,6 +3193,21 @@ TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
     settings.showToasts = true;
     GameUI_Toast("shown");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
+TEST(KeyHintsLayout, BelowHotbarAt960x540) {
+    // 960x540, HUD scale 0.6: hotbar size 38, width 407, centre (480, 502.2) -> top 483.2; pref y 510, fs 12.
+    const Rectangle hb{ 276.5f, 483.2f, 407.0f, 38.0f };
+    const Rectangle r = KeyHintsRect(10, 900.0f, 12, hb, 540, 510);
+    EXPECT_EQ(r.y, 523.0f);
+    EXPECT_LE(r.y + r.height, 540.0f);
+    EXPECT_FALSE(CheckCollisionRecs(r, hb));
+    // 1920x1080, scale 1: hotbar top 972.8, height 64; pref y 1050 stays.
+    const Rectangle big{ 756.5f, 972.8f, 694.0f, 64.0f };
+    EXPECT_EQ(KeyHintsRect(10, 1200.0f, 20, big, 1080, 1050).y, 1050.0f);
+    // No room below (hotbar at the very bottom): above it instead.
+    const Rectangle low{ 276.5f, 520.0f, 407.0f, 38.0f };
+    EXPECT_EQ(KeyHintsRect(10, 900.0f, 12, low, 540, 510).y, 506.0f);
 }
 
 TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {

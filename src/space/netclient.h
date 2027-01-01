@@ -192,6 +192,7 @@ struct NetClient {
     std::map<uint32_t, double> viewTicks;        // per other player: the step of theirs drawn now (NetClient_Update)
     // Who is playing and what they hold (#750)
     std::map<uint32_t, std::string> roster;      // everyone online by session (us too), from the server's roster
+    std::map<uint32_t, std::string> rosterPublicIds; // public id by session, from the server's roster (never the uuid)
     std::map<uint32_t, MsgLoadout> loadouts;     // the others' held item, headlamp, suit tier
     int rosters = 0;                             // rosters received
     MsgLoadout loadout; bool loadoutSent = false; // ours, as last sent (NetClient_SetLoadout sends a change)
@@ -246,6 +247,7 @@ struct NetClient {
     std::vector<NetMessage> syncQueue;           // live edits held during the sync
     class Scene* scene = nullptr;                // (#3839) the world the host's lifted contraption bodies are made in
     bool keepContraptionLog = false; std::vector<MsgContraption> contraptionLog; // tests
+    int contraptionDropped = 0; // (#5967) Contraption messages dropped silently
     int syncEntriesWanted = 0, syncEntriesDone = 0, syncHashBad = 0, syncInstalled = 0, syncCleared = 0, syncQueued = 0;
     uint64_t syncBytes = 0, syncBytesWanted = 0;
     double syncStartedAt = 0.0, syncDoneAt = -1.0;
@@ -305,6 +307,8 @@ bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
 void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
+// The same fold over sync entries (Region entries only, in entry order): the host's fingerprint of the snapshot it sent.
+uint64_t NetSync_TerrainFingerprintOf(const std::vector<NetSyncEntry>& entries);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
 // is of the same world (seed, bodies fingerprint), saved when a sync is done. Return the regions loaded / written.
 int NetClient_LoadCache(class Scene& world, const std::string& save, uint32_t seed, uint64_t fingerprint);
@@ -332,6 +336,7 @@ void NetClient_Resync(NetClient& c);
 // (#3134) One Opus frame, unreliable; talk: kNetVoiceContinue, Start or End. Main thread only (the capture callback runs on
 // the device's thread: queue there). false: not joined, or len outside 1..kNetVoiceOpusMax.
 bool NetClient_SendVoice(NetClient& c, const uint8_t* opus, int len, uint8_t talk = kNetVoiceContinue);
+bool NetClient_SessionBlocked(const NetClient& c, uint32_t session); // (#3134) blocked by public id via rosterPublicIds; no public id = not blocked
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name); // (#3105) the message NetClient_SendMapPin sends, with the name cleaned by Nav_PinName
 // (#1886) a map pin placed (add) or removed, for the team's shared pins; false when not joined (it stays a local waypoint)
 bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vector3 dir, const std::string& name);

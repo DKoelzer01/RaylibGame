@@ -106,6 +106,10 @@ constexpr const char* kPartSaveNames[] = {
     "SawHead", // (#6060) appended
     "SteamTurbine", "Alternator", // (#5966) appended
     "RockTug", // (#1279) appended
+    "AnchorStone", // (#6727) appended
+    "StorageController", "StorageDrive", "StorageInterface", "StorageTerminal", // (#3815) appended
+    "GlyphCrusher", // (#3794) appended
+    "GlyphMover", // (#3794) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -200,6 +204,9 @@ const char* PartName(PartType t) {
         case PartType::PrecisionAssembler: return "precision assembler";
         case PartType::LvLab: return "LV lab"; case PartType::MvLab: return "MV lab"; case PartType::HvLab: return "HV lab"; // (#1193)
         case PartType::ResearchTable: return "research table"; case PartType::ManaSiphon: return "mana siphon"; case PartType::ManaDynamo: return "mana dynamo"; // (#1252)
+        case PartType::AnchorStone: return "anchor stone"; // (#6727)
+        case PartType::GlyphCrusher: return "glyph crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph mover"; // (#3794)
         case PartType::Distillery: return "distillery"; case PartType::EssenceTank: return "essence tank"; case PartType::Cauldron: return "cauldron"; // (#1254)
         case PartType::Ladder: return "ladder"; // (#1105)
         case PartType::Lever: return "lever"; // (#1641 slice 2c)
@@ -235,6 +242,8 @@ const char* PartName(PartType t) {
         case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
         case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::RockTug: return "rock tug"; // (#1279)
+        case PartType::StorageController: return "storage controller"; case PartType::StorageDrive: return "storage drive"; // (#3815)
+        case PartType::StorageInterface: return "storage interface"; case PartType::StorageTerminal: return "storage terminal";
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -345,6 +354,8 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationCircle: return "transmutation_circle"; // (#2391)
         case PartType::TransmutationChamberLv: return "transmutation_chamber_lv"; // (#2392)
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
+        case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
+        case PartType::GlyphMover: return "glyph_mover"; // (#3794)
         default: return nullptr;
     }
 }
@@ -367,6 +378,7 @@ const char* PartCostItem(PartType t) {
         case PartType::Guidance: return "guidance_computer";
         case PartType::LandingLeg: return "landing_leg";
         case PartType::HandPump: return "hand_pump"; // not a machine: no factory entry (#280)
+        case PartType::AnchorStone: return "anchor_stone"; // (#6727) not a machine: placed from the hand
         case PartType::Torch: return "torch"; // placed from the hand (#218)
         case PartType::Snare: return "snare"; // placed from the hand (#176)
         case PartType::Bed: return "bed"; // (#800)
@@ -376,6 +388,8 @@ const char* PartCostItem(PartType t) {
         case PartType::Bearing: return "bearing"; // (#3839)
         case PartType::GantryShaft: return "gantry_shaft"; case PartType::GantryCarriage: return "gantry_carriage"; // (#3839)
         case PartType::SawHead: return "saw_head"; // (#6060)
+        case PartType::StorageController: return "storage_controller"; case PartType::StorageDrive: return "storage_drive"; // (#3815)
+        case PartType::StorageInterface: return "storage_interface"; case PartType::StorageTerminal: return "storage_terminal"; // (#3815)
         case PartType::LaunchPad: return "launch_pad"; // (#4326) placed from the hand
         case PartType::StationHabitat: return "station_habitat"; case PartType::StationStorage: return "station_storage"; // (#1275)
         case PartType::StationPower: return "station_power"; case PartType::DockingPort: return "docking_port"; // (#1275)
@@ -551,6 +565,9 @@ static Color PartColor(PartType t) {
         case PartType::PrecisionAssembler: return { 100, 140, 180, 255 };
         case PartType::LvLab: case PartType::MvLab: case PartType::HvLab: case PartType::SteamLab: return { 210, 210, 200, 255 }; // (#1193) a white research lab
         case PartType::ResearchTable: return { 150, 110, 70, 255 }; case PartType::ManaSiphon: return { 120, 100, 190, 255 }; case PartType::ManaDynamo: return { 90, 90, 140, 255 }; // (#1252) wood, violet, dark steel
+        case PartType::AnchorStone: return { 130, 130, 135, 255 }; // (#6727) stone grey
+        case PartType::GlyphCrusher: return { 110, 90, 170, 255 }; // (#3794) violet
+        case PartType::GlyphMover: return { 150, 120, 200, 255 }; // (#3794) violet
         case PartType::Distillery: return { 160, 120, 80, 255 }; case PartType::EssenceTank: return { 170, 190, 200, 255 }; case PartType::Cauldron: return { 60, 60, 66, 255 }; // (#1254) copper, glass, iron
         case PartType::Ladder: return { 160, 115, 70, 255 }; // (#1105) planks
         case PartType::Lever: return { 74, 70, 66, 255 }; // (#1641 slice 2c) dark iron
@@ -565,6 +582,8 @@ static Color PartColor(PartType t) {
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RockTug: return { 160, 170, 185, 255 }; // (#1279) the item colour
+        case PartType::StorageController: return { 90, 110, 150, 255 }; case PartType::StorageDrive: return { 130, 140, 160, 255 }; // (#3815) GUESS
+        case PartType::StorageInterface: return { 110, 130, 110, 255 }; case PartType::StorageTerminal: return { 150, 130, 90, 255 }; // (#3815) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -665,6 +684,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: case PartType::RockTug: return PatMetal; // (#1275, #3839, #4326, #1279)
         case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: return PatMetal; // (#3815)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -751,6 +771,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
         case PartType::DockingPort: // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) one full cell each
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
@@ -777,6 +798,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
         case PartType::SteamTurbine: case PartType::Alternator: // (#5966)
+        case PartType::GlyphCrusher: case PartType::GlyphMover: // (#3794)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -1053,13 +1075,19 @@ void Plot::SplitBeam(const Part& beam, std::vector<Part>& out) {
     for (const auto& c : fp) out.push_back({ PartType::Cube, c.first, 0, beam.material, beam.tint });
 }
 
-bool Plot::canPlace(const Part& p) const {
+bool Plot::canPlace(const Part& p, bool existing) const {
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
+    // (#6786) A cell a conduit run occupies (belt or tube, from the run's own slots) blocks the part too.
+    // Re-placing a part already there (existing) skips only this: new placement still refuses.
+    ConduitOccupancy occ;
+    if (!existing && !belts.empty())
+        for (const ConduitRun& r : belts) occ.add(r);
     // (#3405) A microblock bit of the cell inside the part's shape blocks it too: the user's bits are not overwritten by a
     // part, they refuse it. Removing a part never takes the bits with it.
     for (const auto& c : fp) {
         if (cells.count(c.first)) return false;
+        if (!existing && !belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) return false;
         if (!micro.empty() && microBlocks(c.first, c.second)) return false;
     }
     return true;
@@ -1076,8 +1104,8 @@ Int3 Plot_RegionOf(Int3 s) {
 }
 Int3 Plot_RegionOfCell(Int3 c) { return Plot_RegionOf(SectionOf(c)); }
 
-int Plot::place(const Part& p) {
-    if (!canPlace(p)) return -1;
+int Plot::place(const Part& p, bool existing) {
+    if (!canPlace(p, existing)) return -1;
     const int idx = (int)parts.size();
     parts.push_back({ PartType::Count, { 0, 0, 0 }, 0, 0 });
     restore(idx, p);
@@ -1085,7 +1113,7 @@ int Plot::place(const Part& p) {
 }
 
 bool Plot::restore(int idx, const Part& p) {
-    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p)) return false;
+    if (idx < 0 || idx >= (int)parts.size() || parts[idx].type != PartType::Count || !canPlace(p, true)) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(p, fp);
     ++version; // (#3652) before the touches: ring entries carry the new version
@@ -1096,14 +1124,14 @@ bool Plot::restore(int idx, const Part& p) {
 }
 
 bool Plot::putAt(int idx, const Part& p) {
-    if (idx < 0 || !canPlace(p)) return false;
+    if (idx < 0 || !canPlace(p, true)) return false;
     if (idx >= (int)parts.size()) parts.resize((size_t)idx + 1, Part{ PartType::Count, { 0, 0, 0 }, 0, 0 });
     return restore(idx, p);
 }
 
-int Plot::placeFree(const Part& p, const FreeXform& x) {
+int Plot::placeFree(const Part& p, const FreeXform& x, bool existing) {
     if (!IsFreePlaceable(p.type)) return -1;
-    const int idx = place(p);
+    const int idx = place(p, existing);
     if (idx < 0) return -1;
     freeX[idx] = FreeXform{ (uint8_t)std::clamp((int)x.ox, 0, 15), (uint8_t)std::clamp((int)x.oz, 0, 15), (uint16_t)(x.yaw10 % 3600) };
     return idx;
@@ -1129,18 +1157,28 @@ int Plot::moveDecor(int idx, Int3 cell, const FreeXform& x) {
     np.origin = cell;
     std::vector<std::pair<Int3, CellShape>> fp;
     Footprint(np, fp);
+    std::vector<std::pair<Int3, CellShape>> oldFp;
+    Footprint(old, oldFp);
+    ConduitOccupancy occ;
+    if (!belts.empty()) for (const ConduitRun& r : belts) occ.add(r);
     for (const auto& c : fp) { // the part's own cells do not block its move
         auto it = cells.find(c.first);
         if (it != cells.end() && it->second.part != idx) return -1;
         if (!micro.empty() && microBlocks(c.first, c.second)) return -1;
+        // (#6786) a run cell the part does not already occupy refuses, before remove() can lose it
+        if (!belts.empty() && occ.cellUsed({ c.first.x, c.first.y, c.first.z })) {
+            bool own = false;
+            for (const auto& o : oldFp) if (o.first == c.first) { own = true; break; }
+            if (!own) return -1;
+        }
     }
     const FreeXform keep = freeX[idx];
     const auto dit = damage.find(idx); // remove() erases the part's damage: carry it over
     const bool hadDamage = dit != damage.end();
     const float dmg = hadDamage ? dit->second : 0.0f;
     remove(idx);
-    int ni = placeFree(np, x);
-    if (ni < 0) { ni = placeFree(old, keep); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
+    int ni = placeFree(np, x, true); // the precheck above is the conduit gate; cells the part already shared with a run are allowed
+    if (ni < 0) { ni = placeFree(old, keep, true); if (ni >= 0 && hadDamage) damage[ni] = dmg; return -1; } // not reached once the footprint check passed; never lose the part
     if (hadDamage) damage[ni] = dmg;
     return ni;
 }
@@ -3657,6 +3695,40 @@ TEST(PlotBelts, TubeRunPlaceJoinSaveLoad) {
     EXPECT_EQ(res.joinsRuns[0], 1);
 }
 
+TEST(PlotBelts, CanPlaceRefusesBeltCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addBelt(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the belt's floor layer is in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the belt is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceRefusesTubeCell) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.kind = ConduitKind::Tube; run.material = "tube"; run.size = 2;
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    EXPECT_EQ(plot->addRun(run), 1);
+    EXPECT_FALSE(plot->canPlace(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "the tube's slots are in this cell";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 0, 1, 0 }, 0, 0 })) << "the cell above the tube is free";
+    EXPECT_TRUE(plot->canPlace(Part{ PartType::Cube, { 3, 0, 0 }, 0, 0 })) << "past the run's end is free";
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1);
+}
+
+TEST(PlotBelts, CanPlaceExistingSkipsConduit) {
+    auto plot = std::make_unique<Plot>();
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } };
+    ASSERT_EQ(plot->addBelt(run), 1);
+    EXPECT_EQ(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }), -1) << "new placement still refuses the run cell";
+    ASSERT_GE(plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }, true), 0) << "re-placing an existing part skips the conduit refusal";
+    auto fresh = std::make_unique<Plot>();
+    ASSERT_EQ(fresh->addBelt(run), 1);
+    EXPECT_TRUE(fresh->putAt(2, Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 })) << "restore into a run cell";
+}
+
 TEST(PlotBelts, VerticalRunSaveLoad) {
     auto plot = std::make_unique<Plot>();
     plot->id = 6; plot->origin = DVec3(0.0, 100.0, 0.0);
@@ -3762,9 +3834,35 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
     EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 27);
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::AnchorStone + 1, (int)PartType::StorageController); // (#3815)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 34);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
+}
+TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::StorageController, (int)PartType::AnchorStone + 1);
+    EXPECT_EQ((int)PartType::StorageDrive, (int)PartType::StorageController + 1);
+    EXPECT_EQ((int)PartType::StorageInterface, (int)PartType::StorageDrive + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::StorageInterface + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    const struct { PartType t; const char* save; const char* name; } rows[] = {
+        { PartType::StorageController, "StorageController", "storage controller" },
+        { PartType::StorageDrive, "StorageDrive", "storage drive" },
+        { PartType::StorageInterface, "StorageInterface", "storage interface" },
+        { PartType::StorageTerminal, "StorageTerminal", "storage terminal" } };
+    for (const auto& r : rows) {
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_EQ(PartFromSaveName(r.save), r.t);
+        EXPECT_STREQ(PartName(r.t), r.name);
+        EXPECT_FALSE(IsMachine(r.t));
+        EXPECT_EQ(PartMachineName(r.t), nullptr);
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells);
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_TRUE(cells[0].second.full);
+    }
 }
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
@@ -3952,6 +4050,128 @@ TEST(PlotsNewParts, DecorPattern) {
         EXPECT_NE(pat(t, 0), PatMachine) << "type " << (int)t;
 }
 
+TEST(AnchorStone, PartAndSaveName) {
+    EXPECT_STREQ(PartSaveName(PartType::AnchorStone), "AnchorStone");
+    EXPECT_EQ(PartFromSaveName("AnchorStone"), PartType::AnchorStone);
+    EXPECT_STREQ(PartName(PartType::AnchorStone), "anchor stone");
+    EXPECT_STREQ(PartCostItem(PartType::AnchorStone), "anchor_stone");
+    EXPECT_EQ(PartS0Water(PartType::AnchorStone), S0Water::AsBefore);
+    EXPECT_FALSE(IsMachine(PartType::AnchorStone));
+}
+
+TEST(GlyphCrusher, PartAndData) { // (#3794)
+    EXPECT_EQ((int)PartType::GlyphCrusher, (int)PartType::StorageTerminal + 1);
+    EXPECT_STREQ(PartSaveName(PartType::GlyphCrusher), "GlyphCrusher");
+    EXPECT_EQ(PartFromSaveName("GlyphCrusher"), PartType::GlyphCrusher);
+    EXPECT_STREQ(PartName(PartType::GlyphCrusher), "glyph crusher");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphCrusher), "glyph_crusher");
+    EXPECT_EQ(PartS0Water(PartType::GlyphCrusher), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphCrusher));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int crushers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_crusher") continue;
+        ++crushers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(crushers, 0) << "glyph_crusher recipe hidden until the crusher does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_crusher") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_crusher row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_crusher") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
+TEST(GlyphMover, PartAndData) { // (#3794)
+    EXPECT_STREQ(PartSaveName(PartType::GlyphMover), "GlyphMover");
+    EXPECT_EQ(PartFromSaveName("GlyphMover"), PartType::GlyphMover);
+    EXPECT_STREQ(PartName(PartType::GlyphMover), "glyph mover");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphMover), "glyph_mover");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphMover), "glyph_mover");
+    EXPECT_EQ(PartS0Water(PartType::GlyphMover), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphMover));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int movers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_mover") continue;
+        ++movers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(movers, 0) << "glyph_mover recipe hidden until the mover does a job (#3794)";
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_mover") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_mover row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_mover") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
 // ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
 #include "fuzz_util.h"
 TEST(FuzzSaves, PlotSetLoad) {
@@ -4048,7 +4268,9 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -4095,7 +4317,9 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
+    EXPECT_EQ((int)PartType::StorageTerminal + 1, (int)PartType::GlyphCrusher); // (#3794) appended after
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
@@ -4435,6 +4659,33 @@ TEST(PlotFarRelease, ReleasedPlotLeavesTheFarCache) {
     FarMeshData after;
     set.farCache()->bakeTile(tile, after);
     EXPECT_TRUE(after.pos.empty());
+}
+
+TEST(PlotFarRelease, MovedPlotLeavesTheSourceFarCache) {
+    Planetoid body("far-move-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet source, dest;
+    Plot* p = source.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    source.farUpdate(body, ctx);
+    ASSERT_NE(source.farCache()->plotState(id), nullptr);
+    Plot* moved = dest.adopt(source.release(p));
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(source.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    source.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+    ASSERT_NE(source.farPending(), nullptr);
+    EXPECT_GT(source.farPending()->count(tile), 0u);
+    dest.farUpdate(body, ctx);
+    ASSERT_NE(dest.farCache()->plotState(moved->id), nullptr);
+    FarMeshData destData;
+    dest.farCache()->bakeTile(tile, destData);
+    EXPECT_FALSE(destData.pos.empty());
 }
 
 TEST(PlotFarRelease, RetireIfUnusedErasesOnlyUnusedTiles) {
@@ -4911,6 +5162,25 @@ TEST(PlotDecor, MoveRotateAndRefuse) {
     EXPECT_EQ((int)x.oz, 3);
     EXPECT_EQ((int)x.yaw10, 100);
     EXPECT_EQ(p->moveDecor(99, { 3, 1, 1 }, FreeXform{}), -1);
+}
+
+TEST(PlotDecor, MoveDecorRunCellRefusedAndOutOfRunCellMoves) {
+    PlotSet set;
+    Plot* p = set.createAt(1, Vector3{ 0, 100, 0 });
+    ASSERT_NE(p, nullptr);
+    const int a = p->placeDecor(PartType::Table, { 1, 0, 0 }, 4, 4, 0);
+    ASSERT_GE(a, 0);
+    ConduitRun run; run.material = "basic";
+    run.points = { { 0, 0, 4 }, { 16, 0, 4 } }; // cells x=0,1,2: the decor already sits in a run cell
+    ASSERT_EQ(p->addBelt(run), 1);
+    EXPECT_EQ(p->moveDecor(a, { 2, 0, 0 }, FreeXform{}), -1) << "into a new run cell refuses";
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), a) << "a refused move leaves the part where it was";
+    const int n = p->moveDecor(a, { 5, 0, 0 }, FreeXform{ 2, 3, 100 });
+    ASSERT_GE(n, 0) << "moving out of a run cell to a free cell succeeds";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
+    EXPECT_EQ(p->partAt({ 1, 0, 0 }), -1);
+    EXPECT_EQ(p->moveDecor(n, { 1, 0, 0 }, FreeXform{}), -1) << "back into a run cell refuses";
+    EXPECT_EQ(p->partAt({ 5, 0, 0 }), n);
 }
 
 // (#3289) An in-place turn marks the part's cells changed (re-mesh, net diff); a cross-cell move keeps the part's damage.

@@ -334,8 +334,13 @@ void LoadRecipes() {
             if (out < 0 || have.count({ (int)r.machine, out })) continue;
             r.out.push_back({ out, f.outCount });
             bool ok = true;
-            for (const auto& [name, n] : f.inputs) { const int id = tables.item(name); ok = ok && id >= 0; r.in.push_back({ id, n }); }
-            if (!ok) continue;
+            for (const auto& [name, n] : f.inputs) {
+                // tables.item() interns any name, so it cannot reject a misspelling: when itemDB is loaded,
+                // require a known item first; when it is not loaded yet, keep interning so load order cannot drop good recipes.
+                if (!itemDB.items().empty() && itemDB.find(name) == nullptr) { ok = false; continue; }
+                const int id = tables.item(name); ok = ok && id >= 0; r.in.push_back({ id, n });
+            }
+            if (!ok) { LOG_WARN("Factory", "forms.txt:%d: form recipe for '%s' dropped: unknown input item\n", f.line, f.output.c_str()); continue; }
             r.ticks = std::max(1, f.ticks);
             r.eu = std::max(0, f.eu);
             tables.recipes.push_back(r);
@@ -1940,6 +1945,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "ph") m.pumpHeld = (int)std::clamp<int64_t>(num(), 0, kPumpUnitHeld - 1); // (#6371)
                 else if (tag == "placer" && k < s.size()) m.placer = s[k++]; // (#3361) the placing player's uuid
                 else if (tag == "h") m.heat = num();
+                else if (tag == "st") m.status = (MachineStatus)std::clamp(num(), 0, (int)MachineStatus::TooClose); // a saved status, as hashed
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
                 else if (tag == "alt" && k < s.size()) { // (#2072) its chosen alternate (gone from the data: none)
                     auto at = std::find(altIds.begin(), altIds.end(), s[k++]);
@@ -5468,7 +5474,7 @@ void Factory::WaitTicks(int n) {
 // tables (a name never changes or moves once interned), so no name is copied. A plot's slots share one pool.
 struct SavedMachine {
     uint32_t plot = 0;
-    int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1;
+    int part = 0, recipe = 0, progress = 0, energy = 0, fuelEU = 0, water = 0, heat = 0, fire = 0, mode = 0, disSlot = -1, status = 0;
     uint32_t disRng = 0;
     int gradeCarry = 0, pumpHeld = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
@@ -5496,7 +5502,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
-    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld; s.placer = m.placer;
+    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld; s.placer = m.placer; s.status = (int)m.status;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -5528,6 +5534,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     if (m.pumpHeld > 0) fprintf(f, " ph %d", m.pumpHeld); // (#6371)
     if (!m.placer.empty()) fprintf(f, " placer %s", m.placer.c_str()); // (#3361)
     if (m.heat > 0) fprintf(f, " h %d", m.heat);
+    if (m.status != 0) fprintf(f, " st %d", m.status); // a non-idle status, so a reloaded hash matches
     if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
     if (m.alt) fprintf(f, " alt %s", m.alt->c_str()); // (#2072)
     if (m.mode != 0) fprintf(f, " mode %d", m.mode); // (#1271 L6c)
@@ -11858,6 +11865,34 @@ TEST(Factory, ABeltBacksUpSavesAndGivesItsItemsBackWhenChanged) {
     EXPECT_EQ(back, c[1]) << "a changed run gives its items back";
     EXPECT_EQ(OnBelts(*ps), 0);
     EXPECT_EQ(ps->belts[0].end, BeltEnd::None) << "one slot short of the macerator: no end";
+    MbReset();
+}
+
+TEST(Factory, MachineStateHashSurvivesSaveAndReload) { // (#3699)
+    LoadRecipes();
+    MbReset();
+    const int stone = tables.item("stone");
+    const LayoutMsg L = BeltLayout({ PartType::Chest, PartType::Macerator }, { kBelt1 });
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    const uint64_t built = StateHash(*ps);
+    AddItems(ps->machines[ps->byPart.at(0)].in.data(), kChestSlots, stone, 80);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 400; ++t) TickPlot(*ps, 1, made, active);
+    const uint64_t before = StateHash(*ps);
+    EXPECT_NE(before, built) << "items moved, so the machine-state hash changed";
+    const std::vector<std::string> lines = SaveAndRead();
+    for (int t = 0; t < 200; ++t) TickPlot(*ps, 1, made, active);
+    const uint64_t stepped = StateHash(*ps);
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(L);
+    ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(StateHash(*ps), before) << "machine inventories, progress and belt state survive the round trip";
+    for (int t = 0; t < 200; ++t) TickPlot(*ps, 1, made, active);
+    EXPECT_EQ(StateHash(*ps), stepped) << "the reloaded plot steps exactly like the original";
     MbReset();
 }
 
