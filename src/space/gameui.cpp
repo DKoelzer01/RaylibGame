@@ -3134,6 +3134,17 @@ bool GameUI_ClosePopout() { // (#921) Esc: a pop-out closes before the window do
 void GameUI_OpenDatabase(const std::string& id) { tubeFilter.open = false; inventoryOpen = true; if (!id.empty()) HelpManual_OpenItem(id); databaseOpen = true; }
 bool GameUI_DatabaseOpen() { return inventoryOpen && databaseOpen; }
 
+// (#6734) pure: the hint line's rect at the preferred y, moved below the hotbar (or above it when no room below) so it never
+// crosses the slots; the caller widens the hotbar rect left to include the off hand.
+static Rectangle KeyHintsRect(int x, float lineW, int fs, Rectangle hotbar, int screenH, int prefY) {
+    int y = std::clamp(prefY, 0, std::max(0, screenH - fs));
+    if (hotbar.width > 0.0f && y < hotbar.y + hotbar.height && y + fs > hotbar.y) {
+        const int below = (int)(hotbar.y + hotbar.height) + 2;
+        if (below + fs <= screenH) y = below;
+        else { const int above = (int)hotbar.y - fs - 2; y = above >= 0 ? above : std::clamp(below, 0, std::max(0, screenH - fs)); }
+    }
+    return { (float)x, (float)y, lineW, (float)fs };
+}
 // (#827) The key hints line along the bottom: from the key bindings (so a rebound key shows as it is), at the interface
 // size; Settings > Gameplay > Key hints: Auto (fades out after your first 2 hours played in this world), Always, Off.
 static void DrawKeyHints(int x, int y) {
@@ -3156,7 +3167,10 @@ static void DrawKeyHints(int x, int y) {
     const float s = GameUI_HudScale(); // (#925) the HUD's size
     int fs = (int)(20 * s);
     while (fs > 12 && x + MeasureText(line.c_str(), fs) > GetScreenWidth() - (int)(8 * s)) fs -= 2; // (#891: as large as the screen's width allows)
-    DrawText(line.c_str(), x, std::min(y, GetScreenHeight() - fs - (int)(8 * s)), fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
+    Rectangle clear = settings.showHotbar ? HudWidgetRect(kHudHotbar) : Rectangle{}; // (#6734) clear of the hotbar and off hand
+    if (clear.width > 0.0f) clear.x -= (float)(int)(82 * s); // off hand: one slot plus its gap, left of the hotbar
+    const Rectangle r = KeyHintsRect(x, (float)MeasureText(line.c_str(), fs), fs, clear, GetScreenHeight(), y);
+    DrawText(line.c_str(), (int)r.x, (int)r.y, fs, Fade(RAYWHITE, alpha)); // (larger text: kept on screen)
 }
 void GameUI_InstallKeyHints() { gKeyHintsHook = DrawKeyHints; }
 
@@ -3179,6 +3193,21 @@ TEST(GameUIToastSeam, SuppressedToastsDoNotCount) {
     settings.showToasts = true;
     GameUI_Toast("shown");
     EXPECT_EQ(GameUI_TestToastCount(), t0 + 1);
+}
+
+TEST(KeyHintsLayout, BelowHotbarAt960x540) {
+    // 960x540, HUD scale 0.6: hotbar size 38, width 407, centre (480, 502.2) -> top 483.2; pref y 510, fs 12.
+    const Rectangle hb{ 276.5f, 483.2f, 407.0f, 38.0f };
+    const Rectangle r = KeyHintsRect(10, 900.0f, 12, hb, 540, 510);
+    EXPECT_EQ(r.y, 523.0f);
+    EXPECT_LE(r.y + r.height, 540.0f);
+    EXPECT_FALSE(CheckCollisionRecs(r, hb));
+    // 1920x1080, scale 1: hotbar top 972.8, height 64; pref y 1050 stays.
+    const Rectangle big{ 756.5f, 972.8f, 694.0f, 64.0f };
+    EXPECT_EQ(KeyHintsRect(10, 1200.0f, 20, big, 1080, 1050).y, 1050.0f);
+    // No room below (hotbar at the very bottom): above it instead.
+    const Rectangle low{ 276.5f, 520.0f, 407.0f, 38.0f };
+    EXPECT_EQ(KeyHintsRect(10, 900.0f, 12, low, 540, 510).y, 506.0f);
 }
 
 TEST(GameUIDepositKey, FiresOnlyWithoutBuildToolAndChestsNearby) {
