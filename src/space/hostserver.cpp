@@ -2046,6 +2046,7 @@ namespace {
         const bool done = Ritual_Perform(by, id, asSite.empty() ? site : asSite, precision, why);
         if (done || why == "backlash") r.magicSentAt = -1e9;
         if (done) TeamEvent(session, "count", "arcane_ritual");
+        if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
     }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
