@@ -5625,6 +5625,7 @@ TEST(PlotSectionJobs, DragEditEveryFrame60) {
     for (int i = 0; i < 2000 && (p->dirtySectionCount() != 0 || p->sectionDirtyAt(last)); ++i) {
         plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
         std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
     }
     EXPECT_EQ(p->dirtySectionCount(), 0);
     unsetenv("RAYLIBGAME_SECTION_JOBS");
