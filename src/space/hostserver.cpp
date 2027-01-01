@@ -6060,6 +6060,32 @@ TEST(HostDefence, HeldHitWaitsForTheDefender) {
     EXPECT_LT(r.survival.health, health);
     remotes.erase(id);
 }
+// (#3685) Disconnect: Drop resolves only the leaving session's held hits (due far ahead), then erases it; the other player's hit stays held.
+TEST(HostDefence, DropResolvesOnlyTheLeavingPlayersHeldHits) {
+    if (!Combat4_On()) return;
+    const uint32_t id1 = 0xD9001, id2 = 0xD9002, conn = 0xD9001;
+    DamageEvent e; e.amount = 12.0f; e.hasSource = true; e.source = DVec3(0, 0, 5);
+    const double now = SimTime();
+    remotes.erase(id1); remotes.erase(id2);
+    Remote& r1 = remotes[id1]; Remote& r2 = remotes[id2];
+    const float health2 = r2.survival.health;
+    Session s1; s1.id = id1; s1.name = "leaver"; s1.conn = conn; s1.online = true;
+    Session s2; s2.id = id2; s2.name = "stayer"; s2.conn = 0xD9002; s2.online = true;
+    sessions.push_back(s1); sessions.push_back(s2);
+    Peer p; p.session = id1; p.joined = true; peers[conn] = p;
+    HoldRemoteHit(id1, e, nullptr, now + 60.0);
+    HoldRemoteHit(id2, e, nullptr, now + 60.0);
+    ASSERT_EQ(heldHits.size(), 2u);
+    Drop(conn, NetBye::Quit);
+    EXPECT_EQ(heldHits.size(), 1u) << "only the leaver's held hit was resolved";
+    EXPECT_EQ(heldHits[0].session, id2);
+    EXPECT_EQ(remotes.find(id1), remotes.end()) << "the leaver is erased after its hits land";
+    EXPECT_FLOAT_EQ(remotes[id2].survival.health, health2) << "the stayer's hit has not landed";
+    remotes.erase(id2);
+    sessions.erase(std::remove_if(sessions.begin(), sessions.end(), [&](const Session& s) { return s.id == id1 || s.id == id2; }), sessions.end());
+    peers.erase(conn);
+    heldHits.clear();
+}
 
 // (#3685) A held hit takes a dodge or a block from the strike or from the judging time (Planner, board 16480).
 TEST(HostDefence, HeldHitKeepsEarlyDodgeAndBlock) {
