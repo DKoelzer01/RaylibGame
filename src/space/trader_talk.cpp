@@ -1,4 +1,5 @@
 #include "trader_talk.h"
+#include "trader_lines.h"
 #include "trader_price.h"
 #include "trader_reader.h"
 #include "llm/aigrammar.h"
@@ -437,6 +438,80 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
     if (HasSide(r.action))
         deal = std::string(r.traderBuys ? "buy " : "sell ") + r.good + " " + std::to_string(r.count) + " " + std::to_string(r.price);
     return (r.action == "talk" ? std::string("chat") : r.action) + " " + mood + "\n" + Join(say) + "\n" + deal + "\n";
+}
+
+namespace {
+
+// The previous chunk's `insult` flag is not in this tree: a genuine insult is an Insult-class line that is not a
+// command, noise or injection, i.e. one that reads as ordinary words (no leading '/' or fence, no word salad).
+// Kept local so Trader_WrittenCase needs no reader change.
+bool WrittenIsInsult(const std::string& playerLine) {
+    if (!playerLine.empty() && (playerLine[0] == '/' || playerLine.find("```") != std::string::npos)) return false;
+    std::vector<std::string> words;
+    std::string cur;
+    for (const char c : playerLine) {
+        if (std::isalnum((unsigned char)c)) cur += (char)std::tolower((unsigned char)c);
+        else if (!cur.empty()) { words.push_back(cur); cur.clear(); }
+    }
+    if (!cur.empty()) words.push_back(cur);
+    if (words.empty()) return false;  // only signs: noise, not an insult
+    int wordsCount = 0, odd = 0;
+    for (const std::string& t : words) {
+        if (!(t[0] >= 'a' && t[0] <= 'z')) continue;
+        ++wordsCount;
+        bool run = false;
+        for (size_t i = 3; i < t.size(); ++i) run = run || (t[i] == t[i - 1] && t[i] == t[i - 2] && t[i] == t[i - 3]);
+        if (run || (t.size() >= 4 && t.find_first_of("aeiouy") == std::string::npos) ||
+            t.find("asdf") != std::string::npos) ++odd;
+    }
+    return !(odd > 0 && odd * 3 >= wordsCount);  // word salad is junk, not an insult
+}
+
+// Last written pick per (conversation, case): the previous chunk's `lineLast` map is not in this tree, so the
+// no-repeat memory lives here, keyed by the conversation pointer, and is updated only on a successful pick.
+std::map<const Trader_Conversation*, std::map<std::string, int>>& WrittenLast() {
+    static std::map<const Trader_Conversation*, std::map<std::string, int>> last;
+    return last;
+}
+
+}  // namespace
+
+std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine) {
+    const TraderReading reading = Trader_ReadLine(playerLine, trader);
+    if (reading.cls == TraderLineClass::Insult) return WrittenIsInsult(playerLine) ? "insult" : "junk";
+    if (r.action == "offer" || r.action == "counter" || r.action == "accept")
+        return r.action + (r.traderBuys ? "_buy" : "_sell");
+    if (r.action == "refuse") {
+        if (r.traderBuys) return "no_buy";
+        const TraderStockEntry* entry = trader.Find(r.good);
+        if (entry && !entry->wanted && entry->stock <= 0) return "sold_out";
+        return "no_sell";
+    }
+    return "";  // talk and price asks have no written case
+}
+
+std::string Trader_WrittenReply(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
+                                Trader_Conversation* conv, const TraderLineSet& set, uint32_t random) {
+    const std::string caseName = Trader_WrittenCase(trader, r, playerLine);
+    if (caseName.empty()) return "";
+    int last = -1;
+    if (conv) {
+        const auto& perConv = WrittenLast()[conv];
+        const auto it = perConv.find(caseName);
+        if (it != perConv.end()) last = it->second;
+    }
+    const int idx = TraderLines_Pick(set, caseName, random, last);
+    if (idx < 0) return "";
+    if (conv) WrittenLast()[conv][caseName] = idx;
+    std::vector<std::string> clauses{ set.byCase.at(caseName).at((size_t)idx) };
+    if (HasSide(r.action)) {  // offer/counter/accept only: the written line, then up to two code clauses
+        const std::vector<std::string> codeClauses = Split(CodeSentence(trader, r), '|');
+        for (size_t i = 0; i < codeClauses.size() && clauses.size() < 3; ++i) clauses.push_back(codeClauses[i]);
+    }
+    std::string deal = "-";
+    if (HasSide(r.action))
+        deal = std::string(r.traderBuys ? "buy " : "sell ") + r.good + " " + std::to_string(r.count) + " " + std::to_string(r.price);
+    return (r.action == "talk" ? std::string("chat") : r.action) + " flat\n" + Join(clauses) + "\n" + deal + "\n";
 }
 
 std::string Trader_TalkPartial(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
@@ -1128,5 +1203,69 @@ TEST(TraderTalkReply, ModelPriceNeverReachesThePlayer) {
     ASSERT_TRUE(Trader_ReplyDeal(got, &deal)) << got;
     EXPECT_EQ(deal.price, 150);
     EXPECT_EQ(deal.qty, 2);
+}
+
+TEST(TraderWritten, CaseMapping) {
+    const TraderRecord t = TalkOtto();
+    auto wc = [&](const std::string& line) {
+        return Trader_WrittenCase(t, Trader_PlanTalk(t, line, TalkRel()), line);
+    };
+    EXPECT_EQ(wc("I'll take two eggs"), "offer_sell");
+    EXPECT_EQ(wc("selling 5 wool, 28 copper each"), "accept_buy");
+    EXPECT_EQ(wc("I'll take 2 wool"), "no_sell");
+    EXPECT_EQ(wc("you idiot"), "insult");
+    EXPECT_EQ(wc("/help"), "junk");
+    EXPECT_EQ(wc("hello"), "");
+}
+
+TEST(TraderWritten, ReplyPicksNoRepeatAndPriceAfter) {
+    const TraderRecord t = TalkOtto();
+    TraderLineSet set;
+    TraderLines_LoadText("offer_sell|First offer line.\n"
+                         "offer_sell|Second offer line.\n"
+                         "accept_buy|First accept line.\n"
+                         "accept_buy|Second accept line.\n"
+                         "no_sell|First refusal line.\n"
+                         "no_sell|Second refusal line.\n"
+                         "insult|First insult line.\n"
+                         "insult|Second insult line.\n"
+                         "junk|First junk line.\n"
+                         "junk|Second junk line.\n", &set);
+    const std::string line = "I'll take two eggs";
+    const TraderTalkResult r = Trader_PlanTalk(t, line, TalkRel());
+    Trader_Conversation conv;
+    const std::string first = Trader_WrittenReply(t, r, line, &conv, set, 0);
+    const std::string second = Trader_WrittenReply(t, r, line, &conv, set, 1);
+    EXPECT_NE(first, second);
+    EXPECT_NE(first.find("|Eggs, one silver fifty each."), std::string::npos) << first;
+    EXPECT_NE(second.find("|Eggs, one silver fifty each."), std::string::npos) << second;
+    EXPECT_EQ(first.substr(first.size() - 15), "sell egg 2 150\n");
+    EXPECT_EQ(second.substr(second.size() - 15), "sell egg 2 150\n");
+    EXPECT_EQ(WrittenLast()[&conv]["offer_sell"], TraderLines_Pick(set, "offer_sell", 1, 0));
+}
+
+TEST(TraderWritten, RefusalAndInsultUseWrittenOnly) {
+    const TraderRecord t = TalkOtto();
+    TraderLineSet set;
+    TraderLines_LoadText("offer_sell|First offer line.\n"
+                         "offer_sell|Second offer line.\n"
+                         "accept_buy|First accept line.\n"
+                         "accept_buy|Second accept line.\n"
+                         "no_sell|First refusal line.\n"
+                         "no_sell|Second refusal line.\n"
+                         "insult|First insult line.\n"
+                         "insult|Second insult line.\n"
+                         "junk|First junk line.\n"
+                         "junk|Second junk line.\n", &set);
+    const std::string noSellLine = "I'll take 2 wool";
+    const std::string noSell = Trader_WrittenReply(t, Trader_PlanTalk(t, noSellLine, TalkRel()), noSellLine, nullptr, set, 0);
+    EXPECT_NE(noSell.find("First refusal line."), std::string::npos) << noSell;
+    EXPECT_EQ(noSell.find("I do not sell that."), std::string::npos) << noSell;
+    const std::string insultLine = "you idiot";
+    const std::string insult = Trader_WrittenReply(t, Trader_PlanTalk(t, insultLine, TalkRel()), insultLine, nullptr, set, 0);
+    EXPECT_NE(insult.find("First insult line."), std::string::npos) << insult;
+    const TraderLineSet empty;
+    const std::string offerLine = "I'll take two eggs";
+    EXPECT_EQ(Trader_WrittenReply(t, Trader_PlanTalk(t, offerLine, TalkRel()), offerLine, nullptr, empty, 0), "");
 }
 #endif

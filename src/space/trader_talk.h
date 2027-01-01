@@ -4,6 +4,7 @@
 #include <vector>
 #include "llm.h"
 #include "trader.h"
+#include "trader_lines.h"
 // "Code decides, model talks" (#3087): the decision for a player line, the model request, the checks on the model's
 // speech and the lines code writes. No GL.
 
@@ -27,6 +28,15 @@ LlmRequest Trader_BuildTalkRequest(const TraderTalkResult& r, const std::string&
 // speech was not used (and is left as given otherwise).
 std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
                              const std::string& modelText, std::string* why);
+
+// The written-sentence case for a decided result, or "" when no written case applies. An insult-class line is
+// "insult" only when it is a genuine insult, else "junk" (command/noise/injection).
+std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine);
+
+// The whole reply in the 3-line trade form built from a written sentence (mood "flat") plus, for offer/counter/accept,
+// code's own price sentence. "" when no case applies or no line is picked. *conv remembers the last pick per case.
+std::string Trader_WrittenReply(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
+                                Trader_Conversation* conv, const TraderLineSet& set, uint32_t random);
 
 // Streaming: the finished clauses of a partial model reply that pass the checks.
 std::string Trader_TalkPartial(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
