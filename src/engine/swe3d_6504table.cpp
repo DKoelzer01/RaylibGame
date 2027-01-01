@@ -170,6 +170,10 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
         r.roomEnd = m.room;
         if (r.room95 < 0 && m.room >= 0.95 * sc.roomCap) r.room95 = t;
         if (df && q <= 200 && q % 4 == 0) DumpSlice(sc, df, t);
+        if (q % 200 == 0) {
+            std::printf("[ P ] t %.0f s: splash %.3f after5 %.3f over %.1f um (%d ticks) eworst %+.4f (%d) room %.2f of %.0f, rej %lld, load %.0f, tick ms %.0f\n", t, r.first5, r.after5, r.over, r.overTicks, r.eWorst, r.eTicks, r.roomEnd, sc.roomCap, (long long)(GateNow().rej - g0.rej), Load(), r.ms.back());
+            std::fflush(stdout);
+        }
         each(q, m);
     }
     r.subs = sc.c->substeps() - sub0;
