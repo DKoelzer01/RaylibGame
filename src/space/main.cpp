@@ -4963,13 +4963,14 @@ int main(int argc, char** argv)
                             // fall (a confluence's neighbouring branch may differ by a little), the bed lies
                             // under it, and the path ends at the sea.
                             float worstUp = 0.0f, prev = 1e30f, dryRun = 0.0f, worstDry = 0.0f;
+                            size_t worstAt = 0, worstFrom = 0, prevAt = 0; float worstBefore = 0.0f, worstAfter = 0.0f;
                             int wet = 0;
                             for (size_t i = 0; i < dirs.size(); ++i) {
                                 const float w = pf->waterElevation(dirs[i]);
                                 const float e = pf->elevation(dirs[i]);
                                 if (w != PlanetField::kNoWater) {
-                                    if (prev < 1e29f) worstUp = std::max(worstUp, w - prev);
-                                    prev = std::min(prev, w);
+                                    if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; worstAt = i; worstFrom = prevAt; worstBefore = prev; worstAfter = w; }
+                                    if (w < prev) { prev = w; prevAt = i; }
                                 }
                                 if (w != PlanetField::kNoWater && e < w - 0.2f) { ++wet; dryRun = 0.0f; }
                                 else {
@@ -4984,7 +4985,14 @@ int main(int argc, char** argv)
                             }
                             const float wetShare = dirs.empty() ? 0.0f : (float)wet / dirs.size();
                             check(dirs.size() > 100, "a long river");
-                            check(worstUp < 0.05f, "the surface never rises walking downstream");
+                            if (!(worstUp < 0.05f)) {
+                                printf("bench: rivers: FAILED the surface never rises walking downstream (seed %u)\n", p->seed);
+                                ok = false;
+                                const float deg = 180.0f / 3.14159265f;
+                                printf("bench: rivers: worst rise %.3f m at station %.0f m, lat %.4f lon %.4f: level %.2f m to %.2f m over %.0f m\n",
+                                       worstUp, worstAt * 5.0f, asinf(dirs[worstAt].y) * deg, atan2f(dirs[worstAt].z, dirs[worstAt].x) * deg,
+                                       worstBefore, worstAfter, (worstAt - worstFrom) * 5.0f);
+                            }
                             check(wetShare > 0.9f, "water in the channel along the river");
                             check(!dirs.empty() && pf->elevation(dirs.back()) < 3.0f, "it ends at the sea (or the polar ice shelf)");
                             riverLongest = s.longestKm; riverBuild = (float)buildS; riverWet = wetShare;
