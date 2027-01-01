@@ -24,6 +24,7 @@ namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
 constexpr int kHeadNear = 3;     // columns: a head this near an edge inflow is that inflow's river
+static const char* gDiagWhy = "?"; // diag (#6913): who writes the store
 constexpr int32_t kHeadUm = 1000000; // a channel carved less is a river's head (rivers.cpp: 1 + 0.7 s m, ramped up from a trickle)
 constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
@@ -3069,7 +3070,6 @@ void Site::merge(int into, int from) {
     basins[(size_t)from].reset();
 }
 
-static const char* gDiagWhy = "?"; // diag (#6913): who writes the store
 // um more (or less) in a basin's n-th column, in the store. Its first change visits a column that never was.
 void Site::write(int id, size_t n, int64_t um) {
     Basin& b = *basins[(size_t)id];
