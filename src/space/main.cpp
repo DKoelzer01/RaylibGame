@@ -214,15 +214,15 @@ static std::string gHostedServer; // (#341) the game we host from the menu ("on 
 // buttons on each other player (#3134).
 static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 480 : 380) * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 590 : 380) * s);
     const int n = (int)c.roster.size();
-    std::vector<const BlockEntry*> offline; // (#3134) blocked by public id and not currently in the roster
+    std::vector<BlockEntry> offline; // (#3134) copies: Block/Unblock mutate settings.mpBlocked, so pointers into it would dangle
     if (canMute) {
         for (const BlockEntry& e : settings.mpBlocked) {
             if (e.kind != 0) continue; // kind 1 (Steam) is not shown here
             bool online = false;
             for (const auto& [session, pid] : c.rosterPublicIds) if (pid == e.id) online = true;
-            if (!online) offline.push_back(&e);
+            if (!online) offline.push_back(e);
         }
     }
     const int h = pad * 2 + rowH * (n + 1) + (canMute && !offline.empty() ? rowH * (1 + (int)offline.size()) : 0);
@@ -276,15 +276,15 @@ static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     if (canMute && !offline.empty()) {
         int ry = y + pad + rowH * i++;
         DrawText("Blocked", x + pad, ry + (rowH - fs) / 2, fs, Color{ 150, 205, 255, 255 });
-        for (const BlockEntry* e : offline) {
+        for (const BlockEntry& e : offline) {
             ry = y + pad + rowH * i++;
-            const std::string shown = !e->lastName.empty() ? e->lastName : e->id.substr(0, 8);
+            const std::string shown = !e.lastName.empty() ? e.lastName : e.id.substr(0, 8);
             DrawText(shown.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
             const Rectangle ub = { (float)(x + w - pad) - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
             const bool over = CheckCollisionPointRec(GetMousePosition(), ub);
             DrawRectangleRounded(ub, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
             DrawText("Unblock", (int)(ub.x + (ub.width - MeasureText("Unblock", fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
-            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { BlockList_Unblock(settings, 0, e->id); Settings_Save(); }
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { BlockList_Unblock(settings, 0, e.id); Settings_Save(); break; } // the unblock mutated settings.mpBlocked; stop iterating this frame
         }
     }
 }
