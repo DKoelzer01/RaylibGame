@@ -272,7 +272,7 @@ struct SlowLoopStats {
     }
     double Average() const { return count ? total / (double)count : 0.0; }
 };
-std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame);
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused = false);
 std::string SlowLoop_Summary(const SlowLoopStats&);
 double SlowLoop_LoadAvg1();
 std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg);

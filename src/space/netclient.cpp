@@ -1925,10 +1925,11 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
 }
 
 bool SlowLoop_IsSlow(double totalSeconds) { return totalSeconds > kSlowLoopSeconds; }
-std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame) {
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused) {
     if (state == NetClient::State::Connecting || state == NetClient::State::AwaitingWelcome) return "connecting";
     if (bake == NetClient::Bake::Fetching) return "bake download";
     if (loading) return "loading screen";
+    if (paused) return "pause menu";
     if (inGame) return "in game";
     return "world generation";
 }
@@ -1973,6 +1974,8 @@ TEST(SlowLoop, ThresholdAndPhaseAndLine) { // (#2720)
     EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, true), "loading screen");
     EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, true), "in game");
     EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false), "world generation");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false, true), "pause menu");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, false, true), "loading screen");
     EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 1.0, 0.0, SlowLoopStats{}, -1.0),
               "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 1.00 s, EndDrawing 0.00 s, other 0.50 s) [no prior iterations; load n/a]");
     EXPECT_EQ(SlowLoop_Line("connecting", 6.0, 9.0, 0.0, 0.0, 0.0, SlowLoopStats{}, -1.0),

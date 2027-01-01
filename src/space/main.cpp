@@ -314,38 +314,6 @@ static double ProcessRssMB() {
     return rss * (double)sysconf(_SC_PAGESIZE) / 1048576.0;
 }
 #endif
-// (#2720) Prior-iteration tally for the slow-loop lines: the print uses the stats of the iterations before the
-// current one, then Add(total) records it, so a line never counts the iteration it reports.
-struct SlowLoopStats {
-    long long count = 0, slow = 0;
-    double maxTotal = 0.0, sum = 0.0;
-    void Add(double total) { ++count; sum += total; if (total > maxTotal) maxTotal = total; if (SlowLoop_IsSlow(total)) ++slow; }
-};
-static std::string SlowLoop_Summary(const SlowLoopStats& stats) {
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "%lld iterations, %lld slow, max %.2f s, avg %.2f s", stats.count, stats.slow, stats.maxTotal,
-                  stats.count > 0 ? stats.sum / (double)stats.count : 0.0);
-    return buf;
-}
-static double SlowLoop_LoadAvg1() { // 1-minute load average, read only; -1.0 when unknown (no loadavg on Windows)
-#ifdef _WIN32
-    return -1.0;
-#else
-    double load[1];
-    return getloadavg(load, 1) == 1 ? load[0] : -1.0;
-#endif
-}
-// Extended line: draw split into the commands before EndDrawing and EndDrawing itself, plus the prior iterations'
-// tally and the 1-minute load average at the print.
-static std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd,
-                                 double endDrawing, const SlowLoopStats& prior, double loadAvg) {
-    char buf[384];
-    std::snprintf(buf, sizeof buf,
-                  "slow loop: %s %.2f s (net %.2f s, world %.2f s, draw %.2f s, end %.2f s, other %.2f s, prior %lld iterations/%lld slow/max %.2f s, load1 %.2f)",
-                  phase.c_str(), total, net, world, drawCmd, endDrawing, std::max(0.0, total - net - world - drawCmd - endDrawing),
-                  prior.count, prior.slow, prior.maxTotal, loadAvg);
-    return buf;
-}
 // (#2734) The dedicated server's frame costs (status, the falling-behind warning, the perf line); the main loop's sim
 // steps and dropped sim seconds this frame (steps -1: the world is paused, the frame is not counted).
 static ServerPerf gServerPerf;
@@ -1847,7 +1815,7 @@ int main(int argc, char** argv)
     // progress, so the window stays responsive. From inside a frame (the debug menu's Regenerate) just wait.
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
-        const double slowT0 = GetTime(); double slowNet = 0.0, slowDraw = 0.0, slowDrawStart = 0.0; static SlowLoopStats slowStats;
+        const double slowT0 = GetTime(); double slowNet = 0.0, slowDrawStart = 0.0; static SlowLoopStats slowStats;
         if (gJoin.conn) { const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0; } // --join: keep the connection alive through a long bake (pings; the server times out at 15 s)
         if (gInFrame || !IsWindowReady()) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); slowStats.Add(GetTime() - slowT0); return; }
         static bool wasBaking = false; const bool baking = LoadCancel_OffersBake(what); if (baking && !wasBaking) LoadCancel_Reset(); wasBaking = baking;
@@ -15984,7 +15952,7 @@ int main(int argc, char** argv)
             if (Host_Autosaves() != perfSaves) { perfSaves = Host_Autosaves(); ServerPerf_PrintLine(world); }
         }
         const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0;
-        const double slowTotal = GetTime() - slowT0; if (slowClient && SlowLoop_IsSlow(slowTotal)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, loading, gameState == 1), slowTotal, slowNet, slowWorld, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(slowTotal);
+        const double slowTotal = GetTime() - slowT0; if (slowClient && SlowLoop_IsSlow(slowTotal)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, loading, gameState == 1, gameState == 2), slowTotal, slowNet, slowWorld, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(slowTotal);
         gInFrame = false;
         {   // Unfocused (#510): at most ~30 frames a second (the streaming still gets every frame's budget), so a background
             // window does not burn the GPU. A wait, not SetTargetFPS: the FPS cap the player set is never touched.
