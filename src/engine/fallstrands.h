@@ -34,8 +34,8 @@ constexpr float kRunM = 1.0f;          // neighbouring lips at heights this near
 constexpr int64_t kHoldTicks = 40;     // a fall that has landed stays drawn over a shorter gap in the water below it
 constexpr float kDropStepM = 1.0f;     // ground this far under a landing is another step (s0spot's drop threshold)
 
-// (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs), and none of the
-// river's water under it past the lip (s0surface), so that the rock shows through the gaps.
+// (#6033) Trial, off unless RAYLIBGAME_FALL_TRIAL=1: the sheet as white streams with gaps (waterfall.fs). The river's own
+// water (s0surface) runs on under it only to kTrialApronM fallen past the lip; below that the gaps show what is behind.
 inline std::atomic<int> gTrialForce{ -1 }; // -1: the switch; 0, 1: a scenario's off and on in one run
 inline bool TrialOn() {
     static const bool on = getenv("RAYLIBGAME_FALL_TRIAL") && getenv("RAYLIBGAME_FALL_TRIAL")[0] == '1';
@@ -43,6 +43,7 @@ inline bool TrialOn() {
     return force >= 0 ? force != 0 : on;
 }
 constexpr float kTrialApronM = 0.25f; // GUESS: metres fallen the river runs on under the sheet, in the trial; longer, its end showed as a line
+constexpr float kTrialLipMps = 2.2f; // GUESS: and the trial's lip is rounded as water leaving at this speed (kLipMps)
 constexpr float kTrialMinQ = 0.2f;      // GUESS: m^2/s; a thinner flow has no strands yet and keeps the old look
 constexpr float kTrialMinWidthM = 1.5f; // GUESS: and so does a sheet one column wide
 

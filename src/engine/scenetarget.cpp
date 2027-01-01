@@ -1064,7 +1064,7 @@ bool SceneTarget_ReadHdr(std::vector<float>& rgba, int& w, int& h) {
 }
 
 void SceneTarget_ClearCoverage() {
-    if (!S.fbo || !S.hdr) return;
+    if (!S.fbo || !S.hdr || S.coverage) return; // once a frame: a second clear would drop what was written since
     rlDrawRenderBatchActive();
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
