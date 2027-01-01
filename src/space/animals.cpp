@@ -43,6 +43,7 @@
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
 #include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchgate.h" // (#3770) ResearchGate_MarkKill
 #include "researchlabs.h" // (#3666) a kill gives research insight
 #include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
@@ -814,9 +815,10 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
     if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const bool hostile = s.hostile || (cs && cs->aggro != Aggro::Passive); // (#3770) a hostile kill credits "any"
         const int tier = Creature_Tier(s.id, s.health);
-        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
-        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+        if (!dropsTo && a.hitLocal) { ResearchInsight_Local(tier * kInsightPerKillTier); ResearchGate_MarkKill(s.id, hostile); }
+        else if (dropsTo && player != 0) { if (gAnimalKillInsight) gAnimalKillInsight(player, tier); if (gAnimalKillMilestone) gAnimalKillMilestone(player, s.id, hostile); }
     }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
@@ -5312,6 +5314,28 @@ TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     EXPECT_EQ(got, 7u);
     EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
     gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
+// (#3770) A joined player's credited kill fires the milestone hook with species and hostile; a toGround kill never does.
+TEST(AnimalKillMilestone, KillCreditsSpeciesAndAny) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&] {
+        Animal a; a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9500;
+        animals.push_back(a);
+    };
+    uint32_t gotSession = 0; std::string gotSpecies; bool gotHostile = false; int fired = 0;
+    gAnimalKillMilestone = [&](uint32_t session, const std::string& species, bool hostile) { gotSession = session; gotSpecies = species; gotHostile = hostile; ++fired; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(); Kill(0, &drops, false, 7);
+    EXPECT_EQ(fired, 1); EXPECT_EQ(gotSession, 7u); EXPECT_EQ(gotSpecies, "thornback"); EXPECT_TRUE(gotHostile);
+    put(); Kill(0, nullptr, true);
+    EXPECT_EQ(fired, 1) << "a toGround kill is never credited";
+    gAnimalKillMilestone = nullptr;
     animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 
