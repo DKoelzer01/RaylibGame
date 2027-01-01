@@ -7,6 +7,8 @@ in vec3 fragPosition;
 uniform vec3 viewPos;   // the main camera (render space), not the light's
 uniform float fadeEnd;  // the draw distance of this variant (0: no fade)
 in float fragCard;
+in float fragAo;
+in float fragShade;
 in vec3 fragLocal;
 // (#6038) An integer hash, the same on every GPU. As trees.fs.
 float foliageHash(vec3 p)
@@ -31,5 +33,14 @@ void main()
     float cardCell = 0.125;
     float cardFw = max(fwidth(fragLocal.x), max(fwidth(fragLocal.y), fwidth(fragLocal.z)));
     while (cardCell < cardFw) cardCell *= 2.0;
+    // Near-card vertices encode card uv in the vertex colours (g = v, a = u, 0.02..0.98); legacy
+    // ProtoMid cards keep a = 1.0 (fragAo >= 0.99), so they keep the plain hole test below.
+    bool cardNear = fragCard > 0.5 && fragAo < 0.99;
+    if (cardNear) {
+        vec2 uv = vec2(fragAo, fragShade);
+        float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float seg = foliageHash(floor(vec3(uv * vec2(6.0, 6.0), 7.0)));
+        if (edge < 0.06 + 0.12 * seg) discard; // scalloped, hash-varying edge band, no straight card edge
+    }
     if (fragCard > 0.5 && foliageHash(floor(fragLocal / cardCell) + vec3(11.0)) < 0.18) discard;
 }

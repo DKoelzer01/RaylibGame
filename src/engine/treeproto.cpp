@@ -355,6 +355,31 @@ TEST(TreeProto, CardHoleCoverageAcrossScales) {
         }
     }
 }
+TEST(TreeProto, CardEdgeMaskIrregular) {
+    // Mirrors the card-edge rule in trees.fs / tree_depth.fs: uv = (fragAo, fragShade), discard when
+    // edge < 0.06 + 0.12 * hash(floor(uv * 6), 7). The shader itself cannot be unit-tested; this pins it.
+    auto hash = [](int x, int y, int z) {
+        unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^ (unsigned)z * 83492791u;
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        return float((h ^ (h >> 16u)) >> 8u) / 16777216.0f;
+    };
+    auto isDiscarded = [&](float u, float v) {
+        float edge = std::min(std::min(u, 1.0f - u), std::min(v, 1.0f - v));
+        float seg = hash((int)std::floor(u * 6.0f), (int)std::floor(v * 6.0f), 7);
+        return edge < 0.06f + 0.12f * seg;
+    };
+    int nearEdgeTotal = 0, nearEdgeDiscarded = 0, midTotal = 0, midDiscarded = 0;
+    for (int i = 0; i < 48; ++i) for (int j = 0; j < 48; ++j) {
+        float u = (i + 0.5f) / 48.0f, v = (j + 0.5f) / 48.0f;
+        float edge = std::min(std::min(u, 1.0f - u), std::min(v, 1.0f - v));
+        bool discarded = isDiscarded(u, v);
+        if (edge < 0.06f) { ++nearEdgeTotal; if (discarded) ++nearEdgeDiscarded; }
+        if (edge >= 0.12f && edge < 0.18f) { ++midTotal; if (discarded) ++midDiscarded; }
+        if (edge >= 0.18f) EXPECT_FALSE(discarded) << "u " << u << " v " << v;
+    }
+    EXPECT_GE((float)nearEdgeDiscarded / (float)nearEdgeTotal, 0.4f);
+    EXPECT_LE((float)midDiscarded / (float)midTotal, 0.6f);
+}
 TEST(TreeProto, MidMatchesNear) {
     for (unsigned seed : {46u, 47u}) for (bool c : {true, false}) {
         TreeProtoMesh near, mid; ProtoNear(near, seed, c); ProtoMid(mid, seed, c);

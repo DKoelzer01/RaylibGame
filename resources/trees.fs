@@ -119,14 +119,26 @@ void main()
     float cardCell = 0.125;
     float cardFw = max(fwidth(fragLocal.x), max(fwidth(fragLocal.y), fwidth(fragLocal.z)));
     while (cardCell < cardFw) cardCell *= 2.0;
+    // Near-card vertices encode card uv in the vertex colours (g = v, a = u, 0.02..0.98); legacy
+    // ProtoMid cards keep a = 1.0 (fragAo >= 0.99), so they keep the plain hole test below.
+    bool cardNear = fragCard > 0.5 && fragAo < 0.99;
+    if (cardNear) {
+        vec2 uv = vec2(fragAo, fragShade);
+        float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float seg = foliageHash(floor(vec3(uv * vec2(6.0, 6.0), 7.0)));
+        if (edge < 0.06 + 0.12 * seg) discard; // scalloped, hash-varying edge band, no straight card edge
+    }
     if (fragCard > 0.5 && foliageHash(floor(fragLocal / cardCell) + vec3(11.0)) < 0.18) discard;
+    // For cardNear both colour bytes now carry uv, not shade / AO.
+    float shadeVal = cardNear ? 0.5 : fragShade;
+    float aoVal = cardNear ? 1.0 : fragAo;
 
     vec3 n = normalize(fragNormal);
     float lat = fragLatitude;
     vec3 dry = vec3(0.22, 0.27, 0.07), temperate = vec3(0.09, 0.27, 0.05), cold = vec3(0.05, 0.17, 0.08);
     vec3 leafC = climateFoliage(temperate, dry, cold, vec3(0.05, 0.24, 0.04), vec3(0.12, 0.18, 0.05), lat);
     if (fragClimate.z > 0.5) leafC = biomeClimate(leafC, temperate) * biomeLeaf(fragBiome); // #2032: the biome's own tint
-    leafC *= 0.75 + 0.5 * fragShade * (0.8 + 0.4 * fragHash);
+    leafC *= 0.75 + 0.5 * shadeVal * (0.8 + 0.4 * fragHash);
     if (treeVariationOff < 0.5) leafC *= mix(vec3(1.08, 1.0, 0.86), vec3(0.9, 1.0, 1.07), fract(fragHash * 173.3 + 0.41)); // #1979: yellower .. bluer crowns per tree
     leafC = min(leafC * leafTint, vec3(0.9));
     leafC *= mix(vec3(1.0), vec3(0.64, 0.73, 0.86), fragFar); // #745: far crowns deeper and a touch cooler, as the canopy tint
@@ -152,8 +164,8 @@ void main()
     vec3 ns = (fragLeaf > 0.5 && ndl < 0.0) ? -n : n;
     float direct = sunVis * sunShadowNormal(fragPosition, ns, sunDir, 4) * clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
     float sky = hemiOn() ? 1.0 : 0.7 + 0.3 * n.y; // a little more sky from above (world y: wrong on a sphere; #130 hemisphere instead)
-    albedo *= mix(1.0, fragAo, 0.35); // (#933) the inner canopy and the trunk's foot read in direct light too (stylized, as the terrain's AO)
-    vec3 color = albedo * (hemiAmbient(ambient, n) * 1.6 * sky * fragAo + vec3(1.0, 0.96, 0.88) * sunTint() * direct + lampLight(fragPosition, n));
+    albedo *= mix(1.0, aoVal, 0.35); // (#933) the inner canopy and the trunk's foot read in direct light too (stylized, as the terrain's AO)
+    vec3 color = albedo * (hemiAmbient(ambient, n) * 1.6 * sky * aoVal + vec3(1.0, 0.96, 0.88) * sunTint() * direct + lampLight(fragPosition, n));
 
     float fogDist = dist;
     if (fogShell.w > 0.0) {
