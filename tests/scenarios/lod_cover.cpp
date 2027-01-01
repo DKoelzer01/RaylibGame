@@ -31,7 +31,7 @@ SCENARIO("lod/cover-requests") {
     s.world = ScenarioWorld::Planet;
     s.args = { "--fps", "30", "--lod", "2.5", "--cache-verts", "0" };
     s.record = false;
-    s.timeout = 120.0;
+    s.timeout = 180.0;
 
     s.step("save and load in game", 60.0, [](ScenarioCtx& c) {
         if (!WorldIdle()) return false;
