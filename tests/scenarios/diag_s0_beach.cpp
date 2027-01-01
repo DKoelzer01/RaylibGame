@@ -547,6 +547,22 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     for (int in = 0; in < 2; ++in)
         for (int sw = 0; sw < 2; ++sw)
             printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
+    for (int t = 1; t <= 4800; ++t) {
+        Step(c, w, {});
+        if (t % 1200) continue;
+        Levels(c, w, cols, now);
+        int off = 0, dry = 0;
+        double worst = 0;
+        for (size_t k = 0; k < cols.size(); ++k)
+            if (first[k].um > 100000 && now[k].um >= 0 && w.site()->loaded(cols[k].i, cols[k].j)) {
+                const double d = std::fabs(now[k].level - first[k].level);
+                worst = std::max(worst, d);
+                off += d > 0.05;
+                dry += now[k].um <= kWet;
+            }
+        printf("OFF %s standing %d ticks after the walk: loaded river cols over 0.05 m from start %d, worst %.3f m, dry %d; unsteady %d\n", c.tag.c_str(), t, off,
+               worst, dry, w.site()->unsteadyBuilds());
+    }
     Hashes(c, w, "end of walk");
 }
 
