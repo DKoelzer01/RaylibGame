@@ -11657,6 +11657,29 @@ int main(int argc, char** argv)
                     RenderOriginScope frame(world, player.position);
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
+                    if (joinAddr.empty() && !loading && ResearchGate_HasDepthLine()) { // (#3770) depth milestone: once a second, in memory only
+                        static bool depthDeep = false; static int depthPeak = 0; static double depthNext = 0.0;
+                        if (survival.dead) { depthDeep = false; depthPeak = 0; }
+                        else if (GetTime() >= depthNext) {
+                            depthNext = GetTime() + 1.0;
+                            if (player.flyMode) { depthDeep = false; depthPeak = 0; }
+                            else if (Planetoid* body = player.nearest) {
+                                if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                    const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
+                                    if (Vector3Length(p) > 0.0f) {
+                                        const std::vector<int> targets = ResearchGate_DepthTargets();
+                                        if (!targets.empty()) {
+                                            const float depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                            if (ResearchGate_DepthReturn(depthDeep, depth, (float)targets.front())) {
+                                                ResearchGate_MarkDepth(depthPeak);
+                                                depthDeep = false; depthPeak = 0;
+                                            } else if (depthDeep) depthPeak = std::max(depthPeak, (int)floorf(depth));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
                         // --test-load-hold (#901): from the first step after the pause menu's Load (its loading screen), 20 s
                         // walking mode where the record put the player (body-local, from the record itself): never 0.5 m under or
