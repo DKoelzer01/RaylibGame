@@ -20,6 +20,9 @@ bool SpaceSound_ParseLevels(const std::string& text, std::vector<std::pair<std::
 bool SpaceSound_ApplyLevels(const std::vector<std::pair<std::string, float>>& levels);
 float SpaceSound_Volume(SpaceCue c);
 bool SpaceSound_LoadLevels(const char* path = "resources/data/sound_levels.txt");
+// The level for `name` from resources/data/sound_levels.txt, or `fallback` when the file is missing, the line is bad,
+// or the name is absent. Loaded once, on first call. For cues outside the SpaceCue table.
+float SpaceSound_Level(const char* name, float fallback);
 const char* SpaceSound_Name(SpaceCue c);
 void SpaceSound_Play(SpaceCue c, float pitch = 1.0f);
 void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal); // placed (v2 only)
