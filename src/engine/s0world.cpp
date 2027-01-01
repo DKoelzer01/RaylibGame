@@ -1,4 +1,6 @@
 #include "s0world.h"
+#include "diag6504cpu.h"
+#include <chrono>
 #include "rotationsources.h"
 #include "envflag.h"
 #include "fluid.h"
@@ -283,11 +285,47 @@ struct World::Sim {
     void tick(JobSystem&) { // the Site has its pool already
         PROFILE_SCOPE("s0: tick");
         ticked = true;
+        d6504h::helperNs = 0; d6504h::walked = 0;                  // (#6504, diag)
+        d6504h::inWater = true;
+        const long long c0 = d6504h::threadCpuNs();
+        const auto w0 = std::chrono::steady_clock::now();
         update();
         if (site->window() && !site->overdue()) spring(); // only before a tick that runs
         const bool did = site->tick(); // none while overdue
+        const auto w1 = std::chrono::steady_clock::now();
+        const long long c1 = d6504h::threadCpuNs();
+        d6504h::inWater = false;
+        if (did) {
+            diag6504Line(std::chrono::duration<double, std::milli>(w1 - w0).count(), (c1 - c0) * 1e-6);
+            static const bool hash = std::getenv("D6504_HASH") != nullptr;
+            if (hash) diag6504Hash();
+        }
         stalled |= site->window() && !did;
         ran += did;
+    }
+
+    // (#6504, diag) one line a tick; with D6504_HASH also the hashes of the state, outside the timed part
+    void diag6504Line(double wallMs, double tickCpuMs) {
+        const auto* h = site->window();
+        std::printf("D6504X tick %lld wall %.3f cpu %.3f own %.3f help %.3f cells %lld walked %lld massErr %lld\n", (long long)h->tickNo(), wallMs,
+                    tickCpuMs + d6504h::helperNs.load() * 1e-6, tickCpuMs, d6504h::helperNs.load() * 1e-6, (long long)h->cells3(),
+                    (long long)d6504h::walked.load(), (long long)site->massErrorUm());
+    }
+    void diag6504Hash() {
+        const auto* h = site->window();
+        auto fnv = [](uint64_t x, const void* p, size_t n) { for (size_t q = 0; q < n; ++q) x = (x ^ ((const uint8_t*)p)[q]) * 1099511628211ull; return x; };
+        std::vector<uint8_t> st_;
+        h->captureState(st_);
+        uint64_t cols = 1469598103934665603ull;
+        const int W = site->config().window;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) {
+                const int64_t v[2] = { h->columnWaterUm(i, j), h->bedUm(i, j) };
+                cols = fnv(cols, v, sizeof v);
+            }
+        std::printf("D6504U tick %lld bytes %zu state %016llx window %016llx columns %016llx total %lld\n", (long long)h->tickNo(), st_.size(),
+                    (unsigned long long)fnv(1469598103934665603ull, st_.data(), st_.size()), (unsigned long long)h->stateHashFull(),
+                    (unsigned long long)cols, (long long)site->totalUm());
     }
 
     void spring() {

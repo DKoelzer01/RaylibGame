@@ -1,5 +1,6 @@
 // (#4176 b, c) 3D water cells with momentum and the seam to the 2D grid: see swe3d.h for the model and the units.
 #include "swe3d.h"
+#include "diag6504cpu.h"
 #include "swe_div.h"
 
 #include "jobsystem.h"
@@ -551,6 +552,7 @@ void Cells::substep(int64_t dtUs) {
     { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
     { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
     serialExternalLimits();
+    { long long n = 0; for (int j : proc) n += std::max(0, bandHi[j] - bandLo[j]); d6504h::walked += n * cfg.nx; } // (#6504, diag)
     { PROFILE_SCOPE("swe3d: passImpulse"); forRows([this](int j) { passImpulse(j); }); }
     { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
     { PROFILE_SCOPE("swe3d: passCells"); forRows([this](int j) { passCells(j); }); }

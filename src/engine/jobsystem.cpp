@@ -1,4 +1,5 @@
 #include "jobsystem.h"
+#include "diag6504cpu.h"
 #include "utils/logger.h"
 #include "utils/cputhreads.h"
 #include <cstdio>
@@ -53,6 +54,15 @@ JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
     tNextTag = JobTag::Other;
+    if (d6504h::inWater && tag == JobTag::Fluid) // (#6504, diag) see diag6504cpu.h
+        fn = [inner = std::move(fn)] {
+            const bool was = d6504h::inWater;
+            d6504h::inWater = true;
+            const long long t0 = d6504h::threadCpuNs();
+            inner();
+            d6504h::helperNs += d6504h::threadCpuNs() - t0;
+            d6504h::inWater = was;
+        };
     const bool fg = !background && priority < backgroundFrom.load();
     {
         std::lock_guard<std::mutex> lock(mutex);
