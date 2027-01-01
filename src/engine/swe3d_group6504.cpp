@@ -530,7 +530,7 @@ void DumpSlice(const Scene& sc, FILE* f, double t) {
 }
 
 template <class F>
-Result Run(Scene& sc, double seconds, const char* dump, F&& each) {
+Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
     Result r;
     FILE* df = nullptr;
     if (dump) {
@@ -570,7 +570,7 @@ Result Run(Scene& sc, double seconds, const char* dump, F&& each) {
     if (df) std::fclose(df);
     return r;
 }
-Result Run(Scene& sc, double seconds, const char* dump = nullptr) { return Run(sc, seconds, dump, [](int, const Sample&) {}); }
+Result Play(Scene& sc, double seconds, const char* dump = nullptr) { return Play(sc, seconds, dump, [](int, const Sample&) {}); }
 
 void Print(const char* name, bool grp, const Scene& sc, const Result& r) {
     std::printf("[ G ] %s %s: splash %.3f m (at %.2f s; cells >= 0.5 m: %.3f), after 5 s %.3f (%.3f) | head over lake %.2f | room %.2f of %.0f = %+.2f %%, 95 %% at %.2f s | mass %lld\n",
@@ -636,7 +636,7 @@ Scene PortCase(bool grp, JobSystem* js, bool atRest = false) {
 // What the port row at the hole does (e.vel toward the box against the free jet for the head at the cell's middle)
 Result RunPort(Scene& sc, double seconds, const char* dump, bool talk) {
     double velMost = -1e9, velJet = 0, velAt = 0, uMost = 0, ratio = 0;
-    Result r = Run(sc, seconds, dump, [&](int q, const Sample& m) {
+    Result r = Play(sc, seconds, dump, [&](int q, const Sample& m) {
         const Cells& c = *sc.c;
         for (int p = 0; p < c.portCount(); ++p) {
             int i, j, k; PortDir d;
@@ -706,7 +706,7 @@ void RoomCase(const char* name, int roomM, int lakeM, int sx, int sy, const char
     for (const bool grp : { false, true }) {
         Scene sc = Closed(grp, roomM, lakeM, sx, sy, &js);
         const std::string file = dump ? std::string(dump) + (grp ? "_group.txt" : "_today.txt") : std::string();
-        Print(name, grp, sc, Run(sc, 60, dump ? file.c_str() : nullptr));
+        Print(name, grp, sc, Play(sc, 60, dump ? file.c_str() : nullptr));
     }
 }
 TEST(Group6504, Room20Lake30) { RoomCase("room 20 m, lake 30, hole a", 20, 30, 0, 0, nullptr); }
@@ -734,7 +734,7 @@ TEST(Group6504, Timing) {
             for (const bool grp : { false, true }) {
                 Scene sc = w == 3 ? PortCase(grp, &js) : Closed(grp, w == 1 ? 10 : 20, w == 2 ? 90 : 30, 0, 0, &js);
                 const double l0 = Load();
-                const Result r = Run(sc, 10);
+                const Result r = Play(sc, 10);
                 std::printf("[ G ] time %s round %d %s: tick median %.3f ms, mean %.3f, substeps %lld, per substep %.3f ms, load %.0f..%.0f\n", names[w], round,
                             grp ? "GROUP" : "today", r.med(), r.sum() / r.ms.size(), (long long)r.subs, r.sum() / r.subs, l0, Load());
                 std::fflush(stdout);
@@ -764,7 +764,7 @@ TEST(Group6504, Rest) {
             return v;
         };
         was = fills();
-        const Result r = Run(sc, 60);
+        const Result r = Play(sc, 60);
         const std::vector<int32_t> now = fills();
         int64_t most = 0;
         for (size_t q = 0; q < now.size(); ++q) most = std::max<int64_t>(most, std::llabs((int64_t)now[q] - was[q]));
@@ -813,7 +813,7 @@ RiverOut River(bool grp, int depthM, bool deck, JobSystem* js) {
     int64_t flips = 0, lateFlips = 0, roofedTicks = 0;
     std::vector<uint8_t> was(18 * depthM, 0);
     double vLo = 1e9, vHi = -1e9;
-    const Result r = Run(sc, 60, nullptr, [&](int q, const Sample&) {
+    const Result r = Play(sc, 60, nullptr, [&](int q, const Sample&) {
         const Cells& c = *sc.c;
         if (deck) {
             size_t x = 0;
