@@ -789,6 +789,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         case PartType::TreeFarm: // (#4325)
         case PartType::SteamEngine: case PartType::Dynamo: case PartType::Motor: // (#1271 L3)
         case PartType::SteamTurbine: case PartType::Alternator: // (#5966)
+        case PartType::GlyphCrusher: case PartType::GlyphMover: // (#3794)
             for (int z = 0; z < 2; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) out.push_back({ { x, y, z }, full });
             break;
         case PartType::Campfire: { // #552: a 1 m square ash bed 12 cm deep (it was a 1 m brick cube); machinemodels draws the stones and logs
@@ -3769,8 +3770,8 @@ TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
     EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
-    EXPECT_EQ((int)PartType::AnchorStone, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 28);
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 30);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
@@ -3989,7 +3990,7 @@ TEST(GlyphCrusher, PartAndData) { // (#3794)
             EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
                 << "unexpected input " << in.first;
     }
-    EXPECT_EQ(crushers, 3);
+    EXPECT_EQ(crushers, 1);
     const auto splitPipe = [](const std::string& line) {
         std::vector<std::string> cols; std::stringstream ss(line); std::string c;
         while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
@@ -4045,7 +4046,7 @@ TEST(GlyphMover, PartAndData) { // (#3794)
             EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
                 << "unexpected input " << in.first;
     }
-    EXPECT_EQ(movers, 3);
+    EXPECT_EQ(movers, 1);
     const auto splitPipe = [](const std::string& line) {
         std::vector<std::string> cols; std::stringstream ss(line); std::string c;
         while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
@@ -4178,7 +4179,7 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
-    EXPECT_EQ((int)PartType::AnchorStone, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -4226,7 +4227,7 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
     EXPECT_EQ((int)PartType::RockTug + 1, (int)PartType::AnchorStone); // (#6727)
-    EXPECT_EQ((int)PartType::AnchorStone, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::GlyphMover, (int)PartType::Count - 1);
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
