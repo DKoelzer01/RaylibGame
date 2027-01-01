@@ -9189,6 +9189,21 @@ M6588 Take6588(const Site& s, double slabTop) {
     m.openMean /= open;
     return m;
 }
+// (#6588 measurement) the 16 slab columns, boxed or not: 2D bed and water of each, and what stands over the slab top
+void Slab2d6588(const char* name, int t, const Site& s, double top) {
+    const swe::Hybrid& w = *s.window();
+    double bedLo = 1e9, bedHi = -1e9, dLo = 1e9, dHi = -1e9, cnt = 0, over = 0;
+    for (int j = 24; j < 28; ++j)
+        for (int i = 24; i < 28; ++i) {
+            const double bed = w.bedUm(i - s.originX(), j - s.originY()) * 1e-6;
+            const double d = (s.waterUm(i, j) - s.countedUm(i, j)) * 1e-6;
+            bedLo = std::min(bedLo, bed); bedHi = std::max(bedHi, bed); dLo = std::min(dLo, d); dHi = std::max(dHi, d);
+            cnt += s.countedUm(i, j) * 1e-6;
+            over = std::max(over, bed + d - top);
+        }
+    std::printf("M %s tick %d SLAB top %.0f boxes %d bed2d %.3f..%.3f depth %.3f..%.3f counted %.2f m3 bed+depth-top %.3f\n", name, t, top,
+                w.boxCount(), bedLo, bedHi, dLo, dHi, cnt, over);
+}
 std::vector<swe::ColumnRock> Slab6588(int64_t from, int64_t to) {
     std::vector<swe::ColumnRock> cols;
     for (int j = 24; j < 28; ++j)
@@ -9209,12 +9224,14 @@ TEST(S0Sites, M6588Lid30) {
     s.setColumns(swe::RockOf::Ground, Slab6588(7 * kM, 51 * kM));
     s.update(32, 32);
     Print6588("lid30", -1, Take6588(s, 51), s);
+    Slab2d6588("lid30", -1, s, 51);
     M6588 pk;
     int first1 = -1, first5 = -1;
     for (int t = 0; t < 120; ++t) {
         s.update(32, 32); s.tick();
         const M6588 m = Take6588(s, 51);
         if (t % 5 == 0 || t == 119) Print6588("lid30", t, m, s);
+        if (t == 119) Slab2d6588("lid30", t, s, 51);
         pk.vmax = std::max(pk.vmax, m.vmax); pk.vfull = std::max(pk.vfull, m.vfull); pk.hmax = std::max(pk.hmax, m.hmax);
         pk.counted = std::max(pk.counted, m.counted);
         if (first1 < 0 && m.vmax >= 1) first1 = t;
@@ -9357,6 +9374,38 @@ TEST(S0Sites, M6588Slab51Minute) {
     std::printf("SUM slab51 last10s h2020 %.3f..%.3f mean %.3f open %.3f..%.3f mean %.3f vmax %.2f peak hmax %.2f peak h2020 %.3f\n", lo, hi, sum / n,
                 olo, ohi, msum / n, vlast, pk, pk2020);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, M6588StoredThenSlab) {
+    const int64_t shapes[3][2] = { { 3, 51 }, { 3, 38 }, { 18, 19 } };
+    for (const auto& sh : shapes) {
+        const double top = (double)sh[1];
+        Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
+        s.update(32, 32);
+        for (int t = 0; t < 5; ++t) { s.update(32, 32); s.tick(); }
+        for (int t = 0; t < 100 && s.loaded(24, 24); ++t) { s.update(300, 300); s.tick(); }
+        ASSERT_FALSE(s.loaded(24, 24));
+        const double stored = s.waterUm(24, 24) * 1e-6;
+        const int64_t total = s.totalUm();
+        s.setColumns(swe::RockOf::Ground, Slab6588(sh[0] * kM, sh[1] * kM));
+        for (int t = 0; t < 100 && !s.loaded(24, 24); ++t) { s.update(32, 32); if (!s.loaded(24, 24)) s.tick(); }
+        ASSERT_TRUE(s.loaded(24, 24));
+        std::printf("M stored slab %d..%d stored24 %.3f totalSame %d\n", (int)sh[0], (int)sh[1], stored, (int)(s.totalUm() == total));
+        const std::string name = "stored" + std::to_string((int)sh[1]);
+        M6588 m = Take6588(s, top);
+        Print6588(name.c_str(), -1, m, s);
+        Slab2d6588(name.c_str(), -1, s, top);
+        double pkDepth = m.overDepth, pkSurf = m.overSurf, vmax = 0;
+        for (int t = 0; t < 2400; ++t) {
+            s.update(32, 32); s.tick();
+            m = Take6588(s, top);
+            pkDepth = std::max(pkDepth, m.overDepth); pkSurf = std::max(pkSurf, m.overSurf); vmax = std::max(vmax, m.vmax);
+            if (t % 200 == 199 || t == 0) { Print6588(name.c_str(), t, m, s); Slab2d6588(name.c_str(), t, s, top); }
+        }
+        std::printf("SUM %s overDepth peak %.3f overSurf peak %.3f end depth %.3f end surf %.3f open mean end %.3f vmax %.2f\n", name.c_str(), pkDepth,
+                    pkSurf, m.overDepth, m.overSurf, m.openMean, vmax);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 // (#6562) Rock that leaves a column less room than its water: the rest goes to the water round it. Where all the lake is under
