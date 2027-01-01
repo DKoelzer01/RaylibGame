@@ -2557,6 +2557,41 @@ TEST(S0World, IntakeBelowTheBedCountsOnTheBed) {
         ASSERT_TRUE(w.Query(a, Over(kMid + 20, kMid, 5.5f), s));
         EXPECT_FALSE(s.underwater);
     }
+    { // corner, not neighbour middle: all beds 2.10, east neighbour 1.9, point 2.02 at the middle.
+        // The corner toward the neighbour averages 2.10, 1.90, 2.10, 2.10 = 2.05 > 2.02, so it is dry;
+        // dropping the lowest-corner check or sampling the neighbour's middle (1.9) would read wet.
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf([](int i, int j) {
+            Column c;
+            c.bedUm = i == kMid + 1 && j == kMid ? 1900000 : 2100000;
+            c.depthUm = 2000000;
+            return c;
+        }));
+        w.Step(a, Player(kMid), 0.0);
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 2.02f), s));
+        EXPECT_FALSE(s.underwater);
+        EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+    }
+    { // a real cavity under the river: 3x3 dug room, floor 4 m, roof 6-8 m, lake bed 8 m with 3 m of water
+        HomeBody ta;
+        Planetoid& a = ta.p;
+        s0world::World w(MakerOf([](int, int) {
+            Column c;
+            c.bedUm = 8000000;
+            c.depthUm = 3000000;
+            return c;
+        }));
+        w.Step(a, Player(kMid), 0.0);
+        std::vector<swe::ColumnRock> room;
+        for (int i = kMid - 1; i <= kMid + 1; ++i)
+            for (int j = kMid - 1; j <= kMid + 1; ++j) room.push_back({ i, j, { { 0, 4000000 }, { 6000000, 8000000 } } });
+        w.SetColumns(a, swe::RockOf::Ground, room);
+        for (int t = 0; t < 8; ++t) Lockstep(w, a, Player(kMid));
+        ASSERT_TRUE(w.Query(a, Over(kMid, kMid, 4.5f), s));
+        EXPECT_FALSE(s.underwater);
+        EXPECT_FLOAT_EQ(Vector3Length(s.velocity), 0.0f);
+    }
 }
 
 TEST(S0World, ATakeArrivesOneStepLaterAndAPourIsExact) {
