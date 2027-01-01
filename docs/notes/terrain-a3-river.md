@@ -578,3 +578,20 @@ Same section as line 2: made valley, shale, 0.75, wall step alone, 8 rounds, the
 - **Once, no tuning. Line 1 missed:** ribs are a named fault and the user is asked. **Met:** it holds for 0.75, not for banks at 0.70 to 0.72, and 3D stays unshown.
 
 **Still open, not cured: the frayed upper edge.** Line 3 of the last test says nothing about it (today's rule passes too), and this test does not look at it either.
+
+## 17. The bed's rises: pools, sills, and the cure by cutting (01-01, board 17186 point 3)
+
+Counted from stored fields on whole worlds; no rule and no ground changed. Code `rock3d_sills.py`, run by `rock3d_levels.py`; logs in the lane folder, `tmp/sills/`. Bed = lowest ground on 13 points across, every 10 m. A rise = the bed over the lowest bed upstream by more than 0.10 m (a lake starts anew). **Pool** = rise up to the water depth at its crest (`course10.deep`, middle 0.30 m); **sill** = more. All figures seed 42 / 7 / 1234.
+
+- **Pools** 1,135 / 843 / 520 on 22 / 17 / 9 km. **Sills** 1,971 / 1,531 / 892 on **102 / 120 / 54 km** of 400 / 331 / 179; height middle 1.0 / 1.0 / 0.9 m, worst 17 / 23 / 7 m. With pools up to twice the depth, sills still hold 69 / 87 / 41 km.
+- **Which layer makes them** (sills where it adds the most): the ground before any channel (`slopes10`, not one of the four named) 973 / 634 / 413 (48 / 36 / 26 km); **weathering cut** (`weather5`, its bed with pools and shallows) 731 / 760 / 399 (48 / 80 / 26 km); fine erosion 198 / 94 / 55 (4 / 3 / 1 km); the course 67 / 43 / 25, and on average it takes about 1 m off a rise; export sampling 2 / 0 / 0.
+
+**Cut to a falling bed** (pools stay): touches **102 / 120 / 54 km**; cut middle 0.87 / 0.96 / 0.76 m, most 17 / 23 / 7.5 m; 2.0 / 3.2 / 0.6 million m3 (channel width only, banks not counted). Cut only down to one depth over the pool: 64 / 81 / 34 km, middle 0.7 / 0.9 / 0.6 m, 0.8 / 1.6 / 0.3 million m3.
+
+| Dry land newly under water, ha | Raise the water | Cut to a falling bed | Cut to one depth over the pool |
+|---|---|---|---|
+| Export's level, as the rule reads it | 72 / 96 / 23 | 53 / 61 / 16 | 60 / 74 / 19 |
+| Export's level at the lowest ground | 54 / 78 / 21 | 36 / 35 / 11 | 41 / 50 / 14 |
+| Level = bed + one water depth | 82 / 164 / 41 | **10 / 16 / 5** | 26 / 45 / 12 |
+
+**The guess "cutting needs far less": only partly.** With the export's own level it saves about a quarter to a half, because that level (ground plus half the weathering cut, #6809) rises and falls by itself. With a level that follows the bed, cutting floods 8 to 10 times less than raising. It does not touch fewer km, and its deepest cuts (7 to 23 m) are no longer a channel fix; what stands there was not looked at.
