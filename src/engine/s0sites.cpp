@@ -493,6 +493,36 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // their major direction and the rest by the minor
     auto crosses = [](const Column& c, Flow f) { return c.flow == f || c.cross == f; };
     std::vector<uint8_t> fed; // (#6008) river columns down the river from a source (a tributary's stand higher)
+    // (#6865) With no river leaving the window, one whose columns lead down to the generated sea inside it has somewhere
+    // to go all the same: those columns (empty: a river leaves, or there is no sea), walked up from the sea by the step
+    // the flood of `fed` takes down
+    std::vector<uint8_t> toSea;
+    bool anyCrossOut = false;
+    for (int s = 0; s < 4; ++s)
+        for (int p = 1; p < W - 1; ++p) anyCrossOut |= crosses(col[at(s, p, 0)], out[s]);
+    if (!anyCrossOut && cfg.seaUm != INT64_MIN) {
+        toSea.assign(col.size(), 0);
+        std::vector<size_t> open;
+        auto surface = [&](size_t q) { return col[q].bedUm + col[q].depthUm; };
+        auto river = [&](size_t q) { return col[q].flow != Flow::None && col[q].depthUm > 0; };
+        auto near = [W](size_t q, auto&& fn) {
+            const int i = (int)(q % W), j = (int)(q / W);
+            for (int y = std::max(0, j - 1); y <= std::min(W - 1, j + 1); ++y)
+                for (int x = std::max(0, i - 1); x <= std::min(W - 1, i + 1); ++x) fn((size_t)y * W + x);
+        };
+        for (size_t q = 0; q < col.size(); ++q)
+            if (col[q].flow == Flow::None && col[q].depthUm > 0 && std::abs(surface(q) - cfg.seaUm) <= 10000)
+                near(q, [&](size_t n) {
+                    if (!toSea[n] && river(n)) toSea[n] = 1, open.push_back(n);
+                });
+        while (!open.empty()) {
+            const size_t q = open.back();
+            open.pop_back();
+            near(q, [&](size_t n) {
+                if (!toSea[n] && river(n) && surface(q) <= surface(n) + 1000) toSea[n] = 1, open.push_back(n);
+            });
+        }
+    }
     // (#6008) A last pass, the minor directions too, for the rivers that got no source while another did: left so, one drained
     // for longer than a window may settle.
     for (int pass = 0; pass < 3; ++pass) {
@@ -514,7 +544,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
             }
         }
         slant = pass == 1;
-        bool anyOut = pass == 2;
+        bool anyOut = pass == 2 || !toSea.empty();
         for (int s = 0; s < 4 && pass < 2; ++s) {
             leaves[s] = false;
             for (int p = 1; p < W - 1 && !leaves[s]; ++p) {
@@ -621,6 +651,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                         });
             }
             if (pass == 2 ? !dry : !comes) return;
+            if (!toSea.empty() && std::none_of(segs.begin(), segs.end(), [&](const RunIn& r) { // (#6865) it reaches the sea
+                    for (int k = r.p; k < r.q; ++k)
+                        if (toSea[at(r.s, k, 0)] || toSea[at(r.s, k, 1)]) return true;
+                    return false;
+                }))
+                return;
             std::vector<size_t> deep;
             std::vector<int> deepSide;
             std::vector<char> taken(col.size(), 0); // a column named by two sides gets one source, not two
@@ -722,11 +758,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     // (#6008) A stream that starts inside the window has no edge to come in by: its head is a source of the discharge it
     // starts with. One whose start is beside an edge inflow has that already.
     const size_t edgeSrcs = b.srcs.size();
-    if (leaves[0] || leaves[1] || leaves[2] || leaves[3])
+    if (leaves[0] || leaves[1] || leaves[2] || leaves[3] || !toSea.empty())
         for (int j = 1; j < W - 1; ++j)
             for (int i = 1; i < W - 1; ++i) {
                 const Column& c = col[(size_t)j * W + i];
                 if (!c.head || c.flow == Flow::None || c.depthUm <= 0 || c.riverMm3s <= 0) continue;
+                if (!toSea.empty() && !toSea[(size_t)j * W + i]) continue;
                 if (std::none_of(b.srcs.begin(), b.srcs.begin() + (std::ptrdiff_t)edgeSrcs, [&](const Built::Src& o) {
                         return std::max(std::abs(o.i - i), std::abs(o.j - j)) <= kHeadNear;
                     }))
@@ -788,7 +825,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                     for (int i = std::max(0, bx); i < std::min(W, bx + kBlock); ++i) {
                         const size_t q = (size_t)j * W + i;
                         const int r = runOf[q];
-                        if (r < 0) continue;
+                        if (r < 0 || (!toSea.empty() && !toSea[q])) continue; // (#6865) nor gains elsewhere
                         const bool edge = i == 0 || j == 0 || i == W - 1 || j == W - 1;
                         if (col[q].depthUm > 0 && !taken[q] && !edge) tile[(j - by) / kTile * (kBlock / kTile) + (i - bx) / kTile].push_back(q);
                         const Flow f = col[q].flow;
@@ -5132,6 +5169,33 @@ TEST(S0Sites, NoOutletWithoutAnInflow) {
     for (int t = 0; t < 400; ++t) s.tick();
     EXPECT_EQ(s.ledger().leftEdges, 0);
     EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6865) The river of River(x0, 512) with the generated sea where it ends, its surface the river's: it leaves the window by
+// no edge, and has its discharge all the same. One that ends short of the sea has none. From an edge, and from a head.
+std::function<Column(int, int)> SeaRiver(int x0, int x1, int seaBelow) {
+    return [=](int i, int j) {
+        if (i < seaBelow) return Ground(3000000, 1500000);
+        Column c = River(x0, x1)(i, j);
+        c.head = c.flow != Flow::None && i == x1 - 1 && j == 100;
+        return c;
+    };
+}
+TEST(S0Sites, ARiverEndingInTheSeaInsideTheWindowIsFed) {
+    const int64_t q = s0sites::InflowMm3s(6000, 500000, 5000);
+    Config c = Small();
+    c.seaUm = 4500000;
+    struct Case { int x0, x1, sea; int64_t rate; };
+    for (const Case& k : { Case{ 100, 512, 100, q }, Case{ 100, 512, 80, 0 }, Case{ 100, 110, 100, q }, Case{ 100, 110, 80, 0 } }) {
+        SCOPED_TRACE(std::to_string(k.x1) + " " + std::to_string(k.sea));
+        Site s(c, std::make_shared<FnSource>(SeaRiver(k.x0, k.x1, k.sea)));
+        s.update(100, 100);
+        ASSERT_EQ(s.originX(), 64);
+        EXPECT_EQ(s.sourceRateMm3s(), k.rate);
+        for (int t = 0; t < 400; ++t) s.tick();
+        EXPECT_EQ(s.ledger().sourced > 0, k.rate > 0);
+        EXPECT_EQ(s.massErrorUm(), 0);
+    }
 }
 
 TEST(S0Sites, FloodGuardNoSourceWithoutAnOutflow) {
