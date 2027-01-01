@@ -126,6 +126,7 @@
 #include "swe.h"
 
 #include <functional>
+#include <memory>
 #include <cstdint>
 #include <vector>
 
@@ -265,6 +266,8 @@ public:
 
     // (#6504) DIAG, never merged: what the ports let in since set-up, head (with its speed head) x volume, m3 x m, and m3
     double diagSupply = 0, diagIn = 0;
+    bool roofed6504(int i, int j, int k) const { return !st6504.empty() && st6504[idx(i, j, k)] == 2; } // in the last substep
+    bool full6504(int i, int j, int k) const { return !st6504.empty() && st6504[idx(i, j, k)] != 0; }
     int64_t extVelE9(int ext, int axis) const { return exts[ext].vel[axis]; }
     int64_t extHeadUm(int ext) const { return exts[ext].head; }
     int portExt(int port) const { return ports[port].ext; }
@@ -333,6 +336,14 @@ private:
     uint64_t foldTerrain(uint64_t x) const;  // the hash with the box's terrain mixed in while a share is not 0
     template <class F> void forRows(F&& perRow);
     void forgetRemainders(int i, int j, int k); // (#5365) of the cell's six faces
+    // (#6504) DIAG: swe3d_group6504.cpp. st6504 per cell: 0 not full, 1 full with open sky, 2 full under a roof (a group's member)
+    std::vector<uint8_t> st6504;
+    std::shared_ptr<struct Group6504> grp6504;
+    void groups6504();
+    void openings6504();
+    void moves6504();
+    void touch6504(size_t c);
+    int64_t takeTop6504(size_t c, int64_t want, size_t to, bool keepXY, bool self);
     void passHeads(int j);
     void passFaces(int j);
     void passImpulse(int j);

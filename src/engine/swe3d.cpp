@@ -44,6 +44,7 @@ Cells::Cells(const Config3& c) : cfg(c) {
     cfg.cellMm = std::max(1, cfg.cellMm);
     cfg.slotK = std::max(1, cfg.slotK);
     cfg.cflPressurePermille = std::max(1, cfg.cflPressurePermille);
+    if (std::getenv("G6504")) cfg.group6504 = true;   // (#6504) DIAG: the existing tests with the switch on
     pressQ16 = ((int64_t)cfg.cflPermille << 16) / cfg.cflPressurePermille;
     cap = cfg.cellMm * 1000;
     tension = (int32_t)((int64_t)cap * std::max(0, std::min(999, cfg.tensionPermille)) / 1000);
@@ -549,7 +550,10 @@ void Cells::substep(int64_t dtUs) {
     }
     for (int j : proc) dirtyRow(j);                  // (#4908) the rows this substep computes (see stateHash)
     { PROFILE_SCOPE("swe3d: passHeads"); forRows([this](int j) { passHeads(j); }); }
+    const bool grp = cfg.group6504 && !proc.empty();   // (#6504) DIAG
+    if (grp) groups6504();
     { PROFILE_SCOPE("swe3d: passFaces"); forRows([this](int j) { passFaces(j); }); }
+    if (grp) openings6504();
     serialExternalLimits();
     { PROFILE_SCOPE("swe3d: passImpulse"); forRows([this](int j) { passImpulse(j); }); }
     { PROFILE_SCOPE("swe3d: passLimit"); forRows([this](int j) { passLimit(j); }); }
@@ -558,6 +562,7 @@ void Cells::substep(int64_t dtUs) {
         if (rowAll[j]) { rowLo[j] = lowestOpen(j); rowAll[j] = 0; }
         rowHi[j] = std::max(0, wetHi(j));                // the layers this row had water in or beside, before the substep
     }
+    if (grp) moves6504();
     for (int j : proc) rowTop[j] = rowTopN[j];
     serialPortTotals();
     applySources();
@@ -569,7 +574,7 @@ void Cells::substep(int64_t dtUs) {
 void Cells::passHeads(int j) {
     setBand(j);
     const int nx = cfg.nx, k0 = bandLo[j], k1 = bandHi[j];
-    const int64_t K = cfg.slotK;
+    const int64_t K = cfg.slotK, KH = cfg.group6504 ? 0 : K;   // (#6504) no spring in the test
     for (int i = 0; i < nx; ++i) {
         // (#4176 S0 deep water) the suction limit: tension, or deeper under water D / (K - 1) (D = the water above the
         // cell's top in its column, up to the first dry or solid cell; at most half a cell), so the underfilled head's
@@ -606,7 +611,7 @@ void Cells::passHeads(int j) {
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
             if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
-            else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
+            else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + KH * (fc - cc); } // under water, full
             else if (aboveConn) {
                 // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
                 // the bare slab's (d = ten, where the water above falls free), linearly: continuous at both ends
@@ -614,7 +619,7 @@ void Cells::passHeads(int j) {
                 const int64_t d = cc - fc, t = ten[c];
                 H[c] = z + fc + RoundDiv((i128)(hs - z - cc) * (t - d), t);
             }
-            else if (fc >= cc) { hs = z + cc; H[c] = hs + K * (fc - cc); }
+            else if (fc >= cc) { hs = z + cc; H[c] = hs + KH * (fc - cc); }
             else { hs = z + fc; H[c] = hs; }                           // a slab with its surface open
             Hs[c] = hs;
             aboveConn = fc > 0 && sup[c];
@@ -699,7 +704,9 @@ void Cells::passFaces(int j) {
         else if (vm < 0 && fc > 0) { u = p[a][c] / fc + acc; if (u < 0) wet = wc; }
         if (wet != 0) T = transfer(Clamp64(u, -vmax, vmax), wet);
     };
+    const uint8_t* st = cfg.group6504 ? st6504.data() : nullptr;  // (#6504)
     auto side = [&](size_t b, size_t c, int a, int k, int32_t& T, int64_t& A) {
+        if (st && ((st[b] | st[c]) & 2)) { T = 0; A = 0; return; }    // a group's faces: openings6504
         if (nShares > 0 && (share[b] | share[c]) != 0) shareFace(b, c, a, k, T, A);
         else interior(b, c, a, horizontalAcc(b, c), T, A);
     };
@@ -738,6 +745,7 @@ void Cells::passFaces(int j) {
         T = 0; A = 0;
         // the face is open from its bottom to the cell top; a Down port needs the 2D bed below the box floor
         int64_t bottom = pt.dir == PortDir::Down ? z : std::max(z, e.bed);
+        if (st && st[ci] == 2) { pt.u = 0; return; }   // (#6504) openings6504
         if (bottom >= top || (pt.dir == PortDir::Down && e.bed >= z)) { pt.u = 0; return; }
         const int64_t fcell = f[ci];
         int64_t accIn, wetIn, wetOut;
@@ -752,6 +760,16 @@ void Cells::passFaces(int j) {
             wetOut = e.avail > 0 ? Clamp64(std::min(e.head, top) - bottom, 0, cap) : 0;
         }
         A = s * accIn;
+        if (st && st[ci] == 1 && wetOut > 0) {         // (#6504) into a full cell with open sky: the orifice's speed, or the column's
+            const int64_t h = std::max(e.head, pt.dir == PortDir::Down ? z : (bottom + top) / 2), dh = h - Hs[ci];
+            int64_t in = dh > 0 ? (int64_t)ISqrt((uint64_t)(19620000ll * dh)) * 600 : 0;
+            if (pt.dir != PortDir::Down) in = std::max(in, (int64_t)s * e.vel[a]);
+            if (in > 0) {
+                pt.u = std::min(in, vmax);
+                T = transfer(s * pt.u, wetOut);
+                return;
+            }
+        }
         int64_t vOut = fcell > 0 ? -s * (p[a][ci] / fcell) : 0;   // the cell's velocity, outward positive
         int64_t cOut = vOut - accIn, cIn = pt.u + accIn;
         if (pt.dir != PortDir::Down && e.head >= top && fcell >= cc - ten[ci]) cIn = -cOut;  // drowned: as an interior face
@@ -863,6 +881,7 @@ void Cells::passFaces(int j) {
             }
             size_t b = idx(i, j, k - 1), t = idx(i, j, k);
             if (sol[b] || sol[t]) { T = 0; A = 0; continue; }
+            if (st && ((st[b] | st[t]) & 2)) { T = 0; A = 0; keep(rz[fi]); continue; }   // (#6504)
             interior(b, t, 2, verticalAcc(b, t), T, A);
             // supported water in a partial cell lies on the cell's floor: it cannot rise through the cell's roof until
             // the cell is full (it rises by filling). Donor-cell would otherwise spray a rising slab's water into the
@@ -1070,6 +1089,7 @@ void Cells::passLimit(int j) {
     auto wetSup = [&](size_t x, int64_t lo) { return x != SIZE_MAX && !sol[x] && sup[x] && f[x] >= lo; };
     auto mix = [&](int64_t* m, size_t b, size_t c, bool sideways, size_t a, size_t d) {
         if (b == SIZE_MAX || c == SIZE_MAX || sol[b] || sol[c] || !sup[b] || !sup[c]) return;
+        if (cfg.group6504 && ((st6504[b] | st6504[c]) & 2)) return;    // (#6504) a group's water is at rest
         const int64_t fb = f[b], fc = f[c];
         // (#5334) side by side only the water over the higher floor touches (all of the lesser fill without shares)
         int64_t w = std::min(fb, fc);
@@ -1156,6 +1176,7 @@ void Cells::passCells(int j) {
                         (mx[q][xw] | mx[q][xe] | my[q][ys] | my[q][yn] | mz[q][zd] | mz[q][zu]) != 0;
                 int64_t v = pN[q][c] + mx[q][xw] - mx[q][xe] + my[q][ys] - my[q][yn] + mz[q][zd] - mz[q][zu];
                 v = fc > 0 ? Clamp64(v, -fc * vmax, fc * vmax) : 0;
+                if (cfg.group6504 && st6504[c] == 2) v = 0;            // (#6504)
                 moved = moved || v != p[q][c];
                 p[q][c] = v;
                 if (fc > 0) vabs = std::max<int64_t>(vabs, (v < 0 ? -v : v) / fc);
