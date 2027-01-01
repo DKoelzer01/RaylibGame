@@ -14136,13 +14136,26 @@ int main(int argc, char** argv)
                 }
             }
         }
-        // --test-contraption (#5967, with --join): drive the piston and bearing, then try to take the piston.
+        // --test-contraption (#5967, with --join): the host assembles both drives; clients only observe (carol) or attempt removal (bob).
         if (benchContraption && gameState == 1 && !loading && gJoinSynced && !gJoin.syncing) {
             static size_t logIdx = 0;
-            static bool drovePiston = false, droveBearing = false, removalTried = false, autoWalked = false;
+            static bool removalTried = false, announced = false, walkNoted = false, skipNoBody = false, skipNoPlot = false;
             static std::set<int> landedAnchors;
             static int lastPartsRefused = -1; static uint32_t lastPartRefusedWhy = 0;
+            static bool refusalBaseline = false;
+            const bool observeOnly = (joinName == "carol");
             if (!gJoin.keepContraptionLog) gJoin.keepContraptionLog = true;
+            if (!announced) {
+                printf("contraption: client: drives assembled by host; %s\n", observeOnly ? "observing only" : "removal attempt only");
+                announced = true;
+            }
+            if (!refusalBaseline) {
+                // Baseline on first frame: pre-existing refusals are not this bench's, so print nothing.
+                lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy; refusalBaseline = true;
+            }
+            if (!walkNoted && observeOnly && getenv("RAYLIBGAME_CONTRACTION_WALK") && getenv("RAYLIBGAME_CONTRACTION_WALK")[0] == '1') {
+                printf("contraption: client walk not aimed at load (observe only)\n"); walkNoted = true;
+            }
             Planetoid* body = player.nearest;
             Plot* plot = nullptr; int pistonIndex = -1, bearingIndex = -1;
             if (body && body->plots) for (auto& pl : body->plots->plots) {
@@ -14152,6 +14165,8 @@ int main(int argc, char** argv)
                 }
                 if (pistonIndex >= 0 && bearingIndex >= 0) break;
             }
+            if (!body && !skipNoBody) { printf("contraption: client skip: no nearest body\n"); skipNoBody = true; }
+            if (body && !plot && !skipNoPlot) { printf("contraption: client skip: no piston/bearing plot found\n"); skipNoPlot = true; }
             for (; logIdx < gJoin.contraptionLog.size(); ++logIdx) {
                 const MsgContraption& m = gJoin.contraptionLog[logIdx];
                 const bool landed = m.landed != 0;
@@ -14159,24 +14174,16 @@ int main(int argc, char** argv)
                 printf("contraption: client body %llu plot %u anchor %d progress %d landed %d parts %d\n",
                        (unsigned long long)m.body, m.plot, (int)m.anchor, (int)m.progress, (int)landed, (int)m.parts.size());
             }
-            if (body && plot) {
-                if (pistonIndex >= 0 && !drovePiston) {
-                    NetClient_MachineAction(gJoin, body->netId, plot->id, pistonIndex, kMachineActDrive, std::string(), 0, 0, 0);
-                    drovePiston = true;
-                    if (!autoWalked && getenv("RAYLIBGAME_CONTRACTION_WALK") && getenv("RAYLIBGAME_CONTRACTION_WALK")[0] == '1') { player.autoWalk = true; autoWalked = true; }
-                }
-                if (bearingIndex >= 0 && !droveBearing) {
-                    NetClient_MachineAction(gJoin, body->netId, plot->id, bearingIndex, kMachineActDrive, std::string(), 0, 0, 0);
-                    droveBearing = true;
-                }
+            if (body && plot && !observeOnly) {
                 bool pistonMoving = false;
                 for (const MsgContraption& m : gJoin.contraptionLog) if ((int)m.anchor == pistonIndex && m.landed == 0 && m.progress > 0) pistonMoving = true;
                 if (pistonIndex >= 0 && pistonMoving && !removalTried) {
                     NetClient_RequestPart(gJoin, *body, plot, {}, plot->parts[pistonIndex], true, pistonIndex);
+                    printf("contraption: client removal sent\n");
                     removalTried = true;
                 }
             }
-            if (gJoin.partsRefused != lastPartsRefused || gJoin.partRefusedWhy != lastPartRefusedWhy) {
+            if (refusalBaseline && gJoin.partsRefused > lastPartsRefused) {
                 printf("contraption: client removal refused %d why %u\n", gJoin.partsRefused, gJoin.partRefusedWhy);
                 lastPartsRefused = gJoin.partsRefused; lastPartRefusedWhy = gJoin.partRefusedWhy;
             }
