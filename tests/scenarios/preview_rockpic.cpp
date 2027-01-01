@@ -11,7 +11,9 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <array>
 #include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -142,6 +144,47 @@ void Pieces(ScenarioCtx& c, const Place& p, Vector3 at, const char* what) {
     c.note(line);
 }
 
+// The near (level 0) chunk meshes within 20 m: edges used by one triangle only (a hole, if the two sides of the same
+// switch differ), with both ends within 16 m; and the vertices' materials there.
+void Mesh(ScenarioCtx& c, const Place& p, Vector3 at, const char* what) {
+    const TerrainDeltas none;
+    const TerrainDeltas& edits = c.body->edits ? *c.body->edits : none;
+    const float size = NodeKey{ 0, 0, 0, 0 }.size(), reach = 20.0f;
+    auto of = [&](float v) { return (int)std::floor(v / size); };
+    std::map<std::array<int, 3>, int> weld;
+    std::map<std::pair<int, int>, int> edges;
+    std::vector<Vector3> where;
+    std::map<int, int> mats;
+    for (int z = of(at.z - reach); z <= of(at.z + reach); ++z)
+        for (int y = of(at.y - reach); y <= of(at.y + reach); ++y)
+            for (int x = of(at.x - reach); x <= of(at.x + reach); ++x) {
+                ChunkMeshData m;
+                m.key = { 0, x, y, z };
+                BuildChunkMesh(*c.field, edits, m);
+                const Vector3 o = m.key.origin();
+                std::vector<int> id(m.positions.size() / 3);
+                for (size_t v = 0; v < id.size(); ++v) {
+                    const Vector3 q = { o.x + m.positions[3 * v], o.y + m.positions[3 * v + 1], o.z + m.positions[3 * v + 2] };
+                    // welded on a 2 mm grid (body-local, relative to `at`)
+                    const std::array<int, 3> k = { (int)std::lround((q.x - at.x) * 500), (int)std::lround((q.y - at.y) * 500), (int)std::lround((q.z - at.z) * 500) };
+                    auto [it, fresh] = weld.try_emplace(k, (int)where.size());
+                    if (fresh) { where.push_back(q); if (v < m.matIds.size() && Vector3Distance(q, at) < 16.0f) ++mats[m.matIds[v]]; }
+                    id[v] = it->second;
+                }
+                const size_t corners = m.indices.empty() ? id.size() : m.indices.size();
+                for (size_t t = 0; t + 2 < corners; t += 3)
+                    for (int e = 0; e < 3; ++e) {
+                        const int a = id[m.indices.empty() ? t + e : m.indices[t + e]], b = id[m.indices.empty() ? t + (e + 1) % 3 : m.indices[t + (e + 1) % 3]];
+                        if (a != b) ++edges[{ std::min(a, b), std::max(a, b) }];
+                    }
+            }
+    int open = 0;
+    for (const auto& [e, n] : edges) open += n == 1 && Vector3Distance(where[e.first], at) < 16.0f && Vector3Distance(where[e.second], at) < 16.0f;
+    std::string line = std::string("mesh ") + p.name + " " + what + ": " + std::to_string(edges.size()) + " edges, open within 16 m " + std::to_string(open) + "; vertex materials";
+    for (const auto& [m, n] : mats) line += " " + std::to_string(m) + ":" + std::to_string(n);
+    c.note(line);
+}
+
 void Dig(ScenarioCtx& c, const Place& p) {
     const Vector3 at = At(*c.field, p.x, p.y, Ground(*c.field, p.x, p.y));
     double dx, dy; Downhill(*c.field, p, dx, dy);
@@ -178,6 +221,7 @@ void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string
         if (numbers) {
             Trees(c, *p, view.target);
             Pieces(c, *p, view.target, tag.c_str());
+            Mesh(c, *p, view.target, tag.c_str());
         }
         return true;
     });
