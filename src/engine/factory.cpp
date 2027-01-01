@@ -5206,10 +5206,6 @@ void Factory::SetLeyAnchors(uint64_t body, uint32_t anchors) { // (#3794) host-f
     std::lock_guard<std::mutex> q(queueMutex);
     itemQueue.push_back(ItemMsg{ 17, body, 0, -1, (int)anchors, 0 });
 }
-void Factory::SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors) { // (#3794) legacy caller: anchor count only; stock is granted per tick
-    (void)plot; (void)stock;
-    SetLeyAnchors(body, anchors);
-}
 uint32_t Factory::LeyGridMana(uint64_t body, uint32_t plot) { // (#3794) legacy caller: the body's stock, read under simMutex
     (void)plot;
     std::lock_guard<std::mutex> lock(simMutex);

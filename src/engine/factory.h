@@ -233,7 +233,6 @@ namespace Factory {
     // (#3794) The ley grid's anchor count for a body (host-fed, unsaved): a glyph crusher needs an
     // anchor and enough of its body's stock to pay its job's cost.
     void SetLeyAnchors(uint64_t body, uint32_t anchors);
-    void SetLeyGrid(uint64_t body, uint32_t plot, uint32_t stock, uint32_t anchors); // (#3794) legacy: forwards anchor count to SetLeyAnchors
     uint32_t LeyGridMana(uint64_t body, uint32_t plot); // (#3794) legacy: the body's remaining factory-side ley mana; 0 if no such body
     // (#1271 L6c) A machine of several recipes makes only `item`'s (its first output); "" any (the first its inputs allow).
     void SetPick(uint64_t bodyId, uint32_t plotId, int part, const std::string& item);
