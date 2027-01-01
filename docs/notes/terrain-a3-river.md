@@ -276,3 +276,38 @@ The Planner's decisions: the rule opens up to flood + 1 m, the fade is 10 m, one
 - Valleys of soft rock alone are left as the bake makes them. The even steps the wall step gives there are avoided, not cured, and may still show in soft beds above a hard one.
 - Inside tight bends neighbouring columns can belong to places far apart, so s can jump there.
 - Faults: the prototype's rock has no broken zone, the bake's `RockHard` has.
+
+## 12. Causes of four faults of the run (01-01, no new run, nothing tuned)
+
+Read from the run's bricks and logs and the sites' exported ground, rebuilt without wear (export hashes as in the run). Small scripts: `tmp/a3f/`.
+**[M]** measured, **[R]** read in code, **[I]** inferred. Code is in `src/engine/stack/`.
+
+**1. Stairs under the gorge roof. The guess holds.**
+- [R] A cell takes the rock at its own point, whole (`rock3d_bricks.h:163`). It is worn away or it stays, so the boundary sits between two samples.
+- [M] 67 % of 1,395 underside points lie within 1/16 m of that half-way height (even spread: 38 %). Against the bed's true boundary they are off by 0.12 m in the middle, 0.34 m at the 95 % mark.
+- [R] The true height is known: bed offset (between the 2 m nodes) plus whole metres. `kept()` (`:354-375`) already puts the worn floor at the water level to 1/16 m.
+- **Change:** the same rule in `store()` for a worn soft cell under a hard cell that stays: put the surface at the bed's boundary. Samples only; wear and fall are unchanged. [I] not tried.
+
+**2. Sudden ends. Not the fade, not a gap in the contact: the dry wear is on or off.**
+- [R] A column gets dry wear only if its way out rises more than 6.9 m in 10 m (`rock3d_river.h:43,170-176`, `rock3d_bricks.h:136-139`). The fade multiplies what that test lets through (`rock3d_open.h:37-44`).
+- [M] Gorge left: the face went back 1.1 m at metre 51 and 3.3 m at 52; the rise crosses 6.9 at 52 to 53 (6.3, 7.0). At 48 to 51 there is about 1 m of river wear and no overhang: the bank there is gentle, and the notch is less than its set-back. Overhang: 0.0 m up to 51, 0.7 at 52, 2.3 at 55.
+- [M] Bend cave: back 6.6 m at metres 14 to 21, 3.2 m at 23, where the strength is 1.0. Rise 7.0 to 7.7 at metres 12 to 16, 6.5 and less from 17. [I] Same switch; my river line is rebuilt from the log and off by up to about 3 m, so the metres do not match exactly.
+- [M] The 30.7 m "jump" is no end of wear. At metres 83 to 89 the first rock at 0.13 m over the water is a bar in mid-channel; it is worn to the water and the reading runs on to the far bank, 28.6 m out.
+- The gorge's start at 48 beside 16 closed metres is the contact gap, and meant.
+- **Change:** give the steep test the same 10 m ramp along the river as "open" (dry attack only). [I] It shortens or lengthens roofs, so the gorge's line of three must be read again.
+
+**3. Ribs. Cause not found.**
+- The run's 0.13 to 0.20 m are how deep (root mean square against the asked shape), not how far apart.
+- [M] Spacing on the thinly worn ground (cut under 1.5 m): about 2.0 to 2.6 m out and 2.5 to 3.3 m along, on gorge sandstone and bend shale alike; 0.03 to 0.08 m deep. The peaks move with the smoothing window: weak figures.
+- [M] Not the cell or the solver's step (0.5 m), and only 2 to 5 % of the ripple keeps step with the cells' height levels.
+- [I] The bend's 0.5 m levels on its 0.25 slope lie 2 m apart, which would fit; the gorge's (slope 0.75) lie 0.7 m apart, which does not. So "one cause" is not shown. Other 2 m lengths: the export's nodes, the shade's half length.
+- [R] The game's rock detail does not smooth. It adds its own courses (0.5 m in shale, 1.75 m otherwise; `rock_detail.h` on `terrain/rockdetail-hook-2516`), up to 0.5 m. [I] It may hide ribs of 0.05 m, and would lie on top of deeper ones. Only a picture can say.
+- **Change:** none proposed. Next would be a made even slope at two angles and the spacing read on it (a run, so not done).
+
+**4. Green flecks (chute).**
+- [R] Paint: a point turns green if it faces up (under 44 degrees) and the loss averaged over 2 m is under 0.2 m (`rock3d_look.h:275`). Thin wear flattens spots of a steeper bare face.
+- [M] 1,174 lowered columns: half by 0.125 m or less, 90 % by 0.25 m or less, steps of 1/16 m. The flecks (38 columns found this way) lost 0.125 m in the middle; only 34 % of them have a mean loss under 0.1 m.
+- **So 0.1 m is too small.** It would leave two of three. **0.25 m** (the paint's 0.2 plus one step of 1/16) takes all with a mean loss under it and 92 % by their own loss.
+- **Change:** in `store()` (`:377`), where a patch's wear never reaches 0.25 m, leave the ground untouched. Fade it in from 0.25 m, or its rim is a new step. [I] It would also drop about 9 in 10 of the chute's lowered columns; the deep hole stays. Gorge and bend were not counted.
+
+**One change for several?** No. 1 touches only the undersides, 2 only where dry wear acts, 4 only thin wear. 4 might also lessen thin ribs [I], not the gorge's deep ones.
