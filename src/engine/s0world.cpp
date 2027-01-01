@@ -132,9 +132,9 @@ void Saved::io(s0save::Io& io) {
 }
 
 uint32_t Saved::version() {
-    for (const Stored& s : regions)
-        if (s0sites::HasCellarWater(s.words)) return s0save::kVersion;
-    return s0save::kPlainVersion;
+    uint32_t need = s0save::kPlainVersion;
+    for (const Stored& s : regions) need = std::max(need, s0sites::WordsVersion(s.words));
+    return need;
 }
 
 int64_t Saved::totalUm() const {
@@ -3188,8 +3188,9 @@ TEST(S0World, ACellarsWaterIsCountedOnceBoxedAndAtRest) {
     EXPECT_GT(rest, 0);
 }
 
-// (#6427) the file is version 7 only while there is cellar water; opened again it is version 6 and loads exactly
-TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
+// (#6427) the file carries the version its water needs: cellar water 7, (#6776) rock under water 8, neither 6; opened again it
+// is version 6 and loads exactly
+TEST(S0World, TheSaveCarriesTheVersionItsWaterNeeds) {
     HomeBody ta;
     Planetoid& a = ta.p;
     const int ci = kMid + 4, cj = kMid;
@@ -3232,6 +3233,11 @@ TEST(S0World, TheSaveIsVersion7OnlyWithCellarWater) {
     run(40);
     ASSERT_EQ(w->site()->cellarUm(ci, cj), 0);
     EXPECT_EQ(w->site()->massErrorUm(), 0);
+    EXPECT_EQ(version(), 8u) << "(#6776) water stands over the rest of the roof: its rock is saved";
+    std::vector<swe::ColumnRock> open = room;
+    for (swe::ColumnRock& r : open) r.solid = { { 0, 4000000 } };
+    w->SetColumns(a, swe::RockOf::Ground, open);
+    run(40);
     EXPECT_EQ(version(), 6u) << "opened again";
     const int64_t total = w->site()->totalUm();
     s0world::Saved from, to;

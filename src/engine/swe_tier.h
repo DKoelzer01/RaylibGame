@@ -654,6 +654,10 @@ public:
     // whose water may stand over its lid as well: the box that takes it in puts there what the run under the lid cannot hold.
     int64_t openRoomUm(int i, int j, int64_t surfaceUm) const;
     void setStackedUm(int i, int j, int32_t depthUm);
+    bool hasLid(int i, int j) const { return lidOf((size_t)j * g.nx() + i) != INT64_MAX; }
+    // (#6776) The rock over the floor that lies under the surface of waterUm standing on a bed at bedUm: openRoomUm's rock,
+    // bedUm + waterUm + this is that surface. A run the water does not get over is not counted.
+    int64_t rockUnderUm(int i, int j, int64_t bedUm, int64_t waterUm) const;
     int64_t carry(Hybrid& o, int x0, int y0, const std::vector<uint8_t>& keep);
     // Work done ahead, off the main thread: cutBoxes lists o's boxes that a window (nx x ny columns at x0, y0) would have to
     // make again, as { x0, y0, x1, y1 } in its columns; prepareBox makes such a box's empty cells. carry uses those that fit
