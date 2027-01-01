@@ -145,10 +145,13 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
     const Gate g0 = GateNow();
     const int64_t sub0 = sc.c->substeps();
     const int n = (int)std::lround(seconds * 40);
+    int64_t fillOver = INT64_MIN;  // (#6504 halving, print only) largest fill over room at a tick end, um
     for (int q = 1; q <= n; ++q) {
         const auto a = std::chrono::steady_clock::now();
         sc.step();
         r.ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+        for (int k = 0; k < sc.c->nz(); ++k) for (int j = 0; j < sc.c->ny(); ++j) for (int i = 0; i < sc.c->nx(); ++i)
+            if (!sc.c->solid(i, j, k) && sc.c->fillUm(i, j, k) > 0) fillOver = std::max<int64_t>(fillOver, (int64_t)sc.c->fillUm(i, j, k) - sc.c->openUm(i, j, k));
         const double t = q * 0.025;
         const Sample m = Measure(sc);
         if (q <= 200) { if (m.top > r.first5) r.first5 = m.top, r.firstAt = t; r.first5b = std::max(r.first5b, m.top50); }
@@ -182,6 +185,7 @@ Result Play(Scene& sc, double seconds, const char* dump, F&& each) {
         }
         each(q, m);
     }
+    std::printf("[ G ] largest fill over room at a tick end %lld um\n", (long long)fillOver);
     r.subs = sc.c->substeps() - sub0;
     r.rej = GateNow().rej - g0.rej;
     r.unc = GateNow().unc - g0.unc;
