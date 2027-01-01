@@ -9584,5 +9584,154 @@ TEST(S0Sites, AShutColumnAfterALoadStartsOver) {
     EXPECT_EQ(b.massErrorUm(), 0);
 }
 
+TEST(S0Sites, RoofPuddleNoBoxFor120Seconds) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) {
+        EXPECT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
+        EXPECT_EQ(s.waterUm(i, j), 0);
+    }
+    EXPECT_EQ(InRoom(s), 0);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    ASSERT_FALSE(Boxed(s));
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    for (int t = 0; t < 4680; ++t) {
+        s.tick();
+        if (t % 20 == 19) ASSERT_FALSE(Boxed(s)) << "tick " << t + 1;
+    }
+    ASSERT_FALSE(Boxed(s));
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, RoofPuddleClosedRoomSurvivesLeaveAndReturn) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
+    ASSERT_EQ(InRoom(s), 0);
+    auto check = [](Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 500000);
+        ASSERT_EQ(InRoom(at), 0);
+        ASSERT_EQ(at.massErrorUm(), 0);
+    };
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    ASSERT_FALSE(s.loaded(29, 29));
+    ASSERT_EQ(s.waterUm(29, 29), 500000);
+    s.update(32, 32);
+    ASSERT_TRUE(s.loaded(29, 29));
+    for (int t = 0; t < 40; ++t) s.tick();
+    check(s, "back");
+}
+
+// disabled by #6825: water poured on the roof goes into the room because the open cavity gives the column no lid.
+TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    s.setColumns(swe::RockOf::Ground, { { 27, 29, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } }, { 26, 29, { { 0, 4 * kM } } } });
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
+    ASSERT_EQ(InRoom(s), 0);
+    auto check = [](Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 500000);
+        ASSERT_EQ(InRoom(at), 0);
+        ASSERT_EQ(at.massErrorUm(), 0);
+    };
+    s.update(100, 32);
+    ASSERT_EQ(s.originX(), 64);
+    ASSERT_FALSE(s.loaded(29, 29));
+    ASSERT_EQ(s.waterUm(29, 29), 500000);
+    s.update(32, 32);
+    ASSERT_TRUE(s.loaded(29, 29));
+    for (int t = 0; t < 40; ++t) s.tick();
+    check(s, "back");
+}
+
+TEST(S0Sites, RoofPuddleClosedRoomSurvivesSaveAndLoad) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
+    ASSERT_EQ(InRoom(s), 0);
+    auto check = [](Site& at, const char* when) {
+        SCOPED_TRACE(when);
+        for (const auto& [i, j] : kRoom) ASSERT_EQ(at.waterUm(i, j), 500000);
+        ASSERT_EQ(InRoom(at), 0);
+        ASSERT_EQ(at.massErrorUm(), 0);
+    };
+    SaveFile file;
+    { s0sites::SaveSite out(s, 1, 1); ASSERT_TRUE(s0save::Save(file.path, out)); }
+    Site b(Cfg(), src);
+    { s0sites::SaveSite in(b, 1, 1); ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok); }
+    b.setColumns(swe::RockOf::Ground, Room());
+    b.update(32, 32);
+    ASSERT_TRUE(b.loaded(29, 29));
+    for (int t = 0; t < 40; ++t) b.tick();
+    check(b, "loaded");
+}
+
+TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
+    using namespace cellar;
+    const auto src = std::make_shared<FnSource>([](int i, int j) {
+        return Ground(i >= 28 && i <= 30 && j >= 28 && j <= 30 ? 10 * kM : 13 * kM);
+    });
+    Site s(Cfg(), src);
+    s.update(32, 32);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    std::vector<swe::ColumnRock> filled;
+    for (const auto& [i, j] : kRoom) filled.push_back({ i, j, { { 0, 10 * kM } } });
+    s.setColumns(swe::RockOf::Ground, filled);
+    for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+    s.setColumns(swe::RockOf::Ground, Room());
+    for (int t = 0; t < 400; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) EXPECT_EQ(s.waterUm(i, j), 500000);
+    EXPECT_EQ(InRoom(s), 0);
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
 } // namespace
 #endif

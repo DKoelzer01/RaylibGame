@@ -214,9 +214,18 @@ static std::string gHostedServer; // (#341) the game we host from the menu ("on 
 // buttons on each other player (#3134).
 static void DrawPlayerList(const NetClient& c, bool canMute = false) {
     const float s = std::max(1.0f, GetScreenHeight() / 1080.0f);
-    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 480 : 380) * s);
+    const int fs = (int)(22 * s), rowH = (int)(32 * s), pad = (int)(14 * s), w = (int)((canMute ? 590 : 380) * s);
     const int n = (int)c.roster.size();
-    const int h = pad * 2 + rowH * (n + 1);
+    std::vector<BlockEntry> offline; // (#3134) copies: Block/Unblock mutate settings.mpBlocked, so pointers into it would dangle
+    if (canMute) {
+        for (const BlockEntry& e : settings.mpBlocked) {
+            if (e.kind != 0) continue; // kind 1 (Steam) is not shown here
+            bool online = false;
+            for (const auto& [session, pid] : c.rosterPublicIds) if (pid == e.id) online = true;
+            if (!online) offline.push_back(e);
+        }
+    }
+    const int h = pad * 2 + rowH * (n + 1) + (canMute && !offline.empty() ? rowH * (1 + (int)offline.size()) : 0);
     const int x = GetScreenWidth() - w - (int)(24 * s), y = (int)(90 * s);
     DrawRectangleRounded({ (float)x, (float)y, (float)w, (float)h }, 0.06f, 6, Color{ 14, 20, 30, 215 });
     const std::string title = gHostedServer.empty() ? TextFormat("Players (%d)", n) : TextFormat("Players (%d) - you host %s", n, gHostedServer.c_str());
@@ -246,9 +255,37 @@ static void DrawPlayerList(const NetClient& c, bool canMute = false) {
             const char* percent = TextFormat("%d%%", VoiceWiring_Volume(session));
             DrawText(percent, (int)(v.x + (v.width - MeasureText(percent, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
             if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) VoiceWiring_CycleVolume(session);
-            rx = (int)(v.x - 10 * s);
+            if (auto pid = c.rosterPublicIds.find(session); pid != c.rosterPublicIds.end() && !pid->second.empty()) {
+                const Rectangle bk = { v.x - 106 * s, v.y, 96 * s, v.height };
+                const bool overBk = CheckCollisionPointRec(GetMousePosition(), bk);
+                DrawRectangleRounded(bk, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(overBk ? 255 : 160) });
+                const char* blabel = BlockList_IsBlocked(settings, 0, pid->second) ? "Unblock" : "Block";
+                DrawText(blabel, (int)(bk.x + (bk.width - MeasureText(blabel, fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+                if (overBk && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    if (BlockList_IsBlocked(settings, 0, pid->second)) { BlockList_Unblock(settings, 0, pid->second); VoiceWiring_SetBlocked(session, false); }
+                    else { BlockList_Block(settings, 0, pid->second, name); VoiceWiring_SetBlocked(session, true); }
+                    Settings_Save();
+                }
+                rx = (int)(bk.x - 10 * s);
+            } else {
+                rx = (int)(v.x - 10 * s);
+            }
         }
         DrawText(right, rx - MeasureText(right, fs), ry + (rowH - fs) / 2, fs, talking ? GREEN : Fade(RAYWHITE, 0.65f));
+    }
+    if (canMute && !offline.empty()) {
+        int ry = y + pad + rowH * i++;
+        DrawText("Blocked", x + pad, ry + (rowH - fs) / 2, fs, Color{ 150, 205, 255, 255 });
+        for (const BlockEntry& e : offline) {
+            ry = y + pad + rowH * i++;
+            const std::string shown = !e.lastName.empty() ? e.lastName : e.id.substr(0, 8);
+            DrawText(shown.c_str(), x + pad + (int)(rowH * 0.9f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            const Rectangle ub = { (float)(x + w - pad) - 96 * s, ry + rowH * 0.08f, 96 * s, rowH * 0.84f };
+            const bool over = CheckCollisionPointRec(GetMousePosition(), ub);
+            DrawRectangleRounded(ub, 0.25f, 4, Color{ 60, 90, 130, (unsigned char)(over ? 255 : 160) });
+            DrawText("Unblock", (int)(ub.x + (ub.width - MeasureText("Unblock", fs)) * 0.5f), ry + (rowH - fs) / 2, fs, RAYWHITE);
+            if (over && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { BlockList_Unblock(settings, 0, e.id); Settings_Save(); break; } // the unblock mutated settings.mpBlocked; stop iterating this frame
+        }
     }
 }
 static bool gJoinSynced = false;
@@ -1076,6 +1113,7 @@ int main(int argc, char** argv)
     bool progressionEv = false;    // --test-progression ev: M24 gate (tiers 9-10 from a moon and ring haul)
     int progPhase = 0;
     double progStart = 0.0;
+    double progWaitStart = -1.0, progWaitLog = 0.0; // (#5374) idle-wait diagnostics for --test-progression
     int factPhase = 0, factSamples = 0;
     uint32_t factPlot = 0;
     double factStart = 0.0, factSum = 0.0, factMax = 0.0;
@@ -4201,6 +4239,17 @@ int main(int argc, char** argv)
                         const int got = inventory.count("iron_ingot") + inventory.count("iron_plate") - factRefundBefore;
                         printf("bench: factory: removed the chest: %d iron ingots or plates back in the inventory -> %s\n", got, got > 0 ? "PASS" : "FAIL");
                         benchFactory = 0;
+                    }
+                } else if (benchProgression && progPhase == 0 && !WorldIdle()) {
+                    if (progWaitStart < 0.0) progWaitStart = progWaitLog = GetTime();
+                    const WorldIdleWait w = WorldIdleWaitInfo();
+                    const char* cond = w.generationActive ? "generation still streaming" : w.foregroundBuilds ? "foreground builds" : w.foregroundJobsBusy ? "foreground jobs busy" : w.foregroundResults ? "foreground results waiting for upload" : w.foregroundPendingUploads ? "foreground pending uploads" : "idle check false";
+                    if (GetTime() - progWaitStart >= 600.0) {
+                        printf("bench: progression: FAIL waiting for an idle world after 600 s: %s\n", cond);
+                        benchProgression = false; // progressionExit stays 1: non-zero exit
+                    } else if (GetTime() - progWaitLog >= 30.0) {
+                        progWaitLog = GetTime();
+                        printf("bench: progression: waiting for an idle world (%.0f s): %s\n", GetTime() - progWaitStart, cond);
                     }
                 } else if (benchProgression && (progPhase > 0 || WorldIdle())) {
                     // --test-progression (milestone 5 gate): bare hands to a working LV machine.
@@ -11650,6 +11699,8 @@ int main(int argc, char** argv)
                         if (!loading) heldFor = -1.0; // released: this frame's step goes on from here
                     } else heldFor = -1.0;
                 }
+                static DepthTracker depthTracker;
+                if (joinAddr.empty() && (!alive || loading)) depthTracker.Reset(); // (#3770) a load sets position directly without changing spawns; the tracker runs before Survival_Update kills
                 if (alive && !loading) {
                     // Benches drive the player through the same input struct as the keyboard (#312): autoWalk holds W,
                     // autoJump presses Space once.
@@ -11667,6 +11718,27 @@ int main(int argc, char** argv)
                     RenderOriginScope frame(world, player.position);
                     if (gJoinSynced && gJoin.state == NetClient::State::Joined) NetClient_Step(gJoin, world, player, moveIn); // --join: send, predict, reconcile (#327)
                     else if (joinAddr.empty()) player.update(world, moveIn, simDt); // (a client waits for its first state)
+                    if (joinAddr.empty() && !loading && ResearchGate_HasDepthLine()) { // (#3770) depth milestone: once a second, in memory only
+                        static double depthNext = 0.0;
+                        if (GetTime() >= depthNext) {
+                            depthNext = GetTime() + 1.0;
+                            const std::vector<int> targets = ResearchGate_DepthTargets();
+                            if (!targets.empty()) {
+                                bool hasDepth = false; float depth = 0.0f;
+                                if (Planetoid* body = player.nearest) {
+                                    if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                        const Vector3 p = body->toLocalOf(player.position, world.renderOrigin);
+                                        if (Vector3Length(p) > 0.0f) {
+                                            depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                            hasDepth = true;
+                                        }
+                                    }
+                                }
+                                const int peak = depthTracker.Step(survival.dead, player.flyMode, player.spawns, hasDepth, depth, (float)targets.front());
+                                if (peak >= 0) ResearchGate_MarkDepth(peak);
+                            }
+                        }
+                    }
                     if (benchLoadHold && loadHoldStage == 2 && !world.objects.empty()) {
                         // --test-load-hold (#901): from the first step after the pause menu's Load (its loading screen), 20 s
                         // walking mode where the record put the player (body-local, from the record itself): never 0.5 m under or
@@ -15429,6 +15501,10 @@ int main(int argc, char** argv)
                         printf("bench: reload: loading the save again (%d of %d)\n", done, benchReload);
                     }
                 }
+            }
+            if (gInGameLoadRequested && pendingMenu.action == MenuAction::None) { // (#5668) an in-game load (F9, debug menu): the same LoadGame path as the menu
+                gInGameLoadRequested = false;
+                pendingMenu.action = MenuAction::LoadGame; pendingMenu.path = WorldSavePath(); requestedLoad = true;
             }
             if (pendingMenu.action == MenuAction::None && gMenuRequest.action != MenuAction::None) { // (#2249) a scenario's click
                 pendingMenu = gMenuRequest; gMenuRequest = MenuResult{}; requestedLoad = true;

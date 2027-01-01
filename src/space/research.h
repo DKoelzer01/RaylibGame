@@ -46,6 +46,7 @@ struct ResearchState {
     double insight = 0.0;                    // (#3666) activity insight in units, waiting for a queued node (at most kInsightPoolMax)
     std::map<std::string, int> boosted;      // (#3666) units boosts have given a node not yet done; all boosts share one cap
     std::set<std::pair<int, int>> milestoneDone; // (#1271) tier milestone lines met: (tier, line index in tiers.txt order)
+    std::map<std::string, int> killCounts; // (#3770) credited kills by species id, plus "any" for hostile kills
     bool ladderMigrated = false;             // (#1272) an old save's tiers and research were mapped to the new ladder (once)
     std::string Text() const;                // as save lines
     bool FromText(const std::string& text);  // false: nothing parsed

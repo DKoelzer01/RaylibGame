@@ -43,6 +43,7 @@
 #include "creaturetier.h" // (#3355) Creature_LootTier: the loot tier an elite falls back to
 #include "skills.h"   // (#3352) Skills_CombatLevel
 #include "research.h"     // (#3666) kInsightPerKillTier
+#include "researchgate.h" // (#3770) ResearchGate_MarkKill
 #include "researchlabs.h" // (#3666) a kill gives research insight
 #include "researchtab.h"  // (#3666) its test: the local team
 #include "plantedfault.h"
@@ -814,9 +815,10 @@ void Kill(int i, std::vector<std::pair<std::string, int>>* dropsTo = nullptr, bo
     if (!dropsTo && !toGround) QuestBook_Count("slain"); // (a server's kill isn't its own player's quest)
     if (!dropsTo && !toGround && s.night) QuestBook_Count("stalker");
     if (!toGround && !a.noDrops) { // (#3666) a player's kill: research insight by the creature's tier
+        const bool hostile = s.hostile || (cs && cs->aggro != Aggro::Passive); // (#3770) a hostile kill credits "any"
         const int tier = Creature_Tier(s.id, s.health);
-        if (!dropsTo && a.hitLocal) ResearchInsight_Local(tier * kInsightPerKillTier);
-        else if (dropsTo && player != 0 && gAnimalKillInsight) gAnimalKillInsight(player, tier);
+        if (!dropsTo && a.hitLocal) { ResearchInsight_Local(tier * kInsightPerKillTier); ResearchGate_MarkKill(s.id, hostile); }
+        else if (dropsTo && player != 0) { if (gAnimalKillInsight) gAnimalKillInsight(player, tier); if (gAnimalKillMilestone) gAnimalKillMilestone(player, s.id, hostile); }
     }
     std::vector<std::pair<std::string, int>> all = s.drops;
     if (a.noDrops) all.clear(); // (#3355) a splitting piece drops nothing
@@ -4286,6 +4288,37 @@ TEST(AnimalPoise, StaggerNetResistersNeedThreeParries) { // (#3686) a flagged sp
     EXPECT_TRUE(Poise_Staggered(animals[1].poise));
     animals.clear();
 }
+TEST(AnimalRemoteStrike, NoteRemoteStrikeRecordsBiteAndLeech) { // (#3685) a held strike, judged: bite memory and Vampiric leech
+    LoadSpecies();
+    int si = -1; // a species with a creature spec and moves (so Move_NoteBite runs)
+    for (int k = 0; k < (int)species.size(); ++k) { const CreatureSpec* cs = Creature_Spec(species[k].id); if (cs && Creature_HasMoves(*cs)) { si = k; break; } }
+    ASSERT_GE(si, 0) << "no species with moves";
+    int vamp = 0; // the vampiric elite id, by key, not by position
+    for (int id = 1; id <= Elites_Count(); ++id) if (Elites_Mod(id) && Elites_Mod(id)->key == "vampiric") vamp = id;
+    ASSERT_NE(vamp, 0) << "no vampiric elite";
+    animals.clear();
+    Animal a; a.species = si; a.netId = 8902; a.health = species[si].health * 0.5f; a.elite = (uint8_t)vamp;
+    animals.push_back(a);
+    RemoteHit rh; rh.known = true; rh.dealt = 8.0f; // 8 of 10 raw got through
+    const float before = animals[0].health;
+    Animals_NoteRemoteStrike(8902, rh, 10.0f);
+    EXPECT_NEAR(animals[0].brain.mem.efficacy, 0.92f, 1e-4f) << "efficacy = 0.6*1 + 0.4*(8/10)";
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.defN, 1.0f);
+    EXPECT_GT(animals[0].health, before) << "Vampiric leech heals half of what it dealt";
+    EXPECT_LE(animals[0].health, species[si].health);
+    EXPECT_GT(animals[0].leeched, 0.0f);
+    RemoteHit parried; parried.known = true; parried.parried = true; parried.dealt = 0.0f;
+    const float eff = animals[0].brain.mem.efficacy, hp = animals[0].health;
+    Animals_NoteRemoteStrike(8902, parried, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff) << "a parried strike notes no hit";
+    EXPECT_NEAR(animals[0].brain.mem.avoided, 0.4f, 1e-4f);
+    EXPECT_FLOAT_EQ(animals[0].health, hp) << "nothing dealt: no leech";
+    RemoteHit unknown; // not known yet: no-op
+    Animals_NoteRemoteStrike(8902, unknown, 10.0f);
+    EXPECT_FLOAT_EQ(animals[0].brain.mem.efficacy, eff);
+    Animals_NoteRemoteStrike(0x7FFF000000000000ull, rh, 10.0f); // unknown animal: no-op, no crash
+    animals.clear();
+}
 TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)
     LoadSpecies();
     const int thorn = SpeciesIndex("thornback");
@@ -5312,6 +5345,28 @@ TEST(AnimalInsight, APlayersKillGivesResearchInsight) {
     EXPECT_EQ(got, 7u);
     EXPECT_DOUBLE_EQ(Research_Team(team).insight, want) << "a joined player's kill is not the host player's";
     gAnimalKillInsight = nullptr;
+    animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
+}
+
+// (#3770) A joined player's credited kill fires the milestone hook with species and hostile; a toGround kill never does.
+TEST(AnimalKillMilestone, KillCreditsSpeciesAndAny) {
+    Combat_Reset(); Research_Reset();
+    LoadSpecies();
+    const int thorn = SpeciesIndex("thornback");
+    ASSERT_GE(thorn, 0);
+    animals.clear();
+    auto put = [&] {
+        Animal a; a.species = thorn; a.body = "earth"; a.pos = DVec3(10, 20, 30); a.netId = 9500;
+        animals.push_back(a);
+    };
+    uint32_t gotSession = 0; std::string gotSpecies; bool gotHostile = false; int fired = 0;
+    gAnimalKillMilestone = [&](uint32_t session, const std::string& species, bool hostile) { gotSession = session; gotSpecies = species; gotHostile = hostile; ++fired; };
+    std::vector<std::pair<std::string, int>> drops;
+    put(); Kill(0, &drops, false, 7);
+    EXPECT_EQ(fired, 1); EXPECT_EQ(gotSession, 7u); EXPECT_EQ(gotSpecies, "thornback"); EXPECT_TRUE(gotHostile);
+    put(); Kill(0, nullptr, true);
+    EXPECT_EQ(fired, 1) << "a toGround kill is never credited";
+    gAnimalKillMilestone = nullptr;
     animals.clear(); inventory.clear(); Research_Reset(); Combat_Reset();
 }
 

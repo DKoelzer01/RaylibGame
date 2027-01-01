@@ -546,7 +546,7 @@ void PutParts(Scene& world, Contraption& c, Plot& own, const Plot& moving, const
 bool TryLand(Scene& world, Contraption& c, Planetoid& parent, Plot& own, Planetoid& v) {
     Plot& moving = *v.plots->plots[0];
     for (int i : c.parts) {
-        if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(Landed(c, own, moving, i))) return false;
+        if (i >= (int)own.parts.size() || own.parts[i].type != PartType::Count || !own.canPlace(Landed(c, own, moving, i), true)) return false; // returning parts: a run cell they already shared must not keep them lifted (#6786)
     }
     if (c.state == kContraptionTurning ? BlockedTurn(world, c, parent, own, CellsOf(moving, c.parts), {}, v.netId, c.progress, c.progress)
                                        : Blocked(world, parent, own, CellsOf(moving, c.parts), {}, v.netId, c, Offset(c, c.progress), c.dir)) return false;
@@ -1193,6 +1193,19 @@ TEST(Contraption, LiftMovesTwoCellsAndLandsUnderTheSameIndicesThenReturns) {
     EXPECT_EQ(r.record().progress, 0);
     EXPECT_TRUE(r.cubeAt(1));
     EXPECT_FLOAT_EQ(r.plot->damage.at(1), 0.25f);
+}
+
+TEST(Contraption, LiftedPartSharingARunCellLands) {
+    Rig r;
+    ConduitRun run; run.material = "basic";
+    run.points = { { 16, 0, 4 }, { 32, 0, 4 } }; // cells {1,0,0} and {2,0,0}: the lifted cube's start and first step
+    ASSERT_EQ(r.plot->addBelt(run), 1);
+    ASSERT_TRUE(r.assemble());
+    r.run(200);
+    EXPECT_EQ(r.record().state, kContraptionIdle);
+    EXPECT_EQ(r.world.objects.size(), 1u) << "the moving body is gone: the load landed";
+    ASSERT_TRUE(r.cubeAt(3));
+    EXPECT_EQ(r.plot->parts[1].material, 1);
 }
 
 TEST(Contraption, StopsAtAPartAndGoesOnWhenItIsGone) {

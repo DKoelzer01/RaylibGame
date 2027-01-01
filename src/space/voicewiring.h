@@ -20,6 +20,7 @@ bool VoiceWiring_Transmitting(); // the mic is open and push-to-talk held (the i
 // Mutes and volumes last until we leave the server.
 void VoiceWiring_SetIncoming(bool on);
 void VoiceWiring_SetMuted(uint32_t session, bool muted);
+void VoiceWiring_SetBlocked(uint32_t session, bool blocked);
 bool VoiceWiring_Muted(uint32_t session);
 int VoiceWiring_Volume(uint32_t session);      // percent; 100 until changed
 void VoiceWiring_CycleVolume(uint32_t session); // 100 -> 75 -> 50 -> 25 -> 100
