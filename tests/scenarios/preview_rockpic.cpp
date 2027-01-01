@@ -25,6 +25,7 @@ Place gSpots[5]; // per place, where the detail changes most ground within 15 m 
 struct View { Vector3 eye{}, target{}, up{}; float fovy = 0; };
 View view;
 float gFovy = 0;
+Vector3 gDaySun{};
 int frames = 0;
 
 Vector3 At(const PlanetField& f, double x, double y, double z) {
@@ -219,8 +220,9 @@ void Spot(ScenarioCtx& c, int i) {
 }
 
 // One step per picture: fly there, wait for the world, note what is drawn over the place, grab.
-void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string tag, bool numbers) {
-    s.step("view " + tag, 240.0, [p, dist, fovy, tag, numbers](ScenarioCtx& c) {
+// low: a sun 15 deg over the horizon, along the contour of the face (across it as the camera sees it); else the day sun.
+void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string tag, bool numbers, bool low = false) {
+    s.step("view " + tag, 240.0, [p, dist, fovy, tag, numbers, low](ScenarioCtx& c) {
         if (!c.field->preview) { c.skip("no --baked-preview file"); return true; }
         if (c.t < 0.05) {
             if (!Camera(c, *p, dist, view)) return true;
@@ -228,6 +230,17 @@ void Picture(ScenarioDef& s, const Place* p, float dist, float fovy, std::string
             frames = 0;
         }
         gScenarioCamera = true;
+        if (Vector3LengthSqr(gDaySun) == 0) gDaySun = c.world.sunDirection;
+        c.world.sunDirection = gDaySun;
+        if (low) {
+            double dx, dy; Downhill(*c.field, *p, dx, dy);
+            const Vector3 up = Vector3Normalize(view.target);
+            const Vector3 ahead = At(*c.field, p->x - dy, p->y + dx, Ground(*c.field, p->x, p->y));
+            Vector3 along = Vector3Subtract(ahead, view.target);
+            along = Vector3Normalize(Vector3Subtract(along, Vector3Scale(up, Vector3DotProduct(along, up))));
+            const float a = 15.0f * DEG2RAD;
+            c.world.sunDirection = c.body->dirToWorld(Vector3Add(Vector3Scale(along, cosf(a)), Vector3Scale(up, sinf(a))));
+        }
         c.camera(view.eye, view.target, view.up);
         player.forward = c.body->dirToWorld(view.up); // (aim at the sky: no aim marker over the place)
         c.world.camera.fovy = fovy > 0 ? fovy : gFovy;
@@ -271,6 +284,11 @@ SCENARIO("preview/rockpic") {
             return true;
         });
         Picture(s, &gSpots[i], 8.0f, 0, std::string(kPlaces[i].name) + "-spot", false);
+    }
+    for (int i : { 0, 1, 3 }) { // quiet, mixed, bedded again under a low sun
+        const std::string n = kPlaces[i].name;
+        Picture(s, &gSpots[i], 8.0f, 0, n + "-spot-low", false, true);
+        Picture(s, &kPlaces[i], 50.0f, 0, n + "-50m-low", false, true);
     }
     for (int i : { 0, 3 }) { // a massive and a bedded face, dug: near, 50 m, and from where the dug node is coarse
         const Place* p = &kPlaces[i];
