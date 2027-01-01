@@ -306,6 +306,8 @@ bool Plots_Install(class Planetoid& body, const std::vector<uint8_t>& blob);
 void NetClient_ApplyContraption(class Scene& world, const MsgContraption& m);
 // The terrain's fingerprint (every body's region hashes, combined): equal on a server and a synced client.
 uint64_t NetSync_TerrainFingerprint(class Scene& world);
+// The same fold over sync entries (Region entries only, in entry order): the host's fingerprint of the snapshot it sent.
+uint64_t NetSync_TerrainFingerprintOf(const std::vector<NetSyncEntry>& entries);
 // The client's cache of the server's terrain edits, beside its client save (`save`: its path): loaded at a join when it
 // is of the same world (seed, bodies fingerprint), saved when a sync is done. Return the regions loaded / written.
 int NetClient_LoadCache(class Scene& world, const std::string& save, uint32_t seed, uint64_t fingerprint);

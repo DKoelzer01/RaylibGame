@@ -3653,6 +3653,7 @@ namespace {
         double statusAt = 0.0; // (#1836) when its transport queue was last printed
         std::future<std::vector<SyncItem>> regions; // the worker encoding and hashing the regions
         bool indexed = false;
+        uint64_t fingerprint = 0; // of the snapshot sent (SendIndex), not of the live world
     };
     std::unordered_map<uint32_t, SyncJob> syncs;   // by connection
     constexpr uint32_t kSyncMaxPending = 1u << 20; // bytes in flight on a connection before the sync waits
@@ -3844,6 +3845,10 @@ namespace {
     void SendIndex(uint32_t conn, SyncJob& job) {
         std::vector<SyncItem> regions = job.regions.get();
         for (SyncItem& r : regions) job.items.push_back(std::move(r));
+        std::vector<NetSyncEntry> entries;
+        entries.reserve(job.items.size());
+        for (const SyncItem& s : job.items) entries.push_back(s.e);
+        job.fingerprint = NetSync_TerrainFingerprintOf(entries);
         job.indexed = true;
         const size_t n = job.items.size();
         size_t raw = 0;
@@ -3922,9 +3927,7 @@ namespace {
             }
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
-                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
-                if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
-                    HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
+                HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s, terrain fingerprint %016llx", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started, (unsigned long long)job.fingerprint);
                 ++syncsDone;
                 it = syncs.erase(it);
             } else ++it;
