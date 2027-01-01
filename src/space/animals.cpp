@@ -1433,6 +1433,7 @@ const char* Animals_ShotCaption(uint8_t shot, bool parried, bool dodged, bool bl
 // projectiles.h); the rules of a creature shot's hits are here (listener 0).
 namespace {
 int projectileHits = 0, projectilesThrown = 0;
+Animals_LastShot lastShot; // (#3296) read-only snapshot of the last throw (tests read it via Animals_LastShotInfo)
 // (#5255) Creature shots not yet heard going past the listener.
 std::vector<uint32_t> unheardShots;
 void ShotLaunched(uint32_t id, const Planetoid& b, const DVec3& from, ProjKind kind) {
@@ -1502,6 +1503,7 @@ void ThrowAt(const std::string& body, Vector3 from, Vector3 target, float damage
         Aim_Error(*aimRng, Aim_SigmaDeg(worldDifficulty), yaw, pitch);
         vel = Aim_Apply(vel, up, yaw, pitch);
     }
+    lastShot = { true, aimRng != nullptr, from, target, targetVel, vel, speed }; // (#3296) final vel, before spawning
     ProjSpawn s;
     s.body = b->netId; s.pos = DVec3(from); s.vel = vel; s.kind = dart ? ProjKind::Dart : spear ? ProjKind::Spear : ProjKind::Stone;
     s.owner = owner; s.damage = damage; s.listener = 0;
@@ -1566,6 +1568,7 @@ void Animals_ApplyFx(const MsgCreatureFx& m) {
     }
 }
 
+void Animals_LastShotInfo(Animals_LastShot* out) { if (out) *out = lastShot; }
 int Animals_ProjectilesThrown() { return projectilesThrown; }
 int Animals_ProjectileHits() { return projectileHits; }
 
@@ -5809,6 +5812,28 @@ TEST(AnimalGround, S0AnswerDecidesWaterBlocking) { // (#6269) S0's depth decides
     EXPECT_FALSE(GroundWaterBlocked(true, edge, true)) << "depth exactly 0.3 m is not deeper than 0.3 m";
     EXPECT_TRUE(GroundWaterBlocked(false, deep, true)) << "no S0 answer: generated blocked decides";
     EXPECT_FALSE(GroundWaterBlocked(false, deep, false)) << "no S0 answer: generated open decides";
+}
+
+// (#3296) The live throw path leads a moving target: at hard difficulty (sigma 2 deg) the launch
+// direction is far more than the error alone from the unled aim, and biased toward the motion.
+TEST(Animals, ThrowAtLeadsMovingTarget) {
+    const int savedDifficulty = worldDifficulty; worldDifficulty = 2;
+    Planetoid body("aim_lead_test_body", DVec3{ 0, 0, 0 }, std::make_shared<EmptyField>(100.0f), 100.0f);
+    body.surfaceGravity = 9.81f; // GravityScale is then 1.0 whatever home body exists
+    const Vector3 from{ 0, 1.5f, 0 }, target{ 12.0f, 1.5f, 0 }, targetVel{ 0, 0, 6.0f }, up{ 0, 1, 0 };
+    Vector3 unled;
+    ASSERT_TRUE(Throw_Aim(from, target, up, 16.0f, 9.81f, unled));
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        uint32_t rng = seed;
+        ThrowAt(body.name, from, target, 1.0f, 1, false, 16.0f, false, targetVel, &rng);
+        Animals_LastShot shot; Animals_LastShotInfo(&shot);
+        ASSERT_TRUE(shot.valid && shot.led) << "seed " << seed;
+        EXPECT_FLOAT_EQ(shot.speed, 16.0f);
+        const float angDeg = acosf(std::clamp(Vector3DotProduct(Vector3Normalize(shot.vel), Vector3Normalize(unled)), -1.0f, 1.0f)) * (180.0f / PI);
+        EXPECT_GT(angDeg, 8.0f) << "seed " << seed << ": lead should dwarf the 2 deg sigma";
+        EXPECT_GT(Vector3DotProduct(Vector3Normalize(shot.vel), Vector3Normalize(targetVel)), 0.08f) << "seed " << seed << ": aimed ahead of the target";
+    }
+    worldDifficulty = savedDifficulty;
 }
 #endif
 bool Animals_TestDrawnCentre(Scene& world, int i, Vector3& out) {

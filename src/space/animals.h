@@ -72,6 +72,8 @@ void Animals_ApplyFx(const MsgCreatureFx& m);
 enum class ProjKind : uint16_t;
 void Animals_FxShot(uint32_t id, uint64_t body, const DVec3& pos, Vector3 vel, ProjKind kind, uint64_t owner);
 void Animals_FxEnded(uint32_t id);
+struct Animals_LastShot { bool valid = false, led = false; Vector3 from{}, target{}, targetVel{}, vel{}; float speed = 0.0f; };
+void Animals_LastShotInfo(Animals_LastShot* out); // (#3296 tests) snapshot of the last ThrowAt launch
 int Animals_ProjectilesThrown();
 int Animals_ProjectileHits();
 int Animals_Thefts();
