@@ -333,7 +333,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
 }
 
 std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm,
-                                 const GroundAt* /*ground*/) {
+                                 const GroundAt* /*ground*/, const std::vector<uint8_t>* only) {
     if (!TrialOn()) return {};
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
@@ -342,6 +342,8 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
     std::vector<Sheet> out;
     for (const s0snap::Drop& d : s.trickle) {
         if (!Wet(d) || !(d.q < kTrickleLimitQ) || !(s.at(d.li, d.lj).depthM > 0)) continue;
+        if (SlopeStep(s, d.i, d.j, d.li, d.lj)) continue;
+        if (only && !(*only)[(size_t)d.j * s.nx + d.i]) continue;
         bool bottom = true;
         for (int n = 1, ci, cj; n <= kStepColumns && Beyond(s, d.li, d.lj, d.face, n, ci, cj); ++n) {
             const s0snap::Column& c = s.at(ci, cj);
@@ -358,12 +360,13 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
         std::vector<Point> line;
         line.push_back({ faceAt - sign * kOverlapM, lipZ - LipBend(kOverlapM, d.lipDepthM, s.cellM) });
         line.push_back({ faceAt, edgeZ });
+        float lean = 0;
         for (int a = 1; a <= kArc; ++a) {
             const float fall = (edgeZ - footZ) * std::pow((float)a / kArc, 1.5f);
             const float t = edgeZ > footZ ? fall / (edgeZ - footZ) : 1.0f;
-            const float thrown = std::min(kMaxLeanM, std::max(kLipMps, d.lipSpeed) * std::sqrt(2 * fall / kGravity));
-            const float flow = faceAt + sign * std::min(thrown * (1 - t) + kWallRun * s.cellM * t, kWallRun * s.cellM);
-            line.push_back({ flow, edgeZ - fall });
+            const float thrown = std::min(kMaxLeanM, std::max(kTrialLipMps, d.lipSpeed) * std::sqrt(2 * fall / kGravity));
+            lean = std::max(lean, thrown * (1 - t) + kWallRun * s.cellM * t); // never back in under the water above
+            line.push_back({ faceAt + sign * std::min(lean, kWallRun * s.cellM), edgeZ - fall });
         }
         const Path path = Resample(line);
         Sheet sh;
@@ -843,6 +846,48 @@ TEST(FallStrands, StreakWidthIsContinuousAtTheTrickleLimit) {
     s0snap::Snapshot dry = TrickleSnapshot(0.01f);
     SetColumn(dry, 1, 0, 0.0f, 0.0f);
     EXPECT_TRUE(fallstrands::TrickleSheets(dry, {}).empty());
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, SlopeLipGivesNoStreak) {
+    fallstrands::gTrialForce = 1;
+    s0snap::Snapshot s;
+    s.nx = 3; s.ny = 1; s.nz = 16; s.cellM = 1;
+    s.col.resize((size_t)s.nx * s.ny);
+    SetColumn(s, 0, 0, 1.0f, 2.0f);
+    SetColumn(s, 1, 0, 0.0f, 1.0f);
+    SetColumn(s, 2, 0, 0.0f, 2.0f);
+    s0snap::Drop d;
+    d.i = 2; d.j = 0; d.li = 1; d.lj = 0; d.face = s0snap::kWest;
+    d.lipBedM = 0.0f; d.lipDepthM = 2.0f; d.q = 0.01f; d.lipSpeed = 0.5f; d.landM = 1.0f;
+    s.trickle.push_back(d);
+    EXPECT_TRUE(fallstrands::TrickleSheets(s, {}).empty());
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, CoveredLipGivesNoStreak) {
+    fallstrands::gTrialForce = 1;
+    s0snap::Snapshot s = TrickleSnapshot(0.01f);
+    std::vector<uint8_t> only(4, 1);
+    ASSERT_EQ(fallstrands::TrickleSheets(s, {}, nullptr, &only).size(), 1u);
+    only[2] = 0;
+    EXPECT_TRUE(fallstrands::TrickleSheets(s, {}, nullptr, &only).empty());
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, StreakAndFallAgreeAtTrickleLimit) {
+    fallstrands::gTrialForce = 1;
+    const auto trickle = fallstrands::TrickleSheets(TrickleSnapshot(0.049f), {});
+    ASSERT_EQ(trickle.size(), 1u);
+    s0snap::Snapshot s = TrickleSnapshot(0.05f);
+    s.drop = s.trickle;
+    s.trickle.clear();
+    const auto fall = Fresh(s);
+    ASSERT_EQ(fall.size(), 1u);
+    EXPECT_NEAR(trickle[0].v[0].x, fall[0].v[0].x, 1e-4);
+    EXPECT_NEAR(trickle[0].v[0].z, fall[0].v[0].z, 1e-4);
+    EXPECT_NEAR(trickle[0].v[2].x, fall[0].v[2].x, 1e-4);
+    EXPECT_NEAR(trickle[0].v[2].z, fall[0].v[2].z, 1e-4);
     fallstrands::gTrialForce = -1;
 }
 #endif

@@ -178,7 +178,7 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
 // empty when TrialOn() is false. Single step only, no multi-step chain, no landed hold. groundUm as Build's.
 // ground, if given, is ignored (the streak follows the kWallRun line, as without a ground callback).
 std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm,
-                                 const GroundAt* ground = nullptr);
+                                 const GroundAt* ground = nullptr, const std::vector<uint8_t>* only = nullptr);
 
 } // namespace fallstrands
 
