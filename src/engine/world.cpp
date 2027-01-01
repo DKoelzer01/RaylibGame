@@ -2811,7 +2811,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     stats.requests = gRequests; stats.built = gBuilt; stats.skippedStale = gSkipped; stats.droppedResults = gDropped; stats.lodFades = gLodFades;
     stats.avgBuildMs = buildCount ? (float)(buildMsTotal / buildCount) : 0.0f;
     stats.avgSampleMs = buildCount ? (float)(sampleMsTotal / buildCount) : 0.0f;
-    stats.chunks = stats.nodes = stats.edits = 0; stats.lodSplitPhases = 0; stats.lodSweepPasses = 0;
+    stats.chunks = stats.nodes = stats.edits = 0; stats.lodSplitPhases = 0; stats.lodSweepPasses = 0; ++stats.statsSeq; // (#5668) one bump per stats pass
     for (auto& obj : world.objects) {
         if (auto* p = dynamic_cast<Planetoid*>(obj.get())) {
             stats.nodes += (int)p->nodes.size();
@@ -2891,6 +2891,19 @@ bool SpawnPreloadPending(float* progress) {
 }
 
 const WorldStats& GetWorldStats() { return stats; }
+
+// (#5668) Near-area readiness for the loading screen: counts the nodes whose box centre falls within `radius` (m) of
+// `camLocal` (body-local), and of those how many are ready. True iff at least one such node exists and all are ready.
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total) {
+    ready = 0; total = 0;
+    for (const auto& [key, node] : p.nodes) {
+        const Vector3 centre = Vector3Add(key.origin(), Vector3Scale(Vector3{ 1.0f, 1.0f, 1.0f }, key.size() * 0.5f));
+        if (Vector3Distance(centre, camLocal) > radius) continue;
+        ++total;
+        if (node && node->ready) ++ready;
+    }
+    return total > 0 && ready == total;
+}
 
 void World_TraceNode(uint64_t body, const NodeKey& key) {
     std::lock_guard<std::mutex> lock(gTraceM);
@@ -5198,5 +5211,33 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
+}
+
+TEST(LoadNear, NearReadyWithinCountsOnlyBoxCentresInRadius) {
+    auto p = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    const NodeKey nearKey{ 0, 0, 0, 0 };
+    const NodeKey farKey{ 0, 10000, 0, 0 };
+    p->nodes[nearKey] = std::make_unique<Chunk>();
+    p->nodes[nearKey]->key = nearKey; p->nodes[nearKey]->ready = true;
+    p->nodes[farKey] = std::make_unique<Chunk>();
+    p->nodes[farKey]->key = farKey; p->nodes[farKey]->ready = false;
+    const Vector3 camLocal = Vector3Add(nearKey.origin(), Vector3Scale(Vector3{ 1.0f, 1.0f, 1.0f }, nearKey.size() * 0.5f));
+    int ready = -1, total = -1;
+    EXPECT_TRUE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 1); EXPECT_EQ(total, 1);
+    p->nodes[nearKey]->ready = false;
+    EXPECT_FALSE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 0); EXPECT_EQ(total, 1);
+    p->nodes.clear();
+    EXPECT_FALSE(World_NearReadyWithin(*p, camLocal, 2000.0f, ready, total));
+    EXPECT_EQ(ready, 0); EXPECT_EQ(total, 0);
+}
+
+TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
+    EXPECT_FALSE(LoadNearReady(1, 1, 0, false));
+    EXPECT_FALSE(LoadNearReady(1, 1, 1, true));
+    EXPECT_FALSE(LoadNearReady(0, 1, 0, true));
+    EXPECT_FALSE(LoadNearReady(0, 0, 0, true));
+    EXPECT_TRUE(LoadNearReady(3, 3, 0, true));
 }
 #endif
