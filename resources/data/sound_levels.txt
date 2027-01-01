@@ -34,3 +34,7 @@ potion_drink 0.5
 machine_stall 0.6
 machine_done 0.45
 machine_click 0.5
+machine_work 0.8
+machine_idle 0.2
+machine_line 0.35
+machine_bed 0.18
