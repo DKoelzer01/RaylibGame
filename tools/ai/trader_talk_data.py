@@ -474,6 +474,7 @@ def cmd_lines(a):
 
 
 _REASONS = ("stock", "need", "price", "mood")
+_REASON_GLOSSES = {"stock": "how the trader feels about parting with or keeping such goods, with no claim on how many", "need": "what such a thing is handy for, no claim anyone lacks one", "price": "whether the trade feels fair, no money word or number", "mood": "the trader's temper as the given tone shows it"}
 
 
 def _reason_for(row, case):
@@ -520,12 +521,13 @@ def reply_messages(row, rejected=None, reason="", case=None):
                        "number words.")
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
-                   "Do not say that you take or will take the goods. End with one short question of your own, built from the goods and what "
-                   "the customer said. In the direction the side gives: a selling trader asks about agreement to take the goods, a buying trader asks about agreement to part with them.")
+                   "Do not say that you take or will take them. End with one short question of your own, built from the goods and what "
+                   "the customer said. In the direction the side gives: a selling trader asks about agreement to buy or have the goods, a buying trader asks about agreement to part with them.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
     if kind in ("offer", "counter"):
-        system += f" Lean on only this one reason, from what the prompt says: {_reason_for(row, case)}. Do not invent goods, counts, prices or feelings beyond the prompt; use no other reason."
+        pick = _reason_for(row, case)
+        system += f" Lean on only this one reason: {pick} - {_REASON_GLOSSES[pick]}. Do not invent goods, counts, prices or feelings beyond the prompt; use no other reason."
     if isinstance(case, dict) and case.get("world"):
         system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
                    "the trader's life, say it does not know what "
