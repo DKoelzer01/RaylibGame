@@ -9165,7 +9165,7 @@ TEST(S0Sites, OverALidWaterGoesOnlyUpToTheSurfaceItHad) {
         SCOPED_TRACE(top / kM);
         std::vector<swe::ColumnRock> slab;
         for (int j = 24; j < 28; ++j)
-            for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { top - (top == 19 * kM ? kM : top - 3 * kM), top } } });
+            for (int i = 24; i < 28; ++i) slab.push_back({ i, j, { { 0, kM }, { top == 19 * kM ? 18 * kM : 3 * kM, top } } });
         Site s(LidCfg(), std::make_shared<FnSource>(LidLake()));
         s.setColumns(swe::RockOf::Ground, slab); // before the first window
         s.update(32, 32);
