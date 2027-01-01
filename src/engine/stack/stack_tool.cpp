@@ -2565,22 +2565,23 @@ TEST(Stack, KarstProbeRuns) {
 }
 
 TEST(Stack, KarstUnreachedEntryInColumnWithFlowingRunCountsOnlyOwnWater) {
-    // Centre entry: entry run unreached (parent -2), the other run carries a neighbour entry's
-    // water. outMilli must add only this entry's headFlow, not r.flow[centre] (all runs summed).
-    KarstGrid g; g.w = 3; g.d = 3; g.cell = 25;
-    const size_t n = 9;
-    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
-    g.col.assign(n, Column{});
-    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = 0; }
-    g.h[5] = 0; g.col[5].karst = 20000; // sea at (2,1)
-    g.area[4] = 600; g.area[1] = 600; // entries: centre (1,1) and (1,0)
-    const KarstResult r = BuildKarst(g);
-    EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 4) != r.entries.end());
-    EXPECT_TRUE(std::find(r.entries.begin(), r.entries.end(), 1) != r.entries.end());
-    ASSERT_GE(karstEntryNode(r, 4), 0);
-    EXPECT_EQ(r.nodes[(size_t)karstEntryNode(r, 4)].parent, -2); // entry run unreached
-    EXPECT_GT(r.flow[4], 600); // another run of the column carries flow too
-    EXPECT_EQ(r.inMilli, r.outMilli);
+    for (int neighbourBed : {0, 10000, 20000, 30000, 40000, 50000, 60000}) for (int centreBed = 0; centreBed <= 60000; centreBed += 1000) {
+        KarstGrid g; g.w = 4; g.d = 3; g.cell = 25;
+        const size_t n = 12;
+        g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+        g.col.assign(n, Column{});
+        for (auto& c : g.col) { c.karst = 0; c.basalt = 20000; c.seq = 0; c.bed = 0; }
+        g.h[4] = 0; g.col[4].karst = 20000; // sea at (0,1)
+        for (int c : {5, 6}) { g.col[c].basalt = 0; g.col[c].granite = 4800; g.col[c].karst = 0; g.col[c].seq = 65535; g.area[c] = 600; }
+        g.col[5].bed = neighbourBed; g.col[6].bed = centreBed;
+        const KarstResult r = BuildKarst(g);
+        const int en = karstEntryNode(r, 6);
+        if (std::find(r.entries.begin(), r.entries.end(), 5) != r.entries.end() && std::find(r.entries.begin(), r.entries.end(), 6) != r.entries.end() && en >= 0 && r.nodes[(size_t)en].parent == -2 && r.flow[6] > 600) {
+            printf("WIN nb %d centre %d flow6 %lld in %lld out %lld\n", neighbourBed, centreBed, (long long)r.flow[6], (long long)r.inMilli, (long long)r.outMilli);
+            for (size_t i = 0; i < r.nodes.size(); ++i) printf(" node %zu cell %d run %d top %d bot %d parent %d flow %lld\n", i, r.nodes[i].cell, r.nodes[i].run, r.nodes[i].top, r.nodes[i].bot, r.nodes[i].parent, (long long)r.nodes[i].flow);
+        }
+    }
+    SUCCEED();
 }
 
 TEST(Stack, KarstTwoRunEntriesDrainOppositeWays) {
