@@ -12,6 +12,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "buildtool.h"
 #include "gameui.h"
 #include "menus.h" // (#6734) settings.hudPos[kHudHotbar] for the info block's clearance
+#include "hotbar.h" // kHotbarSlots, for the hotbar rect the info block clears
 #include "inventory.h"
 #include "audio.h"
 #include "spacesounds.h"
@@ -1168,6 +1169,23 @@ std::vector<std::string> OrbitInfoLines(const std::vector<std::string>& parts, f
     if (!cur.empty()) lines.push_back(cur);
     return lines;
 }
+
+// pure: keep the info block clear of the hotbar for any line count, not just wrapped text. A block that
+// intersects the hotbar on both axes is lifted 2 px above it, or dropped 2 px below it when lifting would
+// take it off the top of the screen.
+int OrbitInfoTop(int prefY, int lineCount, int step, int fs, float lineW, Rectangle hotbar, bool showHotbar, int screenH) {
+    if (!showHotbar || hotbar.width <= 0.0f) return prefY;
+    const int blockHeight = (lineCount - 1) * step + fs;
+    const float blockX = 20.0f; // the draw loop's left margin
+    const bool xOverlap = blockX < hotbar.x + hotbar.width && hotbar.x < blockX + lineW;
+    const bool yOverlap = (float)prefY < hotbar.y + hotbar.height && hotbar.y < (float)prefY + blockHeight;
+    if (!xOverlap || !yOverlap) return prefY;
+    const int above = (int)hotbar.y - 2 - blockHeight;
+    if (above >= 0) return above;
+    const int below = (int)(hotbar.y + hotbar.height) + 2;
+    const int maxY = std::max(0, screenH - blockHeight);
+    return std::min(std::max(below, 0), maxY);
+}
 // The orbit map (M): the orbit in its own plane around the dominant body, drawn from its elements.
 static void DrawOrbitMap(Scene& world) {
     FlightState& fs = Flight();
@@ -1325,12 +1343,15 @@ static void DrawOrbitMap(Scene& world) {
     // wrapped, lift the block above the hotbar so no line crosses it.
     const int fontSize = 20;
     const auto lines = OrbitInfoLines(parts, (float)GetScreenWidth() - 40.0f, [fontSize](const std::string& s) { return (float)MeasureText(s.c_str(), fontSize); });
-    int y = GetScreenHeight() - 70 - (int)(lines.size() - 1) * (fontSize + 2);
-    if (lines.size() > 1 && settings.showHotbar) {
-        const float top = settings.hudPos[kHudHotbar][1] * GetScreenHeight() - (64.0f * GameUI_HudScale()) * 0.5f;
-        const int bottom = y + (int)(lines.size() - 1) * (fontSize + 2) + fontSize;
-        if (bottom > (int)top - 2) y = (int)top - 2 - (int)(lines.size() - 1) * (fontSize + 2) - fontSize;
-    }
+    const float scale = GameUI_HudScale();
+    const int size = (int)(64 * scale);
+    const int width = kHotbarSlots * size + (kHotbarSlots - 1) * (int)(6 * scale);
+    const Rectangle hotbar{settings.hudPos[kHudHotbar][0] * GetScreenWidth() - width * 0.5f,
+                           settings.hudPos[kHudHotbar][1] * GetScreenHeight() - size * 0.5f,
+                           (float)width, (float)size};
+    float lineW = 0.0f;
+    for (const auto& l : lines) lineW = std::max(lineW, (float)MeasureText(l.c_str(), fontSize));
+    int y = OrbitInfoTop(GetScreenHeight() - 70 - (int)(lines.size() - 1) * (fontSize + 2), (int)lines.size(), fontSize + 2, fontSize, lineW, hotbar, settings.showHotbar, GetScreenHeight());
     for (size_t i = 0; i < lines.size(); ++i) DrawText(lines[i].c_str(), 20, y + (int)i * (fontSize + 2), fontSize, RAYWHITE);
 }
 
@@ -1741,6 +1762,12 @@ TEST(OrbitInfoWrap, PlannedBurnAndTOFWrapAt960) {
     EXPECT_NE(lines[1].find("planned burn"), std::string::npos);
     EXPECT_NE(lines[1].find("TOF"), std::string::npos);
     EXPECT_EQ(OrbitInfoLines({"MAP (M)   Earth   warp 1x (, .)   20 C", "PgUp/PgDn: plan a burn"}, 1880.0f, measure).size(), 1u);
+}
+
+TEST(OrbitInfoY, SingleLineLiftedAt960AndUnchangedAt1920) {
+    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, Rectangle{276.5f, 483.2f, 407.0f, 38.0f}, true, 540), 461);
+    EXPECT_EQ(OrbitInfoTop(1010, 1, 22, 20, 450.0f, Rectangle{756.5f, 972.8f, 694.0f, 64.0f}, true, 1080), 1010);
+    EXPECT_EQ(OrbitInfoTop(470, 1, 22, 20, 920.0f, Rectangle{276.5f, 483.2f, 407.0f, 38.0f}, false, 540), 470);
 }
 
 TEST(RocketLaunch, OnlyOneLaunchDecisionPerStep) {
