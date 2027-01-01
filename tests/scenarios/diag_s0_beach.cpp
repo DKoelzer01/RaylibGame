@@ -21,6 +21,7 @@
 #include <queue>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -263,11 +264,30 @@ float Len(const PlanetField& f, const Lk& l) { return Vector3Distance(Vector3Nor
 Vector3 Along(const Lk& l, float t) { return Vector3Normalize(Vector3Lerp(Vector3Normalize(l.a), Vector3Normalize(l.b), t)); }
 float Ground(const PlanetField& f, Vector3 d) { return f.elevation(d, 0.0f); }
 
+// link ends by 2 m cell of the body (the scans over all links took the whole run)
+using Ends = std::unordered_map<uint64_t, std::vector<int>>;
+uint64_t Cell3(float x, float y, float z) {
+    return (uint64_t)((int64_t)x & 0x1fffff) | (uint64_t)((int64_t)y & 0x1fffff) << 21 | (uint64_t)((int64_t)z & 0x1fffff) << 42;
+}
+void AddEnd(const PlanetField& f, Ends& e, Vector3 d, int k) {
+    const Vector3 p = Vector3Scale(d, f.radius * 0.5f);
+    e[Cell3(std::floor(p.x), std::floor(p.y), std::floor(p.z))].push_back(k);
+}
+template <class F> void Near(const PlanetField& f, const Ends& e, Vector3 d, F fn) {
+    const Vector3 p = Vector3Scale(d, f.radius * 0.5f);
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            for (int z = -1; z <= 1; ++z)
+                if (const auto it = e.find(Cell3(std::floor(p.x) + x, std::floor(p.y) + y, std::floor(p.z) + z)); it != e.end())
+                    for (const int k : it->second) fn(k);
+}
+Ends gStarts, gStops; // by a and by b
 // the link upstream of `d` (the widest that ends there), or -1
 int Upstream(const PlanetField& f, const std::vector<Lk>& ls, Vector3 d) {
     int best = -1;
-    for (size_t k = 0; k < ls.size(); ++k)
-        if (Vector3Distance(Vector3Normalize(ls[k].b), d) * f.radius < 1.0f && (best < 0 || ls[k].wb > ls[best].wb)) best = (int)k;
+    Near(f, gStops, d, [&](int k) {
+        if (Vector3Distance(Vector3Normalize(ls[k].b), d) * f.radius < 1.0f && (best < 0 || ls[k].wb > ls[best].wb)) best = k;
+    });
     return best;
 }
 // centreline points `m` metres upstream of fraction t on link k
@@ -299,6 +319,10 @@ std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
     });
     std::vector<int> mouths, inland;
     for (size_t k = 0; k < ls.size(); ++k) {
+        AddEnd(f, gStarts, Vector3Normalize(ls[k].a), (int)k);
+        AddEnd(f, gStops, Vector3Normalize(ls[k].b), (int)k);
+    }
+    for (size_t k = 0; k < ls.size(); ++k) {
         const Lk& l = ls[k];
         const float ga = Ground(f, Vector3Normalize(l.a)), gb = Ground(f, Vector3Normalize(l.b));
         if (ga > 0.0f && l.la > 0.1f && gb < -0.3f && l.lb <= 0.5f) mouths.push_back((int)k);
@@ -320,8 +344,10 @@ std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
             len += Len(f, ls[at]);
             if (Ground(f, Vector3Normalize(ls[at].b)) < 0.0f) { sea = true; break; }
             int next = -1;
-            for (size_t n = 0; n < ls.size() && next < 0; ++n)
-                if (Vector3Distance(Vector3Normalize(ls[n].a), Vector3Normalize(ls[at].b)) * f.radius < 1.0f) next = (int)n;
+            const Vector3 end = Vector3Normalize(ls[at].b);
+            Near(f, gStarts, end, [&](int n) {
+                if (next < 0 && Vector3Distance(Vector3Normalize(ls[n].a), end) * f.radius < 1.0f) next = n;
+            });
             at = next;
         }
         if (len < 250.0f && (sea || at < 0)) { sea ? ++shortSea : ++shortEnd; shorts.push_back((int)k); }
