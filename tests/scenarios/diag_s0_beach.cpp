@@ -547,6 +547,22 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     for (int in = 0; in < 2; ++in)
         for (int sw = 0; sw < 2; ++sw)
             printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
+    for (int t = 1; t <= 4800; ++t) {
+        Step(c, w, {});
+        if (t % 1200) continue;
+        Levels(c, w, cols, now);
+        int off = 0, dry = 0;
+        double worst = 0;
+        for (size_t k = 0; k < cols.size(); ++k)
+            if (first[k].um > 100000 && now[k].um >= 0 && w.site()->loaded(cols[k].i, cols[k].j)) {
+                const double d = std::fabs(now[k].level - first[k].level);
+                worst = std::max(worst, d);
+                off += d > 0.05;
+                dry += now[k].um <= kWet;
+            }
+        printf("OFF %s standing %d ticks after the walk: loaded river cols over 0.05 m from start %d, worst %.3f m, dry %d; unsteady %d\n", c.tag.c_str(), t, off,
+               worst, dry, w.site()->unsteadyBuilds());
+    }
     Hashes(c, w, "end of walk");
 }
 
@@ -559,6 +575,18 @@ void SaveLoad(Ctx& c, std::unique_ptr<s0world::World>& w, P home) {
     s0world::Saved out;
     w->Save(out);
     out.finish();
+    // the control: the same world 1200 ticks on with no load
+    for (int n = 0; n < 1200; ++n) Step(c, *w, home);
+    std::vector<Lv> later;
+    Levels(c, *w, cols, later);
+    const int64_t laterTotal = w->site()->totalUm();
+    {
+        double most = 0;
+        int over = 0;
+        for (size_t k = 0; k < cols.size(); ++k)
+            if (a[k].um > 100000 && later[k].um >= 0) most = std::max(most, std::fabs(a[k].level - later[k].level)), over += std::fabs(a[k].level - later[k].level) > 0.05;
+        printf("LOAD %s control (no load) 1200 ticks on: worst %.3f m, %d cols over 0.05; total %+.3f m3\n", c.tag.c_str(), most, over, (laterTotal - total) * 1e-6);
+    }
     w = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
     w->Restore(std::move(out));
     Ready(c, *w, home);
@@ -578,6 +606,8 @@ void SaveLoad(Ctx& c, std::unique_ptr<s0world::World>& w, P home) {
     cmp("first window");
     for (int n = 0; n < 1200; ++n) Step(c, *w, home);
     cmp("1200 ticks on");
+    a = later;
+    cmp("1200 ticks on against the control (total still against the save)");
 }
 
 void Dam(Ctx& c, s0world::World& w, const Pick& pk, P home) {
@@ -596,7 +626,7 @@ void Dam(Ctx& c, s0world::World& w, const Pick& pk, P home) {
         const s0sites::Column& g = c.gen(k.i, k.j);
         if (g.flow != s0sites::Flow::None) top = std::max<int64_t>(top, g.bedUm + g.depthUm);
     }
-    top += 3000000;
+    top += getenv("S0DAM_M") ? atoi(getenv("S0DAM_M")) * 1000000 : 3000000;
     std::vector<swe::ColumnRock> rock;
     for (const Col& k : cols) {
         swe::ColumnRock r;
@@ -623,6 +653,24 @@ void Dam(Ctx& c, s0world::World& w, const Pick& pk, P home) {
             w.site()->columnWater(kMid + (int)std::floor(m.x), kMid + (int)std::floor(m.y), um, bed);
             printf("DAM %s t=%d: %zu dam cols; river cols 10-60 m downstream %zu, dry %d, water %.1f -> %.1f m3; 20 m mid depth %.3f; err %lld um\n",
                    c.tag.c_str(), t, cols.size(), down.size(), dry, v0, v, um * 1e-6, (long long)w.site()->massErrorUm());
+            // where the water behind stands, and what is still put in below the dam
+            double high = -1e9;
+            for (const Col& k : cols) {
+                const int i = k.i - (int)std::lround(fx * 3.0f), j = k.j - (int)std::lround(fy * 3.0f); // 3 m downstream
+                int64_t u = 0, bd = 0;
+                if (w.site()->columnWater(i, j, u, bd) && u > 100000) high = std::max(high, (double)(bd + u));
+            }
+            double upTop = -1e9;
+            for (const Col& k : cols) {
+                const int i = k.i + (int)std::lround(fx * 3.0f), j = k.j + (int)std::lround(fy * 3.0f); // 3 m upstream
+                int64_t u = 0, bd = 0;
+                if (w.site()->columnWater(i, j, u, bd) && u > 100000) upTop = std::max(upTop, (double)(bd + u));
+            }
+            int64_t below = 0, above = 0;
+            for (const auto& q : w.site()->sources())
+                ((q.i - kMid - at.x) * fx + (q.j - kMid - at.y) * fy < 0.0f ? below : above) += q.rate;
+            printf("DAM %s t=%d: crest %.2f m, water 3 m behind up to %.2f, 3 m below up to %.2f; sources upstream of the dam line %.3f, downstream %.3f m3/s\n",
+                   c.tag.c_str(), t, top * 1e-6, upTop * 1e-6, high * 1e-6, above * 1e-9, below * 1e-9);
             fflush(stdout);
         }
         Step(c, w, home);
