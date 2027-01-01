@@ -30,6 +30,7 @@ SCENARIO("preview/c8looks") {
         char n[64]; Cam c;
         if (sscanf(one.c_str(), "%63[^,],%lf,%lf,%lf,%lf,%lf,%lf", n, &c.e[0], &c.e[1], &c.e[2], &c.l[0], &c.l[1], &c.l[2]) == 7) { c.name = n; cams.push_back(c); }
     }
+    s.step("settle", 300.0, [](ScenarioCtx& c) { return !c.field->preview || (c.T >= 2.0 && WorldIdle()); });
     for (size_t i = 0; i < cams.size(); ++i)
         s.step("look " + cams[i].name, 200.0, [i](ScenarioCtx& c) {
             if (!c.field->preview) { c.skip("no file"); return true; }
@@ -37,7 +38,8 @@ SCENARIO("preview/c8looks") {
             const auto local = [&](const double* p) { return Vector3Scale(c.field->preview->toDir(p[0], p[1], c.field->radius), c.field->radius + (float)p[2]); };
             static int frames = 0;
             static size_t placed = (size_t)-1;
-            if (placed != i) { placed = i; player.flyMode = true; player.placeAt(c.world, *c.body, c.body->toWorld(local(k.e))); frames = 0; }
+            if (placed != i) { placed = i; frames = 0; }
+            player.placeAt(c.world, *c.body, c.body->toWorld(local(k.e))); // every frame: a camera hanging in the air
             player.flyMode = true;
             const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(c.body->toLocalD(player.position).toFloat()), player.eyeHeight));
             player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(local(k.l), eye)));
