@@ -17,6 +17,7 @@ struct Entry {
     double start = 0.0, seconds = 0.0;
 };
 std::vector<Entry> gEntries; // in the order they were first added: the stack's order, top to bottom
+int gLastStatusRows = 0; // status rows drawn by the last StatusBar_Draw (#5861: the scenario waits on this)
 
 // Drops the entries that ran out, and any started "after now" (the sim clock went back: a new world).
 void Prune() {
@@ -60,10 +61,12 @@ float StatusBar_Remaining(const char* id) {
 int StatusBar_Count() { Prune(); return (int)gEntries.size(); }
 
 void StatusBar_Clear() { gEntries.clear(); }
+int StatusBar_LastStatusRows() { return gLastStatusRows; }
 
 void StatusBar_Draw(Rectangle forgePanel, const StatusState* status) {
     Prune();
     const std::vector<StatusHudEntry> statusEntries = status ? StatusHud_List(*status) : std::vector<StatusHudEntry>{};
+    gLastStatusRows = (int)statusEntries.size();
     if (gEntries.empty() && statusEntries.empty()) return;
     const float s = GameUI_HudScale();
     const int fs = std::max(10, (int)(16 * s));
