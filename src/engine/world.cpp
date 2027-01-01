@@ -1021,6 +1021,21 @@ private:
 };
 } // namespace
 
+bool Planetoid::hasWaterToDraw(const RenderContext& ctx) const {
+    // Mirrors drawTransparent's gate, over-reporting: true whenever it may draw water. Uses this frame's
+    // drawList only, never a previous frame's result.
+    if (!isActive || drawList.empty() || !ctx.waterMaterial || useFarSphere(ctx)) return false;
+    if (s0surface::WillDraw(*this, ctx)) return true;
+    if (ctx.waterSurfaceShader && ctx.waterSurfaceShader->id) {
+        // WaterHF::Prepare's range/frustum checks are not re-run: over-report.
+        const Fluid::SurfaceTiles tiles = Fluid::GetSurfaceTiles();
+        if (tiles.buffer && tiles.tiles && !tiles.tiles->empty()) return true;
+    }
+    for (const Chunk* ch : drawList)
+        if (ch->waterMesh.vaoId != 0 && !ch->fadeOut) return true;
+    return false;
+}
+
 void Planetoid::drawTransparent(const RenderContext& ctx) {
     // Every body with water meshes, not only those with a sea (#670: simulated water on the sandbox plane, or poured on a moon,
     // was simulated but never drawn). Chunks without water add nothing.
@@ -5084,5 +5099,28 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
+}
+
+TEST(WaterToDraw, OnlyAnActiveBodyWithAShownWaterMesh) {
+    auto b = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    b->isActive = true;
+    Material wm{};
+    wm.shader.id = 1;
+    RenderContext ctx{};
+    ctx.waterMaterial = &wm;
+    ctx.waterSurfaceShader = nullptr;
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "empty drawList: nothing to draw";
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    chunks.push_back(std::make_unique<Chunk>());
+    chunks.back()->waterMesh.vaoId = 0;
+    b->drawList.push_back(chunks.back().get());
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "waterMesh.vaoId == 0: nothing to draw";
+    chunks.back()->waterMesh.vaoId = 1;
+    EXPECT_TRUE(b->hasWaterToDraw(ctx)) << "a shown water mesh on an active body";
+    chunks.back()->fadeOut = true;
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "a fading-out chunk does not draw its water";
+    chunks.back()->fadeOut = false;
+    b->isActive = false;
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "an inactive body draws no water";
 }
 #endif

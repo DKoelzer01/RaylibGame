@@ -1062,6 +1062,16 @@ std::vector<uint8_t> Covered(const std::vector<uint8_t>* loaded, int nx, int ny)
     return out;
 }
 
+bool WillDraw(const Planetoid& body, const RenderContext& ctx) {
+    // Cheap and over-reporting: Pass's seed/fits checks only narrow the spot path, and Covering only says the
+    // window covers the body, not that it has water to draw. No mesh building, no WorkWindow, no Upload.
+    if (!s0world::DrawOn() || !ctx.waterMaterial) return false;
+    if (SpotSource().snap != nullptr) return true; // spot path
+    s0world::Cover cover;
+    if (s0world::Active() && s0world::Active()->Covering(body, cover)) return true;
+    return false;
+}
+
 Source SpotSource() {
     static const s0spot::Spot* last = nullptr;
     static uint64_t generation = 0;

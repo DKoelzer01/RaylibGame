@@ -273,6 +273,7 @@ public:
     void draw(const RenderContext& ctx) override;
     void drawDepthOnly(const RenderContext& ctx) override;
     void drawTransparent(const RenderContext& ctx) override; // sea surface
+    bool hasWaterToDraw(const RenderContext& ctx) const; // conservative: true whenever drawTransparent may draw water
     void drawFoliage(const RenderContext& ctx);             // grass (ctx.grassShader bound)
 
     // World (render-relative) <-> planetoid-local (voxel) space.

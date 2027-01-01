@@ -81,6 +81,7 @@ void RoofTops(s0snap::Snapshot& s, const fallstrands::GroundAt& ground);
 
 // The test spot's (s0spot::Active), its box centred on up; snap null without one. Main thread.
 Source SpotSource();
+bool WillDraw(const Planetoid& body, const RenderContext& ctx); // cheap, over-reporting: true if Pass may draw for this body
 
 // (#5985) The walking window's published snapshot (s0world::View) as the pass draws it, into `out`: a column the window does
 // not simulate is dry on its ground, and the water counted under the window's floor is part of its column's depth.
