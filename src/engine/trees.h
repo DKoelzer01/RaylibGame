@@ -249,6 +249,7 @@ public:
     // Instances the main view's GPU cull kept in the last frame (frustum + Hi-Z, #2141): reads the indirect commands
     // back, a stall; tests only. -1 without the GPU cull.
     int visibleInstances() const;
+    std::string probeDraw(uint64_t id, Vector3 camLocal) const; // scratch (#4838 LOD probe)
     // Tests: trees per species in loaded tiles within `range` of a body-local point.
     void speciesCounts(Vector3 local, float range, int out[(int)WoodSpecies::Count], int* classes = nullptr) const; // classes: kTreeClasses counts (#274)
 

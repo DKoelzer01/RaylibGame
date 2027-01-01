@@ -159,6 +159,8 @@ SCENARIO("visual/tree-proto") {
                 Aim(c, k, ViewEye(c, k, d), d);
                 c.waitingFor("the view settled (an idle world)");
                 if (c.t < 2.0 || (!WorldIdle() && c.t < 30.0)) return false;
+                c.note(TextFormat("PROBE %s %.0f m, T %.2f, fovy %.2f: %s", kName[k], d, c.T, c.world.camera.fovy,
+                                  c.body->trees->probeDraw(S.id[k], c.body->toLocal(c.world.camera.position)).c_str()));
                 c.shot(std::string(kName[k]) + "-" + std::to_string((int)d) + "m" + (TreeProtoOn() ? "-proto" : "") +
                            (SunElevation(c, S.tree[k].up) < 20.0f ? "-low" : ""), 100.0); // judged by eye: never fails on looks
                 return true;

@@ -1660,6 +1660,24 @@ int TreeSystem::readyTilesNear(Vector3 local, float range) const {
     return n;
 }
 
+std::string TreeSystem::probeDraw(uint64_t id, Vector3 camLocal) const {
+    for (const auto& kv : tiles)
+        for (uint16_t mesh : kv.second.draw->meshes) {
+            const auto& ids = kv.second.draw->ids[mesh];
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (ids[i] != id) continue;
+                const float* in = &kv.second.draw->inst[mesh][i * 8];
+                const Vector3 base = { in[0], in[1], in[2] };
+                const float dA = Vector3Distance(base, Vector3{ (float)anchor.x, (float)anchor.y, (float)anchor.z });
+                const int lod = TreeLodForDistance(dA * dA, batchNear, TreeProtoOn() && TreeProtoVariant(VariantOfTreeMesh(mesh)));
+                return TextFormat("cam %.1f m, batch anchor %.1f m, nearD %.0f, lod %d, %d tris (lod0 %d, lod1 %d, lod2 %d), in flight %d",
+                                  Vector3Distance(base, camLocal), dA, batchNear, lod, Variant(mesh, lod).vertexCount / 3,
+                                  Variant(mesh, 0).vertexCount / 3, Variant(mesh, 1).vertexCount / 3, Variant(mesh, 2).vertexCount / 3, (int)batchInFlight);
+            }
+        }
+    return "tree not found";
+}
+
 // RAYLIBGAME_TREE_NEAR=<m>: the switch distance for A/Bs (0: every tree far, to judge the far meshes up close).
 float Trees_NearDistance() {
     static const float env = [] { const char* e = getenv("RAYLIBGAME_TREE_NEAR"); return e && *e ? (float)atof(e) : -1.0f; }();
