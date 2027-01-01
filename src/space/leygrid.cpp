@@ -4,6 +4,8 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 // Anonymous namespace for constants
@@ -89,6 +91,48 @@ float LeyGrid_Balance(const std::vector<LeyAnchor>& anchors) {
 // LeyGrid_Strength: coverage x aspect balance
 float LeyGrid_Strength(const std::vector<LeyAnchor>& anchors, const ManaField& field) {
     return LeyGrid_Coverage(anchors, field) * LeyGrid_Balance(anchors);
+}
+// Host-only rebuild entry point (later wired on place, removal, and after factory load; clients never call it).
+int LeyGrid_Permille(float strength) {
+    return std::clamp((int)std::lround(strength * 1000.0f), 0, 1000);
+}
+bool LeyGrid_AnchorFromLocal(const ManaField& field, Vector3 local, LeyAnchor& out) {
+    if (Vector3Length(local) < 1.0f) return false; // no direction to look along
+    const Vector3 dir = Vector3Normalize(local);
+    std::vector<ManaNode> nodes;
+    field.nodesNear(dir, 8.0f, nodes); // nearest node within 8 m, or no anchor
+    if (nodes.empty()) return false;
+    const ManaNode* best = &nodes.front();
+    float bestChord = Vector3Distance(best->dir, dir);
+    for (const ManaNode& n : nodes) {
+        const float chord = Vector3Distance(n.dir, dir);
+        if (chord < bestChord) { bestChord = chord; best = &n; }
+    }
+    out = { (int)best->id, best->dir, best->a, std::clamp(best->strength, 0.0f, 1.0f) };
+    return true;
+}
+namespace {
+    std::unordered_map<uint64_t, LeyGridState>& LeyGrid_Store() { // host-only; no floats stored, no save
+        static std::unordered_map<uint64_t, LeyGridState> store;
+        return store;
+    }
+}
+LeyGridState LeyGrid_Rebuild(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals) {
+    auto& store = LeyGrid_Store();
+    std::vector<LeyAnchor> anchors;
+    for (const Vector3& local : stoneLocals) {
+        LeyAnchor anchor;
+        if (LeyGrid_AnchorFromLocal(field, local, anchor)) anchors.push_back(anchor); // skip stones with no node within 8 m
+    }
+    const float strength = LeyGrid_Strength(anchors, field); // one call, however many stones
+    const LeyGridState state{ (uint32_t)LeyGrid_Permille(strength), (uint32_t)anchors.size() };
+    store[body] = state;
+    return state;
+}
+LeyGridState LeyGrid_Get(uint64_t body) {
+    const auto& store = LeyGrid_Store();
+    const auto it = store.find(body);
+    return it != store.end() ? it->second : LeyGridState{};
 }
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
@@ -212,6 +256,94 @@ TEST(LeyGrid, EmptyGridIsZero) {
     EXPECT_TRUE(LeyGrid_Links(one, f).empty());
     EXPECT_NEAR(LeyGrid_Coverage(one, f), 0.0f, 1e-6f);
     EXPECT_NEAR(LeyGrid_Strength(one, f), 0.0f, 1e-6f);
+}
+
+namespace {
+    // A triple of distinct nodes: two of one valid a, 200..600 m apart, with a line of that a through their
+    // midpoint, plus a third node of a different valid a. False if the sweep finds none.
+    bool FindTriple(const ManaField& f, std::vector<LeyAnchor>& anchors, std::vector<Vector3>& locals) {
+        std::vector<ManaNode> nodes;
+        std::vector<uint32_t> seen;
+        for (int k = 0; k < 512; ++k) {
+            const Vector3 d = Vector3Normalize({ sinf(k * 0.7f), cosf(k * 1.1f), sinf(k * 0.3f + 2.0f) });
+            std::vector<ManaNode> near;
+            f.nodesNear(d, 6000.0f, near);
+            for (const ManaNode& n : near)
+                if (std::find(seen.begin(), seen.end(), n.id) == seen.end()) { seen.push_back(n.id); nodes.push_back(n); }
+        }
+        auto valid = [](const ManaNode& n) { return n.a >= 0 && n.a < kManaBases; };
+        for (size_t i = 0; i < nodes.size(); ++i)
+            for (size_t j = i + 1; j < nodes.size(); ++j) {
+                if (!valid(nodes[i]) || nodes[i].a != nodes[j].a) continue;
+                const float m = Vector3Distance(nodes[i].dir, nodes[j].dir) * f.params().radius;
+                if (m < 200.0f || m > 600.0f) continue;
+                const Vector3 mid = Vector3Normalize(Vector3Add(nodes[i].dir, nodes[j].dir));
+                if (f.lineDistance(nodes[i].a, mid) >= 20.0f) continue;
+                for (size_t k = 0; k < nodes.size(); ++k) {
+                    if (!valid(nodes[k]) || nodes[k].a == nodes[i].a) continue;
+                    anchors = { { (int)nodes[i].id, nodes[i].dir, nodes[i].a, std::clamp(nodes[i].strength, 0.0f, 1.0f) },
+                                { (int)nodes[j].id, nodes[j].dir, nodes[j].a, std::clamp(nodes[j].strength, 0.0f, 1.0f) },
+                                { (int)nodes[k].id, nodes[k].dir, nodes[k].a, std::clamp(nodes[k].strength, 0.0f, 1.0f) } };
+                    locals = { Vector3Scale(nodes[i].dir, f.params().radius),
+                               Vector3Scale(nodes[j].dir, f.params().radius),
+                               Vector3Scale(nodes[k].dir, f.params().radius) };
+                    return true;
+                }
+            }
+        return false;
+    }
+}
+
+TEST(LeyGrid, RebuildOneAnchorIsZero) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    std::vector<ManaNode> nodes;
+    f.nodesNear(Vector3Normalize({ 1.0f, 0.2f, 0.3f }), 6000.0f, nodes);
+    ASSERT_FALSE(nodes.empty());
+    const LeyGridState state = LeyGrid_Rebuild(7, f, { Vector3Scale(nodes.front().dir, f.params().radius) });
+    EXPECT_EQ(state.permille, 0u);
+    EXPECT_EQ(state.anchorCount, 1u);
+    EXPECT_EQ(LeyGrid_Get(7).permille, state.permille);
+    EXPECT_EQ(LeyGrid_Get(7).anchorCount, state.anchorCount);
+}
+
+TEST(LeyGrid, RebuildDifferentKindsGivePositive) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    std::vector<LeyAnchor> anchors;
+    std::vector<Vector3> locals;
+    ASSERT_TRUE(FindTriple(f, anchors, locals)) << "no triple in the sweep";
+    ASSERT_GT(LeyGrid_Strength(anchors, f), 0.0f);
+    const LeyGridState state = LeyGrid_Rebuild(9, f, locals);
+    EXPECT_EQ(state.permille, (uint32_t)LeyGrid_Permille(LeyGrid_Strength(anchors, f)));
+    EXPECT_EQ(state.anchorCount, 3u);
+    EXPECT_GT(state.permille, 0u);
+}
+
+TEST(LeyGrid, RebuildAfterRemovalUpdates) {
+    ASSERT_TRUE(Mana_Load());
+    ManaField f = TestField();
+    std::vector<LeyAnchor> anchors;
+    std::vector<Vector3> locals;
+    ASSERT_TRUE(FindTriple(f, anchors, locals)) << "no triple in the sweep";
+    const LeyGridState full = LeyGrid_Rebuild(11, f, locals);
+    EXPECT_GT(full.permille, 0u);
+    EXPECT_EQ(full.anchorCount, 3u);
+    const LeyGridState one = LeyGrid_Rebuild(11, f, { locals.front() });
+    EXPECT_EQ(one.permille, 0u);
+    EXPECT_EQ(one.anchorCount, 1u);
+    const LeyGridState none = LeyGrid_Rebuild(11, f, {});
+    EXPECT_EQ(none.permille, 0u);
+    EXPECT_EQ(none.anchorCount, 0u);
+}
+
+TEST(LeyGrid, PermilleRoundsAndClamps) {
+    EXPECT_EQ(LeyGrid_Permille(0.25f), 250);
+    EXPECT_EQ(LeyGrid_Permille(1.0f), 1000);
+    EXPECT_EQ(LeyGrid_Permille(1.5f), 1000);
+    EXPECT_EQ(LeyGrid_Permille(-0.1f), 0);
+    EXPECT_EQ(LeyGrid_Permille(0.0004f), 0);
+    EXPECT_EQ(LeyGrid_Permille(0.0005f), 1);
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

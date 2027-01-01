@@ -3,6 +3,7 @@
 // LeyGrid (#3808 late magic step 1): links between anchor stones over the ley lines, and the grid's strength.
 // Pure: explicit inputs only, no hooks, no state, no save.
 
+#include <cstdint>
 #include <raylib.h>
 #include <vector>
 
@@ -27,3 +28,10 @@ std::vector<LeyLink> LeyGrid_Links(const std::vector<LeyAnchor>& anchors, const 
 float LeyGrid_Coverage(const std::vector<LeyAnchor>& anchors, const ManaField& field);
 float LeyGrid_Balance(const std::vector<LeyAnchor>& anchors);
 float LeyGrid_Strength(const std::vector<LeyAnchor>& anchors, const ManaField& field);
+
+// Host-only grid state: integers only (permille), so no float drift and no save format. Clients never rebuild.
+struct LeyGridState { uint32_t permille = 0; uint32_t anchorCount = 0; }; // 0..1000
+int LeyGrid_Permille(float strength); // lround(strength*1000), clamped 0..1000
+bool LeyGrid_AnchorFromLocal(const ManaField& field, Vector3 local, LeyAnchor& out); // nearest ManaNode within 8 m
+LeyGridState LeyGrid_Rebuild(uint64_t body, const ManaField& field, const std::vector<Vector3>& stoneLocals); // body-local points of placed AnchorStone parts
+LeyGridState LeyGrid_Get(uint64_t body); // stored state, else {0,0}
