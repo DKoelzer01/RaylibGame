@@ -4,6 +4,12 @@
 // (#1776); buffs, debuffs, wetness and poison come later. Timed on the sim clock (SimTime): bars freeze under the pause menu.
 // An entry is removed when it runs out. The label is always drawn (no colour-only cue); the widget follows the HUD's size.
 #include <raylib.h>
+#include "damage.h"
+#include <vector>
+
+struct StatusHudEntry { const char* id; const char* label; const char* glyph; float seconds; int stacks; Color color; };
+// One entry per active effect, in order Burn, Poison, Bleed, Chill, Frozen. Pure: no drawing, no globals.
+std::vector<StatusHudEntry> StatusHud_List(const StatusState& s);
 
 // Starts the effect `id` full, draining over `seconds`. Re-adding an id restarts it in place (it keeps its slot in the stack).
 // icon: an item id drawn from the item icon atlas, or nullptr.

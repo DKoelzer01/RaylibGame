@@ -87,8 +87,45 @@ void StatusBar_Draw(Rectangle forgePanel) {
     }
 }
 
+std::vector<StatusHudEntry> StatusHud_List(const StatusState& s) {
+    std::vector<StatusHudEntry> out;
+    if (s.burn > 0.0f) out.push_back({ "burn", "BURN", "B", s.burn, 0, ORANGE });
+    if (s.poison > 0.0f) out.push_back({ "poison", "POISON", "P", s.poison, 0, LIME });
+    if (s.bleed > 0.0f) out.push_back({ "bleed", "BLEED", "!", s.bleed, s.bleedStacks, RED });
+    if (s.chill > 0.0f) out.push_back({ "chill", "CHILL", "*", s.chill, s.chillStacks, SKYBLUE });
+    if (s.frozen > 0.0f) out.push_back({ "frozen", "FROZEN", "F", s.frozen, 0, WHITE });
+    return out; // interrupted (Shock) has no duration, so no entry
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+
+TEST(StatusHudList, EmptyAndShockOnly) {
+    EXPECT_EQ(StatusHud_List(StatusState{}).size(), 0u);
+    StatusState s; s.interrupted = true;
+    EXPECT_EQ(StatusHud_List(s).size(), 0u);
+}
+TEST(StatusHudList, AllEffectsWithStacks) {
+    StatusState s; s.burn = 2.0f; s.poison = 5.0f; s.bleed = 3.0f; s.bleedStacks = 2;
+    s.chill = 1.5f; s.chillStacks = 2; s.frozen = 0.5f;
+    auto v = StatusHud_List(s);
+    ASSERT_EQ(v.size(), 5u);
+    EXPECT_STREQ(v[0].id, "burn"); EXPECT_FLOAT_EQ(v[0].seconds, 2.0f); EXPECT_EQ(v[0].stacks, 0);
+    EXPECT_STREQ(v[1].id, "poison"); EXPECT_FLOAT_EQ(v[1].seconds, 5.0f); EXPECT_EQ(v[1].stacks, 0);
+    EXPECT_STREQ(v[2].id, "bleed"); EXPECT_FLOAT_EQ(v[2].seconds, 3.0f); EXPECT_EQ(v[2].stacks, 2);
+    EXPECT_STREQ(v[3].id, "chill"); EXPECT_FLOAT_EQ(v[3].seconds, 1.5f); EXPECT_EQ(v[3].stacks, 2);
+    EXPECT_STREQ(v[4].id, "frozen"); EXPECT_FLOAT_EQ(v[4].seconds, 0.5f); EXPECT_EQ(v[4].stacks, 0);
+    std::vector<const char*> glyphs;
+    for (auto& e : v) glyphs.push_back(e.glyph);
+    std::sort(glyphs.begin(), glyphs.end());
+    EXPECT_EQ(std::unique(glyphs.begin(), glyphs.end()) - glyphs.begin(), 5);
+}
+TEST(StatusHudList, ExpiredTimersDropped) {
+    StatusState s; s.burn = 0.0f; s.bleed = 0.0f; s.bleedStacks = 3; s.poison = 1.0f;
+    auto v = StatusHud_List(s);
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_STREQ(v[0].id, "poison");
+}
 
 TEST(PlantedFault, StatusBarAddNoopUnderPlant) {
     StatusBar_Clear();
