@@ -21,7 +21,7 @@ float U(std::mt19937& r) { return std::uniform_real_distribution<float>(0.0f, 1.
 void Emit(TreeProtoMesh& m, Vec3 p, Vec3 n, bool leaf, unsigned char shade, bool card) {
     m.pos.insert(m.pos.end(), { p.x, p.y, p.z });
     m.nrm.insert(m.nrm.end(), { n.x, n.y, n.z });
-    m.col.insert(m.col.end(), { (unsigned char)(leaf ? 255 : 0), shade, (unsigned char)(card ? 128 : 0), 255 });
+    m.col.insert(m.col.end(), { (unsigned char)(leaf ? 255 : 0), shade, (unsigned char)(card ? 96 : 0), 255 }); // card b=96: ProtoMid only; near cards keep b=128 via EmitCard
 }
 
 // One quad as two triangles, normal flipped so it faces away from centre.
@@ -243,7 +243,7 @@ float AvgShade(const TreeProtoMesh& m) {
 }
 size_t CardVerts(const TreeProtoMesh& m) {
     size_t n = 0;
-    for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255 && m.col[i + 2] == 128) ++n;
+    for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255 && (m.col[i + 2] == 128 || m.col[i + 2] == 96)) ++n;
     return n;
 }
 } // namespace
@@ -393,7 +393,7 @@ TEST(TreeProto, CardsMarked) {
         for (int which = 0; which < 2; ++which) {
             TreeProtoMesh m; if (which == 0) ProtoNear(m, 48, c); else ProtoMid(m, 48, c);
             bool any = false;
-            for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255) { EXPECT_EQ(m.col[i + 2], 128); any = true; }
+            for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255) { EXPECT_TRUE(m.col[i + 2] == 96 || m.col[i + 2] == 128); any = true; }
             EXPECT_TRUE(any);
         }
     }
@@ -403,7 +403,7 @@ TEST(TreeProto, CardsHaveBothSides) {
     for (bool c : {true, false}) for (int which = 0; which < 2; ++which) {
         TreeProtoMesh m; if (which == 0) ProtoNear(m, 48, c); else ProtoMid(m, 48, c);
         std::vector<size_t> cards;
-        for (size_t v = 0; v < m.pos.size() / 3; v += 3) if (m.col[4 * v + 2] == 128) cards.push_back(v);
+        for (size_t v = 0; v < m.pos.size() / 3; v += 3) if (m.col[4 * v + 2] == 96 || m.col[4 * v + 2] == 128) cards.push_back(v);
         ASSERT_FALSE(cards.empty());
         auto p = [&](size_t v) { return Vec3{ m.pos[3 * v], m.pos[3 * v + 1], m.pos[3 * v + 2] }; };
         auto face = [&](size_t v) { return normalize(cross(p(v + 1) - p(v), p(v + 2) - p(v))); };

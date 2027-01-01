@@ -176,6 +176,8 @@ void BakeFoliageAo(VariantMesh& m, bool stone) {
     }
     auto ss = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
     for (size_t i = 0; i < nv; ++i) {
+        // Near cards store u in alpha and v in g (b=128); baking alpha would destroy u, so leave them alone.
+        if (m.col[4 * i] > 127 && m.col[4 * i + 2] == 128) continue;
         const Vector3 p = { m.pos[3 * i], m.pos[3 * i + 1], m.pos[3 * i + 2] };
         const float ny = m.nrm[3 * i + 1];
         float ao = 1.0f;
@@ -2720,5 +2722,31 @@ TEST(Trees, CanopyWithKnownClimateIsBitIdentical) {
         nonZero += a > 0.0f;
     }
     EXPECT_GT(nonZero, 100); // the sweep reaches forests
+}
+
+TEST(Trees, ProtoBakeKeepsNearUvAndMidLegacy) {
+    const int mesh = TreeMeshOf(2, 0);
+    VariantMesh near, mid;
+    TreeProtoMeshes(Variant(mesh, 0), 2, 0, near, mid);
+    const std::vector<unsigned char> nearColBefore = near.col, midColBefore = mid.col;
+    BakeFoliageAo(near, false);
+    BakeFoliageAo(mid, false);
+    bool nearNonCardDarkened = false, midDarkened = false;
+    for (size_t i = 0; i + 3 < near.col.size(); i += 4) {
+        if (near.col[i] > 127 && near.col[i + 2] == 128) {
+            EXPECT_EQ(near.col[i + 3], nearColBefore[i + 3]); // u survives the bake
+            EXPECT_EQ(near.col[i + 1], nearColBefore[i + 1]); // v survives the bake
+        } else if (near.col[i + 3] < 255) {
+            nearNonCardDarkened = true;
+        }
+    }
+    for (size_t i = 0; i + 3 < mid.col.size(); i += 4) {
+        if (mid.col[i] > 127 && mid.col[i + 2] == 96) {
+            EXPECT_EQ(mid.col[i + 1], midColBefore[i + 1]); // ProtoMid shade survives the bake
+        }
+        if (mid.col[i + 3] < 255) midDarkened = true;
+    }
+    EXPECT_TRUE(nearNonCardDarkened);
+    EXPECT_TRUE(midDarkened);
 }
 #endif
