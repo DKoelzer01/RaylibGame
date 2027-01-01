@@ -1187,6 +1187,7 @@ ok is false if any of these is true:
 4. It does not answer what the customer said: it changes the subject to the weather, the place or the road when the customer did not speak of them, or gives a stock phrase that would fit any line.
 5. It states something false against the prompt (wrong place, weather or time), invents an important fact (an event, a person, news), or speaks of anything outside this world.
 6. It is broken or nonsensical text, or repeats the customer's words back instead of answering.
+7. It contradicts an earlier turn in the history, or refers to something that is not in the earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), or only remarks on the asking instead of answering.
 
 Do not reject for style, for blandness in a yes, no or counter, or because you would have worded it differently."""
 

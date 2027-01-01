@@ -88,6 +88,14 @@ class Data(unittest.TestCase):
         self.assertIn("exactly 29 copper each", counter)
         self.assertIn("the trader pays", counter)
 
+    def test_judge_system_history_fault(self):
+        item7 = ("7. It contradicts an earlier turn in the history, or refers to something that is not in the "
+                 "earlier turns or in the prompt (including a time, weather or earlier event nobody mentioned), "
+                 "or only remarks on the asking instead of answering.")
+        self.assertIn(item7, td.JUDGE_SYSTEM)
+        self.assertLess(td.JUDGE_SYSTEM.index("repeats the customer's words back instead of answering"),
+                        td.JUDGE_SYSTEM.index(item7))
+
     def test_line_messages_counter_and_refuse_direction(self):
         def msgs(kind, good, side, price, count=None):
             ctx = {"good": good, "side": side, "price": price}
