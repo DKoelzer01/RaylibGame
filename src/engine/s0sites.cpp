@@ -1498,6 +1498,11 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
 
 void Site::keepSurface(Tile& t, int c, int x, int y, int64_t um, int64_t trueBed) const {
     t.surfaced.set(c);
+    if (x + ox == 27 && y + oy == 27) {
+        printf("DBG keep um %.3f true %.3f bed %.3f counted %.3f spans", um * 1e-6, trueBed * 1e-6, h->bedUm(x, y) * 1e-6, counted[(size_t)y * cfg.window + x] * 1e-6);
+        for (const swe::SolidSpan& sp : h->terrain().spans(x, y)) printf(" %.2f-%.2f", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
+        printf("\n");
+    }
     int64_t rock = 0;
     if (h->hasLid(x, y)) {
         ++nRockScans;
@@ -1966,8 +1971,11 @@ void Site::swapIn(Built b) {
                     countedSum += deep;
                     if (um == deep && !b.whole) continue; // (only a whole window has water here already)
                     h->setStackedUm(i, j, (int32_t)(um - deep));
-                    if (seen && ox + i == 27 && oy + j == 27)
-                        printf("DBG col um %.3f deep %.3f set %.3f got %.3f box %d room %.3f stored %.3f tbed %.3f bed %.3f\n", um * 1e-6, deep * 1e-6, (um - deep) * 1e-6, h->columnWaterUm(i, j) * 1e-6, h->boxAt(i, j), h->openRoomUm(i, j, surface) * 1e-6, storedUm * 1e-6, t->bed[c] * 1e-6, h->bedUm(i, j) * 1e-6);
+                    if (seen && ox + i == 27 && oy + j == 27) {
+                        printf("DBG col um %.3f deep %.3f stored %.3f tbed %.3f true %.3f bed %.3f ground %.3f spans", um * 1e-6, deep * 1e-6, storedUm * 1e-6, t->bed[c] * 1e-6, trueUm[q] * 1e-6, h->bedUm(i, j) * 1e-6, ground[q].spans().empty() ? 0 : ground[q].spans()[0].z1Um * 1e-6);
+                        for (const swe::SolidSpan& sp : h->terrain().spans(i, j)) printf(" %.2f-%.2f", sp.z0Um * 1e-6, sp.z1Um * 1e-6);
+                        printf(" rock %.3f\n", t->rockUnder.count(c) ? t->rockUnder.at(c) * 1e-6 : 0.);
+                    }
                     loadedUm += um - deep;
                 }
         }
