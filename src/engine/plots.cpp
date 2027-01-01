@@ -106,6 +106,7 @@ constexpr const char* kPartSaveNames[] = {
     "SawHead", // (#6060) appended
     "SteamTurbine", "Alternator", // (#5966) appended
     "RockTug", // (#1279) appended
+    "StorageController", "StorageDrive", "StorageInterface", "StorageTerminal", // (#3815) appended
 };
 static_assert(sizeof(kPartSaveNames) / sizeof(kPartSaveNames[0]) == (size_t)PartType::Count, "a part type without a save name (kPartSaveNames)");
 std::vector<PartType> gPalette; // empty: identity
@@ -235,6 +236,8 @@ const char* PartName(PartType t) {
         case PartType::StationPower: return "station power"; case PartType::DockingPort: return "docking port"; // (#1275)
         case PartType::TreeFarm: return "tree farm"; // (#4325)
         case PartType::RockTug: return "rock tug"; // (#1279)
+        case PartType::StorageController: return "storage controller"; case PartType::StorageDrive: return "storage drive"; // (#3815)
+        case PartType::StorageInterface: return "storage interface"; case PartType::StorageTerminal: return "storage terminal";
         case PartType::ClaimBanner: return "claim banner"; case PartType::ClaimBanner2: return "bronze claim banner";
         case PartType::ClaimBanner3: return "steel claim banner"; case PartType::ClaimBanner4: return "titanium claim banner";
         case PartType::Meteorite: return "meteorite";
@@ -565,6 +568,8 @@ static Color PartColor(PartType t) {
         case PartType::StationHabitat: return { 170, 178, 188, 255 }; case PartType::StationStorage: return { 165, 125, 75, 255 }; // (#1275) GUESS
         case PartType::StationPower: return { 210, 180, 60, 255 }; case PartType::DockingPort: return { 150, 165, 185, 255 }; // (#1275) GUESS
         case PartType::RockTug: return { 160, 170, 185, 255 }; // (#1279) the item colour
+        case PartType::StorageController: return { 90, 110, 150, 255 }; case PartType::StorageDrive: return { 130, 140, 160, 255 }; // (#3815) GUESS
+        case PartType::StorageInterface: return { 110, 130, 110, 255 }; case PartType::StorageTerminal: return { 150, 130, 90, 255 }; // (#3815) GUESS
         case PartType::RuinCache: return { 96, 84, 62, 255 }; // (#2072) old bronze-banded iron
         case PartType::FusionReactor: return { 200, 110, 240, 255 };
         case PartType::MassDriver: return { 150, 160, 185, 255 };
@@ -665,6 +670,7 @@ static unsigned char PartPatternOf(const Part& p) {
         case PartType::Hatch: case PartType::Airlock: case PartType::Piston: case PartType::Bearing: case PartType::GantryCarriage: case PartType::SawHead: case PartType::LaunchPad: case PartType::RockTug: return PatMetal; // (#1275, #3839, #4326, #1279)
         case PartType::SteamTurbine: case PartType::Alternator: return PatMetal; // (#5966)
         case PartType::StationHabitat: case PartType::StationStorage: case PartType::StationPower: case PartType::DockingPort: return PatMetal; // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: return PatMetal; // (#3815)
         case PartType::RuinCache: return PatMetal; // (#2072)
         case PartType::ClaimBanner: return PatPlanks; case PartType::ClaimBanner2: case PartType::ClaimBanner3: case PartType::ClaimBanner4: return PatMetal; // (#343)
         case PartType::Meteorite: return PatCoal; // dark, pitted
@@ -751,6 +757,7 @@ static void PartCells(PartType t, std::vector<std::pair<Int3, CellShape>>& out) 
         }
         case PartType::MbController: case PartType::MbCasing: case PartType::MbHatch: // (#1429) one cell each
         case PartType::DockingPort: // (#1275)
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) one full cell each
             out.push_back({ { 0, 0, 0 }, full });
             break;
         case PartType::Block: case PartType::Chest: case PartType::Generator: case PartType::Furnace: case PartType::Macerator: case PartType::Battery:
@@ -3756,8 +3763,8 @@ TEST(PartPalette, NamesRoundTripAndOldOrdersMap) {
 TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Board + 1, (int)PartType::LaunchPad); // (#4326) appended after
     EXPECT_EQ((int)PartType::Alternator + 1, (int)PartType::RockTug); // (#1279) appended after
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
-    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 27);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
+    EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 31);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
 TEST(PlotsNewParts, NewShapes) {
