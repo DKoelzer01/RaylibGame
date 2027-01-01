@@ -71,6 +71,24 @@ WorldGenSettings worldGen;
 std::function<void(FILE*)> saveExtrasHook;
 std::function<void(FILE*)> loadExtrasHook;
 std::function<void()> loadDoneHook;
+static long gArrivalFrame = 0; // (#6170 step 0) worldUpdate calls so far
+struct ArrivalMember { uint64_t body; NodeKey key; uint32_t version; };
+static std::vector<ArrivalMember> gLastEditMembers, gWatch; // (#6170 step 0) last request set / pending watch
+static EditArrivalStats gWatchStats; // (#6170 step 0)
+double World_ArrivalNowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+long World_ArrivalFrame() { return gArrivalFrame; }
+static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, bool anyVersion) {
+    for (size_t i = 0; i < gWatch.size(); ++i) if (gWatch[i].body == body && gWatch[i].key == key && (anyVersion || version >= gWatch[i].version)) {
+        const double ms = World_ArrivalNowMs();
+        if (gWatchStats.arrived == 0) { gWatchStats.firstMs = ms; gWatchStats.firstFrame = gArrivalFrame; }
+        gWatchStats.lastMs = ms; gWatchStats.lastFrame = gArrivalFrame;
+        ++gWatchStats.arrived; gWatch.erase(gWatch.begin() + (std::ptrdiff_t)i);
+        gWatchStats.complete = gWatch.empty() && gWatchStats.members > 0; return;
+    }
+}
+static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); }
+void World_WatchLastEdit() { gWatch = gLastEditMembers; gWatchStats = EditArrivalStats{}; gWatchStats.members = gWatch.size(); gWatchStats.complete = gWatch.empty(); }
+EditArrivalStats World_EditArrivalStats() { return gWatchStats; }
 static std::vector<std::function<void()>>& UnloadHooks() { static std::vector<std::function<void()>> h; return h; }
 void World_AddUnloadHook(std::function<void()> hook) { UnloadHooks().push_back(std::move(hook)); }
 LodSettings lodSettings;
@@ -1806,6 +1824,7 @@ static void LodSweep(Planetoid& p, double now) {
         if (keep) { ++it; continue; }
         if (c->ready && !gStreamOld) { cached.push_back({ c->lastWanted, it->first }); cachedVerts += vertsOf(*c); ++it; continue; }
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
+        NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first);
         it = p.nodes.erase(it);
         ++frees;
@@ -1833,6 +1852,7 @@ static void LodSweep(Planetoid& p, double now) {
             auto it = p.nodes.find(cached[i].second);
             cachedVerts -= vertsOf(*it->second);
             arenaUsed -= vertsOf(*it->second);
+            NoteNodeFreed(p.id, it->first);
             p.requestedVersion.erase(it->first);
             p.nodes.erase(it);
             --cachedCount;
@@ -1894,6 +1914,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         if (p.lodDesiredSet.count(k) || p.lodDrawnSet.count(k) || p.lodKeepSet.count(k)) return true;
         if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
         if (frees >= kMaxFrees) return false;
+        NoteNodeFreed(p.id, k);
         p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
     };
     while (p.lodSweepBucket <= 7) {
@@ -1952,6 +1973,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
             p.lodSweepVerts -= cand.verts; ++p.lodSweepPos; continue; // no longer a candidate
         }
         p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
+        NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first); p.nodes.erase(it);
         ++p.lodSweepPos; ++frees; ++gEvicted;
     }
@@ -2478,6 +2500,7 @@ static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per bod
 
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
+    ++gArrivalFrame; // (#6170 step 0) arrival-watch frame clock
     GpuTimer_CpuMark("w-before");
     TerrainGpu_SetBackground(kBackgroundPriority, !gPreloadUrgent); // preload-ring blocks: gently, except during the spawn preload
     {   // (#1122) New GPU density batches by the frame time: both slots while frames are quick, one past 7 ms, one every other
@@ -2531,6 +2554,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
     const auto tUploads = std::chrono::steady_clock::now(); // (#2437) the "terrain uploads" budget: the pick and the uploads
     {
         std::lock_guard<std::mutex> lock(resultsMutex);
+        for (const ChunkMeshData& r : results) NoteArrival(r.planetoidId, r.key, r.version, false); // (#6170 step 0) drained = arrived
         for (ChunkMeshData& r : results) pendingUploads.push_back(std::move(r));
         results.clear();
     }
@@ -2973,6 +2997,8 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
     { PROFILE_SCOPE("edits: remesh");
     for (const NodeKey& k : touched) RequestNode(p, k, -1.0f - (float)k.level * 0.01f); // ahead of background work
     }
+    gLastEditMembers.clear(); // (#6170 step 0) arrival-watch request set
+    for (const NodeKey& k : touched) if (auto v = p.requestedVersion.find(k); v != p.requestedVersion.end()) gLastEditMembers.push_back({ p.id, k, v->second });
     if (p.trees) { PROFILE_SCOPE("edits: trees"); // (#1791) one pass, each tile once: per stroke it was 24 ms for a site
         std::vector<Vector4> spheres(count);
         for (size_t i = 0; i < count; ++i) spheres[i] = { edits[i].center.x, edits[i].center.y, edits[i].center.z, edits[i].radius };

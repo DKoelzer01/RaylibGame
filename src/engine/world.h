@@ -209,6 +209,12 @@ void ApplyTerrainEdits(Planetoid& planetoid, const TerrainEdit* edits, size_t co
 uint64_t World_EditRevision(const Planetoid& planetoid);
 // (#6170) Existing nodes the most recent AfterTerrainEdits call requested a rebuild of (0 before any edit). Measurement only.
 size_t World_LastEditTouchedNodes();
+// (#6170 step 0) Arrival watch on the most recent edit's requested nodes; arrival = drained result of version >= requested, or freed. Stats: steady_clock ms, worldUpdate frames.
+struct EditArrivalStats { double firstMs = -1.0, lastMs = -1.0; long firstFrame = -1, lastFrame = -1; size_t arrived = 0, members = 0; bool complete = false; };
+void World_WatchLastEdit();
+EditArrivalStats World_EditArrivalStats();
+double World_ArrivalNowMs();
+long World_ArrivalFrame();
 // (#3679) Test helper: draw-list nodes over one body-local point.
 struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
 DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);
