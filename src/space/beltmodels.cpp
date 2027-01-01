@@ -184,7 +184,7 @@ std::vector<TubeBox> TubeBoxes(const ConduitRun& run) {
         else { lo.z = std::min(a.z, b.z); hi.z = std::max(a.z, b.z); }
         for (int k = 0; k < 3; ++k) if (k != axis) {
             if (k == 0) { lo.x = a.x - run.size / 2; hi.x = lo.x + run.size; }
-            else if (k == 1) { lo.y = a.y - run.size / 2; hi.y = lo.y + run.size; }
+            else if (k == 1) { lo.y = a.y; hi.y = lo.y + run.size; } // (#5387) a tube sits on its floor layer, not centred on it
             else { lo.z = a.z - run.size / 2; hi.z = lo.z + run.size; }
         }
         for (const size_t k : { i, i + 1 }) {
@@ -272,7 +272,8 @@ void Belts_Draw3D(Scene& world) {
                         ahead = d;
                         Vector3 c = PointAt(*run, d / kBeltSub);
                         if (Vector3Distance(c, camPlot) > kItemRange) continue;
-                        c.y += (kTop * kSlot) + kItemSize * 0.5f;
+                        if (run->kind == ConduitKind::Tube) c.y += kSlot; // (#5387) the tube's centre: 1 slot above its floor layer
+                        else c.y += (kTop * kSlot) + kItemSize * 0.5f;
                         const std::string* name = nullptr;
                         for (const auto& nm : view.names) if (nm.first == line.items[k]) { name = &nm.second; break; }
                         IB_Cube(c, { kItemSize, kItemSize, kItemSize }, name ? ItemColour(*name) : Color{ 150, 150, 150, 255 });
@@ -333,7 +334,7 @@ TEST(BeltModels, TubeBoxesAreTheSizeSquareRoundEachSegment) {
     std::vector<TubeBox> boxes = TubeBoxes(run);
     ASSERT_EQ(boxes.size(), 1u);
     EXPECT_EQ(boxes[0].lo.x, 6);  EXPECT_EQ(boxes[0].hi.x, 40);
-    EXPECT_EQ(boxes[0].lo.y, -1); EXPECT_EQ(boxes[0].hi.y, 1);
+    EXPECT_EQ(boxes[0].lo.y, 0); EXPECT_EQ(boxes[0].hi.y, 2); // (#5387) on the floor layer, not centred on it
     EXPECT_EQ(boxes[0].lo.z, 3);  EXPECT_EQ(boxes[0].hi.z, 5);
     run.points = { { 0, 8, 0 }, { 8, 8, 0 }, { 8, 8, 16 } }; // a corner
     boxes = TubeBoxes(run);
@@ -343,7 +344,7 @@ TEST(BeltModels, TubeBoxesAreTheSizeSquareRoundEachSegment) {
     run.points = { { 6, 0, 20 }, { 40, 0, 20 }, { 40, 0, 36 } };
     boxes = TubeBoxes(run);
     for (const CInt3& s : Conduit_Slots(run)) { // every occupied slot of the turn is drawn
-        if (s.x < 39 || s.z > 20) continue;
+        if (s.x < 39 || s.z > 20 || s.y < 0) continue; // (#5387) the drawn tube starts at the floor layer; occupancy below it is not drawn
         EXPECT_TRUE(std::any_of(boxes.begin(), boxes.end(), [&](const TubeBox& t) {
             return s.x >= t.lo.x && s.x < t.hi.x && s.y >= t.lo.y && s.y < t.hi.y && s.z >= t.lo.z && s.z < t.hi.z;
         })) << s.x << "," << s.y << "," << s.z;
