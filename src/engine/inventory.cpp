@@ -350,10 +350,23 @@ bool SpoilStack(InvSlot& s, int64_t dtTicks) { // (#3802)
 
 void Inventory::spoil(int64_t dtTicks) { // (#3802)
     for (InvSlot& s : slots) SpoilStack(s, dtTicks);
+    if (!packs) return; // open packs age like the grid; closed packs do not
+    uint32_t open[kActivePacks];
+    const double rate = gSpoilRateScale ? gSpoilRateScale() : 1.0; // (#3802) ward hook, as SpoilStack
+    if (rate <= 0.0) return;
+    if (rate < 1.0) dtTicks = (int64_t)(dtTicks * rate);
+    for (int k = 0; k < openPacks(open); ++k)
+        for (PackCell& cell : packs->packs.at(open[k]).cells)
+            if (!cell.id.empty() && cell.freshLeft >= 0 && (cell.freshLeft -= dtTicks) <= 0) { cell.id = "rot"; cell.freshLeft = -1; }
 }
 
 void Inventory::ageMirror(int64_t dtTicks) { // (#3906)
     for (InvSlot& s : slots) if (s.freshLeft > 0) s.freshLeft = std::max<int64_t>(1, s.freshLeft - dtTicks);
+    if (!packs) return; // open packs mirror the grid, floored at 1 and never rotting
+    uint32_t open[kActivePacks];
+    for (int k = 0; k < openPacks(open); ++k)
+        for (PackCell& cell : packs->packs.at(open[k]).cells)
+            if (cell.freshLeft > 0) cell.freshLeft = std::max<int64_t>(1, cell.freshLeft - dtTicks);
 }
 
 int64_t Inventory::freshOf(const std::string& id) const { // (#3906)
@@ -1493,6 +1506,39 @@ TEST_F(InventoryTest, PackTakeStaysInGrid) {
     EXPECT_EQ(inv.count("stone"), 60);
     EXPECT_TRUE(table.packs[first].cells[0].id.empty());
     for (const PackCell& c : table.packs[second].cells) EXPECT_TRUE(c.id.empty());
+}
+
+namespace {
+uint32_t HoldAgePack(Inventory& inv, PackTable& table, int tier, int cell) {
+    const uint32_t n = table.create(tier);
+    inv.packs = &table;
+    inv.grid()[cell] = InvSlot{ "pouch", 100 };
+    inv.grid()[cell].data = ItemData::SetInt("", "pk", (int)n);
+    return n;
+}
+}
+
+TEST_F(InventoryTest, PackFoodSpoilsLikeGridFood) {
+    Inventory inv; PackTable table;
+    const uint32_t n = HoldAgePack(inv, table, 0, 0);
+    table.packs[n].cells[0] = { "berries", 200, 100 };
+    inv.spoil(150);
+    EXPECT_EQ(table.packs[n].cells[0].id, "rot");
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, -1);
+    EXPECT_EQ(table.packs[n].cells[0].centi, 200);
+    table.packs[n].cells[0] = { "berries", 200, 100 };
+    inv.spoil(50);
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, 50);
+    EXPECT_EQ(table.packs[n].cells[0].id, "berries");
+}
+
+TEST_F(InventoryTest, PackFoodAgeMirrorNeverRots) {
+    Inventory inv; PackTable table;
+    const uint32_t n = HoldAgePack(inv, table, 0, 0);
+    table.packs[n].cells[0] = { "berries", 200, 30 };
+    inv.ageMirror(100);
+    EXPECT_EQ(table.packs[n].cells[0].freshLeft, 1);
+    EXPECT_EQ(table.packs[n].cells[0].id, "berries");
 }
 
 // (#3665) The tier-9 machine hull is IV (8192 V): the id, the name and every recipe say iv_hull.
