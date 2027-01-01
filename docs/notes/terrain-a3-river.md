@@ -675,3 +675,62 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 **The extra close view.** A dry-worn slope 24 to 36 degrees off the grid, looked for on stored bricks and the old ground: **chute, left bank, metres 60 to 65, 49 m2, 29 degrees, slope 0.88, worn only 0.12 m in the middle.** (Gorge: 24 m2 at left 55 and 18 m2 at right 10; bend: next to nothing.) Camera fixed now: eye 16546.44 18188.86 269.58, to 16553.00 18192.50 265.08, 50 degrees wide; sun from (0.5781, -0.7326, 0.3594), 10 degrees over the slope, diagonal to the grid so that bands along either axis would show. Drawn from stored bricks by my own script, one clay colour. Today's rule = the first run's bricks (the ramp is whole there, change 1 touches undersides only). **Looked for: regular straight bands along the grid.** Wear this thin shows less than the made slope's 2.4 m did.
 
 **What I expect [I]:** the ribs on the gorge's sandstone and the bend's shale mostly gone, ripple 0.05 to 0.08 m, most of it the old ground's. Scree as before or worse (77 % of the gorge's dry ground is flat enough for whole scree cells to hold each other). Stripe line: fewer stretches over, still missed. Fringe: better than the second run in gorge and bend; the chute's flecks come back, since wear of 0.12 m fades through the paint's 0.2 m. Close view: fainter than today, some bands along the grid still there. Jumps, chute water, upright water edge: as before.
+
+### The one run, read (01-01)
+**Run once at 21fc229dd, 21 parts, all ended without an error, none rerun, nothing tuned.** (The first start failed before any part began: the script was not executable.) Every part of a site gave the brick hash of the cost reading; cameras and the 12-31 state are those of section 14. All pictures looked at.
+
+**In short: the ribs are gone by eye where they were worst (gorge's sandstone, bend's shale). Both new lines are MISSED, and two lines that were met before are now missed: 8 floating samples in the bend, and a jump at the gorge's named place.** The switch stays off; whether this is good enough is the user's to say.
+
+**Ripple per surface** (section 16's method), m
+
+| Surface | First run | Second run | With the cure | The old ground alone | Line |
+|---|---|---|---|---|---|
+| Gorge, dry-worn (3,824 columns read) | 0.088 | 0.123 | **0.064** | 0.054 | met |
+| Gorge, river-worn (995) | 0.133 | 0.122 | 0.135 | 0.053 | **MISSED** |
+| Gorge, scree (588) | 0.063 | 0.063 | 0.065 | 0.012 | **MISSED** |
+| Bend, river-worn (4,299) | 0.147 | 0.131 | 0.138 | 0.046 | **MISSED** |
+| Chute, dry-worn (541) | 0.065 | none left | 0.064 | 0.061 | met, by nothing |
+| Bend dry, chute river-worn and scree | - | - | too small to read | - | - |
+
+- **The runs don't wear the same columns. On the same ones** (first run to cure; worked out after the result): gorge dry 0.088 to 0.065, gorge river-worn 0.128 to 0.094, scree 0.063 to 0.069, chute 0.065 to 0.066, **bend 0.125 to 0.140**.
+- **Bend: the even part is smoother, the rest worse.** Half of the same columns lie within 0.032 m (0.070 before). But 7 % of all columns read are over 0.25 m off and make 74 % of the squared figure, mostly at metres 10 to 40. What they are was not looked for.
+
+**Fringe**
+
+| | Gorge | Bend | Chute |
+|---|---|---|---|
+| Loose flecks per 10 m, paint by the ground itself: first; second; cure (line: not over the first) | 2.7; 6.8; **3.4 MISSED** | 1.6; 1.6; **3.3 MISSED** | 16.1; 44.2; **16.8 MISSED** |
+| The same with the loss averaged over 2 m, as the pictures are painted | 1.8; 5.5; 1.8 | 1.2; 1.5; 1.4 | 13.9; 20.3; 14.3 |
+| Step at the edge (0.25 m), most; sides over: cure (second run) | 0.44 m; 18 of 910 (0.62; 274 of 1,004): MISSED | 0.40 m; 31 of 721 (0.88; 251 of 483): MISSED | 0.50 m; 3 of 247 (0.75; 12 of 24): MISSED |
+
+**The other lines, cure (second run)**
+
+| | Gorge | Bend | Chute |
+|---|---|---|---|
+| Floating pieces | 0 | **8 (0): MISSED** | 0 |
+| Three roofs of 15 m | **33, 19, 20 m long: met** (35, 17, 19) | - | - |
+| Jumps over 2 m, left; right | 6; 1 (5; 5): MISSED | 0; 0 (0; 21): met | 0; 0: met |
+| Named place | **left 45-60: 2.4 m at metre 58: MISSED** (met) | met | - |
+| Stripes, stretches over, left; right | 7 of 7; 8 of 12 (7 of 7; 10 of 10): MISSED | closed; 9 of 11, middle 0.054 m (11 of 11, 0.084): MISSED | 1 of 1 (nothing to read): MISSED |
+| Upright water edge, line | **6.0 m against 2.0 (3.0): MISSED** | 1.5 against 1.5: met | 21.0 against 20.0 (20.0): MISSED |
+| Underside off the bed's boundary, middle; 95 % (0.10 m) | 0.02; 0.11 m (0.14): MISSED | 0.02; 0.11 m (0.11): MISSED | not read |
+| Time (20 s per km); peak (500 MB) | 10.9; 359 MB: met | 7.2; 265 MB: met | 12.8; 467 MB: met |
+
+- Met at all three as before: closed banks, rock under the water, room for the flow, water on the worn floor, steps between wet neighbours, level never rises, one hardness, same bytes over threads and tilings.
+- **The floating pieces:** 7 of the 8 are in the stored bricks, each one single sample (0.5 m grid, at most 3/16 m of rock), 1.4 to 1.9 m over the water on the right bank: five at metres 43 to 50, two at 134. The eighth lies outside the stored part. In the pictures the place at 43 to 50 is a small tangle of dark holes and spikes where shale meets sandstone (`bend-loose-samples-crop.png`). The first two runs had none.
+
+**The close view: regular bands along the grid on a dry slope about 30 degrees off it?**
+- **Chute, fixed beforehand: can't answer.** Today's rule and the cure look alike: an even quilt of dimples in rows along the grid. **The same ground without any wear, only stored in 1/16 m, shows the same quilt.** Wear of 0.12 m is too thin there. Ripple 0.031 today, 0.034 with the cure, 0.018 stored only.
+- **Gorge, right bank, metre 13, 30 degrees, worn about 0.25 m: added AFTER the result, same recipe, from stored bricks.** Today's rule: three or four broad dark ribs right across. **With the cure I see no straight bands**, only the storage quilt and one broad shadow. The figures do not back the eye: ripple 0.051 today, 0.058 with the cure, and the strongest waves with it are long and nearly along the grid (4.8 and 2.4 m). 133 columns, much edge.
+- **So it stays open.** On the made slope (`cure/slope-ripple.png`, lower right) the bands along the grid are there. No site has a large, deeply worn dry slope at that angle. What the eye does find everywhere in low light is the quilt of the 1/16 m storage.
+
+**What the pictures show** (left the second run, right the cure)
+- **Gorge, both banks: clearly better.** The strong ribs up the sandstone are gone; a fine, faint grain is left. The wide fringe of flecks is now one line with small even teeth; some flecks stay at the sides. Roofs and bench as before.
+- **Still wrong in the gorge:** the roof's lower edge goes down in thin steps; knobs and four upright ridges along the lip (both already in the second run); the broken green line along the water.
+- **Bend, right:** the shale's ribs are gone, the bank is smooth, and the green tongues at the water are gone. The sandstone's upper edge is saw-toothed, with more loose strips and flecks over it. New: the tangle at metres 43 to 50. Left bank untouched.
+- **Chute:** the rows of green flecks are back, in a strip all the way up the slope, as in the first run. The worst fault left. The one-hardness control shows them too. Water as before: a calm lake.
+- The closed 16 m at the gorge's left end still stop the roof abruptly.
+
+**My expectation:** right on the gorge's ribs, the stripe line, the chute's flecks and its water. Wrong on the bend's and the gorge's river-worn figure (0.05 to 0.08 expected, 0.14 read), on the bend's fringe (not better), and on the jumps (the bend's are gone). The floating samples I did not expect at all.
+
+**Not shown:** today's rule with 1 + 2 and without 4; the game's rock detail; any other seed or site; why any of the faults above comes about.
