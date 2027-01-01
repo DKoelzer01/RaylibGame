@@ -1243,6 +1243,19 @@ TEST(ItemDBPartCost, DecorPiecesStayResource) {
     }
 }
 
+TEST(ItemDBPartCost, StoragePartsHaveOwnBlockItems) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    const std::pair<PartType, const char*> rows[] = {
+        { PartType::StorageController, "storage_controller" }, { PartType::StorageDrive, "storage_drive" },
+        { PartType::StorageInterface, "storage_interface" }, { PartType::StorageTerminal, "storage_terminal" } };
+    for (const auto& r : rows) {
+        ASSERT_STREQ(PartCostItem(r.first), r.second) << "each storage part costs its own item (#3815)";
+        ASSERT_NE(db.find(r.second), nullptr) << r.second;
+        EXPECT_EQ(db.find(r.second)->kind, ItemKind::Block) << r.second << " is a placeable block";
+    }
+}
+
 TEST(ItemDBData, RecipeLineWithoutEqualsIsRejected) {
     { std::ofstream f("recipe_no_equals_items.txt"); f << "stone | Stone | resource | 1,2,3 | rock\n"; }
     { std::ofstream f("recipe_no_equals_recipes.txt"); f << "stone 1 = stone 1\nbroken_line_without_equals\n"; }

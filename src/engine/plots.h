@@ -109,6 +109,7 @@ enum class PartType : uint8_t {
     SteamTurbine, Alternator,                                          // (#5966) piped steam into 1024 RPM; that rotation into MV (appended)
     RockTug,   // (#1279) the rock tug machine: tethers and anchors Belt asteroids (rocktug.h)
     AnchorStone,                                                       // (#6727) an anchor stone, placed near a ley node (appended)
+    StorageController, StorageDrive, StorageInterface, StorageTerminal, // (#3815) storage-network parts: data only, not machines yet
     Count
 };
 // (#5678) A mode switch: LvAssembler (0 assemble, 1 disassemble) and Anvil (0 repair, 1 re-forge). The UI and the host
@@ -137,6 +138,7 @@ constexpr S0Water PartS0Water(PartType t) {
         case PartType::Compressor: case PartType::Cutter: case PartType::Lathe: case PartType::Wiremill: case PartType::TripHammer: case PartType::Mixer:
         case PartType::RotarySieve: case PartType::RotaryPump: case PartType::BoreholeRig: case PartType::LvBoreholeRig: case PartType::ManaMixer: case PartType::InfusionCoil:
         case PartType::TransmutationChamberLv: case PartType::TransmutationChamberMv: case PartType::TreeFarm: case PartType::SteamTurbine: case PartType::Alternator: case PartType::RockTug:
+        case PartType::StorageController: case PartType::StorageDrive: case PartType::StorageInterface: case PartType::StorageTerminal: // (#3815) solid boxes
         // the piston's base: one full 0.5 m cell, drawn as that cube (its arm is no cell, so it holds nothing)
         case PartType::Piston:
             return S0Water::Wall;
