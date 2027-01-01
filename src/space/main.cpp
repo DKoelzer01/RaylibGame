@@ -826,7 +826,7 @@ int main(int argc, char** argv)
     double standCamMax = 0.0; float standFwdMax = 0.0f, standUpMax = 0.0f, standTexelSlide = 0.0f; int standFrames = 0, standJitterFrames = 0;
     int benchMineStrokes = 0;     // --test-mine N: dig N strokes at the feet, craft, build (after any walk test)
     bool mineStarted = false, mineStoppedEarly = false;
-    int minePhase = 0, minedStrokes = 0, mineCrafted = 0;
+    int minePhase = 0, minedStrokes = 0, mineCrafted = 0, mineRequested = 0;
     bool benchWaterStats = false; // --water-stats: how much the water shaping raises/cuts the ground (#251)
     float probeWaterLat = 0.0f, probeWaterLon = 0.0f, probeWaterR = 0.0f; // --probe-water LAT LON R (#903): generated water standing above its ground
     bool benchPreloadSpawn = false; double preloadT0 = -1.0; // --preload-spawn: time the spawn preload ring (#294)
@@ -3724,11 +3724,15 @@ int main(int argc, char** argv)
                     }
                     benchPaint = false;
                 } else if (WorldIdle() && benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && benchFlySeconds <= 0.0) {
-                    const int editsBefore = GetWorldStats().edits;
+                    const auto countEdits = [&]() { int n = 0; for (auto& obj : world.objects) if (auto* p = dynamic_cast<Planetoid*>(obj.get())) if (p->edits) n += (int)p->edits->strokes; return n; };
+                    const int editsBefore = countEdits();
                     const int itemsBefore = inventory.count("stone") + inventory.count("regolith");
                     const bool ok = SaveWorld(world) && LoadWorldSave(world); // restores camera + player from the file
-                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d after)\n", ok ? "ok" : "FAILED",
-                           editsBefore, itemsBefore, inventory.count("stone") + inventory.count("regolith"));
+                    const int editsAfter = countEdits();
+                    const int itemsAfter = inventory.count("stone") + inventory.count("regolith");
+                    const bool pass = ok && editsAfter == editsBefore && itemsAfter == itemsBefore;
+                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d edits, %d after) -> %s\n", ok ? "ok" : "FAILED",
+                           editsBefore, itemsBefore, editsAfter, itemsAfter, pass ? "PASS" : "FAIL");
                     benchSaveLoad = false;
                 } else if (benchSuffocate && benchWalkSeconds <= 0.0 && benchFlySeconds <= 0.0 && benchMineStrokes == 0) {
                     // Scripted survival: out of oxygen -> die -> respawn at the start, at rest.
@@ -10854,6 +10858,7 @@ int main(int argc, char** argv)
                     // Scripted mining: look at the ground, dig N strokes through the real tool path,
                     // craft everything possible, then build a few strokes back.
                     if (!mineStarted) {
+                        mineRequested = benchMineStrokes;
                         player.flyMode = false;
                         player.forward = Vector3Normalize(Vector3Add(Vector3Scale(player.up, -0.8f), Vector3Scale(player.forward, 0.6f)));
                         mineStarted = true;
@@ -10881,9 +10886,10 @@ int main(int argc, char** argv)
                         for (int b = 0; b < 3; ++b) built += TerrainTool_Stroke(false) ? 1 : 0;
                         std::string inv;
                         for (const ItemDef& d : itemDB.items()) if (inventory.amount(d.id) > 0.0) inv += " " + d.id + "=" + TextFormat("%.2f", inventory.amount(d.id));
-                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s\n",
+                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s -> %s\n",
                                minedStrokes, mineStoppedEarly ? " (hole left arm's reach)" : "", mineCrafted, built, fillersBefore,
-                               inventory.count("stone") + inventory.count("regolith"), inv.c_str());
+                               inventory.count("stone") + inventory.count("regolith"), inv.c_str(),
+                               (minedStrokes == mineRequested && !mineStoppedEarly) ? "PASS" : "FAIL");
                         benchMineStrokes = 0;
                         minePhase = 3;
                     }
@@ -11100,7 +11106,7 @@ int main(int argc, char** argv)
                         }
                         benchWalkSeconds = 0.0;
                     }
-                } else if ((WorldIdle() && benchReload <= 0 && !benchLoadHold && benchDigStrokes == 0 && !benchPaint && !benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && minePhase != 2 && benchFlySeconds <= 0.0 && !benchSuffocate && benchOrbitSeconds <= 0.0 && !benchRide && !benchPark && !benchGravity && !benchPrecision && !benchMantle && !benchAirJump && !benchMoon && !benchHole && !benchWall && !benchDoorway && !benchLedge && !benchTor && !benchMachines && !benchFall && !benchHover && !benchNetIds && !benchNet && !benchTwoPlayers && !benchFingerprint && !benchInterest && !benchTeleClose && !benchMenus && !benchWater && !benchFlyFollow && !benchHotbar && !benchInventory && !benchMap && !benchViewmodel && !benchQuests && !benchHunger && !benchFarm && !benchAnimals && !benchThreats && !benchAnimalPath && !benchDam && !benchFlowMeter && !benchPartWall && !benchPressure && benchShotTabs == 0 && !benchForest && !benchFlow && !benchPond && !benchBucket && !benchWaterSpeed && benchFluidLoad <= 0.0f && !benchFlowShade && !benchPump && !benchTerrain && !benchWind && !benchCampfire && !benchCaveMouth && !benchTestCaves && !benchMountain && !benchShelter && !benchRoom && !benchFacing && !benchDungeon && !benchDungeonTraps && !benchSaveSplit && !benchPosture && !benchPause && !benchBite && !benchPlacement && !benchShotDig && !benchShadow && !benchParticles && !benchBiomes && !benchOil && !benchSpring && !benchShotAnimals && !benchShotAvatar && !benchShotMachines && benchShotBiomes < 0 && !benchFarForest && !benchRecipes && !benchWeather && !benchDecor && !benchMaterials && !benchDamage && !benchCrafting && !benchSuit && !benchTools && !benchRivers && !benchRing && !benchRocket && !benchStation && !benchBlueprint && !benchSmallBody && !benchTrees && !benchChop && benchPersist == 0 && benchBuild == 0 && benchFactory == 0 && !benchCombat && !benchBed && !benchHost && !benchIdleDrift && !benchTeams && !benchClaimOffline && !benchSkills && !benchInventoryFps && !benchJoinedItems && !benchJoin && !benchTimeFollow && benchPlayerCost == 0 && !benchNetAnimals && !benchNetQuests && !benchNetMachines && !benchNetPlants && !benchNetClaims && !benchNetAbuse && !benchNetMove && !benchNetDig && !benchNetBuild && !benchNetSync && !benchShotMpMenu && !benchMpMenu && benchMpBots == 0 && !benchShower && !benchProgression && (benchUnfocus <= 0.0f || unfocusPhase >= 6)) || GetTime() > 600.0) {
+                } else if ((WorldIdle() && benchReload <= 0 && !benchLoadHold && benchDigStrokes == 0 && !benchPaint && !benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && minePhase != 2 && benchFlySeconds <= 0.0 && !benchSuffocate && benchOrbitSeconds <= 0.0 && !benchRide && !benchPark && !benchGravity && !benchPrecision && !benchMantle && !benchAirJump && !benchMoon && !benchHole && !benchWall && !benchDoorway && !benchLedge && !benchTor && !benchMachines && !benchFall && !benchHover && !benchMeteor && !benchTrapping && !benchFill && !benchFishing && !benchStructures && !benchTorch && !benchTime && !benchDatabase && !benchQuestPins && !benchGameMode && !benchNetIds && !benchNet && !benchTwoPlayers && !benchFingerprint && !benchInterest && !benchTeleClose && !benchMenus && !benchWater && !benchFlyFollow && !benchHotbar && !benchInventory && !benchMap && !benchViewmodel && !benchQuests && !benchHunger && !benchFarm && !benchAnimals && !benchThreats && !benchAnimalPath && !benchDam && !benchFlowMeter && !benchPartWall && !benchPressure && benchShotTabs == 0 && !benchForest && !benchFlow && !benchPond && !benchBucket && !benchWaterSpeed && benchFluidLoad <= 0.0f && !benchFlowShade && !benchPump && !benchTerrain && !benchWind && !benchCampfire && !benchCaveMouth && !benchTestCaves && !benchMountain && !benchShelter && !benchRoom && !benchFacing && !benchDungeon && !benchDungeonTraps && !benchSaveSplit && !benchPosture && !benchPause && !benchBite && !benchPlacement && !benchShotDig && !benchShadow && !benchParticles && !benchBiomes && !benchOil && !benchSpring && !benchShotAnimals && !benchShotAvatar && !benchShotMachines && benchShotBiomes < 0 && !benchFarForest && !benchRecipes && !benchWeather && !benchDecor && !benchMaterials && !benchDamage && !benchCrafting && !benchSuit && !benchTools && !benchRivers && !benchRing && !benchRocket && !benchStation && !benchBlueprint && !benchSmallBody && !benchTrees && !benchChop && benchPersist == 0 && benchBuild == 0 && benchFactory == 0 && !benchCombat && !benchBed && !benchHost && !benchIdleDrift && !benchTeams && !benchClaimOffline && !benchSkills && !benchInventoryFps && !benchJoinedItems && !benchJoin && !benchTimeFollow && benchPlayerCost == 0 && !benchNetAnimals && !benchNetQuests && !benchNetMachines && !benchNetPlants && !benchNetClaims && !benchNetAbuse && !benchNetMove && !benchNetDig && !benchNetBuild && !benchNetSync && !benchShotMpMenu && !benchMpMenu && benchMpBots == 0 && !benchShower && !benchProgression && (benchUnfocus <= 0.0f || unfocusPhase >= 6)) || GetTime() > 600.0) {
                     benchStart = GetTime();
                     if (WorldIdle()) printf("bench: world idle at %.2f s\n", GetTime());
                     if (GetTime() > 600.0 && !WorldIdle()) printf("bench: world never idle after 600 s -> FAIL\n");
@@ -14941,13 +14947,14 @@ int main(int argc, char** argv)
         // --test-fill (#228): standing at the start looking at the ground 3 m ahead, an exact sphere of dirt.
         if (benchFill && gameState == 1 && !loading && WorldIdle()) {
             static int ff = 0;
+            static bool fillOk = false, fillOffOk = false;
             Planetoid* p = dynamic_cast<Planetoid*>(world.objects[0].get());
             ++ff;
             if (ff == 5) { player.flyMode = false; player.spawnOn(world, *p, StartSpawnDir(*p)); }
             if (ff >= 8 && ff < 30) player.forward = Vector3Normalize(Vector3Subtract(Vector3Scale(Vector3Normalize(Vector3Subtract(player.forward, Vector3Scale(player.up, Vector3DotProduct(player.forward, player.up)))), 0.8f), Vector3Scale(player.up, 0.5f)));
-            if (ff == 30) TerrainTool_TestFill();
-            if (ff == 50) TerrainTool_TestFillOffHand(); // (#836)
-            if (ff == 70) { TakeScreenshot("bench_fill.png"); printf("bench: fill: bench_fill.png\n"); benchFill = false; }
+            if (ff == 30) fillOk = TerrainTool_TestFill();
+            if (ff == 50) fillOffOk = TerrainTool_TestFillOffHand(); // (#836)
+            if (ff == 70) { TakeScreenshot("bench_fill.png"); printf("bench: fill: sphere %d, off-hand %d (bench_fill.png) -> %s\n", (int)fillOk, (int)fillOffOk, (fillOk && fillOffOk) ? "PASS" : "FAIL"); benchFill = false; }
         }
         // --test-lamps (#139): at the dawn start (dark), 100 lamp cubes on a 2 m grid round the player light the ground.
         if (benchLamps && gameState == 1 && !loading && WorldIdle()) {
