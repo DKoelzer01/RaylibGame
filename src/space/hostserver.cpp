@@ -79,6 +79,7 @@
 #include "forbiddenmagic.h"
 #include "burden.h"
 #include "magic.h"
+#include "leygrid.h"
 #include "manafield.h"
 #include "potions.h"
 #include "shrine.h"    // (#5327) a joined player's night cure
@@ -1872,6 +1873,36 @@ namespace {
     }
     static void MagicMarkSent(Remote& rm) { rm.magicSeen = rm.magic; rm.potionsSeen = rm.potions; rm.magicSynced = true; }
     int magicStatesSent = 0; // (#2400 tests)
+    // (#3808) The body-local centres of a plot's placed AnchorStone parts; other part types never anchor the grid.
+    static std::vector<Vector3> LeyGrid_StoneLocals(const Plot& plot) {
+        std::vector<Vector3> locals;
+        for (const Part& part : plot.parts) {
+            if (part.type != PartType::AnchorStone) continue;
+            const Int3 o = part.origin;
+            locals.push_back(plot.toBody({ (o.x + 0.5f) * kCellSize, (o.y + 0.5f) * kCellSize, (o.z + 0.5f) * kCellSize }));
+        }
+        return locals;
+    }
+    // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
+    // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
+    std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    void SendLeyGridChanges(Scene& world) {
+        (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        for (Planetoid* b : Planetoid::All()) {
+            if (!b->plots) continue;
+            std::vector<Vector3> locals;
+            for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
+            const ManaField* f = Magic_FieldFor(*b);
+            if (!f) continue; // no field: no rebuild, no send
+            if (leyGridSeen[b->id] == locals) continue; // unchanged since the last scan
+            leyGridSeen[b->id] = locals;
+            const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+            bool anyJoined = false;
+            for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
+            if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+        }
+    }
+
     // (#2400) Each player's magic state, to that player, when it changed other than by drift: at most every second (the join at once).
     void SendMagic() {
         for (const auto& [conn, p] : peers) {
@@ -3903,6 +3934,7 @@ namespace {
             }
             if (job.cur >= job.order.size()) {
                 SendMsg(it->first, MsgSyncDone{ job.snapshot, (uint32_t)job.wanted, job.sent });
+                SendLeyGridChanges(world); // (#3808) after sync: the joiner's stored grid cannot be wiped by the load
                 HostLog("join sync %u done: %d of %zu entries wanted, %.2f MB in %.2f s", job.snapshot, job.wanted, job.items.size(), job.sent / 1048576.0, GetTime() - job.started);
                 if (getenv("RAYLIBGAME_SYNC_FINGERPRINT")) // (tests: a client's after its sync must equal this; costs an encode of every region)
                     HostLog("terrain fingerprint %016llx", (unsigned long long)NetSync_TerrainFingerprint(world));
@@ -4961,6 +4993,7 @@ void Host_Update(Scene& world) {
     SendArmourWear();     // (#5914) and their worn armour, when a hit wore it
     SendCastResults();    // (#2597) what became of their casts (before the magic state: a cast sends it at once)
     SendMagic();          // (#2400) and their magic state, when it changed
+    SendLeyGridChanges(world); // (#3808) and the ley grid, rebuilt from placed AnchorStones when they changed
     SendChangedTomePages(); // (#2592) and their team's tome pages, when they changed
     SendTreePlantResync(); // (#4325) whole set, clear=true, to joined clients
     SendTreePlantChanges(); // (#4325) and the trees planted or removed since the last tick
@@ -5379,6 +5412,20 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
+    Plot p;
+    p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::Chest, { 4, 0, 4 }, 0, 0 });
+    p.parts.push_back(Part{ PartType::AnchorStone, { 0, 0, 0 }, 0, 0 });
+    const std::vector<Vector3> locals = LeyGrid_StoneLocals(p);
+    ASSERT_EQ(locals.size(), 2u);
+    EXPECT_EQ(locals[0].x, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).x);
+    EXPECT_EQ(locals[0].y, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).y);
+    EXPECT_EQ(locals[0].z, p.toBody({ 2.5f * kCellSize, 0.5f * kCellSize, 3.5f * kCellSize }).z);
+    EXPECT_EQ(locals[1].x, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).x);
+    EXPECT_EQ(locals[1].y, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).y);
+    EXPECT_EQ(locals[1].z, p.toBody({ 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }).z);
+}
 TEST(HostServer, StoppingClearsTheInterestCentres) {
     gInterestCentres = { InterestCentre{ 1, { 1.0f, 2.0f, 3.0f }, 7 } };
     Host_Stop();
