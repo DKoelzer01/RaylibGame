@@ -983,6 +983,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
+    printf("PROBE build: before roughness/profile %.0f ms\n", MsSince(start));
     if (open) c2.river = Roughness(col);
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
@@ -1060,7 +1061,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 b.trueUm[q] != std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
             b.sea.push_back((int32_t)q);
         }
+    printf("PROBE build: before settle %.0f ms\n", MsSince(start));
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    printf("PROBE build: after settle %.0f ms (sea columns %zu, sources %zu)\n", MsSince(start), b.sea.size(), b.srcs.size());
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -1076,6 +1079,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
+    printf("PROBE build: total %.0f ms\n", b.ms);
     return b;
 }
 
@@ -1461,9 +1465,30 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     }
     flat.setJobs(js);
     w.setJobs(js);
+    swe::StepProf prof;
+    flat.setProf(&prof);
+    double msPush = 0, msStep = 0, msSink = 0, ms3D = 0, msOpen = 0;
+    int n3D = 0, n2D = 0;
+    auto nowP = [] { return std::chrono::steady_clock::now(); };
+    auto since = [](std::chrono::steady_clock::time_point t) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); };
+    std::vector<std::pair<int, std::vector<int32_t>>> snaps;
+    auto snap = [&](int tick) {
+        std::vector<int32_t> d(col.size(), 0);
+        for (size_t q = 0; q < col.size(); ++q) d[q] = flat.depthUm((int)(q % W), (int)(q / W));
+        snaps.push_back({ tick, std::move(d) });
+    };
+    const auto tSettle = nowP();
     std::vector<size_t> river;
     for (size_t q = 0; q < col.size(); ++q)
         if (col[q].flow != Flow::None && !b.wall[q]) river.push_back(q);
+    snap(0);
+    auto stats = [&](const char* when) {
+        size_t wet = 0, deepN = 0; int64_t vol = 0; int maxd = 0;
+        for (size_t q = 0; q < col.size(); ++q) { const int d = flat.depthUm((int)(q % W), (int)(q / W)); wet += d > 0; deepN += d > 2000000; vol += d; maxd = std::max(maxd, d); }
+        printf("PROBE %s: river cols %zu, sea-sink cols %zu, wet cols %zu (over 2 m: %zu), water %.0f m3, deepest %.2f m, wave speed max %.2f m/s, tiles processed %d of %d (awake %d)\n",
+               when, river.size(), b.sea.size(), wet, deepN, vol * 1e-6, maxd * 1e-6, flat.maxWaveSpeedUmS() * 1e-6, flat.processedTiles(), flat.tileCount(), flat.awakeTiles());
+    };
+    stats("start");
     auto take = [&] { // the 2D run's water into the window
         for (size_t q = 0; q < col.size(); ++q) {
             if (b.wall[q]) continue;
@@ -1500,19 +1525,35 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         for (int t = in3D ? 1 : kStripTicks; t <= kSettleBlock; t += in3D ? 1 : kStripTicks) {
             if (stop && stop->load(std::memory_order_relaxed)) { b.stopped = true; return; }
             if (in3D) {
+                const auto a = nowP();
                 PushSources(w.g, b.srcs, 1);
                 w.tick();
                 sinkSea(true);
+                ms3D += since(a);
+                ++n3D;
             } else {
+                auto a = nowP();
                 PushSources(flat, b.srcs, kStripTicks);
+                msPush += since(a);
+                a = nowP();
                 flat.step(25000 * kStripTicks);
+                msStep += since(a);
+                a = nowP();
                 for (int k = 0; k < kStripTicks; ++k) sinkSea(false);
+                msSink += since(a);
+                n2D += kStripTicks;
+                if (n2D % 400 == 0) {
+                    snap(n2D);
+                    printf("PROBE 2D tick %d: %.0f ms in step so far, substeps %lld, tile-substeps %lld, wave speed max %.2f m/s, box %d\n", n2D, msStep,
+                           (long long)prof.substeps, (long long)prof.tilesProc, flat.maxWaveSpeedUmS() * 1e-6, (int)w.hasBox());
+                }
             }
             if (t % kSettleStep) continue;
             // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
             // steady once, and a window step without a box costs twice the grid's
             if (in3D && t == 2 * kSettleStep && !w.hasBox() && w.mask.promotions() == 0) {
                 plain = true;
+                printf("PROBE 3D probe of %d ticks asked for no box (at 2D tick %d)\n", t, n2D);
                 break;
             }
             for (const size_t q : river) sum += in3D ? w.columnWaterUm((int)(q % W), (int)(q / W)) : flat.depthUm((int)(q % W), (int)(q / W));
@@ -1528,6 +1569,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         b.settleTicks += kSettleBlock;
         (in3D ? b.ticks3D : ticks2D) += kSettleBlock;
         const bool calm = steady.add(sum);
+        printf("PROBE block %s: 2D %d 3D %d, river sum change %.5f%% of sum, calm count %d, calm %d\n", in3D ? "3D" : "2D", ticks2D, b.ticks3D,
+               steady.last > 0 && steady.change >= 0 ? 100.0 * (double)steady.change / (double)steady.last : -1.0, steady.calm, (int)calm);
         const bool spent = budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D);
         if (!calm && !spent) continue;
         if (spent && !calm && !in3D && !plain) { // (#6648) the 2D budget ran out without calm: open the boxes and run a short 3D run-in
@@ -1551,8 +1594,45 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         take();
         if (plain) break;
         in3D = true;
+        const auto a = nowP();
         w.evaluate();
+        msOpen += since(a);
         steady = {};
+    }
+    {
+        const double total = since(tSettle);
+        printf("PROBE settle end: %d ticks counted, 2D %d run, 3D %d run, steady %d late %d plain %d; total %.0f ms; 2D step %.0f, push %.0f, sink %.0f ms; 3D ticks %.0f ms; 3D open %.0f ms\n",
+               b.settleTicks, n2D, n3D, (int)b.steady, (int)b.late, (int)plain, total, msStep, msPush, msSink, ms3D, msOpen);
+        printf("PROBE 2D: %.2f ms a tick; substeps %lld (%.2f a step of 2 ticks), tile-substeps %lld, %.2f us a tile-substep; pass wall ms vel %.0f mom %.0f out %.0f transfer %.0f cols %.0f, cfl %.0f, ledger %.0f, build %.0f\n",
+               n2D ? msStep / n2D : 0, (long long)prof.substeps, n2D ? 2.0 * prof.substeps / n2D : 0, (long long)prof.tilesProc,
+               prof.tilesProc ? 1000.0 * msStep / prof.tilesProc : 0, prof.wallNs[0] * 1e-6, prof.wallNs[1] * 1e-6, prof.wallNs[2] * 1e-6, prof.wallNs[3] * 1e-6,
+               prof.wallNs[4] * 1e-6, prof.cflNs * 1e-6, prof.ledgerNs * 1e-6, prof.buildNs * 1e-6);
+        stats("go-live (2D state)");
+    }
+    if (const char* ex = getenv("S0EXTRA")) { // diag only: run the 2D state on, then how far each snapshot was from there
+        flat.setProf(nullptr);
+        const int more = atoi(ex);
+        for (int t = kStripTicks; t <= more; t += kStripTicks) {
+            PushSources(flat, b.srcs, kStripTicks);
+            flat.step(25000 * kStripTicks);
+            for (int k = 0; k < kStripTicks; ++k) sinkSea(false);
+            if (t % 2400 == 0) snap(n2D + t);
+        }
+        stats("after extra");
+        const auto& end = snaps.back().second;
+        std::vector<char> seaCol(col.size(), 0);
+        for (const int32_t q : b.sea) seaCol[(size_t)q] = 1;
+        for (const auto& [tick, d] : snaps) {
+            int n[2] = {}, o02[2] = {}, o005[2] = {}; int worst[2] = {};
+            for (size_t q = 0; q < col.size(); ++q) {
+                if (b.wall[q] || std::max(d[q], end[q]) <= 50000) continue;
+                const int g = seaCol[q] ? 1 : 0;
+                const int df = std::abs(d[q] - end[q]);
+                ++n[g]; o02[g] += df > 200000; o005[g] += df > 50000; worst[g] = std::max(worst[g], df);
+            }
+            printf("PROBE vs end at tick %d: land+river wet %d, over 0.2 m %d, over 0.05 m %d, worst %.3f m | sea wet %d, over 0.2 %d, over 0.05 %d, worst %.3f\n",
+                   tick, n[0], o02[0], o005[0], worst[0] * 1e-6, n[1], o02[1], o005[1], worst[1] * 1e-6);
+        }
     }
     for (size_t q = 0; q < col.size(); ++q) // no column was visited: it goes live as it is
         if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
