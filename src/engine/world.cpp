@@ -94,18 +94,6 @@ struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey,
 static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_BATCH_HOLD"); return !e || std::string(e) != "0"; }(); return enabled; }
 // 143 ms = worst first-to-last arrival over all edit kinds (block placed), step 0 table in PR #6797; D = max(200 ms, 1.5 x 143 ms) = 215 ms.
 static constexpr double kBatchHoldDelayMs = 215.0; // ms after first arrival; the deadline is also capped at startMs + 2000 ms
-// Staged (held) results, keyed by (body, node): held until the batch releases, then setMesh is called (commit) or discarded.
-struct StagedResult { ChunkMeshData data; uint32_t version = 0; };
-struct StagedKeyHash {
-    size_t operator()(const std::pair<uint64_t, NodeKey>& k) const {
-        uint64_t h = k.first * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)k.second.x * 0xBF58476D1CE4E5B9ull ^
-                     (uint64_t)(uint32_t)k.second.y * 0x94D049BB133111EBull ^ (uint64_t)(uint32_t)k.second.z * 0x2545F4914F6CDD1Dull ^
-                     (uint64_t)(uint32_t)k.second.level * 0x27D4EB2F165667C5ull;
-        return (size_t)(h ^ (h >> 31));
-    }
-};
-static std::unordered_map<std::pair<uint64_t, NodeKey>, StagedResult, StagedKeyHash> gStagedResults;
-static std::pair<uint64_t, NodeKey> StagedKey(uint64_t body, const NodeKey& key) { return { body, key }; }
 static std::vector<EditBatchRec> gEditBatches;
 static std::vector<std::pair<uint64_t, NodeKey>> gDrainedBatchArrivals; // (batch id, node), for tests; the newest kMaxDrained
 static long gEditFrame = 0;
@@ -132,7 +120,7 @@ size_t World_StagedNodeCount(uint64_t body) {
     return n;
 }
 std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals() { return gDrainedBatchArrivals; }
-static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchArrivals.clear(); gStagedResults.clear(); }
+static void ClearEditBatches() { gEditBatches.clear(); gDrainedBatchArrivals.clear(); }
 static EditBatchRec* FindEditBatch(uint64_t body, const NodeKey& key) {
     for (auto& b : gEditBatches) if (b.body == body && b.members.count(key)) return &b;
     return nullptr;
@@ -321,7 +309,7 @@ Planetoid::Planetoid(std::string name, DVec3 wp, Vector3 rotation, float scale, 
     if (auto* pf = dynamic_cast<PlanetoidField*>(small.get())) { pf->oreSeed = seed_; pf->bodyName = name; }
 }
 
-Planetoid::~Planetoid() { EraseEditBatchesIf([this](const EditBatchRec& b) { return b.body == id; }); for (auto it = gStagedResults.begin(); it != gStagedResults.end();) if (it->first.first == id) it = gStagedResults.erase(it); else ++it; planetoidRegistry.erase(id); }
+Planetoid::~Planetoid() { EraseEditBatchesIf([this](const EditBatchRec& b) { return b.body == id; }); planetoidRegistry.erase(id); }
 
 Planetoid::Planetoid(std::string name, DVec3 wp, std::shared_ptr<const EmptyField> empty, float radius_)
     : Object("vehicle", name, wp.toFloat(), { 0, 0, 0 }, WHITE, 1.0f),
@@ -2314,19 +2302,16 @@ static void IntegrateResult(const ChunkMeshData& r) {
 
 // (#6170 step 2) Commit one held member: swap its staged mesh in if it is not older than what is drawn.
 static void CommitStagedMember(Planetoid* p, const NodeKey& key, EditBatchMember& m) {
-    auto it = gStagedResults.find(StagedKey(p->id, key));
-    if (it == gStagedResults.end()) return;
-    if (it->second.version >= m.version) { // member.version vs drawnVersion: skip older (no drawnVersion field; staged version is the held draw)
-        if (auto node = p->nodes.find(key); node != p->nodes.end()) {
-            Chunk* chunk = node->second.get();
-            const bool wasReady = chunk->ready;
-            chunk->setMesh(it->second.data);
-            if (!it->second.data.waterOnly) chunk->builtEditRev = m.stagedEditRev;
-            if (!wasReady && chunk->inRing) if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready;
-            if (!chunk->background) p->lodDirty = true;
-        }
-    }
-    gStagedResults.erase(it);
+    auto node = p->nodes.find(key);
+    if (node == p->nodes.end()) return; // freed node: Chunk dtor already dropStaged()ed
+    Chunk* chunk = node->second.get();
+    if (!chunk->hasStaged) return;
+    if (chunk->stagedVersion < chunk->drawnVersion) { chunk->dropStaged(); return; } // never apply older than drawn
+    const bool wasReady = chunk->ready;
+    chunk->commitStaged();
+    chunk->builtEditRev = m.stagedEditRev;
+    if (!wasReady && chunk->inRing) if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready;
+    if (!chunk->background) p->lodDirty = true;
 }
 // (#6170 step 2) Swap a whole batch together (or, for unstaged arrived members, integrate their pending result).
 static void ReleaseBatch(Planetoid* p, EditBatchRec* batch) {
@@ -2337,17 +2322,19 @@ static void ReleaseBatch(Planetoid* p, EditBatchRec* batch) {
         EditBatchMember& m = batch->members[key];
         if (m.staged) { CommitStagedMember(p, key, m); m.staged = false; }
         else if (m.arrived) {
-            for (size_t i = 0; i < pendingUploads.size(); ++i)
-                if (pendingUploads[i].planetoidId == p->id && pendingUploads[i].key == key && pendingUploads[i].version >= m.version) {
-                    IntegrateResult(pendingUploads[i]);
-                    pendingUploads.erase(pendingUploads.begin() + (std::ptrdiff_t)i);
-                    break;
-                }
+            for (size_t i = 0; i < pendingUploads.size(); ++i) {
+                const ChunkMeshData& r = pendingUploads[i];
+                if (r.planetoidId != p->id || !(r.key == key) || r.version < m.version) continue;
+                auto node = p->nodes.find(key);
+                if (node != p->nodes.end() && r.version < node->second->drawnVersion) continue; // never apply older than drawn
+                IntegrateResult(pendingUploads[i]);
+                pendingUploads.erase(pendingUploads.begin() + (std::ptrdiff_t)i);
+                break;
+            }
         }
     }
     gUploadMaxMs = std::max(gUploadMaxMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); // flush/deadline may exceed budget
     EraseEditBatchesIf([batch](const EditBatchRec& b) { return b.id == batch->id && b.body == batch->body; });
-    for (auto it = gStagedResults.begin(); it != gStagedResults.end();) if (it->first.first == batch->body) it = gStagedResults.erase(it); else ++it;
 }
 static void ReleaseBatches(double nowMs) {
     if (!BatchHoldEnabled()) return;
@@ -2771,17 +2758,18 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         // StageHeld (#6170 step 2): a non-water result of a >=2-member batch whose version matches the
         // newest request is held (staged) instead of swapped, until the batch releases.
         bool staged = false;
-        if (BatchHoldEnabled() && !pendingUploads[idx].waterOnly) {
+        if (BatchHoldEnabled() && !pendingUploads[idx].waterOnly && TerrainArena_Available()) {
             ChunkMeshData& r = pendingUploads[idx];
             if (EditBatchRec* b = FindEditBatch(r.planetoidId, r.key)) {
                 if (b->members.size() >= 2) {
                     if (Planetoid* p = Planetoid::find(r.planetoidId)) {
                         if (auto v = p->requestedVersion.find(r.key); v != p->requestedVersion.end() && v->second == r.version) {
                             if (auto node = p->nodes.find(r.key); node != p->nodes.end()) {
-                            gStagedResults[StagedKey(r.planetoidId, r.key)] = StagedResult{ r, r.version };
-                            EditBatchMember& m = b->members[r.key];
-                            m.staged = true; m.stagedEditRev = r.editRev; // treat as done: no IntegrateResult
-                                staged = true;
+                                if (node->second->stageMesh(r)) { // stageMesh replaces any earlier staged alloc for that node
+                                    EditBatchMember& m = b->members[r.key];
+                                    m.staged = true; m.stagedEditRev = r.editRev; // treat as done: no IntegrateResult
+                                    staged = true;
+                                } // arena full: fall through to IntegrateResult below
                             }
                         }
                     }
@@ -3530,6 +3518,7 @@ void BeginWorldStreaming() { generationStart = GetTime(); buildMsTotal = sampleM
 // world and its bake alive), finished results and the upload backlog (18k stayed pending at the menu after a quit).
 void World_ClearStreamingQueues() {
     ClearEditBatches();
+    for (Planetoid* p : Planetoid::All()) for (auto& n : p->nodes) n.second->dropStaged();
     TerrainGpu_ClearQueued();
     gBaseBlocks.clear();
     { std::lock_guard<std::mutex> lock(resultsMutex); results.clear(); waterResults.clear(); }
