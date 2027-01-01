@@ -99,6 +99,15 @@ void ResearchGate_MarkDepth(int metres); // (dormant) go that deep and return: e
 bool ResearchGate_HasDepthLine(); // any loaded milestone option has kind == "depth"
 std::vector<int> ResearchGate_DepthTargets(); // the distinct depth counts of all loaded depth options, sorted ascending
 bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target); // pure tracker: reached target, then back under kDepthSurfaceM
+// (#3770) One player's depth milestone, in memory only. Step(dead, flying, key, hasDepth, depth, target) clears on
+// death, flight, or a key change (player.spawns: respawn, teleport, placeAt), then tracks depth >= target; returns
+// the peak (floor m) when back under kDepthSurfaceM, else -1. A load that sets position directly is reset by the caller.
+struct DepthTracker {
+    void Reset() { deep = false; peak = 0; } // keeps the key: a death or flight in the same life
+    int Step(bool dead, bool flying, int key, bool hasDepth, float depth, float target);
+private:
+    bool deep = false; int peak = 0; int key = -1;
+};
 // (#1271 L6b-2) A throughput target: over the last `minutes` per-minute buckets of what machines made, the mean at least
 // perMinute and no minute under 80% of it (decided).
 bool ResearchGate_ThroughputMet(const std::vector<float>& perMinuteOldestFirst, int perMinute, int minutes);

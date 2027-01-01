@@ -459,6 +459,15 @@ bool ResearchGate_DepthReturn(bool& wasDeep, float depth, float target) {
     return false;
 }
 
+int DepthTracker::Step(bool dead, bool flying, int key, bool hasDepth, float depth, float target) {
+    if (dead || flying) { Reset(); return -1; }
+    if (key != this->key) { Reset(); this->key = key; return -1; } // respawn, teleport or placeAt: a new life
+    if (!hasDepth) return -1;
+    if (depth >= target) { deep = true; peak = std::max(peak, (int)floorf(depth)); return -1; }
+    if (deep && depth < kDepthSurfaceM) { const int p = peak; Reset(); return p; }
+    return -1;
+}
+
 bool ResearchGate_ThroughputMet(const std::vector<float>& b, int perMinute, int minutes) {
     if (perMinute <= 0 || minutes <= 0 || (int)b.size() < minutes) return false;
     double sum = 0.0;
@@ -1340,5 +1349,30 @@ TEST(ResearchGate, DepthReturnTracker) {
     EXPECT_TRUE(ResearchGate_DepthReturn(wasDeep, 4.0f, 100.0f));
     EXPECT_FALSE(wasDeep);
     EXPECT_FALSE(ResearchGate_DepthReturn(wasDeep, 4.0f, 100.0f));
+}
+
+// (#3770) Dying deep, then respawning at the surface, must not mark the line.
+TEST(ResearchGate, DepthTrackerDeathAtDepth) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(true, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 1, true, 2.0f, 100.0f), -1);
+}
+// (#3770) A key change (teleport/placeAt) deep, then the surface, must not mark the line.
+TEST(ResearchGate, DepthTrackerKeyChangeAtDepth) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 130.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 1, true, 2.0f, 100.0f), -1);
+}
+// (#3770) The same life walking deep and back up returns the peak.
+TEST(ResearchGate, DepthTrackerRoundTrip) {
+    DepthTracker t;
+    EXPECT_EQ(t.Step(false, false, 0, true, 50.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 120.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 60.0f, 100.0f), -1);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), 120);
+    EXPECT_EQ(t.Step(false, false, 0, true, 2.0f, 100.0f), -1);
 }
 #endif
