@@ -234,11 +234,12 @@ class Even(Wall):
         self.gone = sum(begin[z][c] - now[z][c] for z in range(nz) for c in range(n)) / CELL
         d = [[(self.scree[z][c] or now[z][c]) - begin[z][c] for c in range(n)] for z in range(nz)]
         tall = [sum(self.top[z][c] for z in range(nz)) for c in range(n)]
+        was = [sum(begin[z][c] for z in range(nz)) for c in range(n)]  # at an old wall's foot the new tops are level, and today's spreading still reaches there
         high = [sum(now[z][c] for z in range(nz)) + self.mm(0) - CELL // 2 for c in range(n)]
         odd = [any(self.scree[z][c] for z in range(nz)) or any(self.top[z][c] and self.top[z - 1][c] < CELL for z in range(1, nz)) for c in range(n)]  # scree, or a hollow under the top
         self.mix = []  # of CELL: 0 the top written directly, CELL as today
         for c in range(n):
-            most = max(abs(tall[e + 1] - tall[e]) for e in range(max(0, c - 2), min(n - 1, c + 2)))
+            most = max(max(abs(tall[e + 1] - tall[e]), abs(was[e + 1] - was[e])) for e in range(max(0, c - 2), min(n - 1, c + 2)))
             self.mix.append(CELL if any(odd[max(0, c - 1):c + 2]) else max(0, min(CELL, most - CELL)))
         out = []
         for z in range(nz):
@@ -273,12 +274,15 @@ def same(job):  # line 5
     a, b, c = Even(*args), Even(*args), Even(*args)
     f, back = b.new(wall, river), c.new(wall, river, True)
     turned = f == back and b.top == c.top and b.lost == c.lost and b.scree == c.scree
-    old = None
+    old, more = None, ''
     if args[0] == 'cliff':
         g = a.today(wall, river)
         old = g == f
+        if not args[3]:  # the line is the wall's alone. Scree can leave a one-cell step at its top, where the design writes the top directly: the wear must be the same, the samples are counted
+            old = a.lost == b.lost and a.scree == b.scree and [[v * CELL for v in row] for row in a.rock] == b.top
+            more = ', wear only; %d stored samples differ' % sum(p != q for u, v in zip(f, g) for p, q in zip(u, v))
     return '%-44s %s| forwards and backwards %s (worn %.0f cells, scree lying %d)' % (
-        what, '' if old is None else 'as today\'s rule: %s ' % ('same' if old else 'DIFFERENT'), 'same' if turned else 'DIFFERENT', b.gone, sum(map(sum, b.scree)) // CELL), old is not False and turned
+        what, '' if old is None else 'as today\'s rule: %s%s ' % ('same' if old else 'DIFFERENT', more), 'same' if turned else 'DIFFERENT', b.gone, sum(map(sum, b.scree)) // CELL), old is not False and turned
 
 
 def plain(job):  # lines 0 and 1, and the counts
