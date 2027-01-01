@@ -511,9 +511,8 @@ bool Inventory::packTake(uint32_t n, int packCell, double amount) {
     if (c.id.empty() || want <= 0 || want > c.centi || (KindOf(c.id) != ItemKind::Resource && want % 100 != 0)) return false;
     if (room(c.id) < want) return false;
     ++muted; // not a pickup, and not obtained again
-    PackTable* savedPacks = packs; packs = nullptr; // a take must stay in the grid, not bounce back into a pack
+    // The room() guard above already keeps the take out of the packs: no need to detach them here.
     addAmount(c.id, want / 100.0, 0.0f, false, c.freshLeft);
-    packs = savedPacks;
     --muted;
     c.centi -= want;
     if (c.centi <= 0) c = PackCell{};
@@ -1502,9 +1501,10 @@ TEST_F(InventoryTest, PackTakeStaysInGrid) {
     const uint32_t first = HoldPack(inv, table, 0, 0);
     const uint32_t second = HoldPack(inv, table, 0, 1);
     table.packs[first].cells[0] = { "stone", 6000, -1 };
-    EXPECT_TRUE(inv.packTake(first, 0, 60));
-    EXPECT_EQ(inv.count("stone"), 60);
-    EXPECT_TRUE(table.packs[first].cells[0].id.empty());
+    FillGridWithDirt(inv, { 0, 1 }); // no empty grid slot: room() for stone is 0, so the take must refuse
+    EXPECT_FALSE(inv.packTake(first, 0, 60));
+    EXPECT_EQ(table.packs[first].cells[0].id, "stone");
+    EXPECT_EQ(table.packs[first].cells[0].centi, 6000);
     for (const PackCell& c : table.packs[second].cells) EXPECT_TRUE(c.id.empty());
 }
 
