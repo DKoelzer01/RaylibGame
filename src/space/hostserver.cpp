@@ -3128,6 +3128,8 @@ namespace {
             const uint32_t sid = s->id;
             remotes[sid].inventory.onAdded = [sid](const std::string& id, double n) { TeamEvent(sid, "obtained", id, n); };
             remotes[sid].inventory.journal = true; // (#1446) its items with data reach the player through FlushInstanceDeltas
+            // (#5638) Joined players keep inventory.packs unset: packs do not work for them yet (slice 3).
+            SendMsg(conn, MsgChat{ 0, "Pouches and backpacks don't work for joined players yet." });
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book

@@ -4447,6 +4447,33 @@ TEST(PlotFarRelease, ReleasedPlotLeavesTheFarCache) {
     EXPECT_TRUE(after.pos.empty());
 }
 
+TEST(PlotFarRelease, MovedPlotLeavesTheSourceFarCache) {
+    Planetoid body("far-move-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    RenderContext ctx;
+    ctx.renderOrigin = DVec3{ 0.0, 0.0, 0.0 };
+    PlotSet source, dest;
+    Plot* p = source.createAt(1, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 0, 0, 0 }, 0, 0 }), 0);
+    const uint32_t id = p->id;
+    const Int3 tile = FarTileOfD(p->origin);
+    source.farUpdate(body, ctx);
+    ASSERT_NE(source.farCache()->plotState(id), nullptr);
+    Plot* moved = dest.adopt(source.release(p));
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(source.farCache()->plotState(id), nullptr);
+    FarMeshData after;
+    source.farCache()->bakeTile(tile, after);
+    EXPECT_TRUE(after.pos.empty());
+    ASSERT_NE(source.farPending(), nullptr);
+    EXPECT_GT(source.farPending()->count(tile), 0u);
+    dest.farUpdate(body, ctx);
+    ASSERT_NE(dest.farCache()->plotState(moved->id), nullptr);
+    FarMeshData destData;
+    dest.farCache()->bakeTile(tile, destData);
+    EXPECT_FALSE(destData.pos.empty());
+}
+
 TEST(PlotFarRelease, RetireIfUnusedErasesOnlyUnusedTiles) {
     FarTileCache cache;
     const Int3 tile{ 3, 0, -2 };

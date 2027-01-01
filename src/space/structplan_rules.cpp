@@ -182,7 +182,13 @@ std::string StructPlan_RuleWriteV2(const SiteBrief& brief, unsigned seed) {
     if (st) {
         // The style's own form and roof; a line is left out when the style has no such list.
         if (!st->forms.empty()) out += "form " + SpPick(st->forms, rng) + "\n";
-        if (!st->roofs.empty()) out += "roof " + SpPick(st->roofs, rng) + "\n";
+        // A brief roof is honoured only when it names one of the style's roofs; otherwise fall back to a pick.
+        bool briefRoof = false;
+        if (!brief.roof.empty()) {
+            for (const auto& r : st->roofs) if (r.first == brief.roof) { briefRoof = true; break; }
+        }
+        if (briefRoof) out += "roof " + brief.roof + "\n";
+        else if (!st->roofs.empty()) out += "roof " + SpPick(st->roofs, rng) + "\n";
         // Up to 5 features, each kept with a half chance.
         int want = (int)(Unit(rng) * 5.f);
         if (want > (int)st->features.size()) want = (int)st->features.size();
@@ -307,6 +313,38 @@ TEST(StructPlanRules, MoreRoomsInBiggerClasses) {
         EXPECT_EQ(large, tiny + 4) << building << " " << culture << " " << storeys << " " << seed;
       }
     }
+  }
+}
+
+TEST(StructPlanRules, RuleWriteV2HonoursBriefRoof) {
+  const auto countRoofLines = [](const std::string& text) {
+    int n = 0;
+    size_t pos = 0;
+    while ((pos = text.find("roof ", pos)) != std::string::npos) { ++n; pos += 5; }
+    return n;
+  };
+  const auto makeBrief = [](const std::string& roof) {
+    SiteBrief brief;
+    brief.building = "cottage";
+    brief.culture = "medieval";
+    brief.size = "small";
+    brief.storeys = 1;
+    brief.roof = roof;
+    return brief;
+  };
+  {
+    const std::string out = StructPlan_RuleWriteV2(makeBrief("gable"), 3);
+    EXPECT_NE(out.find("roof gable\n"), std::string::npos) << out;
+    EXPECT_EQ(countRoofLines(out), 1) << out;
+  }
+  {
+    const std::string out = StructPlan_RuleWriteV2(makeBrief("dome"), 3);
+    EXPECT_EQ(out.find("roof dome"), std::string::npos) << out;
+    EXPECT_EQ(countRoofLines(out), 1) << out;
+  }
+  {
+    const std::string out = StructPlan_RuleWriteV2(makeBrief(""), 3);
+    EXPECT_EQ(countRoofLines(out), 1) << out;
   }
 }
 
