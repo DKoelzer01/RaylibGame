@@ -326,7 +326,7 @@ std::vector<Pick> Picks(const PlanetField& f, const char* cases) {
         const Lk& l = ls[k];
         const float ga = Ground(f, Vector3Normalize(l.a)), gb = Ground(f, Vector3Normalize(l.b));
         if (ga > 0.0f && l.la > 0.1f && gb < -0.3f && l.lb <= 0.5f) mouths.push_back((int)k);
-        if (ga > 5.0f && l.lb > 5.0f && Len(f, l) > 300.0f && l.la - l.lb < 0.02f * Len(f, l)) inland.push_back((int)k);
+        if (ga > 5.0f && l.lb > 5.0f && Len(f, l) > 10.0f && l.la - l.lb < 0.02f * Len(f, l)) inland.push_back((int)k);
     }
     auto byQ = [&](int a, int b) { return Q(ls[a]) != Q(ls[b]) ? Q(ls[a]) < Q(ls[b]) : a < b; };
     std::sort(mouths.begin(), mouths.end(), byQ);
