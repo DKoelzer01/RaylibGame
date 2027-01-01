@@ -9643,6 +9643,7 @@ TEST(S0Sites, RoofPuddleClosedRoomSurvivesLeaveAndReturn) {
     check(s, "back");
 }
 
+// disabled by #6825: water poured on the roof goes into the room because the open cavity gives the column no lid.
 TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
     using namespace cellar;
     const auto src = std::make_shared<FnSource>([](int i, int j) {
@@ -9651,8 +9652,9 @@ TEST(S0Sites, DISABLED_RoofPuddleOpenEntranceSurvivesLeaveAndReturn) {
     Site s(Cfg(), src);
     s.update(32, 32);
     s.setColumns(swe::RockOf::Ground, Room());
-    s.setColumns(swe::RockOf::Ground, { { 27, 29, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } }, { 26, 29, { { 0, 4 * kM } } } });
+    s.setColumns(swe::RockOf::Ground, { { 27, 29, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } }, { 26, 29, { { 0, 4 * kM } } } });
     for (int t = 0; t < 20; ++t) s.tick();
+    for (const auto& [i, j] : kRoom) ASSERT_EQ(s.window()->bedUm(i - s.originX(), j - s.originY()), 10 * kM);
     for (const auto& [i, j] : kRoom) ASSERT_EQ(s.pourHeightUm(i, j, 102 * kM / 10, 500000), 500000);
     for (int t = 0; t < 20; ++t) s.tick();
     for (const auto& [i, j] : kRoom) ASSERT_EQ(s.waterUm(i, j), 500000);
