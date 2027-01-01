@@ -130,6 +130,11 @@ struct Snapshot {
     std::vector<Drop> drop;     // by j, then i, then face
     std::vector<Drop> trickle;  // (#6033) the lips under drop's flow limit, never one of drop's; same order and fields
     const Column& at(int i, int j) const { return col[(size_t)j * nx + i]; }
+    // (#6647) A body's band [zLo, zHi] in a box column: the mean of the supported cells whose water it overlaps,
+    // weighted by the overlap length alone (the overlap already ends at the water's surface in the cell, so the fill
+    // is not counted again), so the mean moves with the band, not in cell steps. False without a box, without cells
+    // in the snapshot, or without supported water in the band: the column mean stands.
+    bool BodyBandVelocity(int i, int j, float zLo, float zHi, float& vx, float& vy) const;
     const CutColumn* cutAt(int i, int j) const { // null: a whole column
         const auto it = std::lower_bound(cut.begin(), cut.end(), std::pair<int, int>{ j, i },
                                          [](const CutColumn& c, const std::pair<int, int>& at) { return c.j != at.first ? c.j < at.first : c.i < at.second; });

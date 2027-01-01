@@ -8,7 +8,7 @@ sources: [.claude/hooks/stop-guard.ps1, .claude/hooks/stop-guard-classify.ps1:Te
 paths: [.claude/hooks/stop-guard.ps1, .claude/hooks/stop-guard-classify.ps1, .claude/hooks/stop-guard-queue.ps1, docs/queues/areas.txt]
 confidence: code-verified
 supersedes: []
-verified: 2026-12-04 b86e3ffe Tools and CI
+verified: 2026-12-28 701cb44bc coordinator-24
 status: reviewed
 ---
 `.claude/hooks/stop-guard.ps1` is the Stop hook. It applies only to topic sessions: a folder under

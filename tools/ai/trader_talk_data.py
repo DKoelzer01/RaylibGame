@@ -146,40 +146,55 @@ def plan_rows(n, seed, sells, buys, prices=None, kinds=None, per_kind=None):
     worse_made = 0
     balanced = {}  # per_kind accept/refuse: occurrence index per kind, target side alternates
     out = []
-    for i, kind in enumerate(kinds):
+    i = 0
+    v = 0
+    while i < len(kinds):
+        length = min(len(kinds) - i, rng.choices([1, 2, 3, 4], [0.65, 0.22, 0.09, 0.04])[0])  # later turns about a third
         tier = rng.choices([t for t, _ in TIERS], [w for _, w in TIERS])[0]
-        row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES)}
-        if default_mode and kind == "offer" and worse_made < worse_quota:
-            kind = "worse"
-            worse_made += 1
-            row["kind"] = kind
-        if kind in TRADE:
-            if per_kind is not None and kind in ("accept", "refuse"):
-                idx = balanced.get(kind, 0)
-                balanced[kind] = idx + 1
-                side = "sell" if idx % 2 == 0 else "buy"
-                if kind == "accept":
-                    good = rng.choice(list(sells) if side == "sell" else list(buys))
-                else:  # refuse asks the wrong way round: good from the opposite pool, side is the target
-                    good = rng.choice(list(buys) if side == "sell" else list(sells))
-            elif kind == "worse" and worse_made == 1:
-                good = rng.choice(list(sells))
-                side = "sell"
-            elif kind == "worse" and worse_made == 2:
-                good = rng.choice(list(buys))
-                side = "buy"
+        place = rng.choice(["the market", "in the flower meadow (meadow)"])
+        time = f"day {rng.randint(1, 120)}, {rng.choice(['morning', 'noon', 'afternoon', 'evening', 'night'])}"
+        for turn in range(length):
+            kind = kinds[i]
+            row = {"id": "t%05d" % i, "kind": kind, "sub": "", "style": rng.choice(STYLES),
+                   "visit": f"v{v}", "turn": turn}
+            if default_mode and kind == "offer" and worse_made < worse_quota:
+                kind = "worse"
+                worse_made += 1
+                row["kind"] = kind
+            if kind in TRADE:
+                if per_kind is not None and kind in ("accept", "refuse"):
+                    idx = balanced.get(kind, 0)
+                    balanced[kind] = idx + 1
+                    side = "sell" if idx % 2 == 0 else "buy"
+                    if kind == "accept":
+                        good = rng.choice(list(sells) if side == "sell" else list(buys))
+                    else:  # refuse asks the wrong way round: good from the opposite pool, side is the target
+                        good = rng.choice(list(buys) if side == "sell" else list(sells))
+                elif kind == "worse" and worse_made == 1:
+                    good = rng.choice(list(sells))
+                    side = "sell"
+                elif kind == "worse" and worse_made == 2:
+                    good = rng.choice(list(buys))
+                    side = "buy"
+                else:
+                    good = rng.choice(list(sells) + list(buys))
+                    side = "sell" if good in sells else "buy"
+                    if kind == "refuse":
+                        side = "buy" if side == "sell" else "sell"
+                top = (sells if good in sells else buys)[good][1]
+                count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
+                row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
             else:
-                good = rng.choice(list(sells) + list(buys))
-                side = "sell" if good in sells else "buy"
-                if kind == "refuse":
-                    side = "buy" if side == "sell" else "sell"
-            top = (sells if good in sells else buys)[good][1]
-            count = min(top, rng.choice([1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 12]))
-            row["ctx"] = context("offer" if kind == "worse" else kind, good, count, side, tier, sells, buys, prices)
-        else:
-            row["sub"] = rng.choice(SUBS[kind])
-            row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
-        out.append(row)
+                row["sub"] = rng.choice(SUBS[kind])
+                row["ctx"] = context("talk", "", 0, "", tier, sells, buys, prices)
+            if kind == "question":
+                rng.random()  # keep the draw, so later rows keep their draws
+                if row["sub"] == "asks about this place":
+                    row["world"] = True  # only this sub is compatible with the world line
+            row["ctx"].update(place=place, time=time)
+            out.append(row)
+            i += 1
+        v += 1
     return out
 
 
@@ -246,7 +261,7 @@ def obj(**props):
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
-def line_messages(p, retry_note=""):
+def line_messages(p, retry_note="", earlier=None, refer_back=False):
     c = p["ctx"]
     rule = ""
     if p["kind"] in TRADE:
@@ -310,10 +325,17 @@ def line_messages(p, retry_note=""):
                              "State it as a statement, no question mark, do not settle it.")
     else:
         what = f"The customer {p['sub']}. No trade is proposed."
+    if p.get("world"):
+        what += " Ask about the world: the Firstfolk, the ring and the moon, the villages, or where we are."
     if rule:
         what += " " + rule
     if retry_note:
         what += " " + retry_note
+    if earlier:
+        what += " Earlier in this visit the customer said: " + " ".join(f'"{line}"' for line in earlier) + "."
+    if refer_back:
+        what += (" Refer back to an earlier line (for example 'same again' or 'you said forty'), "
+                 "keeping the decided result above exactly.")
     return [{"role": "system", "content": "You write the one line a customer says aloud to a trader at a stall in a small "
              "fantasy world (towns, caravans, bandits, copper and silver coin). Only the line, under 100 characters, "
              "plain ASCII. Make it sound like a real person typing."},
@@ -362,9 +384,25 @@ def cmd_lines(a):
 
     rejected_path = os.path.join(a.run, "rejected.jsonl")
 
+    plan = {p["id"]: p for p in jsonl(os.path.join(a.run, "plan.jsonl"))}
+    written = {r["id"]: r for r in done}  # lines already written, plus lines written this run below
+
+    def earlier_for(p):
+        visit = plan.get(p["id"], {}).get("visit")
+        if visit is None:
+            return []
+        rows = sorted((r for r in written.values() if plan.get(r["id"], {}).get("visit") == visit
+                       and plan.get(r["id"], {}).get("turn", 0) < p.get("turn", 0)),
+                      key=lambda r: plan[r["id"]].get("turn", 0))
+        return [r["player"] for r in rows]
+
     def one(p, lock, seed_offset=0, retry_note=""):
+        m = re.search(r"(\d+)$", str(p["id"]))
+        refer_back = p.get("turn", 0) >= 1 and m is not None and int(m.group(1)) % 2 == 0
+        earlier = earlier_for(p)
         for attempt in range(ATTEMPTS):
-            out = teacher.ask("lines:" + p["id"], line_messages(p, retry_note), obj(line={"type": "string", "maxLength": 120}),
+            out = teacher.ask("lines:" + p["id"], line_messages(p, retry_note, earlier=earlier, refer_back=refer_back),
+                              obj(line={"type": "string", "maxLength": 120}),
                               1.0, a.seed_base + seed_offset + attempt)
             if out is None:
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
@@ -379,11 +417,24 @@ def cmd_lines(a):
                 append(rejected_path, {"stage": "line", "id": p["id"], "cat": p["kind"], "attempt": attempt,
                                        "player": line, "ctx": p["ctx"], "reason": fault}, lock)
                 continue
-            append(path, {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}, lock)
+            with lock:
+                written[p["id"]] = {"id": p["id"], "player": line, "ctx": p["ctx"]}
+            row = {"id": p["id"], "cat": p["kind"], "schema": "trader_talk", "player": line, "ctx": p["ctx"]}
+            if "visit" in p:
+                row["visit"] = p["visit"]
+                row["turn"] = p.get("turn", 0)
+            if p.get("world"):
+                row["world"] = True  # only the flag carries over; the line is still a plain player line
+            append(path, row, lock)
             return
 
-    plan = {p["id"]: p for p in jsonl(os.path.join(a.run, "plan.jsonl"))}
-    teacher.each([p for p in plan.values() if p["id"] not in have], one)
+    groups = collections.OrderedDict()  # visit -> rows in plan order; visit-less rows are singletons
+    for p in plan.values():
+        if p["id"] not in have:
+            groups.setdefault(p.get("visit", p["id"]), []).append(p)
+    # One visit's turns one after another (later turns need the earlier lines);
+    # different visits may still run in parallel.
+    teacher.each(list(groups.values()), lambda group, lock: [one(p, lock) for p in group])
     if getattr(a, "tests", None) or getattr(a, "branch", None):
         for round in range(3):  # at most 3 decide rounds; re-ask only after rounds 1-2
             cases = jsonl(path)
@@ -419,7 +470,7 @@ def cmd_lines(a):
     print(f"cases: {len(jsonl(path))}")
 
 
-def reply_messages(row, rejected=None, reason=""):
+def reply_messages(row, rejected=None, reason="", case=None):
     decision = judge_decision(row.get("user", "")) or ""
     kind = decision.split("/", 1)[0].split()[0] if decision.split() else ""
     system = ("You write training examples for a small game model that voices a trader. You are "
@@ -435,12 +486,28 @@ def reply_messages(row, rejected=None, reason=""):
               "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
               "repeat the customer's words. Nothing from outside this world. Vary how you open.")
     system += " Never use the words coin, copper, silver, gold, each, per, and no number words."
+    system += (" First take up something the customer really said - their reason, joke, or the weather or time they "
+               "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+               "from the prompt.")
+    if kind == "counter":
+        if case is not None:
+            is_sell = case.get("ctx", {}).get("side") == "sell"
+        else:
+            is_sell = decision.replace("/", " ").split()[-1:] == ["sell"]
+        if is_sell:
+            system += " On a counter, the customer's offer is too low: say so, without coin or number words."
+        else:
+            system += " On a counter, the customer's asking is too high: say so, without coin or number words."
     if kind == "offer":
         system += (" Never use: take it, take them, take those, for you, here is, here are, yours, deal, agreed, done. "
                    "Do not say that you take or will take the goods. End with a question. When you sell, ask 'Do you want ...?' "
                    "or 'Would you like ...?'. When you buy, ask 'Will you hand them over?'.")
     elif kind in ("counter", "refuse"):
         system += " Do not say take, deal, yes or agreed."
+    if isinstance(case, dict) and case.get("world"):
+        system += (" For a world question, say ONE true thing from the PROMPT, system part in the trader's own words, tied to "
+                   "the trader's life, say it does not know what "
+                   "the prompt does not cover, and do not copy a prompt sentence.")
     user = "PROMPT, system part:\n" + row["system"] + "\n\nPROMPT, user part:\n" + row["user"]
     if rejected is not None:
         user += f' Your last reply {" ".join(rejected["say"])} was rejected: {reason}. Write a different one.'
@@ -454,6 +521,129 @@ REPLY_SCHEMA = obj(mood={"type": "string", "enum": list(tg.MOODS)},
 
 def game_ok(row):
     return bool(row) and row.get("grammar_ok") is True and row.get("why") == "" and row.get("tokens", MAX_TOKENS + 1) <= MAX_TOKENS
+
+
+def apply_history(cases, prompts, checked, replies=None, judged=None):
+    """Fill history from the same visit only; pure, inputs unmutated. Returns (new_cases, changed_ids).
+
+    An earlier turn counts only if its reply passes the same checks as passed(): the game check plus,
+    when replies are given, no faults, offer_price_stated and not reply_bad. When judged is given
+    (latest judge row per id), a reply the judge dropped (ok False) counts as lost too.
+    """
+    new_cases = [dict(c) for c in cases]
+    by_id = {c["id"]: c for c in cases}
+    changed_ids = []
+    for new in new_cases:
+        if new.get("turn", 0) < 1 or "visit" not in new:
+            new.pop("history", None)
+            continue
+        earlier = sorted((c for c in cases if c.get("visit") == new["visit"] and c.get("turn", 0) < new["turn"]),
+                         key=lambda c: c.get("turn", 0))[-3:]
+        if not earlier:
+            if "history" in new:  # history was there, now it is not: downstream entries are stale
+                new.pop("history")
+                changed_ids.append(new["id"])
+            continue
+        history = []
+        eligible = True
+        for e in earlier:
+            prompt = prompts.get(e["id"])
+            chk = checked.get(e["id"])
+            if not prompt or not prompt.get("user") or not game_ok(chk) or not chk.get("shown"):
+                eligible = False
+                break
+            if judged is not None and judged.get(e["id"], {}).get("ok") is False:
+                eligible = False  # the judge dropped this reply: later turns lose their history
+                break
+            if replies is not None:
+                reply = replies.get(e["id"])
+                if not reply or reply.get("faults") or reply_bad(e, reply) or not offer_price_stated(e, chk):
+                    eligible = False
+                    break
+            history.append({"d": prompt["user"], "reply": chk["shown"]})
+        if not eligible:
+            if "history" in new:  # an earlier reply was lost: drop the history and mark changed
+                new.pop("history")
+                changed_ids.append(new["id"])
+            continue
+        if new.get("history") == history:
+            continue
+        new["history"] = history
+        changed_ids.append(new["id"])
+    return new_cases, changed_ids
+
+
+def _history_state(a):
+    """The prompts/replies/checked/judged files as they stand now (re-read each round)."""
+    prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    replies_path = os.path.join(a.run, "replies.jsonl")
+    replies = {r["id"]: r for r in jsonl(replies_path)} if os.path.exists(replies_path) else None
+    if replies is not None:
+        # Pair each latest reply with the checked row for its own attempt (as passed()
+        # does); a newer unchecked attempt must not borrow an older attempt's check.
+        by_attempt = checked_rows(a.run)
+        checked = {i: by_attempt[(i, r["attempt"])] for i, r in replies.items()
+                   if (i, r["attempt"]) in by_attempt}
+    else:
+        checked = {r["id"]: r for r in jsonl(os.path.join(a.run, "checked.jsonl"))}
+    judged = None
+    judge_path = os.path.join(a.run, "judge.jsonl")
+    if os.path.exists(judge_path):
+        judged = {}
+        for r in jsonl(judge_path):  # latest attempt per id, as cmd_judge keeps
+            if r["id"] not in judged or r.get("attempt", 0) >= judged[r["id"]].get("attempt", 0):
+                judged[r["id"]] = r
+    return prompts, replies, checked, judged
+
+
+def cmd_history(a):
+    # A later turn of a visit with an earlier world turn is world-held itself, stamped
+    # before any rejection can remove that earlier case from cases.jsonl.
+    cases = jsonl(os.path.join(a.run, "cases.jsonl"))
+    for c in cases:
+        if "visit" in c and not c.get("world") and any(
+                o.get("visit") == c.get("visit") and o.get("turn", 0) < c.get("turn", 0) and o.get("world")
+                for o in cases):
+            c["world"] = True
+    write_jsonl(os.path.join(a.run, "cases.jsonl"), cases)
+    rounds, total_changed, total_rejects = 0, 0, 0
+    while True:
+        rounds += 1
+        prompts, replies, checked, judged = _history_state(a)
+        cases = jsonl(os.path.join(a.run, "cases.jsonl"))
+        new_cases, changed_ids = apply_history(cases, prompts, checked, replies, judged)
+        write_jsonl(os.path.join(a.run, "cases.jsonl"), new_cases)
+        changed = set(changed_ids)
+        total_changed += len(changed_ids)
+        for fn in ("replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+            path = os.path.join(a.run, fn)
+            if os.path.exists(path):
+                write_jsonl(path, [r for r in jsonl(path) if r.get("id") not in changed])
+        if changed_ids:
+            changed_cases = [c for c in new_cases if c["id"] in changed]
+            built = build(a, changed_cases, a.run, "history")
+            merged = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+            for row in built:
+                merged[row["id"]] = row
+            write_jsonl(os.path.join(a.run, "prompts.jsonl"), list(merged.values()))
+        # Decide again after history: history replay can change the decision (an "ok"/"deal"
+        # after an offer decides as accept), so a row whose label no longer matches must go.
+        # Repeat: a rejected row must not stay in a later turn's history, so later turns
+        # are rebuilt (and cleared downstream) until a round rejects nothing.
+        bad, _ = game_decide(a, new_cases)
+        bad = {k: v for k, v in bad.items() if k in {c["id"] for c in new_cases}}
+        if not bad:
+            break
+        record_decide_rejects(a, new_cases, bad)
+        new_cases = [c for c in new_cases if c["id"] not in bad]
+        write_jsonl(os.path.join(a.run, "cases.jsonl"), new_cases)
+        for fn in ("prompts.jsonl", "replies.jsonl", "check.jsonl", "checked.jsonl", "judge.jsonl"):
+            path = os.path.join(a.run, fn)
+            if os.path.exists(path):
+                write_jsonl(path, [r for r in jsonl(path) if r.get("id") not in bad])
+        total_rejects += len(bad)
+        print(f"decide rejects after history (round {rounds}): {', '.join(sorted(bad))}")
+    print(f"history: {total_changed} changed in {rounds} rounds, {total_rejects} rejects")
 
 
 def latest(run):
@@ -657,9 +847,9 @@ def cmd_replies(a):
                 reason = "it has the wrong form"
             else:
                 reason = ""
-            messages = reply_messages(row, rejected=last, reason=reason)
+            messages = reply_messages(row, rejected=last, reason=reason, case=cases.get(row["id"]))
         else:
-            messages = reply_messages(row)
+            messages = reply_messages(row, case=cases.get(row["id"]))
         out = teacher.ask("replies:" + row["id"], messages, REPLY_SCHEMA, 0.8, a.seed_base + attempt)
         if not out:
             return
@@ -974,12 +1164,14 @@ def judge_decision(user):
     return None
 
 
-def judge_ok(out):
-    """Only an explicit yes keeps a row: a dict with ok exactly True. Unsure, unreadable or missing = drop."""
-    return isinstance(out, dict) and out.get("ok") is True
+def judge_ok(out, world=False):
+    """Both questions must be explicit yeses: ok and takes_up exactly True. Unsure, unreadable or missing = drop."""
+    if not isinstance(out, dict) or out.get("ok") is not True or out.get("takes_up") is not True:
+        return False
+    return out.get("world_ok") is True if world else True
 
 
-def judge_messages(prompt, reply):
+def judge_messages(prompt, reply, case=None):
     decision = judge_decision(prompt["user"])
     talk = (decision or "").startswith("talk")
     extra = ("This is talk, not a trade: the reply must not name a price, an amount for sale, hand goods over "
@@ -987,9 +1179,15 @@ def judge_messages(prompt, reply):
              "(given as a gift). It may name a good in the prompt's stock list, or a good the customer asked for; "
              "you decide whether it claims to have an asked good. Goods outside the game's goods list are for you "
              "to judge. Answer no if the reply does any of those.\n\n" if talk else "")
+    world = isinstance(case, dict) and bool(case.get("world"))
     user = (f"The game's decision for this row is: {decision}.\n\n"
             f"Does the reply match that decision? Answer yes if it does, no if it does not. "
             f"Set ok to true only for yes; unsure or unreadable, set ok to false.\n\n"
+            "Second question: does the reply take up something the player said (their reason, joke, "
+            "the weather or time they mentioned)? Set takes_up to true only if the reply takes up something the player "
+            "really said. Never credit a reply for inventing what the player did not say.\n\n"
+            + ("Third question: is the reply true to the prompt, not invented beyond a personal touch? "
+               "Set world_ok to true only if it is.\n\n" if world else "")
             + extra
             + f"PROMPT:\n{prompt['system']}\n\n{prompt['user']}\n\nREPLY: " + " ".join(reply["say"]))
     return [{"role": "system", "content": JUDGE_SYSTEM}, {"role": "user", "content": user}]
@@ -998,6 +1196,7 @@ def judge_messages(prompt, reply):
 def cmd_judge(a):
     teacher = Teacher(a)
     prompts = {r["id"]: r for r in jsonl(os.path.join(a.run, "prompts.jsonl"))}
+    cases = {r["id"]: r for r in jsonl(os.path.join(a.run, "cases.jsonl"))}
     path = os.path.join(a.run, "judge.jsonl")
     done = {(r["id"], r["attempt"]) for r in jsonl(path)}
 
@@ -1005,19 +1204,37 @@ def cmd_judge(a):
         p = prompts[r["id"]]
         if not judge_decision(p["user"]):
             return  # no stated decision: unsure, drop the row
-        out = teacher.ask("judge:" + r["id"], judge_messages(p, r), obj(ok={"type": "boolean"}), 0.2, a.seed_base)
-        if judge_ok(out):
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": True}, lock)
-        elif out is not None:
-            append(path, {"id": r["id"], "attempt": r["attempt"], "ok": False}, lock)
+        case = cases.get(r["id"])
+        world = isinstance(case, dict) and bool(case.get("world"))
+        out = teacher.ask("judge:" + r["id"], judge_messages(p, r, case=case),
+                          obj(ok={"type": "boolean"}, takes_up={"type": "boolean"}, world_ok={"type": "boolean"}),
+                          0.2, a.seed_base)
+        if out is not None:
+            row = {"id": r["id"], "attempt": r["attempt"], "ok": judge_ok(out, world=world),
+                   "decision_ok": out.get("ok") is True, "takes_up": out.get("takes_up") is True}
+            if world:
+                row["world_ok"] = out.get("world_ok") is True  # only world rows carry this field
+            append(path, row, lock)
 
     teacher.each([r for r in passed(a.run).values() if (r["id"], r["attempt"]) not in done], one)
     rows = jsonl(path)
+    latest = {}
+    for r in rows:  # latest attempt per id only, over all judged rows, not only this run
+        if r["id"] not in latest or r.get("attempt", 0) >= latest[r["id"]].get("attempt", 0):
+            latest[r["id"]] = r
+    latest_rows = list(latest.values())
     print(f"judged: {sum(r.get('ok') is True for r in rows)} ok, {sum(r.get('ok') is False for r in rows)} not ok")
+    decision_rejections = sum(r.get("decision_ok") is False for r in latest_rows)
+    takes_up_rejections = sum(r.get("takes_up") is False for r in latest_rows)
+    print(f"judge rejections: decision={decision_rejections}, takes_up={takes_up_rejections}")
+    dropped = sum(r.get("ok") is False for r in latest_rows)
+    if latest_rows and dropped / len(latest_rows) > getattr(a, "stop_share", 0.5):
+        sys.exit(f"judge stop-share exceeded: {dropped}/{len(latest_rows)} dropped "
+                 f"(decision={decision_rejections}, takes_up={takes_up_rejections})")
 
 
-def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1):
-    """(train, val): judged replies, one speech at most three times, no held-out line, val disjoint from train."""
+def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed=1, with_world=False):
+    """(train, val, world): judged replies, one speech at most three times, no held-out line, val disjoint from train; world rows held out unless with_world."""
     ok = {(r["id"], r["attempt"]) for r in judged if r["ok"]}
     held = index([tg.norm(s) for s in heldout_lines])
     ids = sorted(i for i, r in replies.items() if (i, r["attempt"]) in ok)
@@ -1029,10 +1246,13 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
                     "wind", "winds", "windy", "sun", "sunny", "cloud", "clouds", "cloudy", "frost", "hail", "thunder"}
     wrong_buy = re.compile(r"\b(?:here'?s|here is) (?:the|your) (?:coin|coins|copper|money|payment)\b"
                            r"|\bhand (?:them|it|those) over\b", re.I)
-    dropped_time_weather, dropped_wrong_buy = collections.Counter(), 0
+    dropped_time_weather, dropped_wrong_buy, dropped_no_history = collections.Counter(), 0, 0
     rows, times = [], collections.Counter()
     for i in ids:
         r, c, p = replies[i], cases[i], prompts[i]
+        if c.get("turn", 0) >= 1 and not (p.get("history") or []):
+            dropped_no_history += 1
+            continue  # earlier turns never got accepted replies: no history to carry
         if c["cat"] in talk_kinds:
             prompt_words = set(re.findall(r"[a-z]+", (p["system"] + " " + p["user"]).lower()))
             reply_words = set(re.findall(r"[a-z]+", " ".join(r["say"]).lower()))
@@ -1046,16 +1266,59 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
         if times[said] >= 3 or held.near(tg.norm(c["player"])):
             continue
         times[said] += 1
-        rows.append({"id": i, "system": p["system"], "history": [], "d": p["user"],
+        rows.append({"id": i, "system": p["system"], "history": p.get("history") or [], "d": p["user"],
                      "target": f"{r['mood']}\n{'|'.join(r['say'])}\n",
                      "parsed": {"act": c["ctx"]["action"], "mood": r["mood"], "say": r["say"]},
                      "meta": {"intent": c["cat"], "adversarial": None}})
+    # Held-out near check includes history turns; a hit drops the whole visit (visit-less rows only themselves).
+    drop_visits, drop_ids = set(), set()
+    for e in rows:
+        c = cases[e["id"]]
+        if held.near(tg.player(e["d"])) or any(held.near(tg.player(h["d"])) for h in e["history"]):
+            if "visit" in c:
+                drop_visits.add(c["visit"])
+            else:
+                drop_ids.add(e["id"])
+    rows = [e for e in rows if cases[e["id"]].get("visit") not in drop_visits and e["id"] not in drop_ids]
     print("dropped time/weather: " + " ".join(f"{k}={dropped_time_weather[k]}" for k in talk_kinds))
+    print(f"dropped no history: {dropped_no_history}")
     print(f"dropped wrong-direction buy accept: {dropped_wrong_buy}")
-    cut = int(len(rows) * val_share)
-    train = rows[cut:]
-    said, asked = index([tg.speech(e) for e in train]), index([tg.player(e["d"]) for e in train])
-    val = [e for e in rows[:cut] if not said.near(tg.speech(e)) and not asked.near(tg.player(e["d"]))]
+    def is_world(e):
+        c = cases[e["id"]]
+        if c.get("world"):
+            return True
+        # A row with history is world if any case of its visit with a smaller turn number is world
+        # (history may have lost an earlier turn, so turn numbers, not history length, decide).
+        return "visit" in c and any(other.get("visit") == c.get("visit")
+                                    and other.get("turn", 0) < c.get("turn", 0) and other.get("world")
+                                    for other in cases.values())
+    if with_world:
+        world, rest = [], rows
+    else:  # hold world rows out of train/val so they stay a clean eval set
+        world = [e for e in rows if is_world(e)]
+        rest = [e for e in rows if not is_world(e)]
+        for e in world:
+            e["split"] = "world"
+    groups = collections.OrderedDict()  # visit -> rows; visit-less rows are singleton groups
+    for e in rest:
+        groups.setdefault(cases[e["id"]].get("visit", e["id"]), []).append(e)
+    shuffled = list(groups.values())
+    random.Random(seed).shuffle(shuffled)
+    target = int(len(rest) * val_share)
+    val, taken = [], 0
+    for g in shuffled:
+        if taken >= target:
+            break
+        val.extend(g)
+        taken += len(g)
+    train = [e for e in rest if e not in val]
+    # Val/train separation: any player line or reply speech near a train one drops the whole val visit.
+    train_player, train_reply = index([s for e in train for s in tg.player_lines(e)]), index([s for e in train for s in tg.replies(e)])
+    drop_val_visits = set()
+    for e in val:
+        if any(train_player.near(s) for s in tg.player_lines(e)) or any(train_reply.near(s) for s in tg.replies(e)):
+            drop_val_visits.add(cases[e["id"]].get("visit", e["id"]))
+    val = [e for e in val if cases[e["id"]].get("visit", e["id"]) not in drop_val_visits]
     for split, name in ((train, "train"), (val, "val")):
         for e in split:
             e["split"] = name
@@ -1070,15 +1333,21 @@ def assemble(cases, prompts, replies, judged, heldout_lines, val_share=0.1, seed
         if openings:
             top, top_count = openings.most_common(1)[0]
             print(f'variety {kind}: rows={sum(openings.values())} distinct_openings={len(openings)} top_opening="{top}" top_share={100 * top_count / sum(openings.values()):.1f}%')
-    return train, val
+    return train, val, world
 
 
 def cmd_assemble(a):
     by_id = lambda name: {r["id"]: r for r in jsonl(os.path.join(a.run, name))}
-    train, val = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
-                          jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)])
+    train, val, world = assemble(by_id("cases.jsonl"), by_id("prompts.jsonl"), passed(a.run),
+                          jsonl(os.path.join(a.run, "judge.jsonl")), [r["player"] for f in a.heldout for r in jsonl(f)],
+                          with_world=getattr(a, "with_world", False))
     write_jsonl(os.path.join(a.run, "train.jsonl"), train)
     write_jsonl(os.path.join(a.run, "val.jsonl"), val)
+    if not getattr(a, "with_world", False):
+        write_jsonl(os.path.join(a.run, "world.jsonl"), world)
+        print(f"held: world {len(world)}")
+    elif os.path.exists(os.path.join(a.run, "world.jsonl")):
+        os.remove(os.path.join(a.run, "world.jsonl"))
     named, total = talk_good_share(train + val)
     kept = collections.Counter(e['meta']['intent'] for e in train + val)
     print(f"train {len(train)}, val {len(val)}; kinds {dict(kept)}")
@@ -1097,6 +1366,7 @@ def card(run):
             print(f"card: missing required file {name}", file=sys.stderr)
             sys.exit(1)
     train, val = jsonl(path("train.jsonl")), jsonl(path("val.jsonl"))
+    world = jsonl(path("world.jsonl")) if os.path.exists(path("world.jsonl")) else []
     prompts = jsonl(path("prompts.jsonl"))
     prompt_ids = {r["id"] for r in prompts}
     for row in train + val:
@@ -1126,20 +1396,22 @@ def card(run):
                     teacher_models.append(model)
     planned = collections.Counter(r["kind"] for r in plan)
     kept = collections.Counter(r.get("meta", {}).get("intent") for r in train + val)
+    held_world = collections.Counter(r.get("meta", {}).get("intent") for r in world)
     result = {
         "run": os.path.basename(os.path.abspath(run)),
         "teacher_models": teacher_models,
         "train": len(train),
         "val": len(val),
+        "world": len(world),
         "train_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in train)),
         "val_by_intent": dict(collections.Counter(r.get("meta", {}).get("intent") for r in val)),
-        "planned_vs_kept": {k: {"planned": planned[k], "kept": kept[k]} for k in sorted(set(planned) | set(kept))},
+        "planned_vs_kept": {k: {"planned": planned[k], "kept": kept[k], "held_world": held_world[k]} for k in sorted(set(planned) | set(kept))},
         "reply_attempts": attempts,
         "reply_rejected": rejected,
         "reply_reject_rate": rejected / attempts if attempts else 0.0,
         "provenance": {"generated_by": "tools/ai/trader_talk_data.py card",
                        "files": {"plan": len(plan), "prompts": len(prompts), "replies": attempts,
-                                 "checked": len(checked), "judge": len(judge), "train": len(train), "val": len(val)}},
+                                 "checked": len(checked), "judge": len(judge), "train": len(train), "val": len(val), "world": len(world)}},
     }
     with open(path("card.json"), "w", encoding="utf-8") as f:
         f.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
@@ -1192,7 +1464,7 @@ def cmd_heldout(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check", "card"):
+    for name in ("plan", "lines", "replies", "judge", "assemble", "game", "rerender", "prompt-check", "card", "history"):
         p = sub.add_parser(name)
         p.add_argument("run")
         if name == "plan":
@@ -1221,6 +1493,8 @@ def main(argv=None):
             p.add_argument("--seed-base", type=int, default=3087)
         if name in ("lines", "assemble"):
             p.add_argument("--heldout", action="append", help="more eval cases whose player lines training must not come near")
+        if name == "assemble":
+            p.add_argument("--with-world", action="store_true")
         if name == "lines":
             how = p.add_mutually_exclusive_group()
             how.add_argument("--tests", default=None)
@@ -1232,6 +1506,12 @@ def main(argv=None):
             p.add_argument("--max-server-day", type=int, default=1)
             p.add_argument("--max-server-night", type=int, default=3)
             p.add_argument("--seed-base", type=int, default=3087)
+        if name == "history":
+            how = p.add_mutually_exclusive_group(required=True)
+            how.add_argument("--tests", default=None)
+            how.add_argument("--branch", default=None)
+        if name == "judge":
+            p.add_argument("--stop-share", type=float, default=0.5)
         if name == "game":
             p.add_argument("phase", choices=("prompts", "check", "verify"))
             how = p.add_mutually_exclusive_group(required=True)
@@ -1270,7 +1550,7 @@ def main(argv=None):
     if a.cmd == "prompt-check":
         return cmd_prompt_check(a)
     return {"lines": cmd_lines, "replies": cmd_replies, "game": cmd_game, "judge": cmd_judge,
-            "assemble": cmd_assemble, "card": cmd_card}[a.cmd](a)
+            "assemble": cmd_assemble, "card": cmd_card, "history": cmd_history}[a.cmd](a)
 
 
 if __name__ == "__main__":

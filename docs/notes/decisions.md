@@ -2568,3 +2568,39 @@ The user saw the pictures and clips and answered seven questions.
     code, and judging pictures and results.
   - For these pieces it replaces "S0-default work stays on Claude" and the Claude-only rule for the terrain lane. The local lanes on them go on when
     the Claude lanes pause at about 95 % usage. Infra sets the number of local lanes and the split.
+
+## A PR that changes C++ tests gets a Windows run before `ready` (Planner, 2026-12-28)
+- Not a user ruling, revertible. PRs into staging skip the Windows job, so a test that only fails there turns staging red after the merge: all
+  3 red staging pushes of 2026-12-27 came from one such PR (#6599, cured by #6604).
+- Whoever labels a PR that adds or changes C++ tests first runs `gh workflow run pr-checks.yml -r <branch>` on the final head and waits for its
+  Windows parts. A part that hits its time limit counts as unverified, not as passed; say so in the PR.
+- Not needed for docs, for Python tools and for scenarios without C++ test changes.
+
+## Local lanes do the full work, with a Claude review (user, 2026-12-28, 11:19 CST, #2516, #4176)
+- User: "Let the local lanes work as they Claude lanes were, but they must pass a Claude review as per usual. There is no reason they can't also make
+  the fixes or write new code/designs."
+- Replaces the split of 2026-12-27, 21:47 ("Drafts only", and the list that "stays on Claude") and, for the local lanes, "S0-default work stays on Claude":
+  they may also take the water solver, its joins, the 3D water in pieces, erosion rules, river shapes and graphics card code, designs included.
+- Unchanged: a Claude review approves the current content before anything is pushed; the Planner pushes, the lanes don't. Pass lines are fixed before a
+  run. Pictures are judged by Claude (the local models can't see them). Changes to workflows, net protocol and save formats go through the Planner.
+- Planner, revertible: a large piece starts with a design that is reviewed before the code; golden values that move are reported, not re-recorded by a lane.
+
+## The new water need not behave like before (user, 2026-12-28, 14:01 CST, #4176)
+
+- User, word for word: "The rivers dont need to behave exactly as before, the whole point of the new system is to replace it
+  with something completely new - if it deviates from the old system, that is fine as long as it performs as expected and
+  works how we want it".
+- So a change to the S0 water is judged by what the water should do, not by equality with staging: no bit-equality, no state
+  hash of staging and no "unchanged for all other cases" as a condition. A test that pins an old number is re-recorded in the
+  same PR, with the reason.
+- Planner's reading of "performs as expected", unchanged: mass exact, the same result for every thread count and after save and
+  load, no growing waves, the speed limits, and the look the user asked for.
+- Not touched: checks that a pure speed or memory change of the terrain bake gives the same ground.
+
+## The rest of the terrain bake and the underground rework go to the local lanes (user, 2026-12-29, 23:09 and 23:12 CST, #2516, #615, #1465)
+
+- User, 23:09: "Why is terrain paused until the usage reset? If there is work available for it, it should be handed off to the local stack".
+  23:12: a lot is left "of the entire multi-layer bake setup", "and then the entire underground rework to go with it".
+- So terrain work no longer waits for the paused Claude terrain lane. It confirms the entry of 2026-12-28, 11:19 (local lanes do the full work, with a
+  Claude review). The Claude review, the Planner's push and the judging of pictures by Claude stay.
+- Planner, revertible: the underground starts with an inventory and one design now. It still goes into the game after the new surface (2026-12-25).

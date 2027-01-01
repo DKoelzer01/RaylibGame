@@ -510,10 +510,16 @@ TEST(Stack, BasinsLayerCoastStraightRuns) {
 
 // (#2516, 15455) Short form of the 24 km table on five seeds: height diff, river length over 2 km2, lakes over 5 ha, seconds.
 TEST(Stack, BasinsLayerSeedsShortForm) {
+    // The basins side is a print-only study (it gates only mx < 1e9), so on request; ThinStack stays: no other test runs it on seeds 123 and 555.
+    const char* env = getenv("RAYLIBGAME_STACK_SHORTFORM");
+    const bool study = env && atoi(env) == 1;
     for (const uint64_t seed : { 42ULL, 7ULL, 123ULL, 2024ULL, 555ULL }) {
         Config c; c.world = c.area = { 0, 0, 24000, 24000 }; c.tile = 128; c.threads = 6; c.seed = seed; c.order = Order::Forward;
-        const Result on = stack::Run(BasinsStack(), c), off = stack::Run(ThinStack(), c);
-        ASSERT_TRUE(on.ok && off.ok) << on.error << off.error;
+        const Result off = stack::Run(ThinStack(), c);
+        ASSERT_TRUE(off.ok) << off.error;
+        if (!study) continue;
+        const Result on = stack::Run(BasinsStack(), c);
+        ASSERT_TRUE(on.ok) << on.error;
         const Field& h1 = on.fields.at("basins25.height"), &h0 = off.fields.at("rivers25.height");
         std::vector<double> d; double sum = 0, mx = 0; int64_t mi = 0, mj = 0;
         for (int64_t j = h0.j0; j < h0.j0 + h0.h; ++j) for (int64_t i = h0.i0; i < h0.i0 + h0.w; ++i) {

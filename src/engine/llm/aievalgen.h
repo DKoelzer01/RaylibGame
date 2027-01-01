@@ -16,7 +16,7 @@
 #include "llm/llm_tokenizer.h"
 #include "llm/trader_prompt.h"
 
-const uint32_t kAiEvalMaxNew = 128;  // Trader_BuildRequest in the game asks for 44 (#3104)
+const uint32_t kAiEvalMaxNew = 128;  // the game's trader talk asks for fewer than this (#3104)
 
 // RbmFile's buf is not owned (llm_format.h:35): keep the engine alive while in use.
 struct AiEvalEngine {

@@ -7,7 +7,7 @@ topics: [llm, eval, tooling]
 sources: ["src/engine/llm/aievalgen.cpp:AiEval_GenOne", "src/engine/llm/aievalgen.cpp:AiEval_PromptIds", "src/engine/llm/aieval.cpp:AiEval_ScorePlanCase", "src/space/planhints.cpp:Plan_BuildRequest", "src/space/llm.cpp:LlmEngineRun", "tools/llm/llmrun.cpp:Eval", "#3104", "#3893", "kb proposal 2201"]
 paths: [src/engine/llm/aievalgen.cpp, src/engine/llm/aieval.cpp, src/space/planhints.cpp, src/space/llm.cpp, tools/llm/llmrun.cpp]
 confidence: code-verified
-verified: 2026-12-27 028d0a58 coordinator-25
+verified: 2026-12-28 701cb44bc coordinator-24
 status: draft
 supersedes: []
 ---

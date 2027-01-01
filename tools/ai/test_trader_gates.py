@@ -274,6 +274,22 @@ class Gates(unittest.TestCase):
         for say in (["I'll take care of them."], ["I will take good care of you."]):
             self.assertEqual(tg.reply_faults(sell, "glad", say), [], say)
 
+    def test_prompt_differences_history(self):
+        hist = [{"d": "them: «earlier»", "reply": "chat calm\nxray\n-\n"}]
+        e = ex("xray", "one")
+        e["id"] = "x"
+        e["system"] = "sys"
+        e["history"] = hist
+        self.assertEqual(tg.prompt_differences([e], {"x": ("sys", e["d"], hist)}), 0)  # matching 3-tuple history
+        self.assertEqual(tg.prompt_differences([e], {"x": ("sys", e["d"], [])}), 1)  # wrong history
+        self.assertEqual(tg.prompt_differences([e], {"x": ("sys", e["d"])}), 1)  # 2-tuple means history []
+        e2 = ex("xray", "one")
+        e2["id"] = "x"
+        e2["system"] = "sys"
+        self.assertEqual(tg.prompt_differences([e2], {"x": ("sys", e2["d"])}), 0)  # no history on either side
+        self.assertEqual(tg.prompt_differences([e2], {"x": {"system": "sys", "user": e2["d"], "history": []}}), 0)  # dict form
+        self.assertEqual(tg.prompt_differences([e], {"x": {"system": "sys", "user": e["d"], "history": hist}}), 0)
+
     def test_generator_rows_are_warnings(self):
         w = tg.generator_warnings({"reject_by_rule": {"V13": 10.4}, "exact_dup_before_dedupe": 3.9})
         self.assertEqual([x[3] for x in w], [False, False])

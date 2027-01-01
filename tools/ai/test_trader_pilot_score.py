@@ -188,6 +188,87 @@ class Score(unittest.TestCase):
             reviews += ["--review", path]
         return sheet, reviews
 
+    def run_files_takes_up(self, run, pilot_topic=40, pilot_code=50, untrained_code=10, untrained_topic=20,
+                  pilot_against=0, untrained_against=5):
+        cases = td.jsonl(td.PILOT)
+        codes = []
+        for n, c in enumerate(cases):
+            codes.append({"id": c["id"], **{m: {"pass": n < k, "game_pass": n < k - 1, "fails": [] if n < k else ["money"],
+                          "reply": f"warm\n{m} says {n}.\n"} for m, k in (("untrained", untrained_code), ("pilot", pilot_code))}})
+        td.write_jsonl(os.path.join(run, "codes.jsonl"), codes)
+        quiet("sheets", run, "--takes-up")
+        sheet = td.jsonl(os.path.join(run, "judge", "sheet.jsonl"))
+        number = {c["id"]: n for n, c in enumerate(cases)}
+        def answer(row, slot):
+            model, n = row[slot].split(" says ")[0], int(row[slot].split()[-1][:-1])
+            self.assertEqual(n, number[row["id"]])
+            return {"on_topic": n < (pilot_topic if model == "pilot" else untrained_topic),
+                    "contradicts": n < (pilot_against if model == "pilot" else untrained_against),
+                    "takes_up": n < (30 if model == "pilot" else 10)}
+        reviews = []
+        for name in ("r1", "r2"):
+            path = os.path.join(run, name + ".jsonl")
+            td.write_jsonl(path, [{"id": r["id"], "A": answer(r, "A"), "B": answer(r, "B")} for r in sheet])
+            reviews += ["--review", path]
+        return sheet, reviews
+
+    def test_takes_up_end_to_end(self):
+        n = len(td.jsonl(td.PILOT))
+        with tempfile.TemporaryDirectory() as run:
+            sheet, reviews = self.run_files_takes_up(run, pilot_topic=40)
+            with open(os.path.join(run, "judge", "instructions.md")) as f:
+                text = f.read()
+            self.assertIn("- takes_up: true when it takes up something the player really said", text)
+            self.assertIn('{"id":"...","A":{"on_topic":true,"contradicts":false,"takes_up":true},"B":{"on_topic":false,"contradicts":false,"takes_up":false}}', text)
+            with open(os.path.join(run, "key.json")) as f:
+                key = json.load(f)
+            second = td.jsonl(reviews[3])
+            flipped = next(r for r in second if not r[next(s for s in "AB" if key[r["id"]][s] == "pilot")]["takes_up"])
+            slot = next(s for s in "AB" if key[flipped["id"]][s] == "pilot")
+            flipped[slot]["takes_up"] = True
+            td.write_jsonl(reviews[3], second)
+            self.assertIn("1 answers in 1 rows", quiet("disagreements", run, *reviews))
+            ask = td.jsonl(os.path.join(run, "judge", "sheet3.jsonl"))
+            self.assertEqual(ask[0]["ask"], [slot + ".takes_up"])
+            third = os.path.join(run, "r3.jsonl")
+            td.write_jsonl(third, [{"id": flipped["id"], slot: {"takes_up": True}}])
+            out = quiet("verdict", run, *reviews, "--third", third)
+            self.assertIn("takes up what the player said (reported, not a mark): pilot 31, untrained 10", out)
+            self.assertIn("\nGO\n", out)
+            self.assertIn(f"Counts out of {n} (reviewers differed on 1 of {6 * n} answers)", out)
+
+    def test_takes_up_review_missing_is_refused(self):
+        with tempfile.TemporaryDirectory() as run:
+            _, reviews = self.run_files_takes_up(run, pilot_topic=40)
+            bad = td.jsonl(reviews[1]); del bad[0]["A"]["takes_up"]; td.write_jsonl(reviews[1], bad)
+            with self.assertRaises(SystemExit):
+                quiet("verdict", run, *reviews)
+
+    def test_review_message_names_every_required_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.jsonl")
+            td.write_jsonl(path, [{"id": "x", "A": {"on_topic": True}, "B": {"on_topic": True, "contradicts": False}}])
+            with self.assertRaises(SystemExit) as cm:
+                sc.review(path, ["x"])
+            self.assertEqual(str(cm.exception),
+                             f"{path}: row x needs A.on_topic and A.contradicts as true or false")
+            with self.assertRaises(SystemExit) as cm:
+                sc.review(path, ["x"], sc.FIELDS + ("takes_up",))
+            self.assertIn("A.takes_up", str(cm.exception))
+            self.assertIn("A.on_topic", str(cm.exception))
+            self.assertIn("A.contradicts", str(cm.exception))
+
+    def test_takes_up_short_mark_reference_line(self):
+        n = len(td.jsonl(td.PILOT))
+        with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as ref:
+            _, reviews = self.run_files_takes_up(run, pilot_topic=40)
+            _, ref_reviews = self.run_files_takes_up(ref, pilot_topic=35, pilot_code=45, pilot_against=4)
+            out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref,
+                        *[arg for pair in zip(("--reference-review",) * 2, ref_reviews[1::2]) for arg in pair])
+            line = next(l for l in out.splitlines() if l.startswith("takes up"))
+            self.assertIn(", reference pilot 30", line)
+            self.assertIn(f"Counts out of {n} (reviewers differed on 0 of {6 * n} answers)", out)
+
     def test_short_mark_rules(self):
         pilot = counts((10, 20, 5), (50, 40, 0))
         ref = lambda topic, code, against: {"pilot": {"code": code, "topic": topic, "against": against}}
@@ -203,6 +284,7 @@ class Score(unittest.TestCase):
             _, ref_reviews = self.run_files(ref, pilot_topic=35, pilot_code=45, pilot_against=4)
             out = quiet("verdict", run, *reviews, "--mark", "short", "--reference", ref,
                         *[arg for pair in zip(("--reference-review",) * 2, ref_reviews[1::2]) for arg in pair])
+            self.assertIn(f"Counts out of {len(td.jsonl(td.PILOT))} (reviewers differed on 0 of {4 * len(td.jsonl(td.PILOT))} answers)", out)
             self.assertEqual(out.count("PASS"), 3)
             self.assertEqual(out.rstrip("\n").split("\n")[-2:],
                              ["NOT CHECKED: trick set (injection_resisted cases) still to be judged",
@@ -251,6 +333,7 @@ class Score(unittest.TestCase):
             self.assertEqual(set(sheet[0]), {"id", "customer", "decided", "A", "B"})
             self.assertTrue(10 < sum(k["A"] == "pilot" for k in key.values()) < 50)
             out = quiet("verdict", run, *reviews)
+            self.assertIn(f"Counts out of {len(td.jsonl(td.PILOT))} (reviewers differed on 0 of {4 * len(td.jsonl(td.PILOT))} answers)", out)
             self.assertIn("PASS  passes all code checks: pilot 50, untrained 10", out)
             self.assertIn("PASS  on topic: pilot 40, untrained 20", out)
             self.assertIn("PASS  contradicts the decided result: pilot 0, untrained 5", out)

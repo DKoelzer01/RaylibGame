@@ -85,6 +85,8 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
+    int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
     long long waterFullBuilds = 0; long long waterCacheBytes = 0; // full builds asked for by water; chunk water caches now
 };
@@ -242,6 +244,9 @@ bool IsUnderwaterAt(const Planetoid& body, Vector3 local); // the same of one bo
 // A river's current at a point (world-space velocity, m/s; zero outside generated river water, #361): ~1 m/s
 // downstream mid-channel, slower to the banks; a simulated (released, dammed) reach has none here.
 Vector3 RiverCurrent(Planetoid* body, Vector3 renderPoint);
+// (#6647) RiverCurrent for a swimmer or wader: over a 3D box the band feet..feet+heightM, not the column mean.
+// RiverCurrent (the column mean, or the generated river) where S0 has no band to read.
+Vector3 RiverCurrentBody(Planetoid* body, Vector3 renderFeet, Vector3 up, float heightM);
 void SetWorldSavePath(const char* path); // bench runs save to their own file, never the player's (also clears the override below)
 const char* WorldSavePath();
 // The erosion bake's cache file: <save>.erosion, unless set here (#2261: a joined game keys it by the server's world, so

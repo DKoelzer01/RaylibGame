@@ -44,6 +44,7 @@ struct Inputs {
 
 struct Sample {
     bool underwater = false; // the point is below the surface and not below the bed
+    bool cellar = false; // (#6647) answered by a dug cellar under the column: its water has no current
     float surfM = 0, bedM = 0, heightM = 0; // above the box floor; surfM is NaN when the column is dry
     Vector3 velocity{};      // body-local m/s (zero unless underwater)
 };
@@ -87,6 +88,10 @@ public:
     int Advance(double simS, const std::function<void()>& beforeTick = {});
     // false: local is not over the box (or under its floor), and the caller's own water answers
     bool At(Vector3 local, Sample& out) const;
+    // (#6647) Asked at localSample (the feet + 0.9 m, as before), with the velocity of the band feet..head over the
+    // snapshot's cells when that point lies in a box column with cells; At's column mean otherwise. False exactly
+    // where At at localSample is.
+    bool BodyCurrent(Vector3 localSample, Vector3 localFeet, Vector3 localHead, Sample& out) const;
     // the glue's Take, Takeable and Pour below for this box; kNotS0 where At is false
     int64_t Take(Vector3 local, float reachM, int64_t wantUm);
     int64_t Takeable(Vector3 local, float reachM) const;
@@ -156,6 +161,7 @@ bool Building(); // a build is on its way
 const Spot* Active();                                      // null: none (drawing reads its snapshots)
 // local is body-local on body. False: not S0's (switch off, other body, outside the box).
 bool Query(const Planetoid& body, Vector3 local, Sample& out);
+bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, Sample& out); // asked at localSample, band feet..head, #6647
 // Water only, main thread, applied at once (Query sees it after the next tick), mass exact. Take and Pour return the um moved. All
 // three give kNotS0 exactly where Query is false (and when hosting or joined).
 // Take: at most wantUm from the columns with their middle within reachM of local (level distance), nearest first, ties by

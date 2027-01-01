@@ -18,6 +18,8 @@
 // fails to compile (e.g. no fp64): then chunks keep their own raylib meshes and per-chunk draws.
 
 #include <raylib.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -32,13 +34,29 @@ struct ArenaAlloc {
     bool valid() const { return slot >= 0 && iCount > 0; }
 };
 
+// (#5241) The chunk origin fed to lighting.vs is wrapped to a LONG period, not the texture repeat, so
+// fragMacro (70/250 m features) does not jump at chunk borders; lighting.vs folds it back to the short
+// repeat for fragTexPos. 7000 m is a multiple of 20 m (texture repeat at texScale 0.05), 70 m and 250 m,
+// so the periodic macro noise repeats exactly at the wrap. A texScale whose repeat does not divide 7000
+// keeps the old short wrap (today's behaviour for that body).
+inline constexpr double kTexOriginLongPeriod = 7000.0;
+inline double TexOriginPeriod(double texScale) {
+    const double period = 1.0 / std::max(texScale, 1e-6);
+    const double repeats = kTexOriginLongPeriod * std::max(texScale, 1e-6);
+    return std::fabs(repeats - std::round(repeats)) < 1e-3 ? kTexOriginLongPeriod : period;
+}
+inline double WrapTexOrigin(double v, double period) {
+    const double r = std::fmod(v, period);
+    return r < 0.0 ? r + period : r;
+}
+
 // How a body places its chunks (ChunkPlacer): model = [rot * scale | offset + rot * origin * scale].
 struct ArenaBody {
     double rot[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };  // row-major
     double scale = 1.0;
     double offset[3] = { 0, 0, 0 };                 // body position - render origin
     Matrix rs{};                                    // rot * scale as a raylib matrix (the fragment shader's matModel)
-    double texPeriod = 20.0;                        // texture repeat (m)
+    double texPeriod = 20.0;                        // chunk-origin wrap (m): long period (#5241), else the texture repeat
 };
 // What a pass culls against: the view frustum (render space; null = none) and, for shadow passes, the light
 // box's column in body-local space (radius <= 0: none).

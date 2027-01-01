@@ -1,5 +1,6 @@
 #include "trees.h"
 #include "bakedpreview.h"
+#include "arcangle.h"
 #include "biomevariants.h"
 #include "envflag.h"
 #include "gpumem.h"
@@ -1579,7 +1580,7 @@ void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
             for (int i = std::max(0, ic - K); i <= std::min(N - 1, ic + K); ++i)
                 for (int j = std::max(0, jc - K); j <= std::min(N - 1, jc + K); ++j) {
                     const TreeTileKey key{ f, i, j };
-                    const float arc = acosf(std::clamp(Vector3DotProduct(TreeTileCentreDir(key, radius), dir), -1.0f, 1.0f)) * radius;
+                    const float arc = (float)(ArcAngle(TreeTileCentreDir(key, radius), dir) * radius);
                     if (arc > within) continue;
                     auto it = tiles.find(key);
                     if (it == tiles.end()) {
@@ -1594,10 +1595,10 @@ void TreeSystem::update(Planetoid& body, Vector3 camLocal) {
     // Drop tiles well outside every range (hysteresis so the edge doesn't churn).
     for (auto it = tiles.begin(); recompute && it != tiles.end();) {
         const Vector3 tileDir = TreeTileCentreDir(it->first, radius);
-        const float arc = acosf(std::clamp(Vector3DotProduct(tileDir, camDir), -1.0f, 1.0f)) * radius;
+        const float arc = (float)(ArcAngle(tileDir, camDir) * radius);
         bool keep = !(arc > range * 1.25f || altitude > kTreeDrawDistance + 2500.0f);
         for (const Vector3& c : interest)
-            keep = keep || acosf(std::clamp(Vector3DotProduct(tileDir, Vector3Normalize(c)), -1.0f, 1.0f)) * radius < kTreeInterestRange * 1.5f;
+            keep = keep || ArcAngle(tileDir, Vector3Normalize(c)) * radius < kTreeInterestRange * 1.5f;
         if (!keep) { it = tiles.erase(it); batchDirty = true; }
         else ++it;
     }
@@ -1620,7 +1621,7 @@ int TreeSystem::readyTilesNear(Vector3 local, float range) const {
     const Vector3 dir = Vector3Normalize(local);
     int n = 0;
     for (const auto& kv : tiles)
-        if (kv.second.ready && acosf(std::clamp(Vector3DotProduct(TreeTileCentreDir(kv.first, radius), dir), -1.0f, 1.0f)) * radius < range) ++n;
+        if (kv.second.ready && ArcAngle(TreeTileCentreDir(kv.first, radius), dir) * radius < range) ++n;
     return n;
 }
 
@@ -2202,6 +2203,20 @@ TEST(Trees, GrowScanRunsOncePerWorldSecond) {
     EXPECT_FALSE(TreeGrowScanDue(5.5, last));
 }
 
+// (#5806) Surface distances on a 60 km body: float acos of a dot reads 0 or at least 21 m at short range;
+// ArcAngle (atan2 of cross and dot in double) stays within 1 cm at 2, 20 and 200 m.
+TEST(Trees, ArcAngleShortRange) {
+    const double R = 60000.0;
+    for (const double want : { 2.0, 20.0, 200.0 }) {
+        const Vector3 a{ 1.0f, 0.0f, 0.0f };
+        const Vector3 b{ (float)std::cos(want / R), (float)std::sin(want / R), 0.0f };
+        const double got = ArcAngle(a, b) * R;
+        EXPECT_NEAR(got, want, 0.01) << "ArcAngle at " << want << " m";
+        const double old = (double)acosf(std::clamp(Vector3DotProduct(a, b), -1.0f, 1.0f)) * R;
+        EXPECT_GT(std::fabs(old - want), 0.01) << "the old float acos form at " << want << " m";
+    }
+}
+
 TEST(Trees, ClearingReachesATileStillBuilding) {
     const float R = 60000.0f;
     const TreeTileKey key{ 0, 5, 5 };
@@ -2544,10 +2559,33 @@ template <class Tag, auto M> struct TreeRob { friend constexpr auto TreeGet(Tag)
 struct TreePlantedTag { friend constexpr auto TreeGet(TreePlantedTag); };
 struct TreeSyncTag { friend constexpr auto TreeGet(TreeSyncTag); };
 struct TreeBodyTag { friend constexpr auto TreeGet(TreeBodyTag); };
+struct TreeTilesTag { friend constexpr auto TreeGet(TreeTilesTag); };
 template struct TreeRob<TreePlantedTag, &TreeSystem::planted>;
 template struct TreeRob<TreeSyncTag, &TreeSystem::syncPlanted>;
 template struct TreeRob<TreeBodyTag, &TreeSystem::bodyNetId>;
+template struct TreeRob<TreeTilesTag, &TreeSystem::tiles>;
 }
+// (#5806) Through readyTilesNear: a ready tile 20 m of arc from the query point counts at range 20.5
+// but not at 19.5. The old float acos fails the 20.5 check when it reads about 20.7 m
+// (a 0 m reading, as at 2-10 m, would fail the 19.5 check instead).
+TEST(Trees, ReadyTilesNearUsesArcAngle) {
+    const float R = 60000.0f;
+    TreeSystem ts(std::make_shared<PlanetField>(42u, R, false), 42u);
+    const TreeTileKey key{ 0, 5, 5 };
+    TreeTile ready; ready.ready = true;
+    (ts.*TreeGet(TreeTilesTag()))[key] = ready;
+    const Vector3 centre = TreeTileCentreDir(key, R);
+    const Vector3 axis = Vector3Normalize(Vector3CrossProduct(centre, { 0.0f, 1.0f, 0.0f }));
+    const double a = 20.0 / (double)R, ca = std::cos(a), sa = std::sin(a);
+    const Vector3 cross = Vector3CrossProduct(axis, centre);
+    const double d = Vector3DotProduct(axis, centre);
+    const Vector3 at{ (float)(centre.x * ca + cross.x * sa + axis.x * d * (1.0 - ca)),
+                      (float)(centre.y * ca + cross.y * sa + axis.y * d * (1.0 - ca)),
+                      (float)(centre.z * ca + cross.z * sa + axis.z * d * (1.0 - ca)) };
+    EXPECT_EQ(ts.readyTilesNear(at, 20.5f), 1);
+    EXPECT_EQ(ts.readyTilesNear(at, 19.5f), 0);
+}
+
 // (#4325) Felling a planted tree before the system's first update still deletes its record, and the first update still sees
 // the body's other records.
 TEST(Trees, PlantedRemoveBeforeFirstUpdate) {
