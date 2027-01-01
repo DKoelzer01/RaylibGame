@@ -296,12 +296,28 @@ std::vector<TubeFrameBox> TubeFrameBoxes(const ConduitRun& run) {
 
 struct TubeTranslucent { std::vector<std::pair<Vector3, Vector3>> boxes; float nearestSq = 0.0f; };
 
-void FlushTubeTranslucent(Matrix model, TubeTranslucent pending) {
+// (#5387) Which flush pass rasterizes one kFaces face of the slot box [lo, hi), for camPlot in plot-frame
+// world units (slots * kSlot, as DrawTubeRun compares it). kFaces order: 0 z-lo, 1 z-hi, 2 y-lo, 3 y-hi,
+// 4 x-hi, 5 x-lo. The windings point inward locally, but the plot frame is left-handed (plots.cpp:1474-1475)
+// so winding mirrors in render space: the first pass (cull FRONT, frontPass false) draws the faces the
+// camera is on the inward side of, the front pass (cull BACK) the faces it is on the outward side of.
+bool TubeFaceInPass(int face, Vector3 lo, Vector3 hi, Vector3 camPlot, bool frontPass) {
+    static constexpr int kAxis[6] = { 2, 2, 1, 1, 0, 0 };
+    static constexpr bool kHi[6] = { false, true, false, true, true, false };
+    const int axis = kAxis[face];
+    const float plane = (kHi[face] ? (axis == 0 ? hi.x : axis == 1 ? hi.y : hi.z)
+                                   : (axis == 0 ? lo.x : axis == 1 ? lo.y : lo.z)) * kSlot;
+    const float cam = axis == 0 ? camPlot.x : axis == 1 ? camPlot.y : camPlot.z;
+    const bool outward = kHi[face] ? cam > plane : cam < plane;
+    return outward == frontPass;
+}
+
+void FlushTubeTranslucent(Matrix model, Vector3 camPlot, TubeTranslucent pending) {
     if (pending.boxes.empty()) return;
     constexpr unsigned char kTubeAlpha = 90; // 8-bit alpha: near tube faces are see-through
     const Color tube = Color{ (unsigned char)(kTube.r * kTubeAlpha / 255), (unsigned char)(kTube.g * kTubeAlpha / 255),
                               (unsigned char)(kTube.b * kTubeAlpha / 255), kTubeAlpha }; // premultiplied, for the flush's blend
-    Translucent_Submit(pending.nearestSq, [model, boxes = std::move(pending.boxes), tube] {
+    Translucent_Submit(pending.nearestSq, [model, camPlot, boxes = std::move(pending.boxes), tube] {
         rlPushMatrix();
         rlMultMatrixf(MatrixToFloat(model));
         static constexpr int kFaces[6][4] = { { 0, 1, 2, 3 }, { 4, 7, 6, 5 }, { 0, 4, 5, 1 },
@@ -311,7 +327,9 @@ void FlushTubeTranslucent(Matrix model, TubeTranslucent pending) {
                                    { hi.x * kSlot, hi.y * kSlot, lo.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, lo.z * kSlot },
                                    { lo.x * kSlot, lo.y * kSlot, hi.z * kSlot }, { hi.x * kSlot, lo.y * kSlot, hi.z * kSlot },
                                    { hi.x * kSlot, hi.y * kSlot, hi.z * kSlot }, { lo.x * kSlot, hi.y * kSlot, hi.z * kSlot } };
-            for (const auto& f : kFaces) {
+            for (int fi = 0; fi < 6; ++fi) {
+                if (!TubeFaceInPass(fi, lo, hi, camPlot, Translucent_FrontPass())) continue;
+                const auto& f = kFaces[fi];
                 DrawTriangle3D(v[f[0]], v[f[1]], v[f[2]], tube);
                 DrawTriangle3D(v[f[0]], v[f[2]], v[f[3]], tube);
             }
@@ -400,7 +418,7 @@ void Belts_Draw3D(Scene& world) {
                 DrawRun(run, phase, camPlot);
                 stats.runs++;
             }
-            FlushTubeTranslucent(model, std::move(tubePending));
+            FlushTubeTranslucent(model, camPlot, std::move(tubePending));
             // The items, from the factory's last published tick, carried on by the sim time since (up to two ticks, while the
             // factory thread is one behind), held back behind the item ahead and at the end as the sim moves them.
             // (#3814) A joined client runs no factory: its replica of the host's belts and tubes, carried on to its next step.
@@ -600,12 +618,39 @@ TEST(BeltModels, OneTranslucentSubmitPerPlot) {
     DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
     run.points = { { 0, 0, 16 }, { 8, 0, 16 }, { 8, 0, 24 }, { 16, 0, 24 } }; // second run
     DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending);
-    FlushTubeTranslucent(MatrixIdentity(), std::move(pending));
+    FlushTubeTranslucent(MatrixIdentity(), { 0, 0, 0 }, std::move(pending));
     EXPECT_EQ(Translucent_Pending(), before + 1);
     TubeTranslucent pending2;
     DrawTubeRun(run, MatrixIdentity(), { 0, 0, 0 }, { 0, 0, 0 }, pending2);
-    FlushTubeTranslucent(MatrixIdentity(), std::move(pending2));
+    FlushTubeTranslucent(MatrixIdentity(), { 0, 0, 0 }, std::move(pending2));
     EXPECT_EQ(Translucent_Pending(), before + 2);
+}
+TEST(BeltModels, TubeFacePassMask) {
+    const Vector3 lo{ 0, 0, 0 }, hi{ 2, 2, 2 }; // slots; planes at 0 and 2*kSlot
+    auto triangles = [&](Vector3 cam, bool frontPass) {
+        int faces = 0;
+        for (int f = 0; f < 6; ++f) if (TubeFaceInPass(f, lo, hi, cam, frontPass)) ++faces;
+        return faces * 2;
+    };
+    // Camera outside on -x: only the x-lo face (5) is on its outward side -> front pass; the other 5 -> first pass.
+    const Vector3 outside{ -kSlot, kSlot, kSlot };
+    EXPECT_EQ(triangles(outside, true), 2);
+    EXPECT_EQ(triangles(outside, false), 10);
+    EXPECT_TRUE(TubeFaceInPass(5, lo, hi, outside, true));
+    EXPECT_FALSE(TubeFaceInPass(5, lo, hi, outside, false));
+    EXPECT_TRUE(TubeFaceInPass(4, lo, hi, outside, false));
+    EXPECT_FALSE(TubeFaceInPass(4, lo, hi, outside, true));
+    // Camera inside the box: every face is on its inward side -> all 12 triangles in the first pass, none in the front pass.
+    const Vector3 inside{ kSlot, kSlot, kSlot };
+    EXPECT_EQ(triangles(inside, true), 0);
+    EXPECT_EQ(triangles(inside, false), 12);
+    for (int f = 0; f < 6; ++f) {
+        EXPECT_TRUE(TubeFaceInPass(f, lo, hi, inside, false)) << "face " << f;
+        EXPECT_FALSE(TubeFaceInPass(f, lo, hi, inside, true)) << "face " << f;
+    }
+    // Each face in exactly one pass, for both cameras: front + first = one full box (12).
+    EXPECT_EQ(triangles(outside, true) + triangles(outside, false), 12);
+    EXPECT_EQ(triangles(inside, true) + triangles(inside, false), 12);
 }
 
 TEST(BeltModels, FrameItemColourCachesPerType) {
