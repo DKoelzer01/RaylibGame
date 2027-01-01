@@ -638,7 +638,7 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 
 - Line 0 met (today's rule over 0.03 at 0.25 and 0.75 everywhere). Line 2 met: same bytes in all twelve builds.
 - **My expectation was wrong there:** 0.015 to 0.022 m, and the dry slope gave 0.025 and 0.034.
-- **What is left** (from the stored output, no new run): with the rounding taken off, about 0.027 m at 30 degrees and 0.017 at 20 [E]. It is the same over the whole window and on both banks, so no edge of the cut. Strongest wave 0.98 m long and 0.025 m high (the old ground's own rounding still in it): two cells, grain rather than ribs. 97 % of the columns lie within one storage step (1/16 m) of each other. Today's strongest wave there: 3.75 m long, 0.042 m high. Picture: `cure/slope-ripple.png`, upper row today, lower row the cure.
+- **What is left** (from the stored output, no new run): with the rounding taken off, about 0.027 m at 30 degrees and 0.017 at 20 [E]. It is the same over the whole window and on both banks, so no edge of the cut. Strongest wave 0.98 m long and 0.025 m high (the old ground's own rounding still in it): two cells. **Grain or ribs is not settled:** the picture's lower right (30 degrees) still shows regular straight bands along the grid (the Planner, 17786). 97 % of the columns lie within one storage step (1/16 m) of each other. Today's strongest wave there: 3.75 m long, 0.042 m high. Picture: `cure/slope-ripple.png`, upper row today, lower row the cure.
 - **Why the dry slope and not the foot: not found.**
 - The cut is shallower than asked on turned slopes, with both rules: 2.39 m of 2.81 at 30 degrees (today 2.32). Wear goes along the grid only.
 
@@ -654,3 +654,24 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 - With the cure the sites were built for time and memory only. No line, picture or ripple was read on them.
 
 **Not shown:** anything about the sites' looks, the fringe, scree with the new tops, the edge where the attack ends, other positions of the grid. **The condition for the switch ON is not met.**
+
+### The one run of the three sites (the Planner's decision 17786): lines and expectation, written before it starts
+**Line 1 of a stays MISSED** (0.034 m against 0.03, dry slope turned 30 degrees), and the line is not moved. **The rule "any miss = no site run" (board 17729, point c above) was lifted AFTER that result was known.** The reason: the condition for the switch ON is "the ribs are cured, or the user accepts them", and only real pictures can answer its second half. Nine of ten readings and the cost lines are met, and today's rule is worse in every reading.
+
+**The run:** gorge, bend, chute, seed 42, code 21fc229dd unchanged, `RAYLIBGAME_ROCK3D_RIVER=3` = changes 1 + 2 + the cure, without change 4. 21 parts as in section 14, same cameras and light (12-31 state), 50 m and side-left views among them. One run, no tuning, no second one whatever it shows. The switch stays off, and the cause on the dry slope is not looked for.
+
+**Is it the same state?** Brick hashes must be those of the cost reading: gorge 5f75c790f7b2efef, bend 4f1245ad9bd50a4a, chute 3d18d40f35cbbc01; cameras' state as in section 14.
+
+**Lines:** all of sections 10 and 13 except change 4's, unchanged. New:
+
+| | Pass | First run; second run |
+|---|---|---|
+| Ripple per surface (section 16's method, top surface, edges of the cut left out) | lower than in both earlier runs, on every surface read on 300 columns or more | gorge river-worn 0.133; 0.122 m, dry-worn 0.088; 0.123, scree 0.063; 0.063. Bend river-worn 0.147; 0.131. Chute dry-worn 0.065; none left |
+| Fringe: loose flecks per 10 m of edge, paint by the ground itself | not more than in the first run, the other one without change 4 | gorge 2.7; 6.8. Bend 1.6; 1.6. Chute 16.1; 44.2 |
+
+- **This ripple is not a's.** It is taken off a plane, so the old ground's own bends are in it: the old ground alone reads 0.04 to 0.06 m under the same columns. 0.03 m can't be asked of it.
+- **No stored state is today's rule with 1 + 2 and without 4.** The first run has none of the three changes, the second has all. The comparison is against both and never pure.
+
+**The extra close view.** A dry-worn slope 24 to 36 degrees off the grid, looked for on stored bricks and the old ground: **chute, left bank, metres 60 to 65, 49 m2, 29 degrees, slope 0.88, worn only 0.12 m in the middle.** (Gorge: 24 m2 at left 55 and 18 m2 at right 10; bend: next to nothing.) Camera fixed now: eye 16546.44 18188.86 269.58, to 16553.00 18192.50 265.08, 50 degrees wide; sun from (0.5781, -0.7326, 0.3594), 10 degrees over the slope, diagonal to the grid so that bands along either axis would show. Drawn from stored bricks by my own script, one clay colour. Today's rule = the first run's bricks (the ramp is whole there, change 1 touches undersides only). **Looked for: regular straight bands along the grid.** Wear this thin shows less than the made slope's 2.4 m did.
+
+**What I expect [I]:** the ribs on the gorge's sandstone and the bend's shale mostly gone, ripple 0.05 to 0.08 m, most of it the old ground's. Scree as before or worse (77 % of the gorge's dry ground is flat enough for whole scree cells to hold each other). Stripe line: fewer stretches over, still missed. Fringe: better than the second run in gorge and bend; the chute's flecks come back, since wear of 0.12 m fades through the paint's 0.2 m. Close view: fainter than today, some bands along the grid still there. Jumps, chute water, upright water edge: as before.
