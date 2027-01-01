@@ -4,8 +4,12 @@
 #include <vector>
 
 std::vector<TownQuestOffer> TownBoard_Offers(const TownSite& site, int tier, bool escortAvailable) {
-    const char* region = Town_RegionKey(site.biome);
-    if (!region || !*region) return {}; // out-of-range biome: no town, no offers
+    const char* key = Town_RegionKey(site.biome);
+    if (!key || !*key) return {}; // out-of-range biome: no town, no offers
+    // townquests.txt lists regions in lowercase, but Town_RegionKey is capitalized:
+    // lowercase the key (ASCII only) so region-limited templates match.
+    std::string region(key);
+    for (char& c : region) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     // One town per biome: the identifier depends only on the biome, so every peer
     // derives the same town name from the same TownSite.
     const std::string town = std::string("town_") + region;
@@ -54,6 +58,21 @@ TEST(TownBoard, DifferentBiomeAndSeedDiffer) {
     bool anyIdDiffers = false;
     for (const auto& o : a) for (const auto& p : b) if (o.quest.id != p.quest.id) anyIdDiffers = true;
     EXPECT_TRUE(anyIdDiffers);
+}
+
+TEST(TownBoard, RegionTemplatesReachTheirBiomes) {
+    bool forestSawEscort = false;
+    for (uint32_t seed = 0; seed < 10; ++seed) {
+        for (const auto& o : TownBoard_Offers(MakeSite(5, seed), 5, true)) { // Forest
+            if (o.quest.kind == "escort" && !o.deferred &&
+                o.quest.id.size() >= 15 && o.quest.id.compare(o.quest.id.size() - 15, 15, "_escort_caravan") == 0)
+                forestSawEscort = true;
+        }
+        for (const auto& o : TownBoard_Offers(MakeSite(11, seed), 5, true)) { // Polar
+            EXPECT_NE(o.quest.kind, "escort");
+        }
+    }
+    EXPECT_TRUE(forestSawEscort);
 }
 
 TEST(TownBoard, OutOfRangeBiomeHasNoOffers) {
