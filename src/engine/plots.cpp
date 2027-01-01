@@ -4025,6 +4025,62 @@ TEST(GlyphCrusher, PartAndData) { // (#3794)
     EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
 }
 
+TEST(GlyphMover, PartAndData) { // (#3794)
+    EXPECT_STREQ(PartSaveName(PartType::GlyphMover), "GlyphMover");
+    EXPECT_EQ(PartFromSaveName("GlyphMover"), PartType::GlyphMover);
+    EXPECT_STREQ(PartName(PartType::GlyphMover), "glyph mover");
+    EXPECT_STREQ(PartMachineName(PartType::GlyphMover), "glyph_mover");
+    EXPECT_STREQ(PartCostItem(PartType::GlyphMover), "glyph_mover");
+    EXPECT_EQ(PartS0Water(PartType::GlyphMover), S0Water::Wall);
+    EXPECT_TRUE(IsMachine(PartType::GlyphMover));
+    // A fresh DB: loadExtra on the shared one would add magic recipes to other tests' counts.
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    int movers = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output != "glyph_mover") continue;
+        ++movers;
+        for (const auto& in : r.inputs)
+            EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
+                << "unexpected input " << in.first;
+    }
+    EXPECT_EQ(movers, 3);
+    const auto splitPipe = [](const std::string& line) {
+        std::vector<std::string> cols; std::stringstream ss(line); std::string c;
+        while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
+        return cols;
+    };
+    bool foundMachine = false;
+    std::ifstream machines("resources/data/machines.txt");
+    ASSERT_TRUE(machines.good());
+    for (std::string line; std::getline(machines, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        if (cols.empty() || cols[0] != "glyph_mover") continue;
+        foundMachine = true;
+        ASSERT_GE(cols.size(), 4u);
+        EXPECT_EQ(cols[1], "0"); // volts
+        EXPECT_EQ(cols[2], "none"); // power
+        EXPECT_EQ(cols[3], "0"); // EU
+    }
+    EXPECT_TRUE(foundMachine) << "no glyph_mover row in machines.txt";
+    std::vector<int> materials;
+    std::ifstream works("resources/data/glyph_works.txt");
+    ASSERT_TRUE(works.good());
+    for (std::string line; std::getline(works, line);) {
+        if (line.empty() || line[0] == '#') continue;
+        const auto cols = splitPipe(line);
+        ASSERT_EQ(cols.size(), 4u) << line;
+        if (cols[0] != "glyph_mover") continue; // later chunks append other machines
+        const int mana = std::stoi(cols[3]);
+        EXPECT_GT(mana, 0) << line;
+        materials.push_back(std::stoi(cols[2]));
+    }
+    std::sort(materials.begin(), materials.end());
+    EXPECT_EQ(materials, (std::vector<int>{ 0, 1, 2 }));
+}
+
 // ---- Fuzz (#3526): a damaged plots block loads or is refused; it never crashes, hangs or asks for 64 MB at once ----
 #include "fuzz_util.h"
 TEST(FuzzSaves, PlotSetLoad) {
