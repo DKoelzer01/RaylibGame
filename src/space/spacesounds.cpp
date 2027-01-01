@@ -3,6 +3,11 @@
 #include "audio.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <utility>
 
 namespace {
     struct Cue {
@@ -16,7 +21,7 @@ namespace {
     constexpr AudioBus kFx = AudioBus::Effects, kUi = AudioBus::UI;
     constexpr AudioPriority kNormal = AudioPriority::Normal, kHigh = AudioPriority::High, kCritical = AudioPriority::Critical;
     // In SpaceCue's order.
-    const Cue kCues[] = {
+    Cue kCues[] = {
         { "space_board",      kFx, kNormal,   0.6f, Sfx::Count, 0.0f, 1.0f },
         { "space_exit",       kFx, kNormal,   0.6f, Sfx::Count, 0.0f, 1.0f },
         { "space_fuel",       kFx, kNormal,   0.5f, Sfx::Count, 0.0f, 1.0f },
@@ -44,11 +49,61 @@ namespace {
         { 0.125f, 0.275f, 1.6f }, // ship (GUESS)
     };
     SpaceEngineMix gAsked[2];    // what the last SpaceSound_Engines call asked of each loop
+    bool gLevelsLoaded = false;  // the data file is read once, on first play
+    void EnsureLevelsLoaded() {
+        if (!gLevelsLoaded) { gLevelsLoaded = true; SpaceSound_LoadLevels(); }
+    }
+}
+
+bool SpaceSound_ParseLevels(const std::string& text, std::vector<std::pair<std::string, float>>& out) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        const size_t first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos || line[first] == '#') continue;
+        const size_t last = line.find_last_not_of(" \t\r\n");
+        line = line.substr(first, last - first + 1);
+        size_t pos = 0;
+        while (pos < line.size() && !std::isspace((unsigned char)line[pos]) && line[pos] != '=') ++pos;
+        if (pos == 0 || pos >= line.size()) continue;
+        const std::string name = line.substr(0, pos);
+        while (pos < line.size() && (std::isspace((unsigned char)line[pos]) || line[pos] == '=')) ++pos;
+        if (pos >= line.size()) continue;
+        const char* begin = line.c_str() + pos;
+        char* end = nullptr;
+        const float value = std::strtof(begin, &end);
+        if (end == begin || *end != '\0' || !std::isfinite(value) || value < 0.0f) continue;
+        out.emplace_back(name, value);
+    }
+    return true;
+}
+
+bool SpaceSound_ApplyLevels(const std::vector<std::pair<std::string, float>>& levels) {
+    bool matched = false;
+    for (const auto& level : levels)
+        for (Cue& cue : kCues)
+            if (level.first == cue.name) { cue.volume = level.second; matched = true; }
+    return matched;
+}
+
+float SpaceSound_Volume(SpaceCue c) {
+    return (int)c >= 0 && (int)c < (int)SpaceCue::Count ? kCues[(int)c].volume : 0.0f;
+}
+
+bool SpaceSound_LoadLevels(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> levels;
+    SpaceSound_ParseLevels(text, levels);
+    SpaceSound_ApplyLevels(levels);
+    return true;
 }
 
 const char* SpaceSound_Name(SpaceCue c) { return (int)c < (int)SpaceCue::Count ? kCues[(int)c].name : "?"; }
 
 void SpaceSound_Play(SpaceCue c, float pitch) {
+    EnsureLevelsLoaded();
     if ((int)c >= (int)SpaceCue::Count) return;
     const Cue& q = kCues[(int)c];
     if (Audio_V2()) {
@@ -57,6 +112,7 @@ void SpaceSound_Play(SpaceCue c, float pitch) {
 }
 
 void SpaceSound_PlayAt(SpaceCue c, const DVec3& posGlobal) {
+    EnsureLevelsLoaded();
     if ((int)c >= (int)SpaceCue::Count || !Audio_V2()) return;
     const Cue& q = kCues[(int)c];
     if (const int s = Audio_Sound(q.name); s >= 0) Audio_PlaySoundAt(s, posGlobal, q.bus, q.priority, q.volume);
@@ -148,5 +204,22 @@ TEST(SpaceSounds, ARoomVentsWhenMostOfItsAirIsGone) {
     EXPECT_EQ(SpaceSound_VentedRoom({ room }, { 1.0f }, { room }, { 0.2f }), 0);
     EXPECT_EQ(SpaceSound_VentedRoom({ room }, { 1.0f }, { smaller }, { 1.0f }), -1);
     EXPECT_EQ(SpaceSound_VentedRoom({ room }, { 0.2f }, {}, {}), -1); // it had no air to lose
+}
+TEST(SpaceSounds, LevelsFileOverridesDefaultsOnly) {
+    std::vector<std::pair<std::string, float>> out;
+    ASSERT_TRUE(SpaceSound_ParseLevels("# c\nspace_board 0.9\nspace_exit=-1\nspace_fuel nan\nspace_warp inf\nspace_autopilot junk\nunknown_cue 0.5\nspace_air_low 0.7 extra\n", out));
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_EQ(out[0].first, "space_board");
+    EXPECT_FLOAT_EQ(out[0].second, 0.9f);
+    EXPECT_EQ(out[1].first, "unknown_cue");
+    EXPECT_FLOAT_EQ(out[1].second, 0.5f);
+    const float savedBoard = SpaceSound_Volume(SpaceCue::Board);
+    const float savedAirLow = SpaceSound_Volume(SpaceCue::AirLow);
+    EXPECT_TRUE(SpaceSound_ApplyLevels(out));
+    EXPECT_FLOAT_EQ(SpaceSound_Volume(SpaceCue::Board), 0.9f);
+    EXPECT_FLOAT_EQ(SpaceSound_Volume(SpaceCue::AirLow), savedAirLow);
+    EXPECT_FALSE(SpaceSound_LoadLevels("resources/data/does_not_exist.txt"));
+    EXPECT_FLOAT_EQ(SpaceSound_Volume(SpaceCue::Board), 0.9f);
+    SpaceSound_ApplyLevels({ { "space_board", savedBoard }, { "space_air_low", savedAirLow } });
 }
 #endif // RAYLIBGAME_UNIT_TESTS
