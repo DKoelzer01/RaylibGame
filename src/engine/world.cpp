@@ -5123,4 +5123,40 @@ TEST(WaterToDraw, OnlyAnActiveBodyWithAShownWaterMesh) {
     b->isActive = false;
     EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "an inactive body draws no water";
 }
+
+// (#4886) The S0 branch: no chunk water mesh, so only an S0 source covering can make hasWaterToDraw true.
+TEST(WaterToDraw, S0SpotComingIntoView) {
+    const auto env = [](const char* v) { // nullptr: unset
+#ifdef _WIN32
+        _putenv_s("RAYLIBGAME_FALLS_DRAW", v ? v : "");
+#else
+        if (v) setenv("RAYLIBGAME_FALLS_DRAW", v, 1);
+        else unsetenv("RAYLIBGAME_FALLS_DRAW");
+#endif
+    };
+    const char* e = std::getenv("RAYLIBGAME_FALLS_DRAW");
+    const std::string envWas = e ? e : "";
+    s0spot::Reset();
+    env("1"); // DrawOn: the spot path is the only S0 source here
+    auto b = MakeBody({ 0, 0, 0 }, { 0, 0, 0 });
+    b->isActive = true;
+    Material wm{};
+    wm.shader.id = 1;
+    RenderContext ctx{};
+    ctx.waterMaterial = &wm;
+    ctx.waterSurfaceShader = nullptr;
+    std::vector<std::unique_ptr<Chunk>> chunks;
+    chunks.push_back(std::make_unique<Chunk>());
+    chunks.back()->waterMesh.vaoId = 0;
+    b->drawList.push_back(chunks.back().get());
+    EXPECT_FALSE(s0spot::Active()) << "no S0 source yet";
+    EXPECT_FALSE(s0surface::WillDraw(*b, ctx)) << "no S0 source covering";
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "no chunk water mesh and no S0 source";
+    s0spot::Install(std::make_unique<s0spot::Spot>(s0spot::TestSpotInputs()), b->id);
+    EXPECT_TRUE(s0surface::WillDraw(*b, ctx)) << "the spot's snapshot is published";
+    EXPECT_TRUE(b->hasWaterToDraw(ctx)) << "water coming into view via the S0 spot";
+    s0spot::Reset();
+    EXPECT_FALSE(b->hasWaterToDraw(ctx)) << "the spot gone: nothing to draw again";
+    env(envWas.empty() ? nullptr : envWas.c_str());
+}
 #endif

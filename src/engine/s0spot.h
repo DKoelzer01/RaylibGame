@@ -202,6 +202,10 @@ constexpr int kPartColumnsPerTick = 8;
 swe::ColumnsDone SendParts(const Planetoid& body);
 bool Underwater(Scene& world, Vector3 renderPoint); // false too when the point is not S0's
 
+#ifdef RAYLIBGAME_UNIT_TESTS
+Inputs TestSpotInputs(); // the test spot's Inputs (s0spot.cpp's TestInputs), for tests in other files
+#endif
+
 } // namespace s0spot
 
 #endif

@@ -751,6 +751,10 @@ Vector3 Over(int i, int j, float z) {
 }
 } // namespace
 
+namespace s0spot {
+Inputs TestSpotInputs() { return TestInputs(); }
+} // namespace s0spot
+
 TEST(S0Spot, OneWaterLevelInTheLakeAndNowhereElse) {
     s0spot::Spot spot(TestInputs());
     for (int t = 0; t < 40; ++t) spot.Tick();
