@@ -2138,4 +2138,19 @@ TEST(AudioPcmSource, UnderrunsMatchOnBothMixerPaths) {
     }
     EXPECT_EQ(0u, Audio_PcmSourceUnderruns(-1));
 }
+
+TEST(AudioOneShot, DroppedForHigherPriorityStillCaptions) {
+    Subtitles_Load();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    for (int v = 0; v < AudioMixer::kVoices; ++v) ASSERT_GE(mixer.play(0.0, 0, AudioBus::Effects, AudioPriority::High, 1.0f, 1.0f, 10.0f), 0);
+    SoundDef d; d.name = "machine_stall"; d.seconds = 1.0f; table.push_back(d);
+    const int idx = (int)table.size() - 1;
+    ready = true;
+    PlayOneShot(idx, AudioBus::Effects, AudioPriority::Low, 1.0f, 1.0f, nullptr, {});
+    EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
+    for (int v = 0; v < AudioMixer::kVoices; ++v) mixer.release(v);
+    table.pop_back();
+    ready = false;
+    Subtitles_SetLevel(SubtitleLevel::Important);
+}
 #endif // RAYLIBGAME_UNIT_TESTS
