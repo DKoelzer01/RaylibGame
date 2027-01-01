@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <memory>
 #include <string>
@@ -158,6 +159,9 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
         struct Chunk { std::vector<double> ratio; double cpu[2] = {}, wall[2] = {}; bool mesh = false, rock = false; };
         std::vector<Chunk> chunks(keys.size());
         uint64_t hash[2] = { 14695981039346656037ull, 14695981039346656037ull };
+        // The block path with no rule (solidBlock at footprint 2) against the point path (switch off), on every chunk;
+        // and the whole mesh off / on on the chunks without marked rock (there "on" is that block path).
+        size_t plain = 0, plainMeshDiffer = 0, samples = 0, samplesDiffer = 0;
         auto build = [&](size_t k, int side, ChunkMeshData& out) {
             gBakedPreviewRockDetail = side == 1 && !control;
             out.key = keys[k];
@@ -165,18 +169,31 @@ TEST(ChunkBuildBench, NearChunkInTheExportWorld) {
         };
         for (size_t k = (size_t)part; k < keys.size(); k += (size_t)parts) { // counts and hashes, both sides
             const ChunkBlock b = ChunkBlockOf(keys[k]);
-            std::vector<float> base((size_t)b.E * b.E * b.E);
+            std::vector<float> base((size_t)b.E * b.E * b.E), off, block(base.size());
+            uint64_t mesh[2] = { 14695981039346656037ull, 14695981039346656037ull };
             for (int side = 0; side < 2; ++side) {
                 ChunkMeshData out;
                 build(k, side, out);
                 field.baseDensityBlock(b.origin, b.stride, b.E, b.footprint, base.data());
-                Fnv(hash[side], base); Fnv(hash[side], out.positions); Fnv(hash[side], out.normals); Fnv(hash[side], out.colors);
-                Fnv(hash[side], out.texcoords); Fnv(hash[side], out.texcoords2); Fnv(hash[side], out.tangents);
-                Fnv(hash[side], out.occlusion); Fnv(hash[side], out.matIds);
+                if (side == 0) off = base;
+                for (uint64_t* h : { &hash[side], &mesh[side] }) {
+                    Fnv(*h, base); Fnv(*h, out.positions); Fnv(*h, out.normals); Fnv(*h, out.colors);
+                    Fnv(*h, out.texcoords); Fnv(*h, out.texcoords2); Fnv(*h, out.tangents);
+                    Fnv(*h, out.occlusion); Fnv(*h, out.matIds);
+                }
                 if (side == 0) chunks[k].mesh = !out.positions.empty();
             }
-            chunks[k].rock = baked->solidBlock(b.origin, b.stride, b.E, b.footprint, field.radius, field.maxRadius() - field.radius, base.data()) > 0;
+            const float top = field.maxRadius() - field.radius;
+            baked->solidBlock(b.origin, b.stride, b.E, 2.0f, field.radius, top, block.data());
+            for (size_t i = 0; i < block.size(); ++i) {
+                const float v = ISO_LEVEL + DENSITY_GRADIENT * block[i];
+                ++samples; samplesDiffer += memcmp(&v, &off[i], sizeof v) != 0;
+            }
+            chunks[k].rock = baked->solidBlock(b.origin, b.stride, b.E, b.footprint, field.radius, top, base.data()) > 0;
+            if (!chunks[k].rock) { ++plain; plainMeshDiffer += mesh[0] != mesh[1]; }
         }
+        printf("chunkbench: %-15s block path without rule: %zu of %zu samples differ from the point path | chunks without rock %zu, whose mesh differs off/on %zu\n",
+               p.name, samplesDiffer, samples, plain, plainMeshDiffer);
         for (int pass = 0; pass < runs; ++pass)
             for (size_t k = (size_t)part; k < keys.size(); k += (size_t)parts) {
                 const int first = (int)((k + (size_t)pass) & 1); // the side built first, and last
