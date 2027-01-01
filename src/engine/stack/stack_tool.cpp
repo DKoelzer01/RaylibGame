@@ -2124,6 +2124,32 @@ TEST(Stack, KarstReportBalancedOnThinStack) {
     EXPECT_TRUE(k.passageMm >= 0);
 }
 
+TEST(Stack, KarstRanLayersFromNames) {
+    auto mk = [](const char* name) { Layer l; l.name = name; return l; };
+    const std::vector<Layer> all = { mk("ice200"), mk("under25"), mk("weather5"), mk("creek5"), mk("rivers25") };
+    const KarstRanLayers a = KarstRanLayersOf(all);
+    EXPECT_TRUE(a.ice); EXPECT_TRUE(a.under); EXPECT_TRUE(a.weather); EXPECT_TRUE(a.creek);
+    const std::vector<Layer> none = { mk("plates400"), mk("rivers25") };
+    const KarstRanLayers n = KarstRanLayersOf(none);
+    EXPECT_FALSE(n.ice); EXPECT_FALSE(n.under); EXPECT_FALSE(n.weather); EXPECT_FALSE(n.creek);
+    const std::vector<Layer> ledge = { mk("ledge2") };
+    EXPECT_FALSE(KarstRanLayersOf(ledge).weather);
+}
+
+TEST(Stack, KarstCyclicChainsCountTerminates) {
+    KarstResult k;
+    k.nodes = { KarstResult::Node{}, KarstResult::Node{}, KarstResult::Node{} };
+    k.nodes[0].cell = 0; k.nodes[0].parent = 1;
+    k.nodes[1].cell = 0; k.nodes[1].parent = 0;
+    k.nodes[2].cell = 1; k.nodes[2].parent = -1;
+    k.entries = { 0 };
+    k.entryNode = { 0 };
+    EXPECT_EQ(KarstCyclicChains(k), 2);
+    KarstGrid g; g.w = 2; g.d = 1; g.cell = 25;
+    g.h.assign(2, 0); g.area.assign(2, 0); g.lake.assign(2, 0); g.col.assign(2, Column{});
+    KarstPrint(k, g, 1, 0.0); // returns only with the bounded walk
+}
+
 TEST(Stack, KarstDepthTiltedBedGoesStraightUnder) {
     KarstGrid g; g.w = 5; g.d = 1; g.cell = 25;
     const size_t n = 5;

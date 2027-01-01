@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (karst) KarstReport(r, ToolConfig(o).area, o.seed, o.dir);
+    if (karst) KarstReport(r, ToolConfig(o).area, o.seed, o.dir, &list);
     if (o.order) {
         std::string report;
         const std::string diff = OrderDiff(list, ToolConfig(o), &report);
