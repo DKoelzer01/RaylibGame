@@ -3767,6 +3767,29 @@ TEST(PlotsNewParts, SaveNamesRoundTrip) {
     EXPECT_EQ((int)PartType::Count - (int)PartType::Slab2, 31);
     for (int t = (int)PartType::Slab2; t < (int)PartType::Count; ++t) EXPECT_EQ(PartFromSaveName(PartSaveName((PartType)t)), (PartType)t);
 }
+TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
+    EXPECT_EQ((int)PartType::StorageController, (int)PartType::RockTug + 1);
+    EXPECT_EQ((int)PartType::StorageDrive, (int)PartType::StorageController + 1);
+    EXPECT_EQ((int)PartType::StorageInterface, (int)PartType::StorageDrive + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::StorageInterface + 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1);
+    const struct { PartType t; const char* save; const char* name; } rows[] = {
+        { PartType::StorageController, "StorageController", "storage controller" },
+        { PartType::StorageDrive, "StorageDrive", "storage drive" },
+        { PartType::StorageInterface, "StorageInterface", "storage interface" },
+        { PartType::StorageTerminal, "StorageTerminal", "storage terminal" } };
+    for (const auto& r : rows) {
+        EXPECT_STREQ(PartSaveName(r.t), r.save);
+        EXPECT_EQ(PartFromSaveName(r.save), r.t);
+        EXPECT_STREQ(PartName(r.t), r.name);
+        EXPECT_FALSE(IsMachine(r.t));
+        EXPECT_EQ(PartMachineName(r.t), nullptr);
+        std::vector<std::pair<Int3, CellShape>> cells;
+        PartCells(r.t, cells);
+        ASSERT_EQ(cells.size(), 1u);
+        EXPECT_TRUE(cells[0].second.full);
+    }
+}
 TEST(PlotsNewParts, NewShapes) {
     EXPECT_TRUE(IsShape(PartType::Slab2)); EXPECT_TRUE(IsShape(PartType::Stair));
     EXPECT_TRUE(IsShape(PartType::SlopeLow));
@@ -4049,7 +4072,7 @@ TEST(PartLaunchPad, AppendedWithSaveNameItemRecipeAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
     EXPECT_STREQ(PartSaveName(PartType::LaunchPad), "LaunchPad");
     EXPECT_EQ(PartFromSaveName("LaunchPad"), PartType::LaunchPad);
     EXPECT_STREQ(PartCostItem(PartType::LaunchPad), "launch_pad");
@@ -4096,7 +4119,7 @@ TEST(PartFurniture, AppendedWithNamesCostsAndOneCell) {
     EXPECT_EQ((int)PartType::TreeFarm, (int)PartType::DockingPort + 1); // (#4325)
     EXPECT_EQ((int)PartType::Bearing, (int)PartType::TreeFarm + 1); // (#3839)
     EXPECT_EQ((int)PartType::RockTug, (int)PartType::Alternator + 1); // (#5966, #1279)
-    EXPECT_EQ((int)PartType::RockTug, (int)PartType::Count - 1);
+    EXPECT_EQ((int)PartType::StorageTerminal, (int)PartType::Count - 1); // (#3815) appended last
     EXPECT_EQ((int)PartType::Table, (int)PartType::Piston + 1);
     EXPECT_EQ(PartFromSaveName("Seat"), PartType::Seat);
     EXPECT_STREQ(PartCostItem(PartType::Table), "table");
