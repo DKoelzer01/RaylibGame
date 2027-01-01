@@ -238,6 +238,7 @@ namespace {
         uint32_t lastBarterReq = 0; // (#3781) the last caravan barter reqId this session sent
         bool aboard = false; // (#3859) its last stepped input was a rider's seat pose
         uint32_t lastTradeReq = 0; // (#4032) the last trade reqId this session sent; at or below it is a replay
+        DepthTracker depthTracker; long long depthNextTick = 0; // (#3770) depth milestone, in memory only
     };
     std::unordered_map<uint32_t, Remote> remotes;      // by session
     // (#1868) The item a player really holds: its loadout's, when the inventory the server keeps for it has one; else hands ("").
@@ -406,6 +407,7 @@ namespace {
         Survival_StepFor(world, dt, in, r.survival, r.player, r.inventory, Potion_Suit(r.potions, r.suitStats), false, &r.skills); // (#337; #5539: his perks)
     }
     uint32_t ConnOf(uint32_t session); // (below)
+    int TeamOfSession(uint32_t session); // (below)
     std::map<std::string, double> AllAmounts(Inventory& inv); // (below)
     void SendChangedItems(uint32_t conn, Inventory& inv, std::map<std::string, double> before); // (below)
     // (#3906) An online joined player's food ages on the server's copy, at the rate of the local player's (main.cpp).
@@ -491,6 +493,32 @@ namespace {
                 } // (dead: it lies still)
                 if (!r.survival.dead) { r.restValid = r.player.netState(world, r.rest); r.restSpawns = r.player.spawns; r.restTick = SimTick(); }
                 RemoteSurvivalStep(world, r, in, SimDt());
+            }
+            // (#3770) depth milestone: once a second per joined player, in memory only.
+            if (ResearchGate_HasDepthLine()) {
+                if (r.survival.dead) r.depthTracker.Reset();
+                else if (SimTick() >= r.depthNextTick) {
+                    r.depthNextTick = SimTick() + llround(1.0 / SimDt());
+                    const std::vector<int> targets = ResearchGate_DepthTargets();
+                    if (!targets.empty()) {
+                        bool hasDepth = false; float depth = 0.0f;
+                        if (Planetoid* body = r.player.nearest) {
+                            if (const auto* pf = dynamic_cast<const PlanetField*>(body->field.get())) {
+                                const Vector3 p = body->toLocalOf(r.player.position, world.renderOrigin);
+                                if (Vector3Length(p) > 0.0f) {
+                                    depth = pf->radius + pf->elevation(Vector3Normalize(p)) - Vector3Length(p);
+                                    hasDepth = true;
+                                }
+                            }
+                        }
+                        const int peak = r.depthTracker.Step(false, r.player.flyMode, r.player.spawns, hasDepth, depth, (float)targets.front());
+                        if (peak >= 0) {
+                            ResearchGate_SelectTeam(TeamOfSession(session));
+                            ResearchGate_MarkDepth(peak);
+                            ResearchGate_SelectTeam(0);
+                        }
+                    }
+                }
             }
         }
     }
