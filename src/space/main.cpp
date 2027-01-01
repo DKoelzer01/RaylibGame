@@ -825,7 +825,7 @@ int main(int argc, char** argv)
     double standCamMax = 0.0; float standFwdMax = 0.0f, standUpMax = 0.0f, standTexelSlide = 0.0f; int standFrames = 0, standJitterFrames = 0;
     int benchMineStrokes = 0;     // --test-mine N: dig N strokes at the feet, craft, build (after any walk test)
     bool mineStarted = false, mineStoppedEarly = false;
-    int minePhase = 0, minedStrokes = 0, mineCrafted = 0;
+    int minePhase = 0, minedStrokes = 0, mineCrafted = 0, mineRequested = 0;
     bool benchWaterStats = false; // --water-stats: how much the water shaping raises/cuts the ground (#251)
     float probeWaterLat = 0.0f, probeWaterLon = 0.0f, probeWaterR = 0.0f; // --probe-water LAT LON R (#903): generated water standing above its ground
     bool benchPreloadSpawn = false; double preloadT0 = -1.0; // --preload-spawn: time the spawn preload ring (#294)
@@ -3724,8 +3724,11 @@ int main(int argc, char** argv)
                     const int editsBefore = GetWorldStats().edits;
                     const int itemsBefore = inventory.count("stone") + inventory.count("regolith");
                     const bool ok = SaveWorld(world) && LoadWorldSave(world); // restores camera + player from the file
-                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d after)\n", ok ? "ok" : "FAILED",
-                           editsBefore, itemsBefore, inventory.count("stone") + inventory.count("regolith"));
+                    const int editsAfter = GetWorldStats().edits;
+                    const int itemsAfter = inventory.count("stone") + inventory.count("regolith");
+                    const bool pass = ok && editsAfter == editsBefore && itemsAfter == itemsBefore;
+                    printf("bench: save/load %s (%d edits, %d stone+regolith before / %d edits, %d after) -> %s\n", ok ? "ok" : "FAILED",
+                           editsBefore, itemsBefore, editsAfter, itemsAfter, pass ? "PASS" : "FAIL");
                     benchSaveLoad = false;
                 } else if (benchSuffocate && benchWalkSeconds <= 0.0 && benchFlySeconds <= 0.0 && benchMineStrokes == 0) {
                     // Scripted survival: out of oxygen -> die -> respawn at the start, at rest.
@@ -10851,6 +10854,7 @@ int main(int argc, char** argv)
                     // Scripted mining: look at the ground, dig N strokes through the real tool path,
                     // craft everything possible, then build a few strokes back.
                     if (!mineStarted) {
+                        mineRequested = benchMineStrokes;
                         player.flyMode = false;
                         player.forward = Vector3Normalize(Vector3Add(Vector3Scale(player.up, -0.8f), Vector3Scale(player.forward, 0.6f)));
                         mineStarted = true;
@@ -10878,9 +10882,10 @@ int main(int argc, char** argv)
                         for (int b = 0; b < 3; ++b) built += TerrainTool_Stroke(false) ? 1 : 0;
                         std::string inv;
                         for (const ItemDef& d : itemDB.items()) if (inventory.amount(d.id) > 0.0) inv += " " + d.id + "=" + TextFormat("%.2f", inventory.amount(d.id));
-                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s\n",
+                        printf("bench: mined %d strokes%s, crafted %d times, built %d strokes (fillers %d -> %d); inventory:%s -> %s\n",
                                minedStrokes, mineStoppedEarly ? " (hole left arm's reach)" : "", mineCrafted, built, fillersBefore,
-                               inventory.count("stone") + inventory.count("regolith"), inv.c_str());
+                               inventory.count("stone") + inventory.count("regolith"), inv.c_str(),
+                               (minedStrokes == mineRequested && !mineStoppedEarly) ? "PASS" : "FAIL");
                         benchMineStrokes = 0;
                         minePhase = 3;
                     }
