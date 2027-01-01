@@ -1384,16 +1384,12 @@ jobs:
             -f description="a $TIER run passed on this commit (${KNOWN:-0} known failures): the timed batch skips it" > /dev/null
           echo "self-hosted/passed on ${SHA:0:8} ($TIER run, ${KNOWN:-0} known failures)" >> "$GITHUB_STEP_SUMMARY"
 
-  sanitizer:
-    name: Nightly sanitizer (game_tests_san, #3589) shard ${{ matrix.shard }}/2
+  sanitizer-build:
+    name: Nightly sanitizer build (game_tests_san, #3589)
     needs: plan
     if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1402,8 +1398,42 @@ jobs:
           fetch-depth: 50
       - name: Paths and slot (tools/ci/selfhosted_env.sh)
         run: bash tools/ci/selfhosted_env.sh
-      - name: Build and run game_tests_san (ASan+UBSan)
-        run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh
+      - name: Build game_tests_san (ASan+UBSan)
+        run: bash tools/ci/compile_slot.sh -- bash tools/ci/sanitizer_run.sh --build-only
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: game-tests-san-${{ needs.plan.outputs.sha }}
+          path: build/ci-san/bin/game_tests_san
+          retention-days: 1
+          if-no-files-found: error
+
+  sanitizer:
+    name: Nightly sanitizer (game_tests_san, #3589) shard ${{ matrix.shard }}/4
+    needs: [plan, sanitizer-build]
+    if: ${{ github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' && needs.plan.outputs.sha != '' && needs.sanitizer-build.result == 'success' }}
+    runs-on: [self-hosted, linux, raylibgame-linux, cpu]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 50
+      - name: Paths and slot (tools/ci/selfhosted_env.sh)
+        run: bash tools/ci/selfhosted_env.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: game-tests-san-${{ needs.plan.outputs.sha }}
+          path: build/ci-san/bin
+      - name: Restore game_tests_san executable bit
+        run: chmod +x build/ci-san/bin/game_tests_san
+      - name: Run game_tests_san (ASan+UBSan)
+        run: bash tools/ci/sanitizer_run.sh --run-only
         env:
-          GTEST_TOTAL_SHARDS: '2'
+          GTEST_TOTAL_SHARDS: '4'
           GTEST_SHARD_INDEX: ${{ matrix.shard }}
