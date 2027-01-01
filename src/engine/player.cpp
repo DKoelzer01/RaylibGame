@@ -1072,7 +1072,8 @@ void Player::anchorTo(Planetoid& body) {
 // the body has moved on: the world position and velocity are then stale, the body-local ones are not).
 void Player::CacheNetState(const Scene& world) {
     netCached = false;
-    Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    // (#3839) A rider on a contraption load reports its parent body (nearest), not the load: the load's frame moves with the lift.
+    Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
     if (!b) return;
     const Quaternion toLocal = QuaternionInvert(b->rotationQuat()); // (dirToLocal normalizes: a speed needs the rotation)
     const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (#1855 M3) the frame path flies against the ground already
@@ -1086,7 +1087,8 @@ void Player::CacheNetState(const Scene& world) {
 const Planetoid* Player::bodyLocal(DVec3& local) const {
     if (netCached && netCacheSpawns == spawns)
         if (const Planetoid* b = Planetoid::findNet(netCache.body)) { local = netCache.local; return b; }
-    const Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    // (#3839) A rider on a contraption load reports its parent body (nearest), not the load.
+    const Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
     if (!b) return nullptr;
     if (grounded && groundBody == b) local = groundLocal; // (#856: see netState)
     else if (!grounded && airBody == b) local = airLocal;
@@ -1104,7 +1106,8 @@ bool Player::anchoredLocal(const Planetoid& b, DVec3& local) const {
 
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
-        Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+        // (#3839) A rider on a contraption load reports its parent body (nearest), not the load.
+        Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
         if (!b) return false;
         const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (M3)
         s.body = b->netId;
@@ -1419,6 +1422,28 @@ TEST(PlayerContact, GroundedPlayerReanchorsWhenGroundBodyIsDestroyed) {
     p.update(world, PlayerInput{}, 0.001f);
     EXPECT_TRUE(p.grounded || Vector3Distance(p.position.toFloat(), parent.toWorldD(DVec3{0.25,0.5,0.25}).toFloat()) < 0.05f);
     world.objects.resize(base);
+}
+
+TEST(PlayerContact, ContraptionRiderReportsParentBody) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    Planetoid parent("parent", DVec3{0.0, 0.0, 0.0}, Vector3{0, 0, 0}, 1.0f, 42u, 100.0f);
+    parent.rotation.y = 40.0f;
+    parent.netId = 0x1000000000000001ull;
+    Planetoid load("load", DVec3{0.0, 0.0, 0.0}, Vector3{0, 0, 0}, 1.0f, 9u, 20.0f);
+    load.contraption = true;
+    load.netId = 0x1000000000000002ull;
+    Player p;
+    p.position = load.toWorldD(DVec3{1.0, 2.0, 3.0});
+    p.nearest = &parent;
+    p.groundAnchorForTest(load);
+    Player::NetState s;
+    ASSERT_TRUE(p.netState(world, s));
+    EXPECT_EQ(s.body, parent.netId);
+    EXPECT_LT((s.local - parent.toLocalD(p.position)).length(), 1e-6);
+    DVec3 local;
+    const Planetoid* reported = p.bodyLocal(local);
+    ASSERT_EQ(reported, &parent);
+    EXPECT_LT((local - parent.toLocalD(p.position)).length(), 1e-6);
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {
