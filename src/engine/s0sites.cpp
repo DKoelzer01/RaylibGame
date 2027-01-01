@@ -500,7 +500,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     bool anyCrossOut = false;
     for (int s = 0; s < 4; ++s)
         for (int p = 1; p < W - 1; ++p) anyCrossOut |= crosses(col[at(s, p, 0)], out[s]);
-    if (!anyCrossOut && cfg.seaUm != INT64_MIN) {
+    if (!anyCrossOut && cfg.seaUm != INT64_MIN && !getenv("S0DIAG_FEED")) { // diag only
         toSea.assign(col.size(), 0);
         std::vector<size_t> open;
         auto surface = [&](size_t q) { return col[q].bedUm + col[q].depthUm; };
