@@ -9934,6 +9934,7 @@ struct ScRun {
     Sc6504 end;
     double msSum = 0, msMost = 0; int msTicks = 0, msOver50 = 0, msMostAt = -1; // (#6504 halving) the window tick's wall time
     int64_t fillOver = INT64_MIN;            // largest fill over room at the end of a tick, um
+    int64_t msMostRetries = 0; int retryTicks = 0; // retried attempts in the worst tick; ticks with any
     void run(int ticks, const Sc6504& e0) {
         double iv = 0, il = 0, ic = 0;
         for (int t = 0; t < ticks; ++t) {
@@ -9941,10 +9942,14 @@ struct ScRun {
             const auto was = s.window()->tickNo();
             for (int n = 0; n < 60000 && s.window()->tickNo() == was; ++n) {
                 const auto m0 = std::chrono::steady_clock::now();
+                const int64_t tried = swe::gCGate.retried.load();
                 s.update(32, 32); s.tick();
                 if (s.window()->tickNo() != was) {
                     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m0).count();
-                    msSum += ms; ++msTicks; msOver50 += ms > 50; if (ms > msMost) msMost = ms, msMostAt = t;
+                    msSum += ms; ++msTicks; msOver50 += ms > 50;
+                    const int64_t again = swe::gCGate.retried.load() - tried;
+                    if (ms > msMost) msMost = ms, msMostAt = t, msMostRetries = again;
+                    if (again && ++retryTicks <= 20) std::printf("SC %s RETRY tick %d: %lld attempts retried, %.3f ms\n", name, t, (long long)again, ms);
                 }
                 if (s.window()->tickNo() == was) ++skipped, std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
@@ -9999,6 +10004,7 @@ struct ScRun {
                     name, done, peak, peakTick, last10, first1, end.counted, peakCounted, peakCols, firstCount, peakLevel, end.openMin, end.openMax,
                     maxDE, maxDEsim, bad, (unsigned long long)s.window()->stateHash(), (long long)swe::gCGate.rejected.load(),
                     (long long)swe::gCGate.unconverged.load(), skipped, (unsigned long long)s.window()->tickNo());
+        std::printf("SC %s COST2 ticks with a retried substep %d, retries in the worst tick %lld\n", name, retryTicks, (long long)msMostRetries);
         std::printf("SC %s COST ticks %d: ms per tick mean %.3f worst %.3f (at %d), over 50 ms: %d | largest fill over room at a tick end %lld um\n",
                     name, msTicks, msTicks ? msSum / msTicks : 0.0, msMost, msMostAt, msOver50, (long long)fillOver);
     }
