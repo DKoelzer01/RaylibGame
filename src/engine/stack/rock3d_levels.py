@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rock3d_contacts import Fld, River  # noqa: E402
+from rock3d_sills import sills  # noqa: E402
 
 CELL = 5        # m: the flood's grid
 FAR = 100       # m: as far from the channel as the flood is followed
@@ -111,6 +112,7 @@ def main():
 
     places = []  # [x, y, own level, ground, flat level, area km2, holder, level at the lowest ground, its flat, bed, its flat]
     index = {}   # node of a stem -> its place
+    spans = []   # a stem's places: (first, behind the last, the place it joins or None); a stem stands before those that join it
     todo, done = list(stems), set()
     while todo:
         later = []
@@ -142,6 +144,7 @@ def main():
                 if own is not None and (most is None or own > most):
                     most, who = own, p
                 places[p][4], places[p][6] = most, who
+            spans.append((first, len(places), None if join is None else index[join]))
             nodes = chain if join is None else chain[:-1]
             bins = {}  # the stem's places by 50 m squares
             for q in range(first, len(places)):
@@ -251,6 +254,8 @@ def main():
                         todo.append(d)
         return at
 
+    flood.under = lambda c, level: z(c) < level
+
     def dry(c):  # land: not the laid channel, not a lake, not the sea
         x, y = c[0] * CELL, c[1] * CELL
         return wet.lin(x, y) >= 0 and lake.at(round(x / 25), round(y / 25)) <= 500 and z(c) > 0
@@ -267,6 +272,8 @@ def main():
             name, what, FAR, len(was) * ha, len(now) * ha, len(more) * ha, len(more) * ha / land, len(more) * CELL * CELL / km, sum(d <= 1 for d in deep) * ha, sum(d > 5 for d in deep) * ha, q(deep, 0.5), q(deep, 0.95), less * ha))
     bed = sum(places[i][4] is not None and z(c) < places[i][4] and not (places[i][2] is not None and z(c) < places[i][2]) for c, i in channel.items())
     print('R3 %s laid channel dry now and under the never-rising level: %.1f ha of %.1f' % (name, bed * ha, len(channel) * ha))
+
+    sills(folder, name, places, spans, pond, lake, wet, ground, flood, dry)
 
 
 if __name__ == '__main__':
