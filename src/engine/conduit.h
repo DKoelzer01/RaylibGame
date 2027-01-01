@@ -32,7 +32,7 @@ CInt3 Conduit_CellOf(CInt3 slot);
 // (#1735) Belt: a thin conveyor lying on a cell floor. Its cross-section is kBeltWidth slots across (half a cell) and
 // kBeltHeight slots up: the belt's own slot layer plus one open slot above for the items it carries (a quarter-cell
 // placement box). Cables and pipes run in the 6 slots above. A belt run's points are its centreline on that floor layer.
-enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube }; // Tube (#1695): items on their own sim (tubesim.h)
+enum class ConduitKind : uint8_t { Cable, Pipe, Belt, Tube, Fiber }; // Tube (#1695): items on their own sim (tubesim.h); Fiber (#3815): storage-network cable, no item traffic
 constexpr int kBeltWidth = 4;
 constexpr int kBeltHeight = 2;
 
