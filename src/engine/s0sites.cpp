@@ -9733,5 +9733,88 @@ TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+
+TEST(S0Sites, Diag6825Flow) {
+    using namespace cellar;
+    struct V { const char* name; int roofN; int mode; bool rain; }; // mode 0 solid ground, 1 closed room, 2 one-column entrance, 3 open face
+    std::vector<V> vs;
+    for (int n : { 3, 5 }) for (int m = 0; m < 4; ++m) vs.push_back({ m == 0 ? "solid" : m == 1 ? "closed" : m == 2 ? "entrance" : "openface", n, m, false });
+    for (int m = 0; m < 4; ++m) vs.push_back({ m == 0 ? "solid" : m == 1 ? "closed" : m == 2 ? "entrance" : "openface", 3, m, true });
+    for (const V& v : vs) {
+        const int i0 = 28, i1 = i0 + v.roofN - 1, j0 = 28, j1 = j0 + v.roofN - 1;
+        const auto src = std::make_shared<FnSource>([=](int i, int j) {
+            if (i >= 18 && i <= i1 && j >= j0 && j <= j1) return Ground(10 * kM);
+            if (i > i1 && i < 40 && j >= j0 && j <= j1) return Ground(9 * kM);
+            if (i >= 40 && i <= 52 && j >= 24 && j <= 36) return Ground(7 * kM);
+            return Ground(13 * kM);
+        });
+        Site s(Cfg(), src);
+        s.update(32, 32);
+        std::vector<std::array<int, 2>> roof, side;
+        for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) roof.push_back({ i, j });
+        if (v.mode >= 1) {
+            std::vector<swe::ColumnRock> d;
+            for (const auto& [i, j] : roof) d.push_back({ i, j, { { 0, 4 * kM }, { 6 * kM, 10 * kM } } });
+            s.setColumns(swe::RockOf::Ground, d);
+        }
+        if (v.mode >= 2) {
+            std::vector<swe::ColumnRock> e;
+            for (int i = i0; i <= i1; ++i) {
+                if (v.mode == 2 && i != i0 + 1) continue;
+                e.push_back({ i, j1 + 1, { { 0, 4 * kM }, { 6 * kM, 13 * kM } } });
+                e.push_back({ i, j1 + 2, { { 0, 4 * kM } } });
+                side.push_back({ i, j1 + 1 }); side.push_back({ i, j1 + 2 });
+            }
+            s.setColumns(swe::RockOf::Ground, e);
+        }
+        for (int t = 0; t < 20; ++t) s.tick();
+        int64_t fed = 0;
+        auto in = [&](const std::vector<std::array<int, 2>>& c, int i, int j) {
+            for (const auto& q : c) if (q[0] == i && q[1] == j) return true;
+            return false;
+        };
+        auto dump = [&](int tick) {
+            int64_t r = 0, cel = 0, sd = 0, up = 0, down = 0, other = 0, all = 0;
+            int64_t bedMin = INT64_MAX, bedMax = 0, surfMin = INT64_MAX, surfMax = 0, wMin = INT64_MAX, wMax = 0;
+            int boxed = 0, wet = 0;
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    const int64_t w = s.waterUm(i, j), c = s.cellarUm(i, j);
+                    all += w + c;
+                    if (in(roof, i, j)) {
+                        const int64_t b = s.window()->bedUm(i - s.originX(), j - s.originY());
+                        r += w; cel += c;
+                        bedMin = std::min(bedMin, b); bedMax = std::max(bedMax, b);
+                        wMin = std::min(wMin, w); wMax = std::max(wMax, w);
+                        if (w > 0) { ++wet; surfMin = std::min(surfMin, b + w); surfMax = std::max(surfMax, b + w); }
+                        if (s.window()->boxAt(i - s.originX(), j - s.originY()) >= 0) ++boxed;
+                    } else if (in(side, i, j)) sd += w + c;
+                    else if (j >= j0 && j <= j1 && i >= 18 && i < i0) up += w + c;
+                    else if (i > i1 && i <= 52 && j >= 24 && j <= 36) down += w + c;
+                    else other += w + c;
+                }
+            if (surfMin == INT64_MAX) surfMin = 0;
+            const auto mid = roof[roof.size() / 2];
+            printf("F68 %s n=%d %s t=%d fed=%lld roofW=%lld roofCellar=%lld side=%lld up=%lld down=%lld other=%lld total-cols=%lld bed=%lld..%lld w=%lld..%lld surf=%lld..%lld wet=%d/%zu boxed=%d groundMid=%lld massErr=%lld\n",
+                   v.name, v.roofN, v.rain ? "rain" : "stream", tick, (long long)fed, (long long)r, (long long)cel, (long long)sd, (long long)up,
+                   (long long)down, (long long)other, (long long)(s.totalUm() - all), (long long)bedMin, (long long)bedMax, (long long)wMin,
+                   (long long)wMax, (long long)surfMin, (long long)surfMax, wet, roof.size(), boxed,
+                   (long long)s.groundUm(mid[0], mid[1]), (long long)s.massErrorUm());
+        };
+        dump(0);
+        int at = 0;
+        for (int stop : { 100, 400, 1000, 2000, 4000, 6000 }) {
+            for (; at < stop; ++at) {
+                if (at < 4000) {
+                    if (v.rain) for (const auto& [i, j] : roof) fed += s.sourceUm(i, j, 100);
+                    else for (int j = j0; j <= j1; ++j) fed += s.sourceUm(19, j, 5000);
+                }
+                s.tick();
+            }
+            dump(stop);
+        }
+    }
+}
+
 } // namespace
 #endif
