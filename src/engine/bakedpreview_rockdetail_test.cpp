@@ -293,7 +293,7 @@ TEST(Stack, RockDetailGameYieldMaterials) {
     body.field = field;
     for (double y : { -60.0, 60.0 }) {
         int strokes = 0, marked = 0;
-        for (double x = -40; x < 40; x += 4) {
+        for (double x = -40; x < 40; x += 1) {
             const Vector3 plain = w.surface(x, y), up = Vector3Normalize(plain);
             std::set<std::string> kinds[2];
             for (bool on : { false, true }) {
@@ -305,8 +305,11 @@ TEST(Stack, RockDetailGameYieldMaterials) {
                     if (field->baseDensity(Vector3Add(plain, Vector3Scale(up, mid))) >= ISO_LEVEL) lo = mid; else hi = mid;
                 }
                 hit = Vector3Add(plain, Vector3Scale(up, lo));
-                // (how much the detail tilts the face here: without such places the comparison would say nothing)
-                if (on) marked += Vector3DotProduct(field->normal(hit, nullptr), field->normal(hit, nullptr, 1.0f, 2.0f)) < 0.98f;
+                // (where the drawn surface's own slope would name another material: without such places this says nothing)
+                if (on) {
+                    const float base = field->baseDensity(hit);
+                    marked += field->materialLod(hit, base, 0.0f, field->normal(hit, nullptr)) != field->materialLod(hit, base, 0.0f, field->normal(hit, nullptr, 1.0f, 2.0f));
+                }
                 const float r = 1.0f;
                 const DigYield got = TerrainTool_DigYield(body, Vector3Subtract(hit, Vector3Scale(up, 0.5f * r)), r, hit, false);
                 for (const auto& [item, n] : got.items) kinds[on].insert(item);
@@ -318,6 +321,7 @@ TEST(Stack, RockDetailGameYieldMaterials) {
             EXPECT_EQ(off, on) << "x " << x << " y " << y;
         }
         EXPECT_GT(strokes, 10) << "y " << y;
+        std::printf("rock detail yield y %.0f: %d strokes, %d columns where the drawn slope names another material\n", y, strokes, marked);
         EXPECT_GT(marked, 0) << "y " << y;
 
         ChunkBlock b;
