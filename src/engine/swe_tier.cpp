@@ -690,9 +690,15 @@ int64_t Hybrid::pourUm(int i, int j, int64_t um) {
         // which is not state: a copied box has none before its first substep
         int k = kl - 1;
         while (k > kb && !(c.fillUm(ci, cj, k) > 0 && c.fillUm(ci, cj, k - 1) >= c.openUm(ci, cj, k - 1) / 2)) --k;
+        const int start = k;
         for (; k < kl && put < um; ++k) {
             const int64_t room = c.openUm(ci, cj, k) - c.fillUm(ci, cj, k);
             if (room > 0) put += c.editFillUm(ci, cj, k, std::min(um - put, room));
+        }
+        // (#6588) the room above the supported cell may not hold it all: the cells below it, down to kb, hold the rest
+        for (int k2 = kb; k2 < start && put < um; ++k2) {
+            const int64_t room = c.openUm(ci, cj, k2) - c.fillUm(ci, cj, k2);
+            if (room > 0) put += c.editFillUm(ci, cj, k2, std::min(um - put, room));
         }
     }
     if (put > 0) waterT[(size_t)mask.tileOf(i, j)] = 1;
@@ -4901,6 +4907,30 @@ TEST(SweHybrid, PourStopsAtTheRoof) {
         EXPECT_EQ(h.totalUm(), 100000 + 2750000 + 6750000);
         EXPECT_EQ(h.worstLedgerUm(), 0);
     }
+}
+
+TEST(SweHybrid, PourBoxedColumnUsesRoomBelowSupportedCell) {
+    Terrain3 t(48, 48, 8);
+    for (int j = 0; j < 48; ++j)
+        for (int i = 0; i < 48; ++i) t.setBedUm(i, j, 1250000);
+    t.set(20, 20, 4, true); // open run kb=1..kl=4: k=1 holds 750000 um, k=2 and k=3 hold 1000000 um
+    Config c2;
+    c2.tileSize = 16;
+    Hybrid h(c2, Config3{}, t, TierConfig{});
+    EXPECT_EQ(h.pourUm(28, 28, 100000), 100000); // wet near the tile: an event makes a box only where water is near
+    h.evaluate();
+    h.receiveDrop(20, 20, 24, 24, 0);
+    h.tick();
+    const int b = h.boxAt(20, 20);
+    ASSERT_GE(b, 0);
+    Cells* c = h.cells(b);
+    const int ci = 20 - h.boxX(b), cj = 20 - h.boxY(b);
+    ASSERT_EQ(c->editFillUm(ci, cj, 2, 600000), 600000);
+    ASSERT_EQ(c->editFillUm(ci, cj, 3, 600000), 600000); // the scan stops at k=3; k=1 is empty below it
+    EXPECT_EQ(h.pourUm(20, 20, 1550000), 1550000) << "all the room in kb..kl-1, not only above the supported cell";
+    EXPECT_EQ(h.columnWaterUm(20, 20), 2750000);
+    for (int k = 0; k < c->nz(); ++k) ASSERT_LE(c->fillUm(ci, cj, k), c->solid(ci, cj, k) ? 0 : c->openUm(ci, cj, k));
+    EXPECT_EQ(h.massErrorUm(), 0);
 }
 
 // Gate: pumps and outlets for 10 s, small ones and one that empties its column every tick, in a kept 3D box, across its
