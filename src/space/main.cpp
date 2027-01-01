@@ -8,6 +8,7 @@
 #include <raylib.h>
 #include <string>
 #include <vector>
+#include <deque>
 #include <random>
 #include <chrono>
 #include <algorithm>
@@ -3636,6 +3637,12 @@ int main(int argc, char** argv)
     while (windowKeepAlive && !WindowShouldClose())
     {
         World_AdvanceEditFrame(); // (#6170) the edit batches' frame clock: once per game-loop iteration, not in worldUpdate
+        static std::deque<double> capFrameTimes; // bench runs only: frame times in the last 10 s (#6892)
+        if (bench) {
+            const double now = GetTime();
+            capFrameTimes.push_back(now);
+            while (!capFrameTimes.empty() && capFrameTimes.front() < now - 10.0) capFrameTimes.pop_front();
+        }
         Steam_RunCallbacks(); // (#323) once per frame
 
         // (#323 review) The host lobby create is asynchronous (the id arrives through the LobbyCreated
@@ -3732,6 +3739,15 @@ int main(int argc, char** argv)
         }
         if (bench && loading) Scenario_Loading(); // (#1422) a run held in a loading screen still beats and times out
         if (bench && !loading) { // scripted tests wait out the loading screen (a half-built world is no game state)
+            static bool benchStallLogged300 = false; // once per run (#6892)
+            if (!benchStallLogged300 && benchStart < 0.0 && GetTime() >= 300.0) {
+                benchStallLogged300 = true;
+                const bool idle = WorldIdle();
+                const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
+                printf("bench: still pending at 300 s: timed window not started, world idle: %s, %s, frames in last 10 s: %d\n",
+                       idle ? "yes" : "no", pending.empty() ? "nothing pending" : pending.c_str(), (int)capFrameTimes.size());
+            }
+            bool noBranch = false; static double testFirstAt = -1.0; // first frame a test branch ran (#6892)
             if (benchStart < 0.0 && preloadT0 >= 0.0) {
                 // --preload-spawn: the timed window starts after the spawn preload, as play does
             } else if (benchStart < 0.0) {
@@ -11174,12 +11190,25 @@ int main(int argc, char** argv)
                         benchWalkSeconds = 0.0;
                     }
                 } else if ((WorldIdle() && benchReload <= 0 && !benchLoadHold && benchDigStrokes == 0 && !benchPaint && !benchSaveLoad && benchWalkSeconds <= 0.0 && benchMineStrokes == 0 && minePhase != 2 && benchFlySeconds <= 0.0 && !benchSuffocate && benchOrbitSeconds <= 0.0 && !benchRide && !benchPark && !benchGravity && !benchPrecision && !benchMantle && !benchAirJump && !benchMoon && !benchHole && !benchWall && !benchDoorway && !benchLedge && !benchTor && !benchMachines && !benchFall && !benchHover && !benchMeteor && !benchTrapping && !benchFill && !benchFishing && !benchStructures && !benchTorch && !benchTime && !benchDatabase && !benchQuestPins && !benchGameMode && !benchNetIds && !benchNet && !benchTwoPlayers && !benchFingerprint && !benchInterest && !benchTeleClose && !benchMenus && !benchWater && !benchFlyFollow && !benchHotbar && !benchInventory && !benchMap && !benchViewmodel && !benchQuests && !benchHunger && !benchFarm && !benchAnimals && !benchThreats && !benchAnimalPath && !benchDam && !benchFlowMeter && !benchPartWall && !benchPressure && benchShotTabs == 0 && !benchForest && !benchFlow && !benchPond && !benchBucket && !benchWaterSpeed && benchFluidLoad <= 0.0f && !benchFlowShade && !benchPump && !benchTerrain && !benchWind && !benchCampfire && !benchCaveMouth && !benchTestCaves && !benchMountain && !benchShelter && !benchRoom && !benchFacing && !benchDungeon && !benchDungeonTraps && !benchSaveSplit && !benchPosture && !benchPause && !benchBite && !benchPlacement && !benchShotDig && !benchShadow && !benchParticles && !benchBiomes && !benchOil && !benchSpring && !benchShotAnimals && !benchShotAvatar && !benchShotMachines && benchShotBiomes < 0 && !benchFarForest && !benchRecipes && !benchWeather && !benchDecor && !benchMaterials && !benchDamage && !benchCrafting && !benchSuit && !benchTools && !benchRivers && !benchRing && !benchRocket && !benchStation && !benchBlueprint && !benchSmallBody && !benchTrees && !benchChop && benchPersist == 0 && benchBuild == 0 && benchFactory == 0 && !benchCombat && !benchBed && !benchHost && !benchIdleDrift && !benchTeams && !benchClaimOffline && !benchSkills && !benchInventoryFps && !benchJoinedItems && !benchJoin && !benchTimeFollow && benchPlayerCost == 0 && !benchNetAnimals && !benchNetQuests && !benchNetMachines && !benchNetPlants && !benchNetClaims && !benchNetAbuse && !benchNetMove && !benchNetDig && !benchNetBuild && !benchNetSync && !benchShotMpMenu && !benchMpMenu && benchMpBots == 0 && !benchShower && !benchProgression && (benchUnfocus <= 0.0f || unfocusPhase >= 6)) || GetTime() > 600.0) {
+                    const bool capStarted = testFirstAt >= 0.0;
+                    const double capStartedAgo = capStarted ? GetTime() - testFirstAt : 0.0;
+                    const bool capOver = GetTime() > 600.0;
                     benchStart = GetTime();
+                    if (capOver) {
+                        const bool idle = WorldIdle();
+                        const std::string pending = idle ? "" : WorldIdlePendingText(WorldIdleWaitInfo(), WorldLodPending(world));
+                        printf("bench: cap 600 s: test started: %s (%.1f s ago)\n", capStarted ? "yes" : "no", capStartedAgo);
+                        printf("bench: cap 600 s: world idle: %s%s, frames in last 10 s: %d\n", idle ? "yes" : "no",
+                               idle ? "" : (pending.empty() ? ", nothing pending" : (", " + pending).c_str()), (int)capFrameTimes.size());
+                    }
                     if (WorldIdle()) printf("bench: world idle at %.2f s\n", GetTime());
                     if (GetTime() > 600.0 && !WorldIdle()) printf("bench: world never idle after 600 s -> FAIL\n");
                     printf("bench: world ready after %.2f s (%d chunks, avg build %.2f ms of which sampling %.2f ms, %d worker threads)\n",
                         GetWorldStats().lastGenerationSeconds, GetWorldStats().chunks, GetWorldStats().avgBuildMs, GetWorldStats().avgSampleMs, GetWorldStats().workerThreads);
+                } else {
+                    noBranch = true;
                 }
+                if (!noBranch && testFirstAt < 0.0 && benchStart < 0.0) testFirstAt = GetTime();
             }
             double t = (benchStart < 0.0) ? 0.0 : GetTime() - benchStart;
             // #127: how far the camera moves against the planet over the timed window (a still bench view: ~0).
