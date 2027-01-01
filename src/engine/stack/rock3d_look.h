@@ -226,7 +226,7 @@ struct Eye { V3 at, to; double fov = 62; };
 
 class Rays {
 public:
-    const Look& l; V3 sun, pole;
+    const Look& l; V3 sun, pole; bool stripes = true; // the thin beds' paint; off where real steps are looked for
     Rays(const Look& look, const V3& light, const V3& poleAt) : l(look), sun(Unit(light)), pole(poleAt) {}
     double ground(double x, double y) const { const double a = x * 2, b = y * 2; const int64_t i = (int64_t)std::floor(a), j = (int64_t)std::floor(b); const double u = a - i, v = b - j; return ((l.high[l.col(i, j)] * (1 - u) + l.high[l.col(i + 1, j)] * u) * (1 - v) + (l.high[l.col(i, j + 1)] * (1 - u) + l.high[l.col(i + 1, j + 1)] * u) * v) / 1000; }
     bool bricks(double x, double y) const { const size_t c = l.col((int64_t)std::lround(x * 2), (int64_t)std::lround(y * 2)); return l.has[(size_t)(c / l.nx / 8) * (l.nx / 8) + c % l.nx / 8]; }
@@ -266,7 +266,7 @@ public:
             const V3 p = o + d * t, n = normal(p), in = p - n * 0.2; bool block = false;
             const int64_t X = (int64_t)std::lround(in[0] * 2), Y = (int64_t)std::lround(in[1] * 2), Z = (int64_t)std::lround(in[2] * 2);
             const uint8_t k = l.code(X, Y, Z, &block); const int* q = kColour[k];
-            const double bed = 0.93 + 0.14 * (Hash32((uint64_t)FloorDiv((int64_t)(p[2] * 1000) - l.gr.column(X, Y).bed, 330)) >> 16) / 65536.0; // thin beds, paint only
+            const double bed = !stripes ? 1 : 0.93 + 0.14 * (Hash32((uint64_t)FloorDiv((int64_t)(p[2] * 1000) - l.gr.column(X, Y).bed, 330)) >> 16) / 65536.0; // thin beds, paint only
             c = V3{ (double)q[0], (double)q[1], (double)q[2] } * bed;
             if (block) c = c * 0.9 + V3{ 26, 10, 0 };
             else if (n[2] > 0.72 && std::abs(p[2] - ground(p[0], p[1])) < 0.2) c = { 112, 128, 74 }; // soil where the old surface stands and is under 44 degrees: paint only

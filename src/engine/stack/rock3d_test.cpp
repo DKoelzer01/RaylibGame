@@ -373,8 +373,8 @@ TEST(Rock3d, Site) {
         for (int q = 0; q < 2; ++q) {
             Pic w = Rays(*looks[q], light, foot).shoot(far50, 1280, 760, 8);
             w.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("RIVER METRE %d, %s BANK, FROM 50 M. SOIL AND BED STRIPES ARE PAINT", k - rv.first, Side(side)), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" }); wide.push_back(w);
-            Pic v = Rays(*looks[q], low, foot).shoot(side50, 1280, 760, 8);
-            v.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("ALONG THE %s VALLEY SIDE, LOW SUN FROM OVER THE RIVER. SOIL AND BED STRIPES ARE PAINT", Side(side)), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" }); valley.push_back(v);
+            Rays plain(*looks[q], low, foot); plain.stripes = false; Pic v = plain.shoot(side50, 1280, 760, 8);
+            v.caption({ TextFormat("A3 PROTOTYPE, OFFLINE, SEED 42, %s: %s", site->name, what[q]), TextFormat("ALONG THE %s VALLEY SIDE, LOW SUN FROM OVER THE RIVER. SOIL IS PAINT, NO BED STRIPES DRAWN", Side(side)), "FLOOD = 10 X BANKFULL: CHOSEN, NOT MEASURED" }); valley.push_back(v);
         }
     }
     std::vector<Pic> along, cuts2; // down the river from over its middle, and a cut at the other bank's furthest ledge
