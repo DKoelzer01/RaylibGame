@@ -2564,7 +2564,7 @@ TEST(Stack, KarstTwoRunEntriesDrainOppositeWays) {
     const size_t n = 7;
     g.h = { 0, 10000, 10000, 10000, 10000, 10000, 0 }; g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
     g.col.assign(n, Column{});
-    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 0; c.bed = 0; }
+    for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 65535; c.bed = 30000; }
     g.col[0].karst = 20000; g.col[6].karst = 20000; // seas
     g.col[3].granite = 0; g.col[3].basalt = 20000;  // hard centre: no run joins the two sides
     g.area[2] = 600; g.area[4] = 600;               // entries
@@ -2591,6 +2591,21 @@ TEST(Stack, KarstProbeJobGrid) {
     const KarstResult r = BuildKarst(g);
     printf("probe entries %zu in %lld out %lld sol1 %d\n", r.entries.size(), (long long)r.inMilli, (long long)r.outMilli, RockSoluble(g.col[1], g.h[1]));
     for (const auto& nd : r.nodes) printf("probe cell %d run %d top %d bot %d parent %d\n", nd.cell, nd.run, nd.top, nd.bot, nd.parent);
+}
+
+TEST(Stack, KarstProbeBeds) {
+    for (int bed = 10000; bed <= 76000; bed += 3000) {
+        KarstGrid g; g.w = 7; g.d = 1; g.cell = 25;
+        g.h = { 0, 10000, 10000, 10000, 10000, 10000, 0 }; g.area.assign(7, 0); g.lake.assign(7, 0); g.down.assign(7, -1);
+        g.col.assign(7, Column{});
+        for (auto& c : g.col) { c.karst = 0; c.granite = 4800; c.seq = 65535; c.bed = bed; }
+        g.col[0].karst = 20000; g.col[6].karst = 20000; g.col[3].granite = 0; g.col[3].basalt = 20000;
+        g.area[2] = 600; g.area[4] = 600;
+        const KarstResult r = BuildKarst(g);
+        printf("bed %d entries %zu in %lld out %lld runs:", bed, r.entries.size(), (long long)r.inMilli, (long long)r.outMilli);
+        for (const auto& nd : r.nodes) if (nd.cell == 2) printf(" [%d,%d]", nd.top, nd.bot);
+        printf("\n");
+    }
 }
 
 } // namespace
