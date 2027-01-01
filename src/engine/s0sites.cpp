@@ -2375,18 +2375,19 @@ void Site::settle(int i, int j) {
     const int W = cfg.window;
     const size_t q = (size_t)j * W + i;
     if (wall[q]) return;
-    // (#6504) all by the depth that shows: compressed water is no depth, and counted as one it left the top, the
-    // neighbours refilled it and the floor grew. It stays in its cell and flows out; the books (known) keep the raw sum
-    if (const int64_t over = h->columnDrawnUm(i, j) - cfg.capUm; over > 0) { // moved to the count: not a change of water, so not an edit of the ledger
-        const int64_t got = h->takeUm(i, j, over);
+    int64_t sim = h->columnWaterUm(i, j);
+    if (sim > cfg.capUm) { // moved to the count: not a change of water, so not an edit of the ledger
+        const int64_t got = h->takeUm(i, j, sim - cfg.capUm);
+        sim -= got;
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
     }
     const int64_t f = h->bedUm(i, j);
     // (#6193) and down: what arrived over a floor with room under it fills that room first
-    if (const int64_t down = std::min(h->columnDrawnUm(i, j), f - trueUm[q] - counted[q]); down > 0) {
+    if (const int64_t down = std::min(sim, f - trueUm[q] - counted[q]); down > 0) {
         const int64_t got = h->takeUm(i, j, down);
+        sim -= got;
         counted[q] += got;
         countedSum += got;
         loadedUm -= got;
