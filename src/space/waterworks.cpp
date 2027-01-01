@@ -383,7 +383,6 @@ NetTank* BucketNet(uint64_t body, uint32_t plot, Int3 cell) { // the held tank o
                     break;
                 }
             entry.tank.capacity = cells * kPipeTankCellMl; // amount is never truncated: PipeTank_Exchange clamps free room at 0
-            if (entry.tank.amount > entry.tank.capacity) entry.refusedUm = 0; // over capacity after the cap: drop the stale refused holdback, or the next pass's held == want and it intakes nothing (RunPass resets capacity at entry)
             return &entry;
         }
     return nullptr;
@@ -866,7 +865,7 @@ TEST(Waterworks, BucketExchangesWithPipeTank) { // (#3682) scoop/pour against th
     EXPECT_EQ(it->second.tank.amount, before - 1000);
 }
 
-TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) after a pump pass the cell capacity still caps pours, and the next pass still works
+TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) a bucket call keeps the refused holdback: blocked outlets keep the tank at held, open outlets drain it
     PumpRig rig(1);
     fake.s0LeftUm = 1000000;
     fake.outletRoomUm = 0;
@@ -880,8 +879,14 @@ TEST(Waterworks, BucketPourAfterPassRefusedWhenFull) { // (#3682) after a pump p
     EXPECT_EQ(bucket.amount, 2000);
     EXPECT_EQ(it->second.tank.capacity, 1000);
     const int64_t held = it->second.tank.amount;
-    rig.Step(); // RunPass resets capacity at entry, so pumping still works after the bucket clamp
-    EXPECT_GT(it->second.tank.amount, held);
+    for (int i = 0; i < 3; ++i) { // repeated bucket calls and passes with outlets blocked: no growth
+        EXPECT_EQ(Waterworks_BucketPour(rig.body, rig.plot, { 2, 0, 0 }, 2000, bucket), 0);
+        rig.Step();
+        EXPECT_EQ(it->second.tank.amount, held);
+    }
+    fake.outletRoomUm = 1000000; // outlets open: the held water drains
+    for (int i = 0; i < 3; ++i) rig.Step();
+    EXPECT_LT(it->second.tank.amount, held);
 }
 
 TEST(Waterworks, BucketCapacityAndDry) { // (#3682) never-pumped 1-cell network: pour clamps to 1000 ml; scoop of a dry tank moves 0
