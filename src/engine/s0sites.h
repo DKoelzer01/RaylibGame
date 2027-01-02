@@ -476,7 +476,7 @@ private:
     };
     // A column the site already knows: its total water, its floor in the window (-1: not in it), and there its west and south
     // faces' velocity.
-    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false, pinned = false; int64_t rock = -1, bed = -1; }; // raised: floor is over the rock
+    struct Known { int64_t total = -1, floor = -1, velX = 0, velY = 0; bool raised = false, plain = false, pinned = false; int64_t rock = -1, bed = -1; bool kept = false; }; // raised: floor is over the rock; kept: kept speed from lastVel
                                                                                 // plain: visited, left out of the save
     // (pinned, #6368: a resume; floor is then the saved floor less the true bed, and rock the saved true bed)
     struct Pending {                  // the build's inputs as they were at the request, kept for a job dropped unrun

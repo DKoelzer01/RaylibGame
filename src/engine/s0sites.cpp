@@ -1098,8 +1098,11 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             Known& c = k[(size_t)j * W + i];
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
                                        h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)], false, false, -1,
-                                       trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
-            else if (const int64_t* s = stored(ri, rj)) { c.total = *s; c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)]; }
+                                       trueUm[(size_t)(rj - oy) * W + (ri - ox)], false };
+            else if (const int64_t* s = stored(ri, rj)) {
+                c.total = *s; c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)];
+                if (lastVel.get(ri, rj, c.velX, c.velY)) c.kept = true;
+            }
             else c.plain = Has(skipped, ri, rj);
         }
     return k;
@@ -1305,7 +1308,12 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
         if (known[q].total >= 0) in.levelUm[q] = b.trueUm[q] + known[q].total;
         else any = true;
     }
-    if (!any) return;
+    if (!any) {
+        bool storedRiver = false;
+        for (size_t q = 0; q < col.size() && !storedRiver; ++q)
+            storedRiver = !b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0;
+        if (!storedRiver) return;
+    }
     for (const int q : outlets) // the river as it is outside the window
         if (known[(size_t)q].total < 0) in.levelUm[(size_t)q] = b.trueUm[(size_t)q] + b.genUm[(size_t)q];
     Profile p = SteadyProfile(in);
@@ -1353,8 +1361,8 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         const int i = (int)(q % W), j = (int)(q / W), d = away[(size_t)tileOf(q)];
         w.setBedUm(i, j, d > kNear + 1 ? swe::kBlockedBedUm : b.h->g.bedUm(i, j));
         if (d <= kNear + 1) w.setCut(i, j, b.h->g.cut(i, j)); // (#6092)
-        if (i > 0 && known[q].floor >= 0 && known[q - 1].floor >= 0) b.velX[q] = known[q].velX;
-        if (j > 0 && known[q].floor >= 0 && known[q - W].floor >= 0) b.velY[q] = known[q].velY;
+        if (i > 0 && ((known[q].floor >= 0 && known[q - 1].floor >= 0) || known[q].kept)) b.velX[q] = known[q].velX;
+        if (j > 0 && ((known[q].floor >= 0 && known[q - W].floor >= 0) || known[q].kept)) b.velY[q] = known[q].velY;
         if (b.wall[q] || d > kNear + 1) continue;
         const int64_t um = known[q].total >= 0 ? known[q].total : b.genUm[q];
         deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
@@ -1434,6 +1442,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     bool any = false;
     for (size_t q = 0; q < col.size() && !any; ++q) any = !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
     if (!any) {
+        if (!b.velX.empty()) return; // StartProfile already filled the profile speeds: keep them
         b.velX.clear();
         b.velY.clear();
         return;
@@ -5682,6 +5691,28 @@ std::function<Column(int, int)> FallRiver(int lip) {
         c.riverMm3s = s0sites::InflowMm3s(6000, 260000, 5000);
         return c;
     };
+}
+
+TEST(S0Sites, ReturningStripKeepsFaceSpeeds) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    c.swapTicks = 40;
+    c.pinSwap = true;
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)));
+    s.update(232, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    s.update(296, 100);
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.update(232, 100);
+    for (int t = 0; t < 40; ++t) s.tick();
+    int count = 0;
+    for (int j = 98; j <= 103; ++j)
+        for (int i = s.originX(); i < s.originX() + 32; ++i)
+            if (i > 0 && s.window()->g.faceVelE9(0, i - s.originX(), j - s.originY()) != 0) ++count;
+    EXPECT_GT(count, 10);
+    EXPECT_EQ(s.massErrorUm(), 0);
 }
 
 // m^3/s westward through region column i
