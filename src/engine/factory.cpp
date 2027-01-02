@@ -1976,7 +1976,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 else if (tag == "w") m.water = num();
                 else if (tag == "ph") m.pumpHeld = (int)std::clamp<int64_t>(num(), 0, kPumpUnitHeld - 1); // (#6371)
                 else if (tag == "h") m.heat = num();
-                else if (tag == "st") m.status = (MachineStatus)std::clamp(num(), 0, (int)MachineStatus::TooClose); // a saved status, as hashed
+                else if (tag == "st") m.status = (MachineStatus)std::clamp(num(), 0, (int)MachineStatus::NoAnchor); // a saved status, as hashed
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
                 else if (tag == "alt" && k < s.size()) { // (#2072) its chosen alternate (gone from the data: none)
                     auto at = std::find(altIds.begin(), altIds.end(), s[k++]);
@@ -3656,6 +3656,7 @@ void AdvanceSummary(PlotSim& ps, long long t0, long long t1) {
             }
             if (m.fire == kFireOut) continue;
             if (def.power == Power::Rotation && !m.capPerWindow.empty() && freePermille[mi] <= 0) { ps.machines[mi].status = MachineStatus::NoPower; continue; } // (#5975)
+            if (m.type == PartType::GlyphCrusher) continue; // (#3794) ley-powered: no summary output
             for (const auto& [recipe, cap] : m.capPerWindow) {
                 if (cap <= 0) continue;
                 const Recipe& r = tables.recipes[recipe];
@@ -4469,7 +4470,7 @@ void SimLoop() {
                     for (int id : lockedQueue) freed.erase(id);
                 }
             }
-            if (reset) { plots.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
+            if (reset) { plots.clear(); leyBodies.clear(); plotIndexDirty = true; emaMs = maxMs = 0.0; statSeconds = 0; tickRingAt = 0; timers = {}; }
             // Moved plots first, so the new plot's first layout finds its machines (same part indices).
             for (const MoveMsg& mv : moves)
                 if (PlotSim* p = FindPlot(mv.fromBody, mv.fromPlot); p && !FindPlot(mv.toBody, mv.toPlot)) { p->body = mv.toBody; p->plot = mv.toPlot; plotIndexDirty = true; viewsRebuild = true; }

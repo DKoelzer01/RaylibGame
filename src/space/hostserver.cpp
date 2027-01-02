@@ -1963,6 +1963,12 @@ namespace {
     }
     void SendLeyGridChanges(Scene& world) {
         (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        { // (#3794) a reset/solo world drops bodies: forget their seen/sent state so a re-scan re-sends anchor counts
+            std::vector<uint64_t> live;
+            for (Planetoid* b : Planetoid::All()) live.push_back(b->id);
+            for (auto it = leyGridSeen.begin(); it != leyGridSeen.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyGridSeen.erase(it); else ++it; }
+            for (auto it = leyAnchorsSent.begin(); it != leyAnchorsSent.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyAnchorsSent.erase(it); else ++it; }
+        }
         for (Planetoid* b : Planetoid::All()) {
             std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
             if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
