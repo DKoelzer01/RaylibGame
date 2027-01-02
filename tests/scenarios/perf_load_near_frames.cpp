@@ -5,12 +5,22 @@
 #include "scenario.h"
 #include "playerinput.h"
 #include "world.h"
+#include "menus.h"
+#include "glcaps.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <string>
 #include <vector>
 
 namespace {
 struct State { bool armed = false; int loadingFrames = 0; } S;
+bool NoHardwareRenderer() {
+    std::string r = GL_Caps().renderer;
+    for (char& ch : r) ch = (char)std::tolower((unsigned char)ch);
+    return r.empty() || r.find("llvmpipe") != std::string::npos || r.find("softpipe") != std::string::npos ||
+           r.find("swiftshader") != std::string::npos || r.find("software rasterizer") != std::string::npos;
+}
 constexpr uint64_t Bit(Act a) { return 1ull << (int)a; }
 
 // One 30 s window of frame times, counted from the first invocation (the first non-loading frame).
@@ -49,10 +59,30 @@ SCENARIO("perf/load-near-frames") {
     s.needsRender = true;
     s.realTime = true;
     s.loading = [] { if (S.armed) ++S.loadingFrames; };
+    s.step("hardware renderer, then save and request the menu load", 30.0, [](ScenarioCtx& c) {
+        if (NoHardwareRenderer() || GetScreenWidth() <= 0 || GetScreenHeight() <= 0) {
+            c.skip("no hardware renderer: frame times need a real GPU");
+            return false;
+        }
+        c.waitingFor("an idle world");
+        if (!c.body || !WorldIdle()) return false;
+        c.check("the world saves", SaveWorld(c.world));
+        S.loadingFrames = 0;
+        S.armed = true;
+        gMenuRequest = MenuResult{};
+        gMenuRequest.action = MenuAction::LoadGame;
+        gMenuRequest.path = WorldSavePath();
+        return true;
+    });
     s.step("measure the entry load", 40.0, [](ScenarioCtx& c) {
-        if (!entry.started && (GetScreenWidth() <= 0 || GetScreenHeight() <= 0))
-            c.skip("no display: frame times need a GPU display");
-        return entry.frame(c, "entry load");
+        if (S.loadingFrames == 0) {
+            c.waitingFor("the entry loading screen");
+            return false;
+        }
+        if (!entry.frame(c, "entry load")) return false;
+        c.gt("entry load: loading-screen frames seen", (double)S.loadingFrames, 0.0);
+        S.armed = false;
+        return true;
     });
     s.step("settle after the entry measurement", 30.0, [](ScenarioCtx& c) {
         return c.body && WorldIdle();
@@ -73,6 +103,7 @@ SCENARIO("perf/load-near-frames") {
             return false; // a missing loading screen fails the deadline instead of timing the wrong window
         }
         if (!f9.frame(c, "F9 load")) return false;
+        c.gt("F9 load: loading-screen frames seen", (double)S.loadingFrames, 0.0);
         S.armed = false;
         gFakeHeld = 0;
         gScenarioInput = false;
