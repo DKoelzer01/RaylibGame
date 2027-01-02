@@ -3249,7 +3249,7 @@ int64_t Site::drain(int id, int64_t um) {
         write(id, n, -take);
         got += take;
         dried |= take == w;
-        if (least < 0 || take < least) least = take;
+        if (take == std::min({ w, each, land[(size_t)b.cells[n]].river ? kRiverStepUm : each }) && (least < 0 || take < least)) least = take; // probe: the partial last take does not set the level
     }
     b.level -= least < 0 ? 0 : least;
     b.at.assign(b.at.size(), b.level);
