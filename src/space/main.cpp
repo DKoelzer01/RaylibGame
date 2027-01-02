@@ -10573,7 +10573,7 @@ int main(int argc, char** argv)
                         const double t = moonStart < 0.0 ? 0.0 : GetTime() - moonStart;
                         const DVec3 local = moon->toLocalD(player.position);
                         if (moonPhase == 0) {
-                            player.spawnOn(world, *moon, Vector3Normalize({ 0.3f, 1.0f, 0.2f }));
+                            player.spawnOn(world, *moon, moon->dirToWorld(Vector3Normalize({ 0.3f, 1.0f, 0.2f }))); // body-local: same moon spot at any load time (#7017)
                             moonStart = GetTime();
                             moonPhase = 1;
                         } else if (moonPhase == 1 && t > 2.5 && player.grounded) {
@@ -10855,7 +10855,7 @@ int main(int argc, char** argv)
                     if (precisionPhase == 0) {
                         // Stand on the surface (the bench camera starts in fly mode off to the side), then
                         // wait for the terrain around the new viewpoint to stream in.
-                        player.spawnOn(world, *p, Vector3Normalize({ 0.8f, 0.35f, -0.5f })); // off the spin axis and the grid axes
+                        player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize({ 0.8f, 0.35f, -0.5f }))); // body-local, off the spin axis and the grid axes (#7017)
                         precisionStart = GetTime();
                         precisionPhase = 1;
                     } else if (GetTime() - precisionStart >= 1.5) {
@@ -11007,7 +11007,7 @@ int main(int argc, char** argv)
                     const double t = rideStart < 0.0 ? 0.0 : GetTime() - rideStart;
                     if (rideStart < 0.0) {
                         p->spin = { 0.0f, rideSpin, 0.0f };
-                        player.spawnOn(world, *p, { 1.0f, 0.0f, 0.0f });
+                        player.spawnOn(world, *p, p->dirToWorld({ 1.0f, 0.0f, 0.0f })); // body-local +X: the equator, same spot while the body spins (#7017)
                         rideStart = GetTime();
                         ridePhase = 0;
                     } else if (ridePhase == 0 && t > 1.5) {
