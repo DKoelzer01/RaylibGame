@@ -94,6 +94,7 @@ bool ResearchGate_PartAllowed(const ResearchState& s, PartType t) {
 }
 
 void ResearchGate_SelectTeam(int team) { selectedTeam = team; }
+int ResearchGate_SelectedTeam() { return selectedTeam; }
 
 const ResearchNode* ResearchGate_NodeForMachineItem(const std::string& item) {
     const Index& ix = Idx();
@@ -417,14 +418,15 @@ void ResearchGate_MarkBuild(const std::string& what) {
                     if (o.kind == "build" && o.what == what) Mark(s, tier, l, m.lines[l].text.empty() ? ResearchGate_LineLabel(m.lines[l]) : m.lines[l].text);
 }
 
-void ResearchGate_MarkCiv(const std::string& kind, const std::string& what, int count, int days) { // (#3782)
+void ResearchGate_MarkCiv(const std::string& kind, const std::string& what, int count, int days, bool silent) { // (#3782)
     ResearchState& s = TeamMut();
+    std::vector<std::string> doneLines; // (#3907) silent: collect instead of toasting
     for (int tier = 1; tier <= kLastMilestoneTier; ++tier) { // (#3782) civ lines mark wherever they are, tier 1 up
         const TierMilestone* m = ResearchGate_Milestone(tier);
         if (!m) continue;
         for (int l = 0; l < (int)m->lines.size(); ++l)
             for (const MilestoneOption& o : m->lines[l].options)
-                if (o.kind == kind && o.what == what && o.count <= count && o.minutes <= days) Mark(s, tier, l, m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text);
+                if (o.kind == kind && o.what == what && o.count <= count && o.minutes <= days) Mark(s, tier, l, m->lines[l].text.empty() ? ResearchGate_LineLabel(m->lines[l]) : m->lines[l].text, silent ? &doneLines : nullptr);
     }
 }
 
@@ -1388,6 +1390,24 @@ TEST(ResearchGate, MarkCivMarksAndLatches) {
     EXPECT_EQ(Research_Team(7).milestoneDone.size(), 2u) << "another role marks nothing";
     ResearchGate_SelectTeam(0);
     ResearchGate_LoadMilestones(); // (the shipped table back)
+}
+
+// (#3907) Silent marks still latch, and the pinned team reads back.
+TEST(ResearchGate, MarkCivSilentMarksWithoutToast) {
+    ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 3 | x | CIV\n", error)) << error;
+    ResearchGate_SelectTeam(8);
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 8);
+    Research_Team(8).milestoneDone.clear();
+    ResearchGate_MarkCiv("settlers-housed", "", 3, 0, true);
+    EXPECT_EQ(Research_Team(8).milestoneDone.count({ 1, 0 }), 1u);
+    ResearchGate_MarkCiv("settlers-housed", "", 3, 0, true);
+    EXPECT_EQ(Research_Team(8).milestoneDone.size(), 1u) << "silent mark latches once";
+    ResearchGate_SelectTeam(0);
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 0);
+    ResearchGate_LoadMilestones();
 }
 
 // (#4284) The delivery count in the milestone label is the one this world asks for.
