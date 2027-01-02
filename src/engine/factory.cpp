@@ -184,6 +184,7 @@ struct MachineDef {
     std::vector<int> fuels;  // item ids it burns
     int waterPerTick = 0;    // litres of water per tick of burning (boilers, #229); 0: no water tank
     std::vector<ConduitPortDef> ports; // (#2559) machines.txt's 7th column, else a default from the power kind (Conduit_MachinePorts); a declared list replaces the default
+    bool portsDeclared = false; // (#3064) the 7th column was present, non-empty and parsed: item ports feed/load only through their declared direction
 };
 constexpr int kWaterTank = 4000;   // litres a boiler holds (four buckets)
 constexpr int kBucketLitres = 1000;
@@ -224,7 +225,8 @@ void LoadMachineDefs() {
         if (cols.size() > 5) d.waterPerTick = std::max(0, atoi(cols[5].c_str()));
         if (cols.size() > 6 && !cols[6].empty()) {
             std::string why;
-            if (!Conduit_ParsePorts(cols[6], d.ports, &why)) { d.ports.clear(); fprintf(stderr, "machines.txt %s: ports: %s\n", cols[0].c_str(), why.c_str()); }
+            if (Conduit_ParsePorts(cols[6], d.ports, &why)) d.portsDeclared = true;
+            else { d.ports.clear(); fprintf(stderr, "machines.txt %s: ports: %s\n", cols[0].c_str(), why.c_str()); }
         }
         if (d.ports.empty()) {
             const bool pin  = d.power == Power::Eu || d.power == Power::Motor || d.power == Power::Battery;
@@ -1568,13 +1570,15 @@ MachinePorts ItemPortsOf(const PlotSim& ps) {
         std::vector<CInt3> cells;
         for (const Int3& c : ps.machines[mi].cells) cells.push_back({ c.x, c.y, c.z });
         std::vector<ConduitPortDef> decl = HatchPorts(ps.machines[mi].hatch); // (#3063) hatch ports by kind
+        const bool hatchDerived = !decl.empty();
         if (decl.empty()) decl = Def(ps.machines[mi].type).ports;
-        for (const ConduitPortAt& p : Conduit_CellPorts(cells, decl, PartFacing(ps.machines[mi].orient))) ports.push_back({ p, (int)mi });
+        const bool gated = !decl.empty() && (hatchDerived || Def(ps.machines[mi].type).portsDeclared); // (#3064) only declared ports gate by direction; the default stays ungated
+        for (const ConduitPortAt& p : Conduit_CellPorts(cells, decl, PartFacing(ps.machines[mi].orient), gated)) ports.push_back({ p, (int)mi });
     }
     return ports;
 }
-int MachineAtEnd(const MachinePorts& ports, const ConduitRun& run, CInt3 end, CInt3 next) {
-    for (const auto& [p, mi] : ports) if (Conduit_EndAtPort(run, end, next, p)) return mi;
+int MachineAtEnd(const MachinePorts& ports, const ConduitRun& run, CInt3 end, CInt3 next, bool sink) {
+    for (const auto& [p, mi] : ports) if (Conduit_EndAtPortRole(run, end, next, p, sink)) return mi;
     return -1;
 }
 
@@ -1622,14 +1626,14 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
     }
     for (const auto& [id, gone] : old) refund(gone.second);
     const MachinePorts ports = ps.belts.empty() ? MachinePorts{} : ItemPortsOf(ps); // (#4876) every machine's: only for a plot with lines
-    auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next) { return MachineAtEnd(ports, run, end, next); };
+    auto machineAt = [&](const ConduitRun& run, CInt3 end, CInt3 next, bool sink) { return MachineAtEnd(ports, run, end, next, sink); };
     ps.beltsInto.assign(ps.machines.size(), {});
     for (size_t li = 0; li < ps.belts.size(); ++li) {
         const std::vector<CInt3>& pts = ps.beltRuns[li].points;
         const size_t n = pts.size();
         BeltLine& line = ps.belts[li];
         line.end = BeltEnd::None; line.sink = -1; line.outLine = -1; line.outPos = 0; line.asleep = false;
-        if (const int sink = machineAt(ps.beltRuns[li], pts[n - 1], pts[n - 2]); sink >= 0) {
+        if (const int sink = machineAt(ps.beltRuns[li], pts[n - 1], pts[n - 2], true); sink >= 0) {
             line.end = BeltEnd::Sink; line.sink = sink;
             ps.beltsInto[sink].push_back((int)li);
         } else {
@@ -1641,7 +1645,7 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
                 break;
             }
         }
-        if (const int src = machineAt(ps.beltRuns[li], pts[0], pts[1]); src >= 0) { ps.beltLoads.push_back({ (int)li, src }); ps.beltLoaderIdle.push_back(0); }
+        if (const int src = machineAt(ps.beltRuns[li], pts[0], pts[1], false); src >= 0) { ps.beltLoads.push_back({ (int)li, src }); ps.beltLoaderIdle.push_back(0); }
     }
 }
 
@@ -1812,7 +1816,7 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
         const std::vector<CInt3>& pts = ps.tubeRuns[li].points;
         const size_t n = pts.size();
         TubeLine& line = ps.tubes[li];
-        if (const int sink = MachineAtEnd(ports, ps.tubeRuns[li], pts[n - 1], pts[n - 2]); sink >= 0) {
+        if (const int sink = MachineAtEnd(ports, ps.tubeRuns[li], pts[n - 1], pts[n - 2], true); sink >= 0) {
             line.end = TubeEnd::Sink; line.sink = ps.machines[sink].part;
             ps.tubesInto[sink].push_back((int)li);
         } else {
@@ -1823,7 +1827,7 @@ void BuildTubes(PlotSim& ps, const LayoutMsg& L) {
                 line.end = TubeEnd::Out; line.outs.push_back({ (int)lj, -1, at });
             }
         }
-        if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1]); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
+        if (const int src = MachineAtEnd(ports, ps.tubeRuns[li], pts[0], pts[1], false); src >= 0) { ps.tubeLoads.push_back({ (int)li, src }); ps.tubeLoaderIdle.push_back(0); }
     }
     // A packet whose destination this layout no longer reaches gets another, backed up or not: it can wait for it, and
     // without one it could run into a dead end. A filter never strands it (Tube_Redirect).
@@ -11958,6 +11962,33 @@ TEST(Factory, ABeltIgnoresAPortThatIsNotAnItemPort) {
     EXPECT_EQ(ps.belts[0].end, BeltEnd::None);
     EXPECT_TRUE(ps.beltLoads.empty());
     machineDefs[(int)PartType::Chest].ports = saved;
+    MbReset();
+}
+
+// (#3064) A declared item_in/item_out gates belts by direction: the forward run feeds the W item_in and loads the E item_out,
+// the reversed run hits an item_out at its last point and an item_in at its first, so neither end attaches.
+TEST(Factory, DeclaredItemPortDirectionGatesBelts) {
+    LoadRecipes();
+    const std::vector<ConduitPortDef> saved = machineDefs[(int)PartType::Chest].ports;
+    const bool savedDeclared = machineDefs[(int)PartType::Chest].portsDeclared;
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("W:item_in E:item_out", decl, &why)) << why;
+    machineDefs[(int)PartType::Chest].ports = decl;
+    machineDefs[(int)PartType::Chest].portsDeclared = true;
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { kBelt1 }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.belts.size(), 1u);
+    EXPECT_EQ(ps.belts[0].end, BeltEnd::Sink);
+    EXPECT_EQ(ps.beltLoads.size(), 1u);
+    MbReset();
+    ApplyLayout(BeltLayout({ PartType::Chest, PartType::Chest }, { BeltRun(1, { { 32, 0, 4 }, { 6, 0, 4 } }) }));
+    ASSERT_EQ(ps.belts.size(), 1u);
+    EXPECT_EQ(ps.belts[0].end, BeltEnd::None);
+    EXPECT_TRUE(ps.beltLoads.empty());
+    machineDefs[(int)PartType::Chest].ports = saved;
+    machineDefs[(int)PartType::Chest].portsDeclared = savedDeclared;
     MbReset();
 }
 
