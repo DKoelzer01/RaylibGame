@@ -1368,6 +1368,44 @@ TEST(TraderTalk, WrittenLinesSkipModel) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
+TEST(TraderTalk, WrittenLinesAcceptMovesGoods) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    TraderLineSet set;
+    TraderLines_LoadText("accept_sell|Plinx accepts the eggs.\n", &set);
+    Trader_LinesSetForTests(set);
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs at 1 silver 50 each", &conv, &copper, &items);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_FALSE(Trader_TalkBusy(t));
+    EXPECT_EQ(t.id, 0u);  // no model request submitted
+    EXPECT_EQ(t.reply.text, "accept flat\nPlinx accepts the eggs.|Eggs, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_TRUE(t.reply.reason.empty());
+    EXPECT_TRUE(t.trade.ok);
+    EXPECT_EQ(t.trade.side, "sell");
+    EXPECT_EQ(t.trade.item, "egg");
+    EXPECT_EQ(t.trade.qty, 2);
+    EXPECT_EQ(t.trade.price, 150);
+    EXPECT_EQ(copper, 700);
+    EXPECT_EQ(items.at("egg"), 3);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 30);
+    ASSERT_EQ(conv.history.size(), 1u);
+    EXPECT_EQ(conv.history[0].d, "I'll take 2 eggs at 1 silver 50 each");
+    EXPECT_EQ(conv.history[0].reply, t.reply.text);
+    Trader_LinesSetForTests(TraderLineSet{});
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
 TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
