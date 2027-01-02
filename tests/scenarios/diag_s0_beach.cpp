@@ -605,8 +605,16 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     for (int in = 0; in < 2; ++in)
         for (int sw = 0; sw < 2; ++sw)
             printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
+    auto dump = [&](int t, const std::vector<Lv>& at) { // (#6913) where the columns off their start level are
+        for (size_t k = 0; k < cols.size(); ++k)
+            if (first[k].um > 100000 && at[k].um >= 0 && w.site()->loaded(cols[k].i, cols[k].j) && std::fabs(at[k].level - first[k].level) > 0.05)
+                printf("OFFW DUMP %d %d %d %.3f %.3f %d %d\n", t, cols[k].i - kMid, cols[k].j - kMid, first[k].level, at[k].level - first[k].level,
+                       w.view().originX - kMid, w.view().originY - kMid);
+    };
+    if (getenv("S0DUMP")) { Levels(c, w, cols, now); dump(0, now); fflush(stdout); }
     for (int t = 1; t <= 4800; ++t) {
         Step(c, w, {});
+        if (getenv("S0DUMP") && t % 120 == 0) { Levels(c, w, cols, now); dump(t, now); fflush(stdout); if (t == 2400) exit(0); }
         if (t % 1200) continue;
         Levels(c, w, cols, now);
         int off = 0, dry = 0;
