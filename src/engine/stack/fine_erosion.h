@@ -61,6 +61,8 @@ struct FineSettings {
                         // 4, with Sc this percent of what the rock stands. So a crest wears slowly and stays sharp. 0: plain creep
     int wall = 0;       // 1: the cut also brings a node down to what its rock stands above the node it drains to. It took 21 m off a steep
                         // shale box, left rims at the divides and made rough patches
+    int softBeds = 0;   // 1: after the closing sweeps, a cut-only pass over dry layered nodes: lowest first, lower a node to what its
+                        // stand[c] allows over each of its 8 neighbours. It only lowers; water and massive rock are never touched
     int hold = 0;       // 0: a unit's border nodes are worn like its other ground, each side on its own; 1: they stay (they stood 3 m too high)
     int closing = 8, cross = 1; // sweeps over all ground at the end; cross: they move the held nodes too
                         // In them a node moves as loose ground only through the loose depth it still has, the rest by the rock's rule (Closing)
@@ -1085,18 +1087,49 @@ struct FineErosion {
     static constexpr int kBack[8] = { 1, 0, 3, 2, 7, 6, 5, 4 }; // the way back along each of kDx, kDy
     int closeRing() const { return 2 * s.closing + 1 + (s.river != 0); } // nodes round the finished ground that the closing sweeps read; wearCorners() reads two nodes round a corner
 
+    // Cut-only pass over the box (x0, y0, fw, fh) of a Closing grid: dry layered nodes only (type != kOut, layered),
+    // lowest first by pre-pass height then index, integer math only, stand[] untouched. A node is lowered to the lowest
+    // of neighbour + stand[c] (diagonal links: stand[c] * 1448 >> 10, as give() counts them), using neighbours' current
+    // heights; lower neighbours are already final, higher ones clamp against this one when their turn comes. The target
+    // stays above the lowest neighbour, so no new pit. Nodes outside the box (the ring) are never changed, so the result
+    // does not depend on how the area is split.
+    static void CutOnly(std::vector<int32_t>& z, const std::vector<uint8_t>& type, const std::vector<int32_t>& stand,
+                        const std::vector<uint8_t>& layered, int w, int d, int x0, int y0, int fw, int fh) {
+        std::vector<size_t> order; order.reserve((size_t)fw * fh);
+        for (int y = y0; y < y0 + fh; ++y) for (int x = x0; x < x0 + fw; ++x) {
+            const size_t c = (size_t)y * w + x;
+            if (type[c] != kOut && layered[c]) order.push_back(c);
+        }
+        std::vector<int32_t> orig(z);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return orig[a] != orig[b] ? orig[a] < orig[b] : a < b; });
+        for (size_t c : order) {
+            int64_t to = z[c];
+            for (int k = 0; k < 8; ++k) {
+                const int ox = (int)(c % (size_t)w) + kDx[k], oy = (int)(c / (size_t)w) + kDy[k];
+                if (ox < 0 || oy < 0 || ox >= w || oy >= d) continue;
+                const size_t o = (size_t)oy * w + ox;
+                const int64_t allowed = k < 4 ? stand[c] : (int64_t)stand[c] * 1448 >> 10;
+                to = std::min(to, (int64_t)z[o] + allowed);
+            }
+            if (to < z[c]) z[c] = (int32_t)to;
+        }
+    }
+
     // Sweeps over all the ground to be finished, reading worked units only.
     void close() {
         const double t0 = now();
         const int ring = closeRing(), X = fx - ring, Y = fy - ring, w = fw + 2 * ring, d = fh + 2 * ring;
         const size_t N = (size_t)w * d; const int sweepsAll = std::max(1, s.sweeps);
         Closing m; m.size(w, d); m.bend = s.bend; m.cross = s.cross != 0; m.looseStand = (int32_t)Stand(0, INT32_MAX); m.looseCreep = (int32_t)creepOf(0, INT32_MAX, sweepsAll);
+        std::vector<uint8_t> layered(N, 0); // dry layered nodes: Massive(col, z) < 0 at the closing heights
         ParallelCells(N, threads, [&](size_t c) {
             const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w;
             m.type[c] = type[g]; m.z[c] = type[g] == kOut ? level[g] : h[g]; m.lo[c] = sed[g]; m.top[c] = top[g]; m.rim[c] = rim[g]; if (type[g] == kOut) return;
             auto at = [&](size_t o) { return (int64_t)(type[o] == kOut ? level[o] : h[o]); };
             const int64_t face = std::max(std::abs(at(g + 1) - at(g - 1)), std::abs(at(g + W) - at(g - W)));
-            const int32_t hard = hardAt(in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell), m.z[c], face); m.stand[c] = (int32_t)Stand(hard, 0); m.creep[c] = (int32_t)creepOf(hard, 0, sweepsAll);
+            const Column col = in.column((i0 + X + (int64_t)(c % w)) * kCell, (j0 + Y + (int64_t)(c / w)) * kCell);
+            const int32_t hard = hardAt(col, m.z[c], face); m.stand[c] = (int32_t)Stand(hard, 0); m.creep[c] = (int32_t)creepOf(hard, 0, sweepsAll);
+            layered[c] = Massive(col, m.z[c]) < 0;
             if (s.river) { // the wear floor beside the moved river, from its last nearZ
                 const int64_t gx = i0 + X + (int64_t)(c % w), gy = j0 + Y + (int64_t)(c / w);
                 if (gx >= river.i0 && gx < river.i0 + river.W && gy >= river.j0 && gy < river.j0 + river.D) {
@@ -1106,6 +1139,7 @@ struct FineErosion {
             }
         });
         m.run(s.closing, threads);
+        if (s.softBeds) CutOnly(m.z, m.type, m.stand, layered, w, d, ring, ring, fw, fh);
         for (size_t c = 0; c < N; ++c) if (m.type[c] != kOut) { const size_t g = (size_t)(Y + (int)(c / w)) * W + X + c % w; h[g] = m.z[c]; sed[g] = m.lo[c]; }
         tClose = now() - t0;
     }
