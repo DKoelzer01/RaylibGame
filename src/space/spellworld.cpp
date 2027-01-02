@@ -45,6 +45,7 @@ bool SpellWorld_Caster(Scene& world, uint64_t id, SpellCaster& out, std::string&
         out.team = Teams_Of(PlayerId_Local());
         out.conn = 0;
         const int cell = Inventory::kGrid + s.hotbar.selected;
+        out.heldCell = cell;
         const std::vector<InvSlot>& g = s.inventory.grid();
         if (cell >= 0 && cell < (int)g.size()) {
             heldItem = g[cell].id;

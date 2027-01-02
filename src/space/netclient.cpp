@@ -83,6 +83,11 @@
 // The server's inventory is the truth: ours follows its deltas. Plain items by amount (hundredths); an item with its own
 // record (#1446) one at a time: +1 into a free cell, -1 the cell holding exactly that record, 0 that record rewritten.
 void ApplyInventoryDelta(Inventory& inv, const MsgInventoryDelta& d) {
+    if (d.amount == 0.0 && !d.newData.empty()) {
+        const int cell = inv.findInstance(d.item, d.data);
+        if (cell >= 0) inv.stampInstanceData(cell, d.newData);
+        return;
+    }
     if (d.data.empty()) {
         if (d.amount > 0.0) inv.addAmount(d.item, d.amount); else inv.removeAmount(d.item, -d.amount);
         if (d.fresh >= 0) inv.setFresh(d.item, d.fresh); // (#3906) the server's freshness of what is held
@@ -2145,6 +2150,19 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+
+TEST(NetClientInventory, PlainStampDeltaReachesTheMirror) {
+    UnitTest::EnsureItemDB();
+    Inventory server; server.journal = true;
+    const int cell = server.addInstance("wand", "");
+    ASSERT_GE(cell, 0);
+    server.stampInstanceData(cell, "t=999");
+    Inventory client;
+    client.addInstance("wand", "");
+    for (const Inventory::InstanceChange& ch : server.instanceLog)
+        ApplyInventoryDelta(client, MsgInventoryDelta{ ch.id, (double)ch.sign, ch.data, ch.newData });
+    EXPECT_GE(client.findInstance("wand", "t=999"), 0);
 }
 
 TEST(NetClientArmourBreak, NewlyBrokenSlotCuesOnce) {
