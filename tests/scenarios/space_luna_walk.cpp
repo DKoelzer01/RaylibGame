@@ -71,7 +71,7 @@ SCENARIO("space/luna-walk") {
         for (Planetoid* b : Planetoid::All()) if (b->kind == BodyKind::Moon && b->name == "luna") S.luna = b;
         if (!S.luna) { c.fail("no body named luna"); return true; }
         c.note(TextFormat("Luna: radius %.0f m, surface gravity %.3f m/s^2", S.luna->radius * S.luna->scale, S.luna->surfaceGravity));
-        player.spawnOn(c.world, *S.luna, { 0, 1, 0 });
+        player.spawnOn(c.world, *S.luna, S.luna->dirToWorld({ 0, 1, 0 })); // body-local: same Luna spot at any load time (#7017)
         player.flyMode = false;
         S.spawns0 = player.spawns;
         S.deaths0 = survival.deaths;
