@@ -171,7 +171,7 @@ struct Config {
                                           // budget2D 0: none
     int swapTicks = 40;                   // a window built while another is in swaps no sooner than this many ticks after the
                                           // build began (1 s). Not done by then: the live window runs on and swaps when it
-                                          // is; it stops only while the player is past what it covers()
+                                          // is; it stops only when the player leaves the window rect itself (#6865)
     bool pinSwap = false;                 // (determinism tests) swap exactly at that tick: no tick from it until the build is in,
                                           // wherever the player is. Without it the swap tick depends on the pool
 };

@@ -1150,7 +1150,7 @@ bool World::River(const Planetoid& body, Vector3 local, Vector3 dir, float backM
 World::Gap World::GapAt(const Planetoid& body, Vector3 local) const {
     if (!cur || cur->body != body.id || !cur->shot() || !cur->shot()->has) return Gap::NoWindow;
     const Shot& s = *cur->shot();
-    if (!Covers(cur->cfg, s.ox, s.oy, cur->px, cur->py)) return Gap::NoWindow; // (#5854) the player is past it
+    if (!Covered(cur->cfg, s.ox, s.oy, cur->px, cur->py, s.building)) return Gap::NoWindow; // (#6865) past the inset but still in the kept window: still answering
     Point p;
     if (!Place(*cur, local, p)) return Gap::Beyond;
     const int i = (int)std::floor(p.x) - s.ox, j = (int)std::floor(p.y) - s.oy, W = cur->cfg.window;
@@ -3966,6 +3966,7 @@ TEST(S0World, TheLastWindowAnswersWhileTheNextBuilds) {
     ASSERT_LT(kMid + 28, ox + 64);
     ASSERT_GE(kMid + 28, ox + 56);
     ASSERT_TRUE(w.site()->building());
+    EXPECT_NE(w.GapAt(a, Over(kMid + 28, kMid, 5.5f)), s0world::World::Gap::NoWindow) << "past the inset, GapAt still answers from the kept window";
     EXPECT_TRUE(w.Covering(a, c)) << "still drawn from the last window, not generated water";
     s0spot::Sample s;
     EXPECT_TRUE(w.Query(a, Over(kMid + 28, kMid, 5.5f), s)) << "still answering from the last window"; // dry bed is 5 m: 1.8 would be below it
