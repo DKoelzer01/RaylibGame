@@ -8,6 +8,7 @@
 #include "terraintool.h"
 #include "inventory.h"
 #include "gameui.h"
+#include "menus.h"      // settings.showToasts
 #include "survival.h"
 #include "recipebook.h"
 #include "disassembly.h"
@@ -1401,10 +1402,13 @@ TEST(ResearchGate, MarkCivSilentMarksWithoutToast) {
     ResearchGate_SelectTeam(8);
     EXPECT_EQ(ResearchGate_SelectedTeam(), 8);
     Research_Team(8).milestoneDone.clear();
+    settings.showToasts = true;
+    const int toastsBefore = GameUI_TestToastCount();
     ResearchGate_MarkCiv("settlers-housed", "", 3, 0, true);
     EXPECT_EQ(Research_Team(8).milestoneDone.count({ 1, 0 }), 1u);
     ResearchGate_MarkCiv("settlers-housed", "", 3, 0, true);
     EXPECT_EQ(Research_Team(8).milestoneDone.size(), 1u) << "silent mark latches once";
+    EXPECT_EQ(GameUI_TestToastCount(), toastsBefore) << "silent marks do not toast";
     ResearchGate_SelectTeam(0);
     EXPECT_EQ(ResearchGate_SelectedTeam(), 0);
     ResearchGate_LoadMilestones();

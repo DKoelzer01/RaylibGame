@@ -141,6 +141,8 @@ void CivMilestones_Reset() { nextAt = -1.0; Settlement_ResetRooms(); }
 #include "world.h"
 #include "jobsystem.h"
 #include "simclock.h"
+#include "gameui.h"
+#include "menus.h"
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -364,5 +366,56 @@ TEST(CivMilestones, EveryJoinedTeamEarnsTheCivMilestone) {
     EXPECT_EQ(Research_Team(a).milestoneDone.size(), 1u);
     EXPECT_EQ(Research_Team(b).milestoneDone.size(), 1u);
     delete body; Settlers().clear(); Teams_Reset(); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, TwoTeamsOnlyLocalToastsAndSelectionStaysZero) {
+    Teams_Reset(); ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    const int localTeam = Teams_Join(PlayerId_Local(), "local", 0);
+    const int otherTeam = Teams_Join("3907-other", "other", 0);
+    ASSERT_NE(localTeam, otherTeam);
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    SettlerGoals g;
+    g.bed = { Vector3{1.0f,1.0f,1.0f} };
+    ASSERT_EQ(Settler_Spawn("civ", g), 1);
+    ResearchGate_SelectTeam(0);
+    settings.showToasts = true;
+    const int toastsBefore = GameUI_TestToastCount();
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(localTeam).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(Research_Team(otherTeam).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(GameUI_TestToastCount(), toastsBefore + 1) << "only the local team's mark toasts";
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 0);
+    delete body; Settlers().clear(); Teams_Reset(); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, SelectedTeamSevenIsKeptAndMarked) {
+    Teams_Reset(); ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    SettlerGoals g;
+    g.bed = { Vector3{1.0f,1.0f,1.0f} };
+    ASSERT_EQ(Settler_Spawn("civ", g), 1);
+    CivMilestones_Reset();
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 7);
+    delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }
 #endif
