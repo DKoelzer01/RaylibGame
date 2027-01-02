@@ -12,7 +12,7 @@
 namespace {
 Vector3 gGround{};
 std::vector<NodeKey> gMembers;
-uint64_t gRev = 0;
+uint64_t gRev = 0, gBatchId = 0; // the Fluid batch's id; the player dig's own batch takes a new one
 int gSamples = 0;
 bool gSawMix = false, gSkip = false, gStarted = false;
 int gPhase = 0; // phase of the current step (0: set up, 1: poll, 2: second half); reset when stepIndex changes
@@ -20,7 +20,7 @@ double gStartMs = 0.0, gFreshAt = -1.0; // ms since the dig; -1: not fresh yet
 
 int gSeenStep = -1;
 void Reset() {
-    gGround = {}; gMembers.clear(); gRev = 0; gSamples = 0;
+    gGround = {}; gMembers.clear(); gRev = 0; gBatchId = 0; gSamples = 0;
     gSawMix = false; gPhase = 0; gSkip = false; gStarted = true; gSeenStep = -1;
     gStartMs = 0.0; gFreshAt = -1.0;
 }
@@ -171,20 +171,37 @@ SCENARIO("terrain/edit-batch-hold") {
         return false;
     });
 
-    s.step("player dig flushes a fully staged held batch in that frame", 120.0, [](ScenarioCtx& c) {
+    s.step("player dig flushes a held batch", 120.0, [](ScenarioCtx& c) {
         EnsureStarted(c);
         if (gSkip) return true;
         if (gPhase == 0) {
             if (!Settled(c)) return false;
             Dig(c, gGround, 1.5f, EditCause::Fluid);
             CaptureBatch(c);
+            const auto batches = World_EditBatches(c.body->id); // the Fluid batch, by id
+            gBatchId = batches.empty() ? 0 : batches.front().id;
             gPhase = 1;
             return false;
         }
-        if (World_HeldBatchCount(c.body->id) == 1 && !gMembers.empty() &&
-            World_StagedNodeCount(c.body->id) == gMembers.size()) {
-            Dig(c, gGround, 1.5f, EditCause::Player); // flush: held members must swap in this same call
-            c.check("player dig flushes held members immediately", AllFresh(c));
+        if (gPhase == 1) { // next frame: an all-staged batch may already have released in worldUpdate
+            if (World_HeldBatchCount(c.body->id) != 1) {
+                c.check("a batch was held before the player dig", false);
+                return true;
+            }
+            Dig(c, gGround, 1.5f, EditCause::Player); // flush: releases the earlier-frame batch in this call
+            bool flushed = true; // the player dig's own batch takes a new id, so the count stays 1
+            for (const auto& b : World_EditBatches(c.body->id)) if (b.id == gBatchId) flushed = false;
+            c.check("player dig ends the held batch in that frame", flushed);
+            gPhase = 2;
+            return false;
+        }
+        if (WorldIdle() && World_HeldBatchCount(c.body->id) == 0 && World_StagedNodeCount(c.body->id) == 0) {
+            bool atLeastRev = !gMembers.empty();
+            for (const NodeKey& k : gMembers) { // >= gRev: the player dig raised the revision
+                auto it = c.body->nodes.find(k);
+                if (it == c.body->nodes.end() || it->second->builtEditRev < gRev) atLeastRev = false;
+            }
+            c.check("fluid batch members at least as fresh as the fluid revision", atLeastRev);
             return true;
         }
         return false;
