@@ -1927,6 +1927,7 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
                         if (from->storageDriveParts[n][d] == part) {
                             from->driveContents[part] = from->storageNets[n].drives[d];
                             from->storageNets[n].drives[d].contents.clear(); // the next BuildStorage merge must not resurrect it
+                            from->storageNets[n].drives[d].capacity = 0; // emptied drive must accept no inserts until the next BuildStorage rebuild discards it
                             from->storageDriveParts[n][d] = -1;
                         }
                 if (auto dc = from->driveContents.find(part); dc != from->driveContents.end()) {
@@ -13299,6 +13300,37 @@ TEST(Factory, StorageDriveCarriedKeepsContentsNoRefund) {
     ASSERT_EQ(ps8.storageNets.size(), 1u);
     EXPECT_EQ(Storage_Count(ps8.storageNets[0], stone), 3);
     EXPECT_TRUE(refunds.empty());
+    MbReset();
+}
+
+TEST(Factory, StorageDriveEmptiedByLiftTakesNoInserts) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [&](uint32_t plot, const std::vector<std::pair<int, PartType>>& parts) {
+        LayoutMsg L{}; L.body = 9; L.plot = plot; L.version = 1;
+        for (const auto& [part, type] : parts) {
+            L.machines.push_back({ part, type });
+            L.machineCells.push_back({ { part * 2, 0, 0 }, { part * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        L.belts = { r };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout(7, { { 2, PartType::StorageDrive }, { 3, PartType::StorageController } }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    Factory::MoveMachines(9, 7, 9, 8, { 2 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    PlotSim& ps2 = *FindPlot(9, 7);
+    ASSERT_EQ(ps2.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Insert(ps2.storageNets[0], stone, 5), 0);
+    EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 0);
     MbReset();
 }
 
