@@ -240,4 +240,62 @@ TEST(HistoryEraA, NoLandAddsNothing) {
   EXPECT_EQ(db.FigureCount(), 0u);
   EXPECT_EQ(db.FactCount(), 0u);
 }
+
+TEST(HistoryEraA, FactDatesAndCauses) {
+  HistoryDb db = BuildEraATestDb();
+  History_RunEraA(db, 7);
+  bool hasLegendFall = false;
+  for (uint32_t i = 0; i < db.FactCount(); ++i) {
+    const HistoryFact* fact = db.Fact(i);
+    ASSERT_NE(fact, nullptr);
+    if (fact->kind == kHistFactFounding || fact->kind == kHistFactTempleFounding) {
+      EXPECT_GE(fact->date, -1500);
+    }
+    if (fact->kind == kHistFactRuin) {
+      EXPECT_LE(fact->date, -600);
+      EXPECT_NE(fact->causeFact, kHistNone);
+      const HistoryFact* cause = db.Fact(fact->causeFact);
+      ASSERT_NE(cause, nullptr);
+      EXPECT_LE(cause->date, -600);
+      EXPECT_TRUE(fact->flags & kHistFactLegend);
+    }
+    if (fact->kind == kHistFactTempleFounding) {
+      EXPECT_TRUE(fact->flags & kHistFactLegend);
+    }
+    if ((fact->kind == kHistFactDisaster || fact->kind == kHistFactWar) &&
+        (fact->flags & kHistFactLegend)) {
+      hasLegendFall = true;
+    }
+  }
+  EXPECT_TRUE(hasLegendFall);
+  for (uint32_t i = 0; i < db.SiteCount(); ++i) {
+    const HistorySite* site = db.Site(i);
+    ASSERT_NE(site, nullptr);
+    bool hasRuin = false;
+    for (uint32_t j = 0; j < db.FactCount(); ++j) {
+      const HistoryFact* fact = db.Fact(j);
+      if (fact != nullptr && fact->kind == kHistFactRuin && fact->site == i) {
+        hasRuin = true;
+      }
+    }
+    EXPECT_TRUE(hasRuin);
+  }
+}
+
+TEST(HistoryEraA, SiteCountInBoundsOverFiftySeeds) {
+  for (uint32_t seed = 0; seed < 50; ++seed) {
+    HistoryDb db = BuildEraATestDb();
+    History_RunEraA(db, seed);
+    EXPECT_GE(db.SiteCount(), 20u) << "seed " << seed;
+    EXPECT_LE(db.SiteCount(), 120u) << "seed " << seed;
+    EXPECT_TRUE(db.CultureCount() == 1u || db.CultureCount() == 2u) << "seed " << seed;
+    for (uint32_t i = 0; i < db.CultureCount(); ++i) {
+      const HistoryCulture* culture = db.Culture(i);
+      ASSERT_NE(culture, nullptr);
+      EXPECT_EQ(culture->era, 0);
+      EXPECT_GE(culture->values[0], 70);
+      EXPECT_GE(culture->values[1], 70);
+    }
+  }
+}
 #endif  // RAYLIBGAME_UNIT_TESTS
