@@ -205,6 +205,7 @@ bool SpawnPouncer(ScenarioCtx& c) {
     P.net = Animals_NetId(Animals_Count() - 1);
     P.tele0 = Creature_EventCount(CreatureEvent::Telegraph);
     survival.health = 100.0f; survival.dead = false;
+    survival.status = StatusState{}; // (#3250) the first bite poisoned for 10 s at 1.5/s: clear it with the health reset, or the DoT eats into healthBase during the side-step step
     return true;
 }
 
