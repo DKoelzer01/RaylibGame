@@ -14,7 +14,9 @@
 #include "scene.h"
 #include "voxel.h"
 #include "world.h"
+#include "utils/logger.h"
 #include "worldtypes.h"
+#include <tuple>
 #include <raymath.h>
 #include <rlgl.h>
 #include <algorithm>
@@ -344,7 +346,8 @@ namespace {
         auto local = [&](const fallstrands::Vertex& v) { return s0surface::Local(src, v.x, v.y, v.z); };
         s0Verts.clear();
         s0Falls.clear();
-        for (const fallstrands::Sheet& sh : sheets) {
+        for (size_t sheetIdx = 0; sheetIdx < sheets.size(); ++sheetIdx) {
+            const fallstrands::Sheet& sh = sheets[sheetIdx];
             if (sh.covered) continue; // (#6033)
             const int n = sh.faces;
             const bool alongY = sh.face == s0snap::kWest || sh.face == s0snap::kEast;
@@ -355,6 +358,36 @@ namespace {
             fr.width = sh.widthM;
             fr.drop = sh.dropM;
             const bool trial = fallstrands::TrialSheet(sh); // (#6033)
+            // (#6033) throwaway probe: once per trial sheet per gen+tick, why slivers stick out at the lip ends.
+            static std::vector<std::tuple<uint64_t, int64_t, size_t>> probed;
+            const auto probeKey = std::make_tuple(src.generation, src.tick, sheetIdx);
+            if (trial && std::find(probed.begin(), probed.end(), probeKey) == probed.end()) {
+                probed.push_back(probeKey);
+                const float downSign = (sh.face == s0snap::kEast || sh.face == s0snap::kNorth) ? 1.0f : -1.0f;
+                auto groundAt = [&](float bx, float by) -> float {
+                    const int ci = (int)std::floor(bx / snap.cellM), cj = (int)std::floor(by / snap.cellM);
+                    if (ci < 0 || cj < 0 || ci >= snap.nx || cj >= snap.ny) return NAN;
+                    return src.groundUm && src.groundUm->size() == (size_t)snap.nx * snap.ny
+                        ? (float)(*src.groundUm)[(size_t)cj * snap.nx + ci] * 1e-6f : snap.at(ci, cj).bedM;
+                };
+                for (int k = 0; k <= n; ++k) {
+                    int li = -1, lj = -1;
+                    if (!sh.lipColumn.empty()) {
+                        if (k < (int)sh.lipColumn.size()) { li = sh.lipColumn[k].first; lj = sh.lipColumn[k].second; }
+                        else { li = sh.lipColumn.back().first + (alongY ? 0 : 1); lj = sh.lipColumn.back().second + (alongY ? 1 : 0); }
+                    }
+                    const s0snap::Drop* drop = nullptr;
+                    for (const s0snap::Drop& d : snap.drop)
+                        if ((int)d.i == li && (int)d.j == lj && d.face == sh.face) { drop = &d; break; }
+                    const fallstrands::Vertex& lv = sh.v[(size_t)(n + 1) + k];
+                    const float dx = alongY ? downSign * 0.5f : 0.0f, dy = alongY ? 0.0f : downSign * 0.5f;
+                    TraceLog(LOG_INFO, "FALLPROBE sheet=%zu k=%d lipColumn=%d,%d q=%.4f lipDepthM=%.4f lipSpeed=%.4f sheetDepth=%.4f sheetVel=%.4f lipVertex=%.3f,%.3f,%.3f ground=%.4f groundDown05=%.4f",
+                        sheetIdx, k, li, lj, drop ? drop->q : -1.0f, drop ? drop->lipDepthM : -1.0f, drop ? drop->lipSpeed : -1.0f,
+                        k < (int)sh.depth.size() ? sh.depth[k] : -1.0f,
+                        k < (int)(alongY ? sh.velX : sh.velY).size() ? (alongY ? sh.velX : sh.velY)[k] : -1.0f,
+                        lv.x, lv.y, lv.z, groundAt(lv.x, lv.y), groundAt(lv.x + dx, lv.y + dy));
+                }
+            }
             // which way u runs against cross(up, down), for the trial's parallax (waterfall.vs): its sign goes with the speed
             const float hand = Vector3DotProduct(Vector3CrossProduct(fr.up, fr.down), fr.across) < 0 ? -1.0f : 1.0f;
             const fallstrands::Vertex& foot = sh.foot; // on S0's pool, which is what is drawn there (s0surface.h)
