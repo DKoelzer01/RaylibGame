@@ -1137,7 +1137,7 @@ int main(int argc, char** argv)
     Vector3 holeRim = { 0, 0, 0 };
     double moonStart = -1.0; int moonPhase = 0; DVec3 moonLocal0{}, moonTakeoff{}; bool moonAirborne = false; float moonMaxUp = 0.0f; double moonMaxRise = 0.0, moonMinRise = 0.0; int moonStrokes = 0;
     double airStart = -1.0; int airPhase = 0; float airDist = 0.0f, airTime = 0.0f, airFuel0 = 0.0f, airPower0 = 0.0f, airPowerAir = 0.0f;
-    Vector3 airPrevLocal{};
+    Vector3 airPrevLocal{}; bool airOk = false;
     bool crackCheck = false;       // --crack-check: no skybox, magenta clear; reports the share of magenta pixels
     bool occlusionEstimate = false; // --occlusion-estimate (#134): how much drawn terrain is hidden behind terrain
     int occView = 0; // --occ-view cave|structure (#134): a still camera in a natural tunnel, or looking at a factory behind a ridge
@@ -10576,7 +10576,7 @@ int main(int argc, char** argv)
                             }
                         }
                     }
-                } else if (benchAirJump && WorldIdle()) {
+                } else if (benchAirJump && (airPhase > 0 || WorldIdle())) {
                     // Walk forward and jump while still holding forward: air control must keep you moving at
                     // about walking speed relative to the ground, burning no fuel and no suit power. Then
                     // land with half a tank: recharging it is what costs suit power.
@@ -10585,6 +10585,9 @@ int main(int argc, char** argv)
                     const DVec3 local = p->toLocalD(player.position);
                     if (airPhase == 0) {
                         player.spawnOn(world, *p, Vector3Normalize({ 0.6f, 0.5f, 0.6f }));
+                        inventory.add("battery_pack", 1); inventory.add("thruster_pack", 1); // recharge needs suit power (#217: the basic suit has none)
+                        Suit_Reset(); Suit_Fit("battery_pack"); Suit_Fit("thruster_pack");
+                        survival.power = 100.0f;
                         player.autoWalk = true;
                         survival.lastJetpackFuel = player.jetpackFuel = 1.0f;
                         airStart = GetTime();
@@ -10595,9 +10598,18 @@ int main(int argc, char** argv)
                         airPower0 = survival.power;
                         airDist = airTime = 0.0f;
                         airPrevLocal = local.toFloat();
+                        airStart = GetTime();
                         airPhase = 2;
+                    } else if (airPhase == 1 && t > 10.0) {
+                        printf("bench: air jump: never grounded within 10 s -> FAIL\n");
+                        player.autoWalk = false;
+                        benchAirJump = false;
                     } else if (airPhase == 2) {
-                        if (!player.grounded) {
+                        if (t > 8.0) {
+                            printf("bench: air jump: no landing within 8 s (airTime %.2f, dist %.1f, grounded %d) -> FAIL\n", airTime, airDist, (int)player.grounded);
+                            player.autoWalk = false; player.autoJump = false;
+                            benchAirJump = false;
+                        } else if (!player.grounded) {
                             const Vector3 l = local.toFloat();
                             const Vector3 step = Vector3Subtract(l, airPrevLocal);
                             const Vector3 n = Vector3Normalize(l);
@@ -10605,6 +10617,10 @@ int main(int argc, char** argv)
                             airTime += GameFrameTime();
                         } else if (airTime > 0.2f) {
                             airPowerAir = survival.power;
+                            const float speed = airDist / airTime;
+                            airOk = speed >= 0.5f * player.walkSpeed && speed <= 1.5f * player.walkSpeed &&
+                                    fabsf(player.jetpackFuel - airFuel0) < 0.01f &&
+                                    airPower0 - airPowerAir < 0.1f * airTime + 0.02f;
                             printf("bench: air jump: %.2f s airborne, %.1f m level relative to the ground (%.2f m/s, walk %.1f m/s); fuel %.2f -> %.2f, suit power %.2f -> %.2f\n",
                                    airTime, airDist, airDist / airTime, player.walkSpeed, airFuel0, player.jetpackFuel, airPower0, airPowerAir);
                             player.autoWalk = false;
@@ -10616,9 +10632,13 @@ int main(int argc, char** argv)
                         }
                         airPrevLocal = local.toFloat();
                     } else if (airPhase == 3 && t > 3.0) {
-                        printf("bench: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline)\n",
-                               player.jetpackFuel, airPower0 - survival.power, 0.5f * (player.jetpackFuel - 0.5f) / 0.5f * survival.jetpackPowerPerTank,
-                               3.0f * survival.powerDrainPerSec);
+                        const float expectedRecharge = (player.jetpackFuel - 0.5f) * survival.jetpackPowerPerTank / Suit_Stats().power;
+                        const float cost = airPower0 - survival.power;
+                        const bool rechargeOk = player.jetpackFuel >= 0.9f && cost > 0.5f * expectedRecharge &&
+                                                cost < 2.0f * expectedRecharge + 3.0f * survival.powerDrainPerSec / Suit_Stats().power + 0.1f;
+                        printf("bench: air jump: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline) -> %s\n",
+                               player.jetpackFuel, cost, expectedRecharge,
+                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, (airOk && rechargeOk) ? "PASS" : "FAIL");
                         benchAirJump = false;
                     }
                 } else if (benchMantle && WorldIdle()) {
