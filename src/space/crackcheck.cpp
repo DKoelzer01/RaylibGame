@@ -1,6 +1,7 @@
 // --crack-check (#725), shared by main.cpp and the visual/crack-check scenario: see crackcheck.h.
 #include "crackcheck.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
@@ -49,6 +50,13 @@ std::string FlatEvidencePath(const std::string& runDir) {
     return runDir.empty() ? "bench_flat_view.png" : runDir + "/flat_view.png";
 }
 
+std::string FlatFailureMessage(const std::string& label, double x, double y, double z, double height, const std::string& path) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "bench: flat view evidence: %s | camera %.1f %.1f %.1f, %.1f m over the ground | saved %s\n",
+                  label.c_str(), x, y, z, height, path.c_str());
+    return buf;
+}
+
 bool FlatPicture(const Color* px, long n) {
     long other = 0;
     for (long i = 1; i < n; ++i)
@@ -62,6 +70,13 @@ bool FlatPicture(const Color* px, long n) {
 TEST(FlatEvidencePath, RunFolderWhenThereIsOne) {
     EXPECT_EQ(FlatEvidencePath("/runs/ci/scenarios/part1/fluid_x"), "/runs/ci/scenarios/part1/fluid_x/flat_view.png");
     EXPECT_EQ(FlatEvidencePath(""), "bench_flat_view.png");
+}
+
+TEST(FlatFailureMessage, NamesTestCameraAndSavedPath) {
+    EXPECT_EQ(FlatFailureMessage("light/flare-cave", 1.25, 2.5, 3.75, -1.0, "/runs/light/flare-cave/flat_view.png"),
+              "bench: flat view evidence: light/flare-cave | camera 1.2 2.5 3.8, -1.0 m over the ground | saved /runs/light/flare-cave/flat_view.png\n");
+    EXPECT_EQ(FlatFailureMessage("--seed 9 --bench 3 --test-wall", 0.0, 0.0, 0.0, 42.0, "bench_flat_view.png"),
+              "bench: flat view evidence: --seed 9 --bench 3 --test-wall | camera 0.0 0.0 0.0, 42.0 m over the ground | saved bench_flat_view.png\n");
 }
 
 TEST(FlatPicture, OneColourIsFlatAndADrawnViewIsNot) {
