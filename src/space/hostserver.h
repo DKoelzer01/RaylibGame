@@ -244,6 +244,7 @@ bool Host_TestMagic(uint32_t session, float pool, int studiedTimes);           /
 std::string Host_TestMagicText(uint32_t session);                              // (#2400 tests) the magic text the server would save and send
 int Host_MagicStatesSent();                                                    // (#2400 tests) MagicState messages sent
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount); // (#2592 tests) a player's server-side aspects
+float Host_TestRemoteShadeDistance(uint32_t session); // (#6995 tests) shade's m from its remote, -1: none/no remote
 int Host_TomePagesSent();                                                      // (#2592 tests) TomePages messages sent
 int Host_TomeUnlocks();                                                        // (#2592 tests) TomeUnlock requests applied
 int Host_TomeUnlocksRefused();                                                 // (#2592 tests) TomeUnlock requests refused
