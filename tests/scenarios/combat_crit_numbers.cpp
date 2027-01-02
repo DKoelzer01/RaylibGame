@@ -63,6 +63,7 @@ SCENARIO("combat/crit-numbers") {
             const int i = Animals_FindNet(S.net);
             if (i >= 0) Animals_HitEvent(i, plain, &dealt);
             DamageNumbers_FromHit(c.body->netId, DVec3(S.p + u * 1.0f - side * 0.6f), c.body->dirToWorld(u), plain, dealt, plain.crit, false);
+            c.note(TextFormat("plain hit: amount %.2f dealt %.2f type %d damageNumbers %d", plain.amount, dealt, (int)plain.type, (int)settings.damageNumbers));
             for (int k = 0; k < kDamageNumberRing; ++k) { // (scan now, in this invocation: the number's 0.8 s real-time life can end before the next sim-time gate on a loaded runner)
                 const DamageNumber* q = DamageNumbers_At(k);
                 if (q && q->used && !q->crit && q->type == DamageType::Slash) S.plainSeen = true;
