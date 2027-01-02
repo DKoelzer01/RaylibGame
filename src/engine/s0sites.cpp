@@ -1154,6 +1154,16 @@ void Site::submit() {
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
 
+void Site::rememberLeaving(int nx, int ny) {
+    if (!h) return;
+    for (int j = 0; j < cfg.window; ++j)
+        for (int i = 0; i < cfg.window; ++i) {
+            const int ri = ox + i, rj = oy + j;
+            if (nx <= ri && ri < nx + cfg.window && ny <= rj && rj < ny + cfg.window) continue; // still in the new window
+            lastVel.put(ri, rj, FaceVel(*h, 0, i, j), FaceVel(*h, 1, i, j));
+        }
+}
+
 void Site::update(int px, int py) {
     if (gNetRole != NetRole::Offline) return;
     swapWaits = false;
@@ -1186,6 +1196,7 @@ void Site::update(int px, int py) {
     pend->ox = nx;
     pend->oy = ny;
     pend->at = h ? h->tickNo() + cfg.swapTicks : 0;
+    rememberLeaving(nx, ny);
     pend->known = known(nx, ny);
     pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
@@ -4156,6 +4167,27 @@ int64_t Column128(const Site& s) { // the water in the column just outside the w
     int64_t um = 0;
     for (int j = 90; j < 110; ++j) um += std::max<int64_t>(0, s.waterUm(128, j));
     return um;
+}
+
+TEST(S0Sites, LastVelCacheEvictsOldestAndZeroErases) {
+    Site::LastVel lv;
+    lv.put(0, 0, 10, 0, 3);
+    lv.put(1, 0, 20, 0, 3);
+    lv.put(2, 0, 30, 0, 3);
+    lv.put(3, 0, 40, 0, 3);
+    int64_t vx = 0, vy = 0;
+    EXPECT_FALSE(lv.get(0, 0, vx, vy));
+    EXPECT_TRUE(lv.get(1, 0, vx, vy));
+    EXPECT_EQ(vx, 20);
+    EXPECT_TRUE(lv.get(3, 0, vx, vy));
+    EXPECT_EQ(vx, 40);
+    lv.put(1, 0, 0, 0, 3);
+    EXPECT_FALSE(lv.get(1, 0, vx, vy));
+    lv.put(2, 0, 31, 0, 3); // updating keeps its age: still the oldest remaining
+    lv.put(4, 0, 50, 0, 3);
+    EXPECT_FALSE(lv.get(2, 0, vx, vy));
+    EXPECT_TRUE(lv.get(3, 0, vx, vy));
+    EXPECT_EQ(vx, 40);
 }
 
 TEST(S0Sites, AFloodAtTheWindowsEdgeGoesIntoTheStoreAndComesBack) {

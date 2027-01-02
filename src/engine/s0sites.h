@@ -71,11 +71,13 @@
 #include <atomic>
 #include <bitset>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <queue>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 class JobSystem;
@@ -379,6 +381,43 @@ public:
     int64_t massErrorUm() const;      // totalUm() against the ledger: 0
     int64_t worstMoveErrorUm() const { return worstErr; } // largest |massErrorUm| seen right after a swap
 
+    // Face speeds (1e-9 m/s) of columns leaving the window, west and south faces, by region column. In memory only.
+    struct LastVel {
+        std::unordered_map<int64_t, std::array<int64_t, 2>> byKey;
+        std::deque<int64_t> order; // insertion order, front is oldest; stale keys allowed
+        static int64_t key(int i, int j) { return (int64_t)(uint32_t)i << 32 | (uint32_t)j; }
+        bool get(int i, int j, int64_t& vx, int64_t& vy) const {
+            auto it = byKey.find(key(i, j));
+            if (it == byKey.end()) return false;
+            vx = it->second[0];
+            vy = it->second[1];
+            return true;
+        }
+        void erase(int i, int j) { byKey.erase(key(i, j)); } // deque entry becomes stale
+        void put(int i, int j, int64_t vx, int64_t vy, size_t cap = 200000) {
+            if (vx == 0 && vy == 0) { // a zero speed erases its old entry
+                erase(i, j);
+                return;
+            }
+            const int64_t k = key(i, j);
+            auto it = byKey.find(k);
+            if (it != byKey.end()) { // update only, keep its original order position
+                it->second = {vx, vy};
+                return;
+            }
+            // Evict the oldest live entry once the queue holds cap entries, popping stale keys on the way.
+            bool evicting = cap > 0 && (byKey.size() >= cap || order.size() >= cap);
+            while (evicting && !order.empty()) {
+                const bool live = byKey.erase(order.front()) > 0; // stale key: skip it, keep popping
+                order.pop_front();
+                if (live) break;
+            }
+            byKey[k] = {vx, vy};
+            order.push_back(k);
+        }
+        size_t size() const { return byKey.size(); }
+    };
+
 private:
     // (#6047) One place a river leaves by: side, the middle of its columns along it, and every open column of that side
     // nearest to it (window column, generated depth). What left beyond the river's flow is credited by what each passed.
@@ -590,6 +629,8 @@ private:
     JobSystem* jobs;
     std::unique_ptr<swe::Hybrid> h;
     std::shared_ptr<Pending> pend;
+    LastVel lastVel;
+    void rememberLeaving(int nx, int ny);
     int ox = 0, oy = 0;
     int atX = 0, atY = 0; // the player at the last update()
     std::vector<uint8_t> wall;
