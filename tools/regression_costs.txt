@@ -3,6 +3,8 @@
 # lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a nightly's regression logs
 # ("=== cmd" then "--- N s"); a stale number only unbalances the shards, it never skips a test.
 #   <test's flag, with its argument (or the script)> | <seconds>
+# These numbers are lower bounds, from self-hosted run 52905472116: in that run 4 runs hit 1200 s, 5 were cut
+# and 7 never started.
 tools/test_join_sync.sh | 1226
 --test-fingerprint | 1202
 --test-rivers | 1201
