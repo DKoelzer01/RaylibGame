@@ -263,7 +263,7 @@ size_t ConduitOccupancy::cellCount() const { return mask.size(); }
 
 // ---- placement ----
 
-bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
+bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port, ConduitKind kind) {
     // The port's slot moved down to its cell's floor: belts enter a machine at floor level, under the face centre. Each
     // horizontal axis may be off by one slot (belt points are even): a face centre (u = 4) on N and E is the odd slot 3
     // (7 - u) across, and the E and S faces are the odd slot 7 along (#2051: the end is then slot 6, still in the cell).
@@ -276,7 +276,8 @@ bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port) {
     const int across = Get(end, cross) - Get(cell, cross) * 8;
     const int faceAxis = port.face % 2 == 1 ? 0 : 2; // (#3997) the face's normal axis: E and W faces take belts along x, N and S along z
     return port.face < 4 && axis == faceAxis
-        && end.y == cell.y * 8 && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
+        && (end.y == cell.y * 8 || (kind == ConduitKind::Tube && end.y == cell.y * 8 + 1))
+        && std::abs(Get(end, axis) - Get(port.slot, axis)) <= 1
         && Get(Conduit_CellOf(end), axis) == Get(cell, axis) && across >= 2 && across <= 6;
 }
 
@@ -298,7 +299,7 @@ bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt&
 bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port) {
     if (!PortKindFits(run.kind, port.kind)) return false;
     // (#1695) a tube is the belt's replacement: it docks with the belt-end geometry, only a pipe takes the pipe end.
-    return (run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube) ? Conduit_BeltEndAtPort(end, next, port)
+    return (run.kind == ConduitKind::Belt || run.kind == ConduitKind::Tube) ? Conduit_BeltEndAtPort(end, next, port, run.kind)
         : Conduit_PipeEndAtPort(end, next, run.size, port);
 }
 
@@ -1486,6 +1487,17 @@ TEST(Conduit, ATubeEndDocksUnderTheBeltGeometry) { // (#1695)
     ConduitRun belt = tube; belt.kind = ConduitKind::Belt; belt.size = kBeltWidth;
     EXPECT_TRUE(Conduit_EndAtPort(belt, pts[1], pts[0], w)) << "the belt end docks";
     EXPECT_TRUE(Conduit_EndAtPort(tube, pts[1], pts[0], w)) << "#1695: a floor-level tube end docks like a belt end";
+}
+TEST(Conduit, TubeEndDocksOneSlotAboveTheFloorLayer) { // (#5387) a raised tube end (y = cell.y*8 + 1) docks; a belt at that height does not
+    ConduitPortDef def; def.face = 3; def.kind = ConduitPortKind::ItemIn;
+    ConduitPortAt w; w.slot = Conduit_PortSlot({ 5, 0, 0 }, 0, def); w.face = 3; w.kind = ConduitPortKind::ItemIn;
+    ConduitRun tube; tube.id = 1; tube.kind = ConduitKind::Tube; tube.material = "tube"; tube.size = 2;
+    tube.points = { { 10, 1, 4 }, { 40, 1, 4 } };
+    ConduitRun belt = tube; belt.kind = ConduitKind::Belt; belt.size = kBeltWidth;
+    EXPECT_TRUE(Conduit_EndAtPort(tube, tube.points[1], tube.points[0], w)) << "the tube end one slot above the floor layer docks";
+    EXPECT_FALSE(Conduit_EndAtPort(belt, tube.points[1], tube.points[0], w)) << "a belt only docks at floor level";
+    tube.points = { { 10, 2, 4 }, { 40, 2, 4 } };
+    EXPECT_FALSE(Conduit_EndAtPort(tube, tube.points[1], tube.points[0], w)) << "two slots up is past the port";
 }
 TEST(Conduit, ATubeRunsFilterIsATrailingFieldOnItsSaveLine) { // (#1695)
     std::vector<ConduitRun> back;
