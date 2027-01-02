@@ -210,6 +210,28 @@ def main():
         seed, len(rv0.lakepins), sum(ground.at(*pin0[a][0]) > rv0.held[a] for a in rv0.lakepins), sum(ground.lin(*pin0[a][0]) > rv0.held[a] for a in rv0.lakepins)))
     print('LIFT seed %d: entries over 0.5 m %d (over 5 m %d, largest %.2f): covered by the lake water %d, not %d (spills: %d, path partly outside it: %d); path points under level %d, on pond nodes %d' % (
         seed, tally['entries'], tally['over5'], worst / 1000, tally['covered'], tally['entries'] - tally['covered'], tally['spill'], tally['outside'], tally['under'], tally['inpond']))
+    # "level no higher than the lower bank": where the lower bank (10 m ground max(10 m, half) to the side) is under the bed, no water
+    for name, set_, ev in (('new path', paths, new), ('today line, same rule', laid, ctl)):
+        total = capped = dry = 0
+        for q in range(len(rv.runs)):
+            if rv.lake[q]:
+                continue
+            path = set_[q]
+            F = ev[0][ev[2][rv.runs[q][0]]]['F']
+            for i, (x, y) in enumerate(path[:-1]):
+                F = min(F, ground.lin(x, y))
+                k = nearest(rv, rv.runs[q], x, y)
+                a, b = path[max(0, i - 2)], path[min(len(path) - 1, i + 2)]
+                dd = math.dist(a, b)
+                if k in rv.held or F <= 0 or not dd:
+                    continue
+                ux, uy = (b[0] - a[0]) / dd, (b[1] - a[1]) / dd
+                off = max(10.0, rv.n[k]['half'])
+                bank = min(ground.lin(x - uy * t * off, y + ux * t * off) for t in (1, -1))
+                total += 1
+                capped += bank < F
+                dry += bank <= F - rv.n[k]['deep']
+        print('DRY seed %d %s: points %d, lower bank under the level %d, under the bed (no water) %d (%.1f %%)' % (seed, name, total, capped, dry, 100 * dry / max(1, total)))
     s, total, zig = lattice(rv, paths)
     print('SHAPE seed %d: path %.1f km, in straight 0/45 degree pieces of 100 m and more %.1f km (%.1f %%), zigzags %d' % (seed, total, s, 100 * s / total, zig))
 

@@ -218,17 +218,20 @@ def main():
         bins = {}
         for p in pieces:
             if p[0] == 1:
-                bins.setdefault((int(p[1] // 300), int(p[2] // 300)), []).append(p)
+                k = (int(p[1] // 400), int(p[2] // 400))
+                bins[k] = bins.get(k, 0) + math.dist(p[1:3], p[3:5])
 
         def relief(k):
-            z = [ground.lin((k[0] + a / 6) * 300, (k[1] + b / 6) * 300) / 1000 for a in range(-3, 10) for b in range(-3, 10)]
-            z.sort()
+            z = sorted(ground.lin((k[0] + a / 10) * 400, (k[1] + b / 10) * 400) / 1000 for a in range(11) for b in range(11))
             return z[int(len(z) * .9)] - z[int(len(z) * .1)]
-        flat = [(len(v), -relief(k), k) for k, v in bins.items() if len(v) >= 10]
-        low = [f for f in flat if -f[1] < 8] or flat
-        _, rel, k = max(low)
-        cx, cy = (k[0] + .5) * 300, (k[1] + .5) * 300
-        print('SITE loops: %.0f %.0f, relief (10-90 %%) %.1f m' % (cx, cy, -rel))
+        cand = [(v, relief(k), k) for k, v in bins.items() if v >= 500]
+        for limit in (3, 5, 8, 12, 20, 40, 1e9):
+            low = [c for c in cand if c[1] < limit]
+            if low:
+                break
+        v, rel, k = max(low)
+        cx, cy = (k[0] + .5) * 400, (k[1] + .5) * 400
+        print('SITE loops seed %d: %.0f %.0f, relief (10-90 %%) %.1f m, loop-drawn line %.0f m in the 400 m cell (cells under %g m: %d)' % (seed, cx, cy, rel, v, limit, len(low)))
     else:
         best = None
         for a in rv.lakepins:
@@ -270,6 +273,7 @@ def main():
     # the new path with its level (running minimum, a lake restarts it) and the water under the lower bank
     new_eval = t1.evaluate(rv, paths, lambda x, y: ground.lin(x, y))
     new, newlines, counts = [], [], [0, 0, 0]
+    counts_moved = [0, 0]
     for q in range(len(rv.runs)):
         if rv.lake[q]:
             continue
@@ -291,6 +295,8 @@ def main():
                     if ground.lin(x, y) / 1000 <= pts[i][2] + 1e-6:
                         pts[i][0], pts[i][1] = x, y
                         moved += 1
+            counts_moved[0] += moved
+            counts_moved[1] += 20 * max(0, len(pts) - 2)
         water = []
         for i, (x, y, z, node) in enumerate(pts):
             a, b = pts[max(0, i - 2)], pts[min(len(pts) - 1, i + 2)]
@@ -307,6 +313,8 @@ def main():
             newlines.append((a[0], a[1], b[0], b[1]))
             if close(a[0], a[1], b[0], b[1]):
                 new.append((a[0], a[1], b[0], b[1], a[2], b[2], water[i], water[i + 1], a[3]['half'], a[3]['deep'] / 1000))
+    if smooth:
+        print('SMOOTH site %s seed %s: node moves taken %d of %d tried' % (site, seed, *counts_moved))
     print('WATER site %s seed %s: new path points %d, lower bank under the level %d, under the bed (dry) %d' % (site, seed, *counts))
 
     gt, wt = cut(base, pond, n, x0, y0, today, lambda g: deep25[g])
@@ -332,21 +340,29 @@ def main():
     W, img = join([a, b, c], 2 * m, 2 * m)
     png(os.path.join(picdir, tag + '-above.png'), W, 2 * m, img)
 
-    # the camera: on a bank, upstream of the middle, looking down the river that passes it
-    run = min((s for s in today), key=lambda s: math.dist(((s[0] + s[2]) / 2, (s[1] + s[3]) / 2), (cx, cy)))
-    node = near_node(cx, cy)
-    up, dn = node, node
-    for _ in range(8):
-        up = max(rv.donors[up], key=lambda k: nodes[k]['area'], default=up)
-        dn = rv.next[dn] if rv.next[dn] is not None else dn
-    ux, uy = nodes[dn]['x'] - nodes[up]['x'], nodes[dn]['y'] - nodes[up]['y']
-    l = math.hypot(ux, uy) or 1
-    ux, uy = ux / l, uy / l
-    cam = (cx - ux * 170 - uy * 25, cy - uy * 170 + ux * 25)
-    aim = (cx + ux * 30, cy + uy * 30)
-    at = int((cam[0] - x0) / STEP) + n * int((cam[1] - y0) / STEP)
-    eye = max(gt[at], gn[at], wt[at] or -1e9, wn[at] or -1e9) + 14
+    # the camera: on a bank. One camera for both: of 48 places round the middle (60 to 140 m off, 8 m over the ground) the one whose
+    # two small views show the most water (today + new)
     far = lambda x, y: ground.lin(x, y) / 1000
+
+    def zat(x, y):
+        g = int((x - x0) / STEP) + n * int((y - y0) / STEP)
+        return max(gt[g], gn[g], wt[g] or -1e9, wn[g] or -1e9)
+    mids = [((s[0] + s[2]) / 2, (s[1] + s[3]) / 2) for s in today]
+    onriver = min(mids, key=lambda p: math.dist(p, (cx, cy)))
+    aim = onriver
+    best = None
+    for r in (60, 100, 140):
+        for k in range(16):
+            c = (aim[0] + r * math.cos(k * math.pi / 8), aim[1] + r * math.sin(k * math.pi / 8))
+            e = zat(*c) + 8
+            score = 0
+            for g_, w_ in ((gt, wt), (gn, wn)):
+                small = view(g_, w_, n, x0, y0, far, c, aim, e, lo, hi, 96, 54)
+                score += sum(1 for o in range(0, len(small), 3) if small[o + 2] > small[o] + 90)
+            if best is None or score > best[0]:
+                best = (score, c, e)
+    _, cam, eye = best
+    at = int((cam[0] - x0) / STEP) + n * int((cam[1] - y0) / STEP)
     print('CAMERA %s seed %s: at %.0f %.0f eye %.1f m (ground %.1f), looking at %.0f %.0f' % (site, seed, cam[0], cam[1], eye, base[at], aim[0], aim[1]))
     a = view(gt, wt, n, x0, y0, far, cam, aim, eye, lo, hi)
     b = view(gn, wn, n, x0, y0, far, cam, aim, eye, lo, hi)
