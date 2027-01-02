@@ -2124,6 +2124,21 @@ namespace {
         if (ups > 0) it->second.skillsSentAt = -1e9;
         TeamXp(session, event, n);
     }
+    // (#3361) A remote machine place pays engineering XP unless a removal of the same type armed a credit in the
+    // SkillState (saved with the record); a creative placement neither pays nor spends a credit.
+    void RemoteMachinePlace(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        if (Skills_MachinePlacePays(it->second.skills, partType)) RemoteXp(session, "machine_place");
+        else it->second.skillsDirty = true;
+    }
+    // (#3361) A remote machine removal notes the removal in the SkillState (arming the next place's anti-farm credit); creative earns none.
+    void RemoteNoteMachineRemoved(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        Skills_NoteMachineRemoved(it->second.skills, partType);
+        it->second.skillsDirty = true;
+    }
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
     // teamXpRange). n: the earner's event count after the anti-farming share.
     int teamXpGiven = 0; // tests: shares handed out
@@ -2785,6 +2800,13 @@ namespace {
     constexpr int kMaxTeam = 8;
     constexpr double kInviteSeconds = 120.0;
     const Session* SessionOfUuid(const std::string& uuid) { for (const Session& s : sessions) if (s.uuid == uuid && s.online) return &s; return nullptr; }
+    // (#2358) a member's health when online: a joined session's remote, or a listen host's own player (no session,
+    // its health is the local survival). A dedicated (headless) host has no local player.
+    bool OnlineMemberHealth(const std::string& uuid, float& health) {
+        if (const Session* o = SessionOfUuid(uuid)) { auto it = remotes.find(o->id); health = it != remotes.end() ? it->second.survival.health : 0.0f; return true; }
+        if (!Headless() && uuid == PlayerId_Local()) { health = LocalSession().survival.health; return true; }
+        return false;
+    }
     const Session* OnlineNamed(const std::string& name) { for (const Session& s : sessions) if (s.online && SameName(s.name, name)) return &s; return nullptr; }
     std::string NameOfUuid(const std::string& uuid) {
         for (const Session& s : sessions) if (s.uuid == uuid) return s.name;
@@ -2813,7 +2835,7 @@ namespace {
             for (const std::string& u : t->members) {
                 MsgTeamState::Member x;
                 x.name = NameOfUuid(u); x.owner = u == owner; x.you = u == s.uuid;
-                if (const Session* o = SessionOfUuid(u)) { x.online = true; x.session = o->id; auto it = remotes.find(o->id); x.health = it != remotes.end() ? it->second.survival.health : 0.0f; }
+                if (OnlineMemberHealth(u, x.health)) { x.online = true; if (const Session* o = SessionOfUuid(u)) x.session = o->id; }
                 else x.lastSeen = SecondsSinceRecord(u); // (#828) their record is written when they leave
                 m.members.push_back(x);
             }
@@ -3701,6 +3723,7 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (IsMachine(removed.type)) RemoteNoteMachineRemoved(session, (int)removed.type);
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
@@ -3781,7 +3804,9 @@ namespace {
             }
             before.emplace(item, rm.inventory.amount(item));
             if (!rm.creative) rm.inventory.remove(item, cost);
-            BuildTool_ApplyPart(*p, *plot, part);
+            { std::string placer; for (const Session& s : sessions) if (s.id == session) placer = s.uuid; // (#3361) empty if not found: never another player's
+              BuildTool_ApplyPart(*p, *plot, part, placer); }
+            if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
                 PlotSet::MarkFounded(*plot); // (#5422) as BuildTool_Place
@@ -5680,6 +5705,15 @@ TEST(HostServer, InvLayoutAveragesHeatAndFreshnessByAmount) {
     EXPECT_NEAR(inv.grid()[0].heat, 1.0f / 3.0f, 0.001f);
     EXPECT_EQ(inv.grid()[0].freshLeft, 333);
 }
+TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
+    const float before = LocalSession().survival.health;
+    LocalSession().survival.health = 42.0f;
+    float health = 0.0f;
+    EXPECT_TRUE(OnlineMemberHealth(PlayerId_Local(), health)) << "a listen host's own player is online";
+    EXPECT_FLOAT_EQ(health, 42.0f) << "with the local survival's health";
+    EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
+    LocalSession().survival.health = before;
+}
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
     p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
@@ -6304,6 +6338,32 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
+}
+
+TEST(HostServer, MachinePlacePaysOnceAcrossSaveRoundTrip) { // (#3361) joined place pays once; a removal blocks the next place, even across a record write/read
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const uint32_t id = 81;
+    Remote& r = remotes[id];
+    auto xp = [&] { auto it = r.skills.xp.find("engineering"); return it == r.skills.xp.end() ? 0.0 : it->second; };
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp(), 5.0 * worldXpRate, 1e-9) << "first place of type 7 pays 5 XP";
+    RemoteNoteMachineRemoved(id, 7);
+    { SkillState loaded; std::istringstream in(Skills_SaveText(r.skills)); std::string line; while (std::getline(in, line)) EXPECT_TRUE(Skills_LoadLine(loaded, line.c_str())); r.skills = loaded; } // a player-record write and read
+    double before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "re-placing a removed type 7 pays 0, credit kept across the save";
+    before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the one credit is spent, so the next place pays again";
+    r.creative = true;
+    RemoteNoteMachineRemoved(id, 9);
+    before = xp();
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "creative pays nothing";
+    r.creative = false;
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the creative removal spent no credit";
     remotes.erase(id);
 }
 

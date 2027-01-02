@@ -111,7 +111,7 @@ void BuildTool_ApplyPendingFoundations(double budgetMs);
 int BuildTool_PendingFoundations();
 // The placement itself, no cost or quest (multiplayer, #330: the server and every client apply a player's part with it,
 // in the server's order, so the plots and their part indices stay the same everywhere): beams as cubes, the foundation.
-bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part);
+bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part, const std::string& placer = "");
 // Set while joined to a server (#330): a place or break is sent as a request instead of applied and paid here. place:
 // `plot` (null: a new plot at newOrigin, body-local) and the part; break: `plot` and partIndex.
 #include <functional>

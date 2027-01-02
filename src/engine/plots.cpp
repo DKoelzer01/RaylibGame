@@ -1,3 +1,4 @@
+#include "plotsection.h"
 #include "plots.h"
 #include "micromesh.h" // (#3405) MicroSectionInput, the input of a section's micro mesh
 #include "glcaps.h"
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <map>
 #include <mutex>
+#include <random>
 #include <string>
 #include <set>
 #include <cmath>
@@ -31,6 +33,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 bool (*gPartArtModel)(PartType t) = nullptr; // (#2452) plots.h
@@ -356,6 +359,7 @@ const char* PartMachineName(PartType t) {
         case PartType::TransmutationChamberMv: return "transmutation_chamber_mv";
         case PartType::GlyphCrusher: return "glyph_crusher"; // (#3794)
         case PartType::GlyphMover: return "glyph_mover"; // (#3794)
+        case PartType::StorageController: return "storage_controller";
         default: return nullptr;
     }
 }
@@ -1209,6 +1213,11 @@ bool Plot::freeXform(int partIndex, FreeXform& out) const {
     return true;
 }
 
+void Plot::SetPlacer(int idx, const std::string& uuid) {
+    if (uuid.empty()) placers.erase(idx);
+    else placers[idx] = uuid;
+}
+
 bool Plot::remove(int idx) {
     if (idx < 0 || idx >= (int)parts.size() || parts[idx].type == PartType::Count) return false;
     std::vector<std::pair<Int3, CellShape>> fp;
@@ -1222,6 +1231,7 @@ bool Plot::remove(int idx) {
         shrinkBox(c.first); // (#3564) O(log n) box maintenance, replacing the rebuildBox() walk
     }
     parts[idx].type = PartType::Count;
+    placers.erase(idx);
     damage.erase(idx);
     freeX.erase(idx);
     --livePartCount;
@@ -1334,6 +1344,7 @@ struct SectionSkyCells {
 
 void Plot::touchSection(Int3 key) {
     Section& s = sections[key];
+    ++s.gen;
     farStale.insert(key); // (#5492)
     if (!s.dirty) { s.dirty = true; dirtyKeys.push_back(key); }
     if (s.version != version) { // (#3652) one ring entry per section per version bump
@@ -1480,56 +1491,6 @@ static bool CellShapeAt(const Plot& plot, Int3 c, CellShape& shape) {
     return true;
 }
 
-namespace {
-    // Clip a convex polygon by the half-space dot(n, p) <= d.
-    void Clip(std::vector<Vector3>& poly, Vector3 n, float d) {
-        if (poly.empty()) return;
-        std::vector<Vector3> out;
-        for (size_t i = 0; i < poly.size(); ++i) {
-            const Vector3 a = poly[i], b = poly[(i + 1) % poly.size()];
-            const float da = Vector3DotProduct(n, a) - d, db = Vector3DotProduct(n, b) - d;
-            if (da <= 0.0f) out.push_back(a);
-            if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f)) out.push_back(Vector3Lerp(a, b, da / (da - db)));
-        }
-        poly.swap(out);
-    }
-    const Vector3 kFaceN[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    const Int3 kFaceD[6] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
-    std::vector<Vector3> CubeFace(int f) {
-        // Corners of face f of the unit cube, counter-clockwise seen from outside.
-        switch (f) {
-            case 0: return { { 0, 0, 0 }, { 0, 0, 1 }, { 0, 1, 1 }, { 0, 1, 0 } };
-            case 1: return { { 1, 0, 0 }, { 1, 1, 0 }, { 1, 1, 1 }, { 1, 0, 1 } };
-            case 2: return { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } };
-            case 3: return { { 0, 1, 0 }, { 0, 1, 1 }, { 1, 1, 1 }, { 1, 1, 0 } };
-            case 4: return { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 }, { 1, 0, 0 } };
-            default: return { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } };
-        }
-    }
-    float PolyArea(const std::vector<Vector3>& p) {
-        Vector3 s = { 0, 0, 0 };
-        for (size_t i = 0; i < p.size(); ++i) s = Vector3Add(s, Vector3CrossProduct(p[i], p[(i + 1) % p.size()]));
-        return 0.5f * Vector3Length(s);
-    }
-    void EmitPoly(const std::vector<Vector3>& poly, Vector3 n, Vector3 base, Color col,
-                  std::vector<float>& pos, std::vector<float>& nrm, std::vector<unsigned char>& colr) {
-        if (poly.size() < 3) return;
-        // Order the fan so its winding faces n in render space. The plot frame (east, up, north =
-        // up x east) is left-handed, which mirrors winding, so the fan winds clockwise about n here.
-        Vector3 cr = Vector3CrossProduct(Vector3Subtract(poly[1], poly[0]), Vector3Subtract(poly[2], poly[0]));
-        const bool flip = Vector3DotProduct(cr, n) > 0.0f;
-        for (size_t i = 1; i + 1 < poly.size(); ++i) {
-            const Vector3 tri[3] = { poly[0], flip ? poly[i + 1] : poly[i], flip ? poly[i] : poly[i + 1] };
-            for (const Vector3& v : tri) {
-                const Vector3 p = Vector3Scale(Vector3Add(base, v), kCellSize);
-                pos.insert(pos.end(), { p.x, p.y, p.z });
-                nrm.insert(nrm.end(), { n.x, n.y, n.z });
-                colr.insert(colr.end(), { col.r, col.g, col.b, col.a });
-            }
-        }
-    }
-}
-
 void CellShapeFaces(const CellShape& shape, std::vector<std::vector<Vector3>>& out) {
     out.clear();
     // The cube's faces clipped by the shape's planes, then the caps on those planes (as Plot::buildSection meshes them).
@@ -1573,30 +1534,186 @@ void Plot::remeshWhere(const std::function<bool(const Part&)>& changed) {
     for (const Int3& key : keys) touchSection(key);
 }
 
+// (#3405) The section mesh jobs' shared state: the worker pushes finished meshes, the main thread uploads them.
+struct Plot::SectionJobState {
+    std::mutex m;
+    std::vector<SectionDone> done;
+    std::unordered_set<Int3> inflight;
+};
+
+static bool SectionJobsEnabled() { // (#3405) worker section jobs: on by default; RAYLIBGAME_SECTION_JOBS='0' is the A/B switch back to the synchronous path
+    const char* v = std::getenv("RAYLIBGAME_SECTION_JOBS");
+    return !(v && v[0] == '0');
+}
+
 void PlotSet::meshDirty(const Planetoid& body, const DVec3& renderOrigin, Vector3 eye, double budgetMs) {
-    struct Job { float d2; Plot* plot; Int3 key; };
-    std::vector<Job> jobs;
-    for (auto& p : plots) {
-        if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
-        const Matrix model = p->cellModel(body, renderOrigin);
-        for (const Int3& k : p->dirtyKeys)
-            jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
-    }
-    if (jobs.empty()) return;
     PROFILE_SCOPE("plot remesh");
-    std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
     const PlanetField* field = dynamic_cast<const PlanetField*>(body.field.get());
     const auto t0 = std::chrono::steady_clock::now();
-    std::unordered_set<Plot*> built;
-    for (const Job& j : jobs) {
-        Plot::Section& s = j.plot->sections[j.key];
-        j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
-        built.insert(j.plot);
-        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) break;
+    auto elapsedMs = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    // 1. Drain finished worker jobs into sectionReady first, for every plot, before any early return.
+    for (auto& p : plots) {
+        if (!p->sectionJobs) p->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        std::vector<Plot::SectionDone> done;
+        {
+            std::lock_guard<std::mutex> l(p->sectionJobs->m);
+            done.swap(p->sectionJobs->done);
+            for (const auto& d : done) p->sectionJobs->inflight.erase(d.key);
+        }
+        for (const auto& d : done) {
+            auto it = p->sections.find(d.key);
+            if (it == p->sections.end() || d.gen <= it->second.drawnGen) continue;
+            auto existing = std::find_if(p->sectionReady.begin(), p->sectionReady.end(), [&](const Plot::SectionDone& r) { return r.key == d.key; });
+            if (existing == p->sectionReady.end()) p->sectionReady.push_back(d);
+            else if (d.gen > existing->gen) *existing = d; // one entry per key: newer gen replaces older
+        }
     }
-    for (Plot* p : built) {
+    // 2. Upload phase: nearest-first, at least one, budget checked only after at least one upload.
+    {
+        struct ReadyJob { float d2; Plot* plot; Int3 key; };
+        std::vector<ReadyJob> ready;
+        for (auto& p : plots) {
+            if (p->sectionReady.empty()) continue;
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const auto& e : p->sectionReady)
+                ready.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(e.key), model), eye), p.get(), e.key });
+        }
+        std::sort(ready.begin(), ready.end(), [](const ReadyJob& a, const ReadyJob& b) { return a.d2 < b.d2; });
+        bool uploadedAny = false;
+        for (const ReadyJob& r : ready) {
+            auto& vec = r.plot->sectionReady;
+            auto it = std::find_if(vec.begin(), vec.end(), [&](const Plot::SectionDone& e) { return e.key == r.key; });
+            if (it == vec.end()) continue; // already handled
+            Plot::SectionDone entry = *it;
+            auto sit = r.plot->sections.find(entry.key);
+            if (sit == r.plot->sections.end() || entry.gen <= sit->second.drawnGen) { // stale at upload time
+                vec.erase(it);
+            } else {
+                r.plot->uploadSectionMesh(entry.key, sit->second, *entry.out, entry.gen);
+                vec.erase(it);
+                uploadedAny = true;
+            }
+            if (uploadedAny && elapsedMs() >= budgetMs) break;
+        }
+    }
+    struct Job { float d2; Plot* plot; Int3 key; };
+    auto collectNearest = [&]() { // dirtyKeys, nearest-first (the #134 occlusion skip included)
+        std::vector<Job> jobs;
+        for (auto& p : plots) {
+            if (p->dirtyKeys.empty() || gOcclusionSkipPlots.count(static_cast<uint32_t>(p->id))) continue; // (#134) a skipped plot is not drawn
+            const Matrix model = p->cellModel(body, renderOrigin);
+            for (const Int3& k : p->dirtyKeys)
+                jobs.push_back({ Vector3DistanceSqr(Vector3Transform(PlotSectionCentre(k), model), eye), p.get(), k });
+        }
+        std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& b) { return a.d2 < b.d2; });
+        return jobs;
+    };
+    auto pruneDirty = [](Plot* p) {
         std::vector<Int3>& d = p->dirtyKeys;
         d.erase(std::remove_if(d.begin(), d.end(), [p](const Int3& k) { return !p->sections[k].dirty; }), d.end());
+    };
+    // 3. No-budget: every dirty section, inline (snapshots when jobs are on, else buildSection).
+    if (budgetMs >= kPlotMeshNoBudget) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> touched;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            ++s.gen; // stale in-flight jobs for this section
+            if (SectionJobsEnabled()) {
+                SectionInput in;
+                if (j.plot->sectionSnapshot(j.key, field, in)) {
+                    SectionMeshOut out;
+                    const auto buildT0 = std::chrono::steady_clock::now();
+                    Section_Mesh(in, out);
+                    Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                    ++Plot_Stats().sectionBuilds;
+                    j.plot->uploadSectionMesh(j.key, s, out, s.gen);
+                    s.built = true;
+                } else { // empty: unload/reset, drawn current
+                    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+                    if (s.glass.vaoId) UnloadMesh(s.glass);
+                    s.mesh = Mesh{}; s.glass = Mesh{};
+                    s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+                    s.built = true;
+                    j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+                }
+            } else {
+                j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+                s.drawnGen = s.gen; s.pending = false;
+            }
+            touched.insert(j.plot);
+        }
+        for (Plot* p : touched) pruneDirty(p);
+        return;
+    }
+    // 4. Switch off: build nearest-first until budget, one at least. The first-build cap applies here too, as in the worker path below.
+    if (!SectionJobsEnabled()) {
+        std::vector<Job> jobs = collectNearest();
+        if (jobs.empty()) return;
+        std::unordered_set<Plot*> built;
+        int firstBuilds = 0;
+        for (const Job& j : jobs) {
+            Plot::Section& s = j.plot->sections[j.key];
+            const bool first = !s.built;
+            if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // leave dirty for a later call
+            j.plot->buildSection(j.key, s, s.cells, field); // clears s.dirty
+            s.drawnGen = s.gen; s.pending = false;
+            if (first) ++firstBuilds;
+            built.insert(j.plot);
+            if (elapsedMs() >= budgetMs) break;
+        }
+        for (Plot* p : built) pruneDirty(p);
+        return;
+    }
+    // 5. Worker path: snapshot dirty sections (not already in flight), submit, at least one.
+    std::vector<Job> jobs = collectNearest();
+    if (jobs.empty()) return;
+    bool submittedAny = false;
+    int firstBuilds = 0;
+    for (const Job& j : jobs) {
+        const bool first = !j.plot->sections[j.key].built;
+        if (first && firstBuilds >= kPlotFirstBuildsPerFrame) continue; // before any snapshot/submit: leave dirty
+        if (!j.plot->sectionJobs) j.plot->sectionJobs = std::make_shared<Plot::SectionJobState>();
+        {
+            std::lock_guard<std::mutex> l(j.plot->sectionJobs->m);
+            if (j.plot->sectionJobs->inflight.count(j.key)) continue;
+        }
+        SectionInput in;
+        if (!j.plot->sectionSnapshot(j.key, field, in)) { // empty: unload/reset, bump gen first
+            Plot::Section& s = j.plot->sections[j.key];
+            if (s.mesh.vaoId) UnloadMesh(s.mesh);
+            if (s.glass.vaoId) UnloadMesh(s.glass);
+            s.mesh = Mesh{}; s.glass = Mesh{};
+            ++s.gen; s.drawnGen = s.gen; s.dirty = false; s.pending = false;
+            s.built = true;
+            if (first) ++firstBuilds;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+        } else {
+            Plot::Section& s = j.plot->sections[j.key];
+            s.dirty = false; s.pending = true;
+            s.built = true;
+            if (first) ++firstBuilds;
+            j.plot->dirtyKeys.erase(std::remove(j.plot->dirtyKeys.begin(), j.plot->dirtyKeys.end(), j.key), j.plot->dirtyKeys.end());
+            const uint32_t gen = s.gen;
+            auto st = j.plot->sectionJobs;
+            auto inPtr = std::make_shared<SectionInput>(std::move(in));
+            {
+                std::lock_guard<std::mutex> l(st->m);
+                st->inflight.insert(j.key);
+            }
+            WorldJobs().submit(-1.0f, [st, key = j.key, gen, inPtr] {
+                SectionMeshOut out;
+                const auto buildT0 = std::chrono::steady_clock::now();
+                Section_Mesh(*inPtr, out);
+                Plot_Stats().buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - buildT0).count();
+                ++Plot_Stats().sectionBuilds;
+                std::lock_guard<std::mutex> l(st->m);
+                st->done.push_back({ key, gen, std::make_shared<SectionMeshOut>(std::move(out)) });
+            }, false, JobTag::SectionMesh);
+            submittedAny = true;
+        }
+        if (submittedAny && elapsedMs() >= budgetMs) break;
     }
 }
 
@@ -1713,7 +1830,7 @@ const std::vector<Int3>* Plot::sectionCells(Int3 key) const {
 
 bool Plot::sectionDirtyAt(Int3 cell) const {
     auto it = sections.find(SectionOf(cell));
-    return it != sections.end() && it->second.dirty;
+    return it != sections.end() && (it->second.dirty || it->second.pending);
 }
 
 // (#3564 B) The far tile of a plot-local point: the point in plot metres becomes a body-local point through the plot's
@@ -1795,10 +1912,110 @@ void Plot::rebuildDirty(const PlanetField* field) {
     PROFILE_SCOPE("plot remesh");
     std::vector<Int3> keys;
     keys.swap(dirtyKeys);
-    for (const Int3& k : keys) { Section& s = sections[k]; buildSection(k, s, s.cells, field); } // buildSection clears s.dirty
+    for (const Int3& k : keys) { Section& s = sections[k]; ++s.gen; buildSection(k, s, s.cells, field); s.drawnGen = s.gen; s.pending = false; } // buildSection clears s.dirty
 }
 
-void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field) {
+bool Plot::sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const {
+    constexpr int kGridSide = kSectionGridSide; // 80 cells: 5 sections wide (key-2..key+2), each 16 cells
+    auto self = sections.find(key);
+    if (self == sections.end() || self->second.cells.empty()) return false;
+    out = SectionInput{};
+    out.key = key;
+    out.grid.assign((size_t)kGridSide * kGridSide * kGridSide, SectionCell{});
+    auto fill = [&](Int3 c) {
+        const int gx = c.x - (key.x * 16 - 32), gy = c.y - (key.y * 16 - 32), gz = c.z - (key.z * 16 - 32);
+        if (gx < 0 || gx >= kGridSide || gy < 0 || gy >= kGridSide || gz < 0 || gz >= kGridSide) return;
+        auto it = cells.find(c);
+        if (it == cells.end()) return;
+        SectionCell& cell = out.grid[((size_t)gz * kGridSide + gy) * kGridSide + gx];
+        const Part& pp = parts[it->second.part];
+        cell.flags |= kCellOccupied;
+        if (PartBlocksSky(pp)) cell.flags |= kCellBlocksSky;
+        if (IsShape(pp.type) && PartPatternOf(pp) == PatGlass) cell.flags |= kCellGlass;
+        if (it->second.shape.full) cell.flags |= kCellFull;
+        if (const FreeXform* fm = freeMovedAt(c)) { cell.flags |= kCellFreeMoved; cell.xform = *fm; }
+        cell.shape = it->second.shape;
+    };
+    for (int dx = -2; dx <= 2; ++dx)
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dz = -2; dz <= 2; ++dz) {
+                auto n = sections.find(Int3{ key.x + dx, key.y + dy, key.z + dz });
+                if (n == sections.end()) continue;
+                for (const Int3& c : n->second.cells) fill(c);
+            }
+    out.ownCells.clear(); out.cellSky.clear();
+    for (const Int3& c : self->second.cells) {
+        auto it = cells.find(c);
+        if (it == cells.end()) continue;
+        const Part& pp = parts[it->second.part];
+        SectionCell& cell = out.grid[((size_t)(c.z - (key.z * 16 - 32)) * kGridSide + (c.y - (key.y * 16 - 32))) * kGridSide + (c.x - (key.x * 16 - 32))];
+        cell.color = PlotCellColor(pp);
+        if (!IsSpinningPart(pp.type) && !(gPartArtModelOf ? gPartArtModelOf(pp) : gPartArtModel && gPartArtModel(pp.type))) cell.flags |= kCellMeshed;
+        out.ownCells.push_back(c);
+        float sky = 1.0f;
+        if (field) {
+            const Vector3 centre = toBody({ (c.x + 0.5f) * kCellSize, (c.y + 0.5f) * kCellSize, (c.z + 0.5f) * kCellSize });
+            const float len = Vector3Length(centre);
+            if (len > 1.0f) field->materialSky(centre, 1.0f, 1.0f, Vector3Scale(centre, 1.0f / len), sky);
+        }
+        out.cellSky.push_back(sky);
+    }
+    out.skyProbes = gSkyProbes;
+    out.sunShut = gSunShutFlags.load();
+    out.partAo = !(std::getenv("RAYLIBGAME_PART_AO") && std::getenv("RAYLIBGAME_PART_AO")[0] == '0');
+    out.aoStrength = std::getenv("RAYLIBGAME_PART_AO_STRENGTH") ? (float)std::atof(std::getenv("RAYLIBGAME_PART_AO_STRENGTH")) : 2.0f;
+    out.splitGlass = Translucent_Enabled();
+    return true;
+}
+
+void Plot::uploadSectionMesh(Int3 key, Section& s, const SectionMeshOut& out, uint32_t gen) {
+    if (gen <= s.drawnGen) return;
+    if (s.mesh.vaoId) UnloadMesh(s.mesh);
+    if (s.glass.vaoId) UnloadMesh(s.glass);
+    s.mesh = Mesh{};
+    s.glass = Mesh{};
+    auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
+        if (p.empty() || !IsWindowReady()) return;
+        m.vertexCount = (int)(p.size() / 3);
+        m.triangleCount = m.vertexCount / 3;
+        m.vertices = (float*)MemAlloc((unsigned int)(p.size() * sizeof(float)));
+        m.normals = (float*)MemAlloc((unsigned int)(n.size() * sizeof(float)));
+        m.colors = (unsigned char*)MemAlloc((unsigned int)cl.size());
+        m.texcoords = (float*)MemAlloc((unsigned int)(sk.size() * sizeof(float)));
+        memcpy(m.vertices, p.data(), p.size() * sizeof(float));
+        memcpy(m.normals, n.data(), n.size() * sizeof(float));
+        memcpy(m.colors, cl.data(), cl.size());
+        memcpy(m.texcoords, sk.data(), sk.size() * sizeof(float));
+        GpuMemTag gm672_("parts");
+        UploadMesh(&m, false);
+    };
+    if (out.glassRanges.empty()) { upload(s.mesh, out.pos, out.nrm, out.col, out.sky); }
+    else {
+        std::vector<float> op, on, os, gp, gn, gs;
+        std::vector<unsigned char> oc, gc;
+        size_t next = 0, r = 0;
+        const size_t total = out.pos.size() / 3;
+        while (next < total) {
+            const bool inGlass = r < out.glassRanges.size() && next >= out.glassRanges[r].first;
+            const size_t end = inGlass ? out.glassRanges[r].second : (r < out.glassRanges.size() ? out.glassRanges[r].first : total);
+            auto& p = inGlass ? gp : op; auto& n = inGlass ? gn : on; auto& sk = inGlass ? gs : os; auto& cl = inGlass ? gc : oc;
+            p.insert(p.end(), out.pos.begin() + 3 * next, out.pos.begin() + 3 * end);
+            n.insert(n.end(), out.nrm.begin() + 3 * next, out.nrm.begin() + 3 * end);
+            cl.insert(cl.end(), out.col.begin() + 4 * next, out.col.begin() + 4 * end);
+            sk.insert(sk.end(), out.sky.begin() + 2 * next, out.sky.begin() + 2 * end);
+            if (inGlass) ++r;
+            next = end;
+        }
+        upload(s.mesh, op, on, oc, os);
+        upload(s.glass, gp, gn, gc, gs);
+    }
+    gSkyCellReads += out.skyCellReads;
+    s.drawnGen = gen;
+    s.pending = (s.drawnGen != s.gen);
+    if (!s.dirty && !s.pending) dirtyKeys.erase(std::remove(dirtyKeys.begin(), dirtyKeys.end(), key), dirtyKeys.end());
+}
+
+void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field, const SectionMeshCapture* capture) {
     PROFILE_SCOPE("plot section build");
     // (#3564) The millisecond cost of this build, added whatever path the function returns by.
     struct BuildTimer {
@@ -1813,6 +2030,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
     s.mesh = Mesh{};
     s.glass = Mesh{};
     s.dirty = false;
+    s.built = true;
     // (#2581) Glass cells go to their own mesh, drawn in the translucent queue: [first, end) vertex ranges in pos.
     const bool splitGlass = Translucent_Enabled();
     std::vector<std::pair<size_t, size_t>> glassRanges;
@@ -2010,6 +2228,7 @@ void Plot::buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCe
         pushSky(cellSky); // anything emitted without a face of its own; "buried" = 1 - sky (meshes without it read 0 = open)
         if (glassCell && pos.size() / 3 > firstVertex) glassRanges.push_back({ firstVertex, pos.size() / 3 });
     }
+    if (capture) const_cast<SectionMeshCapture&>(*capture) = { pos, nrm, sky, col, glassRanges };
     if (pos.empty()) return;
     // Split the vertices (whole triangles: cells emit triangle lists) into the opaque and the glass mesh.
     auto upload = [](Mesh& m, const std::vector<float>& p, const std::vector<float>& n, const std::vector<unsigned char>& cl, const std::vector<float>& sk) {
@@ -3857,8 +4076,9 @@ TEST(StorageParts, AppendedWithSaveNamesRoundTrip) {
         EXPECT_STREQ(PartSaveName(r.t), r.save);
         EXPECT_EQ(PartFromSaveName(r.save), r.t);
         EXPECT_STREQ(PartName(r.t), r.name);
-        EXPECT_FALSE(IsMachine(r.t));
-        EXPECT_EQ(PartMachineName(r.t), nullptr);
+        EXPECT_TRUE(IsMachine(r.t));
+        if (r.t == PartType::StorageController) EXPECT_STREQ(PartMachineName(r.t), "storage_controller");
+        else EXPECT_EQ(PartMachineName(r.t), nullptr);
         std::vector<std::pair<Int3, CellShape>> cells;
         PartCells(r.t, cells);
         ASSERT_EQ(cells.size(), 1u);
@@ -4577,6 +4797,7 @@ TEST(PlotStats, FarUpdateMakesNoByIdCalls) {
 // (#5690) A spent budget still builds one section a call, the nearest to the eye first; the rest stay dirty. The
 // sections are emptied first, so no mesh is uploaded (no GL here).
 TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
     Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4594,10 +4815,37 @@ TEST(PlotMeshBudget, OneSectionACallNearestFirst) {
     EXPECT_TRUE(p->sectionDirtyAt(far));
     plots.meshDirty(body, origin, eye, 0.0);
     EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+
+// (#6693) First builds are capped per call, nearest first; remeshes are not capped.
+TEST(PlotMeshBudget, FirstBuildsCappedPerCallNearestFirst) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    for (int i = 0; i < 4; ++i) EXPECT_FALSE(p->sectionDirtyAt({ 5 + i * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 4 * kSectionCells, 5, 5 }));
+    EXPECT_TRUE(p->sectionDirtyAt({ 5 + 7 * kSectionCells, 5, 5 }));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5690) An art swap dirties only the sections holding a part whose answer changed.
 TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "0", 1);
     Planetoid body("remesh-where-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
     PlotSet plots;
     Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
@@ -4614,6 +4862,7 @@ TEST(PlotMeshBudget, RemeshWhereDirtiesOnlyMatchingSections) {
     EXPECT_EQ(p->dirtySectionCount(), 1);
     EXPECT_TRUE(p->sectionDirtyAt(chest));
     EXPECT_FALSE(p->sectionDirtyAt(cube));
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 
 // (#5870) A PlotSet made where a destroyed one was (a world load) must not draw the dead set's far cache: PlotSetFarDepth
@@ -5352,8 +5601,146 @@ TEST(Plot, RestoreAndPutAtKeepPartIndices) {
 #endif
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionSnapshot, GridFlagsAndOwnCells) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    ASSERT_GE(p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p.place({ PartType::Block, { 20, 5, 5 }, 0, 0 }), 0);
+    SectionInput out;
+    ASSERT_TRUE(p.testSectionSnapshot({ 0, 0, 0 }, nullptr, out));
+    EXPECT_EQ(out.ownCells, (std::vector<Int3>{{ 5, 5, 5 }}));
+    auto at = [&](Int3 c) { return out.grid[((size_t)(c.z + 32) * 80 + (c.y + 32)) * 80 + (c.x + 32)]; };
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellOccupied);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellBlocksSky);
+    EXPECT_TRUE(at({ 5, 5, 5 }).flags & kCellMeshed);
+    EXPECT_TRUE(at({ 20, 5, 5 }).flags & kCellOccupied);
+}
+TEST(PlotSectionSnapshot, EmptySectionReturnsFalse) {
+    Plot p;
+    SectionInput out;
+    EXPECT_FALSE(p.testSectionSnapshot({ 3, 3, 3 }, nullptr, out));
+}
+TEST(PlotSectionGen, TouchBumpsGenEveryEdit) {
+    Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
+    const uint32_t before = p.testSectionGen({ 0, 0, 0 });
+    const int idx = p.place({ PartType::Cube, { 5, 5, 5 }, 0, 0 });
+    ASSERT_GE(idx, 0);
+    ASSERT_TRUE(p.remove(idx));
+    EXPECT_GE(p.testSectionGen({ 0, 0, 0 }) - before, 2u);
+    EXPECT_TRUE(p.sectionDirtyAt({ 5, 5, 5 }));
+    p.rebuildNow(nullptr);
+    EXPECT_FALSE(p.sectionDirtyAt({ 5, 5, 5 }));
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionJobs, DefaultOnWithoutEnv) {
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending on the worker path, not built synchronously
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+}
+TEST(PlotSectionJobs, WorkerDrainsToClean) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // pending
+    for (int i = 0; i < 2000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+// (#6693) First builds are capped per call on the worker path too; submitted sections leave dirtyKeys, pending.
+TEST(PlotSectionJobs, FirstBuildsCappedPerCall) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (int i = 0; i < 8; ++i) {
+        const int id = p->place({ PartType::Cube, { 5 + i * kSectionCells, 5, 5 }, 0, 0 });
+        ASSERT_GE(id, 0);
+        ASSERT_TRUE(p->remove(id));
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 8);
+    const DVec3 origin{ 0.0, 0.0, 0.0 };
+    const Vector3 eye = Vector3Transform(PlotSectionCentre(SectionOf({ 5, 5, 5 })), p->cellModel(body, origin));
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 8 - 4);
+    plots.meshDirty(body, origin, eye, 1e9);
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, SecondEditDuringJobKeepsPending) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0); // submit
+    ASSERT_GE(p->place({ PartType::Cube, { 6, 5, 5 }, 0, 0 }), 0); // second edit, same section
+    for (int i = 0; i < 20000 && (p->sectionDirtyAt({ 5, 5, 5 }) || p->dirtySectionCount() != 0); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, AtLeastOneSnapshotPerCall) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+    EXPECT_TRUE(p->sectionDirtyAt({ 5, 5, 5 })); // submitted and pending, not built synchronously
+    for (int i = 0; i < 2000 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) { // zero budget every call: the result must still land
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(p->sectionDirtyAt({ 5, 5, 5 }));
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
 // (#5492) A section build's light probes read a cell of the plot's map once, however many rays pass through it: in a large
 // plot each read misses the CPU cache. One hollow 10x10x10 building: no ray leaves the 44^3 cells around it.
+TEST(PlotSectionJobs, WorkerPathCountsBuilds) {
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    const long buildsBefore = Plot_Stats().sectionBuilds;
+    const double msBefore = Plot_Stats().buildMs;
+    plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 0.0); // submits a worker build
+    for (int i = 0; i < 50 && p->sectionDirtyAt({ 5, 5, 5 }); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_GE(Plot_Stats().sectionBuilds, buildsBefore + 1);
+    EXPECT_GT(Plot_Stats().buildMs, msBefore);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
 TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
     Plot p; p.east = { 1, 0, 0 }; p.up = { 0, 1, 0 }; p.north = { 0, 0, 1 };
     for (int x = 0; x < 10; ++x)
@@ -5366,5 +5753,182 @@ TEST(PlotSectionBuild, LightProbesReadEachCellOnce) {
     p.rebuildNow(nullptr);
     EXPECT_GT(Plot_SkyCellReads(), before);
     EXPECT_LE(Plot_SkyCellReads() - before, 44L * 44 * 44);
+}
+#endif
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+TEST(PlotSectionBuild, ByteForByteAgainstOldPath) {
+    // (#3564) The snapshot + Section_Mesh path must produce exactly what the old buildSection path captured.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // same input for both builds: no sky-probe sampling
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Slope, { 6, 5, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Block, { 5, 6, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap; // old path: buildSection into a capture
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in; // new path: snapshot, then mesh it
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnRoof) {
+    // Probes ON (the default): a roof 11 cells above a top-of-section cube must dim its top face in both paths.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 15, 5 }, 0, 0 }), 0);
+    ASSERT_GE(p->place({ PartType::Cube, { 5, 26, 5 }, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnOverhang) {
+    // Probes ON: an overhang over only the x=5 column of a wall must dim that column more than x=6.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 5, 6, 5 }, Int3{ 5, 7, 5 }, Int3{ 6, 5, 5 }, Int3{ 6, 6, 5 }, Int3{ 5, 8, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionBuild, ByteForByteProbesOnDistances15And16) {
+    // Probes ON: (6,7,5) is hit only by the 1.5 probe sample and (5,21,5) only by the 16.0 sample,
+    // so dropping either distance from the worker table breaks byte equality with the direct path.
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = true;
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    for (const Int3 c : { Int3{ 5, 5, 5 }, Int3{ 6, 7, 5 }, Int3{ 5, 21, 5 } })
+        ASSERT_GE(p->place({ PartType::Cube, c, 0, 0 }), 0);
+    Plot::SectionMeshCapture cap;
+    p->testBuildSection({ 0, 0, 0 }, &cap);
+    SectionInput in;
+    ASSERT_TRUE(p->testSectionSnapshot({ 0, 0, 0 }, nullptr, in));
+    SectionMeshOut out;
+    Section_Mesh(in, out);
+    EXPECT_EQ(out.pos, cap.pos);
+    EXPECT_EQ(out.nrm, cap.nrm);
+    EXPECT_EQ(out.col, cap.col);
+    EXPECT_EQ(out.sky, cap.sky);
+    EXPECT_EQ(out.glassRanges, cap.glassRanges);
+    gSkyProbes = skyProbes;
+}
+TEST(PlotSectionJobs, Random500ConvergesByteEqual) {
+    // (#3564) 500 random edits through the worker path converge to byte-equal meshes vs the old path.
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    const bool skyProbes = gSkyProbes;
+    gSkyProbes = false; // deterministic sky for both paths
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    std::mt19937 rng(6693);
+    struct Int3Less { bool operator()(const Int3& a, const Int3& b) const { return a.x != b.x ? a.x < b.x : (a.y != b.y ? a.y < b.y : a.z < b.z); } };
+    std::map<Int3, int, Int3Less> tracked; // cell -> part index, so a removal frees exactly that part
+    const double budgets[3] = { 0.0, 1.0, 12.0 }; // ms, cycled per edit
+    for (int step = 0; step < 500; ++step) {
+        const Int3 cell{ (int)(rng() % 32), (int)(rng() % 32), (int)(rng() % 32) };
+        if (tracked.count(cell) && (rng() % 2 == 0)) { // remove a tracked part
+            ASSERT_TRUE(p->remove(tracked[cell]));
+            tracked.erase(cell);
+        } else if (!tracked.count(cell)) { // place Cube / Block / Slope, never on an occupied cell
+            const PartType types[3] = { PartType::Cube, PartType::Block, PartType::Slope };
+            const int idx = p->place({ types[rng() % 3], cell, 0, 0 });
+            if (idx >= 0) tracked[cell] = idx;
+        }
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[step % 3]);
+        for (int extra = 0, extraDrains = (int)(rng() % 3); extra < extraDrains; ++extra) {
+            plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, budgets[(step + extra + 1) % 3]);
+            std::this_thread::yield(); // workers run below normal priority: let them run
+        }
+    }
+    for (int i = 0; i < 50; ++i) { // drain: no-budget calls until nothing is dirty
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 1e9);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
+        bool clean = p->dirtySectionCount() == 0;
+        for (const auto& kv : tracked) clean = clean && !p->sectionDirtyAt(kv.first);
+        if (clean) break;
+    }
+    ASSERT_EQ(p->dirtySectionCount(), 0);
+    for (const auto& kv : tracked) EXPECT_FALSE(p->sectionDirtyAt(kv.first));
+    for (const Int3 key : p->testSectionKeys()) {
+        if (p->sectionCellCount(key) <= 0) continue;
+        Plot::SectionMeshCapture cap; // old path
+        p->testBuildSection(key, &cap);
+        SectionInput in; // new path
+        ASSERT_TRUE(p->testSectionSnapshot(key, nullptr, in)) << "key " << key.x << "," << key.y << "," << key.z;
+        SectionMeshOut out;
+        Section_Mesh(in, out);
+        EXPECT_EQ(out.pos, cap.pos) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.nrm, cap.nrm) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.col, cap.col) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.sky, cap.sky) << "key " << key.x << "," << key.y << "," << key.z;
+        EXPECT_EQ(out.glassRanges, cap.glassRanges) << "key " << key.x << "," << key.y << "," << key.z;
+    }
+    gSkyProbes = skyProbes;
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
+}
+TEST(PlotSectionJobs, DragEditEveryFrame60) {
+    // (#3564) A drag placing one cube per frame for 60 frames drains clean under a 12 ms budget.
+    setenv("RAYLIBGAME_SECTION_JOBS", "1", 1);
+    Planetoid body("mesh-budget-test", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0.0f, 0.0f, 0.0f }, 1.0f, 7u, 20.0f);
+    PlotSet plots;
+    Plot* p = plots.createAt(1u, Vector3{ 1000.0f, 0.0f, 0.0f });
+    ASSERT_NE(p, nullptr);
+    Int3 last{ 0, 5, 5 };
+    for (int frame = 0; frame < 60; ++frame) {
+        const Int3 cell{ frame % 16, 5, 5 };
+        const int existing = p->partAt(cell);
+        if (existing >= 0) ASSERT_TRUE(p->remove(existing)); // revisiting a cell: clear it first
+        ASSERT_GE(p->place({ PartType::Cube, cell, 0, 0 }), 0);
+        last = cell;
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+    }
+    for (int i = 0; i < 2000 && (p->dirtySectionCount() != 0 || p->sectionDirtyAt(last)); ++i) {
+        plots.meshDirty(body, DVec3{ 0.0, 0.0, 0.0 }, Vector3{}, 12.0);
+        std::this_thread::yield(); // workers run below normal priority: let them run
+        std::this_thread::sleep_for(std::chrono::milliseconds(1)); // yield alone does not schedule lower-priority workers
+    }
+    EXPECT_EQ(p->dirtySectionCount(), 0);
+    unsetenv("RAYLIBGAME_SECTION_JOBS");
 }
 #endif

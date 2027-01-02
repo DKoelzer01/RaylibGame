@@ -165,7 +165,7 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material), PartFacing(part.orient));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
@@ -236,6 +236,9 @@ const char* BeltTool_ModeLabel(bool tubeMode) { return tubeMode ? "TUBE" : "BELT
 bool BeltTool_Place(Planetoid& body, Plot& plot, ConduitRun run, bool charge, std::string* why) {
     if (TubeMode()) { run.kind = ConduitKind::Tube; run.size = kTubeWidth; if (run.material.empty()) run.material = kTubeMaterial; }
     else { run.kind = ConduitKind::Belt; run.size = kBeltWidth; if (run.material.empty()) run.material = kBeltMaterial; }
+    // Raise a floor-layer tube by 1 slot (idempotent: already-raised runs have y % 8 == 1).
+    if (run.kind == ConduitKind::Tube && std::all_of(run.points.begin(), run.points.end(), [](CInt3 p) { return p.y % 8 == 0; }))
+        for (CInt3& p : run.points) p.y += 1; // 1 slot
     const ConduitPlaceResult res = BeltTool_Check(plot, run, BeltTool_Ground(body, plot));
     if (!res.ok) { if (why) *why = res.why; return false; }
     if (charge && ResearchGate_On() && !terrainTool.creative && !ResearchGate_PartAllowed(ResearchGate_Team(), PartType::Conveyor)) {
@@ -422,6 +425,8 @@ void Replan() {
     else { planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial; }
     planned.points = drag.reversed ? BeltTool_Plan(*planPlot, drag.b, drag.a, drag.xFirst, drag.lift != 0)
                                    : BeltTool_Plan(*planPlot, drag.a, drag.b, drag.xFirst, drag.lift != 0);
+    // A tube's occupied block is centred on its path, so a floor-layer path would dip into the ground cell below.
+    if (TubeMode()) for (CInt3& p : planned.points) p.y += 1; // 1 slot
     if (planned.points.size() < 2) { plannedCheck.why = "drag to lay a belt"; return; }
     plannedCheck = planBody ? BeltTool_Check(*planPlot, planned, BeltTool_Ground(*planBody, *planPlot)) : BeltTool_Check(*planPlot, planned, nullptr);
 }
@@ -532,6 +537,27 @@ void DrawRun(const ConduitRun& run, Color fill, Color edge, bool cross) {
     constexpr float kPad = 0.01f;
     for (size_t i = 0; i + 1 < run.points.size(); ++i) {
         const CInt3 a = run.points[i], b = run.points[i + 1];
+        if (run.kind == ConduitKind::Tube) { // a size x size box centred on the path, no chevrons
+            if (a.x == b.x && a.z == b.z) {
+                const int y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
+                const Vector3 l{ (a.x - run.size / 2) * kSlotM - kPad, y0 * kSlotM + kPad, (a.z - run.size / 2) * kSlotM - kPad };
+                const Vector3 h{ (a.x + run.size / 2) * kSlotM + kPad, (y1 + 1) * kSlotM + kPad, (a.z + run.size / 2) * kSlotM + kPad };
+                Box(l, h, fill, edge, cross);
+            } else {
+                const int axis = a.x != b.x ? 0 : 2, across = axis == 0 ? 2 : 0;
+                CInt3 lo = a, hi = a;
+                Set(lo, axis, std::min(Get(a, axis), Get(b, axis)));
+                Set(hi, axis, std::max(Get(a, axis), Get(b, axis)) + 1);
+                Set(lo, across, Get(a, across) - run.size / 2);
+                Set(hi, across, Get(a, across) + run.size / 2);
+                lo.y = a.y - run.size / 2;
+                hi.y = a.y + run.size / 2;
+                const Vector3 l{ lo.x * kSlotM - kPad, lo.y * kSlotM + kPad, lo.z * kSlotM - kPad };
+                const Vector3 h{ hi.x * kSlotM + kPad, hi.y * kSlotM + kPad, hi.z * kSlotM + kPad };
+                Box(l, h, fill, edge, cross);
+            }
+            continue;
+        }
         if (a.x == b.x && a.z == b.z) { // (#3997) a lift column: kBeltWidth x kBeltWidth in x and z, from the lower end to the upper
             const int y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
             const Vector3 l{ (a.x - kBeltWidth / 2) * kSlotM - kPad, y0 * kSlotM + kPad, (a.z - kBeltWidth / 2) * kSlotM - kPad };
@@ -837,6 +863,22 @@ TEST(BeltTool, TubeModePlacesTubeRunsAndBeltModeStillPlacesBelts) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubePlaceRaisesFloorDragOneSlotAboveTheFloorLayer) { // (#5387) BeltTool_Place raises a floor-layer tube by 1 slot; a belt stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    ConduitRun run; run.points = { { 0, 0, 56 }, { 40, 0, 56 } }; std::string why;
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, run, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 1u);
+    for (const CInt3& p : t.plot.belts[0].points) EXPECT_EQ(p.y, 1) << "a floor-dragged tube sits one slot above the floor layer";
+    buildTool.variant = 0;
+    ConduitRun belt; belt.points = { { 0, 0, 40 }, { 40, 0, 40 } };
+    ASSERT_TRUE(BeltTool_Place(body, t.plot, belt, false, &why)) << why;
+    ASSERT_EQ(t.plot.belts.size(), 2u);
+    for (const CInt3& p : t.plot.belts[1].points) EXPECT_EQ(p.y, 0) << "a belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) Tube mode plans a tube run for the drag ghost; belt mode still plans a belt run.
 TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
@@ -857,6 +899,22 @@ TEST(BeltTool, TubeModePlansATubeRunForTheDragGhost) {
     BeltTool_ForgetWorld();
 }
 
+TEST(BeltTool, TubeGhostPlansOneSlotAboveTheFloorLayer) { // (#5387) the drag ghost plans a floor-layer tube one slot up; a belt ghost stays at floor level
+    Planetoid body("test", DVec3{}, std::make_shared<EmptyField>(64.0f), 64.0f);
+    TwoChests t;
+    buildTool.active = true; buildTool.part = (int)PartType::Conveyor; buildTool.variant = kTubeVariant;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 56 }, { 40, 0, 56 }, true);
+    EXPECT_EQ(BeltTool_Planned().kind, ConduitKind::Tube);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 1) << "the ghost tube sits one slot above the floor layer";
+    EXPECT_TRUE(BeltTool_PlannedCheck().ok) << BeltTool_PlannedCheck().why;
+    buildTool.variant = 0;
+    BeltTool_BenchDrag(&body, &t.plot, { 0, 0, 40 }, { 40, 0, 40 }, true);
+    ASSERT_GE(BeltTool_Planned().points.size(), 2u);
+    for (const CInt3& p : BeltTool_Planned().points) EXPECT_EQ(p.y, 0) << "the ghost belt stays on the floor layer";
+    buildTool.active = false; buildTool.part = 0; buildTool.variant = 0;
+    BeltTool_ForgetWorld();
+}
 // (#1695) The HUD's mode word.
 TEST(BeltTool, ModeLabelSaysTubeOnlyInTubeMode) {
     EXPECT_EQ(std::string(BeltTool_ModeLabel(true)), "TUBE");
