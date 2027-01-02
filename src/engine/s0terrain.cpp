@@ -571,8 +571,8 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
         const float base = field.densityOnMesh(p, R + alt, true);
         return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
     };
-    // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
-    // elevation()) first opens going up, from under the generated surface.
+    // The bed is where the mesh's density (densityOnMesh, edits on top) first opens going up; elevation() only sets
+    // where the scan starts.
     float lo = std::max(floorM, elev - 8.0f);
     // A tunnel dug wholly below that: the lowest opening an edit made, looked for a metre apart down to the box floor.
     // Only edited points are asked for their density, so an unedited column costs a few delta lookups.
