@@ -24,7 +24,8 @@ namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
 constexpr int kHeadNear = 3;     // columns: a head this near an edge inflow is that inflow's river
-static const char* gDiagWhy = "?"; // diag (#6913): who writes the store
+static const char* gDiagWhy = "?";
+static struct Lp6913 { int64_t want=0, got=0, put=0, taken=0, calls=0, shortCalls=0, maxTickTake=0; uint64_t tick=~0ull; std::map<uint64_t,int64_t> down; } gLp; // diag (#6913): who writes the store
 constexpr int32_t kHeadUm = 1000000; // a channel carved less is a river's head (rivers.cpp: 1 + 0.7 s m, ramped up from a trickle)
 constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
@@ -3186,6 +3187,15 @@ void Site::write(int id, size_t n, int64_t um) {
         (std::string(gDiagWhy) == "drain-level-down" ? r.dl : r.other) += um;
         r.river = land[(size_t)k].river;
     }
+    if (um < 0) {
+        const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
+        if (gLp.tick != (uint64_t)h->tickNo()) gLp.tick = h->tickNo(), gLp.down.clear();
+        if (land[(size_t)k].river) {
+            int64_t& d = gLp.down[(uint64_t)(oy + k / L) << 32 | (uint32_t)(ox + k % L)];
+            d -= um;
+            gLp.maxTickTake = std::max(gLp.maxTickTake, d);
+        }
+    }
     *b.um[n] += um;
     past.edits += um;
 }
@@ -3381,7 +3391,7 @@ void Site::evenEdge() {
         }
         Basin& b = *basins[(size_t)owner[(size_t)to]];
         const int64_t over = mine - std::max(b.level, e.bed), back = b.level - std::max(mine, e.bed);
-        if (!river[q] && over >= kEvenUm && in > 0) b.in += takeAt(ox + x, oy + y, std::min(in, over / 2));
+        if (!river[q] && over >= kEvenUm && in > 0) { const int64_t tk = takeAt(ox + x, oy + y, std::min(in, over / 2)); b.in += tk; gLp.taken += tk; }
         else if (back >= kEvenUm) b.want.push_back({ { ox + x, oy + y }, back / 2 }); // (#6643) a river column takes back, never gives
     }
     // (#6047) what left by a river's exit beyond the river's own flow goes on down it in the store, from the column outside
@@ -3444,6 +3454,7 @@ void Site::evenEdge() {
         int64_t all = 0;
         for (const auto& w : want) all += w.second;
         int64_t got = drain((int)id, all);
+        ++gLp.calls; gLp.want += all; gLp.got += got; gLp.shortCalls += got < all;
         if (sea) { // made, not moved
             past.edits -= got;
             past.sourced += got;
@@ -3451,7 +3462,9 @@ void Site::evenEdge() {
         for (const auto& [at, um] : want) {
             const int64_t part = std::min(um, got);
             got -= part;
-            if (const int64_t put = pourAt(at[0], at[1], part); put < part) got += part - put;
+            const int64_t put = pourAt(at[0], at[1], part);
+            if (put > 0) gLp.put += put;
+            if (put < part) got += part - put;
         }
         if (got > 0) { // a column holds no more: it is gone
             past.edits += got;
@@ -3460,6 +3473,9 @@ void Site::evenEdge() {
     }
     for (size_t id = 0; id < basins.size(); ++id) // what a drain poured back
         if (basins[id]) flush((int)id);
+    if (h->tickNo() % 800 == 0)
+        printf("LEG PROBE6913 tick %llu: drain calls %lld (short %lld), want %.3f m, got %.3f m, poured to window %.3f m, taken from window %.3f m (column-metres); most one stored river column lost to drain in one tick %lld um\n",
+               (unsigned long long)h->tickNo(), (long long)gLp.calls, (long long)gLp.shortCalls, gLp.want * 1e-6, gLp.got * 1e-6, gLp.put * 1e-6, gLp.taken * 1e-6, (long long)gLp.maxTickTake);
     edgeMs = MsSince(start);
 }
 
