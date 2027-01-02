@@ -529,6 +529,19 @@ const char* NetPartRefusalText(NetPartRefusal r) {
     }
 }
 static void WritePart(NetWriter& w, const NetPart& p) { w.u8(p.type); w.vari(p.x); w.vari(p.y); w.vari(p.z); w.u8(p.orient); w.u8(p.material); }
+// (#3289 FreeXform) A Place's optional free decor pose, after its part: hasFree, then ox/oz 0..15 and yaw10 0..3599.
+static void WriteFreePose(NetWriter& w, bool hasFree, uint8_t freeOx, uint8_t freeOz, uint16_t freeYaw10) {
+    w.u8(hasFree ? 1 : 0);
+    if (hasFree) { w.u8(freeOx); w.u8(freeOz); w.u16(freeYaw10); }
+}
+static void ReadFreePose(NetReader& r, bool& hasFree, uint8_t& freeOx, uint8_t& freeOz, uint16_t& freeYaw10) {
+    const uint8_t hf = r.u8();
+    if (hf > 1) r.ok = false;
+    hasFree = hf == 1;
+    if (!hasFree) return;
+    freeOx = r.u8(); freeOz = r.u8(); freeYaw10 = r.u16();
+    if (freeOx > 15 || freeOz > 15 || freeYaw10 >= 3600) r.ok = false;
+}
 static void ReadPart(NetReader& r, NetPart& p) {
     p.type = r.u8();
     const int64_t x = r.vari(), y = r.vari(), z = r.vari();
@@ -610,7 +623,7 @@ static void ReadFacing(NetReader& r, float f[3]) { for (int i = 0; i < 3; ++i) {
 void NetWrite(NetWriter& w, const MsgPartRequest& m) {
     Id(w, NetMsg::PartRequest);
     w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
-    if (m.op == NetPartOp::Place) { if (m.plot == 0) { for (float v : m.anchor) w.f32(v); for (float v : m.facing) w.f32(v); } WritePart(w, m.part); }
+    if (m.op == NetPartOp::Place) { if (m.plot == 0) { for (float v : m.anchor) w.f32(v); for (float v : m.facing) w.f32(v); } WritePart(w, m.part); WriteFreePose(w, m.hasFree, m.freeOx, m.freeOz, m.freeYaw10); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
@@ -623,7 +636,7 @@ bool NetRead(NetReader& r, MsgPartRequest& m) {
     const uint64_t plot = r.varu();
     if (plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
-    if (m.op == NetPartOp::Place) { if (m.plot == 0) { ReadAnchor(r, m.anchor); ReadFacing(r, m.facing); } ReadPart(r, m.part); }
+    if (m.op == NetPartOp::Place) { if (m.plot == 0) { ReadAnchor(r, m.anchor); ReadFacing(r, m.facing); } ReadPart(r, m.part); ReadFreePose(r, m.hasFree, m.freeOx, m.freeOz, m.freeYaw10); }
     else if (IsBeltOp(m.op)) { if (m.plot == 0) r.ok = false; ReadBelt(r, m.op, m.belt); } // (#2054) into a plot there is
     else if (m.op == NetPartOp::Micro) { if (m.plot == 0) r.ok = false; ReadMicro(r, m.micro, true); } // (#3405) into a plot there is
     else {
@@ -646,7 +659,7 @@ void NetWrite(NetWriter& w, const MsgPlotEdit& m) {
     Id(w, NetMsg::PlotEdit);
     w.varu(m.session); w.u32(m.seq); w.u8((uint8_t)m.op); w.varu(m.body); w.varu(m.plot);
     if (m.op == NetPartOp::NewPlot) { for (float v : m.anchor) w.f32(v); for (float v : m.facing) w.f32(v); }
-    else if (m.op == NetPartOp::Place) WritePart(w, m.part);
+    else if (m.op == NetPartOp::Place) { WritePart(w, m.part); WriteFreePose(w, m.hasFree, m.freeOx, m.freeOz, m.freeYaw10); }
     else if (IsBeltOp(m.op)) WriteBelt(w, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) WriteMicro(w, m.micro);
     else { w.varu(m.partIndex); if (m.op == NetPartOp::Form) w.u8(m.formed); }
@@ -661,7 +674,7 @@ bool NetRead(NetReader& r, MsgPlotEdit& m) {
     if (plot == 0 || plot > 0xFFFFFFFFull) r.ok = false;
     m.plot = (uint32_t)plot;
     if (m.op == NetPartOp::NewPlot) { ReadAnchor(r, m.anchor); ReadFacing(r, m.facing); }
-    else if (m.op == NetPartOp::Place) ReadPart(r, m.part);
+    else if (m.op == NetPartOp::Place) { ReadPart(r, m.part); ReadFreePose(r, m.hasFree, m.freeOx, m.freeOz, m.freeYaw10); }
     else if (IsBeltOp(m.op)) ReadBelt(r, m.op, m.belt);
     else if (m.op == NetPartOp::Micro) ReadMicro(r, m.micro, false); // (#3405) the host's expanded boxes
     else { const uint64_t i = r.varu(); if (i > 0xFFFFFFFFull) r.ok = false; m.partIndex = (uint32_t)i; if (m.op == NetPartOp::Form) { m.formed = r.u8(); if (m.formed > 1) r.ok = false; } }
@@ -2482,6 +2495,23 @@ TEST(NetProto, ContraptionRefusesWhatIsOutOfRange) { // (#3839)
     good.state = 4; good.progress = (uint32_t)-5120; // (#3839 d) a gantry's progress is signed
     ASSERT_TRUE(RoundTrip(good, back));
     EXPECT_EQ((int32_t)back.progress, -5120);
+}
+
+TEST(NetProto, FreePoseRoundTripsAndRejectsOutOfRange) { // (#3289)
+    MsgPartRequest req, reqBack;
+    req.op = NetPartOp::Place; req.plot = 1; req.part.type = 1;
+    req.hasFree = true; req.freeOx = 5; req.freeOz = 11; req.freeYaw10 = 2700;
+    ASSERT_TRUE(RoundTrip(req, reqBack));
+    EXPECT_TRUE(reqBack.hasFree); EXPECT_EQ(reqBack.freeOx, 5); EXPECT_EQ(reqBack.freeOz, 11); EXPECT_EQ(reqBack.freeYaw10, 2700);
+    MsgPlotEdit edit, editBack;
+    edit.op = NetPartOp::Place; edit.plot = 1; edit.part.type = 1;
+    edit.hasFree = true; edit.freeOx = 5; edit.freeOz = 11; edit.freeYaw10 = 2700;
+    ASSERT_TRUE(RoundTrip(edit, editBack));
+    EXPECT_TRUE(editBack.hasFree); EXPECT_EQ(editBack.freeOx, 5); EXPECT_EQ(editBack.freeOz, 11); EXPECT_EQ(editBack.freeYaw10, 2700);
+    MsgPartRequest badYaw = req; badYaw.freeYaw10 = 3600;
+    EXPECT_FALSE(RoundTrip(badYaw, reqBack));
+    MsgPartRequest badOx = req; badOx.freeOx = 16;
+    EXPECT_FALSE(RoundTrip(badOx, reqBack));
 }
 
 TEST(NetProto, LeyGridRoundTripAndPermilleCap) { // (#6727)

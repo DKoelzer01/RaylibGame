@@ -1,0 +1,9 @@
+Free decor pose (#3289 FreeXform)
+
+MsgPartRequest and MsgPlotEdit Place now carry an optional free decor pose
+for free-placeable decor: hasFree, and when set, ox and oz in 0..15 and
+yaw10 in 0..3599 (tenths of a degree). The pose is written after the part
+and range-checked on read.
+
+No new message id, no new NetPartOp, and no save-format change: the pose
+rides the existing Place op.

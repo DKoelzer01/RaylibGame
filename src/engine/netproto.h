@@ -606,6 +606,10 @@ struct MsgPartRequest {
     float anchor[3] = { 0, 0, 0 };    // the new plot's body-local anchor (exact floats: the plot frame is built from them)
     float facing[3] = { 0, 0, 0 };    // (#5128) the new plot's heading, a body-local unit vector; all zero: the cardinal frame
     NetPart part;                     // Place
+    bool hasFree = false;             // Place (#3289): a free decor pose follows
+    uint8_t freeOx = 0;               // 0..15
+    uint8_t freeOz = 0;               // 0..15
+    uint16_t freeYaw10 = 0;           // 0..3599 (tenths of a degree)
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 1;               // Form (written only for it)
     NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
@@ -626,6 +630,10 @@ struct MsgPlotEdit {
     float anchor[3] = { 0, 0, 0 };    // NewPlot
     float facing[3] = { 0, 0, 0 };    // NewPlot (#5128)
     NetPart part;                     // Place
+    bool hasFree = false;             // Place (#3289): a free decor pose follows
+    uint8_t freeOx = 0;               // 0..15
+    uint8_t freeOz = 0;               // 0..15
+    uint16_t freeYaw10 = 0;           // 0..3599 (tenths of a degree)
     uint32_t partIndex = 0;           // Remove, Form
     uint8_t formed = 0;               // Form: 1 formed, 0 unformed (written only for it)
     NetBelt belt;                     // BeltAdd, BeltRemove (#2054), TubeFilter (#1695)
