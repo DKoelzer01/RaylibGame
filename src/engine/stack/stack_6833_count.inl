@@ -19,7 +19,7 @@ TEST(Stack, Print6833Count) {
         int cut = 0; for (const auto& u : m.units) cut += u.cutOff;
         const size_t N = (size_t)n * n;
         auto g = [&](size_t c) { return (size_t)(m.by + (int)(c / n)) * m.W + m.bx + c % n; };
-        std::vector<int32_t> off(N), on(N), sedOff(N), sedOn(N), stand(N, 0), hbed(N), lake(N), wa(N), ledgeOff(N), ledgeOn(N), level(N, INT32_MIN);
+        std::vector<int32_t> off(N), on(N), sedOff(N), sedOn(N), stand(N, 0), hbed(N), lake(N), wa(N), ledgeOff(N), ledgeOn(N), level(N, INT32_MIN), hbedOn(N);
         std::vector<uint8_t> type(N), layered(N), massive(N), massiveOn(N);
         int64_t dh = 0, dl = 0, df = 0, worst = 0;
         for (size_t c = 0; c < N; ++c) {
@@ -45,7 +45,7 @@ TEST(Stack, Print6833Count) {
         for (size_t c = 0; c < N; ++c) {
             const int64_t i = (int64_t)(c % n), j = (int64_t)(c / n), px = i * 10, py = j * 10;
             const Column col = in.column(px, py);
-            hbed[c] = RockHard(col, off[c], 10); massive[c] = Massive(col, off[c]) >= 0; massiveOn[c] = Massive(col, on[c]) >= 0;
+            hbed[c] = RockHard(col, off[c], 10); hbedOn[c] = RockHard(col, on[c], 10); massive[c] = Massive(col, off[c]) >= 0; massiveOn[c] = Massive(col, on[c]) >= 0;
             lake[c] = s.L.at(FloorDiv(px + 12, 25), FloorDiv(py + 12, 25)); wa[c] = s.Wa.at(i, j);
             for (int w = 0; w < 2; ++w) { // weather5's bed ledge added at the 10 m nodes (approximate, as in the reading)
                 const Field& z = w ? zon : zoff; int32_t h = z.at(i, j);
@@ -57,6 +57,6 @@ TEST(Stack, Print6833Count) {
         }
         Dump(dir + "off.i32", off); Dump(dir + "on.i32", on); Dump(dir + "stand.i32", stand); Dump(dir + "hbed.i32", hbed);
         Dump(dir + "lake.i32", lake); Dump(dir + "wa.i32", wa); Dump(dir + "ledgeoff.i32", ledgeOff); Dump(dir + "ledgeon.i32", ledgeOn);
-        Dump(dir + "level.i32", level); Dump(dir + "type.u8", type); Dump(dir + "layered.u8", layered); Dump(dir + "massive.u8", massive); Dump(dir + "massiveon.u8", massiveOn);
+        Dump(dir + "hbedon.i32", hbedOn); Dump(dir + "level.i32", level); Dump(dir + "type.u8", type); Dump(dir + "layered.u8", layered); Dump(dir + "massive.u8", massive); Dump(dir + "massiveon.u8", massiveOn);
     }
 }
