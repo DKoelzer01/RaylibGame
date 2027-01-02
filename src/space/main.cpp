@@ -10619,20 +10619,27 @@ int main(int argc, char** argv)
                         printf("bench: air jump: before jump ground speed %.2f m/s, distance from spawn %.2f m\n",
                                Vector3Length(ground), Vector3Distance(local.toFloat(), airPrevLocal));
                         const Vector3 at = local.toFloat(), n = Vector3Normalize(at);
-                        const Vector3 h = Vector3Normalize(Vector3CrossProduct(n, { 1, 0, 0 }));
-                        player.forward = p->dirToWorld(h);
+                        const Vector3 h0 = Vector3Normalize(Vector3CrossProduct(n, { 1, 0, 0 }));
                         const float g = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
                         const float len = 1.5f * (1.5f * 2.0f * player.jumpSpeed / g) * player.walkSpeed + 5.0f; // longest allowed jump plus 5 m
                         const float r0 = Vector3Length(at);
-                        float worst = 0.0f; bool wet = player.inWater;
-                        for (float s = 0.0f; s <= len; s += 0.5f) {
-                            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(n, r0), Vector3Scale(h, s)));
-                            float r = r0 + 5.0f;
-                            while (r > r0 - 20.0f && p->densityAt(Vector3Scale(d, r)) < ISO_LEVEL) r -= 0.1f;
-                            worst = std::max(worst, fabsf(r - r0));
-                            wet = wet || IsUnderwater(world, p->toWorld(Vector3Scale(d, r + 0.9f)));
+                        // The spawn's heading may face a hill or the sea; take the flattest dry heading
+                        // of 8, so the jump is judged on level ground, not on the spawn's luck.
+                        float worst = 0.0f; bool wet = player.inWater; Vector3 bestH = h0; int bestK = 0; bool haveBest = false;
+                        for (int k = 0; k < 8; ++k) {
+                            const Vector3 h = Vector3RotateByQuaternion(h0, QuaternionFromAxisAngle(n, k * (2.0f * PI / 8.0f)));
+                            float w = 0.0f; bool isWet = player.inWater;
+                            for (float s = 0.0f; s <= len; s += 0.5f) {
+                                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(n, r0), Vector3Scale(h, s)));
+                                float r = r0 + 5.0f;
+                                while (r > r0 - 20.0f && p->densityAt(Vector3Scale(d, r)) < ISO_LEVEL) r -= 0.1f;
+                                w = std::max(w, fabsf(r - r0));
+                                isWet = isWet || IsUnderwater(world, p->toWorld(Vector3Scale(d, r + 0.9f)));
+                            }
+                            if (!haveBest || (!isWet && wet) || (isWet == wet && w < worst)) { worst = w; wet = isWet; bestH = h; bestK = k; haveBest = true; }
                         }
-                        printf("bench: air jump: ground over %.1f m: height within %.2f m, water %d; take-off body position (%.2f %.2f %.2f), world time %.1f s\n", len, worst, (int)wet, at.x, at.y, at.z, WorldTime());
+                        player.forward = p->dirToWorld(bestH);
+                        printf("bench: air jump: ground over %.1f m: height within %.2f m, water %d, heading %d of 8; take-off body position (%.2f %.2f %.2f), world time %.1f s\n", len, worst, (int)wet, bestK, at.x, at.y, at.z, WorldTime());
                         if (wet || worst > 1.5f) { printf("bench: air jump: bad spot (water or not level), air control not judged -> FAIL\n"); benchAirJump = false; }
                         else { airWet = false; airSpot = at;
                         player.autoWalk = true; // only from the jump: walking during loading ran into obstacles (#6888)
