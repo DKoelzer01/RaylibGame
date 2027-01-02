@@ -214,8 +214,8 @@ inline bool gScenarioInput = false;
 inline int gPreLoadFramesDrawn = 0;
 // (#5668) Read-only report of the last loading screen, filled by main.cpp at its close: duration s, ground within
 // 2000 m ready s (-1: never / rule off), trees within 300 m ready s (-1 likewise), closedByNear (1: near rule, 0:
-// WorldIdle), lastHold (what held last, "" if none).
-struct LoadReport { double duration = -1.0, groundReady = -1.0, treesReady = -1.0; int closedByNear = 0; std::string lastHold; };
+// WorldIdle), worldIdleToo (WorldIdle() also true at the deciding frame), lastHold (what held last, "" if none).
+struct LoadReport { double duration = -1.0, groundReady = -1.0, treesReady = -1.0; int closedByNear = 0; bool worldIdleToo = false; std::string lastHold; };
 inline LoadReport gLastLoadReport;
 // (#1105) A scenario places the camera itself (world.camera, e.g. a view of the player from outside, for its recording):
 // while set, the player's first-person view does not overwrite it each frame. Scenarios that set it clear it again.

@@ -23,8 +23,8 @@ void ReportLoad(ScenarioCtx& c, const char* label) {
     c.metric(std::string(label) + ": screen duration", S.durationS, "s");
     c.metric(std::string(label) + ": ground-2000 m ready", r.groundReady, "s");
     c.metric(std::string(label) + ": trees-300 m ready", r.treesReady, "s");
-    c.gt(std::string(label) + ": loading screen at least 10 s", S.durationS, 10.0);
-    if (NearOn()) c.check(std::string(label) + ": near rule closed the screen", r.closedByNear == 1);
+    c.gt(std::string(label) + ": loading screen at least 10 s", r.duration, 10.0); // the report's own duration, not press-to-first-frame (includes the blocking load)
+    if (NearOn()) c.check(std::string(label) + ": near rule ended the screen early", r.closedByNear == 1 && !r.worldIdleToo);
 }
 bool NoHardwareRenderer() {
     std::string r = GL_Caps().renderer;
