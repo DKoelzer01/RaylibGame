@@ -15944,7 +15944,7 @@ int main(int argc, char** argv)
                         if (player.nearest->trees) treesReady = player.nearest->trees->tilesNearReady(camLocal, kLoadNearTreeRange, tTotal, tReady);
                         if (treesReady && nearTreesAt < 0.0) nearTreesAt = elapsed;
                         nearBuilt = LoadNearComplete(nearReady, nearTotal, st.lodUncovered, lodFresh, waterIdle, buildingsIdle, treesReady);
-                        if (!barClosing && elapsed - lastUncoveredLog >= 1.0) { lastUncoveredLog = elapsed; World_LogUncoveredSnapshot(player.nearest->id, elapsed, nearTotal > 0 && nearReady == nearTotal); }
+                        if (!barClosing && elapsed - lastUncoveredLog >= 1.0) { lastUncoveredLog = elapsed; World_LogUncoveredSnapshot(player.nearest->id, elapsed, nearTotal > 0 && nearReady == nearTotal); World_LogLoadJobs(elapsed); }
                         if (!nearBuilt) {
                             if (nearTotal <= 0 || nearReady < nearTotal) nearLastHold = "ground";
                             else if (lodFresh && st.lodUncovered > 0) nearLastHold = TextFormat("lodUncovered=%d", st.lodUncovered);

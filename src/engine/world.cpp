@@ -228,6 +228,7 @@ namespace {
     long long gEvicted = 0;                    // cache evictions (#295)
     bool gPreloadUrgent = false;               // spawn preload (#294): ring builds without the spare-time gate
     bool gZoomUrgent = false;                  // (#1424) a zoom change: the view re-selects at once, unbudgeted until its nodes are built
+    size_t gLodCappedDeferred = 0;             // (#5668) requests deferred by LodPhase1's per-frame cap, for the loading-jobs log only
     std::atomic<int> gForegroundBuilds{ 0 };   // view/edit builds whose closures are alive (#296)
     struct ForegroundToken {
         ForegroundToken() { ++gForegroundBuilds; }
@@ -1673,9 +1674,12 @@ static int LodPhase1(Planetoid& p, const Vector3& camLocal, const LodView& view)
         toRequest.push_back({ dist / (1.0f + k.level), k });
     }
     if (toRequest.size() > kMaxNewRequests) {
+        gLodCappedDeferred = toRequest.size() - kMaxNewRequests;
         std::partial_sort(toRequest.begin(), toRequest.begin() + kMaxNewRequests, toRequest.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         toRequest.resize(kMaxNewRequests);
         p.lodDirty = true; // the rest next frame
+    } else {
+        gLodCappedDeferred = 0;
     }
     for (const auto& r : toRequest) RequestNode(p, r.second, r.first);
     for (const NodeKey& k : desired) if (auto it = p.nodes.find(k); it != p.nodes.end()) it->second->lastWanted = now;
@@ -2436,6 +2440,17 @@ void World_LogUncoveredSnapshot(uint64_t body, double elapsed, bool nearReady) {
     for (const auto& [key, count] : it->second) if (count != 0)
         printf("loading-uncovered: elapsed=%.2f nearReady=%d dist=%s level=%d visible=%d wait=%s count=%d\n", elapsed, nearReady ? 1 : 0, kDist[std::get<0>(key)], std::get<1>(key), std::get<2>(key), kWait[std::get<3>(key)], count);
 }
+std::string World_LoadJobsLine(double elapsed) { // (#5668) logging only: one line of loading-pipeline state, for the RAYLIBGAME_LOAD_NEAR=1 log
+    const TerrainGpuDiag diag = TerrainGpu_Diag();
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+        "loading-jobs: elapsed=%.2f workers=%u busy=%d queued=%zu done=%llu gpuSlots=%d gpuQueue=%d launched=%d launchedBlocks=%d launchLimit=%d frameBudgetMs=%.1f preloadUrgent=%d zoomUrgent=%d generating=%d lodCappedDeferred=%zu pendingUploads=%zu takeStop=%s",
+        elapsed, WorldJobs().threadCount(), WorldJobs().running(), WorldJobs().queued(), (unsigned long long)WorldJobs().done(),
+        diag.slotsInUse, diag.queueBlocks, diag.lastLaunched, diag.lastLaunchedBlocks, diag.launchLimit, (double)diag.frameBudgetMs,
+        gPreloadUrgent ? 1 : 0, gZoomUrgent ? 1 : 0, generationStart >= 0.0 ? 1 : 0, gLodCappedDeferred, pendingUploads.size(), diag.takeStop.c_str());
+    return buf;
+}
+void World_LogLoadJobs(double elapsed) { printf("%s\n", World_LoadJobsLine(elapsed).c_str()); }
 double WorldTime() { return worldTime; }
 void SetWorldTime(double t) { worldTime = t; followOffset = 0.0; }
 // #339: a client follows the server's world clock. Offsets under 2 s are slewed in at 10% of the frame time (spin, orbits,
@@ -5384,6 +5399,17 @@ TEST(WorldIdlePendingText, ListsOnlyPendingTerms) {
     w2.foregroundBuilds = 4;
     w2.foregroundResults = 1;
     EXPECT_EQ(WorldIdlePendingText(w2, 0), "foreground builds 4, foreground results waiting 1");
+}
+
+TEST(WorldLoadJobsLine, ContainsAllColumns) {
+    gLodCappedDeferred = 7;
+    const std::string line = World_LoadJobsLine(1.5);
+    gLodCappedDeferred = 0;
+    EXPECT_NE(line.find("loading-jobs:"), std::string::npos);
+    EXPECT_NE(line.find("elapsed=1.50"), std::string::npos);
+    EXPECT_NE(line.find("lodCappedDeferred=7"), std::string::npos);
+    EXPECT_NE(line.find("pendingUploads="), std::string::npos);
+    EXPECT_NE(line.find("takeStop="), std::string::npos);
 }
 
 // (#5302, fault 1) A bridge node still building is spared by both free sweeps only because it is in

@@ -195,6 +195,8 @@ bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
 bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
 void World_LogUncoveredSnapshot(uint64_t body, double elapsed, bool nearReady); // (#5668) RAYLIBGAME_LOAD_NEAR=1 only: why stats.lodUncovered > 0 holds the loading screen
+std::string World_LoadJobsLine(double elapsed); // (#5668) one loading-jobs line, for the RAYLIBGAME_LOAD_NEAR=1 log only
+void World_LogLoadJobs(double elapsed); // (#5668) prints World_LoadJobsLine
 inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
 inline constexpr float kLoadNearTreeRange = 300.0f;
 inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
