@@ -761,6 +761,21 @@ inline void KarstDump(const Result& r, const KarstGrid& g, const KarstResult& k,
         fprintf(f, "%d %d %d %d %d %d %lld %d %d %d %d %d %d %d\n", x * g.cell, y * g.cell, n.top, n.bot, n.floorZ, n.widthMm, (long long)n.flow, n.parent, px, py,
                 g.h[(size_t)n.cell], h.sample((int64_t)x * g.cell, (int64_t)y * g.cell), wf, w25);
     }
+    // (#2516 probe, never merged) L lines: outlet nodes with flow whose roof (top, mm) is above the final
+    // ground, with each present layer's sampled height (mm) at the node, in stack order. First sample
+    // below top is the first layer that put the ground below the roof.
+    for (const auto& n : k.nodes) {
+        if (n.parent != -1 || n.flow <= 0) continue;
+        const int x = n.cell % g.w, y = n.cell / g.w;
+        const int32_t finalH = h.sample((int64_t)x * g.cell, (int64_t)y * g.cell);
+        if (n.top <= finalH) continue;
+        fprintf(f, "L %d %d %d %d", x * g.cell, y * g.cell, n.top, finalH);
+        for (const char* layer : { "rivers25", "under25", "slopes10", "course10", "fine10", "weather5" }) {
+            const std::string key = std::string(layer) + ".height";
+            if (r.fields.count(key)) fprintf(f, " %s=%d", key.c_str(), r.fields.at(key).sample((int64_t)x * g.cell, (int64_t)y * g.cell));
+        }
+        fprintf(f, "\n");
+    }
     // KARST_AT=<an earlier dump>: this run's ground at that dump's places.
     if (const char* at = getenv("KARST_AT")) if (FILE* in = fopen(at, "r")) {
         char line[512];

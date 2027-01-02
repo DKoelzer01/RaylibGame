@@ -3942,6 +3942,32 @@ TEST(Stack, KarstFillGridReadsRockBySpline) {
     EXPECT_FALSE(KarstFillGrid(r, Box{ 0, 0, 800, 0 }, g2));
 }
 
+TEST(Stack, KarstDumpLayersProbe) {
+    auto makeField = [](int cell, int w, int h, int32_t v) {
+        Field f; f.cell = cell; f.w = w; f.h = h; f.v.assign((size_t)w * h, v); return f;
+    };
+    Result r;
+    r.fields["height"] = makeField(25, 1, 1, 12000);
+    r.fields["rivers25.height"] = makeField(25, 1, 1, 20000);
+    r.fields["slopes10.height"] = makeField(10, 1, 1, 21000);
+    r.fields["course10.height"] = makeField(10, 1, 1, 15000);
+    r.fields["fine10.height"] = makeField(10, 1, 1, 19000);
+    r.fields["weather5.height"] = makeField(5, 1, 1, 12000);
+    r.newest["height"] = "weather5.height";
+    KarstGrid g; g.w = 1; g.d = 1; g.cell = 25;
+    g.h = { 20000 }; g.area = { 0 }; g.lake = { 0 }; g.col.assign(1, Column{});
+    KarstResult k;
+    k.nodes = { KarstResult::Node{} };
+    k.nodes[0].cell = 0; k.nodes[0].parent = -1; k.nodes[0].flow = 5; k.nodes[0].top = 18000; k.nodes[0].bot = 0;
+    KarstDump(r, g, k, "/tmp/karst-dump-layers-probe.txt");
+    FILE* f = fopen("/tmp/karst-dump-layers-probe.txt", "r"); ASSERT_NE(f, nullptr);
+    std::string text; char line[1024];
+    while (fgets(line, sizeof line, f)) text += line;
+    fclose(f);
+    EXPECT_NE(text.find("L 0 0 18000 12000 rivers25.height=20000 slopes10.height=21000 course10.height=15000 fine10.height=19000 weather5.height=12000"), std::string::npos);
+    EXPECT_EQ(text.find("under25"), std::string::npos); // absent layer is skipped, not invented
+}
+
 TEST(Stack, KarstReportBalancedOnThinStack) {
     Config c = Small(128, 1, Order::Forward);
     c.world = { 0, 0, 6400, 6400 }; c.area = { 1600, 1600, 4800, 4800 };
