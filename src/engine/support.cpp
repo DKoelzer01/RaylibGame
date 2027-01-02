@@ -113,8 +113,10 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             // a from-below neighbour is never worse than a side-held one (order independent).
             const bool isTrim = roleOf(cellPiece[k]) == 2;
             const int own = sidewaysOfPiece(cellPiece[k]);
-            const int next = isTrim ? 0 : (d == 0 ? own : (fromBelow[j] ? own : std::min(own, budget[j])) - 1);
-            if (!isTrim && next < 0) continue; // the run has spent its sideways budget
+            // Trim beside a wall or plinth cell (SpRole 0, 1) is fixed to it; elsewhere its material rule holds.
+            const bool fixedToWall = isTrim && (roleOf(cellPiece[j]) == 0 || roleOf(cellPiece[j]) == 1);
+            const int next = d == 0 ? own : fixedToWall ? 0 : (fromBelow[j] ? own : std::min(own, budget[j])) - 1;
+            if (next < 0) continue; // the run has spent its sideways budget
             if (supported[k] && (budget[k] > next || (budget[k] == next && (d != 0 || fromBelow[k])))) continue;
             supported[k] = 1;
             budget[k] = next;

@@ -818,6 +818,15 @@ TEST(StructShell, PieceOnOrBesideTrimNotHeld) {
     b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Trim, SpRole::Wall, SpRole::Wall };
     EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 3, 4 }));
 }
+TEST(StructShell, TrimBesideRoofNotFixed) {
+    // stone has sideways 0: only a wall or plinth cell fixes it, a roof beside it does not
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 2, 1, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Roof, SpRole::Trim };
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 3 }));
+}
 TEST(StructShell, StoneRoofRunFromWallHeldUpToValue) {
     ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
     const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
