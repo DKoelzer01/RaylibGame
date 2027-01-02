@@ -159,29 +159,24 @@ inline int32_t PondNodeWater(int32_t own, int32_t pondLevel, int32_t fill, int32
     return w;
 }
 
-// Priority flood on the 10 m ground for one 25 m pond group: the lowest spill
-// level (mm) the 10 m ground holds, INT32_MAX if no path from the box ring (or
-// sea-level ground) reaches the footprint. The box is the group's bbox widened
-// by 200 m, clamped to [xMin,xMax]x[yMin,yMax]; path cost is the max ground on it.
-inline int32_t PondSill10(const Field& h, const std::vector<std::pair<int64_t, int64_t>>& nodes25,
-    int64_t xMin, int64_t xMax, int64_t yMin, int64_t yMax) {
+// Priority flood on the 10 m ground for one 25 m pond group: the one sill
+// (mm) for the group, judged on its deepest footprint node. The box is the
+// group's bbox widened by 200 m, clamped to the height field extent, snapped
+// to multiples of 10 m; path cost is the max ground on it. INT32_MIN if the
+// deepest footprint node is at most 500 mm deep, INT32_MAX if it is unreached.
+inline int32_t PondSill10(const Field& h, const std::vector<std::pair<int64_t, int64_t>>& nodes25, int32_t level) {
     if (nodes25.empty()) return INT32_MAX;
     int64_t minI = nodes25[0].first, maxI = minI, minJ = nodes25[0].second, maxJ = minJ;
     for (const auto& [i, j] : nodes25) { minI = std::min(minI, i); maxI = std::max(maxI, i); minJ = std::min(minJ, j); maxJ = std::max(maxJ, j); }
     auto floor10 = [](int64_t v) { return v >= 0 ? (v / 10) * 10 : -(((-v) + 9) / 10) * 10; };
-    const int64_t bx0 = floor10(std::max(xMin, minI * 25 - 200)), bx1 = floor10(std::min(xMax, maxI * 25 + 200));
-    const int64_t by0 = floor10(std::max(yMin, minJ * 25 - 200)), by1 = floor10(std::min(yMax, maxJ * 25 + 200));
+    const int64_t bx0 = floor10(std::max(h.i0 * h.cell, minI * 25 - 200)), bx1 = floor10(std::min((h.i0 + h.w - 1) * h.cell, maxI * 25 + 200));
+    const int64_t by0 = floor10(std::max(h.j0 * h.cell, minJ * 25 - 200)), by1 = floor10(std::min((h.j0 + h.h - 1) * h.cell, maxJ * 25 + 200));
     if (bx0 > bx1 || by0 > by1) return INT32_MAX;
     const int w = (int)((bx1 - bx0) / 10 + 1), hh = (int)((by1 - by0) / 10 + 1);
     auto at = [&](int64_t x, int64_t y) -> size_t { return (size_t)((y - by0) / 10) * (size_t)w + (size_t)((x - bx0) / 10); };
     std::vector<int32_t> ground((size_t)w * (size_t)hh), best((size_t)w * (size_t)hh, INT32_MAX);
-    std::vector<uint8_t> footprint((size_t)w * (size_t)hh, 0);
     for (int64_t y = by0; y <= by1; y += 10)
         for (int64_t x = bx0; x <= bx1; x += 10) ground[at(x, y)] = h.sample(x, y);
-    for (const auto& [i, j] : nodes25)
-        for (int64_t x = i * 25; x <= i * 25 + 20; x += 10)
-            for (int64_t y = j * 25; y <= j * 25 + 20; y += 10)
-                if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) footprint[at(x, y)] = 1;
     using Item = std::pair<int32_t, size_t>;
     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
     auto seed = [&](size_t k, int32_t v) { if (v < best[k]) { best[k] = v; heap.push({ v, k }); } };
@@ -191,21 +186,34 @@ inline int32_t PondSill10(const Field& h, const std::vector<std::pair<int64_t, i
             if (x == bx0 || x == bx1 || y == by0 || y == by1) seed(k, ground[k]); // the box ring: the flood's outlet
             if (ground[k] <= 0) seed(k, ground[k]); // sea-level ground: the flood's outlet
         }
-    const int64_t dx[4] = { 10, -10, 0, 0 }, dy[4] = { 0, 0, 10, -10 };
-    while (!heap.empty()) {
+    while (!heap.empty()) { // whole flood, before judging any node
         const auto [v, k] = heap.top(); heap.pop();
         if (v != best[k]) continue;
-        if (footprint[k]) return v; // first footprint pop: the cheapest spill path
         const int64_t x = bx0 + (int64_t)(k % (size_t)w) * 10, y = by0 + (int64_t)(k / (size_t)w) * 10;
-        for (int d = 0; d < 4; ++d) {
-            const int64_t nx = x + dx[d], ny = y + dy[d];
-            if (nx < bx0 || nx > bx1 || ny < by0 || ny > by1) continue;
-            const size_t m = at(nx, ny);
-            const int32_t cand = std::max(v, ground[m]);
-            if (cand < best[m]) { best[m] = cand; heap.push({ cand, m }); }
-        }
+        for (int64_t dy = -10; dy <= 10; dy += 10)
+            for (int64_t dx = -10; dx <= 10; dx += 10) {
+                if (!dx && !dy) continue;
+                const int64_t nx = x + dx, ny = y + dy;
+                if (nx < bx0 || nx > bx1 || ny < by0 || ny > by1) continue;
+                const size_t m = at(nx, ny);
+                const int32_t cand = std::max(v, ground[m]);
+                if (cand < best[m]) { best[m] = cand; heap.push({ cand, m }); }
+            }
     }
-    return INT32_MAX; // held: no path from the ring or sea ground reaches the footprint
+    int64_t greatestDepth = INT64_MIN;
+    int32_t greatestFill = INT32_MAX;
+    for (const auto& [i, j] : nodes25)
+        for (int64_t x = floor10(i * 25 - 12); x <= i * 25 + 12; x += 10) { if (x < i * 25 - 12) continue; // 10 m multiples of 10 in the range
+            for (int64_t y = floor10(j * 25 - 12); y <= j * 25 + 12; y += 10) { if (y < j * 25 - 12) continue;
+                const bool inside = x >= bx0 && x <= bx1 && y >= by0 && y <= by1;
+                const int32_t g = inside ? ground[at(x, y)] : h.sample(x, y);
+                const int32_t fill = inside ? best[at(x, y)] : INT32_MAX;
+                const int64_t depth = std::min<int64_t>(level, fill) - g;
+                if (depth > greatestDepth) { greatestDepth = depth; greatestFill = fill; }
+            }
+        }
+    if (greatestDepth <= 500) return INT32_MIN; // no footprint node is over 0.5 m deep: not held
+    return greatestFill;
 }
 
 // The wet rule applies on the 25 m grid only; at 5 and 2 m the old rule stays.
@@ -278,8 +286,8 @@ inline OutGrid SampleGrid(const Result& r, int64_t x0, int64_t y0, int cell, int
                 }
                 if (!pondFill) { // default mode: the 10 m ground may not hold the median level
                     const int32_t level = levels[levels.size() / 2];
-                    const int32_t sill = PondSill10(h, q, i0 * 25, i1 * 25, j0 * 25, j1 * 25);
-                    if (sill < level - 500) { // the spill is over 0.5 m under the level: no pond water at all
+                    const int32_t sill = PondSill10(h, q, level);
+                    if (sill == INT32_MIN) { // the deepest footprint node is at most 0.5 m deep: no pond water at all
                         for (const auto& node : q) pond.erase(node);
                     } else if (sill < level) { // the spill holds only up to the sill
                         for (const auto& node : q) pond[node] = sill;

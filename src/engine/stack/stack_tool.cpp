@@ -3741,6 +3741,7 @@ TEST(Stack, SampleGridHeldLakeNotHeld) {
     for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
                           std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } })
         height.v[idx10(p.first, p.second)] = 1000;
+    height.v[idx10(40, 50)] = 1000; height.v[idx10(40, 60)] = 1000;
     for (int64_t x = 70; x <= 100; x += 10) { height.v[idx10(x, 50)] = 1000; height.v[idx10(x, 60)] = 1000; }
     Field lake = mk10(0), wet = mk10(0);
     for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
@@ -3763,6 +3764,7 @@ TEST(Stack, SampleGridHeldLakeTakesSill) {
     for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
                           std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } })
         height.v[idx10(p.first, p.second)] = 1000;
+    height.v[idx10(40, 50)] = 1000; height.v[idx10(40, 60)] = 1000;
     for (int64_t x = 70; x <= 100; x += 10) { height.v[idx10(x, 50)] = 1800; height.v[idx10(x, 60)] = 1800; }
     Field lake = mk10(0), wet = mk10(0);
     for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
@@ -3776,6 +3778,28 @@ TEST(Stack, SampleGridHeldLakeTakesSill) {
     auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
     EXPECT_EQ(g.water[at(1, 2)], 1800); // sill 1800 < 2000: pond takes the sill
     EXPECT_EQ(g.water[at(2, 2)], 1800);
+}
+
+TEST(Stack, SampleGridHeldLakeGullyDoesNotDrain) {
+    auto mk10 = [](int32_t fill) { Field f; f.cell = 10; f.i0 = -2; f.j0 = -2; f.w = 13; f.h = 13; f.v.assign(169, fill); return f; };
+    auto idx10 = [](int64_t x, int64_t y) { return (size_t)(y / 10 + 2) * 13 + (size_t)(x / 10 + 2); };
+    Field height = mk10(2500);
+    height.v[idx10(50, 60)] = 1000;
+    height.v[idx10(20, 50)] = 1900;
+    for (const auto& p : { std::pair{ -20, 50 }, std::pair{ -10, 50 }, std::pair{ 0, 50 }, std::pair{ 10, 50 } })
+        height.v[idx10(p.first, p.second)] = 1000;
+    Field lake = mk10(0), wet = mk10(0);
+    for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
+                          std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } }) {
+        lake.v[idx10(p.first, p.second)] = 1000; wet.v[idx10(p.first, p.second)] = 1000;
+    }
+    Result r;
+    r.fields["height"] = height; r.fields["area"] = mk10(0); r.fields["lake"] = lake; r.fields["rivers25.height"] = wet;
+    r.fields["bed"] = mk10(0); r.fields["granite"] = mk10(0); r.fields["basalt"] = mk10(0); r.fields["karst"] = mk10(0); r.fields["seq"] = mk10(0);
+    const OutGrid g = SampleGrid(r, 0, 0, 25, 100);
+    auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
+    EXPECT_EQ(g.water[at(1, 2)], 2000); // deepest footprint node (50,60) has fill 2500 and depth 1000: held at its level
+    EXPECT_EQ(g.water[at(2, 2)], 2000);
 }
 
 TEST(Stack, WeatherFollowsLaidCourseWhenStackLevelOn) {
