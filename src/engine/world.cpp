@@ -93,6 +93,7 @@ struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey,
 // (#6170 step 2) Hold: off by default since a GPU probe showed it does not remove the sky hole, #6170.
 static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_BATCH_HOLD"); return e && std::string(e) == "1"; }(); return enabled; }
 static bool EditFastEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && std::string(e) == "1"; }(); return enabled; }
+static bool EditFastMeasured() { static const bool measured = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && (std::string(e) == "1" || std::string(e) == "0"); }(); return measured; }
 // 143 ms = worst first-to-last arrival over all edit kinds (block placed), step 0 table in PR #6797; D = max(200 ms, 1.5 x 143 ms) = 215 ms.
 static constexpr double kBatchHoldDelayMs = 215.0; // ms after first arrival; the deadline is also capped at startMs + 2000 ms
 static std::vector<EditBatchRec> gEditBatches;
@@ -167,7 +168,7 @@ static void NoteEditBatchDrained(const ChunkMeshData& r) {
     if (usable) {
         if (!m.arrived && b->firstArrivalMs < 0) b->firstArrivalMs = World_ArrivalNowMs();
         m.arrived = true;
-        if (EditFastEnabled() && !b->reported) {
+        if (EditFastMeasured() && !b->reported) {
             bool all = true; for (const auto& mm : b->members) if (!mm.second.arrived) all = false;
             if (all) { b->reported = true; printf("edit-arrival: nodes=%zu ms=%.1f\n", b->members.size(), World_ArrivalNowMs() - b->startMs); }
         }
@@ -1276,12 +1277,22 @@ static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
 // (#6170 step 1) One edit call's touched nodes, before they are requested (record only).
 static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, EditCause cause) {
     // A player edit ends the batches of earlier frames that it touches.
-    if (cause == EditCause::Player)
+    if (cause == EditCause::Player) {
+        if (EditFastMeasured()) // unfinished batches dropped by this edit: report each once, with what had arrived
+            for (const EditBatchRec& b : gEditBatches) {
+                if (b.body != body || b.frame >= gEditFrame || b.reported) continue;
+                for (const NodeKey& k : touched) if (b.members.count(k)) {
+                    size_t arrived = 0; for (const auto& m : b.members) if (m.second.arrived) ++arrived;
+                    printf("edit-arrival: nodes=%zu dropped arrived=%zu ms=%.1f\n", b.members.size(), arrived, World_ArrivalNowMs() - b.startMs);
+                    break;
+                }
+            }
         EraseEditBatchesIf( [&](const EditBatchRec& b) {
             if (b.body != body || b.frame >= gEditFrame) return false;
             for (const NodeKey& k : touched) if (b.members.count(k)) return true;
             return false;
         });
+    }
     // Held nodes of earlier frames stay where they are. This frame's batches that the call touches become one,
     // with the call's unheld nodes; without such a batch the unheld nodes form their own, if two or more.
     std::vector<NodeKey> unheld;
@@ -1306,6 +1317,12 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
     for (auto& b : gEditBatches)
         if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) joined.members.merge(b.members);
     for (const NodeKey& k : unheld) joined.members[k] = {};
+    if (EditFastMeasured()) // non-survivor batches lose their remaining members to the joined batch: report each once
+        for (const EditBatchRec& b : gEditBatches) {
+            if (std::find(sameFrame.begin(), sameFrame.end(), b.id) == sameFrame.end() || b.id == sameFrame[0] || b.reported) continue;
+            size_t arrived = 0; for (const auto& m : b.members) if (m.second.arrived) ++arrived;
+            printf("edit-arrival: nodes=%zu dropped arrived=%zu ms=%.1f\n", b.members.size(), arrived, World_ArrivalNowMs() - b.startMs);
+        }
     EraseEditBatchesIf( [&](const EditBatchRec& b) { return std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end(); });
     gEditBatches.push_back(std::move(joined));
     DropResolvedEditBatches();

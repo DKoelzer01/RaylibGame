@@ -74,6 +74,7 @@ namespace {
         double t0 = 0.0;
         GLuint query[2] = { 0, 0 };         // (#1924) GPU timestamps before the uploads and after the readback copy
         bool timed = false;
+        bool editBatch = false; // (#6170 edit-fast) this slot holds an edit batch: at most one in flight at a time
         std::vector<BlockGpu> pBlocks;      // (#4899) Dispatch's packing scratch: cleared and refilled per batch, capacity kept
         std::vector<float> pGrid, pIsl, pCav;
     };
@@ -369,6 +370,7 @@ void TerrainGpu_Pump() {
         if (w < 0) { FinishOnCpu(sl); continue; } // (#3040) failed wait: recover, never wedge the slot
         glDeleteSync(sl.fence);
         sl.fence = nullptr;
+        sl.editBatch = false;
         if (sl.timed && !sl.jobs.empty()) { // (#1924) the batch's GPU time (complete: its fence has signalled)
             GLint ready = 0;
             glGetQueryObjectiv(sl.query[1], GL_QUERY_RESULT_AVAILABLE, &ready);
@@ -477,9 +479,10 @@ void TerrainGpu_Pump() {
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
         bool editBatch = false;
-        { // (#6170 edit-fast) peek: an edit at the front earns the full-size batch below
+        { // (#6170 edit-fast) peek: an edit at the front earns the full-size batch below, but only if no slot already holds one
             std::lock_guard<std::mutex> lock(S.m);
             editBatch = editFast && !S.queue.empty() && S.queue.begin()->first.first < 0.0f;
+            for (const Slot& other : S.slots) if (other.editBatch) editBatch = false;
         }
         if (!editBatch && launched >= gLaunchLimit) break;          // (#1122) the frame's share
         // (#1924) The blocks that fit the frame's GPU budget at the measured cost: at least one a frame (streaming never
@@ -497,8 +500,8 @@ void TerrainGpu_Pump() {
             TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead, editBatch);
         }
         if (sl.jobs.empty()) break;
-        ++launched;
-        budgetLeft -= (double)sl.jobs.size() * S.msPerBlock;
+        if (editBatch) sl.editBatch = true; // an edit batch is free: it does not consume the ordinary blocks' share
+        else { ++launched; budgetLeft -= (double)sl.jobs.size() * S.msPerBlock; }
         if (S.disabled) {
             // Turned off after a mismatch: whatever was still queued is sampled on the CPU (once; new builds
             // no longer come here, TerrainGpu_Available is false).
