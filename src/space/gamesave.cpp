@@ -151,7 +151,10 @@ void WritePlayerLines(FILE* f, RecordTarget t) {
         if (!s.empty()) fprintf(f, "slot %d %s %lld\n", i, s.id.c_str(), (long long)s.centi);
         if (!s.empty() && s.heat > 0.0f) fprintf(f, "slot_heat %d %.3f\n", i, s.heat); // still hot (#580)
         if (!s.empty() && s.freshLeft != -1) fprintf(f, "slot_fresh %d %lld\n", i, (long long)s.freshLeft); // (#3802)
-        if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) fprintf(f, "slot_data %d %s\n", i, s.data.c_str()); // (#1446) its own record
+        if (!s.empty() && s.hasData() && ItemData::Valid(s.data)) { // (#1446) its own record
+            const std::string saved = ItemData::Set(ItemData::Set(s.data, "t", ""), "p", ""); // (#3695) the wait is never saved
+            if (!saved.empty()) fprintf(f, "slot_data %d %s\n", i, saved.c_str());
+        }
     }
     fputs(MicroLedger_SaveText(t.inv.microCredit).c_str(), f);
     for (const auto& [item, n] : std::map<std::string, int>(t.inv.pickup.keepUpTo.begin(), t.inv.pickup.keepUpTo.end())) // (#5637) both kinds of record
@@ -971,6 +974,33 @@ TEST_F(SaveTest, PlayerRecordKeepsItemData) {
     EXPECT_EQ(inv2.count("iron_ingot"), 3) << "the plain ingots apart from it";
     EXPECT_EQ(inv2.countInstances("iron_ingot"), 1);
     EXPECT_EQ(m2.kept.find("slot_data"), std::string::npos) << "read, not kept as text: " << m2.kept;
+}
+
+// (#3695) The wait stamp (t/p) is never written: a stamped plain focus loads plain, and a real book record on a stamped copy survives.
+TEST_F(SaveTest, StampedWaitIsNotSavedAndLoadsPlain) {
+    ASSERT_TRUE(itemDB.loadExtra("resources/data/magic_items.txt")); // the fixture loads items.txt only; the reader drops unknown slot lines
+    const uint32_t book = FocusBooks_New();
+    ASSERT_NE(book, 0u);
+    const std::string record = Focus_Record(book);
+    Player p; p.forward = { 0, 0, 1 };
+    Inventory inv; SurvivalState sv;
+    ASSERT_GE(inv.addInstance("wand", ""), 0); // a plain single unit; its return is only a fit check, so find the real cell
+    const int a = inv.findInstance("wand", "");
+    ASSERT_GE(a, 0);
+    ASSERT_TRUE(inv.stampInstanceData(a, "t=999;p=7"));
+    const int b = inv.addInstance("wand", "t=999;p=7;" + record);
+    ASSERT_GE(b, 0);
+    PlayerRecordMeta meta; meta.uuid = PlayerId_FromName("waiting"); meta.name = "waiting";
+    const std::string path = PlayerRecord_Path(meta.uuid);
+    ASSERT_TRUE(PlayerRecord_Write(path, p, inv, sv, meta, 0.0));
+    const std::string text = Slurp(path);
+    EXPECT_EQ(text.find("t=999"), std::string::npos) << text;
+    EXPECT_EQ(text.find("p=7"), std::string::npos) << text;
+    EXPECT_NE(text.find("slot_data " + std::to_string(b) + " " + record), std::string::npos) << text;
+    Player p2; Inventory inv2; SurvivalState sv2; PlayerRecordMeta m2;
+    ASSERT_TRUE(PlayerRecord_Read(path, p2, inv2, sv2, m2));
+    EXPECT_FALSE(inv2.grid()[a].hasData()) << "loads as a fresh plain wand";
+    EXPECT_EQ(inv2.grid()[b].data, record);
 }
 
 // (#3345) A remote player's worn armour in their record: written from their SurvivalState, read back into it, never kept as text too.
