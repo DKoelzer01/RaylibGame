@@ -385,7 +385,10 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     const int half = js ? std::clamp((int)js->threadCount() / 2, 1, 8) : 1;
     const int threads = std::min({ js && cfg.sampleThreads > 0 ? cfg.sampleThreads : half, (int)sampled.size() });
     std::atomic<int> next{ 0 }, ran{ 0 };
+    std::atomic<int64_t> sampleAllUs{ 0 }; // diag only
     auto pull = [&](int) {
+        const double c0 = CpuMs();
+        struct Add { std::atomic<int64_t>& to; double c0; ~Add() { to += (int64_t)((CpuMs() - c0) * 1000); } } add{ sampleAllUs, c0 };
         bool first = true;
         for (int k; (k = next.fetch_add(1)) < (int)sampled.size(); first = false) {
             if (first) ++ran;
@@ -401,6 +404,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     else pull(0);
     tSampleCpu = CpuMs() - sampleCpu0;
     tSampleMs = MsSince(sample0);
+    printf("PROBE sample %s (%d,%d): all threads cpu %.0f ms, wall %.0f ms\n", js ? "par" : "ser", ox, oy, sampleAllUs.load() * 1e-3, tSampleMs);
     printf("s0: window (%d, %d): ground sampled in %.0f ms on %d of %d threads (%d chunks)\n", ox, oy, MsSince(start), ran.load(), threads,
            (int)sampled.size());
     for (const auto& [cx, cy, ch, more] : sampled) {
