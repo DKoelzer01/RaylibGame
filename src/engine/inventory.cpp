@@ -687,8 +687,15 @@ int Inventory::takeHeadParts(const std::string& id, int n) {
     return sum / n;
 }
 
+static int PackTierOf(const std::string& id) { // (#5638) 0..3 for a pack id, -1 for anything else
+    for (int t = 0; t < kPackTiers; ++t) if (id == Pack_ItemId(t)) return t;
+    return -1;
+}
+
 bool Inventory::canCraft(const Recipe& r) const {
     const bool composed = Composed_Is(r.output);
+    const int packTier = PackTierOf(r.output);
+    if (packTier >= 0 && !packs) return false; // a pack needs the host table; never a bare stack
     for (auto& in : r.inputs) {
         const bool head = composed && Composed_IsHeadPartOf(r.output, in.first); // (#1613) a forged head counts too
         if ((head ? held(in.first) : count(in.first)) < in.second) return false;
@@ -702,6 +709,10 @@ bool Inventory::canCraft(const Recipe& r) const {
     }
     if (composed) { // (#1449) one empty cell a copy
         int empty = 0; for (int k = 0; k < kGrid; ++k) empty += after.slots[k].empty() ? 1 : 0;
+        return empty >= std::max(1, r.outputCount);
+    }
+    if (packTier >= 0) { // (#5638) one free cell a pack, as Pack_Make's addInstance needs
+        int empty = 0; for (int k = 0; k < kSlots; ++k) empty += after.slots[k].empty() ? 1 : 0;
         return empty >= std::max(1, r.outputCount);
     }
     return after.room(r.output) >= (int64_t)r.outputCount * 100;
@@ -720,6 +731,12 @@ bool Inventory::craft(const Recipe& r) {
         for (auto& in : r.inputs) parts.push_back(in.first);
         const std::string data = Composed_FromParts(r.output, parts, std::max(quality, kComposedQualityMin));
         if (!data.empty()) { for (int k = 0; k < std::max(1, r.outputCount); ++k) addInstance(r.output, data); return true; }
+    }
+    const int packTier = PackTierOf(r.output);
+    if (packTier >= 0) { // (#5638) a real pack per unit, on this inventory's own table
+        if (!packs) return false;
+        for (int k = 0; k < std::max(1, r.outputCount); ++k) if (!Pack_Make(*this, *packs, packTier)) return false;
+        return true;
     }
     addAmount(r.output, r.outputCount);
     return true;
@@ -1196,6 +1213,42 @@ TEST_F(InventoryTest, CraftNeedsRoomForTheOutput) {
     EXPECT_FALSE(full.canCraft(*planks));
     EXPECT_FALSE(full.craft(*planks));
     EXPECT_EQ(full.count("oak_log"), planks->inputs[0].second * 2);
+}
+
+TEST_F(InventoryTest, CraftingAPouchMakesAPackRecord) { // (#5638) inputs may come from an open pack
+    PackTable table;
+    Inventory inv; inv.packs = &table;
+    const uint32_t holder = table.create(0); // an open pouch holding the input
+    inv.grid()[Inventory::kGrid] = InvSlot{ "pouch", 100 };
+    inv.grid()[Inventory::kGrid].data = ItemData::SetInt("", "pk", (int)holder);
+    table.packs[holder].cells[0] = { "cloth", 200, -1 };
+    const Recipe r{ "pouch", 1, { { "cloth", 2 } } };
+    ASSERT_TRUE(inv.canCraft(r));
+    ASSERT_TRUE(inv.craft(r));
+    EXPECT_EQ(table.packs[holder].cells[0].centi, 0);
+    int made = 0; uint32_t n = 0;
+    for (const InvSlot& s : inv.grid()) if (s.id == "pouch" && Pack_Number(s.data) != 0 && Pack_Number(s.data) != holder) { ++made; n = Pack_Number(s.data); }
+    EXPECT_EQ(made, 1);
+    ASSERT_NE(n, 0u); EXPECT_NE(n, holder);
+    EXPECT_EQ(table.packs.size(), 2u);
+    EXPECT_EQ(table.packs[n].tier, 0);
+}
+
+TEST_F(InventoryTest, CraftingAPackWithoutATableOrFreeCellMakesNothing) { // (#5638)
+    const Recipe r{ "backpack_2", 1, { { "cloth", 1 } } };
+    Inventory bare; bare.add("cloth", 1); // packs == nullptr
+    EXPECT_FALSE(bare.canCraft(r));
+    EXPECT_FALSE(bare.craft(r));
+    EXPECT_EQ(bare.count("cloth"), 1);
+    EXPECT_EQ(bare.countInstances("backpack_2"), 0);
+    PackTable table;
+    Inventory full; full.packs = &table;
+    for (int i = 0; i < Inventory::kSlots; ++i) full.grid()[i] = InvSlot{ "dirt", 100 };
+    full.grid()[0] = InvSlot{ "cloth", 200 }; // taking 1 leaves the cell taken: no free cell
+    EXPECT_FALSE(full.canCraft(r));
+    EXPECT_FALSE(full.craft(r));
+    EXPECT_EQ(full.grid()[0].centi, 200);
+    EXPECT_EQ(table.packs.size(), 0u) << "no orphan entry";
 }
 
 TEST_F(InventoryTest, SavedCellsMoveUpFromNineWideSaves) {
