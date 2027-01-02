@@ -953,8 +953,13 @@ bool Combat_LoadLine(const char* tok, FILE* f) {
         if (const char* now = RetiredItem(id); *now) snprintf(id, sizeof id, "%s", now); // #1090
         if (!itemDB.find(id) || c <= 0) continue;
         if ((int)i == savedOff) g.offHand = (int)g.items.size();
-        { InvSlot s{ id, std::min<int64_t>(c, Inventory::kMaxSavedCenti) }; s.data = data; // (#3552)
-          for (const auto& [at, ticks] : fresh) if (at == i) s.freshLeft = ticks; g.items.push_back(s); }
+        {
+            InvSlot s{ id, std::min<int64_t>(c, Inventory::kMaxSavedCenti) }; s.data = data; // (#3552)
+            for (const auto& [at, ticks] : fresh) {
+                if (at == i) s.freshLeft = ticks;
+            }
+            g.items.push_back(s);
+        }
     }
     if (!dropped) { // a pile has no name
         char name[64] = {};
@@ -2209,6 +2214,24 @@ TEST(Combat, DeathTenthTotalClosedPouch) {
     Player p; EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
     EXPECT_EQ(inv.grid()[0].centi, 3600);
     EXPECT_EQ(table.packs[n2].cells[0].centi, 4500);
+    worldDifficulty = saved;
+}
+
+TEST(Combat, DeathTenthTotalTakesFromClosedPouch) {
+    UnitTest::EnsureItemDB(); const int saved = worldDifficulty; worldDifficulty = 1;
+    PackTable table; Inventory inv; inv.packs = &table;
+    const uint32_t n0 = table.create(0), n1 = table.create(0), n2 = table.create(0);
+    inv.grid()[0] = InvSlot{ "stone", 100 };
+    for (int k = 0; k < 3; ++k) {
+        InvSlot& pouch = inv.grid()[Inventory::kGrid + k]; pouch = InvSlot{ "stone", 100 };
+        pouch.data = ItemData::SetInt("", "pk", (int)(k == 0 ? n0 : k == 1 ? n1 : n2));
+    }
+    table.packs[n0].cells[0] = { "stone", 200, -1 };
+    table.packs[n2].cells[0] = { "stone", 8700, -1 };
+    Player p; EXPECT_FALSE(Combat_OnDeathFor(inv, nullptr, p, "", DeathDrops::Difficulty, false));
+    EXPECT_TRUE(inv.grid()[0].empty());
+    EXPECT_TRUE(table.packs[n0].cells[0].id.empty()); EXPECT_EQ(table.packs[n0].cells[0].centi, 0);
+    EXPECT_EQ(table.packs[n2].cells[0].centi, 8100);
     worldDifficulty = saved;
 }
 
