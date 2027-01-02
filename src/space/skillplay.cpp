@@ -44,9 +44,8 @@ namespace {
         if (k <= 0) return;
         levelUps += k;
         for (const std::string& id : up) {
-            const SkillDef* d = Skills_Find(id);
             const int lv = Skills_Level(s, id);
-            GameUI_Toast(TextFormat("%s %d: a point to spend (Skills)", d ? d->name.c_str() : id.c_str(), lv));
+            GameUI_Toast(Skills_LevelUpText(id, lv).c_str());
         }
     }
     float OnStat(const char* stat) { return (float)Skills_Stat(LocalSession().skills, stat); }

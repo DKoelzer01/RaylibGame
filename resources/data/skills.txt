@@ -25,6 +25,7 @@ skill athletics "Athletics"
 skill survival "Survival"
 skill smithing "Smithing"
 skill husbandry "Husbandry"
+skill engineering "Engineering"
 # Saves from before the merge (#167) load their Mining and Digging XP into Excavation, summed; perk ids did not change
 # so learnt perks carry over.
 legacy_skill mining excavation
@@ -43,6 +44,7 @@ xp farming till 2
 xp farming plant 2
 xp farming harvest 4
 xp building part_kept 3
+xp engineering machine_place 5
 xp athletics walk_10m 1
 xp athletics soft_landing 5
 xp survival night 40

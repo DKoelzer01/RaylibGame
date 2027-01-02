@@ -427,6 +427,7 @@ struct Machine {
     int energy = 0;                         // battery charge / generator fuel ticks left / a ruin cache's lock charge (EU)
     int fuelEU = 0;                         // generator: EU per tick of the current fuel
     int lockEU = 0, lockCap = 0, lockVolts = 0; // (#2072) a sealed ruin cache's power opener: EU to open, EU a tick at most, min volts
+    std::string placer; // (#3361) uuid of the player who placed it (saved); empty: an old save or scripted placement
     int tier = 0;                           // (#1427 L7a) its voltage tier (machine_tiers.txt: 0 LV, 1 MV ...; -1 under LV), from its part
     int variant = -1;                       // item id: a miner only makes the ore of the deposit under it
     int alt = -1;                           // (#2072) the alternate recipe chosen for it (altIds index), tried before the base ones
@@ -812,6 +813,7 @@ struct LayoutMsg {
     // whose recipes it runs, its parallel, its voltage tier, its hatches' parts
     std::vector<uint8_t> machineHatch;
     std::vector<uint8_t> machineStep;                     // (#5043) per machine (may be shorter: 0): an anvil's placed step (0 bronze, 1 steel, 2 tungsten steel)
+    std::vector<std::string> machinePlacer; // (#3361) per machine: placing player's uuid
     struct Structure { int controller = -1; PartType machine = PartType::Count; int parallel = 1, tier = -1; std::vector<int> hatches; };
     std::vector<Structure> structures;
     std::vector<Int3> pipes;    // (#5966) the plot's pipe cells
@@ -1999,7 +2001,9 @@ void ApplyLayout(const LayoutMsg& L) {
         const PartType type = L.machines[i].second;
         Machine m;
         auto it = ps->byPart.find(part);
-        if (it != ps->byPart.end() && ps->machines[it->second].type == type) m = ps->machines[it->second];
+        const bool preserved = it != ps->byPart.end() && ps->machines[it->second].type == type;
+        if (preserved) m = ps->machines[it->second];
+        if (!preserved && i < L.machinePlacer.size() && !L.machinePlacer[i].empty()) m.placer = L.machinePlacer[i]; // (#3361) a preserved machine keeps its placer
         m.part = part; m.type = type; m.cells = L.machineCells[i];
         m.husk = false; // (#3839)
         m.dirty = true; m.asleep = false; // (#1214) a new layout: everything looks again
@@ -2049,6 +2053,7 @@ void ApplyLayout(const LayoutMsg& L) {
                 if (tag == "f" && k + 1 < s.size()) { m.fuel.item = tables.item(s[k]); m.fuel.count = atoi(s[k + 1].c_str()); k += 2; }
                 else if (tag == "w") m.water = num();
                 else if (tag == "ph") m.pumpHeld = (int)std::clamp<int64_t>(num(), 0, kPumpUnitHeld - 1); // (#6371)
+                else if (tag == "placer" && k < s.size()) m.placer = s[k++]; // (#3361) the placing player's uuid
                 else if (tag == "h") m.heat = num();
                 else if (tag == "st") m.status = (MachineStatus)std::clamp(num(), 0, (int)MachineStatus::TooClose); // a saved status, as hashed
                 else if (tag == "fire") m.fire = (uint8_t)std::clamp(num(), 0, 2); // (#1103)
@@ -4893,6 +4898,7 @@ void Factory::Sync(Scene& world) {
                         L.machineTier.push_back(hv != Multiblock_All().volts.end() ? MachineTiers_ByName(hv->second) : 0);
                         L.machineHatch.resize(L.machines.size() - 1, kHatchNone);
                         L.machineHatch.push_back(part.type == PartType::MbHatch ? HatchOf(Multiblock_HatchKind(part.material)) : kHatchNone);
+                        L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                         continue;
                     }
                     if (IsMachine(part.type)) {
@@ -4929,6 +4935,7 @@ void Factory::Sync(Scene& world) {
                         L.machineVariant.push_back(variant);
                         L.machineTier.push_back(MachineTiers_PartTier(part.type, part.material, Def(part.type).volts)); // (#1427 L7a) its variant
                         if (part.type == PartType::Anvil) { L.machineStep.resize(L.machines.size() - 1, 0); L.machineStep.push_back(part.material); } // (#5043)
+                        L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                     } else if (part.type == PartType::RuinCache && !CacheOpened(part)) { // (#2072) a sealed cache with a power lock
                         const CacheOpener* o = CacheOpenerOf(part);
                         if (o && o->kind == OpenerKind::Power) {
@@ -4939,6 +4946,7 @@ void Factory::Sync(Scene& world) {
                             L.machineCells.push_back(std::move(cells));
                             L.machineVariant.push_back(o->id);
                             L.machineTier.push_back(MachineTiers_PartTier(part.type, 0, Def(part.type).volts)); // (sync) machineTier is per machine
+                            L.machinePlacer.push_back(pl->placers.count(i) ? pl->placers.at(i) : std::string()); // (#3361)
                         }
                     } else if (part.type == PartType::Conveyor) L.conveyors.push_back(part.origin);
                     else if (part.type == PartType::Cable) L.cables.push_back(part.origin);
@@ -5637,6 +5645,7 @@ struct SavedMachine {
     uint32_t disRng = 0;
     int gradeCarry = 0, pumpHeld = 0;
     int fuelItem = -1, fuelCount = 0, pick = -1;
+    std::string placer; // (#3361) the placing player's uuid, written only when non-empty
     const std::string* alt = nullptr;
     const std::string* rn = nullptr; // the recipe's first output name
     bool summary = false;
@@ -5660,7 +5669,7 @@ static void SnapshotMachine(uint32_t plot, const Machine& m, bool summary, std::
     SavedMachine& s = machines.emplace_back();
     s.plot = plot; s.part = m.part; s.recipe = m.recipe; s.progress = m.progress; s.energy = m.energy; s.fuelEU = m.fuelEU;
     s.water = m.water; s.heat = m.heat; s.fire = m.fire; s.mode = m.mode; s.disSlot = m.disSlot; s.disRng = m.disRng;
-    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld; s.status = (int)m.status;
+    s.gradeCarry = m.gradeCarry; s.pumpHeld = m.pumpHeld; s.placer = m.placer; s.status = (int)m.status;
     s.fuelItem = m.fuel.item; s.fuelCount = m.fuel.count; s.pick = m.pick;
     if (m.alt >= 0 && m.alt < (int)altIds.size()) s.alt = &altIds[m.alt];
     s.rn = RecipeOutName(m.recipe);
@@ -5690,6 +5699,7 @@ static void WriteSavedMachine(FILE* f, const SavedMachine& m, const std::vector<
     if (m.fuelCount > 0) fprintf(f, " f %s %d", tables.name(m.fuelItem).c_str(), m.fuelCount);
     if (m.water > 0) fprintf(f, " w %d", m.water);
     if (m.pumpHeld > 0) fprintf(f, " ph %d", m.pumpHeld); // (#6371)
+    if (!m.placer.empty()) fprintf(f, " placer %s", m.placer.c_str()); // (#3361)
     if (m.heat > 0) fprintf(f, " h %d", m.heat);
     if (m.status != 0) fprintf(f, " st %d", m.status); // a non-idle status, so a reloaded hash matches
     if (m.fire != kFireAuto) fprintf(f, " fire %d", m.fire);
@@ -8404,6 +8414,63 @@ TEST(Factory, AnAlternateRecipeRunsOnlyWhereChosenAndIsSaved) {
     // Back to the base recipes.
     EXPECT_TRUE(Factory::SetAlt(9, 3, 1, ""));
     EXPECT_EQ(ps->machines[ps->byPart.at(1)].alt, -1);
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, MachinePlacerRoundTrip) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    const LayoutMsg layout = OracleLayout(3, { { PartType::CokeOven, 0, 0 }, { PartType::Chest, 3, 0 } }, {}, {});
+    ApplyLayout(layout);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    ps->machines[ps->byPart.at(0)].placer = "placer-uuid-1";
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_placer_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    int withPlacer = 0;
+    for (const std::string& l : lines) withPlacer += l.find(" placer placer-uuid-1") != std::string::npos;
+    EXPECT_EQ(withPlacer, 1);
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "placer-uuid-1");
+    EXPECT_EQ(ps->machines[ps->byPart.at(1)].placer, "");
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, MachinePlacerFromLayout) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    LayoutMsg L = OracleLayout(3, { { PartType::CokeOven, 0, 0 } }, {}, {});
+    L.machinePlacer = { "layout-uuid-1" };
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "layout-uuid-1");
+    L.machinePlacer = { "" };
+    ApplyLayout(L);
+    ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "layout-uuid-1");
+    plots.clear(); plotIndexDirty = true;
+}
+
+TEST(Factory, MachinePlacerOldSaveLineLoadsEmpty) {
+    LoadRecipes();
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); refunds.clear();
+    Factory::LoadSaved(9, { "m 3 0 -1 0 0 0 0 0" });
+    ApplyLayout(OracleLayout(3, { { PartType::CokeOven, 0, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 3);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].placer, "");
     plots.clear(); plotIndexDirty = true;
 }
 
