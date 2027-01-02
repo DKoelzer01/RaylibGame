@@ -1139,6 +1139,7 @@ int main(int argc, char** argv)
     double moonStart = -1.0; int moonPhase = 0; DVec3 moonLocal0{}, moonTakeoff{}; bool moonAirborne = false; float moonMaxUp = 0.0f; double moonMaxRise = 0.0, moonMinRise = 0.0; int moonStrokes = 0;
     double airStart = -1.0; int airPhase = 0; float airDist = 0.0f, airTime = 0.0f, airFuel0 = 0.0f, airPower0 = 0.0f, airPowerAir = 0.0f;
     double airTakeoffR = 0.0, airMaxR = 0.0, airLandR = 0.0; float airTakeoffG = 0.0f, airLandG = 0.0f; // --test-airjump heights from the planet's centre (#6888)
+    double airNext = 0.0, airPrevT = 0.0, airPrevR = 0.0; Vector3 airFrom = { 0, 0, 0 }; // --test-airjump trace (#6977)
     Vector3 airPrevLocal{}; bool airOk = false;
     bool crackCheck = false;       // --crack-check: no skybox, magenta clear; reports the share of magenta pixels
     bool occlusionEstimate = false; // --occlusion-estimate (#134): how much drawn terrain is hidden behind terrain
@@ -10633,6 +10634,18 @@ int main(int argc, char** argv)
                         player.autoWalk = false;
                         benchAirJump = false;
                     } else if (airPhase == 2) {
+                        if (airNext == 0.0) { airPrevT = 0.0; airPrevR = airTakeoffR; airFrom = airPrevLocal; player.lastContactDot = -2.0f; }
+                        if (t >= airNext || t > 8.0 || (player.grounded && airTime > 0.2f)) {
+                            const double r = local.length();
+                            const Vector3 q = local.toFloat(), n = Vector3Normalize(q), w = Vector3Subtract(q, airFrom), f = p->dirToLocal(player.forward);
+                            float below = 0.0f;
+                            while (below < 200.0f && p->densityAt(Vector3Subtract(q, Vector3Scale(n, below))) < ISO_LEVEL) below += 0.1f;
+                            printf("bench: air trace: t %.2f h %.2f vup %.2f grounded %d hover %d water %d contact %.2f below %.1f level %.1f at (%.1f %.1f %.1f) walked (%.1f %.1f %.1f) fwd (%.2f %.2f %.2f)\n",
+                                   t, r - airTakeoffR, t > airPrevT ? (r - airPrevR) / (t - airPrevT) : 0.0, (int)player.grounded, (int)player.hovering, (int)player.inWater,
+                                   player.lastContactDot, below, Vector3Length(Vector3Subtract(w, Vector3Scale(n, Vector3DotProduct(w, n)))),
+                                   q.x, q.y, q.z, w.x, w.y, w.z, f.x, f.y, f.z);
+                            airPrevT = t; airPrevR = r; airNext += 0.25; player.lastContactDot = -2.0f;
+                        }
                         if (t > 8.0) {
                             printf("bench: air jump: no landing within 8 s (airTime %.2f, dist %.1f, grounded %d) -> FAIL\n", airTime, airDist, (int)player.grounded);
                             player.autoWalk = false; player.autoJump = false;
