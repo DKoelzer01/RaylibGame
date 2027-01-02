@@ -2892,11 +2892,11 @@ static void DrawTeamStrip() {
     DrawRectangleRounded({ (float)(x - 6 * s), (float)(y - 6 * s), (float)(w + 12 * s), (float)(n * row + 8 * s) }, 0.12f, 6, Fade(BLACK, 0.42f));
     for (const auto& m : c->team.members) {
         if (m.you) continue;
-        DrawText(m.name.c_str(), x, y, fs, m.online ? RAYWHITE : Fade(RAYWHITE, 0.45f));
+        PlayerText::Draw(m.name.c_str(), x, y, fs, m.online ? RAYWHITE : Fade(RAYWHITE, 0.45f), &PlayerTextPrimary(), PlayerText::Fallback());
         if (m.online) {
             DrawRectangle(x, y + fs + (int)(2 * s), w, h, Fade(BLACK, 0.55f));
             DrawRectangle(x, y + fs + (int)(2 * s), (int)(w * std::clamp(m.health / 100.0f, 0.0f, 1.0f)), h, Color{ 230, 70, 70, 255 });
-        } else DrawText("offline", x + MeasureText(m.name.c_str(), fs) + (int)(8 * s), y, fs, Fade(RAYWHITE, 0.4f));
+        } else DrawText("offline", x + PlayerText::Measure(m.name.c_str(), fs, &PlayerTextPrimary(), PlayerText::Fallback()) + (int)(8 * s), y, fs, Fade(RAYWHITE, 0.4f));
         y += row;
     }
 }
