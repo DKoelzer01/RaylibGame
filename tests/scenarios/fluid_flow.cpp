@@ -7,6 +7,7 @@
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 namespace {
@@ -16,8 +17,35 @@ struct State {
     double reachT = -1.0, caveT = -1.0, sleepT = -1.0;
     std::vector<float> steps, rest; std::vector<double> stepT; long long lastStep = -1; // rest: the step less its classification (#3511)
     int classified = 0; double classifyMs = 0.0;
+    double lastDiag = -100.0;
 } S;
+
+void FlowDiag(ScenarioCtx& c) {
+    const PlanetField* pf = c.field; if (!c.body || !pf) return;
+    auto at = [&](Vector3 d, float h) { return Vector3Scale(d, pf->radius + h); };
+    auto pt = [&](float sh, float side) {
+        return at(Vector3Normalize(Vector3Add(S.dir, Vector3Add(Vector3Scale(S.out, sh / pf->radius), Vector3Scale(Vector3CrossProduct(S.dir, S.out), side / pf->radius)))), S.level - 0.6f);
+    };
+    printf("FLOWDIAG t=%.2f T=%.2f wall=%.2f clock=%.2f frame=%ld level=%.2f shore=%.2f\n", c.t, c.T, c.wall, c.clock, c.frame, S.level, S.shore);
+    for (const auto& [name, p] : { std::pair<const char*, Vector3>{"end", S.end}, {"cave", S.cave} }) {
+        const Vector3 q = Fluid::FlowAt(*c.body, p, 2.0f);
+        printf("FLOWDIAG %s wet=%d surf=%.3f water=%.3f flow=%.3f %.3f %.3f\n", name, (int)Fluid::Wet(*c.body, p), Fluid::SurfaceAbove(*c.body, p, 16.0f), Fluid::WaterAt(*c.body, p, 1.5f), q.x, q.y, q.z);
+    }
+    for (float sh = S.shore - 2.0f; sh <= S.shore + 14.001f; sh += 2.0f) {
+        const Vector3 p = pt(sh, 0.0f); const Vector3 q = Fluid::FlowAt(*c.body, p, 2.0f);
+        printf("FLOWDIAG station sh=%.1f wet=%d surf=%.3f water=%.3f flow=%.3f %.3f %.3f\n", sh, (int)Fluid::Wet(*c.body, p), Fluid::SurfaceAbove(*c.body, p, 16.0f), Fluid::WaterAt(*c.body, p, 1.5f), q.x, q.y, q.z);
+        for (const float side : { -1.0f, 1.0f }) { const Vector3 s = pt(sh, side);
+            printf("FLOWDIAG side sh=%.1f side=%.1f wet=%d surf=%.3f water=%.3f\n", sh, side, (int)Fluid::Wet(*c.body, s), Fluid::SurfaceAbove(*c.body, s, 16.0f), Fluid::WaterAt(*c.body, s, 1.5f)); }
+    }
+    { const Vector3 q = Fluid::FlowAt(*c.body, pt(S.shore - 2.0f, 0.0f), 2.0f);
+      printf("FLOWDIAG mouth flow=%.3f %.3f %.3f released=%d sources=%d\n", q.x, q.y, q.z, Fluid::ReleasedReaches(), Fluid::SourceCount()); }
+    { const Fluid::Stats fs = Fluid::GetStats();
+      printf("FLOWDIAG stats sites=%d bricks=%d active=%d settled=%d wetCells=%.1f volume=%.3f stepMs=%.3f maxStepMs=%.3f steps=%lld ticks=%lld steady=%d\n", fs.sites, fs.bricks, fs.activeBricks, fs.settled, fs.wetCells, fs.volume, fs.stepMs, fs.maxStepMs, fs.steps, fs.ticks, fs.steadyBricks); }
+    { const Fluid::Ledger lg = Fluid::GetLedger();
+      printf("FLOWDIAG ledger poured=%.3f taken=%.3f takenFree=%.3f spring=%.3f dried=%.3f displaced=%.3f\n", lg.poured, lg.taken, lg.takenFree, lg.spring, lg.dried, lg.displaced); }
+    printf("FLOWDIAG awake: %s\n", Fluid::DebugAwake().c_str()); fflush(stdout);
 }
+} // namespace
 
 SCENARIO("fluid/flow") {
     s.tags = { "fluid", "water", "planet" };
@@ -75,12 +103,14 @@ SCENARIO("fluid/flow") {
         ApplyTerrainEdits(*c.body, cut.data(), cut.size(), EditCause::Test);
         S.end = at(Vector3Normalize(Vector3Add(S.dir, Vector3Scale(S.out, (S.shore + 10.0f) / pf->radius))), S.level - 0.6f);
         S.cave = at(endDir, S.level - kCaveM);
+        FlowDiag(c);
         return true;
     });
     s.step("flow", 205.0, [](ScenarioCtx& c) {
         const Vector3 up = Vector3Normalize(S.end);
         c.camera(Vector3Add(Vector3Add(S.end, Vector3Scale(up, 9.0f)), Vector3Scale(S.out, 9.0f)), Vector3Subtract(S.end, Vector3Scale(S.out, 6.0f)), up);
         const double t = c.t;
+        if (t - S.lastDiag >= 15.0) { S.lastDiag = t; FlowDiag(c); }
         if (S.reachT < 0.0 && Fluid::Wet(*c.body, S.end)) S.reachT = t;
         if (S.caveT < 0.0 && Fluid::Wet(*c.body, S.cave)) S.caveT = t;
         const Fluid::Stats fs = Fluid::GetStats();
@@ -115,6 +145,7 @@ SCENARIO("fluid/flow") {
         // workers) is a load cost, not a running one; it is the metric above and the stalls it makes are #3511's to cut.
         (void)roll;
         c.timingLt("fluid step less classification, worst 1 s rolling mean (ms, #627)", rollRest, 30.0); // timing: judged on the quiet PC only (#1034)
+        FlowDiag(c);
         return true;
     });
 }
