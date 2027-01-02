@@ -454,6 +454,35 @@ def main():
         print('NEW seed %d #%d: rise %.2f m at %.0f %.0f, %d nodes, %.1f km2, ground %.2f: %s' % (seed, rank + 1, depth / 1000, rec['x'], rec['y'], count, rv.n[k]['area'] / 1000, rec['z'] / 1000, why))
     print('OVER seed %d: %d new rises over %.2f m, by cause %s' % (seed, len(over), MEDIAN, tally))
 
+    # (added after the run that missed, print only; the method and the pass line above are unchanged) where each crest over
+    # MEDIAN stands against its own run's pins
+    def shape(c):
+        rec = new[0][c]
+        q = rec['run']
+        path = paths[q]
+        at = min(range(len(path)), key=lambda i: math.hypot(path[i][0] - rec['x'], path[i][1] - rec['y']))
+        a, b = ground.lin(*path[0]), ground.lin(*path[-1])
+        low = min(ground.lin(*p) for p in path[:at + 1])
+        what = 'under the run start' if rec['z'] <= a else 'over the run start, under the lower pin' if rec['z'] <= b else 'over both pins'
+        return what, 'upper pin %.2f, lowest on the run before it %.2f, crest %.2f, F %.2f, lower pin %.2f, %d path nodes' % (a / 1000, low / 1000, rec['z'] / 1000, rec['F'] / 1000, b / 1000, len(path))
+    tally = {}
+    for rank, (depth, c, count) in enumerate(over):
+        what, text = shape(c)
+        tally[what] = tally.get(what, 0) + 1
+        if rank < 3:
+            print('WHY seed %d rise %.2f: %s; %s' % (seed, depth / 1000, what, text))
+            q = new[0][c]['run']
+            print('WHY   path ground: ' + ' '.join('%.0f' % (ground.lin(*p) / 1000) for p in paths[q]))
+    print('WHYSUM seed %d: crests over %.2f m: %s' % (seed, MEDIAN, tally))
+    for r, (x, y, cut, km2) in enumerate(OLD[seed]):
+        k, runs = near_runs(x, y, km2)
+        ids = at_place(new[0], runs, new[2], x, y) if runs else []
+        c = max(ids, key=lambda i: new[0][i]['exc'], default=None)
+        if c is None:
+            print('WHYOLD seed %d #%d: nearest river node %.0f m from the place' % (seed, r + 1, min(math.hypot(v['x'] - x, v['y'] - y) for v in nodes.values())))
+        elif new[0][c]['exc'] > cut * 500:
+            print('WHYOLD seed %d #%d: %s; %s' % ((seed, r + 1) + shape(c)))
+
     # banks
     chains = {}
     for q in live:
