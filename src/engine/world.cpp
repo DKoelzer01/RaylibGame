@@ -3616,7 +3616,43 @@ void World_ClearStreamingQueues() {
     TerrainGpu_SetHold(false);
 }
 
+namespace {
+struct KeepNodesStash {
+    struct Body { uint64_t netId = 0; std::unordered_map<NodeKey, std::unique_ptr<Chunk>> nodes; std::unordered_map<NodeKey, uint32_t> requestedVersion; };
+    std::vector<Body> bodies;
+    bool active = false, preSandbox = false;
+    uint64_t preGenKey = 0;
+};
+KeepNodesStash gKeepNodes;
+bool gKeepNodesArmed = false;
+bool KeepNodes_EnvOn() { const char* e = getenv("RAYLIBGAME_KEEP_NODES"); return e && e[0] == '1'; }
+bool KeepNodes_Gate(unsigned seed, unsigned lastSeed, bool bodies, bool migrated, bool runClean, bool saveClean, std::string& why) {
+    if (migrated) why = "save migration"; else if (seed != lastSeed) why = "seed mismatch"; else if (!bodies) why = "body lines differ"; else if (!runClean) why = "running world has edits"; else if (!saveClean) why = "save has edits"; else return true;
+    return false;
+}
+void KeepNodes_Stash() {
+    gKeepNodes = {}; gKeepNodes.preSandbox = gSandboxWorld; gKeepNodes.preGenKey = WorldGenParams_ForSave(WorldSavePath()).key();
+    for (Planetoid* p : Planetoid::All()) if (p->netId && p->ringRock < 0 && !p->vehicle && !p->contraption && (!p->nodes.empty() || !p->requestedVersion.empty())) {
+        KeepNodesStash::Body b; b.netId = p->netId; b.nodes = std::move(p->nodes); b.requestedVersion = std::move(p->requestedVersion); gKeepNodes.bodies.push_back(std::move(b));
+    }
+    gKeepNodes.active = true;
+}
+void KeepNodes_Restore(bool saveClean) {
+    if (!gKeepNodes.active) return;
+    gKeepNodes.active = false;
+    const char* bad = !saveClean ? "save has terrain edits" : gSandboxWorld != gKeepNodes.preSandbox ? "sandbox flag changed" : WorldGenParams_ForSave(WorldSavePath()).key() != gKeepNodes.preGenKey ? "worldgen key changed" : "";
+    if (bad) { printf("keep-nodes: refused: %s\n", bad); gKeepNodes.bodies.clear(); return; }
+    size_t kept = 0;
+    for (auto& b : gKeepNodes.bodies) if (Planetoid* p = Planetoid::findNet(b.netId)) {
+        for (auto& kv : b.nodes) { kv.second->dropStaged(); kv.second->parent = p; kv.second->inRing = kv.second->background = kv.second->fadeOut = false; kv.second->fadeT0 = -1.0; kv.second->drawIndex = -1; p->nodes[kv.first] = std::move(kv.second); ++kept; }
+        p->requestedVersion = std::move(b.requestedVersion);
+    }
+    printf("keep-nodes: kept %zu nodes\n", kept);
+}
+} // namespace
+
 void unloadWorld(Scene& world) {
+    if (gKeepNodesArmed) { gKeepNodesArmed = false; KeepNodes_Stash(); }
     FlushRequestedSave(); // (#6244) while the old world is whole
     for (auto& h : UnloadHooks()) h(); // (#902) pointers into the old world dropped before it goes
     Jobs().clearQueued();  // in-flight jobs finish; their results are dropped (planetoid ids are gone)
@@ -3643,7 +3679,7 @@ void unloadWorld(Scene& world) {
     // The GPU side of the old world (#270): the terrain arena (grown to the last world's size: hundreds of MB) and the GPU
     // density batches, abandoned, not waited for (they point at the old field; their builds' bodies are gone). Both come
     // back on the next world's first use.
-    TerrainArena_Unload();
+    if (!gKeepNodes.active) TerrainArena_Unload();
     TerrainGpu_Unload();
 }
 
@@ -4196,6 +4232,7 @@ bool LoadWorldSave(Scene& world) {
         if (!f) { gLastLoadError = "could not read the upgraded save"; return false; }
         if (fscanf(f, "RAYLIBGAME_SAVE %d", &version) != 1) { fclose(f); return false; }
     }
+    const bool saveMigrated = version < kSaveVersion;
     Save_SetLoadingVersion(version);
     Fluid::Reset(); // the save carries its own water
     s0spot::Reset(); // (#5655) not saved: the spot refills
@@ -4239,6 +4276,12 @@ bool LoadWorldSave(Scene& world) {
     if (!ok) { fclose(f); LOG_ERROR("World", "%s: could not read the header\n", SAVE_PATH); gLastLoadError = std::string(SAVE_PATH) + ": could not read the header"; return false; }
 
     worldTime = savedTime; // before regenerating: orbiting bodies are placed for this time
+    bool keepNodesArmedLocal = false, keepNodesSaveClean = true; // (#5668 diag) arm before worldGen.system is replaced
+    { bool bodies = sys.bodies.size() == worldGen.system.bodies.size();
+      for (size_t i = 0; bodies && i < sys.bodies.size(); ++i) bodies = FormatBodyDef(sys.bodies[i]) == FormatBodyDef(worldGen.system.bodies[i]);
+      bool runClean = true; for (Planetoid* p : Planetoid::All()) if (p->edits && p->edits->strokes > 0) runClean = false;
+      std::string why; if (KeepNodes_EnvOn() && KeepNodes_Gate(seed, worldGen.lastSeed, bodies, saveMigrated, runClean, true, why)) { gKeepNodesArmed = true; keepNodesArmedLocal = true; }
+      else if (KeepNodes_EnvOn()) printf("keep-nodes: refused: %s\n", why.c_str()); }
     worldGen.seed = seed;
     worldGen.system = sys;
     worldGen.systemLoaded = true;
@@ -4275,6 +4318,7 @@ bool LoadWorldSave(Scene& world) {
         const long at = ftell(f);
         if (fscanf(f, " netid %llu", &netid) != 1) { fseek(f, at, SEEK_SET); netid = 0; }
         if (fscanf(f, " rot %lf %lf %lf %15s %zu", &rot[0], &rot[1], &rot[2], kind, &editCount) != 5) break;
+        if (editCount > 0) keepNodesSaveClean = false; // (#5668 diag) save has terrain edits
         Planetoid* body = netid ? Planetoid::findNet((NetId)netid) : nullptr;
         if (!body) body = index >= 0 && index < (int)planetoids.size() ? planetoids[index] : nullptr;
         std::shared_ptr<const TerrainDeltas> deltas;
@@ -4334,9 +4378,11 @@ bool LoadWorldSave(Scene& world) {
     int ringNo = 0, rock = 0;
     size_t rockStrokes = 0;
     while (fscanf(f, " ringrock %d %d strokes %zu", &ringNo, &rock, &rockStrokes) == 3) {
+        if (rockStrokes > 0) keepNodesSaveClean = false; // (#5668 diag) save has terrain edits
         if (ringNo >= 0 && ringNo < (int)gRings.size()) gRings[ringNo]->loadRock(f, rock, rockStrokes, dir);
         else { PlotSet skip; skip.load(f); Factory::ReadSaved(f); }
     }
+    if (keepNodesArmedLocal) KeepNodes_Restore(keepNodesSaveClean);
     unsigned long long s0Serial = 0;
     if (fscanf(f, " s0serial %llu", &s0Serial) != 1) s0Serial = 0; // (#6244)
     fclose(f);
@@ -5479,6 +5525,14 @@ TEST(LoadNear, NearReadyWithinCountsOnlyBoxCentresInRadius) {
     EXPECT_EQ(ready, 0); EXPECT_EQ(total, 0);
 }
 
+TEST(KeepNodes, GateAcceptsOnlyUneditedMatchingWorld) {
+    std::string why;
+    EXPECT_TRUE(KeepNodes_Gate(7, 7, true, false, true, true, why)) << why;
+    EXPECT_FALSE(KeepNodes_Gate(7, 8, true, false, true, true, why)) << why;
+    EXPECT_FALSE(KeepNodes_Gate(7, 7, false, false, true, true, why)) << why;
+    EXPECT_FALSE(KeepNodes_Gate(7, 7, true, true, true, true, why)) << why;
+    EXPECT_FALSE(KeepNodes_Gate(7, 7, true, false, false, true, why)) << why;
+}
 TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
     EXPECT_FALSE(LoadNearReady(1, 1, 0, false));
     EXPECT_FALSE(LoadNearReady(1, 1, 1, true));
