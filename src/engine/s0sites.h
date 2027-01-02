@@ -169,6 +169,8 @@ struct Config {
                                           // goes live, steady or not, after at most this many settle ticks on the 2D grid and
                                           // then with the 3D boxes, and settles on while live. Ticks, never the wall clock.
                                           // budget2D 0: none
+    int64_t stillUm = 100000;             // (#6865) such a window's 2D run stops before budget2D (no sooner than 1200 ticks) once
+                                          // no column but the sea's moved more than this over the last 400 ticks. 0: never
     int swapTicks = 40;                   // a window built while another is in swaps no sooner than this many ticks after the
                                           // build began (1 s). Not done by then: the live window runs on and swaps when it
                                           // is; it stops only while the player is past what it covers()

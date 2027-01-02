@@ -1313,6 +1313,20 @@ void Site::StartProfile(Built& b, const std::vector<Column>& col, const std::vec
 // A strip's blocks, ticks (10 s); the tiles round it that run with it. The 2D grid steps two ticks at a time where the waves
 // allow it. (A whole window needs its 30 s blocks: by 10 s ones a pool that drains slowly passes for steady.)
 constexpr int kStripBlock = 400, kNear = 2, kStripTicks = 2;
+// (#6865) A window out of a tick budget (Settle) stops before it, once past kStillMin ticks, when no column but the sea's
+// moved more than Config::stillUm over the last kStillBlock (no sooner than kStillMin). A mouth window settles its sea this deep.
+constexpr int kStillBlock = 400, kStillMin = 1200;
+constexpr int64_t kMouthDepthUm = 5000000;
+
+// Tiles to the nearest of those that are 0 in `away` (T x T; the others start at T), as a king walks, up to most + 1
+static void TilesAway(std::vector<int>& away, int T, int most) {
+    for (int d = 0; d <= most; ++d)
+        for (int t = 0; t < T * T; ++t)
+            if (away[(size_t)t] == d)
+                for (int y = std::max(0, t / T - 1); y <= std::min(T - 1, t / T + 1); ++y)
+                    for (int x = std::max(0, t % T - 1); x <= std::min(T - 1, t % T + 1); ++x)
+                        away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
+}
 
 bool Site::Fresh(const std::vector<Known>& known) {
     return std::none_of(known.begin(), known.end(), [](const Known& k) { return k.floor >= 0; });
@@ -1326,12 +1340,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     std::vector<size_t> fresh;
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total < 0) { away[(size_t)tileOf(q)] = 0; fresh.push_back(q); }
-    for (int d = 0; d <= kNear; ++d)
-        for (int t = 0; t < T * T; ++t)
-            if (away[(size_t)t] == d)
-                for (int y = std::max(0, t / T - 1); y <= std::min(T - 1, t / T + 1); ++y)
-                    for (int x = std::max(0, t % T - 1); x <= std::min(T - 1, t % T + 1); ++x)
-                        away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
+    TilesAway(away, T, kNear);
     swe::Config cg = c2;
     cg.maxSubstepUs *= kStripTicks;
     swe::Grid w(cg);
@@ -1441,13 +1450,36 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     cg.maxSubstepUs *= kStripTicks;
     swe::Grid flat(cg);
     std::vector<int64_t> deep(col.size(), 0); // under the floor, or over the cap: counted, as swapIn does
+    // (#6865) A mouth window (b.sea) runs only the sea by its river, and that no deeper than kMouthDepthUm: tiles over
+    // kNear + 1 from a river column have no sea (`cut off`), the ring of tiles before them holds its sea at its level, and
+    // a deeper column stands on a bed raised by `raise`. The window itself keeps the real bed and all its water.
+    const int S = c2.tileSize, T = (W + S - 1) / S;
+    std::vector<int> away((size_t)T * T, T);
+    for (size_t q = 0; q < col.size(); ++q)
+        if (!b.wall[q] && col[q].flow != Flow::None) away[(size_t)((int)(q / W) / S * T + (int)(q % W) / S)] = 0;
+    TilesAway(away, T, kNear);
+    std::vector<uint8_t> sea(col.size(), 0), cutOff(col.size(), 0);
+    for (const int32_t q : b.sea) sea[(size_t)q] = 1;
+    std::vector<int32_t> raise(col.size(), 0), start(col.size(), 0);
+    std::vector<size_t> held;
     for (size_t q = 0; q < col.size(); ++q) {
         const int i = (int)(q % W), j = (int)(q / W);
         const int64_t um = b.wall[q] ? 0 : b.genUm[q];
-        flat.setBedUm(i, j, w.g.bedUm(i, j));
-        flat.setCut(i, j, w.g.cut(i, j)); // (#6092)
         deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
-        if (um > deep[q]) flat.setDepthUm(i, j, (int32_t)(um - deep[q]));
+        start[q] = (int32_t)(um - deep[q]);
+        if (sea[q]) {
+            const int d = away[(size_t)(j / S * T + i / S)];
+            if (d > kNear + 1) {
+                cutOff[q] = 1;
+                flat.setBedUm(i, j, swe::kBlockedBedUm);
+                continue;
+            }
+            raise[q] = (int32_t)(std::max<int64_t>(0, start[q] - kMouthDepthUm) / kCellUm * kCellUm);
+            if (d == kNear + 1) held.push_back(q);
+        }
+        flat.setBedUm(i, j, w.g.bedUm(i, j) + raise[q]);
+        flat.setCut(i, j, w.g.cut(i, j)); // (#6092)
+        if (start[q] > raise[q]) flat.setDepthUm(i, j, start[q] - raise[q]);
     }
     for (size_t q = 0; q < col.size(); ++q) { // the profile's speed
         if (b.velX[q]) flat.setFaceVelE9(0, (int)(q % W), (int)(q / W), b.velX[q]);
@@ -1468,7 +1500,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         for (size_t q = 0; q < col.size(); ++q) {
             if (b.wall[q]) continue;
             const int i = (int)(q % W), j = (int)(q / W);
-            if (flat.depthUm(i, j) != w.g.depthUm(i, j)) w.setDepthUm(i, j, flat.depthUm(i, j));
+            const int32_t um = cutOff[q] ? start[q] : flat.depthUm(i, j) + raise[q];
+            if (um != w.g.depthUm(i, j)) w.setDepthUm(i, j, um);
             if (i > 0 && flat.faceVelE9(0, i, j) != w.g.faceVelE9(0, i, j)) w.g.setFaceVelE9(0, i, j, flat.faceVelE9(0, i, j));
             if (j > 0 && flat.faceVelE9(1, i, j) != w.g.faceVelE9(1, i, j)) w.g.setFaceVelE9(1, i, j, flat.faceVelE9(1, i, j));
         }
@@ -1482,7 +1515,7 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             if (q / W % kSeaSlices != row) continue;
             const int i = q % W, j = q / W;
             const int64_t in = boxes ? w.columnWaterUm(i, j) : flat.depthUm(i, j);
-            const int64_t surface = b.trueUm[q] + deep[q] + (!boxes ? flat.surfaceUm(i, j) - flat.bedUm(i, j)
+            const int64_t surface = b.trueUm[q] + deep[q] + (!boxes ? raise[q] + flat.surfaceUm(i, j) - flat.bedUm(i, j)
                                                              : w.boxAt(i, j) < 0 ? w.g.surfaceUm(i, j) - w.g.bedUm(i, j) : in);
             const int64_t got = std::min({ surface - cfg.seaUm, kSeaSinkUm, in });
             if (surface - cfg.seaUm <= kEvenUm || got <= 0) continue;
@@ -1493,6 +1526,14 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     bool in3D = false, plain = false; // plain: it asked for no box
     const bool budget = cfg.budget2D > 0 && Fresh(known);
     int ticks2D = 0;
+    // (#6865) see kStillBlock: the columns watched (all but walls and generated sea), and their depth a block ago
+    std::vector<std::pair<size_t, int32_t>> watch;
+    for (size_t q = 0; budget && cfg.stillUm > 0 && q < col.size(); ++q) {
+        const Column& c = col[q];
+        const bool generatedSea = cfg.seaUm != INT64_MIN && c.flow == Flow::None && c.depthUm > 0 && std::abs(c.bedUm + c.depthUm - cfg.seaUm) <= 10000;
+        if (!b.wall[q] && !generatedSea) watch.push_back({ q, flat.depthUm((int)(q % W), (int)(q / W)) });
+    }
+    bool still = false;
     Steady steady;
     b.steady = false;
     while (b.settleTicks < cfg.settleMaxTicks && !b.steady) {
@@ -1506,7 +1547,25 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             } else {
                 PushSources(flat, b.srcs, kStripTicks);
                 flat.step(25000 * kStripTicks);
+                for (const size_t q : held) {
+                    const int i = (int)(q % W), j = (int)(q / W);
+                    if (flat.depthUm(i, j) != start[q] - raise[q]) flat.setDepthUm(i, j, start[q] - raise[q]);
+                }
                 for (int k = 0; k < kStripTicks; ++k) sinkSea(false);
+                if (!watch.empty() && t % kStillBlock == 0) {
+                    bool moved = false;
+                    for (auto& [q, last] : watch) {
+                        const int32_t um = flat.depthUm((int)(q % W), (int)(q / W));
+                        moved |= std::abs(um - last) > cfg.stillUm;
+                        last = um;
+                    }
+                    if (!moved && ticks2D + t >= kStillMin) {
+                        b.settleTicks += t;
+                        ticks2D += t;
+                        still = true;
+                        break;
+                    }
+                }
             }
             if (t % kSettleStep) continue;
             // a flow that asks for no box in 2 s (longer than TierConfig::fallTicks) settles on in 2D: a slow pool passes for
@@ -1525,10 +1584,12 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
             b.late = true;
             break;
         }
-        b.settleTicks += kSettleBlock;
-        (in3D ? b.ticks3D : ticks2D) += kSettleBlock;
-        const bool calm = steady.add(sum);
-        const bool spent = budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D);
+        if (!still) { // (else counted above, part of a block)
+            b.settleTicks += kSettleBlock;
+            (in3D ? b.ticks3D : ticks2D) += kSettleBlock;
+        }
+        const bool calm = !still && steady.add(sum);
+        const bool spent = still || (budget && (in3D ? b.ticks3D >= cfg.budget3D : ticks2D >= cfg.budget2D));
         if (!calm && !spent) continue;
         if (spent && !calm && !in3D && !plain) { // (#6648) the 2D budget ran out without calm: open the boxes and run a short 3D run-in
                                        // here, then go live late; the rest of the 3D settle happens while live
@@ -6198,6 +6259,7 @@ TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
     c.window = 128;
     c.settleMaxTicks = 48000;
     const auto src = std::make_shared<FnSource>(FallRiver(256));
+    c.stillUm = 0; // (#6865) this is about the budgets: nothing else cuts the run short here
     auto open = [&](int budget2D, int budget3D, unsigned threads, int ticks) {
         Config k = c;
         k.budget2D = budget2D;
@@ -6218,6 +6280,70 @@ TEST(S0Sites, AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount) {
     EXPECT_EQ(open(48000, 48000, 4, 0), off) << "a budget not reached changes nothing";
 }
 
+// (#6865) A first window whose water no longer moves stops before its tick budget and goes live late, by the run-in. The
+// same bytes on any worker count.
+TEST(S0Sites, AStillFirstWindowStopsBeforeItsBudget) {
+    Config c = Small();
+    c.window = 128;
+    c.settleMaxTicks = 48000;
+    const auto src = std::make_shared<FnSource>(River(0, 512));
+    auto open = [&](int64_t stillUm, unsigned threads) {
+        Config k = c;
+        k.stillUm = stillUm;
+        JobSystem js(threads);
+        Site s(k, src, &js);
+        while (!s.window() && !s.unsteadyBuilds()) { s.update(100, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        for (int t = 0; t < 200; ++t) s.tick();
+        EXPECT_EQ(s.massErrorUm(), 0);
+        return std::pair<uint64_t, int>{ s.savedHash(), s.lastSettleTicks() };
+    };
+    const auto one = open(Config().stillUm, 1);
+    EXPECT_GE(one.second, 1200 + s0sites::kSettleRunIn);
+    EXPECT_LT(one.second, c.budget2D);
+    for (const unsigned threads : { 4u, 16u }) EXPECT_EQ(open(Config().stillUm, threads), one) << threads << " workers";
+    EXPECT_GT(open(0, 4).second, one.second) << "without the rule it runs longer";
+}
+
+// (#6865) A mouth window runs only the sea by its river, and deep sea shallow: the whole sea, near and far, still goes
+// live at its level with all its water, and stays there. The same bytes on any worker count.
+TEST(S0Sites, AMouthWindowSettlesOnlyTheSeaByItsRiver) {
+    Config c = Small();
+    c.window = 256;
+    c.seaUm = 12500000; // 9.5 m of sea over a bed at 3 m, the river 8 m up from SeaRiver's
+    c.settleMaxTicks = 72000;
+    const auto low = SeaRiver(100, 512, 100);
+    const auto src = std::make_shared<FnSource>([low](int i, int j) {
+        Column col = low(i, j);
+        if (i < 100) return Ground(3000000, 9500000);
+        col.bedUm += 8000000;
+        return col;
+    });
+    auto open = [&](unsigned threads) {
+        JobSystem js(threads);
+        Site s(c, src, &js);
+        while (!s.window() && !s.unsteadyBuilds()) { s.update(100, 100); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        EXPECT_NE(s.window(), nullptr);
+        EXPECT_EQ(s.originX(), 0);
+        EXPECT_GT(s.lastSettleTicks(), 0);
+        EXPECT_EQ(s.waterUm(8, 8), 9500000) << "sea far from the river is not run";
+        auto worst = [&] {
+            int64_t most = 0;
+            for (int j = 0; j < 256; ++j)
+                for (int i = 0; i < 100; ++i) most = std::max(most, std::abs(s.waterUm(i, j) - 9500000));
+            return most;
+        };
+        EXPECT_LE(worst(), 50000) << "at going live";
+        for (int t = 0; t < 200; ++t) {
+            s.tick();
+            if (t % 40 == 39) EXPECT_LE(worst(), 50000) << "tick " << t + 1;
+        }
+        EXPECT_EQ(s.massErrorUm(), 0);
+        return s.savedHash();
+    };
+    const uint64_t one = open(1);
+    for (const unsigned threads : { 4u, 16u }) EXPECT_EQ(open(threads), one) << threads << " workers";
+}
+
 // (#6648) A river that calms in 2D (no box asked for, so it settles on in 2D) goes live not late, mass exact: the
 // run-in gate, which only fires when the 2D budget runs out without calm, must not fire for it (it would report
 // late with exactly kSettleRunIn 3D ticks).
@@ -6227,6 +6353,7 @@ TEST(S0Sites, ACalm2DWindowGoesLiveNotLate) {
     c.settleMaxTicks = 48000;
     c.budget2D = 24000; // room to calm in 2D before the run-in gate can fire
     c.budget3D = 4800;
+    c.stillUm = 0;      // (#6865) by that rule this channel stops before it can calm
     Site s(c, std::make_shared<FnSource>(River(0, 512)));
     s.update(100, 100);
     ASSERT_NE(s.window(), nullptr);
