@@ -10,7 +10,7 @@
 #             scenarios (fifth_select.sh) plus the affected set, the server and join tests, the nightly-only steps.
 #             Skipped when its commit already has a passing run (#2219).
 #   full      the nightly, a push to develop, or a dispatch with tier=full (before staging -> develop and develop -> main):
-#             the batch plus the headless regression (the nightly, or when asked).
+#             the batch plus the headless regression (the weekly, or when asked).
 #
 # Env: EVENT, SCHEDULE (github.event.schedule), REF, TIER_INPUT (auto|affected|batch|full), REGRESSION_INPUT (none|headless),
 # INTEGRATION (the integration branch: vars.INTEGRATION_BRANCH, default staging),

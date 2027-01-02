@@ -165,7 +165,7 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material), PartFacing(part.orient));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;

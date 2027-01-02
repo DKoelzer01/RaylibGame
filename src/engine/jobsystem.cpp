@@ -39,7 +39,7 @@ JobSystem::~JobSystem() {
 }
 
 const char* JobTagName(JobTag t) {
-    static const char* names[(int)JobTag::Count] = { "other", "chunk-prep", "chunk-mesh", "ring-collect", "water", "trees", "fluid", "farsphere", "navmap", "terrain-fold" };
+    static const char* names[(int)JobTag::Count] = { "other", "chunk-prep", "chunk-mesh", "ring-collect", "water", "trees", "fluid", "farsphere", "navmap", "terrain-fold", "section-mesh" };
     return (int)t < (int)JobTag::Count ? names[(int)t] : "?";
 }
 

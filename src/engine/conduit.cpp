@@ -481,7 +481,7 @@ std::vector<ConduitPortDef> Conduit_MachinePorts(bool powerIn, bool powerOut, bo
     return out;
 }
 
-std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared) {
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing) {
     static const CInt3 kOut[6] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } }; // N E S W U D
     std::vector<ConduitPortDef> defs = declared;
     if (defs.empty()) // the default until a machine declares its own: an item port on each side face
@@ -492,8 +492,8 @@ std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, co
         for (int f = 0; f < 6; ++f) {
             if (inPart.count({ c.x + kOut[f].x, c.y + kOut[f].y, c.z + kOut[f].z })) continue; // an inner face
             for (const ConduitPortDef& d : defs) {
-                if (d.face != f) continue;
-                ConduitPortAt p; p.slot = Conduit_PortSlot(c, 0, d); p.face = f; p.kind = d.kind; p.maxSize = d.maxSize;
+                if ((d.face < 4 ? ((d.face + ((facing % 4) + 4) % 4) % 4) : d.face) != f) continue; // the declared face, turned by facing
+                ConduitPortAt p; p.slot = Conduit_PortSlot(c, facing, d); p.face = f; p.kind = d.kind; p.maxSize = d.maxSize;
                 out.push_back(p);
             }
         }
@@ -1318,6 +1318,35 @@ TEST(Conduit, CellPorts) {
     ASSERT_EQ(one.size(), 4u);
     EXPECT_EQ(one[1].face, 1);
     EXPECT_EQ(one[1].slot, (CInt3{ 47, 4, 3 }));
+}
+
+// (#3064) Conduit_CellPorts with a facing: a port declared N sits on the E face at facing 1, its slot turned with it;
+// the inner-face test uses the rotated face, and U stays U.
+TEST(Conduit, CellPortsFacing) {
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("N:fluid_out", decl, &why)) << why;
+    const std::vector<ConduitPortAt> p = Conduit_CellPorts({ { 5, 0, 0 } }, decl, 1);
+    ASSERT_EQ(p.size(), 1u);
+    EXPECT_EQ(p[0].face, 1);
+    EXPECT_EQ(p[0].kind, ConduitPortKind::FluidOut);
+    EXPECT_EQ(p[0].slot, Conduit_PortSlot({ 5, 0, 0 }, 1, decl[0]));
+    EXPECT_NE(p[0].slot, Conduit_PortSlot({ 5, 0, 0 }, 0, decl[0]));
+    // Two cells along x: at facing 1 the E face of the first cell is inner, so the port appears once, on the second cell.
+    const std::vector<CInt3> two = { { 0, 0, 0 }, { 1, 0, 0 } };
+    const std::vector<ConduitPortAt> q = Conduit_CellPorts(two, decl, 1);
+    ASSERT_EQ(q.size(), 1u);
+    EXPECT_EQ(q[0].face, 1);
+    EXPECT_EQ(Conduit_CellOf(q[0].slot), (CInt3{ 1, 0, 0 }));
+    // Facing 2 turns N to S, exposed on both cells; U stays U.
+    const std::vector<ConduitPortAt> r = Conduit_CellPorts(two, decl, 2);
+    ASSERT_EQ(r.size(), 2u);
+    for (const ConduitPortAt& a : r) EXPECT_EQ(a.face, 2);
+    ASSERT_TRUE(Conduit_ParsePorts("U:fluid_in N:fluid_out", decl, &why)) << why;
+    const std::vector<ConduitPortAt> s = Conduit_CellPorts({ { 5, 0, 0 } }, decl, 1);
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0].face, 1);
+    EXPECT_EQ(s[1].face, 4);
 }
 
 // (#2559) Conduit_MachinePorts: item_in on the side faces plus the flagged flows on all six; the item ports stay the

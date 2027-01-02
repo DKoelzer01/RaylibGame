@@ -184,6 +184,8 @@ inline void SetFrameTarget(int fps, int vsyncHz = 0) { const int hz = fps > 0 ? 
 bool WorldIdle();                      // no queued/running jobs and nothing left to upload
 struct WorldIdleWait { int generationActive = 0; int foregroundBuilds = 0; bool foregroundJobsBusy = false; int foregroundResults = 0; int foregroundPendingUploads = 0; };
 WorldIdleWait WorldIdleWaitInfo();     // read-only snapshot of what WorldIdle() waits on
+int WorldLodPending(Scene& world);     // read-only: foreground (non-background) nodes not ready yet
+std::string WorldIdlePendingText(const WorldIdleWait& w, int lodPending); // comma-joined pending terms, "" when nothing is pending
 void World_ClearStreamingQueues();     // #387: drop queued GPU blocks, results and pending uploads (unloadWorld calls it)
 inline bool gJobLog = false;           // --perf-log: the job queue and mix every second (#387)
 // Spawn preload (#294): from now until the ring around the camera is built, ring builds run at full rate (no
