@@ -272,6 +272,33 @@ def main():
                 tag, rank + 1, depth / 1000, rec['x'], rec['y'], count, rec['z'] / 1000, rec['F'] / 1000, new[0][new[2][rv.runs[q][0]]]['F'] / 1000, ground.lin(*paths[q][-1]) / 1000,
                 t1.length(paths[q]), info[q]['wide'], why, inp[0][c]['exc'] / 1000, '-' if info[q]['mini'] < 0 else '%.2f' % (info[q]['mini'] / 1000), '-' if info[q]['wider'] < 0 else '%.2f' % (info[q]['wider'] / 1000)))
         print('CAUSES %s rises over 8.54 m: %s' % (tag, tally))
+        # (added after the run that missed, print only; method and pass lines unchanged) what stands at each crest over 8.54 m,
+        # and how often a held lake lifts F above what arrives
+        if mode == '100':
+            for depth, c, _ in over:
+                x, y = new[0][c]['x'], new[0][c]['y']
+                here = [a for a, i in new[2].items() if i == c]
+                arms = [q for q in range(len(rv.runs)) if (here and (rv.runs[q][0] in here or rv.runs[q][-1] in here)) or (not here and q == new[0][c]['run'])]
+                print('WHY %s rise %.2f at %.0f %.0f: %s' % (tag, depth / 1000, x, y, 'a pin' if here else 'inside a run'))
+                for a in here:
+                    print('WHY   pin: held lake node %s, level %s, confluence %s, ground %.2f' % (a in rv.held, '%.2f' % (rv.held[a] / 1000) if a in rv.held else '-', a in rv.conf, ground.lin(x, y) / 1000))
+                for q in arms:
+                    a, b = rv.runs[q][0], rv.runs[q][-1]
+                    print('WHY   run %s: lake run %s, %d river nodes, F at start %.2f, upper pin ground %.2f, lower pin ground %.2f, deepest in C++ %.2f' % (
+                        'into the pin' if b in here else 'from the pin' if a in here else 'of the crest', rv.lake[q], len(rv.runs[q]), new[0][new[2][a]]['F'] / 1000,
+                        ground.lin(*paths[q][0]) / 1000, ground.lin(*paths[q][-1]) / 1000, info[q]['worst'] / 1000))
+            lift = []
+            for a in rv.lakepins:
+                low = rv.held[a]
+                arrive = []
+                for q in range(len(rv.runs)):
+                    if rv.runs[q][-1] == a and not rv.lake[q]:
+                        F = new[0][new[2][rv.runs[q][0]]]['F']
+                        arrive.append(min([F] + [ground.lin(*p) for p in paths[q][1:]]))
+                if arrive and low > ground.lin(*pin[a][0]) and low - min(arrive) > 0:
+                    lift.append(low - min(arrive))
+            print('LIFT %s: held lakes lift F at %d river entries (over 0.5 m: %d, over 5 m: %d, largest %.2f m)' % (
+                tag, len(lift), sum(v > 500 for v in lift), sum(v > 5000 for v in lift), max(lift, default=0) / 1000))
         faults, tally = 0, {}
         for r, (x, y, cut, km2) in enumerate(t1.OLD[seed]):
             runs = near_runs(x, y, km2)
