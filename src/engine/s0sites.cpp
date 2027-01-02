@@ -5360,6 +5360,7 @@ TEST(S0Sites, AMouthWindowSettlesWithASeaSink) {
     Config c = Small();
     c.seaUm = 4500000;
     c.settleMaxTicks = 72000;
+    c.stillUm = 0; // (#6865) the subject is the sink in the settle: stopped early (1680 ticks) 36 m^3 sank in the 960
     const auto src = std::make_shared<FnSource>(SeaRiver(100, 512, 100));
     auto open = [&](unsigned threads) {
         JobSystem js(threads);
@@ -5864,6 +5865,7 @@ TEST(S0Sites, ASwapOnAMovingRiverShowsNoStep) {
     c.settleMaxTicks = 48000;
     c.swapTicks = 40;
     c.pinSwap = true;
+    c.stillUm = 0; // (#6865) the subject is the swap: after a first window stopped early (1280 ticks) the quiet step was 0.0126 m
     enum Wave { Quiet, East, Revisit, Pour, Dam };
     for (const Wave wave : { Quiet, East, Revisit, Pour, Dam }) {
         const char* name = wave == Quiet ? "quiet" : wave == East ? "quiet, flowing east" : wave == Revisit ? "quiet, up again" : wave == Pour ? "pour" : "dam";
