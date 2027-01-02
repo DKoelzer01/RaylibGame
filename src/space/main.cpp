@@ -10588,13 +10588,17 @@ int main(int argc, char** argv)
                         inventory.add("battery_pack", 1); inventory.add("thruster_pack", 1); // recharge needs suit power (#217: the basic suit has none)
                         Suit_Reset(); Suit_Fit("battery_pack"); Suit_Fit("thruster_pack");
                         survival.power = 100.0f;
-                        player.autoWalk = true;
+                        airPrevLocal = p->toLocalD(player.position).toFloat(); // the spawn, for the line printed at the jump
                         survival.lastJetpackFuel = player.jetpackFuel = 1.0f;
                         airStart = GetTime();
                         airPhase = 1;
                     } else if (airPhase == 1 && !WorldIdle()) {
                         airStart = GetTime(); // the spawn's loading screen and terrain build are not part of the 10 s (#6888)
                     } else if (airPhase == 1 && t > 2.0 && player.grounded) {
+                        const Vector3 ground = Vector3Subtract(player.velocity, Vector3Scale(player.up, Vector3DotProduct(player.velocity, player.up)));
+                        printf("bench: air jump: before jump ground speed %.2f m/s, distance from spawn %.2f m\n",
+                               Vector3Length(ground), Vector3Distance(local.toFloat(), airPrevLocal));
+                        player.autoWalk = true; // only from the jump: walking during loading ran into obstacles (#6888)
                         player.autoJump = true;
                         airFuel0 = player.jetpackFuel;
                         airPower0 = survival.power;
