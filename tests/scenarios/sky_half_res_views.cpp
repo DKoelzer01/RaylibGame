@@ -29,6 +29,7 @@ struct Timing {
 Vector3 up{}, ax{};
 float groundR = 0;
 Vector3 leafBase{}, leafUp{};
+float leafHeight = 0;
 bool haveLeaf = false;
 
 // One view held for 60 frames at the requested sun elevation, then reported and shot. The sun is set directly
@@ -90,9 +91,9 @@ SCENARIO("sky/half-res-views") {
     AddView(s, "sky orbit", 45.0f, [](ScenarioCtx& c) {
         c.camera(Vector3Scale(up, groundR + 50000.0f), { 0, 0, 0 }, up);
     });
-    AddView(s, "sky sun disc", 12.0f, [](ScenarioCtx& c) {
-        const Vector3 eye = Vector3Scale(up, groundR + 2.0f);
-        c.camera(eye, Vector3Add(eye, Vector3Scale(c.body->dirToLocal(Vector3Normalize(c.world.sunDirection)), 1000.0f)), up); // straight at the disc
+    AddView(s, "sky sun disc", 45.0f, [](ScenarioCtx& c) {
+        const Vector3 eye = Vector3Scale(up, groundR + 40.0f);
+        c.camera(eye, Vector3Add(eye, Vector3Scale(c.body->dirToLocal(Vector3Normalize(c.world.sunDirection)), 1000.0f)), up); // straight at the disc, well above any hill
     });
     s.step("pick a tree for the leaves view", 120.0, [](ScenarioCtx& c) {
         const Vector3 home = Vector3Scale(up, groundR);
@@ -102,14 +103,20 @@ SCENARIO("sky/half-res-views") {
         if (c.t < 60.0 && (!WorldIdle() || c.body->trees->readyTilesNear(home, 300.0f) < 40)) return false;
         std::vector<Plant> plants;
         c.body->trees->plantsNear(home, 400.0f, plants);
-        std::sort(plants.begin(), plants.end(), [&](const Plant& a, const Plant& b) { return Vector3Distance(a.base, home) < Vector3Distance(b.base, home); });
-        for (const Plant& p : plants) if (p.tree() && p.height > 3.0f) { leafBase = p.base; leafUp = p.up; haveLeaf = true; break; }
+        float bestHeight = 3.0f; // tallest tree: a bigger crown fills the frame than the nearest sapling-sized one
+        for (const Plant& p : plants) if (p.tree() && p.height > bestHeight) { leafBase = p.base; leafUp = p.up; leafHeight = p.height; haveLeaf = true; bestHeight = p.height; }
         return true;
     });
-    AddView(s, "sky leaves ridge", 35.0f, [](ScenarioCtx& c) {
+    AddView(s, "sky leaves ridge", 20.0f, [](ScenarioCtx& c) {
         if (haveLeaf) {
-            const Vector3 eye = Vector3Add(leafBase, Vector3Add(Vector3Scale(ax, 3.0f), Vector3Scale(leafUp, 1.7f)));
-            c.camera(eye, Vector3Add(leafBase, Vector3Add(Vector3Scale(leafUp, 12.0f), Vector3Scale(ax, 30.0f))), leafUp); // up through the crown, along the ridge
+            // Eye on the -ax side of the trunk, aiming at the crown itself (height * 1.3 incl. crown, as
+            // visual_tree_species frames it): the ray passes through the crown with open sky behind it.
+            const float crown = std::max(leafHeight, 1.0f) * 1.3f;
+            Vector3 eye = Vector3Add(leafBase, Vector3Add(Vector3Scale(ax, -4.0f), Vector3Scale(leafUp, 1.7f)));
+            const Vector3 ed = Vector3Normalize(eye);
+            const float ground = c.field->radius + c.field->elevation(ed) + 1.7f;
+            if (Vector3Length(eye) < ground) eye = Vector3Scale(ed, ground);
+            c.camera(eye, Vector3Add(leafBase, Vector3Scale(leafUp, 0.85f * crown)), leafUp);
         } else {
             const Vector3 eye = Vector3Scale(up, groundR + 1.7f);
             c.camera(eye, Vector3Add(eye, Vector3Add(Vector3Scale(up, 12.0f), Vector3Scale(ax, 30.0f))), up);
