@@ -25,6 +25,7 @@ namespace {
     static_assert(sizeof(BlockGpu) == 128 && offsetof(BlockGpu, o) == 0 && offsetof(BlockGpu, n) == 16 && offsetof(BlockGpu, t1) == 32 && offsetof(BlockGpu, t2) == 48 && offsetof(BlockGpu, s) == 64 && offsetof(BlockGpu, a) == 80 && offsetof(BlockGpu, b) == 96 && offsetof(BlockGpu, c) == 112, "std430 Block: terrain_density.comp");
 
     constexpr int kMaxBlocks = 32;          // per batch
+    constexpr double kEditFastMs = 8.0;     // (#6170) GPU ms an exempt player edit batch may take at the measured cost
     constexpr int kSlots = 2;               // batches in flight
     constexpr int kMaxBackgroundBlocks = 8; // per batch of background blocks while throttled (#296)
     constexpr int kMaxSkipped = 256;        // other bodies' blocks a batch looks past before it is sent as it is (#387)
@@ -106,6 +107,13 @@ namespace {
             it = Stale(it->second) ? Retire(q, it, dead) : std::next(it);
         }
         from = it == q.end() ? kSweepStart : it->first;
+    }
+
+    // (#6170) Blocks an exempt player edit batch may take at the measured per-block GPU cost: the kEditFastMs
+    // allowance, clamped to 1..kMaxBlocks; untimed (msPerBlock <= 0) takes the full kMaxBlocks.
+    int EditFastBlockCap(double msPerBlock) {
+        if (msPerBlock <= 0.0) return kMaxBlocks;
+        return std::clamp((int)(kEditFastMs / msPerBlock), 1, kMaxBlocks);
     }
 
     // (#6170) A batch of one player edit (edit-fast only) may skip the launch limit / frame budget, once per pump.
@@ -511,7 +519,7 @@ void TerrainGpu_Pump() {
         // stops), and no budget until a batch has been timed.
         int maxBlocks = kMaxBlocks;
         if (editBatch) {
-            maxBlocks = kMaxBlocks;
+            maxBlocks = EditFastBlockCap(S.msPerBlock);
         } else if (gFrameBudgetMs > 0.0f && S.msPerBlock > 0.0) {
             const int fit = (int)(budgetLeft / S.msPerBlock);
             if (fit < 1 && launched > 0) break;
@@ -766,6 +774,19 @@ TEST(TerrainGpuLaunch, NonNegativePlayerBatchFrontStillTakenOrdinary) {
     EXPECT_EQ(jobs.front().priority, 0.0f);
     EXPECT_EQ(jobs.front().editBatchId, 7u);
     EXPECT_FALSE(PlayerEditBatchExempt(jobs, 0, true));
+}
+TEST(TerrainGpuEditFastCap, UntimedGivesMax) {
+    EXPECT_EQ(EditFastBlockCap(0.0), 32);
+    EXPECT_EQ(EditFastBlockCap(-1.0), 32);
+}
+TEST(TerrainGpuEditFastCap, MeasuredCostFitsAllowance) {
+    EXPECT_EQ(EditFastBlockCap(1.2), 6);
+}
+TEST(TerrainGpuEditFastCap, SlowCostClampsToOne) {
+    EXPECT_EQ(EditFastBlockCap(16.0), 1);
+}
+TEST(TerrainGpuEditFastCap, FastCostClampsToMax) {
+    EXPECT_EQ(EditFastBlockCap(0.1), 32);
 }
 TEST(TerrainGpuLaunch, OrdinaryPathTakesRestOfPlayerBatchNotReExempt) {
     JobQueue q; DeadJobs dead;
