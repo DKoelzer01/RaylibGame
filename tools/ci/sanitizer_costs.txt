@@ -1,0 +1,5 @@
+# seconds per test; unlisted tests cost 8 s default (run 53251825439: 4 shards x 1483 tests, 47% done in 90 min => ~7.7 s/test average, not 30)
+# refresh per-test times from that run's sanitizer logs when available; plan limit 3300 s (55 min)
+FluidScenario.DamBreakAtARiverExit | 2142
+FluidScenario.Notch1m | 2191
+FluidScenario.Notch2m | 1382
