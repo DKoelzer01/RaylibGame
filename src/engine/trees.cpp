@@ -8,6 +8,7 @@
 #include "scenetarget.h"
 #include "worldtypes.h"
 #include "world.h"
+#include "utils/logger.h"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -1759,8 +1760,10 @@ namespace {
     GLint gTcHizOn = -1, gTcHizTex = -1, gTcHizSize = -1, gTcHizLevels = -1, gTcPrevVP = -1, gTcPrevModel = -1, gTcCam = -1, gTcHizNear = -1; // (#2141)
     bool TreeCullReady() {
         if (gTreeCullState == 0) {
+            const double t0 = GetTime(); // (#2720) first-draw init timing, printed once
             const char* e = getenv("RAYLIBGAME_TREE_CULL");
             gTreeCullState = (e && e[0] == '0') || !Compute_Available() || !gTreeCull.load("resources/compute/tree_cull.comp") ? -1 : 1;
+            LOG_INFO("Trees", "first-draw init: tree-cull compute in %.1f ms (state %d)\n", (GetTime() - t0) * 1000.0, gTreeCullState);
             if (gTreeCullState == 1) {
                 const GLuint p = gTreeCull.id;
                 gTcN = glGetUniformLocation(p, "n"); gTcCmd = glGetUniformLocation(p, "cmdIndex"); gTcModel = glGetUniformLocation(p, "model");
