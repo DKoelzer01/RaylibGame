@@ -826,6 +826,7 @@ std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingS
 // (#3839 C1b) Machine state carried between plots, keyed by destination (body, plot, part);
 // touched only on the sim thread, never in a plot tick.
 std::map<std::tuple<uint64_t, uint32_t, int>, Machine> pendingMoved;
+std::map<std::tuple<uint64_t, uint32_t, int>, StorageDrive> pendingDriveMoved; // a carried drive's contents, parked by destination until its layout arrives
 // (#2071) What is left of each deposit a drill has touched, by (body, Deposits_Id): seeded with its pool by its first drill
 // (or a save), then drawn by the drills' grants (GrantDeposits). Sim thread (under simMutex).
 std::map<std::pair<uint64_t, uint64_t>, long long> depositLeft;
@@ -1656,6 +1657,28 @@ void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
             if (part < 0) continue;
             ps.driveContents[part] = ps.storageNets[n].drives[d];
         }
+    // A drive absent from the new layout was removed: refund its contents (one entry per item type, in
+    // std::map order) to L.refundTo, then drop the entry. Present drives are kept. Runs before the flood/clear.
+    {
+        std::set<int> present;
+        for (const auto& [part, type] : L.machines) if (type == PartType::StorageDrive) present.insert(part);
+        for (auto it = ps.driveContents.begin(); it != ps.driveContents.end();) {
+            if (present.count(it->first)) { ++it; continue; }
+            for (const auto& [item, count] : it->second.contents) {
+                ItemOut r; r.item = item; r.count = count; r.to = L.refundTo; refunds.push_back(r);
+            }
+            it = ps.driveContents.erase(it);
+        }
+    }
+    // A drive carried in by a contraption is parked, not refunded: restore it before the flood.
+    for (const auto& [part, type] : L.machines) {
+        if (type != PartType::StorageDrive) continue;
+        const auto key = std::make_tuple(L.body, L.plot, part);
+        if (auto parked = pendingDriveMoved.find(key); parked != pendingDriveMoved.end()) {
+            ps.driveContents[part] = parked->second;
+            pendingDriveMoved.erase(parked);
+        }
+    }
     std::vector<Int3> cells; // Fiber cells, first-seen order
     std::unordered_set<Int3> seen;
     for (const ConduitRun& r : L.belts) {
@@ -1873,6 +1896,11 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
         for (size_t k = 0; k < mv.parts.size(); ++k) {
             const int part = mv.parts[k], to = mv.toParts.empty() ? part : mv.toParts[k];
             const std::tuple<uint64_t, uint32_t, int> src{ mv.fromBody, mv.fromPlot, part }, dst{ mv.toBody, mv.toPlot, to };
+            if (auto parked = pendingDriveMoved.find(src); parked != pendingDriveMoved.end()) {
+                pendingDriveMoved[dst] = std::move(parked->second);
+                pendingDriveMoved.erase(src);
+                continue;
+            }
             if (auto parked = pendingMoved.find(src); parked != pendingMoved.end()) {
                 pendingMoved[dst] = std::move(parked->second);
                 pendingMoved.erase(src);
@@ -1886,6 +1914,21 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
             if (!from) continue; // source plot gone: nothing to carry
             auto it = from->byPart.find(part);
             if (it == from->byPart.end() || from->machines[it->second].husk) continue;
+            if (from->machines[it->second].type == PartType::StorageDrive) {
+                // Live contents sit in storageNets until the next BuildStorage merges them: sync first, so parking
+                // takes the inserted items, not a stale driveContents snapshot.
+                for (size_t n = 0; n < from->storageNets.size() && n < from->storageDriveParts.size(); ++n)
+                    for (size_t d = 0; d < from->storageNets[n].drives.size() && d < from->storageDriveParts[n].size(); ++d)
+                        if (from->storageDriveParts[n][d] == part) {
+                            from->driveContents[part] = from->storageNets[n].drives[d];
+                            from->storageNets[n].drives[d].contents.clear(); // the next BuildStorage merge must not resurrect it
+                            from->storageDriveParts[n][d] = -1;
+                        }
+                if (auto dc = from->driveContents.find(part); dc != from->driveContents.end()) {
+                    pendingDriveMoved[dst] = dc->second; // parked, not refunded: the source's next BuildStorage sees no entry
+                    from->driveContents.erase(dc);
+                }
+            }
             Machine& m = from->machines[it->second];
             const Machine state = m;
             m = Machine{}; // emptied, not refunded: the machine rides the contraption now
@@ -4841,7 +4884,7 @@ void Factory::Stop() {
 }
 
 void Factory::Reset() {
-    { std::lock_guard<std::mutex> s(simMutex); pendingMoved.clear(); } // (#3839) a machine carried from the old world must not park under the new world's layout at the same (body, plot, part); sim-thread-only state, under simMutex, taken before queueMutex (SimLoop takes simMutex, then queueMutex).
+    { std::lock_guard<std::mutex> s(simMutex); pendingMoved.clear(); pendingDriveMoved.clear(); } // (#3839) a machine carried from the old world must not park under the new world's layout at the same (body, plot, part); sim-thread-only state, under simMutex, taken before queueMutex (SimLoop takes simMutex, then queueMutex).
     { std::lock_guard<std::mutex> lock(cacheChargeMutex); cacheCharge.clear(); } // (#2072)
     std::lock_guard<std::mutex> q(queueMutex);
     resetRequested = true;
@@ -10643,7 +10686,7 @@ const Recipe* RecipeFor(PartType machine, const char* input) {
     for (const Recipe& r : tables.recipes) if (r.machine == machine && !r.in.empty() && r.in[0].item == tables.item(input) && !r.out.empty()) return &r;
     return nullptr;
 }
-void MbReset() { plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingTubes.clear(); depositLeft.clear(); refunds.clear(); }
+void MbReset() { plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingTubes.clear(); pendingMoved.clear(); pendingDriveMoved.clear(); depositLeft.clear(); refunds.clear(); }
 } // namespace
 
 // A coke oven battery (parallel 2) takes coal from two input hatches as one pool: inputs claimed at the start, two cokes at
@@ -13174,6 +13217,83 @@ TEST(Factory, StorageDriveKeepsContentsWithoutController) { // drive contents be
     PlotSim& ps2 = *FindPlot(9, 7);
     ASSERT_EQ(ps2.storageNets.size(), 1u);
     EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 3);
+    MbReset();
+}
+
+TEST(Factory, StorageDriveRemovalRefundsToRemover) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto fiberRun = [] {
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        return r;
+    };
+    auto layout = [&](const std::vector<std::pair<int, PartType>>& parts) {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        for (const auto& [part, type] : parts) {
+            L.machines.push_back({ part, type });
+            L.machineCells.push_back({ { part * 2, 0, 0 }, { part * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        L.belts = { fiberRun() };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout({ { 0, PartType::Chest }, { 1, PartType::StorageInterface }, { 2, PartType::StorageDrive },
+                         { 3, PartType::StorageController }, { 4, PartType::StorageInterface }, { 5, PartType::Chest }, { 6, PartType::Generator } }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    LayoutMsg L = layout({ { 0, PartType::Chest }, { 1, PartType::StorageInterface }, { 3, PartType::StorageController },
+                           { 4, PartType::StorageInterface }, { 5, PartType::Chest }, { 6, PartType::Generator } });
+    L.refundTo = 42;
+    ApplyLayout(L); // drive part 2 removed
+    ASSERT_EQ(refunds.size(), 1u);
+    EXPECT_EQ(refunds[0].item, stone);
+    EXPECT_EQ(refunds[0].count, 3);
+    EXPECT_EQ(refunds[0].to, 42u);
+    PlotSim& ps2 = *FindPlot(9, 7);
+    EXPECT_EQ(ps2.driveContents.count(2), 0u);
+    MbReset();
+}
+
+TEST(Factory, StorageDriveCarriedKeepsContentsNoRefund) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto fiberRun = [] {
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        return r;
+    };
+    auto layout = [&](uint32_t plot, const std::vector<std::pair<int, PartType>>& parts) {
+        LayoutMsg L{}; L.body = 9; L.plot = plot; L.version = 1;
+        for (const auto& [part, type] : parts) {
+            L.machines.push_back({ part, type });
+            L.machineCells.push_back({ { part * 2, 0, 0 }, { part * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        L.belts = { fiberRun() };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout(7, { { 2, PartType::StorageDrive }, { 3, PartType::StorageController } }));
+    ApplyLayout(layout(8, { { 2, PartType::StorageDrive }, { 3, PartType::StorageController } }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    Factory::MoveMachines(9, 7, 9, 8, { 2 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    LayoutMsg empty = layout(7, {});
+    empty.refundTo = 42;
+    ApplyLayout(empty);
+    EXPECT_TRUE(refunds.empty());
+    ApplyLayout(layout(8, { { 2, PartType::StorageDrive }, { 3, PartType::StorageController } }));
+    PlotSim& ps8 = *FindPlot(9, 8);
+    ASSERT_EQ(ps8.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Count(ps8.storageNets[0], stone), 3);
+    EXPECT_TRUE(refunds.empty());
     MbReset();
 }
 
