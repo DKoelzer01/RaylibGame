@@ -20,25 +20,25 @@ bool NameOk(const std::string& s) {
     for (unsigned char c : s) if (c < ' ' || c == 0x7F) return false;
     return true;
 }
-// A joined client's name is untrusted: drop invisible/bidi characters and mask profanity
-// before it is saved or shown, then cap at 48 bytes on whole UTF-8 sequences only.
-std::string CleanName(const std::string& name) {
-    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(name, TextKind::Name));
-    if (s.size() > 48) {
-        size_t cut = 48;
-        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut; // s[cut] is the first byte of the first character that does not fit
-        s.resize(cut);
-    }
-    return s;
-}
 auto Find(SpellLibrary& lib, const std::string& name) {
     return std::find_if(lib.entries.begin(), lib.entries.end(), [&](const SpellEntry& e) { return e.name == name; });
 }
 }
 
+std::string SpellLibrary_CleanName(const std::string& name) {
+    std::string s = TextSafe_FilterProfanity(TextSafe_Sanitize(name, TextKind::Name));
+    const size_t limit = TextSafe_MaxBytes(TextKind::Name);
+    if (s.size() > limit) {
+        size_t cut = limit;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) --cut;
+        s.resize(cut);
+    }
+    return s;
+}
+
 std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name, const std::string& program, const std::string& author) {
-    const std::string n = CleanName(name);
-    if (!NameOk(n)) return "a spell needs a name of 1 to 48 characters";
+    const std::string n = SpellLibrary_CleanName(name);
+    if (!NameOk(n)) return "a spell needs a name of 1 to " + std::to_string(kSpellEntryNameMax) + " characters";
     if (!NameOk(author)) return "no author";
     if (program.empty() || program.size() > kProgramMax || !SpellHost_EnsureTables()) return "this spell can't be kept";
     SpellGraph graph;
@@ -54,7 +54,7 @@ std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name
 }
 
 std::string SpellLibrary_Remove(SpellLibrary& lib, const std::string& name) {
-    const auto it = Find(lib, CleanName(name));
+    const auto it = Find(lib, SpellLibrary_CleanName(name));
     if (it == lib.entries.end()) return "no spell of that name";
     lib.entries.erase(it);
     ++lib.version;
@@ -187,6 +187,19 @@ TEST_F(SpellLibraryTest, NamesAreSanitizedBeforeKeeping) {
     EXPECT_LE(stored.size(), (size_t)24);
     EXPECT_EQ(stored.size() % 2, 0u); // no partial byte: every stored é is a whole 2-byte sequence
     EXPECT_TRUE(stored.size() >= 2 && (unsigned char)stored[stored.size() - 2] == 0xC3 && (unsigned char)stored.back() == 0xA9);
+}
+
+TEST_F(SpellLibraryTest, CleanNameMatchesExistingEntryAndCapsAt24) {
+    EXPECT_EQ(SpellLibrary_CleanName("  my   burn "), "my burn");
+    EXPECT_EQ(SpellLibrary_CleanName(std::string(30, 'a')), std::string(24, 'a'));
+    SpellLibrary& lib = SpellLibrary_Personal("u");
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, "my  burn", starter, "ann"), "");
+    ASSERT_EQ(lib.entries.size(), 1u);
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, "  my burn ", starter, "bob"), ""); // cleaned name matches: replaces, not a second entry
+    ASSERT_EQ(lib.entries.size(), 1u);
+    EXPECT_EQ(lib.entries[0].author, "bob");
+    ASSERT_EQ(SpellLibrary_Put(lib, 2, std::string(30, 'a'), starter, "ann"), "");
+    EXPECT_EQ(lib.entries.back().name, std::string(24, 'a'));
 }
 
 TEST_F(SpellLibraryTest, TextAndSaveRoundTrip) {

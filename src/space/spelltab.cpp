@@ -292,7 +292,8 @@ bool LibraryEdit(int scope, int op, const std::string& name, const std::string& 
 
 bool KeepDraft(const SpellDraft& d, int scope, const std::string& name) {
     const std::string program = SpellEditor_ProgramText(d.graph);
-    return !program.empty() && name.find_first_not_of(' ') != std::string::npos && LibraryEdit(scope, 0, name, program);
+    const std::string clean = SpellLibrary_CleanName(name);
+    return !program.empty() && !clean.empty() && LibraryEdit(scope, 0, clean, program);
 }
 
 // A kept spell replaces the draft (undo brings it back); what is inscribed changes only on Inscribe.
@@ -314,8 +315,9 @@ bool LibraryPane(SpellDraft& d, int scope) {
     const float em = ImGui::GetFontSize();
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##keepname", "a name", keepName, sizeof(keepName));
-    const bool replaces = FindKept(scope, keepName) != nullptr;
-    ImGui::BeginDisabled(keepName[0] == 0 || SpellEditor_ProgramText(d.graph).empty());
+    const std::string cleanName = SpellLibrary_CleanName(keepName);
+    const bool replaces = !cleanName.empty() && FindKept(scope, cleanName) != nullptr;
+    ImGui::BeginDisabled(cleanName.empty() || SpellEditor_ProgramText(d.graph).empty());
     if (ImGui::Button(replaces ? "Replace" : "Keep draft", ImVec2(-1.0f, 0.0f))) KeepDraft(d, scope, keepName);
     ImGui::EndDisabled();
     ImGui::TextDisabled("%d of %d", (int)lib->entries.size(), scope ? kSpellbookTeamMax : kSpellLibraryMax);
