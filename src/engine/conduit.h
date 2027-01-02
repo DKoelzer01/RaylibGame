@@ -19,6 +19,7 @@
 struct CInt3 {
     int x = 0, y = 0, z = 0;
     bool operator==(const CInt3& o) const { return x == o.x && y == o.y && z == o.z; }
+    bool operator!=(const CInt3& o) const { return !(*this == o); }
     bool operator<(const CInt3& o) const {
         if (x != o.x) return x < o.x;
         if (y != o.y) return y < o.y;
@@ -129,7 +130,7 @@ ConduitPlaceResult Conduit_CheckPlace(const ConduitRun& run, const ConduitOccupa
                                       const std::function<bool(CInt3 cell)>& solidCell, const std::vector<ConduitPortAt>& ports);
 
 // (#1735 PR 3) The belt end rule above: a belt whose end point is `end` (the next point along it: `next`) meets `port`.
-bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port);
+bool Conduit_BeltEndAtPort(CInt3 end, CInt3 next, const ConduitPortAt& port, ConduitKind kind = ConduitKind::Belt);
 // (#2559) a pipe or cable end whose size x size block fits in the face's cell, running along the face's normal.
 bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt& port);
 
@@ -160,7 +161,8 @@ CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& por
 // (#2559) A part's ports from its cells: each declared port on every cell whose outward neighbour on that face is not in
 // the part (cell and face order N E S W U D). `declared` empty: an item_in on each of the four side faces (the default
 // until a machine declares its own). The one place the game, the belt tool and the factory take their ports from.
-std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared);
+// `facing` 0..3 (default 0) turns the declared side faces N E S W around +y (1: N becomes E); U and D stay.
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing = 0);
 
 // "run <id> <cable|pipe|belt|tube> <material> <size> <n> x y z x y z ..." one run per line.
 std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs);

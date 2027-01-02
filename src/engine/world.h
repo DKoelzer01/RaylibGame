@@ -85,6 +85,7 @@ struct WorldStats {
     long long evicted = 0;                  // cache evictions since start
     long long lodFades = 0;                 // nodes cross-faded into their replacements since start (#243)
     int lodUncovered = 0;                   // (#1418) desired LOD nodes neither ready nor covered by a kept node: gaps on screen
+    uint64_t statsSeq = 0;                  // (#5668) incremented once per worldUpdate stats pass, so a stale lodUncovered can be told from a post-(re)load one
     long lodSplitPhases = 0;                // (#5302) split-selection phase dispatches (0 with the switch off)
     int lodSweepPasses = 0;                 // (#5302) complete sliced free-sweep passes (walk + frees)
     long long waterBuilds = 0; double waterMs = 0.0; // water-only chunk redraws (#360) since start, their worker time
@@ -183,6 +184,8 @@ inline void SetFrameTarget(int fps, int vsyncHz = 0) { const int hz = fps > 0 ? 
 bool WorldIdle();                      // no queued/running jobs and nothing left to upload
 struct WorldIdleWait { int generationActive = 0; int foregroundBuilds = 0; bool foregroundJobsBusy = false; int foregroundResults = 0; int foregroundPendingUploads = 0; };
 WorldIdleWait WorldIdleWaitInfo();     // read-only snapshot of what WorldIdle() waits on
+int WorldLodPending(Scene& world);     // read-only: foreground (non-background) nodes not ready yet
+std::string WorldIdlePendingText(const WorldIdleWait& w, int lodPending); // comma-joined pending terms, "" when nothing is pending
 void World_ClearStreamingQueues();     // #387: drop queued GPU blocks, results and pending uploads (unloadWorld calls it)
 inline bool gJobLog = false;           // --perf-log: the job queue and mix every second (#387)
 // Spawn preload (#294): from now until the ring around the camera is built, ring builds run at full rate (no
@@ -190,6 +193,10 @@ inline bool gJobLog = false;           // --perf-log: the job queue and mix ever
 void BeginSpawnPreload();
 bool SpawnPreloadPending(float* progress = nullptr);
 const WorldStats& GetWorldStats();
+bool World_NearReadyWithin(const Planetoid& p, Vector3 camLocal, float radius, int& ready, int& total);
+inline bool LoadNearReady(int nearReady, int nearTotal, int lodUncovered, bool lodFresh) { return lodFresh && nearTotal > 0 && nearReady == nearTotal && lodUncovered == 0; }
+inline constexpr float kLoadNearTreeRange = 300.0f;
+inline bool LoadNearComplete(int nearReady, int nearTotal, int lodUncovered, bool lodFresh, bool waterIdle, bool buildingsIdle, bool treesReady) { return LoadNearReady(nearReady, nearTotal, lodUncovered, lodFresh) && waterIdle && buildingsIdle && treesReady; }
 // (#2723) One node's trip through the build pipeline, for streaming-latency tests. World_TraceNode starts a trace (times
 // in s since that call; -1: not reached yet). holdFrames: frames the upload back-pressure held new GPU batches meanwhile.
 struct NodeTrace {
@@ -217,6 +224,8 @@ EditArrivalStats World_EditArrivalStats();
 struct EditBatchInfo { uint64_t id = 0; long frame = 0; std::vector<NodeKey> members; };
 void World_AdvanceEditFrame();
 std::vector<EditBatchInfo> World_EditBatches(uint64_t body);
+size_t World_HeldBatchCount(uint64_t body); // (#6170 step 2) batches of the body with >=2 members
+size_t World_StagedNodeCount(uint64_t body); // (#6170 step 2) members currently staged (held, not yet swapped)
 std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
 double World_ArrivalNowMs();
 long World_ArrivalFrame();

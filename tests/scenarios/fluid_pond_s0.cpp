@@ -9,6 +9,7 @@
 #include "s0_water_helper.h"
 #include "s0sites.h"
 #include "s0world.h"
+#include "terraintool.h"
 #include "voxel.h"
 #include "world.h"
 #include "worldtypes.h"
@@ -177,6 +178,7 @@ SCENARIO("fluid/pond-s0") {
         if (!c.check("a closed generated pond with room for a pit", S.ok)) { c.fail("no pond"); return true; }
         c.note(TextFormat("pond dir %.6f %.6f %.6f: radius %.1f m, level %.3f, bed %.3f m, %.0f m^3 by the ground; pit half %.0f m at %.0f m",
                           S.dir.x, S.dir.y, S.dir.z, S.r, S.level, S.bed, S.volume, S.pitHalf, S.pitS));
+        terrainTool.creative = true; // invulnerable (#1561): a long run must not starve and respawn, which loses the S0 window at the pit
         const Vector3 d = S.along(-S.r - 3.0f);
         player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(d, S.R + std::max(S.level, c.field->elevation(d)) + 3.0f)));
         player.flyMode = true;

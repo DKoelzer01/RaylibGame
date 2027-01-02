@@ -716,6 +716,23 @@ TEST(Composed, AssembleFromSlots) { // (#1723) plain parts: the copy's record is
     EXPECT_EQ(inv.countInstances("tool_pickaxe"), 1);
 }
 
+TEST(Composed, StoneHammerAssemblesAndForgesBronze) { // (#5374) the ladder's first anvil step: a stone hammer hafted from stone_hammer_head must keep head "stone" and pass the bronze gate
+    UnitTest::EnsureItemDB();
+    Composed_Load();
+    Inventory inv;
+    inv.add("stone_hammer_head", 1); inv.add("wood_handle", 1);
+    AssemblySlots s; s.head = "stone_hammer_head"; s.handle = "wood_handle"; // binding empty: the class default
+    InvSlot out; AssemblyWhy why = AssemblyWhy::NoRoom;
+    ASSERT_TRUE(Composed_Assemble("tool_hammer", s, inv, out, &why));
+    EXPECT_EQ(why, AssemblyWhy::Ok);
+    EXPECT_EQ(Composed_HeadOf("tool_hammer", out.data), std::string("stone"));
+    EXPECT_EQ(Composed_HammerTier("tool_hammer", out.data), 1);
+    EXPECT_EQ(Forge_JobTier("rough_bronze_pick_head"), 1);
+    EXPECT_EQ(Forge_JobTier("bronze_pick_head"), 1);
+    EXPECT_EQ(Composed_AnvilStrike("tool_hammer", out.data, Forge_JobTier("rough_bronze_pick_head")), AnvilStrike::Ok);
+    EXPECT_EQ(Composed_AnvilStrike("tool_hammer", out.data, Forge_JobTier("bronze_pick_head")), AnvilStrike::Ok);
+}
+
 TEST(Composed, AssembleHammerFromMetalHeads) { // (#1723) every metal head assembles a hammer
     UnitTest::EnsureItemDB();
     Composed_Load();

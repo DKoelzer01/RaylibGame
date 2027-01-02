@@ -190,7 +190,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (fscanf(f, " %63s %u %d %d %d", b, &pl, &x, &y, &z) == 5) { t.sv.hasBed = true; t.sv.bedBody = b; t.sv.bedPlot = pl; t.sv.bedCell[0] = x; t.sv.bedCell[1] = y; t.sv.bedCell[2] = z; }
         return true;
     }
-    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0)) { // (#920) a remote player's skills, not kept as text
+    if (!t.local && t.skills && (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0 || strcmp(tok, "machine_removed") == 0)) { // (#920) a remote player's skills, not kept as text
         char rest[256] = {};
         if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(*t.skills, (std::string(tok) + rest).c_str());
         return true;
@@ -211,7 +211,7 @@ bool ReadPlayerLine(const char* tok, FILE* f, RecordTarget t) {
         if (QuestBook_LoadPinLine(tok, f)) return true; // (#825)
         if (ShapePicker::LoadFavouritesLine(tok, f)) return true; // (#3406)
         if (ShapePicker::LoadHotbarShapeLine(tok, f)) return true; // (#3406)
-        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
+        if (strcmp(tok, "skill_xp") == 0 || strcmp(tok, "perk") == 0 || strcmp(tok, "keystone_slot") == 0 || strcmp(tok, "ability_bind") == 0 || strcmp(tok, "machine_removed") == 0) { // (#883) the rest of the line is the skill's, perk's or keystone's
             char rest[256] = {};
             if (fgets(rest, sizeof(rest), f)) Skills_LoadLine(LocalSession().skills, (std::string(tok) + rest).c_str());
             return true;

@@ -206,6 +206,7 @@ public:
     // Other interest centres on this body (body-local; #318: other players on a server): their nearby tiles stay loaded.
     void setInterest(std::vector<Vector3> centresLocal) { interest = std::move(centresLocal); }
     int readyTilesNear(Vector3 local, float range) const; // built tiles whose centre is within range (arc, m)
+    bool tilesNearReady(Vector3 local, float range, int& total, int& ready) const; // tiles in `tiles` whose centre arc < range; ready counts those with ready==true; returns total>0 && ready==total
     // Instanced draw (tree shader bound by the scene; its view-projection set).
     void draw(const Planetoid& body, const RenderContext& ctx, int onlyLod = -1, int set = 0); // onlyLod 1: simple far meshes only (the mid pass); set: 0 all, 1/2 the far/near shadow casters
     // The shadow cascades' axis (body-local direction toward the sun): the caster sets are trees near it. Rebuilds the

@@ -157,6 +157,7 @@ uniform sampler2DShadow shadowMapWide;
 uniform mat4 lightSpaceWide;
 uniform vec2 shadowWide;     // texel (m), depth range (m)
 uniform int wideShadowOn;
+uniform int sealedShadowSkip; // RAYLIBGAME_SEALED_SHADOW_SKIP: 1 skips the sun shadow lookups where fragSky == 0 or the face is turned away (both multiply the result away); 0 = lookups always
 float shadowFactor(vec3 worldPos, vec3 n, vec3 l)
 {
     float s = sunShadowNormal(worldPos, n, l, 4);
@@ -521,7 +522,7 @@ void main()
             // The sun: the local shadow map, how buried this point is (caves get no sun even when
             // the occluding rock lies beyond the shadow map), and the planet itself (the night side,
             // at any distance): no sun if the ray toward it enters the occluder sphere, or starts inside.
-            shadow = shadowFactor(fragPosition, geomNormal, l) * fragSky;
+            shadow = (sealedShadowSkip != 0 && (fragSky == 0.0 || NdotL <= 0.0)) ? 0.0 : shadowFactor(fragPosition, geomNormal, l) * fragSky;
             // (#4881) Minimal: cave mouths (sky <= ~0.6) and whatever is under a built roof or the original surface (caves,
             // pits, shafts, however open: fragUnder) stay dark. Corner occlusion does not gate the sun.
             shadow *= sunGate(fragSky, 0.55, 0.85) * sunGate(1.0 - fragUnder, 0.0, 1.0);

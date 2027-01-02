@@ -394,6 +394,7 @@ AvatarState Avatar_FromPlayer(const Player& p, uint32_t session) {
     a.grounded = p.grounded;
     a.flying = p.flyMode || p.hovering;
     a.swimming = p.inWater && !p.grounded;
+    a.jetpack = p.jetpackFiring;
     return a;
 }
 
@@ -668,6 +669,16 @@ void Avatar_DrawPreview(Scene& world, const AvatarState& a, RenderTexture2D& tar
 namespace {
 float Sh(const CombatPose& p) { return p.arm ? p.shoulder : 35.0f; }
 } // namespace
+
+TEST(AvatarFromPlayer, JetpackFiringCarries) {
+    Player p;
+    p.forward = { 0, 0, 1 };
+    p.up = { 0, 1, 0 };
+    p.jetpackFiring = true;
+    EXPECT_TRUE(Avatar_FromPlayer(p, 1).jetpack);
+    p.jetpackFiring = false;
+    EXPECT_FALSE(Avatar_FromPlayer(p, 1).jetpack);
+}
 
 TEST(AvatarCombatBlend, OffIsCombatOf) {
     // Run the scenario calling both BlendCombat(on=false) and CombatOf each frame; every float field and arm must match.

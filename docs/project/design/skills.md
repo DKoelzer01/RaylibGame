@@ -54,7 +54,7 @@ Endgame combat stays hard and rewarding, and build choices (keystones, gear, wea
 - Gathering: Excavation (Mining and Digging merged; existing XP and perks map into it), Woodcutting, Foraging, Farming,
   Fishing (new), Husbandry (new: taming, breeding, a companion).
 - Crafting: Smithing (new: anvil quality, salvage, reforging costs, sockets), Cooking (new), Alchemy (new; coordinate
-  with progression's magic crafting), Building, Engineering (new: machine speed and power, never gates a machine).
+  with progression's magic crafting), Building, Engineering (new: machine speed and power, never gates a machine). The save stores each machine's placer (the placing player's uuid, ` placer <uuid>` tag); machines from old saves or scripted placement load with an empty placer.
 - Movement and survival: Athletics, Survival, Piloting (new; coordinate with space).
 - Example keystones (all in the drafts): Blades Duellist (parries refund all stamina; plain blocks give no protection) or
   Reaver (heavies bleed and heal; no parry); Excavation Vein Miner (breaks a whole vein; wear x3, stamina x2) or Surgeon;
