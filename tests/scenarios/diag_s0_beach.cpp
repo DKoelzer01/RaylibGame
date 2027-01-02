@@ -231,6 +231,10 @@ void LakeEdge(Ctx& c, s0world::World& w, const Snap& s) {
             const size_t q = (size_t)(y + M) * L + x + M;
             (flow[q] ? riv : lake[q] ? lk : other) += um[q];
         }
+    int ring = 0;
+    for (int y = M - s0sites::kEdgeReach; y < M + kN + s0sites::kEdgeReach; ++y)
+        for (int x = M - s0sites::kEdgeReach; x < M + kN + s0sites::kEdgeReach; ++x) ring += !inWin(x, y) && lake[(size_t)y * L + x];
+    printf("LP t=%d generated lake cols in the %d ring round the window: %d\n", s.tick, s0sites::kEdgeReach, ring);
     printf("LP t=%d window water: river cols %.1f, lake cols %.1f, other %.1f m3; ledger left %.1f sourced %.1f m3\n", s.tick, riv, lk, other,
            s.l.leftEdges * 1e-6, s.l.sourced * 1e-6);
     printf("LP t=%d blocks:", s.tick);
