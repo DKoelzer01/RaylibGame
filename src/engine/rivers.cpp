@@ -550,7 +550,9 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             if (h.level < inside.level) inside = h;
         }
     }
-    if (inside.level < 1e29f) hit = inside;
+    // A cap at a joint can be lower than a span piece crossing it: the lower water wins (the higher would spill into it).
+    if (insideCap.level < inside.level) hit = insideCap;
+    else if (inside.level < 1e29f) hit = inside;
     else if (insideCap.level < 1e29f) hit = insideCap;
     hit.found = hit.dist < reach;
     return hit;
