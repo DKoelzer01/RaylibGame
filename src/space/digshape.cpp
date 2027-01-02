@@ -352,4 +352,44 @@ TEST(DigShape, BoxContainsAimAtEveryDepthLayer) {
     }
 }
 
+TEST(DigShape, SeamAimPointsGiveExpectedFaceAndBoxContains) {
+    // Seam and corner points sit on shared edges; the lowest face / tile wins
+    // the exact tie, a hair past the seam lands in the neighbouring tile.
+    const double eps = 1e-3; // m
+    for (const double radius : {100.0, 60000.0}) {
+        const int n = digshape::TilesPerEdge(radius);
+        const int hn = n / 2;
+        const double da = (kTestPi / 2.0) / n; // radians per tile
+        const double s = radius + 0.25;        // m, just above the surface
+        auto check = [&](const DVec3& aim, int face, int i, int j) {
+            // Depth follows the radial 0.5 m slabs (as in AimToIdDepthFollowsHalfMetreSlabs);
+            // Cartesian seam points lie at sqrt(2)*s or sqrt(3)*s radially, not at depth 0.
+            const int depth = (int)std::floor((aim.length() - radius) / 0.5);
+            const digshape::Id expected{(uint8_t)face, (uint32_t)i, (uint32_t)j, depth, 1};
+            const digshape::Id id = digshape::AimToId(radius, aim, 1);
+            EXPECT_EQ(id, expected);
+            EXPECT_EQ(digshape::AimToId(radius, aim, 1), expected); // deterministic
+            EXPECT_TRUE(digshape::Contains(digshape::BoxFromId(radius, id), aim, 1e-4));
+        };
+        // Face seam 0-2.
+        check(DVec3(s, s, 0.0), 0, n - 1, hn);
+        check(DVec3(s + eps, s, 0.0), 0, n - 1, hn);
+        check(DVec3(s, s + eps, 0.0), 2, hn, n - 1);
+        // Tile seam in face 0 at a=0.
+        const double b = -kTestPi / 4.0 + (hn + 0.5) * da;
+        const double delta = eps / (radius + 0.25); // rad, 1e-3 m arc
+        check(TestPoint(radius, 0, 0.0, b), 0, hn, hn);
+        check(TestPoint(radius, 0, -delta, b), 0, hn - 1, hn);
+        check(TestPoint(radius, 0, delta, b), 0, hn, hn);
+        // Cube corner shared by faces 0, 2 and 4.
+        check(DVec3(s, s, s), 0, n - 1, n - 1);
+        check(DVec3(s + eps, s, s), 0, n - 1, n - 1);
+        check(DVec3(s, s + eps, s), 2, n - 1, n - 1);
+        check(DVec3(s, s, s + eps), 4, n - 1, n - 1);
+        check(DVec3(s - eps, s, s), 2, n - 1, n - 1);
+        check(DVec3(s, s - eps, s), 0, n - 1, n - 1);
+        check(DVec3(s, s, s - eps), 0, n - 1, n - 1);
+    }
+}
+
 #endif // RAYLIBGAME_UNIT_TESTS
