@@ -7,6 +7,7 @@
 // What a node stands is the mean of the beds between its two neighbours, not the bed at its own height: where the
 // ground falls more than a bed a node, neighbours stood in beds of quite different strength and soft ones sank alone, as
 // one-node dents (board 12168).
+#include <cstdlib>
 #include "layers_rock.h"
 
 namespace stack {
@@ -52,7 +53,7 @@ inline void Slopes(const Tile& t) {
                         else if (-fall > its) d += (-fall - its) / (k < 4 ? 24 : 48);
                     }
                 }
-                b[c] = area[c] < 2000 ? a[c] + d : a[c];
+                b[c] = area[c] < (getenv("RAYLIBGAME_PROBE6809_KM1") ? 1000 : 2000) ? a[c] + d : a[c]; // (probe, never merge)
             }
         a.swap(b);
     }
