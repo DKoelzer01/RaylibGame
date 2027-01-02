@@ -38,7 +38,7 @@ SpellCastAnswer SpellCastCore::Request(long long tick, const SpellCastRequest& r
     q.staggersNow = v.staggers;
     // (#3695) the held copy's stored deadline goes into the request, so Deck_Begin checks it
     // (a stale one from an earlier process is ignored there); Deck_Finish still computes the next deadline.
-    if (known) q.readyTick = v.readyTick;
+    if (known && !v.hasCell) q.readyTick = e.deck.readyTick; else if (known) q.readyTick = v.readyTick;
     // The deck's position decides which step winds up: a changed slot, item or book starts at 0 (Deck_Begin does that), so look
     // at the step it will use.
     const bool sameSlot = r.slot == e.deck.slot && v.item == e.deck.item && v.book == e.deck.book;
@@ -69,6 +69,7 @@ void SpellCastCore::Step(long long tick, SpellWorldApi& api, std::vector<SpellCa
         if (!v.holdsFocus || v.item != e.deck.item || v.book != e.deck.book || !v.magic) {
             e.deck.winding = false;
             e.deck.readyTick = tick + kDeckRetryTicks;
+            e.deck.retryTick = tick + kDeckRetryTicks;
             ce.outcome = SpellCastOutcome::NoFocus;
             ce.waitMs = wait();
             out.push_back(ce);
@@ -136,7 +137,7 @@ struct Rig {
         SpellPlan p; std::vector<SpellIssue> issues;
         EXPECT_TRUE(Spell_Compile(in, p, issues));
         plan = std::make_shared<const SpellPlan>(p);
-        view.alive = true; view.holdsFocus = true; view.item = "wand"; view.book = 1; view.magic = &magic;
+        view.alive = true; view.holdsFocus = true; view.item = "wand"; view.book = 1; view.hasCell = true; view.magic = &magic;
     }
     SpellCastRequest Req() const {
         SpellCastRequest r; r.caster = 7; r.focusType = type; r.slot = 0; r.plan = plan; r.slotFilled = true;

@@ -25,6 +25,7 @@ struct SpellCasterView {
     float rechargeScale = 1.0f;
     int staggers = 0;            // SurvivalState::staggers
     long long readyTick = 0;     // (#3695) the held copy's stored deadline: the next request is accepted from this tick
+    bool hasCell = false;        // the host found an inventory cell for the held copy (its stamp, if any, is in readyTick; no stamp means ready). When false, readyTick is ignored.
     MagicPlayerState* magic = nullptr;
 };
 

@@ -16,6 +16,7 @@ struct FocusDeck {
     std::string item;
     int slot = -1, pos = 0;       // pos: the next step of that slot's plan
     long long readyTick = 0;      // the last wait computed by Deck_Tick/Deck_Finish; the host writes it onto the held copy (#3695)
+    long long retryTick = 0;      // the 12-tick wait after an interrupt, NoMana or NoFocus; separate from readyTick, the recharge/delay
     bool winding = false;
     long long fireTick = 0;       // when the wind-up ends
     int staggers = 0;             // survival.staggers when the wind-up began
@@ -40,18 +41,18 @@ constexpr bool Deck_DeadlineStale(long long tick, long long readyTick) { return 
 
 constexpr long long Deck_Ticks(int ms) { return (long long)ms * 60 / 1000; }   // floored
 
-// The checks in order, the first that fails is the answer: !alive Dead; !holdsFocus NoFocus; !slotFilled EmptySlot; winding or
-// tick < r.readyTick Busy; !planOk Invalid. On None: if slot, item or book differs from the deck's, pos = 0 first; then
+// The checks in order, the first that fails is the answer: !alive Dead; !holdsFocus NoFocus; !slotFilled EmptySlot; winding, tick <
+// d.retryTick (the short retry wait) or tick < r.readyTick (the recharge/delay) Busy; !planOk Invalid. On None: if slot, item or book differs from the deck's, pos = 0 first; then
 // winding = true, fireTick = tick + Deck_Ticks(windupMs), staggers = staggersNow, ++casts, and the deck remembers book, item, slot.
 // A refusal changes nothing.
 DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r);
 
 enum class DeckEvent : uint8_t { None, Interrupted, Fire };
 // Each tick while winding (None when not winding): !alive or staggersNow != d.staggers -> Interrupted (winding = false,
-// readyTick = tick + kDeckRetryTicks, pos unchanged); tick >= fireTick -> Fire (still winding: the host calls Deck_Finish).
+// retryTick = readyTick = tick + kDeckRetryTicks, the short retry wait, pos unchanged); tick >= fireTick -> Fire (still winding: the host calls Deck_Finish).
 DeckEvent Deck_Tick(FocusDeck& d, long long tick, bool alive, int staggersNow);
 
-// The end of a wind-up that fired. noMana: readyTick = tick + kDeckRetryTicks, pos unchanged. Else (a cast or a fizzle): ++pos; when
+// The end of a wind-up that fired. noMana: retryTick = readyTick = tick + kDeckRetryTicks, the short retry wait, pos unchanged. Else (a cast or a fizzle): retryTick = 0 and ++pos; when
 // pos >= stepCount: pos = 0 and readyTick = tick + Deck_Ticks(max(delayMs, rechargeMs)), else readyTick = tick + Deck_Ticks(delayMs). winding = false. (#3695: the wait after the last step is the longer of the two, like Noita)
 void Deck_Finish(FocusDeck& d, long long tick, bool noMana, int stepCount, int delayMs, int rechargeMs);
 

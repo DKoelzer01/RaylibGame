@@ -5,7 +5,8 @@ DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r) {
     if (!r.alive) return DeckReason::Dead;
     if (!r.holdsFocus) return DeckReason::NoFocus;
     if (!r.slotFilled) return DeckReason::EmptySlot;
-    if (d.winding || (r.tick < r.readyTick && !Deck_DeadlineStale(r.tick, r.readyTick))) return DeckReason::Busy;
+    if (d.winding || r.tick < d.retryTick) return DeckReason::Busy;
+    if (r.tick < r.readyTick && !Deck_DeadlineStale(r.tick, r.readyTick)) return DeckReason::Busy;
     if (!r.planOk) return DeckReason::Invalid;
 
     if (r.slot != d.slot || r.item != d.item || r.book != d.book) d.pos = 0;
@@ -23,7 +24,7 @@ DeckEvent Deck_Tick(FocusDeck& d, long long tick, bool alive, int staggersNow) {
     if (!d.winding) return DeckEvent::None;
     if (!alive || staggersNow != d.staggers) {
         d.winding = false;
-        d.readyTick = tick + kDeckRetryTicks;
+        d.retryTick = d.readyTick = tick + kDeckRetryTicks;
         return DeckEvent::Interrupted;
     }
     return tick >= d.fireTick ? DeckEvent::Fire : DeckEvent::None;
@@ -31,7 +32,8 @@ DeckEvent Deck_Tick(FocusDeck& d, long long tick, bool alive, int staggersNow) {
 
 void Deck_Finish(FocusDeck& d, long long tick, bool noMana, int stepCount, int delayMs, int rechargeMs) {
     d.winding = false;
-    if (noMana) { d.readyTick = tick + kDeckRetryTicks; return; }   // the pool was too small: nothing spent, the step stays
+    if (noMana) { d.retryTick = d.readyTick = tick + kDeckRetryTicks; return; }   // the pool was too small: nothing spent, the step stays
+    d.retryTick = 0;
     ++d.pos;
     if (d.pos >= stepCount) { d.pos = 0; d.readyTick = tick + Deck_Ticks(std::max(delayMs, rechargeMs)); }   // (#3695) the wait after the last step is the longer of the two, like Noita
     else d.readyTick = tick + Deck_Ticks(delayMs);
@@ -139,6 +141,15 @@ TEST(SpellDeck, NoManaDoesNotAdvance) {
     EXPECT_EQ(d.pos, 0);
     EXPECT_EQ(d.readyTick, 141);
     EXPECT_FALSE(d.winding);
+}
+
+TEST(SpellDeck, RetryTickRefusesEvenWithFreshCopyStamp) {
+    FocusDeck d;
+    ASSERT_EQ(Deck_Begin(d, Req()), DeckReason::None);
+    Deck_Finish(d, 129, true, 2, 350, 1200);   // NoMana: retryTick = 141
+    DeckRequest r = Req(); r.tick = 130; r.readyTick = 0;
+    EXPECT_EQ(Deck_Begin(d, r), DeckReason::Busy);
+    r.tick = 141; EXPECT_EQ(Deck_Begin(d, r), DeckReason::None);
 }
 
 TEST(SpellDeck, StaggerInterruptsAndSpendsNothing) {
