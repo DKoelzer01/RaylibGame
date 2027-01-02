@@ -780,6 +780,24 @@ Run once at faa058f8e, 21 parts, all ended without an error, none rerun, nothing
 - **My expectation was wrong on the edges** ("the same"); right on the floating pieces, the wear and the third line.
 - The switch stays off. The new rule acts only with `Set::tops`, so off is unchanged by construction (not re-measured by hash).
 
+### The floating samples, second rule (board 18569): lines and expectation, written before the run
+**The cure of faa058f8e was tried and MISSED** (above: toothed undersides, counts moved). Its code is removed; the bed-edge override is again as at 21fc229dd.
+
+**The rule** (`Set::hang`, only with `Set::tops`, both off by default; stored samples only): a sample that the override itself turned into rock goes back to what it is without the override if no chain of rock samples (by faces) leads from it, within 3 steps, to one that is rock without the override too. It reads samples 3 away at most: no flood fill over a tile.
+
+**Run:** gorge, bend, chute, once each. In one process the state with the switch off and on, compared sample by sample; then 10 rounds of both builds in turns on one thread; then the bytes over threads and tilings with the switch on. Unit tests `Rock3d*`.
+
+| Line | Pass |
+|---|---|
+| 1 Floating pieces in the stored samples | 0 at gorge, bend, chute |
+| 2 Every other sample bit for bit as at 21fc229dd | switch off gives 21fc229dd's bricks (gorge 5f75c790f7b2efef, bend 4f1245ad9bd50a4a, chute 3d18d40f35cbbc01); on and off differ only at samples of a floating piece of the off state, rock to air |
+| 3 Build time | median processor time with the switch at most 2 % over without, at each site |
+| 4 Two tiles | same bytes over threads and tilings |
+
+A floating piece of more than 3 samples that stays, or is not one the rule can take: the line is missed, reported, not widened. One round, no tuning.
+
+**What I expect [I]:** bend 8 samples differ and floating 0; gorge and chute none differ. Time under 1 % more; on this shared machine the noise between two runs of the same build may be larger than the line.
+
 ### The gorge's jump at metre 58 and the lip (board 18378 point 3; reading of stored bricks and pictures, no run) [I]
 - **The 2.4 m jump: a border between two courses, not the override and not a block border.** Shale lies under sandstone along the whole stretch, one sequence (56), no province. The boundary falls about 0.11 m per metre downstream (3.72 m over the water at metre 56, 3.06 at 62). The shale's notch goes 4 to 6 m back, the sandstone over it 1 to 2 m. The line compares the same height 1 m apart, so where the boundary passes a sample height the depth changes by 2 to 3 m. Read offline at metre 58, 3.6 m over the water: 3.9 to 1.6 m (2.3; the run logged 2.4). The same step of 2.0 m is in the second run's bricks, just at the line's limit.
 - **The lip's thin steps:** in the first run's picture too, which has no override. [I] The half-metre layers on the dipping boundary: one step every 4.5 m or so, which fits the picture.

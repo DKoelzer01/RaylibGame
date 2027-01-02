@@ -56,20 +56,22 @@ public:
     }
     bool right(int64_t X, int64_t Y, int k) const { const Place& t = rv.line[k]; return t.ux * (Y * CELL - t.p.y) - t.uy * (X * CELL - t.p.x) < 0; }
 
-    int64_t floating() const { // a flood fill of its own over the stored samples: pieces not joined to the ground, by faces
+    int64_t floating(std::vector<std::vector<std::array<int64_t, 3>>>* which = nullptr) const { // a flood fill of its own over the stored samples: pieces not joined to the ground, by faces; which: each piece's samples
         const int64_t nz = zh - zl; std::vector<uint8_t> v((size_t)(nz * nx * ny));
         for (int64_t z = 0; z < nz; ++z) for (int y = 0; y < ny; ++y) for (int x = 0; x < nx; ++x) v[(size_t)((z * ny + y) * nx + x)] = rock(all.x0 + x, all.y0 + y, zl + z);
         std::vector<int64_t> q;
+        std::vector<std::array<int64_t, 3>>* piece = nullptr;
         auto flood = [&](int64_t c) {
             q.push_back(c); v[(size_t)c] = 0;
             while (!q.empty()) {
                 const int64_t a = q.back(), x = a % nx, y = a / nx % ny, z = a / nx / ny; q.pop_back();
+                if (piece) piece->push_back({ all.x0 + x, all.y0 + y, zl + z });
                 auto go = [&](bool in, int64_t b) { if (in && v[(size_t)b]) { v[(size_t)b] = 0; q.push_back(b); } };
                 go(x > 0, a - 1); go(x + 1 < nx, a + 1); go(y > 0, a - nx); go(y + 1 < ny, a + nx); go(z > 0, a - (int64_t)nx * ny); go(z + 1 < nz, a + (int64_t)nx * ny);
             }
         };
         flood(0); int64_t pieces = 0;
-        for (int64_t c = 0; c < (int64_t)v.size(); ++c) if (v[(size_t)c]) { ++pieces; flood(c); }
+        for (int64_t c = 0; c < (int64_t)v.size(); ++c) if (v[(size_t)c]) { ++pieces; if (which) { which->emplace_back(); piece = &which->back(); } flood(c); }
         return pieces;
     }
 

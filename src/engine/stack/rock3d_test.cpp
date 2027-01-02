@@ -270,7 +270,7 @@ TEST(Rock3dSecond, RampStartsInsideTheSteepStretch) { // steep up to x = 140 m, 
 }
 
 // ---- the ribs' cure (section 18) ----
-Set Cured(Set s) { s = Second(s); s.thin = 0; s.tops = true; return s; }
+Set Cured(Set s) { s = Second(s); s.thin = 0; s.tops = true; s.hang = true; return s; }
 
 TEST(Rock3dTops, SameBytesInAnyTilesAndThreadsAndAddsUp) {
     for (int shelf : { 0, 12 }) for (int level : { 100000, 100190 }) {
@@ -296,6 +296,36 @@ TEST(Rock3dTops, NothingGoesFromAClosedBankOrUnderTheWater) {
         }
         EXPECT_EQ(closed, 0) << level; EXPECT_EQ(under, 0) << level; EXPECT_GT(cut, 1000) << level; EXPECT_LE(wet, 0.0) << level; EXPECT_EQ(l.floating(), 0) << level;
     }
+}
+
+// Set::hang against the same state without it, sample by sample. changed: samples that differ; wrong: of them not rock without and air with;
+// outside: of them in no floating piece of the state without; pieces, biggest: the floating pieces without and the samples in the largest.
+struct Hung { int64_t changed = 0, wrong = 0, outside = 0, pieces = 0, biggest = 0, left = 0; std::vector<std::array<int64_t, 3>> at; };
+Hung Compare(const Look& off, const Look& on) {
+    Hung h; std::vector<std::vector<std::array<int64_t, 3>>> pieces; h.pieces = off.floating(&pieces); h.left = on.floating();
+    std::set<std::array<int64_t, 3>> loose; for (const auto& p : pieces) { h.biggest = std::max<int64_t>(h.biggest, (int64_t)p.size()); loose.insert(p.begin(), p.end()); }
+    for (int64_t Z = std::min(off.zl, on.zl); Z < std::max(off.zh, on.zh); ++Z) for (int64_t Y = off.all.y0; Y < off.all.y1; ++Y) for (int64_t X = off.all.x0; X < off.all.x1; ++X) {
+        const int a = off.dist(X, Y, Z), b = on.dist(X, Y, Z); if (a == b) continue;
+        ++h.changed; h.wrong += !(a > 0 && b <= 0); h.outside += !loose.count({ X, Y, Z }); h.at.push_back({ X, Y, Z });
+    }
+    return h;
+}
+
+TEST(Rock3dTops, HangingSamplesGoBackAndTwoTilesAgree) {
+    int64_t all = 0;
+    for (int over : { 0, 100, 200, 310, 400 }) for (int level : { 100000, 100190 }) {
+        Made m(3500, 70000, 1000, 14000); m.s.wall = 8; m.s.river = true; for (Place& p : m.rv.line) p.level = level; for (int32_t& v : m.gr.bed) v += over;
+        Open(m.gr, m.rv, m.s); m.s = Cured(m.s); Ramp(m.gr, m.rv, m.s);
+        Set was = m.s; was.hang = false;
+        const Built a = Build(m.gr, m.rv, was, m.all, was.rounds), b = m.build(); const Look off(m.gr, m.rv, was, m.all, a), on(m.gr, m.rv, m.s, m.all, b); const Hung h = Compare(off, on);
+        printf("hang, bed +%d level %d: %lld samples back to air; %lld floating pieces without the rule, largest %lld samples, %lld with it\n", over, level, (long long)h.changed, (long long)h.pieces, (long long)h.biggest, (long long)h.left);
+        EXPECT_EQ(h.wrong, 0); EXPECT_EQ(h.outside, 0); if (h.biggest <= 3) EXPECT_EQ(h.left, 0);
+        all += h.changed; if (!h.changed) continue;
+        const std::vector<uint8_t> one = Bytes(b.bricks); std::set<int> shifts; // a tile border 0 to 7 cells to either side of each such sample
+        for (const auto& p : h.at) if (shifts.size() < 4) for (int64_t X : { p[0] / 8 * 8, p[0] / 8 * 8 + 8 }) shifts.insert((int)(X % 128));
+        for (int shift : shifts) EXPECT_EQ(one, Bytes(m.build(8, 128, shift).bricks)) << shift;
+    }
+    EXPECT_GT(all, 0) << "no made case fires the rule: the test says nothing";
 }
 
 // One row of the wear's own whole numbers: mm an even face goes back in `rounds`
@@ -456,6 +486,34 @@ TEST(Rock3d, Site) {
         }
         for (auto& v : sec) std::sort(v.begin(), v.end());
         printf("R3 %s line 20 s per km, one thread, median of three in turns over %.0f m worked: cure %.1f, today %.1f s per km: %s\n", site->name, workKm * 1000, sec[1][1], sec[0][1], sec[1][1] <= 20 ? "met" : "MISSED");
+        return;
+    }
+    if (mode == "hang") { // Set::hang against the same state without it: every sample, then the build time, the two in turns on one thread
+        ASSERT_TRUE(s.tops && s.hang); Set was = s; was.hang = false; const double workKm = (m + 2 * s.runout) / 1000.0;
+        {
+            const Built a = Build(gr, rv, was, all, was.rounds), b = Build(gr, rv, s, all, s.rounds); const Look off(gr, rv, was, all, a), on(gr, rv, s, all, b); const Hung h = Compare(off, on);
+            printf("R3 %s hang: bricks without %016llx, with %016llx\n", site->name, (unsigned long long)Hash(Bytes(a.bricks)), (unsigned long long)Hash(Bytes(b.bricks)));
+            printf("R3 %s hang: floating pieces without %lld (largest %lld samples), with %lld; samples that differ %lld, not rock-to-air %lld, not in a floating piece %lld\n", site->name, (long long)h.pieces, (long long)h.biggest, (long long)h.left, (long long)h.changed, (long long)h.wrong, (long long)h.outside);
+            for (const auto& p : h.at) printf("R3 %s hang sample at %.1f %.1f %.1f\n", site->name, p[0] * 0.5, p[1] * 0.5, p[2] * 0.5);
+        }
+        auto cpu = [] {
+#ifndef _WIN32
+            timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec + t.tv_nsec * 1e-9;
+#else
+            return Now();
+#endif
+        };
+        std::vector<double> wallS[2], cpuS[2];
+        for (int r = -1; r < 10; ++r) for (int k = 0; k < 2; ++k) { // round -1 is not counted; who goes first changes
+            const bool on = (k == 1) != (r % 2 != 0); const double t0 = Now(), c0 = cpu(); Build(gr, rv, on ? s : was, all, s.rounds); const double c1 = cpu(), t1 = Now();
+            if (r < 0) continue;
+            wallS[on].push_back((t1 - t0) / workKm); cpuS[on].push_back((c1 - c0) / workKm);
+            printf("R3 %s hang time round %d %s: %.3f s per km, processor %.3f\n", site->name, r, on ? "with" : "without", wallS[on].back(), cpuS[on].back());
+        }
+        auto mid = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return (v[(v.size() - 1) / 2] + v[v.size() / 2]) / 2; };
+        auto low = [](const std::vector<double>& v) { return *std::min_element(v.begin(), v.end()); };
+        printf("R3 %s hang time, s per km, 10 rounds: processor median without %.3f with %.3f (%+.1f %%), least %.3f and %.3f (%+.1f %%); wall median %.3f and %.3f (%+.1f %%)\n", site->name,
+               mid(cpuS[0]), mid(cpuS[1]), (mid(cpuS[1]) / mid(cpuS[0]) - 1) * 100, low(cpuS[0]), low(cpuS[1]), (low(cpuS[1]) / low(cpuS[0]) - 1) * 100, mid(wallS[0]), mid(wallS[1]), (mid(wallS[1]) / mid(wallS[0]) - 1) * 100);
         return;
     }
     if (mode == "time") {

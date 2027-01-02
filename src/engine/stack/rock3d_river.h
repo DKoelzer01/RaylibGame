@@ -53,6 +53,7 @@ struct Set {
     bool even = false;      // the top's loss by its mean over 2 m where the two differ by what whole cells can make (stored samples only)
     // The ribs' cure (section 18 there), off by default: then every bit is as without it. Needs the wall step and the river page's rule.
     bool tops = false;      // every cell keeps the height its rock stands to; side faces are open from the neighbour's height up
+    bool hang = false;      // with tops: a sample the bed-edge rule itself turned into rock goes back to air if it hangs on nothing (stored samples only)
     bool bare = false;      // for tests: what breaks is gone at once, so no scree ever lies
 };
 

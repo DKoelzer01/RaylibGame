@@ -540,7 +540,7 @@ private:
         for (size_t c = 0; c < area; ++c) t[c].goal = goal[c];
         return t;
     }
-    int8_t second(size_t c2, int64_t Z, int8_t v, const std::vector<Top>& t, const std::vector<int16_t>& move) const {
+    int8_t second(size_t c2, int64_t Z, int8_t v, const std::vector<Top>& t, const std::vector<int16_t>& move, bool edges = true) const { // edges: false = without the bed-edge rule
         const Column& c = col[c2]; if (!c.open || c.water == INT32_MAX) return v;
         const int64_t z = Z - z0, own = std::clamp<int64_t>(high[c2] - Z * CELL, -CELL, CELL), L = FloorDiv(c.water, CELL); if (z < 1 || z + 1 >= nz) return v;
         const size_t e = (size_t)z * area + c2;
@@ -548,18 +548,31 @@ private:
             if (!t[c2].goal) v = Quant(own);
             else if (Z > L + 1) v = std::min(Quant(own), Quant(own + FloorDiv(move[e], 32) + t[c2].loss - t[c2].goal));
         }
-        if (s.bedEdge && Z > L + 1) for (int up = 0; up < 2; ++up) { // this sample is the worn soft one, or the hard one over it
+        if (edges && s.bedEdge && Z > L + 1) for (int up = 0; up < 2; ++up) { // this sample is the worn soft one, or the hard one over it
             const size_t a = e - (up ? area : 0); const int64_t za = z - up;
             if (Z - up <= L + 1 || cell[a] || za >= g0[c2] || !cell[a + area] || cell[a + area] & BLOCK || kHard[cell[a + area]] < 500) continue;
             const Ground::Col k = gr.column(at.x0 + (int64_t)(c2 % nx), at.y0 + (int64_t)(c2 / nx)); if (kHard[gr.code(k, mm((int)za))] >= 500) continue;
             const int64_t over = (FloorDiv(mm((int)za) - k.bed, 1000) + 1) * 1000 + k.bed - mm((int)za); // the boundary over the worn sample, 1 to 500 mm
             const int up16 = (int)std::clamp<int64_t>((over * 2 + 62) / 125, 1, 7);
-            // Set::tops: a cell flag is not the volume. No rock goes to air while anything is left of the soft cell, and no air comes back as rock
-            // unless what is left of the hard cell reaches up to the sample.
-            if (!up) { if (s.tops && v > 0 && standing(a)) continue; return (int8_t)-up16; }
-            if (Quant(own) > 0 && (!s.tops || v > 0 || standing(e) > CELL / 2)) return std::min<int8_t>((int8_t)(8 - up16), Quant(own));
+            if (!up) return (int8_t)-up16;
+            if (Quant(own) > 0) return std::min<int8_t>((int8_t)(8 - up16), Quant(own));
         }
         return v;
+    }
+
+    // Set::hang: a sample the bed-edge rule itself turned into rock hangs on nothing if no chain of rock samples (by faces, 3 steps at most)
+    // leads from it to one that is rock without that rule too. It looks at samples 3 away at most, so two tiles read it the same.
+    bool hangs(int x, int y, int64_t Z, const std::vector<Top>& t, const std::vector<int16_t>& move) const {
+        std::array<std::array<int64_t, 3>, 64> q{ { { x, y, Z } } }; int from = 0, count = 1; // 63 samples lie within 3 steps
+        for (int step = 0; step < 3; ++step) for (const int end = count; from < end; ++from) for (int d = 0; d < 6; ++d) {
+            std::array<int64_t, 3> p = q[(size_t)from]; p[(size_t)(d / 2)] += d & 1 ? 1 : -1;
+            if (std::find(q.begin(), q.begin() + count, p) != q.begin() + count) continue;
+            const size_t c2 = (size_t)p[1] * nx + (size_t)p[0]; const int8_t k = kept(c2, p[2], move);
+            if (second(c2, p[2], k, t, move) <= 0) continue;
+            if (second(c2, p[2], k, t, move, false) > 0) return false;
+            q[(size_t)count++] = p;
+        }
+        return true;
     }
 
     bool mine(int x, int y) const { return at.x0 + x >= in.x0 && at.x0 + x < in.x1 && at.y0 + y >= in.y0 && at.y0 + y < in.y1; }
@@ -594,7 +607,11 @@ private:
                 const int64_t own = std::clamp<int64_t>(high[(size_t)(by * nx + bx)] - (k[0] * 8 + (q >> 6)) * CELL, -CELL, CELL);
                 const size_t e = bz >= 0 && bz < nz ? id((int)bx, (int)by, (int)bz) : SIZE_MAX;
                 b.dist[(size_t)q] = Quant(sample((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move));
-                if (s.river) b.dist[(size_t)q] = second((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), kept((size_t)(by * nx + bx), k[0] * 8 + (q >> 6), move), top, move);
+                if (s.river) {
+                    const size_t c2 = (size_t)(by * nx + bx); const int64_t h = k[0] * 8 + (q >> 6); const int8_t held = kept(c2, h, move); int8_t v = second(c2, h, held, top, move);
+                    if (s.tops && s.hang && v > 0) if (const int8_t without = second(c2, h, held, top, move, false); without <= 0 && hangs((int)bx, (int)by, h, top, move)) v = without;
+                    b.dist[(size_t)q] = v;
+                }
                 if (e != SIZE_MAX && cell[e] & BLOCK) b.rock[(size_t)q] = cell[e] & 15;
                 differs = differs || b.dist[(size_t)q] != Quant(own) || b.rock[(size_t)q];
             }
