@@ -4327,6 +4327,37 @@ TEST(Stack, KarstScopedDiagonalJoinAfterRefusal) {
     EXPECT_EQ(scoped.passageMm, full.passageMm);
 }
 
+TEST(Stack, KarstThreeRefusalRoundsScopedMatchesFullSearch) {
+    // One body, three lake outlets above the entry's ground: rule A refuses them one per
+    // round, in cost order, before the entry drains to the farther sea outlet. The scoped
+    // re-search must match a full search after all three refusals.
+    KarstGrid g; g.w = 31; g.d = 5; g.cell = 25;
+    const size_t n = 155;
+    g.h.assign(n, 10000); g.area.assign(n, 0); g.lake.assign(n, 0); g.down.assign(n, -1);
+    g.col.assign(n, Column{});
+    for (auto& c : g.col) { c.basalt = 20000; c.karst = 0; c.seq = 0; c.bed = 0; }
+    g.col[2 * 31 + 2].basalt = 0; g.col[2 * 31 + 2].karst = 20000; g.h[2 * 31 + 2] = 2700; g.area[2 * 31 + 2] = 600; // entry (2,2)
+    for (int x = 3; x <= 25; ++x) { g.col[2 * 31 + x].basalt = 0; g.col[2 * 31 + x].karst = 20000; } // limestone chain
+    g.col[2 * 31 + 29].basalt = 0; g.col[2 * 31 + 29].karst = 20000; g.col[2 * 31 + 30].basalt = 0; g.col[2 * 31 + 30].karst = 20000;
+    for (int x = 26; x <= 28; ++x) { // sediment dam, runs overlap the chain's
+        g.col[2 * 31 + x].basalt = 0; g.col[2 * 31 + x].karst = 0;
+        g.col[2 * 31 + x].granite = 4800; g.col[2 * 31 + x].seq = 0; g.col[2 * 31 + x].bed = 0;
+    }
+    for (int x : { 13, 19, 25 }) g.lake[1 * 31 + x] = 5000; // three lakes at row 1
+    g.h[0 * 31 + 0] = 0;  // sea (0,0)
+    g.h[3 * 31 + 30] = 0; // sea (30,3)
+    const KarstResult scoped = BuildKarst(g, KarstSettings{});
+    const KarstResult full = BuildKarst(g, KarstSettings{}, false, true);
+    ASSERT_EQ(scoped.entries, (std::vector<int>{ 2 * 31 + 2 }));
+    EXPECT_EQ(scoped.refusalRounds, 3);
+    EXPECT_EQ(scoped.refusedOutlets, 3);
+    EXPECT_EQ(karstParentCell(scoped, 2 * 31 + 2), 2 * 31 + 3);
+    EXPECT_EQ(karstRootCell(scoped, 2 * 31 + 2), 2 * 31 + 29); // chain ends at the sea outlet
+    EXPECT_EQ(scoped.nodes, full.nodes);
+    EXPECT_EQ(scoped.flow, full.flow);
+    EXPECT_EQ(scoped.passageMm, full.passageMm);
+}
+
 TEST(Stack, KarstOutletNodeBesideTwoWatersCountedOnce) {
     // The centre node is the outlet for two separate sea components; without dedupe its flow is
     // added twice to outMilli.
