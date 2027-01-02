@@ -883,6 +883,7 @@ std::mutex cookSpeedMutex;
 std::map<uint32_t, int> cookSpeeds; // (#3361) player -> percent (cookSpeedMutex)
 std::vector<MadeOut> madeResults; // (#1728) sim -> main: recipes machines finished, in plot order (a hand-over to gFactoryMade by Sync)
 void (*cursorSink)(const std::string&, int, float, const std::string&, int64_t) = nullptr; // (#1446) data: one item's record // (#3802) fresh: ticks the stack carries, -1 = untracked
+void (*spillSink)(const std::string&, double, float, int64_t) = nullptr; // (#6951) plain leftover from a `back` addAmount
 std::vector<ItemOut> refunds;     // sim thread: contents of removed machines (to results)
 
 std::mutex viewMutex;                         // snapshot for the HUD
@@ -5010,7 +5011,7 @@ void Factory::Sync(Scene& world) {
     if (gFactoryCircleTaken) for (const std::vector<ItemOut>* out : { &back, &cur }) for (const ItemOut& o : *out) if (o.circle) gFactoryCircleTaken(o.to, tables.name(o.item & ~kHotItem), o.count);
     // kHotItem marks what came out of a heating machine's output (#580): it arrives hot, in the inventory or on the cursor.
     for (auto& r : back) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; const double amount = r.count + r.centi / 100.0; /* (#1102) */ if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, amount, h, r.data, r.fresh); else if (!r.data.empty()) { if (inventory.addInstance(id, r.data, h) == -1 && cursorSink) cursorSink(id, 1, h, r.data, r.fresh); } // full: spill via cursorSink, which drops it at the feet when the cursor is occupied
-	    else inventory.addAmount(id, amount, h, true, r.fresh); } // (#332) a server: to that player
+	    else { const double left = inventory.addAmount(id, amount, h, true, r.fresh); if (left > 0.0 && spillSink) spillSink(id, left, h, r.fresh); } } // (#332) a server: to that player; (#6951) what did not fit drops at the feet, not lost
     for (auto& r : cur) { const std::string id = tables.name(r.item & ~kHotItem); const float h = (r.item & kHotItem) ? 1.0f : 0.0f; if (r.to && gFactoryDeliver) gFactoryDeliver(r.to, id, r.count, h, r.data, r.fresh); else if (cursorSink) cursorSink(id, r.count, h, r.data, r.fresh); else if (!r.data.empty()) inventory.addInstance(id, r.data, h); else inventory.addAmount(id, r.count, h, true, r.fresh); }
 }
 
@@ -5028,6 +5029,7 @@ void Factory::InsertSlot(uint64_t body, uint32_t plot, int part, const std::stri
     itemQueue.push_back(m);
 }
 void Factory::SetCursorSink(void (*sink)(const std::string&, int, float, const std::string&, int64_t)) { cursorSink = sink; }
+void Factory::SetSpillSink(void (*sink)(const std::string&, double, float, int64_t)) { spillSink = sink; }
 
 MachineView Factory::View(uint64_t body, uint32_t plot, int part) {
     std::lock_guard<std::mutex> v(viewMutex);
