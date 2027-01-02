@@ -3191,8 +3191,8 @@ int64_t Site::drain(int id, int64_t um) {
         }
         join(id, k);
         if (over > kEvenUm) {
-            // (#6913) a river column comes down at most 0.3 m/s (7500 um per drain call); the rest stays stored, and
-            // drain calls stack across ticks
+            // (#6913) a river column comes down at most 0.3 m/s: 7500 um per drain call, and drain runs once per
+            // basin per tick, so the per-call cap is the rate limit; the rest stays stored
             const int64_t take = o.river ? std::min(over, kRiverStepUm) : over;
             write(id, b.cells.size() - 1, -take);
             got += take;
@@ -3222,8 +3222,10 @@ int64_t Site::drain(int id, int64_t um) {
     bool dried = false;
     int64_t pondLeast = -1, riverLeast = -1; // least full take by pond and by river cells: the level follows the pond
     // takes, so a river cell capped at 7500 um does not hold the level above pond water that dropped by `each`
+    size_t stepPos = 0; // both lists ascending: `stepped` in join order, `wet` in n order
     for (const auto& [n, w] : wet) {
-        if (std::find(stepped.begin(), stepped.end(), n) != stepped.end()) continue;
+        while (stepPos < stepped.size() && stepped[stepPos] < n) ++stepPos;
+        if (stepPos < stepped.size() && stepped[stepPos] == n) continue;
         // (#6913) a river cell already in the basin also drops at most 0.3 m/s in one drain call
         // (#6913) a take cut short by the remaining budget is the partial last take: it does not count toward least,
         // or the level drops by its small remainder while the other cells dropped each
