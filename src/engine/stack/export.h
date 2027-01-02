@@ -416,7 +416,15 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
             if (what(i + u, j + v, other) == kDry && (is == kMoved || other == bakedfile::kNoLevel || other <= g.h[(size_t)(j + v) * g.g.w + i + u])) {
                 const int32_t z = g.h[(size_t)(j + v) * g.g.w + i + u]; // at or under 0 beside water at the sea's level: the sea's level shows there, no side
                 const int32_t use = is == kMoved ? nearestLevel(g.g.x0 + (int64_t)i * g.g.cell, g.g.y0 + (int64_t)j * g.g.cell, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell, level) : level;
-                to.add(z <= 0 && use <= 100 ? 0 : use - z, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
+                const int32_t under = z <= 0 && use <= 100 ? 0 : use - z;
+                if (is == kStream && under > 100 && getenv("RAYLIBGAME_UPRIGHT_LIST")) {
+                    auto mf = [&](int64_t px, int64_t py, int32_t& st, int32_t& lv, int32_t& wa, int& wn) { const int64_t q = Moved().find(px / 10, py / 10); st = q >= 0 ? Moved().stream[q] : INT32_MIN; lv = q >= 0 ? Moved().level[q] : INT32_MIN; wa = q >= 0 ? Moved().water[q] : -1; wn = q >= 0 && q < (int64_t)Moved().worn.size() ? Moved().worn[q] : 0; };
+                    int32_t ws, wl, ww, ds, dl, dw; int wn = 0, dn = 0; mf(g.g.x0 + (int64_t)i * g.g.cell, g.g.y0 + (int64_t)j * g.g.cell, ws, wl, ww, wn); mf(g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell, ds, dl, dw, dn);
+                    printf("upright-list: cell %d wet %lld %lld dry %lld %lld under %d wet-level %d wet-h %d dry-h %d wet-stream %d wet-level-field %d wet-water %d wet-worn %d dry-stream %d dry-level-field %d dry-water %d dry-worn %d\n",
+                        g.g.cell, (long long)g.g.x0 + (int64_t)i * g.g.cell, (long long)g.g.y0 + (int64_t)j * g.g.cell, (long long)g.g.x0 + (int64_t)(i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(j + v) * g.g.cell,
+                        under, level, g.h[(size_t)j * g.g.w + i], z, ws, wl, ww, wn, ds, dl, dw, dn);
+                }
+                to.add(under, g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell);
             }
     }
     // wet in the file: a node dry by the pass with a level carried over it too (the corner rule's and the carry's water)

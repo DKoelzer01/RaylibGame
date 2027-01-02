@@ -1710,6 +1710,22 @@ TEST(Stack, ExportCountsHollowsAndWaterSteps) {
     EXPECT_EQ(ownStep.sides, 0u); EXPECT_EQ(oldStep.sides, 0u); EXPECT_EQ(otherWater.sides, 3u); EXPECT_EQ(otherWater.most, 6000);
 }
 
+TEST(Stack, UprightListProbe) {
+    constexpr int kN = 81; constexpr int32_t kNone = bakedfile::kNoLevel;
+    Result r; Field course; course.cell = 10; course.w = course.h = 41; course.v.assign(41 * 41, 1000); r.fields["course10.water"] = course;
+    struct Empty { ~Empty() { Moved() = {}; } } empty;
+    OutGrid g; g.g = { 0, 0, 5, kN, kN }; g.h.assign(kN * kN, 9000); g.water.assign(kN * kN, kNone);
+    Moved() = {}; Moved().w = Moved().h = 41; Moved().level.assign(41 * 41, INT32_MIN); Moved().stream = Moved().level; Moved().water.assign(41 * 41, -1); Moved().worn.assign(41 * 41, 0);
+    auto at = [&](int i, int j) { return (size_t)2 * j * kN + 2 * i; };
+    Moved().stream[20 * 41 + 20] = 10000; g.h[at(20, 20)] = 5000; g.water[at(20, 20)] = 10000; g.h[at(21, 20)] = 5000;
+    g.h[at(19, 20)] = g.h[at(20, 19)] = g.h[at(20, 21)] = 10000; // other neighbours at the water level: no side over 100 mm there
+    UprightSides moved, stayed, streams; WaterSteps steps, falls, ownStep, oldStep, otherWater;
+    setenv("RAYLIBGAME_UPRIGHT_LIST", "1", 1);
+    CountUpright(r, g, moved, stayed, streams, steps, falls, ownStep, oldStep, otherWater);
+    unsetenv("RAYLIBGAME_UPRIGHT_LIST");
+    EXPECT_EQ(streams.bad, 1u) << "a stream node 5 m over a dry node was not counted";
+}
+
 // The moved-river side check uses the level at the nearest point of the river's line, not the beside node's level: on a fall the
 // water really stands lower at the dry node (let go), beside a flat reach a wall still refuses.
 TEST(Stack, MovedSideCheckUsesNearestPointOnAFall) {
