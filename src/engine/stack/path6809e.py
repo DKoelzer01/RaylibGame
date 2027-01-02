@@ -242,10 +242,13 @@ def main():
             i, j = a
             got = [level25[(i + u, j + v)] for u in (-2, -1, 0, 1, 2) for v in (-2, -1, 0, 1, 2) if (i + u, j + v) in level25]
             return max(got, key=lambda v: size[v]) if got else None
+        ends = [q for q in range(len(rv.runs)) if rv.runs[q][-1] in rv.lakepins and not rv.lake[q]]
+        print('LAKEPICK: arriving runs %d, of 100 m and more %d, lake sizes of their ends: %s' % (len(ends), sum(L[q] >= 100 for q in ends),
+              sorted((size.get(lake_of(rv.runs[q][-1]), 0) for q in ends if L[q] >= 100), reverse=True)[:8]))
         best = None
         for q in range(len(rv.runs)):
             a = rv.runs[q][-1]
-            if a not in rv.lakepins or rv.lake[q] or L[q] < 300:
+            if a not in rv.lakepins or rv.lake[q] or L[q] < 100:
                 continue
             lv = lake_of(a)
             if lv is None or not 40 <= size[lv]:
