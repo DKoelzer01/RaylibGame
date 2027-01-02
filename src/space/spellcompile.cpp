@@ -334,7 +334,8 @@ struct Compiler {
             }
         for (auto a = kinds.begin(); a != kinds.end(); ++a) for (auto b = std::next(a); b != kinds.end(); ++b) if (Mana_Cancels(*a, *b)) ++st.dissonancePairs;
         st.windupMs = std::min(2000, (350 + 80 * (st.casts - 1)) * f.windupPermille / 1000);
-        int afterMs = 0;   // (#3695) the longest payload delay of this step, in ms
+        int afterMs = 0;   // (#3695) the longest payload-delay chain of this step, in ms
+        std::vector<int> afterChain(plan.nodes.size(), 0);
 
         std::vector<int> tick(plan.nodes.size(), 0);
         for (int i = st.first; i < st.first + st.count; ++i) {
@@ -343,11 +344,15 @@ struct Compiler {
             if (pn.parent >= 0) {
                 const int life = plan.nodes[pn.parent].lifeTicks;
                 base = tick[pn.parent] + life;
+                int chain = 0;
                 for (const PlanTrigger& tr : plan.nodes[pn.parent].triggers) {
                     if (std::find(tr.children.begin(), tr.children.end(), i) == tr.children.end()) continue;
                     if (tr.pulseTick > 0) base = tick[pn.parent] + std::min(tr.pulseTick, life);   // (#2898) in flight, from the launch
-                    else if (tr.token == tokAfter) { base += tr.param * kSpellTenthTicks; afterMs = std::max(afterMs, tr.param * 100); }
+                    else if (tr.token == tokAfter) { base += tr.param * kSpellTenthTicks; chain = std::max(chain, afterChain[pn.parent] + tr.param * 100); }
+                    else chain = std::max(chain, afterChain[pn.parent]);
                 }
+                afterChain[i] = chain;
+                afterMs = std::max(afterMs, chain);
             }
             tick[i] = base + pn.delayTicks;
             st.lastTick = std::max(st.lastTick, tick[i] + pn.lifeTicks);
@@ -795,6 +800,22 @@ TEST(SpellCompile, PayloadDelayCountsIntoWindup) {
     ASSERT_TRUE(r.ok) << Codes(r);
     ASSERT_EQ(r.plan.steps[0].casts, 2);
     EXPECT_EQ(r.plan.steps[0].windupMs, 1559) << "(350 + 80) x 1.3 = 559 plus the after 1 s payload delay (#3695)";
+}
+
+TEST(SpellCompile, ChainedAfterDelaysSum) {
+    LoadAll();
+    const Result r = Compile(Graph("g1/rt,to,bu,af:5,to,bu,af:5,to,bu/0.0-1,1.0-2,1.1-3,3.0-4,4.0-5,4.1-6,6.0-7,7.0-8"), Focus("scepter"));
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps[0].casts, 3);
+    EXPECT_EQ(r.plan.steps[0].windupMs, 1663) << "(350 + 80 x 2) x 1.3 = 663 plus the chained 0.5 s + 0.5 s payload delays (#3695)";
+}
+
+TEST(SpellCompile, ParallelAfterDelaysTakeTheLarger) {
+    LoadAll();
+    const Result r = Compile(Graph("g1/rt,tw,to,bu,af:10,to,bu,to,bu,af:6,to,bu/0.0-1,1.0-2,1.1-7,2.0-3,2.1-4,4.0-5,5.0-6,7.0-8,7.1-9,9.0-10,10.0-11"), Focus("scepter"));
+    ASSERT_TRUE(r.ok) << Codes(r);
+    ASSERT_EQ(r.plan.steps[0].casts, 4);
+    EXPECT_EQ(r.plan.steps[0].windupMs, 1767) << "(350 + 80 x 3) x 1.3 = 767 plus the larger of the parallel 1 s and 0.6 s payload delays (#3695)";
 }
 
 TEST(SpellCompile, DumpIsStable) {
