@@ -20,3 +20,5 @@ fluid/u-bend-off-cpu       # 1 of 5 checks by design
 # Too slow for a hosted shard's 16 min step (#2420): the full tier on the runner runs it (1171 s there).
 worldgen/metrics-8         # 8 planets baked one after another; worldgen/metrics-1 is the PR-tier check
 # (The net joins and craft/recursive-circuit were here: their deadlines now count wall time as well, s.realTime, #1972.)
+# (#6170) Streaming timing check: needs a real GPU, SKIPs on the null GL, and the shard counts a SKIP as a missing verdict.
+terrain/dig-series         # GPU only; run by a GPU job

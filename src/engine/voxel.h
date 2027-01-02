@@ -571,9 +571,10 @@ public:
     // Base density (no edits) at p, |p| = d, in a column whose surface elevation and Column3D are known (a block grid's):
     // skips the height map. The sky probe's up ray uses it (#387).
     float densityInColumn(Vector3 p, float d, float elev, float footprint, const Column3D* col) const { return densityNear(p, d, radius + elev, footprint, col); }
-    // (#5655) The same without the caves, rubble and floating islands: the ground S0 sees (s0terrain::Sample).
+    // (#5655) The same without the caves, rubble and floating islands: edited-column base reads in s0terrain::Sample.
     float densityNoCaves(Vector3 p, float d, float elev, const Column3D* col) const { return densityNear(p, d, radius + elev, 0.0f, col, false); }
-    // (#6353) The same on the surface and columns the mesh is made from (pointSurface), for S0's dug columns.
+    // (#6353) The same on the surface and columns the mesh is made from (pointSurface), for S0's unedited and dug
+    // columns; caves on only for roof layers over the top, so rubble aprons stay solid (#7013).
     float densityOnMesh(Vector3 p, float d, bool caves) const {
         float surface; Column3D col;
         const float fp = pointSurface(p, surface, col);

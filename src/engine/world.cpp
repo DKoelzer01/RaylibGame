@@ -64,6 +64,9 @@
 #include <chrono>
 #include <thread>
 #include "erosion.h"
+#if defined(__linux__)
+#include <sys/resource.h> // #1389
+#endif
 
 const int CHUNK_SIZE = 32;
 
@@ -89,11 +92,11 @@ static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, boo
 // (#6170 step 1) Edit-batch bookkeeping, record only: which nodes' rebuilds belong together. No effect on uploads or swaps.
 // A node is a member of at most one batch. A batch ends when every member has arrived or was freed.
 struct EditBatchMember { uint32_t version = 0; bool arrived = false; bool staged = false; uint64_t stagedEditRev = 0; }; // version: the newest request; arrival is never undone
-struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, EditBatchMember> members; double startMs = -1, firstArrivalMs = -1; bool reported = false; }; // steady_clock ms
+struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, EditBatchMember> members; double startMs = -1, firstArrivalMs = -1; bool reported = false; bool playerEdit = false; }; // steady_clock ms
 // (#6170 step 2) Hold: off by default since a GPU probe showed it does not remove the sky hole, #6170.
 static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_BATCH_HOLD"); return e && std::string(e) == "1"; }(); return enabled; }
-static bool EditFastEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && std::string(e) == "1"; }(); return enabled; }
-static bool EditFastMeasured() { static const bool measured = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && (std::string(e) == "1" || std::string(e) == "0"); }(); return measured; }
+static bool EditFastEnabled() { return EditFastEnvMode() == EditFastMode::On; }
+static bool EditFastMeasured() { const EditFastMode m = EditFastEnvMode(); return m == EditFastMode::On || m == EditFastMode::Off; }
 // 143 ms = worst first-to-last arrival over all edit kinds (block placed), step 0 table in PR #6797; D = max(200 ms, 1.5 x 143 ms) = 215 ms.
 static constexpr double kBatchHoldDelayMs = 215.0; // ms after first arrival; the deadline is also capped at startMs + 2000 ms
 static std::vector<EditBatchRec> gEditBatches;
@@ -1293,6 +1296,14 @@ static bool BlockProvablyAir(const PlanetField& pf, const GpuBlockJob& job) {
 }
 
 // (#6170 step 1) One edit call's touched nodes, before they are requested (record only).
+static EditBatchRec BuildEditBatchRec(uint64_t body, uint64_t id, long frame, EditCause cause,
+    const std::vector<EditBatchRec>& sources, const std::vector<NodeKey>& unheld, double startMs, double firstArrivalMs) {
+    EditBatchRec rec; rec.body = body; rec.id = id; rec.frame = frame; rec.startMs = startMs; rec.firstArrivalMs = firstArrivalMs;
+    rec.playerEdit = (cause == EditCause::Player);
+    for (const auto& s : sources) { rec.playerEdit = rec.playerEdit || s.playerEdit; for (const auto& m : s.members) rec.members.emplace(m.first, m.second); }
+    for (const NodeKey& k : unheld) rec.members[k] = {};
+    return rec; // reported stays false, as the base aggregate initialisations left it
+}
 static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, EditCause cause) {
     // A player edit ends the batches of earlier frames that it touches.
     if (cause == EditCause::Player) {
@@ -1322,19 +1333,21 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
     }
     if (sameFrame.empty()) {
         if (unheld.size() < 2) return;
-        gEditBatches.push_back(EditBatchRec{ body, gNextEditBatchId++, gEditFrame, {}, World_ArrivalNowMs(), -1 });
-        sameFrame.push_back(gEditBatches.back().id);
+        const uint64_t newId = gNextEditBatchId++;
+        gEditBatches.push_back(BuildEditBatchRec(body, newId, gEditFrame, cause, {}, unheld, World_ArrivalNowMs(), -1));
+        sameFrame.push_back(newId);
     }
-    double earliestStart = -1;
+    double earliestStart = -1, firstArrival = -1;
     for (auto& b : gEditBatches)
-        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end() && b.startMs >= 0 && (earliestStart < 0 || b.startMs < earliestStart)) earliestStart = b.startMs;
-    EditBatchRec joined{ body, sameFrame[0], gEditFrame, {}, earliestStart >= 0 ? earliestStart : World_ArrivalNowMs(), -1 };
-    // Preserve firstArrivalMs from a joined batch with the earliest such stamp.
-    for (auto& b : gEditBatches)
-        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end() && b.firstArrivalMs >= 0 && (joined.firstArrivalMs < 0 || b.firstArrivalMs < joined.firstArrivalMs)) joined.firstArrivalMs = b.firstArrivalMs;
-    for (auto& b : gEditBatches)
-        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) joined.members.merge(b.members);
-    for (const NodeKey& k : unheld) joined.members[k] = {};
+        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) {
+            if (b.startMs >= 0 && (earliestStart < 0 || b.startMs < earliestStart)) earliestStart = b.startMs;
+            if (b.firstArrivalMs >= 0 && (firstArrival < 0 || b.firstArrivalMs < firstArrival)) firstArrival = b.firstArrivalMs;
+        }
+    std::vector<EditBatchRec> sources; // copies, before the erase below
+    for (const auto& b : gEditBatches)
+        if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) sources.push_back(b);
+    EditBatchRec joined = BuildEditBatchRec(body, sameFrame[0], gEditFrame, cause, sources, unheld,
+        earliestStart >= 0 ? earliestStart : World_ArrivalNowMs(), firstArrival);
     if (EditFastMeasured()) // non-survivor batches lose their remaining members to the joined batch: report each once
         for (const EditBatchRec& b : gEditBatches) {
             if (std::find(sameFrame.begin(), sameFrame.end(), b.id) == sameFrame.end() || b.id == sameFrame[0] || b.reported) continue;
@@ -1345,7 +1358,19 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
     gEditBatches.push_back(std::move(joined));
     DropResolvedEditBatches();
 }
+struct LodFrameCounters { double reqMs = 0.0; int reqCount = 0; double destroyMs = 0.0; int destroyCount = 0; };
+static thread_local LodFrameCounters tLodFrame; // #1389
+static void LodFrameReset() { tLodFrame = {}; }
+static auto EraseNodeTimed(Planetoid& p, std::unordered_map<NodeKey, std::unique_ptr<Chunk>>::iterator it)
+    -> decltype(p.nodes.erase(it)) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto next = p.nodes.erase(it);
+    tLodFrame.destroyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++tLodFrame.destroyCount;
+    return next;
+}
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
+    const auto reqT0 = std::chrono::steady_clock::now();
     ++gRequests;
     if (gTraceOn.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(gTraceM);
@@ -1357,7 +1382,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     const uint32_t version = ++p.requestedVersion[key];
     // (#6170) Any request of a held node (edit, remesh, water full build, streaming) keeps it in its batch.
     uint64_t batchId = 0;
-    if (EditBatchRec* b = FindEditBatch(p.id, key)) { b->members[key].version = version; batchId = b->id; }
+    bool playerEdit = false;
+    if (EditBatchRec* b = FindEditBatch(p.id, key)) { b->members[key].version = version; batchId = b->id; playerEdit = b->playerEdit; }
     if (p.nodes.find(key) == p.nodes.end()) {
         auto chunk = std::make_unique<Chunk>();
         chunk->key = key;
@@ -1380,7 +1406,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
     // (edits, marching cubes) back on the workers. Identical results to the CPU path.
     const bool gpu = TerrainGpu_Available();
     JobSystem::tagNext(JobTag::ChunkPrep);
-    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token, batchId] {
+    Jobs().submit(priority, [field, edits, rev, id, key, version, wanted, gpu, priority, token, batchId, playerEdit] {
         if (wanted->load() != version) { ++gSkipped; return; } // superseded or freed while queued
         PROFILE_SCOPE("Build chunk");
         TraceMark(id, key, &NodeTrace::prep);
@@ -1450,6 +1476,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 job.field = pf;
                 job.wanted = [wanted, version] { return wanted->load() == version; };
                 job.priority = priority; // edits (negative) go ahead of background LOD builds
+                job.playerEdit = playerEdit && priority < 0.0f; job.editBatchId = batchId; // (#6170) only negative-priority player edits may skip the pump limits
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E](std::shared_ptr<const float> batch, size_t offset) {
@@ -1480,6 +1507,8 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
         results.push_back(std::move(data));
         ++gBuilt;
     });
+    tLodFrame.reqMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reqT0).count();
+    ++tLodFrame.reqCount;
 }
 
 static float DistanceToBox(Vector3 p, Vector3 lo, Vector3 hi) {
@@ -1990,7 +2019,7 @@ static void LodSweep(Planetoid& p, double now) {
         if (frees >= kMaxFrees) { p.lodDirty = true; p.lastFreeSweep = -1e9; ++it; continue; } // the rest next frame
         NoteNodeFreed(p.id, it->first);
         p.requestedVersion.erase(it->first);
-        it = p.nodes.erase(it);
+        it = EraseNodeTimed(p, it);
         ++frees;
     }
     LodPartMax(p.lodMaxSweepWalkMs, walkT0);
@@ -2018,7 +2047,7 @@ static void LodSweep(Planetoid& p, double now) {
             arenaUsed -= vertsOf(*it->second);
             NoteNodeFreed(p.id, it->first);
             p.requestedVersion.erase(it->first);
-            p.nodes.erase(it);
+            EraseNodeTimed(p, it);
             --cachedCount;
             ++frees;
             ++gEvicted;
@@ -2079,7 +2108,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         if (c->ready) { p.lodSweepCached.push_back({ c->lastWanted, k, vertsOf(*c) }); p.lodSweepVerts += vertsOf(*c); return true; }
         if (frees >= kMaxFrees) return false;
         NoteNodeFreed(p.id, k);
-        p.requestedVersion.erase(k); p.nodes.erase(it); ++frees; return true;
+        p.requestedVersion.erase(k); EraseNodeTimed(p, it); ++frees; return true;
     };
     while (p.lodSweepBucket <= 7) {
         if (!p.lodSweepPending.empty()) {
@@ -2138,7 +2167,7 @@ static void LodSweepSliced(Planetoid& p, double now) {
         }
         p.lodSweepVerts -= cand.verts; arenaUsed -= cand.verts;
         NoteNodeFreed(p.id, it->first);
-        p.requestedVersion.erase(it->first); p.nodes.erase(it);
+        p.requestedVersion.erase(it->first); EraseNodeTimed(p, it);
         ++p.lodSweepPos; ++frees; ++gEvicted;
     }
     LodPartMax(p.lodMaxSweepFreesMs, freesT0);
@@ -2155,7 +2184,7 @@ static bool LodOneFrame(Planetoid& p, const Vector3& camLocal) {
     return p.drawList.empty() || gStreamOld || lodSettings.zoom > 1.0f || GetTime() - gCamJumpAt < 1.0 ||
            (p.lodPhase != 0 && p.field.get() != p.lodPendField);
 }
-static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
+static int UpdateLodImpl(Planetoid& p, Vector3 cameraRender) {
     PROFILE_FUNCTION();
     const Vector3 camLocal = p.toLocal(cameraRender);
     LodView view; view.cam = camLocal;
@@ -2209,6 +2238,31 @@ static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
     if (LodSplitOn() && p.lodSweepActive) LodSweepSliced(p, GetTime()); // a sliced walk goes on until done, even on a one-frame selection
     else LodSweep(p, GetTime());
     return req + bridges;
+}
+
+static int UpdateLod(Planetoid& p, Vector3 cameraRender) {
+    const auto t0 = std::chrono::steady_clock::now();
+    LodFrameReset();
+    (void)JobSystem::takeLockWaitMs(); // discard lock waits from before this call
+#if defined(__linux__)
+    long long faultsBefore = -1;
+    { rusage ru; if (getrusage(RUSAGE_SELF, &ru) == 0) faultsBefore = (long long)ru.ru_minflt + (long long)ru.ru_majflt; }
+#endif
+    const int req = UpdateLodImpl(p, cameraRender);
+    const double totalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (totalMs >= 10.0) {
+        const double lockMs = JobSystem::takeLockWaitMs();
+#if defined(__linux__)
+        long long faults = -1;
+        { rusage ru; if (getrusage(RUSAGE_SELF, &ru) == 0 && faultsBefore >= 0) faults = (long long)ru.ru_minflt + (long long)ru.ru_majflt - faultsBefore; }
+#else
+        const long long faults = -1;
+#endif
+        printf("slow-lod: %s %.2f ms destroy %.2f ms (%d) request %.2f ms (%d) job-lock %.2f ms page-faults %lld\n",
+               p.name.c_str(), totalMs, tLodFrame.destroyMs, tLodFrame.destroyCount,
+               tLodFrame.reqMs, tLodFrame.reqCount, lockMs, faults);
+    }
+    return req;
 }
 
 // Preload ring step (#294/#296) for one body: re-centre on the camera when it moved a quarter of the radius, then
@@ -5501,5 +5555,25 @@ TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
     EXPECT_FALSE(LoadNearReady(0, 1, 0, true));
     EXPECT_FALSE(LoadNearReady(0, 0, 0, true));
     EXPECT_TRUE(LoadNearReady(3, 3, 0, true));
+}
+
+TEST(EditBatchRec, PlayerEditSetFromCauseAndJoin) {
+    const NodeKey k1{ 0, 0, 0, 0 }, k2{ 0, 1, 0, 0 };
+    const auto player = BuildEditBatchRec(1, 1, 0, EditCause::Player, {}, { k1 }, 0.0, -1.0);
+    EXPECT_TRUE(player.playerEdit);
+    EXPECT_FALSE(player.reported);
+    const auto fluid = BuildEditBatchRec(1, 2, 0, EditCause::Fluid, {}, { k1 }, 0.0, -1.0);
+    EXPECT_FALSE(fluid.playerEdit);
+    EXPECT_FALSE(fluid.reported);
+    const auto joined = BuildEditBatchRec(1, 1, 0, EditCause::Fluid, { player, fluid }, { k2 }, 0.0, -1.0);
+    EXPECT_TRUE(joined.playerEdit);
+    EXPECT_FALSE(joined.reported);
+    EXPECT_EQ(joined.members.size(), 2u);
+}
+
+TEST(EditArrival, ElapsedMsSubtractsAbsoluteClocks) {
+    EXPECT_EQ(EditArrivalElapsedMs(155804686.0, 155804650.0), 36.0);
+    EXPECT_EQ(EditArrivalElapsedMs(42.0, -1.0), -1.0); // unset start
+    EXPECT_EQ(EditArrivalElapsedMs(-1.0, 42.0), -1.0); // unset last
 }
 #endif

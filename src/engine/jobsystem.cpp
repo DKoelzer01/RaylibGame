@@ -50,12 +50,17 @@ bool JobSystem::inBackgroundJob() { return tBackgroundJob; }
 JobSystem::BackgroundScope::BackgroundScope() : was(tBackgroundJob) { tBackgroundJob = true; }
 JobSystem::BackgroundScope::~BackgroundScope() { tBackgroundJob = was; }
 
+static thread_local double tLockWaitMs = 0.0; // #1389
+double JobSystem::takeLockWaitMs() { const double v = tLockWaitMs; tLockWaitMs = 0.0; return v; }
+
 void JobSystem::submit(float priority, std::function<void()> fn, bool background, JobTag tag) {
     if (tag == JobTag::Other) tag = tNextTag;
     tNextTag = JobTag::Other;
     const bool fg = !background && priority < backgroundFrom.load();
     {
-        std::lock_guard<std::mutex> lock(mutex);
+        const auto lockT0 = std::chrono::steady_clock::now();
+        std::unique_lock<std::mutex> lock(mutex);
+        tLockWaitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockT0).count();
         if (fg) ++foreground; // under the lock with the push, so clearQueued's count stays in step
         jobs.push(Job{ priority, nextSeq++, std::move(fn), fg, tag });
         queuedBy[(int)tag]++; submittedBy[(int)tag]++;
@@ -110,6 +115,13 @@ void JobSystem::workerLoop() {
 
 // (#1671) A pool job that fans out into parts must finish with a single worker (that worker is the job itself): the old
 // submit-and-spin pattern waited forever for helpers no thread could run.
+TEST(JobSystem, LockWaitTakeResets) {
+    JobSystem js(1);
+    js.submit(0.0f, [] {});
+    EXPECT_GE(JobSystem::takeLockWaitMs(), 0.0);
+    EXPECT_EQ(JobSystem::takeLockWaitMs(), 0.0);
+}
+
 TEST(JobSystem, ParallelPartsFromInsideAJobWithOneWorker) {
     JobSystem js(1);
     std::atomic<int> sum{ 0 };

@@ -108,13 +108,13 @@ SCENARIO("fluid/luna-pour") {
         c.eq("Terra's fluid gravity scale", (double)Fluid::GravityScale(*S.terra.body), 1.0);
         c.near("Luna's fluid gravity scale", (double)Fluid::GravityScale(*S.luna.body),
                (double)(S.luna.body->surfaceGravity / S.terra.body->surfaceGravity), 1e-6);
-        player.spawnOn(c.world, *S.terra.body, { 0, 1, 0 });
+        player.spawnOn(c.world, *S.terra.body, S.terra.body->dirToWorld({ 0, 1, 0 })); // body-local: same Terra spot at any load time (#7017)
         player.flyMode = false;
         return true;
     });
     AddSteps(s, &State::terra, "Terra");
     s.step("go to Luna", 5.0, [](ScenarioCtx& c) {
-        player.spawnOn(c.world, *S.luna.body, { 0, 1, 0 });
+        player.spawnOn(c.world, *S.luna.body, S.luna.body->dirToWorld({ 0, 1, 0 })); // body-local: same Luna spot at any load time (#7017)
         player.flyMode = false;
         return true;
     });

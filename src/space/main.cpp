@@ -1151,7 +1151,8 @@ int main(int argc, char** argv)
     Vector3 holeRim = { 0, 0, 0 };
     double moonStart = -1.0; int moonPhase = 0; DVec3 moonLocal0{}, moonTakeoff{}; bool moonAirborne = false; float moonMaxUp = 0.0f; double moonMaxRise = 0.0, moonMinRise = 0.0; int moonStrokes = 0;
     double airStart = -1.0; int airPhase = 0; float airDist = 0.0f, airTime = 0.0f, airFuel0 = 0.0f, airPower0 = 0.0f, airPowerAir = 0.0f;
-    Vector3 airPrevLocal{};
+    double airTakeoffR = 0.0, airMaxR = 0.0, airLandR = 0.0; float airTakeoffG = 0.0f, airLandG = 0.0f; // --test-airjump heights from the planet's centre (#6888)
+    Vector3 airPrevLocal{}; bool airOk = false; bool airWet = false; Vector3 airSpot{};
     bool crackCheck = false;       // --crack-check: no skybox, magenta clear; reports the share of magenta pixels
     bool occlusionEstimate = false; // --occlusion-estimate (#134): how much drawn terrain is hidden behind terrain
     int occView = 0; // --occ-view cave|structure (#134): a still camera in a natural tunnel, or looking at a factory behind a ridge
@@ -6610,7 +6611,7 @@ int main(int argc, char** argv)
                                 float best = 1e30f;
                                 for (const Vector3& c : found) { const float dd = Vector3Distance(Vector3Normalize(c), home); if (dd < best) { best = dd; isl = c; } }
                                 if (found.empty()) { printf("bench: biomes: no floating island within 40 km\n"); ++benchShotBiomes; }
-                                else { player.spawnOn(world, *p, Vector3Normalize(isl)); player.flyMode = true; islPhase = 1; islT0 = GetTime(); }
+                                else { player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize(isl))); player.flyMode = true; islPhase = 1; islT0 = GetTime(); } // isl is body-local (#7017)
                             } else {
                                 const Vector3 up = Vector3Normalize(isl);
                                 const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
@@ -6622,7 +6623,7 @@ int main(int argc, char** argv)
                         } else
                         if (k >= kShotCount) { printf("bench: biomes: shots done\n"); benchShotBiomes = -1; }
                         else if (!waiting) {
-                            player.spawnOn(world, *p, dirs[k]);
+                            player.spawnOn(world, *p, p->dirToWorld(dirs[k])); // dirs[k] is body-local (#7017)
                             player.flyMode = true;
                             waiting = true; t0 = GetTime();
                         } else {
@@ -6665,7 +6666,7 @@ int main(int argc, char** argv)
                         else {
                             const Vector3 up = Vector3Normalize(seep);
                             printf("bench: oil: nearest seep %.1f km from the start (%s)\n", best / 1000.0f, BiomeName(pf->biomeAt(up, pf->elevation(up))));
-                            player.spawnOn(world, *p, up);
+                            player.spawnOn(world, *p, p->dirToWorld(up)); // up from seep is body-local (#7017)
                             player.flyMode = true;
                             oilPhase = 1; oilT0 = GetTime();
                         }
@@ -6732,7 +6733,7 @@ int main(int argc, char** argv)
                         else {
                             const Vector3 up = Vector3Normalize(spring);
                             printf("bench: spring: nearest %.1f km from the start (%s, %.0f m up)\n", best / 1000.0f, BiomeName(pf->biomeAt(up, pf->elevation(up))), pf->elevation(up));
-                            player.spawnOn(world, *p, up);
+                            player.spawnOn(world, *p, p->dirToWorld(up)); // up from spring is body-local (#7017)
                             player.flyMode = true;
                             springPhase = 1; springT0 = GetTime();
                         }
@@ -7885,7 +7886,7 @@ int main(int argc, char** argv)
                         else {
                             // The water is simulated around the player: go there first (the river can be km from the start).
                             caveRiverDir = wdir; caveLevel = level; caveDist = best;
-                            player.spawnOn(world, *p, Vector3Normalize(Vector3Add(wdir, Vector3Scale(t1, 30.0f / pf->radius))));
+                            player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize(Vector3Add(wdir, Vector3Scale(t1, 30.0f / pf->radius))))); // wdir is body-local (#7017)
                             caveWaterPhase = 1; caveWaterT0 = GetTime();
                         }
                     } else if (caveWaterPhase == 1) {
@@ -10572,7 +10573,7 @@ int main(int argc, char** argv)
                         const double t = moonStart < 0.0 ? 0.0 : GetTime() - moonStart;
                         const DVec3 local = moon->toLocalD(player.position);
                         if (moonPhase == 0) {
-                            player.spawnOn(world, *moon, Vector3Normalize({ 0.3f, 1.0f, 0.2f }));
+                            player.spawnOn(world, *moon, moon->dirToWorld(Vector3Normalize({ 0.3f, 1.0f, 0.2f }))); // body-local: same moon spot at any load time (#7017)
                             moonStart = GetTime();
                             moonPhase = 1;
                         } else if (moonPhase == 1 && t > 2.5 && player.grounded) {
@@ -10619,7 +10620,7 @@ int main(int argc, char** argv)
                             }
                         }
                     }
-                } else if (benchAirJump && WorldIdle()) {
+                } else if (benchAirJump && (airPhase > 0 || WorldIdle())) {
                     // Walk forward and jump while still holding forward: air control must keep you moving at
                     // about walking speed relative to the ground, burning no fuel and no suit power. Then
                     // land with half a tank: recharging it is what costs suit power.
@@ -10627,29 +10628,85 @@ int main(int argc, char** argv)
                     const double t = airStart < 0.0 ? 0.0 : GetTime() - airStart;
                     const DVec3 local = p->toLocalD(player.position);
                     if (airPhase == 0) {
-                        player.spawnOn(world, *p, Vector3Normalize({ 0.6f, 0.5f, 0.6f }));
-                        player.autoWalk = true;
+                        player.spawnOn(world, *p, p->dirToWorld(StartSpawnDirLocal(*p))); // fixed on the turning body: dry, level (#6977)
+                        inventory.add("battery_pack", 1); inventory.add("thruster_pack", 1); // recharge needs suit power (#217: the basic suit has none)
+                        Suit_Reset(); Suit_Fit("battery_pack"); Suit_Fit("thruster_pack");
+                        survival.power = 100.0f;
+                        airPrevLocal = p->toLocalD(player.position).toFloat(); // the spawn, for the line printed at the jump
                         survival.lastJetpackFuel = player.jetpackFuel = 1.0f;
                         airStart = GetTime();
                         airPhase = 1;
+                    } else if (airPhase == 1 && !WorldIdle()) {
+                        airStart = GetTime(); // the spawn's loading screen and terrain build are not part of the 10 s (#6888)
                     } else if (airPhase == 1 && t > 2.0 && player.grounded) {
+                        const Vector3 ground = Vector3Subtract(player.velocity, Vector3Scale(player.up, Vector3DotProduct(player.velocity, player.up)));
+                        printf("bench: air jump: before jump ground speed %.2f m/s, distance from spawn %.2f m\n",
+                               Vector3Length(ground), Vector3Distance(local.toFloat(), airPrevLocal));
+                        const Vector3 at = local.toFloat(), n = Vector3Normalize(at);
+                        const Vector3 h0 = Vector3Normalize(Vector3CrossProduct(n, { 1, 0, 0 }));
+                        const float g = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
+                        const float len = 1.5f * (1.5f * 2.0f * player.jumpSpeed / g) * player.walkSpeed + 5.0f; // longest allowed jump plus 5 m
+                        const float r0 = Vector3Length(at);
+                        // The spawn's heading may face a hill or the sea; take the flattest dry heading
+                        // of 8, so the jump is judged on level ground, not on the spawn's luck.
+                        float worst = 0.0f; bool wet = player.inWater; Vector3 bestH = h0; int bestK = 0; bool haveBest = false;
+                        for (int k = 0; k < 8; ++k) {
+                            const Vector3 h = Vector3RotateByQuaternion(h0, QuaternionFromAxisAngle(n, k * (2.0f * PI / 8.0f)));
+                            float w = 0.0f; bool isWet = player.inWater;
+                            for (float s = 0.0f; s <= len; s += 0.5f) {
+                                const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(n, r0), Vector3Scale(h, s)));
+                                float r = r0 + 5.0f;
+                                while (r > r0 - 20.0f && p->densityAt(Vector3Scale(d, r)) < ISO_LEVEL) r -= 0.1f;
+                                w = std::max(w, fabsf(r - r0));
+                                isWet = isWet || IsUnderwater(world, p->toWorld(Vector3Scale(d, r + 0.9f)));
+                            }
+                            if (!haveBest || (!isWet && wet) || (isWet == wet && w < worst)) { worst = w; wet = isWet; bestH = h; bestK = k; haveBest = true; }
+                        }
+                        player.forward = p->dirToWorld(bestH);
+                        printf("bench: air jump: ground over %.1f m: height within %.2f m, water %d, heading %d of 8; take-off body position (%.2f %.2f %.2f), world time %.1f s\n", len, worst, (int)wet, bestK, at.x, at.y, at.z, WorldTime());
+                        if (wet || worst > 1.5f) { printf("bench: air jump: bad spot (water or not level), air control not judged -> FAIL\n"); benchAirJump = false; }
+                        else { airWet = false; airSpot = at;
+                        player.autoWalk = true; // only from the jump: walking during loading ran into obstacles (#6888)
                         player.autoJump = true;
                         airFuel0 = player.jetpackFuel;
                         airPower0 = survival.power;
                         airDist = airTime = 0.0f;
                         airPrevLocal = local.toFloat();
+                        airTakeoffR = airMaxR = local.length();
+                        airTakeoffG = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
+                        airStart = GetTime();
                         airPhase = 2;
+                        }
+                    } else if (airPhase == 1 && t > 10.0) {
+                        printf("bench: air jump: never grounded within 10 s -> FAIL\n");
+                        player.autoWalk = false;
+                        benchAirJump = false;
                     } else if (airPhase == 2) {
-                        if (!player.grounded) {
+                        airWet = airWet || player.inWater;
+                        if (t > 8.0) {
+                            if (airWet) printf("bench: air jump: bad spot (water on the path), air control not judged -> FAIL\n");
+                            else printf("bench: air jump: no landing within 8 s (airTime %.2f, dist %.1f, grounded %d) -> FAIL\n", airTime, airDist, (int)player.grounded);
+                            player.autoWalk = false; player.autoJump = false;
+                            benchAirJump = false;
+                        } else if (!player.grounded) {
                             const Vector3 l = local.toFloat();
                             const Vector3 step = Vector3Subtract(l, airPrevLocal);
                             const Vector3 n = Vector3Normalize(l);
                             airDist += Vector3Length(Vector3Subtract(step, Vector3Scale(n, Vector3DotProduct(step, n)))); // level distance, body frame
                             airTime += GameFrameTime();
+                            airMaxR = std::max(airMaxR, local.length());
                         } else if (airTime > 0.2f) {
+                            airLandR = local.length();
+                            airLandG = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
                             airPowerAir = survival.power;
+                            const float speed = airDist / airTime;
+                            airOk = speed >= 0.5f * player.walkSpeed && speed <= 1.5f * player.walkSpeed &&
+                                    fabsf(player.jetpackFuel - airFuel0) < 0.01f &&
+                                    airTime <= 1.5f * 2.0f * player.jumpSpeed / airTakeoffG && !airWet &&
+                                    airPower0 - airPowerAir < 0.1f * airTime + 0.02f;
                             printf("bench: air jump: %.2f s airborne, %.1f m level relative to the ground (%.2f m/s, walk %.1f m/s); fuel %.2f -> %.2f, suit power %.2f -> %.2f\n",
                                    airTime, airDist, airDist / airTime, player.walkSpeed, airFuel0, player.jetpackFuel, airPower0, airPowerAir);
+                            { const Vector3 lp = local.toFloat(); printf("bench: air jump: landing body position (%.2f %.2f %.2f), %.2f m from take-off spot%s\n", lp.x, lp.y, lp.z, Vector3Distance(lp, airSpot), airWet ? " [bad spot (water on the path)]" : ""); }
                             player.autoWalk = false;
                             player.jetpackFuel = 0.5f; // half a tank used; recharging it on the ground costs power
                             survival.lastJetpackFuel = 0.5f;
@@ -10659,9 +10716,13 @@ int main(int argc, char** argv)
                         }
                         airPrevLocal = local.toFloat();
                     } else if (airPhase == 3 && t > 3.0) {
-                        printf("bench: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline)\n",
-                               player.jetpackFuel, airPower0 - survival.power, 0.5f * (player.jetpackFuel - 0.5f) / 0.5f * survival.jetpackPowerPerTank,
-                               3.0f * survival.powerDrainPerSec);
+                        const float expectedRecharge = (player.jetpackFuel - 0.5f) * survival.jetpackPowerPerTank / Suit_Stats().power;
+                        const float cost = airPower0 - survival.power;
+                        const bool rechargeOk = player.jetpackFuel >= 0.9f && cost > 0.5f * expectedRecharge &&
+                                                cost < 2.0f * expectedRecharge + 3.0f * survival.powerDrainPerSec / Suit_Stats().power + 0.1f;
+                        printf("bench: air jump: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline) -> %s; height from centre: take-off %.2f, highest %.2f, landing %.2f m; gravity %.2f at take-off, %.2f at landing\n",
+                               player.jetpackFuel, cost, expectedRecharge,
+                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, airWet ? "bad spot, FAIL" : ((airOk && rechargeOk) ? "PASS" : "FAIL"), airTakeoffR, airMaxR, airLandR, airTakeoffG, airLandG);
                         benchAirJump = false;
                     }
                 } else if (benchMantle && WorldIdle()) {
@@ -10794,7 +10855,7 @@ int main(int argc, char** argv)
                     if (precisionPhase == 0) {
                         // Stand on the surface (the bench camera starts in fly mode off to the side), then
                         // wait for the terrain around the new viewpoint to stream in.
-                        player.spawnOn(world, *p, Vector3Normalize({ 0.8f, 0.35f, -0.5f })); // off the spin axis and the grid axes
+                        player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize({ 0.8f, 0.35f, -0.5f }))); // body-local, off the spin axis and the grid axes (#7017)
                         precisionStart = GetTime();
                         precisionPhase = 1;
                     } else if (GetTime() - precisionStart >= 1.5) {
@@ -10946,7 +11007,7 @@ int main(int argc, char** argv)
                     const double t = rideStart < 0.0 ? 0.0 : GetTime() - rideStart;
                     if (rideStart < 0.0) {
                         p->spin = { 0.0f, rideSpin, 0.0f };
-                        player.spawnOn(world, *p, { 1.0f, 0.0f, 0.0f });
+                        player.spawnOn(world, *p, p->dirToWorld({ 1.0f, 0.0f, 0.0f })); // body-local +X: the equator, same spot while the body spins (#7017)
                         rideStart = GetTime();
                         ridePhase = 0;
                     } else if (ridePhase == 0 && t > 1.5) {
@@ -11047,7 +11108,7 @@ int main(int argc, char** argv)
                     // few frames have settled the player on the ground.
                     Planetoid* start = dynamic_cast<Planetoid*>(world.objects[0].get());
                     // First idle frame: the place has loaded; set the player on it and let gravity back on.
-                    if (++walkSettleFrames == 1) { player.spawnOn(world, *start, walkPickDir); player.flyMode = false; }
+                    if (++walkSettleFrames == 1) { player.spawnOn(world, *start, start->dirToWorld(walkPickDir)); player.flyMode = false; } // walkPickDir is body-local (#7017)
                     if (walkSettleFrames >= 30) {
                         walkLegReady = true; player.autoWalk = true;
                         walkLegStart = GetTime(); walkLegPath = walkPath; walkLast = start->toLocalD(player.position);
@@ -11215,7 +11276,7 @@ int main(int argc, char** argv)
                             }
                             // Hover (fly mode) while the place loads: walking on half-loaded ground fell through it.
                             walkPickDir = pick;
-                            player.spawnOn(world, *start, pick);
+                            player.spawnOn(world, *start, start->dirToWorld(pick)); // pick is body-local (#7017)
                             player.flyMode = true; walkLegJumps = 0; walkLegDied = false;
                             survival.health = 100.0f; survival.dead = false; // a death on the last leg: back to life here
                             player.autoWalk = false; walkLegReady = false; walkSettleFrames = 0;

@@ -25,6 +25,7 @@ namespace {
     static_assert(sizeof(BlockGpu) == 128 && offsetof(BlockGpu, o) == 0 && offsetof(BlockGpu, n) == 16 && offsetof(BlockGpu, t1) == 32 && offsetof(BlockGpu, t2) == 48 && offsetof(BlockGpu, s) == 64 && offsetof(BlockGpu, a) == 80 && offsetof(BlockGpu, b) == 96 && offsetof(BlockGpu, c) == 112, "std430 Block: terrain_density.comp");
 
     constexpr int kMaxBlocks = 32;          // per batch
+    constexpr double kEditFastMs = 8.0;     // (#6170) GPU ms an exempt player edit batch may take at the measured cost
     constexpr int kSlots = 2;               // batches in flight
     constexpr int kMaxBackgroundBlocks = 8; // per batch of background blocks while throttled (#296)
     constexpr int kMaxSkipped = 256;        // other bodies' blocks a batch looks past before it is sent as it is (#387)
@@ -108,9 +109,25 @@ namespace {
         from = it == q.end() ? kSweepStart : it->first;
     }
 
+    // (#6170) Blocks an exempt player edit batch may take at the measured per-block GPU cost: the kEditFastMs
+    // allowance, clamped to 1..kMaxBlocks; untimed (msPerBlock <= 0) takes the full kMaxBlocks.
+    int EditFastBlockCap(double msPerBlock) {
+        if (msPerBlock <= 0.0) return kMaxBlocks;
+        return std::clamp((int)(kEditFastMs / msPerBlock), 1, kMaxBlocks);
+    }
+
+    // (#6170) A batch of one player edit (edit-fast only) may skip the launch limit / frame budget, once per pump.
+    bool PlayerEditBatchExempt(const std::vector<GpuBlockJob>& jobs, uint64_t alreadyLaunchedId, bool editFast) {
+        if (!editFast || jobs.empty()) return false;
+        const uint64_t id = jobs.front().editBatchId;
+        if (id == 0 || alreadyLaunchedId != 0) return false; // once per pump, whatever the second batch's id
+        for (const auto& j : jobs) if (!j.playerEdit || j.editBatchId != id) return false;
+        return true;
+    }
+
     // One batch off the queue into `jobs`: live blocks of one field, in priority order. `staleLeft`: stale entries the
     // walk may still retire this pump; at 0 it stops, and the next pump finds the front that much shorter.
-    void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead, bool editsOnly = false) {
+    void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead, bool editsOnly = false, uint64_t playerBatchId = 0) {
         const PlanetField* f = nullptr;
         int background = 0, skipped = 0;
         for (auto it = q.begin(); it != q.end() && (int)jobs.size() < maxBlocks;) {
@@ -120,6 +137,11 @@ namespace {
                 if (staleLeft <= 0) break;
                 --staleLeft;
                 it = Retire(q, it, dead);
+                continue;
+            }
+            if (playerBatchId > 0 && !(j.playerEdit && j.editBatchId == playerBatchId)) { // (#6170) this batch takes only its player edit's jobs
+                if (++skipped > kMaxSkipped) break;
+                ++it;
                 continue;
             }
             if (editsOnly && j.priority >= 0.0f) break;
@@ -355,8 +377,18 @@ void TerrainGpu_SetBackground(float from, bool throttle) { gBackgroundFrom = fro
 // batch in every free slot every frame, and the density compute plus its uploads ate the frame (66 FPS at 250 m/s).
 static int gLaunchLimit = kSlots;
 void TerrainGpu_SetLaunchLimit(int n) { gLaunchLimit = n; }
+EditFastMode ParseEditFastEnv(const char* value) {
+    if (!value) return EditFastMode::Unset;
+    if (std::string(value) == "1") return EditFastMode::On;
+    if (std::string(value) == "0") return EditFastMode::Off;
+    return EditFastMode::Unset;
+}
+EditFastMode EditFastEnvMode() {
+    static const EditFastMode mode = ParseEditFastEnv(getenv("RAYLIBGAME_EDIT_FAST"));
+    return mode;
+}
 // (#6170 edit-fast) Edits get a full-size, launch-limit-free batch when one heads the queue.
-static const bool editFast = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && std::string(e) == "1"; }();
+static const bool editFast = EditFastEnvMode() == EditFastMode::On;
 static float gFrameBudgetMs = 0.0f;
 void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
 
@@ -469,6 +501,7 @@ void TerrainGpu_Pump() {
     // Free slots: the next batch (blocks of one field, still wanted). The queue is in priority order, so background
     // blocks (#296) only come after the rest; while throttled, one small batch of them a frame.
     bool backgroundSent = false;
+    uint64_t playerLaunchedId = 0; // (#6170) the player edit batch already exempted this pump, if any
     int launched = 0; // (#1122) batches started this frame
     double budgetLeft = gFrameBudgetMs; // (#1924) GPU ms this frame's new batches may take
     int staleLeft = kStaleTakePerPump; // (#5605)
@@ -478,18 +511,26 @@ void TerrainGpu_Pump() {
     }
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
+        sl.editBatch = false;
         bool editBatch = false;
-        { // (#6170 edit-fast) peek: an edit at the front earns the full-size batch below, but only if no slot already holds one
+        uint64_t playerBatchId = 0;
+        { // (#6170 edit-fast) peek: a player edit at the front earns the full-size batch below, but only if no slot already holds one
             std::lock_guard<std::mutex> lock(S.m);
-            editBatch = editFast && !S.queue.empty() && S.queue.begin()->first.first < 0.0f;
-            for (const Slot& other : S.slots) if (other.editBatch) editBatch = false;
+            if (editFast && !S.queue.empty()) {
+                const GpuBlockJob& front = S.queue.begin()->second;
+                if ((!front.wanted || front.wanted()) && front.priority < 0.0f && front.playerEdit && front.editBatchId != 0) {
+                    bool held = false;
+                    for (const Slot& other : S.slots) if (other.editBatch) held = true;
+                    if (!held) { editBatch = true; playerBatchId = front.editBatchId; }
+                }
+            }
         }
         if (!editBatch && launched >= gLaunchLimit) break;          // (#1122) the frame's share
         // (#1924) The blocks that fit the frame's GPU budget at the measured cost: at least one a frame (streaming never
         // stops), and no budget until a batch has been timed.
         int maxBlocks = kMaxBlocks;
         if (editBatch) {
-            maxBlocks = kMaxBlocks;
+            maxBlocks = EditFastBlockCap(S.msPerBlock);
         } else if (gFrameBudgetMs > 0.0f && S.msPerBlock > 0.0) {
             const int fit = (int)(budgetLeft / S.msPerBlock);
             if (fit < 1 && launched > 0) break;
@@ -497,11 +538,13 @@ void TerrainGpu_Pump() {
         }
         {
             std::lock_guard<std::mutex> lock(S.m);
-            TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead, editBatch);
+            TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead, editBatch, playerBatchId);
         }
         if (sl.jobs.empty()) break;
-        if (editBatch) sl.editBatch = true; // an edit batch is free: it does not consume the ordinary blocks' share
-        else { ++launched; budgetLeft -= (double)sl.jobs.size() * S.msPerBlock; }
+        if (editBatch && PlayerEditBatchExempt(sl.jobs, playerLaunchedId, editFast)) { // (#6170) only the peeked batch is free: no launch limit / budget
+            sl.editBatch = true;
+            playerLaunchedId = sl.jobs.front().editBatchId;
+        } else { ++launched; budgetLeft -= (double)sl.jobs.size() * S.msPerBlock; }
         if (S.disabled) {
             // Turned off after a mismatch: whatever was still queued is sampled on the CPU (once; new builds
             // no longer come here, TerrainGpu_Available is false).
@@ -681,5 +724,102 @@ TEST(TerrainGpuQueue, SweepReclaimsStaleBehindTheLiveFrontAcrossCalls) {
     EXPECT_EQ(dead.size(), 25u);
     EXPECT_EQ(q.size(), 75u);
     EXPECT_EQ(from, kSweepStart);       // wraps
+}
+namespace {
+    void PushJob(JobQueue& q, float priority, uint64_t seq, bool playerEdit, uint64_t batchId, const std::shared_ptr<int>& token) {
+        GpuBlockJob j;
+        j.priority = priority;
+        j.playerEdit = playerEdit;
+        j.editBatchId = batchId;
+        j.wanted = [token] { return true; };
+        q.emplace(std::make_pair(priority, seq), std::move(j));
+    }
+}
+TEST(TerrainGpuLaunch, PlayerEditBatchExemptSkipsBudget) {
+    GpuBlockJob a; a.playerEdit = true; a.editBatchId = 7;
+    GpuBlockJob b; b.playerEdit = true; b.editBatchId = 7;
+    GpuBlockJob ordinary; ordinary.playerEdit = false; ordinary.editBatchId = 0;
+    EXPECT_TRUE(PlayerEditBatchExempt({ a, b }, 0, true));
+    EXPECT_FALSE(PlayerEditBatchExempt({ ordinary }, 0, true));
+    EXPECT_FALSE(PlayerEditBatchExempt({ a, ordinary }, 0, true));
+    EXPECT_FALSE(PlayerEditBatchExempt({ a, b }, 0, false));
+    EXPECT_FALSE(PlayerEditBatchExempt({}, 0, true));
+}
+TEST(TerrainGpuLaunch, SecondPlayerBatchInSamePumpNotExempt) {
+    GpuBlockJob a; a.playerEdit = true; a.editBatchId = 7;
+    GpuBlockJob b; b.playerEdit = true; b.editBatchId = 8;
+    EXPECT_TRUE(PlayerEditBatchExempt({ a }, 0, true));
+    EXPECT_FALSE(PlayerEditBatchExempt({ b }, 7, true));
+}
+TEST(TerrainGpuLaunch, OrdinaryBlocksStillLaunchAfterPlayerBatch) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    PushJob(q, -1.0f, 0, true, 7, token);
+    PushJob(q, -0.5f, 1, true, 7, token);
+    PushJob(q, 0.0f, 2, false, 0, token);
+    PushJob(q, 1.0f, 3, false, 0, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead, false, 7);
+    ASSERT_EQ(jobs.size(), 2u);
+    for (const auto& j : jobs) { EXPECT_TRUE(j.playerEdit); EXPECT_EQ(j.editBatchId, 7u); }
+    EXPECT_TRUE(PlayerEditBatchExempt(jobs, 0, true)); // the peeked batch is exempt
+    jobs.clear();
+    staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 2u);
+    for (const auto& j : jobs) EXPECT_FALSE(j.playerEdit);
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 7, true)); // ordinary batch: counted, not exempt
+}
+TEST(TerrainGpuLaunch, NonNegativePlayerBatchFrontStillTakenOrdinary) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    PushJob(q, 0.0f, 0, false, 7, token); // RequestNode gates priority >= 0 out of playerEdit
+    PushJob(q, 1.0f, 1, false, 0, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_EQ(jobs.front().priority, 0.0f);
+    EXPECT_EQ(jobs.front().editBatchId, 7u);
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 0, true));
+}
+TEST(TerrainGpuEditFastEnv, ParseTriState) {
+    EXPECT_EQ(ParseEditFastEnv(nullptr), EditFastMode::Unset);
+    EXPECT_EQ(ParseEditFastEnv("1"), EditFastMode::On);
+    EXPECT_EQ(ParseEditFastEnv("0"), EditFastMode::Off);
+    EXPECT_EQ(ParseEditFastEnv("2"), EditFastMode::Unset);
+    EXPECT_EQ(ParseEditFastEnv(""), EditFastMode::Unset);
+}
+TEST(TerrainGpuEditFastCap, UntimedGivesMax) {
+    EXPECT_EQ(EditFastBlockCap(0.0), 32);
+    EXPECT_EQ(EditFastBlockCap(-1.0), 32);
+}
+TEST(TerrainGpuEditFastCap, MeasuredCostFitsAllowance) {
+    EXPECT_EQ(EditFastBlockCap(1.2), 6);
+}
+TEST(TerrainGpuEditFastCap, SlowCostClampsToOne) {
+    EXPECT_EQ(EditFastBlockCap(16.0), 1);
+}
+TEST(TerrainGpuEditFastCap, FastCostClampsToMax) {
+    EXPECT_EQ(EditFastBlockCap(0.1), 32);
+}
+TEST(TerrainGpuLaunch, OrdinaryPathTakesRestOfPlayerBatchNotReExempt) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    for (uint64_t i = 0; i < 35; ++i) PushJob(q, -1.0f, i, true, 7, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead, false, 7);
+    ASSERT_EQ(jobs.size(), 32u);
+    jobs.clear();
+    staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 3u);
+    for (const auto& j : jobs) { EXPECT_TRUE(j.playerEdit); EXPECT_EQ(j.editBatchId, 7u); }
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 7, true));
 }
 #endif

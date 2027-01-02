@@ -3935,6 +3935,7 @@ void PlanetField::latticeNode(Vector3 n, Vector3 t1, Vector3 t2, int face, long 
     }
     const float u = (float)(i * du), v = (float)(j * du); // from the global index: identical in every block
     const Vector3 gdir = Vector3Normalize(Vector3Add(n, Vector3Add(Vector3Scale(t1, u), Vector3Scale(t2, v))));
+    const RiverNetwork::NaturalScope natural; // cache the natural river, not a dried one (#7032)
     h = elevation(gdir, fp);
     col = terrain3DColumn(gdir, h); // the 3D band's column strength, once per node
     col.wet = caveWetColumn(gdir, h); // (#971)
@@ -8168,5 +8169,71 @@ TEST(Voxel, NoStonesInARiverChannel) {
                 }
     EXPECT_GE(stones, 20);
     PlanetField::tIgnoreBake = false;
+}
+// (#7032) latticeNode caches, so its computation must not read a live (dried) river flow.
+TEST(Voxel, LatticeNodeIgnoresLiveRiverFlow) {
+    PlanetField::tIgnoreBake = true;
+    const int N = 4096;
+    PlanetField f1(42u, 32000.0f, false);
+    f1.bakeErosion(""); // a bake-native network: the only one with flow state
+    PlanetField::tIgnoreBake = false;
+    const RiverNetwork* net = f1.rivers();
+    ASSERT_TRUE(net != nullptr);
+    Vector3 dir{};
+    int piece = -1;
+    bool foundCandidate = false;
+    std::vector<int> changed;
+    auto dry = [&](const RiverNetwork* n, int p) {
+        n->setReachFlow(p, 0.0f);
+        for (int t = 0; t < 100; ++t) n->stepFlow(100.0f, changed);
+        return n->flowOf(p) < 0.01f;
+    };
+    for (int i = 0; i < N && !foundCandidate; ++i) {
+        const float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)N;
+        const float r = sqrtf(std::max(0.0f, 1.0f - y * y));
+        const float a = 2.39996323f * (float)i;
+        const Vector3 cand = Vector3Normalize(Vector3{ r * det::Cosf(a), y, r * det::Sinf(a) });
+        const RiverNetwork::Hit hit = net->nearest(cand, 60.0f);
+        if (!(hit.found && hit.piece >= 0 && hit.dist < hit.halfWidth && hit.depth > 1.0f && hit.halfWidth > 2.0f)) continue;
+        if (!dry(net, hit.piece)) continue; // does not dry (e.g. in a lake)
+        dir = cand;
+        piece = hit.piece;
+        foundCandidate = true;
+    }
+    ASSERT_TRUE(foundCandidate) << "no drying river candidate";
+    const RiverNetwork::Hit outside = net->nearest(dir, 60.0f);
+    RiverNetwork::Hit inside;
+    {
+        const RiverNetwork::NaturalScope natural;
+        inside = net->nearest(dir, 60.0f);
+    }
+    ASSERT_TRUE(outside.found && inside.found);
+    ASSERT_TRUE(outside.level != inside.level || outside.halfWidth != inside.halfWidth) << "cut not visible";
+    PlanetField f2(42u, 32000.0f, false);
+    PlanetField::tIgnoreBake = true;
+    f2.bakeErosion(""); // same bake-native network as field 1
+    PlanetField::tIgnoreBake = false;
+    const RiverNetwork* net2 = f2.rivers();
+    ASSERT_TRUE(net2 != nullptr);
+    ASSERT_TRUE(dry(net2, piece)) << "field 2 candidate does not dry";
+    PlanetField::tIgnoreBake = false;
+    const Vector3 at = Vector3Scale(dir, f1.radius + f1.elevation(dir));
+    const float cell = 64.0f;
+    const Vector3 oa{ floorf(at.x / cell) * cell, floorf(at.y / cell) * cell, floorf(at.z / cell) * cell };
+    PlanetField::BlockGrid ga1, ga2;
+    bool ok1 = false, ok2 = false;
+    {
+        const RiverNetwork::NaturalScope natural;
+        ok1 = f1.prepareBlock(oa, 4.0f, 17, 4.0f, ga1);
+    }
+    ok2 = f2.prepareBlock(oa, 4.0f, 17, 4.0f, ga2);
+    ASSERT_TRUE(ok1);
+    ASSERT_TRUE(ok2);
+    ASSERT_EQ(ga1.nu, ga2.nu);
+    ASSERT_EQ(ga1.nv, ga2.nv);
+    ASSERT_EQ(ga1.h.size(), ga2.h.size());
+    ASSERT_EQ(ga1.cols.size(), ga2.cols.size());
+    ASSERT_EQ(memcmp(ga1.h.data(), ga2.h.data(), ga1.h.size() * sizeof(float)), 0) << "grids differ in h";
+    for (size_t k = 0; k < ga1.cols.size(); ++k) EXPECT_FLOAT_EQ(ga1.cols[k].river, ga2.cols[k].river) << "k " << k;
 }
 #endif

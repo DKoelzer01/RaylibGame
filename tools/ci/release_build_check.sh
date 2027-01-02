@@ -55,11 +55,16 @@ cmake "${ARGS[@]}"
 # Build the test target (nice -n 10 to yield priority)
 nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests
 
-# Run tests; allow synthetic-weights tests to pass without manifest/licence files
+# Run only Llm.*: RAYLIBGAME_RELEASE_BUILD changes only src/space/llm.cpp
+# (kReleaseBuild in WeightsInstallError, LlmEngineLoad, Llm_WeightsStatus).
+# Every other test already runs in the 18 split unit steps of the `package`
+# job of this workflow (.github/workflows/selfhosted.yml), on the non-release
+# build, so the full list here was duplicate coverage.
+# Allow synthetic-weights tests to pass without manifest/licence files.
 rc=0
 TEST_LOG="$(mktemp)"
 trap 'rm -f "$TEST_LOG"' EXIT
-RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 "./$BUILD_DIR/bin/game_tests" --gtest_brief=1 2>&1 | tee "$TEST_LOG" || rc=${PIPESTATUS[0]}
+RAYLIBGAME_LLM_ALLOW_NO_MANIFEST=1 "./$BUILD_DIR/bin/game_tests" --gtest_brief=1 --gtest_filter='Llm.*' 2>&1 | tee "$TEST_LOG" || rc=${PIPESTATUS[0]}
 
 if [[ "$rc" -eq 0 ]]; then
     echo "release_build_check: ok"

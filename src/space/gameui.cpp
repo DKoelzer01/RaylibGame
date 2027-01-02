@@ -3366,6 +3366,13 @@ struct HeadlessImGui { // a context with a 1280 x 720 display and the mouse inje
 };
 }
 
+// (#7029) restores the inventory (slots and overflowed) the freshness tests fill, even on an early ASSERT return.
+struct UiMovesInventoryGuard {
+    Inventory savedInventory;
+    UiMovesInventoryGuard() : savedInventory(inventory) {}
+    ~UiMovesInventoryGuard() { inventory = savedInventory; }
+};
+
 TEST(GameUiCursor, ThePressThatPicksAStackUpIsNotAClickOutside) {
     HeadlessImGui ui;
     bool oldCheckSaysOutside = false, outside = true;
@@ -3388,6 +3395,7 @@ TEST(GameUiCursor, AClickOutsideEveryWindowIsOutside) {
 }
 
 TEST(GameUiCursor, TheStackOnTheCursorKeepsItsFreshness) {
+    UiMovesInventoryGuard guard;
     UnitTest::EnsureItemDB();
     ReturnCursorStack(); inventory.clear();
     cursorStack = InvSlot{}; cursorCredited = false;
@@ -3451,6 +3459,7 @@ TEST(GameUiYouPanel, AllFourArmourSlotsAreInsideThePanel) {
 
 // (#3802) Food picked up with the mouse, split, shifted to the hotbar or put down again is no fresher than it was.
 TEST(GameUiCursor, MovingAStackBetweenCellsKeepsItsFreshness) {
+    UiMovesInventoryGuard guard;
     UnitTest::EnsureItemDB();
     ReturnCursorStack(); inventory.clear();
     cursorStack = InvSlot{}; cursorCredited = false;
@@ -3548,13 +3557,15 @@ const char* const kRec2 = "h=iron;g=oak;b=leather;q=100;s=0;w=0";
 const char* const kRec3 = "h=copper;g=pine;b=sinew;q=90;s=0;w=5";
 
 struct InventoryMoves : ::testing::Test {
+    Inventory savedInventory; DVec3 savedPosition; Planetoid* savedNearest = nullptr;
     void SetUp() override {
+        savedInventory = inventory; savedPosition = player.position; savedNearest = player.nearest;
         UnitTest::EnsureItemDB();
         cursorStack = InvSlot{}; binned = InvSlot{};
         SlotRules_SetHeld(&cursorStack);
         inventory.clear();
     }
-    void TearDown() override { cursorStack = InvSlot{}; binned = InvSlot{}; inventory.clear(); SlotRules_SetHeld(nullptr); SlotRules_SetGrids({}); }
+    void TearDown() override { cursorStack = InvSlot{}; binned = InvSlot{}; inventory = savedInventory; player.position = savedPosition; player.nearest = savedNearest; SlotRules_SetHeld(nullptr); SlotRules_SetGrids({}); }
     // Every place a copy can be: the cells, the cursor, the bin. A move must leave exactly one.
     static int Copies(const std::string& rec) {
         int n = 0;

@@ -464,3 +464,10 @@ furnace          | electrum_ingot 1   | electrum_dust 1                 | 100 | 
 # GUESS (#1279): the rock tug, from the Belt's own cobalt, smelted like platinum.
 arc_furnace         | cobalt_ingot 1 | cobalt_ore 2 | 300 | 160
 precision_assembler | rock_tug 1 | titanium_alloy_plate 4, advanced_circuit 2, cobalt_ingot 4 | 400 | 128
+
+# (#3794) The glyph crusher does the same crushing as the macerator, paid in grid mana instead of EU (GUESS: same yields).
+glyph_crusher   | sand 2           | stone 1                   | 100 | 0
+glyph_crusher   | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 0
+glyph_crusher   | sand 2, ruby 0.25%                  | marble 1    | 100 | 0
+glyph_crusher   | sand 2, sapphire 0.25%              | basalt 1    | 100 | 0
+glyph_crusher   | sand 2, emerald 0.25%               | limestone 1 | 100 | 0

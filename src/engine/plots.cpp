@@ -4301,7 +4301,7 @@ TEST(GlyphCrusher, PartAndData) { // (#3794)
             EXPECT_TRUE(in.first == "stone" || in.first == "quartz" || in.first == "oak_planks" || in.first == "resonant_crystal")
                 << "unexpected input " << in.first;
     }
-    EXPECT_EQ(crushers, 0) << "glyph_crusher recipe hidden until the crusher does a job (#3794)";
+    EXPECT_EQ(crushers, 1) << "glyph_crusher has one crafting line now that the crusher does a job (#3794)";
     const auto splitPipe = [](const std::string& line) {
         std::vector<std::string> cols; std::stringstream ss(line); std::string c;
         while (std::getline(ss, c, '|')) { const auto a = c.find_first_not_of(" \t\r"); const auto b = c.find_last_not_of(" \t\r"); cols.push_back(a == std::string::npos ? "" : c.substr(a, b - a + 1)); }
