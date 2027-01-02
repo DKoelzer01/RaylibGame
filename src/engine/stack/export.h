@@ -420,7 +420,9 @@ inline void CountUpright(const Result& r, const OutGrid& g, UprightSides& moved,
                 if (is == kStream && under > 100 && getenv("RAYLIBGAME_UPRIGHT_LIST")) {
                     auto mf = [&](int64_t px, int64_t py, int32_t& st, int32_t& lv, int32_t& wa, int& wn) { const int64_t q = Moved().find(px / 10, py / 10); st = q >= 0 ? Moved().stream[q] : INT32_MIN; lv = q >= 0 ? Moved().level[q] : INT32_MIN; wa = q >= 0 ? Moved().water[q] : -1; wn = q >= 0 && q < (int64_t)Moved().worn.size() ? Moved().worn[q] : 0; };
                     int32_t ws, wl, ww, ds, dl, dw; int wn = 0, dn = 0; mf(g.g.x0 + (int64_t)i * g.g.cell, g.g.y0 + (int64_t)j * g.g.cell, ws, wl, ww, wn); mf(g.g.x0 + (int64_t)(i + u) * g.g.cell, g.g.y0 + (int64_t)(j + v) * g.g.cell, ds, dl, dw, dn);
-                    printf("upright-list: cell %d wet %lld %lld dry %lld %lld under %d wet-level %d wet-h %d dry-h %d wet-stream %d wet-level-field %d wet-water %d wet-worn %d dry-stream %d dry-level-field %d dry-water %d dry-worn %d\n",
+                    const char* src = wn ? "worn" : ws == g.h[(size_t)j * g.g.w + i] + 300 ? "h300" : "level";
+                    printf("upright-list: src %s cell %d wet %lld %lld dry %lld %lld under %d wet-level %d wet-h %d dry-h %d wet-stream %d wet-level-field %d wet-water %d wet-worn %d dry-stream %d dry-level-field %d dry-water %d dry-worn %d\n",
+                        src,
                         g.g.cell, (long long)g.g.x0 + (int64_t)i * g.g.cell, (long long)g.g.y0 + (int64_t)j * g.g.cell, (long long)g.g.x0 + (int64_t)(i + u) * g.g.cell, (long long)g.g.y0 + (int64_t)(j + v) * g.g.cell,
                         under, level, g.h[(size_t)j * g.g.w + i], z, ws, wl, ww, wn, ds, dl, dw, dn);
                 }
