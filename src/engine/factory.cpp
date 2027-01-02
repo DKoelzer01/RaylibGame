@@ -10195,6 +10195,89 @@ TEST(Factory, GlyphCrusherJobChargedOncePerJob) {
     for (int item : wanted) wants[item] = 0;
     plots.clear(); plotIndexDirty = true; leyBodies.clear();
 }
+TEST(Factory, NoAnchorStatusRoundTripsThroughSave) {
+    LoadRecipes();
+    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); leyBodies.clear(); plotIndexDirty = true;
+    const size_t nRecipes = tables.recipes.size();
+    decltype(tables.recipes)::value_type r; r.machine = PartType::GlyphCrusher; r.ticks = 20; r.eu = 1;
+    r.in = { Stack{ tables.item("iron_ore"), 2 } };
+    r.out = { Stack{ tables.item("iron_crushed"), 3 } };
+    r.tier = MachineTiers_Tiered(r.machine) ? MachineTiers_First(r.machine) : MachineTiers_ForVolts(Def(r.machine).volts);
+    tables.recipes.push_back(r);
+    recipesOf[(int)r.machine].push_back((int)nRecipes);
+    std::vector<uint8_t>& wants = wantsOf[(int)r.machine];
+    std::vector<int> wanted;
+    for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
+    const LayoutMsg L = OracleLayout(7, { { PartType::GlyphCrusher, 0, 0 } }, {}, {});
+    ApplyLayout(L);
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    Machine& m = ps->machines[ps->byPart.at(0)];
+    int b = 0;
+    InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    long long made = 0; int active = 0;
+    for (int t = 0; t < 30; ++t) { GrantLeyMana(); TickPlot(*ps, 1, made, active); } // no anchors: NoAnchor
+    EXPECT_EQ(m.status, MachineStatus::NoAnchor);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_noanchor_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+");
+    ASSERT_TRUE(f);
+    Factory::Save(f, 9);
+    rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f);
+    fclose(f);
+    std::remove(path.c_str());
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(L);
+    ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    EXPECT_EQ(ps->machines[ps->byPart.at(0)].status, MachineStatus::NoAnchor);
+    tables.recipes.resize(nRecipes);
+    recipesOf[(int)r.machine].pop_back();
+    for (int item : wanted) wants[item] = 0;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); leyBodies.clear();
+}
+TEST(Factory, LeyStockClearedOnFactoryReset) {
+    LoadRecipes();
+    Factory::Start();
+    Factory::Reset();
+    Factory::SetLeyAnchors(9, 1); // 1 anchor: 100/tick refill
+    Factory::WaitTicks(1);
+    EXPECT_GT(Factory::LeyGridMana(9, 0), 0u);
+    Factory::Reset();
+    Factory::WaitTicks(1);
+    EXPECT_EQ(Factory::LeyGridMana(9, 0), 0u);
+    Factory::Stop();
+}
+TEST(Factory, SummaryProducesNoGlyphCrusherOutput) {
+    LoadRecipes();
+    plots.clear(); pendingStates.clear(); pendingBelts.clear(); depositLeft.clear(); refunds.clear(); leyBodies.clear(); plotIndexDirty = true;
+    const size_t nRecipes = tables.recipes.size();
+    decltype(tables.recipes)::value_type r; r.machine = PartType::GlyphCrusher; r.ticks = 20; r.eu = 1;
+    r.in = { Stack{ tables.item("iron_ore"), 2 } };
+    r.out = { Stack{ tables.item("iron_crushed"), 3 } };
+    r.tier = MachineTiers_Tiered(r.machine) ? MachineTiers_First(r.machine) : MachineTiers_ForVolts(Def(r.machine).volts);
+    tables.recipes.push_back(r);
+    recipesOf[(int)r.machine].push_back((int)nRecipes);
+    std::vector<uint8_t>& wants = wantsOf[(int)r.machine];
+    std::vector<int> wanted;
+    for (const Stack& s : r.in) { if (s.item >= (int)wants.size()) wants.resize(s.item + 1, 0); if (!wants[s.item]) wanted.push_back(s.item); wants[s.item] = 1; }
+    ApplyLayout(OracleLayout(7, { { PartType::GlyphCrusher, 0, 0 } }, {}, {}));
+    PlotSim* ps = FindPlot(9, 7);
+    ASSERT_TRUE(ps);
+    Machine& m = ps->machines[ps->byPart.at(0)];
+    int b = 0;
+    InsertInto(m, tables.item("iron_ore"), 2, false, b);
+    ps->mode = PlotSim::Mode::Summary; ps->modeSince = 0; ps->lastAdvance = 0;
+    m.capPerWindow[(int)nRecipes] = 8; // a measured cap: the summary would craft with one
+    AdvanceSummary(*ps, 0, kCapTicks);
+    EXPECT_EQ(CountItems(m.out, kSlots, tables.item("iron_crushed")), 0);
+    EXPECT_EQ(CountItems(m.in.data(), InSlots(m), tables.item("iron_ore")), 2);
+    tables.recipes.resize(nRecipes);
+    recipesOf[(int)r.machine].pop_back();
+    for (int item : wanted) wants[item] = 0;
+    plots.clear(); plotIndexDirty = true; pendingStates.clear(); leyBodies.clear();
+}
 // (#3897) The summary places a composed output one copy a slot with its record, the maker's own slots first, the chests the overflow.
 TEST(Factory, ASummarySimMakesComposedOutputsWithRecords) {
     LoadRecipes();
