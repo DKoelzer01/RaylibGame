@@ -135,7 +135,14 @@ def main():
     g1 = lambda x, y: ground.lin(x, y)
     for line, gname, f, pond in [('A', 'H', surface, False)] + [(l, g, f, True) for l in 'ABCD' for g, f in (('G0', g0), ('G1', g1))]:
         vol, km, count, deep = measure(line, f, pond)
-        print('SPLIT seed %d line %s ground %s: volume %.0f m3; km over 0.5/2/8.54 m: %.2f %.2f %.2f; rises over 8.54 m %d, deepest %.2f' % (seed, line, gname, vol, *km, count, deep))
+        print('SPLIT seed %d line %s ground %s: volume %.0f m3; km over 0.5/2/8.54 m: %.2f %.2f %.2f; rises over 0.1 m %d, deepest %.2f' % (seed, line, gname, vol, *km, count, deep))
+
+    # the raw chain read at its 25 m nodes only (nothing between nodes, so no resample bumps)
+    keep = dict(lines['A'])
+    lines['A'] = {q: [(k[0] * 25.0, k[1] * 25.0) for k in run] for q, run in enumerate(plain.runs)}
+    for gname, f in (('H', surface), ('G0', g0), ('G1', g1)):
+        vol, km, count, deep = measure('A', f, gname != 'H')
+        print('NODES seed %d line A at nodes ground %s: volume %.0f m3; km over 0.5/2/8.54 m: %.2f %.2f %.2f; deepest %.2f' % (seed, gname, vol, *km, deep))
 
     # ---- CLASSES
     rv = t2.River(nodes, held)
@@ -187,6 +194,35 @@ def main():
         classes(name, set_, depth)
         print('CHECK seed %d %s: rises over 8.54 m %d, deepest %.2f' % (seed, name, sum(d > 8540 for d, _, _ in r), r[0][0] / 1000 if r else 0))
     classes('course10 real cut on its drawn line', {q: lines_drawn(rv.runs[q], nodes, follow) for q in range(len(rv.runs))}, lambda q, i, x, y: g1(x, y) - c10.lin(x, y))
+
+    # ---- BANKS: test 2 took water = F + channel depth; with the level at F itself (bed = F - depth)
+    for name, set_ in (('new path', paths), ('today line', laid)):
+        recs, _, atpin = t1.evaluate(rv, set_, g1)
+        for label, add in (('water F+depth', 1), ('water F', 0)):
+            total = one = both = 0
+            for q in range(len(rv.runs)):
+                if rv.lake[q]:
+                    continue
+                run, path = rv.runs[q], set_[q]
+                F = recs[atpin[run[0]]]['F']
+                for i, (x, y) in enumerate(path[:-1]):
+                    z = ground.lin(x, y)
+                    F = min(F, z)
+                    k = nearest(run, rv.spot, x, y)
+                    if k in rv.held or z <= 0:
+                        continue
+                    a, b = path[max(0, i - 2)], path[min(len(path) - 1, i + 2)]
+                    d = math.dist(a, b)
+                    if not d:
+                        continue
+                    ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+                    off = max(10.0, rv.n[k]['half'])
+                    water = F + add * rv.n[k]['deep']
+                    low = sum(ground.lin(x - uy * s * off, y + ux * s * off) < water for s in (1, -1))
+                    total += 1
+                    one += low == 1
+                    both += low == 2
+            print('BANKS seed %d %s %s: nodes %d, one side missing %d, both %d' % (seed, name, label, total, one, both))
 
     # ---- LIFT
     n = (lake.w - 1) * 25 // 10 + 1
