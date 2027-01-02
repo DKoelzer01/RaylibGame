@@ -138,6 +138,16 @@ static void DropResolvedEditBatches() {
     });
 }
 static void ReleaseBatch(Planetoid* p, EditBatchRec* batch); // defined below
+// (#6170 diagnostic, never merge) A batch the hold releases before every member arrived is copied here, for the edit-arrival line only.
+static std::vector<EditBatchRec> gMeasureReleased;
+static void PrintMeasureReleased() {
+    for (auto it = gMeasureReleased.begin(); it != gMeasureReleased.end();) {
+        bool all = true; for (const auto& m : it->members) if (!m.second.arrived) all = false;
+        if (!all) { ++it; continue; }
+        printf("edit-arrival: nodes=%zu ms=%.1f released-early\n", it->members.size(), World_ArrivalNowMs() - it->startMs);
+        it = gMeasureReleased.erase(it);
+    }
+}
 static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
     if (EditBatchRec* b = FindEditBatch(body, key)) {
         const uint64_t id = b->id;
@@ -158,6 +168,10 @@ static void NoteEditBatchDrained(const ChunkMeshData& r) {
         if (gDrainedBatchArrivals.size() >= kMaxDrained) gDrainedBatchArrivals.erase(gDrainedBatchArrivals.begin(), gDrainedBatchArrivals.begin() + kMaxDrained / 2);
         gDrainedBatchArrivals.push_back({ r.editBatchId, r.key });
     }
+    for (EditBatchRec& rec : gMeasureReleased) // (#6170 diagnostic)
+        if (rec.body == r.planetoidId)
+            if (auto m = rec.members.find(r.key); m != rec.members.end() && r.version >= m->second.version) m->second.arrived = true;
+    PrintMeasureReleased();
     // By node, not by the result's id: a merge renames the batch of nodes whose build is already on the way.
     EditBatchRec* b = FindEditBatch(r.planetoidId, r.key);
     if (!b) return;
@@ -175,7 +189,11 @@ static void NoteEditBatchDrained(const ChunkMeshData& r) {
         DropResolvedEditBatches();
     }
 }
-static void NoteNodeFreed(uint64_t body, const NodeKey& key) { NoteArrival(body, key, 0, true); EraseEditBatchMember(body, key); }
+static void NoteNodeFreed(uint64_t body, const NodeKey& key) {
+    NoteArrival(body, key, 0, true); EraseEditBatchMember(body, key);
+    for (EditBatchRec& rec : gMeasureReleased) if (rec.body == body) rec.members.erase(key); // (#6170 diagnostic)
+    PrintMeasureReleased();
+}
 void World_WatchLastEdit() { gWatch = gLastEditMembers; gWatchStats = EditArrivalStats{}; gWatchStats.members = gWatch.size(); gWatchStats.complete = gWatch.empty(); }
 EditArrivalStats World_EditArrivalStats() { return gWatchStats; }
 static std::vector<std::function<void()>>& UnloadHooks() { static std::vector<std::function<void()>> h; return h; }
@@ -2376,6 +2394,10 @@ static void ReleaseBatch(Planetoid* p, EditBatchRec* batch) {
         }
     }
     gUploadMaxMs = std::max(gUploadMaxMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); // flush/deadline may exceed budget
+    if (EditFastMeasured() && !batch->reported) { // (#6170 diagnostic) keep timing it
+        bool all = true; for (const auto& m : batch->members) if (!m.second.arrived) all = false;
+        if (!all) gMeasureReleased.push_back(*batch);
+    }
     EraseEditBatchesIf([batch](const EditBatchRec& b) { return b.id == batch->id && b.body == batch->body; });
 }
 static void ReleaseBatches(double nowMs) {
