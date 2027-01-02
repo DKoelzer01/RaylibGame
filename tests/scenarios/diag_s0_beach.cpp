@@ -581,6 +581,20 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
                            most, cols[mk].i - kMid, cols[mk].j - kMid, prev[mk].um * 1e-6, now[mk].um * 1e-6);
             }
             prev = now;
+            if (getenv("S0DUMP") && (swapped || tick % 200 == 0)) { // (#6913) the end window's columns, loaded or stored, through the walk
+                int n[2] = {}, hi[2] = {}, lo[2] = {};
+                double sum[2] = {};
+                for (size_t k = 0; k < cols.size(); ++k) {
+                    const int i = cols[k].i - kMid, j = cols[k].j - kMid;
+                    if (i < -112 || i > 143 || j < -160 || j > 95 || first[k].um <= 100000 || now[k].um < 0) continue;
+                    const int l = w.site()->loaded(cols[k].i, cols[k].j);
+                    const double d = now[k].level - first[k].level;
+                    ++n[l], hi[l] += d > 0.05, lo[l] += d < -0.05, sum[l] += d;
+                }
+                printf("OFF TRACE tick %d at %+.0f m %s origin (%d, %d) sources %zu: loaded n=%d high=%d low=%d sum=%+.1f; stored n=%d high=%d low=%d sum=%+.1f\n",
+                       tick, at, swapped ? "swap" : "-", w.view().originX, w.view().originY, w.site()->sources().size(), n[1], hi[1], lo[1], sum[1], n[0], hi[0], lo[0], sum[0]);
+                fflush(stdout);
+            }
         }
         int wet = 0, low = 0, off = 0;
         double worst = 0;
@@ -614,7 +628,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     if (getenv("S0DUMP")) { Levels(c, w, cols, now); dump(0, now); fflush(stdout); }
     for (int t = 1; t <= 4800; ++t) {
         Step(c, w, {});
-        if (getenv("S0DUMP") && t % 120 == 0) { Levels(c, w, cols, now); dump(t, now); fflush(stdout); if (t == 2400) exit(0); }
+        if (getenv("S0DUMP") && t % 120 == 0) { Levels(c, w, cols, now); dump(t, now); fflush(stdout); if (t == 120) exit(0); }
         if (t % 1200) continue;
         Levels(c, w, cols, now);
         int off = 0, dry = 0;
