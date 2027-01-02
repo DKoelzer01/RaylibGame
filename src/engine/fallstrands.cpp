@@ -431,7 +431,10 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
         for (const Cand& m : run) meanQ += m.d->q;
         meanQ /= (float)run.size();
         if (run.size() == 1) {
-            sh.widthM = std::clamp(StreakWidthM(d.q, s.cellM) * (0.8f + 0.4f * fracOf(d, idx)), 0.0f, s.cellM);
+            // (#6782) Fade the hashed factor (0.8-1.2) to 1 as q approaches kTrickleLimitQ, so the width
+            // reaches one cell continuously instead of jumping when the streak joins the normal fall.
+            const float fade = std::clamp(1.0f - d.q / kTrickleLimitQ, 0.0f, 1.0f);
+            sh.widthM = std::clamp(StreakWidthM(d.q, s.cellM) * (1.0f + (0.4f * fracOf(d, idx) - 0.2f) * fade), 0.0f, s.cellM);
         } else {
             sh.widthM = std::clamp(StreakWidthM(meanQ, s.cellM), 0.0f, s.cellM);
         }
