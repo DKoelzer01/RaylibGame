@@ -333,7 +333,8 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
 }
 
 std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm,
-                                 const GroundAt* /*ground*/, const std::vector<uint8_t>* only) {
+                                 const GroundAt* /*ground*/, const std::vector<uint8_t>* only,
+                                 int originX, int originY) {
     if (!TrialOn()) return {};
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
@@ -358,17 +359,38 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
         return std::tie(a.d->face, a.across, a.along, a.d->i, a.d->j) < std::tie(b.d->face, b.across, b.along, b.d->i, b.d->j);
     });
-    std::vector<std::vector<Cand>> groups;
-    for (const Cand& c : cands) {
-        if (!groups.empty()) {
-            const Cand& prev = groups.back().back();
-            if (c.d->face == prev.d->face && c.along == prev.along + 1 && std::abs(c.across - prev.across) <= 1 &&
-                std::fabs(c.lipZ - prev.lipZ) <= kRunM) { groups.back().push_back(c); continue; }
+    // Union-find over adjacent lips: neighbours in along/across, within kRunM in lip height and landing height,
+    // so diagonal lips group alike instead of depending on the sort order's chain.
+    std::vector<int> parent(cands.size());
+    for (size_t k = 0; k < parent.size(); ++k) parent[k] = (int)k;
+    auto findRoot = [&](int x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    for (size_t a = 0; a < cands.size(); ++a)
+        for (size_t b = a + 1; b < cands.size(); ++b) {
+            const Cand& ca = cands[a], &cb = cands[b];
+            if (ca.d->face != cb.d->face || std::abs(ca.along - cb.along) > 1 || std::abs(ca.across - cb.across) > 1 ||
+                std::fabs(ca.lipZ - cb.lipZ) > kRunM || std::fabs(ca.d->landM - cb.d->landM) > kRunM) continue;
+            const int ra = findRoot((int)a), rb = findRoot((int)b);
+            if (ra != rb) parent[ra] = rb;
         }
-        groups.push_back({ c });
+    std::vector<std::vector<Cand>> groups; // cands is already in sorted order, so groups emit in that order
+    {
+        std::map<int, size_t> byRoot;
+        for (size_t k = 0; k < cands.size(); ++k) {
+            const int r = findRoot((int)k);
+            auto [it, inserted] = byRoot.emplace(r, groups.size());
+            if (inserted) groups.push_back({});
+            groups[it->second].push_back(cands[k]);
+        }
     }
-    auto hashOf = [](const s0snap::Drop& fd, int idx) -> uint32_t {
-        uint32_t h = (uint32_t(fd.i) * 73856093u) ^ (uint32_t(fd.j) * 19349663u) ^ (uint32_t(fd.face) * 83492791u) ^
+    for (std::vector<Cand>& group : groups) // members in (along, across, i, j) order, runs partition this order
+        std::sort(group.begin(), group.end(), [](const Cand& a, const Cand& b) {
+            return std::tie(a.along, a.across, a.d->i, a.d->j) < std::tie(b.along, b.across, b.d->i, b.d->j);
+        });
+    auto hashOf = [&](const s0snap::Drop& fd, int idx) -> uint32_t { // world columns: origin + local i/j
+        uint32_t h = (uint32_t(originX + fd.i) * 73856093u) ^ (uint32_t(originY + fd.j) * 19349663u) ^ (uint32_t(fd.face) * 83492791u) ^
                      (uint32_t(idx) * 2971215073u) ^ 0x9E3779B9u;
         h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; h ^= h >> 16;
         return h;
@@ -378,7 +400,11 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
     for (const std::vector<Cand>& group : groups) {
     const int count = group.size() >= 3 ? 2 : 1;
     for (int idx = 0; idx < count; ++idx) {
-        const s0snap::Drop& d = *group.front().d;
+        // Contiguous runs of the sorted members, sizes differing by at most 1; each run anchors on its own first member.
+        const int lo = (int)((size_t)idx * group.size() / (size_t)count);
+        const int hi = (int)((size_t)(idx + 1) * group.size() / (size_t)count);
+        const std::vector<Cand> run(group.begin() + lo, group.begin() + hi);
+        const s0snap::Drop& d = *run.front().d;
         const int sign = Sign(d.face);
         const bool alongY = AlongY(d.face);
         const float faceAt = ((alongY ? d.i : d.j) + (sign > 0 ? 1 : 0)) * s.cellM;
@@ -402,14 +428,14 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
         sh.faces = 1;
         sh.face = d.face;
         float meanQ = 0;
-        for (const Cand& m : group) meanQ += m.d->q;
-        meanQ /= (float)group.size();
+        for (const Cand& m : run) meanQ += m.d->q;
+        meanQ /= (float)run.size();
         if (group.size() == 1) {
             sh.widthM = StreakWidthM(d.q, s.cellM);
         } else {
             sh.widthM = std::clamp(StreakWidthM(meanQ, s.cellM) * (0.8f + 0.4f * fracOf(d, idx)), 0.0f, s.cellM);
         }
-        for (const Cand& m : group) { sh.lips.push_back(LipKey(m.d->i, m.d->j, m.d->face)); sh.lipColumn.push_back({ (int)m.d->i, (int)m.d->j }); }
+        for (const Cand& m : run) { sh.lips.push_back(LipKey(m.d->i, m.d->j, m.d->face)); sh.lipColumn.push_back({ (int)m.d->i, (int)m.d->j }); }
         const s0snap::Column& water = s.at(d.i, d.j);
         sh.depth = { d.lipDepthM, d.lipDepthM };
         sh.velX = { water.velX, water.velX };
