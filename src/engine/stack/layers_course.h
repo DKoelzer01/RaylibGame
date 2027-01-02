@@ -9,6 +9,9 @@
 // those must come from a process. A node reads only river nodes within the halo, so it is a TILE layer: what a basin gives
 // alone, it gives in the whole. Switch: stacksim --course, RAYLIBGAME_STACK_COURSE=1.
 #include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include "layers_meander.h"
 #include "layers_mesh.h"
 #include "layers_valley.h"
@@ -105,6 +108,21 @@ inline void Course(const Tile& t) {
         s.half = RiverShape::Half(asks); s.deep = RiverShape::Depth(s.half, asks);
         return s;
     };
+    // (#6809 path probe, print only, never merge) RAYLIBGAME_PROBE6809=<dir>: what this tile's core lays, for path6809.py.
+    FILE* probe = nullptr;
+    if (const char* dir = getenv("RAYLIBGAME_PROBE6809"))
+        probe = fopen((std::string(dir) + "/t_" + std::to_string(t.i0) + "_" + std::to_string(t.j0) + ".txt").c_str(), "w");
+    auto owned = [&](int32_t n) {
+        const int64_t x = (I0 + n % NW) * pc, y = (J0 + n / NW) * pc;
+        return x >= (int64_t)t.i0 * c && x < (int64_t)(t.i0 + t.w) * c && y >= (int64_t)t.j0 * c && y < (int64_t)(t.j0 + t.h) * c;
+    };
+    auto nearPlace = [&](int64_t x, int64_t y) { // the point cuts of seed 42, m
+        for (const auto& q : { std::pair<int64_t, int64_t>{ 15768, 12300 }, { 22330, 10763 }, { 17900, 23290 } })
+            if ((x - q.first) * (x - q.first) + (y - q.second) * (y - q.second) <= 130 * 130) return true;
+        return false;
+    };
+    struct Won { int64_t z = 0, half = 0, depth = 0, d = 0; };
+    std::vector<Won> won;
     // along every link: the nearest distance to the water's edge, the channel's bed, and how high its banks may stand
     const size_t N = (size_t)W * D;
     std::vector<int32_t> cap(N, INT32_MAX), bed(N, INT32_MAX), water(N, 50000), stand(N, 0), sink(N, 0);
@@ -132,11 +150,13 @@ inline void Course(const Tile& t) {
             }
     };
     // One piece of a river: the channel and its banks. z: the water, mm; half: half its width, dm; depth: in the middle, mm.
+    if (probe) won.resize(N);
     auto piece = [&](int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t z, int64_t half, int64_t depth) {
         along(ax, ay, bx, by, reach * 10, [&](size_t g, int64_t d) {
             water[g] = (int32_t)std::min<int64_t>(water[g], (d - half) * 100);
             if (d < half) {
                 const int64_t under = depth * ((half * half - d * d) * 1024 / (half * half)) / 1024;
+                if (probe && z - under < bed[g]) won[g] = { z, half, depth, d };
                 bed[g] = (int32_t)std::min<int64_t>(bed[g], z - under);
                 sink[g] = (int32_t)std::max<int64_t>(sink[g], under); // and as far under the ground, where that lies lower
                 return;
@@ -260,6 +280,7 @@ inline void Course(const Tile& t) {
                     s = { u.half + (v.half - u.half) * f / 1024, u.deep + (v.deep - u.deep) * f / 1024 };
                 }
                 piece(ax, ay, bx, by, za + (zb - za) * (w * MeanderWave::kSteps + i) / rows, s.half, s.deep);
+                if (probe && owned(a)) fprintf(probe, "P 1 %lld %lld %lld %lld %lld\n", (long long)ax, (long long)ay, (long long)bx, (long long)by, (long long)s.half);
                 ax = bx; ay = by;
             }
         }
@@ -284,6 +305,7 @@ inline void Course(const Tile& t) {
         for (int p = 1; p <= parts; ++p) {
             int64_t bx, by; RoundedPoint(x, y, p, parts, bx, by);
             piece(ax, ay, bx, by, za + (zb - za) * (2 * p - 1) / (2 * parts), s0.half + (s1.half - s0.half) * (2 * p - 1) / (2 * parts), s0.deep + (s1.deep - s0.deep) * (2 * p - 1) / (2 * parts));
+            if (probe && owned((int32_t)n) && river[r]) fprintf(probe, "P 0 %lld %lld %lld %lld %lld\n", (long long)ax, (long long)ay, (long long)bx, (long long)by, (long long)s0.half);
             ax = bx; ay = by;
         }
     }
@@ -297,7 +319,23 @@ inline void Course(const Tile& t) {
             t.out(2)[o] = 0; // no oxbows: kept for the exporter
             t.out(3)[o] = 0;
             t.out(4)[o] = water[g] >= 0 ? 0 : byFall ? std::max<int32_t>(sink[g], (int32_t)RiverShape::kLeastDepth) : 700; // the old stand-in: near its edge the water stands about so high
+            const int64_t mx = (t.i0 + x) * c, my = (t.j0 + y) * c;
+            if (probe && nearPlace(mx, my))
+                fprintf(probe, "G %lld %lld %d %d %d %d %d %d %d %lld %lld %lld %lld\n", (long long)mx, (long long)my, h[in], (int32_t)z, lake[in], water[g], sink[g], cap[g], bed[g],
+                        (long long)won[g].z, (long long)won[g].half, (long long)won[g].depth, (long long)won[g].d);
         }
+    if (probe) {
+        for (size_t n = 0; n < M; ++n) {
+            if (!river[n] || !owned((int32_t)n)) continue;
+            const Spot s = place((int32_t)n);
+            const Shape w = shapeAt((int32_t)n);
+            const int32_t r = next[n];
+            fprintf(probe, "N %lld %lld %lld %lld %d %lld %lld %d %d %lld %lld %d %d %d\n", (long long)(I0 + (int)(n % NW)), (long long)(J0 + (int)(n / NW)),
+                    (long long)(r >= 0 ? I0 + r % NW : -1), (long long)(r >= 0 ? J0 + r / NW : -1), na[n], (long long)s.x, (long long)s.y, (int)anchor((int32_t)n),
+                    lake[at10((int)n)], (long long)w.half, (long long)w.deep, s.z, nz[n], (int)looped[n]);
+        }
+        fclose(probe);
+    }
 }
 
 inline Layer CourseLayer() {
