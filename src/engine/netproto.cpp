@@ -36,6 +36,7 @@ const char* NetMsgName(NetMsg m) {
         case NetMsg::Contraption: return "contraption"; // (#3839)
         case NetMsg::LeyGrid: return "ley grid"; // (#6727)
         case NetMsg::TomeUnlock: return "tome unlock"; case NetMsg::TomePages: return "tome pages"; // (#2592)
+        case NetMsg::ResearchSpend: return "research spend"; // (#5327)
         case NetMsg::FocusEdit: return "focus edit"; case NetMsg::FocusSlot: return "focus slot"; // (#2595)
         case NetMsg::MagicState: return "magic state"; case NetMsg::Fire: return "fire";
         case NetMsg::CastRequest: return "cast request"; case NetMsg::CastResult: return "cast result"; case NetMsg::SpellFx: return "spell fx"; // (#2597)
@@ -805,6 +806,7 @@ bool ParseAny(const std::vector<uint8_t>& b) {
     case NetMsg::PickupRules: { MsgPickupRules m; return NetRead(r, m); } // (#5637)
         case NetMsg::MagicState: { MsgMagicState m; return NetRead(r, m); }
         case NetMsg::TomeUnlock: { MsgTomeUnlock m; return NetRead(r, m); }
+        case NetMsg::ResearchSpend: { MsgResearchSpend m; return NetRead(r, m); }
         case NetMsg::TomePages: { MsgTomePages m; return NetRead(r, m); }
         case NetMsg::FocusEdit: { MsgFocusEdit m; return NetRead(r, m); }
         case NetMsg::FocusSlot: { MsgFocusSlot m; return NetRead(r, m); }
@@ -1192,6 +1194,8 @@ bool NetProto_Test() {
     { MsgMagicState a{ "magic_sight 1 0 0 0\nmagic_pool 62.5 100\n" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.text == a.text, "magic state (#2400)"); samples.push_back(s); }
     { // (#2592) tome pages: the round trip, and the malformed cases (an empty or over-long page id, too many pages)
         MsgTomeUnlock a{ "first_sight" }, b; std::vector<uint8_t> s; check(RoundTrip(a, b, &s) && b.page == "first_sight", "tome unlock (#2592)"); samples.push_back(s);
+        MsgResearchSpend ra{ "iron_ingot" }, rb; std::vector<uint8_t> rs; check(RoundTrip(ra, rb, &rs) && rb.item == "iron_ingot", "research spend (#5327)"); samples.push_back(rs);
+        MsgResearchSpend re{ "" }, reo; check(!RoundTrip(re, reo), "research spend: an empty item is malformed");
         MsgTomeUnlock e{ "" }, eo; check(!RoundTrip(e, eo), "tome unlock: an empty page id is malformed");
         NetWriter lw; Id(lw, NetMsg::TomeUnlock); lw.str(std::string(kMaxTomePageId + 1, 'a'));
         NetReader lr(lw.bytes.data() + 1, lw.bytes.size() - 1); MsgTomeUnlock lo; check(!NetRead(lr, lo), "tome unlock: a page id over 32 characters is malformed");
@@ -2222,6 +2226,8 @@ bool NetRead(NetReader& r, MsgMagicState& m) { m.text = r.str(16384); return Don
 // (#2592) a tome page written by the client (the server checks cost and prerequisites), and the team's whole set back
 void NetWrite(NetWriter& w, const MsgTomeUnlock& m) { Id(w, NetMsg::TomeUnlock); w.str(m.page.substr(0, kMaxTomePageId)); }
 bool NetRead(NetReader& r, MsgTomeUnlock& m) { m.page = r.str(kMaxTomePageId); return Done(r) && !m.page.empty(); }
+void NetWrite(NetWriter& w, const MsgResearchSpend& m) { Id(w, NetMsg::ResearchSpend); w.str(m.item.substr(0, 48)); }
+bool NetRead(NetReader& r, MsgResearchSpend& m) { m.item = r.str(48); return Done(r) && !m.item.empty(); }
 void NetWrite(NetWriter& w, const MsgTomePages& m) {
     Id(w, NetMsg::TomePages); w.u32(m.version);
     const size_t n = std::min(m.pages.size(), kMaxTomePages);
