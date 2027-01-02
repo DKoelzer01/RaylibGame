@@ -2098,6 +2098,37 @@ namespace {
         if (done) { ResearchGate_SelectTeam(TeamOfSession(session)); ResearchGate_MarkRite(id); ResearchGate_SelectTeam(0); }
         return done;
     }
+    // (#5327) A joined player's research-table spend, validated here: the server's copy of the team page, the item's
+    // aspects and the count, and a research table within 6.0f m of the player. False, nothing changed, on any refusal.
+    static bool Host_SpendItem(Scene& world, uint32_t session, Remote& r, const std::string& item) {
+        (void)world;
+        if (r.survival.dead) return false;
+        if (Tome_Pages().empty()) Tome_Load();
+        const int team = TeamOfSession(session);
+        if (!team) return false;
+        if (!Tome_Team(team).Has("research_table")) return false;
+        if (!Aspects_Of("item:" + item)) return false;
+        if (r.inventory.count(item) <= 0) return false;
+        uint64_t body = 0; Vector3 local{}; double scale = 1.0;
+        if (!RemoteLocal(r, body, local, scale)) return false;
+        const Planetoid* b = Planetoid::findNet(body);
+        if (!b || !b->plots) return false;
+        bool nearTable = false;
+        for (const auto& plot : b->plots->plots) {
+            for (const Part& part : plot->parts) {
+                if (part.type != PartType::ResearchTable) continue;
+                const Int3 c = part.origin;
+                const Vector3 at = plot->toBody({ (c.x + 1) * kCellSize, (c.y + 1) * kCellSize, (c.z + 1) * kCellSize });
+                if (Vector3Distance(at, local) <= 6.0f) nearTable = true;
+            }
+        }
+        if (!nearTable) return false;
+        const std::map<std::string, double> before{ { item, r.inventory.amount(item) } };
+        if (!Tome_SpendItem(Tome_Team(team), r.magic, r.inventory, item)) return false;
+        if (const uint32_t conn = ConnOf(session)) SendInventoryDeltas(conn, r.inventory, before);
+        r.magicSentAt = -1e9;
+        return true;
+    }
     // (#5443) A joined player's glyph, judged here: the reading (and so the precision) is the server's own, then the
     // host's rules on the server's copy of the player. def: the rite it named, if any (before: its reagents as they
     // were). text: the line to show the caster.
@@ -4388,6 +4419,14 @@ namespace {
                 if (!Host_Study(*hostWorld, it->second.session, rit->second, q)) SendMsg(m.conn, MsgChat{ 0, "Nothing there to study" });
                 return;
             }
+            case NetMsg::ResearchSpend: { // (#5327) spend a carried item at the research table
+                MsgResearchSpend q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Host_SpendItem(*hostWorld, it->second.session, rit->second, q.item);
+                return;
+            }
             case NetMsg::MachineAction: { // (#332) insert, extract, take a slot, fuel; watch / unwatch its screen
                 MsgMachineAction a;
                 if (!it->second.joined || !NetRead(r, a)) return;
@@ -6330,6 +6369,36 @@ TEST(HostMagic, StudyIsCheckedAndCountedByTheServer) {
     r.tick = SimTick() - 10 * kSimHz;
     StepRemotes(world);
     EXPECT_NEAR(Potion_Left(r.potions, (int)PotionEffect::NightVision), 20.0f, 0.1f) << "potion timers run on the server";
+    remotes.erase(id);
+    world.objects.clear();
+}
+
+TEST(HostMagic, SpendItemIsCheckedByTheServer) {
+    ASSERT_TRUE(Magic_Enabled());
+    ASSERT_TRUE(remotes.empty());
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Tome_Load());
+    static const auto field = std::make_shared<PlanetField>(7u, 100.0f, false);
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto* body = new Planetoid("spend", DVec3(0.0, 0.0, 0.0), { 0, 0, 0 }, 1.0f, 7u, 100.0f);
+    body->field = field;
+    world.objects.push_back(std::unique_ptr<Object>(body));
+    const uint32_t id = 0xF5329u;
+    Remote& r = remotes[id];
+    r.player.nearest = body;
+    r.player.position = DVec3(0.0, 101.0, 0.0);
+    r.inventory.add("iron_ingot", 2);
+    Session s; s.id = id; s.uuid = PlayerId_FromName("unit-spend"); sessions.push_back(s);
+    const int team = Teams_CreateSolo(s.uuid, "unit-spend");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no research_table page";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    Tome_Team(team).pages.insert("research_table");
+    EXPECT_FALSE(Host_SpendItem(world, id, r, "iron_ingot")) << "no table nearby";
+    EXPECT_EQ(r.inventory.count("iron_ingot"), 2);
+    EXPECT_TRUE(r.magic.aspects.empty());
+    sessions.pop_back();
     remotes.erase(id);
     world.objects.clear();
 }

@@ -380,6 +380,7 @@ void NetClient_Fire(NetClient& c, const MsgFire& f); // (#1222) a throw or shot:
 void NetClient_UseAnimal(NetClient& c, uint64_t netId, int action); // (#334) 1 feed, 2 take its product (the server checks and applies)
 void NetClient_UseItem(NetClient& c, const std::string& item);       // (#337) eat or use an item: the server applies it to its copy
 void NetClient_Study(NetClient& c, const MsgStudy& m);               // (#5327) a finished study: the server checks and counts it
+void NetClient_SpendItem(NetClient& c, const std::string& item);     // (#5327) a research-table spend: the server validates and pays
 void NetClient_Ritual(NetClient& c, const std::string& id);           // (#5443) start a ritual: the server judges and runs it
 // (#5443) Cast a drawn or picked glyph. False, nothing sent: not joined, or the last one is still unanswered (10 s).
 bool NetClient_CastGlyph(NetClient& c, const MsgGlyphCast& m);

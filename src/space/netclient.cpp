@@ -893,7 +893,9 @@ namespace {
                     if (!Potion_LoadLine(p, line.c_str())) MagicSight_LoadLine(m, line.c_str());
                     a = b + 1;
                 }
+                const bool shown = c.magic.shown; // (#5327) the host never sets shown: keep the client's own toggle
                 c.magic = m;
+                if (c.magic.sight) c.magic.shown = shown;
                 c.potions = p;
                 ++c.magicStates;
                 CastGate_MagicState(c.cast); // (#2597) the pool is the server's again: nothing spent is pending
@@ -1942,6 +1944,10 @@ void NetClient_UseItem(NetClient& c, const std::string& item) {
 }
 void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
+}
+void NetClient_SpendItem(NetClient& c, const std::string& item) {
+    if (c.state != NetClient::State::Joined || item.empty()) return;
+    SendMsg(c, MsgResearchSpend{ item });
 }
 bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end) {
     if (c.state != NetClient::State::Joined) return false;

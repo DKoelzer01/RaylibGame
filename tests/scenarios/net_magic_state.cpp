@@ -4,7 +4,8 @@
 // the host gives his remote player sight, a pool of 62.5 and three studies of a storm node: his client hears them within
 // 3 s (the clients run in this process, so they don't apply them: the checks read what the client received). bob then drinks
 // a potion and studies the rock at his feet over the wire (#5327): the server applies both, and finds magic for him when he
-// holds a resonant crystal. He takes a transmutation circle's dirt, straining once for what the factory took. At that circle
+// holds a resonant crystal. The research table spends iron over the wire: refused without the team page and out of reach, then
+// iron for its metal by a table, kept by the next MagicState. He takes a transmutation circle's dirt, straining once for what the factory took. At that circle
 // he asks for rituals (#5443): refused away from it, unlearned and without reagents; done once paid for, the weather call once a day. Then drawn glyphs, judged by the server:
 // oversized refused, the host's own reading and strain, and forbidden magic on a creature charged to him. An unchanged
 // state (the pool refilling on its own included) is not sent again. bob leaves and joins again: the record brings the same state back with the join.
@@ -55,6 +56,7 @@ struct State {
     float strainBefore = 0.0f, strainPeak = 0.0f; // the most seen above strainBefore
     bool fed = false;
     int rituals = 0, ask = 0;
+    uint32_t tablePlotId = 0; int tablePart = -1, tableStage = 0; // 0: no page, 1: waiting, 2: out of reach, 3: waiting for the spend
     float ritualStrain = 0.0f;
     MsgGlyphCast glyph;
     bool skip = false, left = false;
@@ -169,6 +171,59 @@ SCENARIO("net/magic-state") {
         S.circle = plot->partAt({ 0, 0, 0 });
         S.t0 = c.clock;
         return true;
+    });
+    s.step("the research table spends iron over the wire", 30.0, [](ScenarioCtx& c) {
+        if (S.skip) return true; UpdateAll();
+        const uint32_t id = S.bob.welcome.session;
+        if (S.tableStage == 0) {
+            c.check("the host gave bob iron", Host_TestGive(id, "iron_ingot", 2));
+            NetClient_SpendItem(S.bob, "iron_ingot");
+            S.t0 = c.clock; S.tableStage = 1; return false;
+        }
+        if (S.tableStage == 1) {
+            if (c.clock - S.t0 < 2.0) return false;
+            c.eq("iron still with bob, unspent (no team page)", Host_ItemCount(id, "iron_ingot"), 2);
+            Tome_Team(Teams_Of(Host_SessionUuid(id))).Grant("research_table");
+            uint64_t body = 0; DVec3 local;
+            if (!c.check("bob is in the world on the host", Host_PlayerLocal(c.world, id, body, local))) return true;
+            if (!c.check("on the scenario's body", Planetoid::findNet(body) == c.body)) return true;
+            terrainTool.creative = true;
+            const Vector3 up = Vector3Normalize(local.toFloat());
+            const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, up));
+            const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(up, Vector3Length(local.toFloat())), Vector3Scale(east, 3.0f)));
+            if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
+            Plot* plot = c.body->plots->plotFor(Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.05f), 0.0f, true);
+            if (!c.check("a research table placed", BuildTool_Place(*c.body, *plot, { PartType::ResearchTable, { 0, 0, 0 }, 0 }, false))) return true;
+            S.tablePlotId = plot->id;
+            S.tablePart = plot->partAt({ 0, 0, 0 });
+            S.bodyNet = body;
+            const Int3 o = plot->parts[S.tablePart].origin;
+            const Vector3 spot = plot->toBody({ o.x * kCellSize, o.y * kCellSize, o.z * kCellSize });
+            c.check("bob teleported beyond reach of the table", Host_TeleportPlayer(c.world, id, body, DVec3(Vector3Add(spot, Vector3Scale(Vector3Normalize(Vector3CrossProduct({ 0, 1, 0 }, Vector3Normalize(spot))), 20.0f))), true));
+            NetClient_SpendItem(S.bob, "iron_ingot");
+            S.t0 = c.clock; S.tableStage = 2; return false;
+        }
+        if (S.tableStage == 2) {
+            if (c.clock - S.t0 < 2.0) return false;
+            c.eq("iron still with bob, unspent (out of reach)", Host_ItemCount(id, "iron_ingot"), 2);
+            c.check("no metal aspect yet on the client", S.bob.magic.aspects.find("metal") == S.bob.magic.aspects.end());
+            Plot* plot = nullptr;
+            for (const auto& p : Planetoid::findNet(S.bodyNet)->plots->plots) if (p && p->id == S.tablePlotId) plot = p.get();
+            if (!c.check("the research table's plot", plot != nullptr)) return true;
+            const Int3 o = plot->parts[S.tablePart].origin;
+            const Vector3 spot = plot->toBody({ o.x * kCellSize, o.y * kCellSize, o.z * kCellSize });
+            c.check("bob stands at the table", Host_TeleportPlayer(c.world, id, S.bodyNet, DVec3(Vector3Add(spot, Vector3Scale(Vector3Normalize(spot), 0.5f))), true));
+            NetClient_SpendItem(S.bob, "iron_ingot");
+            S.t0 = c.clock; S.tableStage = 3; return false;
+        }
+        const auto asp = S.bob.magic.aspects.find("metal");
+        if (!(Host_ItemCount(id, "iron_ingot") == 1 && asp != S.bob.magic.aspects.end() && asp->second == 3.0)) {
+            if (c.clock - S.t0 > 10.0) c.fail("the research-table spend didn't come back within 10 s");
+            return false;
+        }
+        c.eq("one iron spent", Host_ItemCount(id, "iron_ingot"), 1);
+        c.near("metal aspect from the iron, via MagicState", asp->second, 3.0, 0.001);
+        S.t0 = 0.0; return true;
     });
     s.step("the circle makes two dirt", 40.0, [](ScenarioCtx& c) {
         if (S.skip) return true;
