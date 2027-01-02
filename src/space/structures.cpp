@@ -825,15 +825,14 @@ int TownBiomeAtPlanet(Vector3 dir, const void* ctx) { const PlanetField* pf = st
 // static local, which survives Structures_Reset (keyed by the field's identity, so a new world recomputes).
 std::vector<TownSite> TownSites(const PlanetField& pf, Vector3 start) {
     static std::map<std::tuple<uint32_t, bool, unsigned int, float, float, float, float>, std::vector<TownSite>> cache;
-    const auto key = std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.terrainSeed(), start.x, start.y, start.z, pf.radius);
-    const auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    std::vector<TownSite> towns;
-    for (int biome = 0; biome < 12; ++biome) {
-        TownSite t;
-        if (Town_Place((uint64_t)pf.terrainSeed(), start, pf.radius, biome, TownBiomeAtPlanet, &pf, &t)) towns.push_back(t);
-    }
-    return cache.emplace(key, std::move(towns)).first->second;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.terrainSeed(), start.x, start.y, start.z, pf.radius), [&] {
+        std::vector<TownSite> towns;
+        for (int biome = 0; biome < 12; ++biome) {
+            TownSite t;
+            if (Town_Place((uint64_t)pf.terrainSeed(), start, pf.radius, biome, TownBiomeAtPlanet, &pf, &t)) towns.push_back(t);
+        }
+        return towns;
+    });
 }
 
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
