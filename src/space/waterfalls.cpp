@@ -362,7 +362,7 @@ namespace {
             // (#6033) throwaway probe: once per trial sheet per gen+tick, why slivers stick out at the lip ends.
             static std::vector<std::tuple<uint64_t, int64_t, size_t>> probed;
             const auto probeKey = std::make_tuple(src.generation, src.tick, sheetIdx);
-            if (trial && std::find(probed.begin(), probed.end(), probeKey) == probed.end()) {
+            if (trial && n >= 0 && std::find(probed.begin(), probed.end(), probeKey) == probed.end()) {
                 probed.push_back(probeKey);
                 const float downSign = (sh.face == s0snap::kEast || sh.face == s0snap::kNorth) ? 1.0f : -1.0f;
                 auto groundAt = [&](float bx, float by) -> float {
@@ -380,15 +380,19 @@ namespace {
                         else { li = sh.lipColumn.back().first + (alongY ? 0 : 1); lj = sh.lipColumn.back().second + (alongY ? 1 : 0); }
                     }
                     const s0snap::Drop* drop = nullptr;
-                    for (const s0snap::Drop& d : snap.drop)
-                        if ((int)d.i == li && (int)d.j == lj && d.face == sh.face) { drop = &d; break; }
-                    const fallstrands::Vertex& lv = sh.v[(size_t)(n + 1) + k];
+                    if (li >= 0 && lj >= 0)
+                        for (const s0snap::Drop& d : snap.drop)
+                            if ((int)d.i == li && (int)d.j == lj && d.face == sh.face) { drop = &d; break; }
+                    const size_t vi = (size_t)(n + 1) + (size_t)k;
+                    const bool hasV = vi < sh.v.size();
+                    const float vx = hasV ? sh.v[vi].x : -1.0f, vy = hasV ? sh.v[vi].y : -1.0f, vz = hasV ? sh.v[vi].z : -1.0f;
                     const float dx = alongY ? downSign * 0.5f : 0.0f, dy = alongY ? 0.0f : downSign * 0.5f;
+                    const float g0 = hasV ? groundAt(vx, vy) : -1.0f, g1 = hasV ? groundAt(vx + dx, vy + dy) : -1.0f;
                     TraceLog(LOG_INFO, "FALLPROBE sheet=%zu k=%d lipColumn=%d,%d q=%.4f lipDepthM=%.4f lipSpeed=%.4f sheetDepth=%.4f sheetVel=%.4f lipVertex=%.3f,%.3f,%.3f ground=%.4f groundDown05=%.4f",
                         sheetIdx, k, li, lj, drop ? drop->q : -1.0f, drop ? drop->lipDepthM : -1.0f, drop ? drop->lipSpeed : -1.0f,
                         k < (int)sh.depth.size() ? sh.depth[k] : -1.0f,
                         k < (int)(alongY ? sh.velX : sh.velY).size() ? (alongY ? sh.velX : sh.velY)[k] : -1.0f,
-                        lv.x, lv.y, lv.z, groundAt(lv.x, lv.y), groundAt(lv.x + dx, lv.y + dy));
+                        vx, vy, vz, g0, g1);
                 }
             }
             // which way u runs against cross(up, down), for the trial's parallax (waterfall.vs): its sign goes with the speed
