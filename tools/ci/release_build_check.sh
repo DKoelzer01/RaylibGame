@@ -57,8 +57,9 @@ nice -n 10 cmake --build "$BUILD_DIR" -j "$JOBS" --target game_tests
 
 # Run only Llm.*: RAYLIBGAME_RELEASE_BUILD changes only src/space/llm.cpp
 # (kReleaseBuild in WeightsInstallError, LlmEngineLoad, Llm_WeightsStatus).
-# Every other test already runs in the 18 split unit steps of this job on
-# the non-release build, so the full list here was duplicate coverage.
+# Every other test already runs in the 18 split unit steps of the `package`
+# job of this workflow (.github/workflows/selfhosted.yml), on the non-release
+# build, so the full list here was duplicate coverage.
 # Allow synthetic-weights tests to pass without manifest/licence files.
 rc=0
 TEST_LOG="$(mktemp)"
