@@ -80,6 +80,10 @@ SCENARIO("ui/spell-editor") {
         c.gt("A: the canvas is at least 24 em wide", cw, 24.0);
         c.gt("A: the canvas is at least 12 em tall", ch, 12.0);
         c.eq("A: no screen tab label is shortened", GameUI_TestTabsTruncated(), 0);
+        { float lw = 0.0f, inner = 0.0f, row = 0.0f; SpellTab_TestLeftFit(lw, inner, row);
+          c.check("A: the widest slot row fits the left column", row <= inner, "row " + std::to_string(row) + " inner " + std::to_string(inner));
+          c.check("A: left width at 960x540 (avail 672, em 16) is at least 11em", SpellTab_TestLeftWidthAt(672.0f, 16.0f) >= 176.0f, std::to_string(SpellTab_TestLeftWidthAt(672.0f, 16.0f)));
+          c.check("A: left width at 1920x1080 (avail 1344, em 16) is at least 11em", SpellTab_TestLeftWidthAt(1344.0f, 16.0f) >= 176.0f, std::to_string(SpellTab_TestLeftWidthAt(1344.0f, 16.0f))); }
         c.check("A: nothing to inscribe yet", !SpellTab_TestCanInscribe());
         S.phase = 0;
         return true;

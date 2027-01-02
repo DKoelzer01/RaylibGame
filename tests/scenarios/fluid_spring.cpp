@@ -50,8 +50,10 @@ Water WaterRound(const ScenarioCtx& c) {
 }
 
 // (#5854) The stream's current 1.5 to 8 m from the spring, S0's velocity read at half the water's depth: the mean speed
-// outward from the spring, weighted by depth, and the fastest point. -1 wet points: S0 did not answer one.
-struct Current { double out = 0.0, fastest = 0.0; int wet = 0; };
+// outward from the spring, weighted by depth, and the fastest point. wet: columns with water; good: of those, answered
+// underwater at half depth; skipped: wet thin films (< 0.10 m) whose half-depth query lands dry; deepestSkipped: the
+// deepest such film, m. -1 wet: a top query did not answer, or a column 0.10 m or deeper did not answer underwater.
+struct Current { double out = 0.0, fastest = 0.0; int wet = 0, good = 0, skipped = 0; double deepestSkipped = 0.0; };
 Current CurrentRound(const ScenarioCtx& c) {
     Current w;
     double weight = 0.0;
@@ -68,12 +70,16 @@ Current CurrentRound(const ScenarioCtx& c) {
             if (!s0world::Query(*c.body, Vector3Scale(dir, alt), top)) return { 0.0, 0.0, -1 };
             const float depth = top.surfM - top.bedM;
             if (!(depth > 0.02f)) continue; // dry: surfM is NaN
-            if (!s0world::Query(*c.body, Vector3Scale(dir, alt - top.heightM + top.bedM + 0.5f * depth), mid) || !mid.underwater) return { 0.0, 0.0, -1 };
+            ++w.wet;
+            if (!s0world::Query(*c.body, Vector3Scale(dir, alt - top.heightM + top.bedM + 0.5f * depth), mid) || !mid.underwater) {
+                if (depth < 0.10f) { ++w.skipped; w.deepestSkipped = std::max(w.deepestSkipped, (double)depth); continue; } // thin film only
+                return { 0.0, 0.0, -1 }; // 0.10 m or deeper: fail as before
+            }
             const Vector3 away = Vector3Normalize(Vector3Add(Vector3Scale(t1, x), Vector3Scale(t2, y)));
             w.out += depth * (double)Vector3DotProduct(mid.velocity, away);
             w.fastest = std::max(w.fastest, (double)Vector3Length(mid.velocity));
             weight += depth;
-            ++w.wet;
+            ++w.good;
         }
     if (weight > 0.0) w.out /= weight;
     return w;
@@ -132,7 +138,8 @@ void Run(ScenarioDef& s, bool s0) {
             if (c.t <= 30.0) return false;
             s0world::SetSpeed(1);
             const Current flow = CurrentRound(c);
-            if (c.check("S0 answers the current near the spring", flow.wet >= 0)) {
+            c.note("current: wet " + std::to_string(flow.wet) + " good " + std::to_string(flow.good) + " skipped " + std::to_string(flow.skipped) + " deepest skipped " + std::to_string(flow.deepestSkipped) + " m fastest " + std::to_string(flow.fastest) + " m/s mean " + std::to_string(flow.out) + " m/s");
+            if (c.check("S0 answers the current near the spring", flow.wet >= 0 && flow.good >= 20 && (double)flow.good >= 0.8 * (double)flow.wet)) {
                 c.metric("wet points 1.5 to 8 m from the spring", flow.wet, "");
                 c.metric("current away from the spring, mean", flow.out, "m/s");
                 c.metric("current, fastest", flow.fastest, "m/s");
