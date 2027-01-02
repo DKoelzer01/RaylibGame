@@ -26,7 +26,7 @@ struct State {
     s0terrain::Spot sp;
     float wy = 0.0f; // the wall's middle, m north
     int frame = 0, strokes = 0, idleWait = 0;
-    bool busy = false;
+    bool busy = false, gapIdle = false;
 };
 
 float GroundM(const State& st, float x, float y) {
@@ -182,7 +182,14 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
     });
     s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
-        return ++st->frame >= 600;
+        const int f = ++st->frame;
+        if (!st->gapIdle && WorldIdle()) {
+            char t[64];
+            snprintf(t, sizeof t, "world idle after the gap at clip frame %d", f);
+            c.note(t);
+            st->gapIdle = true;
+        }
+        return f >= 600 && (st->gapIdle || f >= 1200); // 1200: give up, the world never went idle
     });
     s.step("the end", 30.0, [](ScenarioCtx&) {
         gScenarioCamera = false;
