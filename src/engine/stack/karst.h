@@ -372,17 +372,25 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) inScope[nd] = nodeBody[nd] >= 0;
         dijkstra(banned, outletNodes, inScope);
     };
-    // Re-search only the search-connected component(s) of the given outlet nodes: the search walks
-    // diagonally (bodies are only 4-connected), so a refusal can reach a neighbouring body.
-    // Connectivity uses the search's own edge test, so the scope is exactly what a full
-    // re-search could reach from those outlets.
-    auto runSearchScope = [&](const std::vector<char>& banned, const std::vector<size_t>& roots) {
-        std::vector<char> inScope(totalNodes, 0);
-        std::queue<size_t> q;
-        for (const size_t root : roots) if (nodeBody[root] >= 0 && !inScope[root]) { inScope[root] = 1; q.push(root); }
-        while (!q.empty()) {
-            const size_t nd = q.front(); q.pop();
-            const size_t c = nodeCell[nd];
+    // Incremental re-search after a refusal: only nodes whose parent chain ended at a refused
+    // outlet can change; the rest keep cost/parent. Re-seed from unaffected neighbours of the
+    // affected nodes and relax only into affected targets, exactly as dijkstra would from there.
+    auto runSearchIncremental = [&](const std::vector<char>& banned, const std::vector<size_t>& refuse) {
+        std::vector<char> refused(totalNodes, 0);
+        for (const size_t o : refuse) refused[o] = 1;
+        std::vector<char> affected(totalNodes, 0);
+        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) {
+            if (nodeParent[nd] == -2) continue; // unreached: stays unreached, unaffected
+            size_t root = nd;
+            while (nodeParent[root] >= 0) root = (size_t)nodeParent[root];
+            if (nodeParent[root] == -1 && refused[root]) affected[nd] = 1;
+        }
+        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (affected[nd]) { nodeParent[nd] = -2; nodeCost[nd] = std::numeric_limits<int64_t>::max(); }
+        using Item = std::tuple<int64_t, size_t, int>; // (cost, column, run)
+        std::priority_queue<Item, std::vector<Item>, std::greater<>> pq2;
+        std::vector<char> seeded(totalNodes, 0);
+        for (size_t a = 0; a < (size_t)totalNodes; ++a) if (affected[a]) {
+            const size_t c = nodeCell[a];
             const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
             for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
                 if (!dx && !dy) continue;
@@ -391,15 +399,40 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
                 const size_t t = idx(nx, ny);
                 for (int rj = 0; rj < (int)runs[t].size(); ++rj) {
                     const size_t m = nodeId(t, rj);
-                    if (inScope[m] || nodeBody[m] < 0 || !edgeOk(nd, m, dx, dy)) continue;
-                    inScope[m] = 1; q.push(m);
+                    if (affected[m] || seeded[m] || banned[m] || nodeCost[m] == std::numeric_limits<int64_t>::max()) continue;
+                    if (!edgeOk(m, a, -dx, -dy)) continue;
+                    seeded[m] = 1; pq2.emplace(nodeCost[m], t, rj);
                 }
             }
         }
-        for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (inScope[nd]) { nodeParent[nd] = -2; nodeCost[nd] = std::numeric_limits<int64_t>::max(); }
-        std::vector<size_t> seeds;
-        for (const size_t o : outletNodes) if (inScope[o]) seeds.push_back(o);
-        dijkstra(banned, seeds, inScope);
+        while (!pq2.empty()) {
+            const auto [cv, c, ri] = pq2.top(); pq2.pop();
+            const size_t nd = nodeId(c, ri);
+            if (cv != nodeCost[nd]) continue;
+            const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w);
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dy) continue;
+                const int nx = x + dx, ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= hgt) continue;
+                const size_t t = idx(nx, ny);
+                for (int rj = 0; rj < (int)runs[t].size(); ++rj) {
+                    const size_t m = nodeId(t, rj);
+                    if (!affected[m] || !edgeOk(nd, m, dx, dy)) continue;
+                    const int32_t roofT = runs[t][rj].top;
+                    int factor;
+                    if (g.col[t].faultw > 0 && std::abs(g.col[t].fault) < 225) { // fault zone: a third of the solubility factor
+                        const int32_t sol = RockSoluble(g.col[t], roofT);
+                        factor = (sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard) / s.factorFaultDiv;
+                    } else { const int32_t sol = RockSoluble(g.col[t], roofT);
+                           factor = sol >= 1000 ? s.factorFull : sol >= 700 ? s.factorPartial : s.factorHard; }
+                    if (r.table[t] < kUnreached && r.table[c] < kUnreached && r.table[c] > r.table[t]) factor *= s.factorRise; // c nearer the outlet: table rises t -> c
+                    const int32_t depthM = (capArr[t] - roofT) / 1000; // whole metres the run's roof lies below the cap
+                    // divide last: factor * (100 + depthM) / 100 floored first would erase the depth cost in good rock
+                    const int64_t nc = cv + (int64_t)distM(dx, dy) * factor * (100 + depthM) / 100;
+                    if (nc < nodeCost[m]) { nodeCost[m] = nc; nodeParent[m] = (int32_t)nd; pq2.emplace(nc, t, rj); }
+                }
+            }
+        }
     };
     auto levelOf = [&](size_t c) { return (r.table[c] < kUnreached ? std::min(r.table[c], g.h[c]) : g.h[c]); };
     auto isEdge = [&](size_t c) { const int x = (int)(c % (size_t)w), y = (int)(c / (size_t)w); return x == 0 || y == 0 || x == w - 1 || y == hgt - 1; };
@@ -426,7 +459,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         if (refuse.empty()) break;
         ++r.refusalRounds;
         for (const size_t o : refuse) { banned[o] = 1; ++r.refusedOutlets; }
-        if (fullSearch) runSearchAll(banned); else runSearchScope(banned, refuse); // only the components with a refusal; the rest keep their result
+        if (fullSearch) runSearchAll(banned); else runSearchIncremental(banned, refuse); // only the nodes drained by a refused outlet change; the rest keep their result
     }
     for (const int e : r.entries) {
         if (headFlow[(size_t)e] <= 0 || entryRun[(size_t)e] < 0) continue;
