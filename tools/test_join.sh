@@ -29,6 +29,7 @@ cache="${EROSION_CACHE:-saves/bench.sav.erosion}"
 if [ -f "$cache" ]; then cp "$cache" "$tmp/host.sav.erosion"; echo "test_join: the host starts from the erosion bake $cache"
 else echo "test_join: no erosion bake at $cache: the host bakes from cold"; fi
 export RAYLIBGAME_JOIN_CREATURE="${CREATURE:-1}"
+export RAYLIBGAME_NO_RENDER=1 # (#2720) host and clients draw nothing: the join checks need no picture
 "$exe" --host "$tmp/host.sav" --seed 42 $sandbox --bench 600 --port "$port" > "$tmp/host.log" 2>&1 &
 hp=$!
 until grep -q "listening on port" "$tmp/host.log" 2>/dev/null || ! kill -0 "$hp" 2>/dev/null || [ $SECONDS -gt 300 ]; do sleep 1; done
@@ -45,11 +46,10 @@ mkdir -p saves/mp_cache
 rm -f saves/mp_cache/world_42_*.erosion saves/mp_cache/client_alice.sav.erosion saves/mp_cache/client_bob.sav.erosion saves/mp_cache/client_carol.sav*
 cpids=()
 for n in alice bob; do
-    shot=""; [ "$n" = bob ] && shot="bench_join_bob.png" # bob turns to alice and takes a picture (in the working directory)
     # (#828) TEAM=1 (default): alice invites bob into her team and leaves early (they walk together in the first 8 s), so bob
     # sees her "last seen" in his usual 20 s (staying longer left him to the creature: a death's respawn failed his prediction)
     linger=20; [ "${TEAM:-1}" = 1 ] && [ "$n" = alice ] && linger=5
-    RAYLIBGAME_JOIN_SHOT="$shot" RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=1 RAYLIBGAME_JOIN_LINGER=$linger RAYLIBGAME_JOIN_TEAM="${TEAM:-1}" \
+    RAYLIBGAME_NET_LAG_MS="$lag" RAYLIBGAME_JOIN_OTHERS=1 RAYLIBGAME_JOIN_LINGER=$linger RAYLIBGAME_JOIN_TEAM="${TEAM:-1}" \
         timeout 600 "$exe" --join "127.0.0.1:$port" --name "$n" --bench 3 --test-join > "$tmp/$n.log" 2>&1 &
     cpids+=($!)
 done
@@ -76,7 +76,7 @@ fi
 # prints her log's time line; the PASS line and its condition are unchanged.
 if [ -f "$tmp/carol.log" ]; then
     # (#2720) A carol the host never answered got no world clock: the test hook never ran, so this says nothing of the snap.
-    if grep -q "^join: could not join .*: no answer from " "$tmp/carol.log"; then
+    if grep -qE "^join: could not join .*: no answer from |^bench: join: could not join" "$tmp/carol.log"; then
         echo "test_join: carol could not join (#2720) -> FAIL"; grep -h "^join: could not join\|^bench: join" "$tmp/carol.log"; print_join_timeline carol "$tmp/carol.log"; fail_clock=1
     elif ! carol_verdict "$tmp/carol.log" "$carol_rc" 300; then
         fail_clock=1
