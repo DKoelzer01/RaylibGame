@@ -23,7 +23,7 @@ struct TrickleChannel : s0sites::ColumnSource {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
                 const bool wet = x >= 0 && x < kFallX + 10 && y >= -1 && y < 1, upper = x < kFallX; // 2 m wide, 50 m long: a 40 m feed reach over the lip, inside the carve
                 s0sites::Column c;
-                c.bedUm = !wet ? 9000000 : upper ? 5000000 : 1000000; // 4 m ledge to the pool
+                c.bedUm = !wet ? 9000000 : upper ? 5000000 + (kFallX - x) * 20000 : 1000000; // 4 m ledge to the pool; the feed falls 0.02 m/m east, so a flat initial fill does not just drain and stall
                 c.depthUm = !wet ? 0 : upper ? 200000 : 500000;        // 0.2 m over the ledge: 0.04 m gave q under the 0.002 m^2/s trickle floor and drained at once
                 out[j * s0sites::kChunk + i] = c;
             }
@@ -75,7 +75,9 @@ void DumpDrops(ScenarioCtx& c) {
     const s0world::World* w = s0world::Active();
     if (!w || !w->view().now) return;
     const s0snap::Snapshot& s = *w->view().now;
-    c.note(TextFormat("trickle-dump: %zu drops, %zu trickle", s.drop.size(), s.trickle.size()));
+    const s0sites::Site* site = w->site();
+    const double fedM3 = site ? (double)site->totalUm() * 1e-6 : -1.0; // 1e6 um = 1 m^3
+    c.note(TextFormat("trickle-dump: tick %lld, fed %.3f m^3, %zu drops, %zu trickle", (long long)s.tick, fedM3, s.drop.size(), s.trickle.size()));
     for (const s0snap::Drop& d : s.drop)
         c.note(TextFormat("trickle-dump drop i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
     for (const s0snap::Drop& d : s.trickle)
@@ -132,6 +134,8 @@ SCENARIO("visual/s0-trickle-look") {
     s.step("the trickle runs", 600.0, [](ScenarioCtx& c) {
         static bool reported = false;
         static float reportedT = 0.0f;
+        static int source = -1; // a spring at the feed's head: 0.02 m^3/s over 2 m is q ~0.01 m^2/s at the lip, inside the trickle band
+        if (source < 0) source = s0world::AddSource(*c.body, OnGround(c, 2.0f, 0.0f, 1.0f), 0.02f, 6782);
         c.camera(OnGround(c, 46.0f, -1.5f, 2.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
         const s0world::World* w = s0world::Active();
         if (w && w->view().now && w->view().now->tick >= 40) {
