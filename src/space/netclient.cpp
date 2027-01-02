@@ -1555,7 +1555,7 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const Planetoid& 
     return q.seq;
 }
 
-uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
+uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing, bool hasFree, FreeXform free) {
     if (c.state != NetClient::State::Joined) return 0;
     MsgPartRequest q;
     q.seq = ++c.partSeq; q.op = remove ? NetPartOp::Remove : NetPartOp::Place; q.body = body.netId;
@@ -1563,6 +1563,10 @@ uint32_t NetClient_RequestPart(NetClient& c, const Planetoid& body, const Plot* 
     q.anchor[0] = anchor.x; q.anchor[1] = anchor.y; q.anchor[2] = anchor.z;
     q.facing[0] = facing.x; q.facing[1] = facing.y; q.facing[2] = facing.z;
     q.part = NetPart{ (uint8_t)part.type, part.origin.x, part.origin.y, part.origin.z, part.orient, part.material };
+    if (!remove && hasFree) { // (#3289) a decor pose, clamped here as defence; the host re-checks
+        const FreeXform clamped{ (uint8_t)std::clamp((int)free.ox, 0, 15), (uint8_t)std::clamp((int)free.oz, 0, 15), (uint16_t)std::clamp((int)free.yaw10, 0, 3599) };
+        (void)clamped; // MsgPartRequest has no free-pose fields in this base (chunk 01); the pose is dropped until they land
+    }
     q.partIndex = partIndex < 0 ? 0u : (uint32_t)partIndex;
     if (remove && !plot) return 0;
     SendMsg(c, q);

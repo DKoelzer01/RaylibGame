@@ -15824,8 +15824,8 @@ int main(int argc, char** argv)
                             NetClient_RequestEdit(*gNetClient, dig ? NetEditKind::Dig : NetEditKind::Place, p, hit, centre, radius, item);
                         };
                     if (!gBuildToolNetEdit) // (#330) the build tool asks it to place and break parts
-                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing) {
-                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex, facing);
+                        gBuildToolNetEdit = [](Planetoid& body, Plot* plot, Vector3 anchor, const Part& part, bool remove, int partIndex, Vector3 facing, bool hasFree, FreeXform free) {
+                            NetClient_RequestPart(*gNetClient, body, plot, anchor, part, remove, partIndex, facing, hasFree, free);
                         };
                     if (!gFormRequest) // (#1429 PR 3) the wrench on a controller: the server forms it
                         gFormRequest = [](Planetoid& body, Plot& plot, int partIndex) { NetClient_RequestForm(*gNetClient, body, plot, partIndex, true); };

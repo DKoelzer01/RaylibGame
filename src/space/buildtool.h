@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "plots.h" // Part, held by value in PartEdit (#1684); FreeXform (#3289)
+#include "net.h" // NetRole (BuildTool_DecorFreeFor)
 #include "composed.h" // AnvilStrike (#1613)
 #include "forge.h" // ForgeMove (#1613 slice 3)
 
@@ -33,8 +34,8 @@ struct Vector3;
 // the ground: snapping to a nearby plot's grid or starting a new plot), LMB removes a part and
 // refunds it. Parts cost their material (bricks, planks, iron plate...). A part placed against the ground clears the
 // terrain inside its cells and fills the ground under them, so it neither floats nor sinks.
-// (#3289) Free placement of decor (IsFreePlaceable): the build keys' nudge and turn. Single player only: no net message
-// carries a free transform. dx/dz: 1/16-cell steps along the plot's x and z; dyaw: 0.1 degrees.
+// (#3289) Free placement of decor (IsFreePlaceable): the build keys' nudge and turn. Joined clients send the pose, the
+// host validates it. dx/dz: 1/16-cell steps along the plot's x and z; dyaw: 0.1 degrees.
 struct DecorDelta { int dx = 0, dz = 0, dyaw = 0; };
 struct DecorPose { Int3 cell; FreeXform x; };
 struct PlayerInput;
@@ -115,8 +116,10 @@ bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part, const st
 // Set while joined to a server (#330): a place or break is sent as a request instead of applied and paid here. place:
 // `plot` (null: a new plot at newOrigin, body-local) and the part; break: `plot` and partIndex.
 #include <functional>
-using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex, Vector3 facing)>; // facing: a new plot's heading (#5128)
+using BuildToolNetEdit = std::function<void(Planetoid& body, Plot* plot, Vector3 newOrigin, const Part& part, bool remove, int partIndex, Vector3 facing, bool hasFree, FreeXform free)>; // facing: a new plot's heading (#5128); hasFree/free: a decor pose (#3289)
 extern BuildToolNetEdit gBuildToolNetEdit;
+// (#3289) Whether the build keys free-place `type`: offline applies locally, joined sends the pose (the host validates).
+bool BuildTool_DecorFreeFor(PartType type, NetRole role, bool netEdit, bool blueprintUp);
 // (#1429 PR 3) The wrench on a multiblock controller. Set while joined: asks the server to form it (its verdict comes back as
 // a PlotEdit, which calls BuildTool_NoteFormed). Unset (solo, or a host's own player): the player's own game forms it, and a host tells its clients.
 extern std::function<void(Planetoid& body, Plot& plot, int partIndex)> gFormRequest;

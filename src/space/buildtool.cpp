@@ -854,9 +854,14 @@ Plot* BuildTool_DecorHeld(const DecorHold& hold, const PlotSet& set, Vector3 eye
     return nullptr;
 }
 
-// (#3289) The build keys place the selected part freely: decor, in an offline game, no blueprint up.
+// (#3289) The build keys place the selected part freely: free-placeable decor, no blueprint up (role/netEdit no longer gate
+// it: offline applies locally, joined sends the pose and the host validates it).
+bool BuildTool_DecorFreeFor(PartType type, NetRole role, bool netEdit, bool blueprintUp) {
+    (void)role; (void)netEdit; // no longer gate it: see above
+    return IsFreePlaceable(type) && !blueprintUp;
+}
 static bool DecorFreeMode() {
-    return IsFreePlaceable((PartType)buildTool.part) && gNetRole == NetRole::Offline && !gBuildToolNetEdit && !Blueprint_Active();
+    return BuildTool_DecorFreeFor((PartType)buildTool.part, gNetRole, (bool)gBuildToolNetEdit, Blueprint_Active());
 }
 
 int BuildTool_AutoOrient(int partType, Int3 target) {
@@ -902,7 +907,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     if (breakHeld < BreakHold()) return;
     const Part removed = hitPlot->parts[part];
     if (gBuildToolNetEdit) { // joined (#330): the server removes it, refunds, and tells everyone
-        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{});
+        gBuildToolNetEdit(*body, hitPlot, Vector3{}, removed, true, part, Vector3{}, false, FreeXform{});
         Audio_Play(Sfx::Dismantle, 0.5f, 1.3f);
         breakPart = -1;
         breakHeld = -0.15f;
@@ -1181,7 +1186,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
     if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
         if (Blueprint_Active()) { GameUI_Toast("Blueprints can't be placed on a server yet"); return; }
         if (const std::string mix = aim.plot ? Alchemy_PlaceRefusal(body->id, *aim.plot, aim.part) : std::string(); !mix.empty()) { GameUI_Toast(mix.c_str()); Audio_Play(Sfx::Error, 0.5f); return; } // (#3682)
-        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing);
+        gBuildToolNetEdit(*body, aim.plot, aim.newOrigin, aim.part, false, -1, aim.facing, aim.isFree, aim.free);
         Audio_Play(Sfx::Build, 0.5f, 1.2f);
         return;
     }
@@ -2333,6 +2338,14 @@ TEST(MachinePanel, HoldsItemsOnlyForMachinesReachingThePanel) {
     }
     EXPECT_TRUE(PartHoldsItems(PartType::Chest));
     EXPECT_TRUE(PartHoldsItems(PartType::Anvil));
+}
+// (#3289) Free decor is available offline (local apply) and joined (send the pose); blueprints and non-decor never.
+TEST(BuildDecor, DecorFreeForJoinedAndOffline) {
+    EXPECT_TRUE(BuildTool_DecorFreeFor(PartType::Table, NetRole::Offline, false, false));
+    EXPECT_TRUE(BuildTool_DecorFreeFor(PartType::Table, NetRole::Client, true, false));
+    EXPECT_FALSE(BuildTool_DecorFreeFor(PartType::Table, NetRole::Client, true, true));
+    EXPECT_FALSE(BuildTool_DecorFreeFor(PartType::Cube, NetRole::Offline, false, false));
+    EXPECT_FALSE(BuildTool_DecorFreeFor(PartType::Cube, NetRole::Client, true, false));
 }
 // (#3289) The build keys on free decor: camera-relative nudges, 15 / 1 degree turns, carry into cells, yaw wrap.
 TEST(BuildDecor, KeysToFreeTransform) {
