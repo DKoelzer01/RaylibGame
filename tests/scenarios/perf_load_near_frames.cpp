@@ -10,11 +10,22 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
 namespace {
-struct State { bool armed = false; int loadingFrames = 0; } S;
+struct State { bool armed = false; int loadingFrames = 0; std::chrono::steady_clock::time_point pressedAt{}; double durationS = -1.0; } S;
+bool NearOn() { const char* e = getenv("RAYLIBGAME_LOAD_NEAR"); return e && std::string(e) == "1"; }
+void ReportLoad(ScenarioCtx& c, const char* label) {
+    const LoadReport& r = gLastLoadReport;
+    c.note(TextFormat("%s: screen %.2f s (press to first non-loading frame), closed by %s, ground-2000 m ready %.2f s, trees-300 m ready %.2f s, last held: %s", label, S.durationS, r.closedByNear ? "near rule" : "WorldIdle", r.groundReady, r.treesReady, r.lastHold.empty() ? "-" : r.lastHold.c_str()));
+    c.metric(std::string(label) + ": screen duration", S.durationS, "s");
+    c.metric(std::string(label) + ": ground-2000 m ready", r.groundReady, "s");
+    c.metric(std::string(label) + ": trees-300 m ready", r.treesReady, "s");
+    c.gt(std::string(label) + ": loading screen at least 10 s", S.durationS, 10.0);
+    if (NearOn()) c.check(std::string(label) + ": near rule closed the screen", r.closedByNear == 1);
+}
 bool NoHardwareRenderer() {
     std::string r = GL_Caps().renderer;
     for (char& ch : r) ch = (char)std::tolower((unsigned char)ch);
@@ -54,13 +65,14 @@ Measure entry, f9;
 
 SCENARIO("perf/load-near-frames") {
     s.tags = { "perf", "ui", "gpu-only" }; // software-renderer SKIP
-    s.world = ScenarioWorld::Sandbox;
-    s.timeout = 240.0;
+    s.world = ScenarioWorld::Planet; // sandbox ready in under 1 s; planet streams tens of seconds
+    s.seed = 42;
+    s.timeout = 600.0;
     s.record = false;
     s.needsRender = true;
     s.realTime = true;
     s.loading = [] { if (S.armed) ++S.loadingFrames; };
-    s.step("hardware renderer, then save and request the menu load", 30.0, [](ScenarioCtx& c) {
+    s.step("hardware renderer, then save and request the menu load", 60.0, [](ScenarioCtx& c) {
         if (NoHardwareRenderer() || GetScreenWidth() <= 0 || GetScreenHeight() <= 0) {
             c.skip("no hardware renderer: frame times need a real GPU");
             return false;
@@ -69,42 +81,50 @@ SCENARIO("perf/load-near-frames") {
         if (!c.body || !WorldIdle()) return false;
         c.check("the world saves", SaveWorld(c.world));
         S.loadingFrames = 0;
+        S.durationS = -1.0;
+        S.pressedAt = std::chrono::steady_clock::now(); // wall-clock: screen duration
         S.armed = true;
         gMenuRequest = MenuResult{};
         gMenuRequest.action = MenuAction::LoadGame;
         gMenuRequest.path = WorldSavePath();
         return true;
     });
-    s.step("measure the entry load", 40.0, [](ScenarioCtx& c) {
+    s.step("measure the entry load", 60.0, [](ScenarioCtx& c) {
         if (S.loadingFrames == 0) {
             c.waitingFor("the entry loading screen");
             return false;
         }
+        if (S.durationS < 0.0) S.durationS = std::chrono::duration<double>(std::chrono::steady_clock::now() - S.pressedAt).count(); // wall-clock: first non-loading frame
         if (!entry.frame(c, "entry load")) return false;
         c.gt("entry load: loading-screen frames seen", (double)S.loadingFrames, 0.0);
+        ReportLoad(c, "entry load");
         S.armed = false;
         return true;
     });
-    s.step("settle after the entry measurement", 30.0, [](ScenarioCtx& c) {
+    s.step("settle after the entry measurement", 60.0, [](ScenarioCtx& c) {
         return c.body && WorldIdle();
     });
-    s.step("save, then quickload with F9", 30.0, [](ScenarioCtx& c) {
+    s.step("save, then quickload with F9", 60.0, [](ScenarioCtx& c) {
         if (!WorldIdle()) return false;
         c.check("the world saves", SaveWorld(c.world));
         f9.reset();
         S.loadingFrames = 0;
+        S.durationS = -1.0;
+        S.pressedAt = std::chrono::steady_clock::now(); // wall-clock: screen duration
         S.armed = true;
         gScenarioInput = true;
         gFakeHeld |= Bit(Act::Load);
         return true;
     });
-    s.step("measure the F9 load", 40.0, [](ScenarioCtx& c) {
+    s.step("measure the F9 load", 60.0, [](ScenarioCtx& c) {
         if (S.loadingFrames == 0) {
             c.waitingFor("the F9 loading screen");
             return false; // a missing loading screen fails the deadline instead of timing the wrong window
         }
+        if (S.durationS < 0.0) S.durationS = std::chrono::duration<double>(std::chrono::steady_clock::now() - S.pressedAt).count(); // wall-clock: first non-loading frame
         if (!f9.frame(c, "F9 load")) return false;
         c.gt("F9 load: loading-screen frames seen", (double)S.loadingFrames, 0.0);
+        ReportLoad(c, "F9 load");
         S.armed = false;
         gFakeHeld = 0;
         gScenarioInput = false;
