@@ -21,7 +21,7 @@ bool SentenceOk(const std::string& s) {
 bool IsKnownCase(const std::string& name) {
     static const char* kCases[] = {"offer_sell", "offer_buy",   "counter_sell", "counter_buy",
                                    "accept_sell", "accept_buy", "no_sell",      "no_buy",
-                                   "sold_out",    "insult",     "junk"};
+                                   "sold_out",    "insult",     "junk",         "offworld"};
     for (const char* c : kCases) {
         if (name == c) return true;
     }
@@ -77,6 +77,9 @@ int TraderLines_Pick(const TraderLineSet& set, const std::string& caseName, uint
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <set>
+
+#include "textsafe.h"
 #include "unit_helpers.h"
 
 TEST(TraderLines, ParsesGoodCommentAndUnknown) {
@@ -170,6 +173,32 @@ TEST(TraderLines, PickSingleAndNone) {
     TraderLineSet empty;
     EXPECT_EQ(TraderLines_Pick(empty, "offer_sell", 0, -1), -1);
     EXPECT_EQ(TraderLines_Pick(set, "unknown_case", 0, -1), -1);
+}
+
+TEST(TraderLines, ShippedFileLoadsEveryLine) {
+    TraderLineSet set;
+    TraderLines_LoadFile("resources/data/trader_lines.txt", &set);
+    EXPECT_EQ(set.skipped, 0);
+    EXPECT_EQ(set.byCase.size(), 12u);
+    for (const char* name : {"offer_sell", "offer_buy", "counter_sell", "counter_buy",
+                             "accept_sell", "accept_buy", "insult"}) {
+        ASSERT_TRUE(set.byCase.count(name));
+        EXPECT_EQ(set.byCase.at(name).size(), 6u);
+    }
+    for (const char* name : {"no_sell", "no_buy", "sold_out", "junk"}) {
+        ASSERT_TRUE(set.byCase.count(name));
+        EXPECT_EQ(set.byCase.at(name).size(), 4u);
+    }
+    ASSERT_TRUE(set.byCase.count("offworld"));
+    EXPECT_EQ(set.byCase.at("offworld").size(), 8u);
+    EXPECT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0);
+    std::set<std::string> all;
+    for (const auto& [name, sentences] : set.byCase) {
+        for (const std::string& sentence : sentences) {
+            EXPECT_TRUE(all.insert(sentence).second);
+            EXPECT_FALSE(TextSafe_HasProfanity(sentence)) << sentence;
+        }
+    }
 }
 
 #endif // RAYLIBGAME_UNIT_TESTS

@@ -1,0 +1,67 @@
+# case|sentence (#6882)
+offer_sell|Gladly, I will sell.
+offer_sell|Yes, that can be yours.
+offer_sell|Of course, I will sell.
+offer_sell|A fine pick, I will sell.
+offer_sell|Very well, I will part with it.
+offer_sell|Indeed, I will sell.
+offer_buy|Gladly, I will buy.
+offer_buy|Yes, I will buy.
+offer_buy|Of course, I will buy.
+offer_buy|Happily, I will take it.
+offer_buy|Very well, I will buy.
+offer_buy|Indeed, I will buy.
+counter_sell|That is too little for me.
+counter_sell|You offer too little there.
+counter_sell|Too little, I am afraid.
+counter_sell|That does not cover it.
+counter_sell|I need more than that.
+counter_sell|A little more, and we agree.
+counter_buy|That asks too much of me.
+counter_buy|You ask too much there.
+counter_buy|Too much, I am afraid.
+counter_buy|That is beyond me.
+counter_buy|I cannot meet that.
+counter_buy|A little less, and we agree.
+accept_sell|That settles it, then.
+accept_sell|Agreed, then.
+accept_sell|Very well, that is agreed.
+accept_sell|So be it, then.
+accept_sell|That is settled between us.
+accept_sell|We have terms, then.
+accept_buy|Then we are agreed.
+accept_buy|Yes, that is agreed.
+accept_buy|Well, then, agreed.
+accept_buy|That is settled, then.
+accept_buy|So be it, agreed.
+accept_buy|Terms are set, then.
+no_sell|I do not sell that.
+no_sell|That is not for sale.
+no_sell|You will not find that at my stall.
+no_sell|No, I do not sell that.
+no_buy|I do not buy that.
+no_buy|That is not what I buy.
+no_buy|I have no use for that.
+no_buy|No, I do not buy that.
+sold_out|I have none of that left.
+sold_out|That is all gone.
+sold_out|None remains in my store.
+sold_out|The last of it went with the last caravan.
+insult|Leave me be, friend.
+insult|Easy now, friend.
+insult|I would rather trade than quarrel.
+insult|Hard words buy nothing here.
+insult|That does not help us.
+insult|Shall we get back to trade?
+junk|I do not follow that.
+junk|Speak plainly, friend.
+junk|What do you mean by that?
+junk|I cannot make sense of that.
+offworld|Never heard of that. Take a look at my stall.
+offworld|That word is new to me. You must be from far off.
+offworld|I know of no such thing. Shall we trade?
+offworld|Strange tale, that. What brought you this way?
+offworld|Hmm, never heard it said. How was your road?
+offworld|That is beyond my roads. What are you looking for?
+offworld|I do not know that name. Can I help you today?
+offworld|You lost me there. Let us talk of simpler things.
