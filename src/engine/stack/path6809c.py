@@ -228,7 +228,8 @@ def main():
     n = (lake.w - 1) * 25 // 10 + 1
     fill = flood(array.array('i', (ground.at(i, j) for j in range(n) for i in range(n))), n)
     newF = t1.evaluate(rv, paths, g1)
-    pond = lambda x, y: lake.at(int(x / 25 + .5), int(y / 25 + .5)) > 500
+    # as export.h SampleGrid: a lake node among the 3 x 3 25 m nodes round the point (its level is over the point by choice of `under`)
+    pond = lambda x, y: any(lake.at(int(x / 25 + .5) + u, int(y / 25 + .5) + v) > 500 for u in (-1, 0, 1) for v in (-1, 0, 1))
     rows = []
     for a in rv.lakepins:
         L = rv.held[a]
