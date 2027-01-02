@@ -51,6 +51,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::TradeRequest: return { 2, 6 }; // (#4032) a trade command, as a gear bench op
         case NetMsg::ForgeAction: return { 10, 24 }; // (#1613) a stroke a click, a few a second; the host's stroke queue and cap are checked behind this
         case NetMsg::PickupRules: return { 4, 8 };   // (#5637: a change of the rules; the client sends at most two a second)
+        case NetMsg::InvLayout: return { 2, 6 };    // (#6929: a whole cell layout, up to two a second while mining (the 0.5 s debounce in SyncInvLayout))
         case NetMsg::Bye: return { 1, 2 };
         default: return { 0, 0 };                    // a server-to-client kind, or unknown: never from a client
     }
@@ -74,7 +75,8 @@ GuardVerdict NetGuard_Admit(NetGuard& g, NetMsg kind, size_t bytes, bool wellFor
     const int k = (int)kind;
     const Limit lim = (k >= 0 && k < kGuardKinds) ? LimitOf(kind) : Limit{ 0, 0 };
     auto bad = [&](const char* w) { why = w; g.violations += 1.0; ++g.dropped; return g.violations > kKickAt ? GuardVerdict::Kick : GuardVerdict::Drop; };
-    if (bytes > kGuardMaxBytes) return bad("oversized message");
+    const size_t cap = kind == NetMsg::InvLayout ? kGuardMaxInvLayoutBytes : kGuardMaxBytes;
+    if (bytes > cap) return bad("oversized message");
     if (lim.burst <= 0.0) return bad("a message kind clients don't send");
     if (!wellFormed) return bad("malformed message");
     double& t = g.tokens[k];
@@ -205,6 +207,7 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::TradeRequest, 71); EXPECT_EQ((int)NetMsg::TradeResult, 72); // (#4032)
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
     EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
+    EXPECT_EQ((int)NetMsg::InvLayout, 108);                                                    // (#6929)
 }
 
 TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
@@ -212,6 +215,23 @@ TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
     for (int i = 0; i * kCrankSendEvery < 120.0; ++i)
         ASSERT_EQ(NetGuard_Admit(g, NetMsg::MachineAction, 24, true, i * kCrankSendEvery, why), GuardVerdict::Accept) << i << ": " << why;
     EXPECT_EQ(g.dropped, 0u);
+}
+
+TEST(NetGuardInvLayout, LargeLayoutAdmittedButOversizeDropped) {
+    { // a large layout passes under the InvLayout cap
+        NetGuard g; std::string why;
+        EXPECT_EQ(NetGuard_Admit(g, NetMsg::InvLayout, 20000, true, 0.0, why), GuardVerdict::Accept);
+    }
+    { // past the InvLayout cap is dropped
+        NetGuard g; std::string why;
+        EXPECT_EQ(NetGuard_Admit(g, NetMsg::InvLayout, kGuardMaxInvLayoutBytes + 1, true, 0.0, why), GuardVerdict::Drop);
+        EXPECT_EQ(why, "oversized message");
+    }
+    { // the generic cap still applies to other kinds
+        NetGuard g; std::string why;
+        EXPECT_EQ(NetGuard_Admit(g, NetMsg::Input, 5000, true, 0.0, why), GuardVerdict::Drop);
+        EXPECT_EQ(why, "oversized message");
+    }
 }
 
 TEST(NetGuardVoice, FiftyFramesASecondPassAndAFloodIsCutThenKicked) {
