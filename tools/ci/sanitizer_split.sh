@@ -1,7 +1,7 @@
 #!/bin/bash
 # Split sanitizer tests into halves/parts by cost (LPT, #3589): heaviest first,
 # each test to the lightest half, then the lightest part in that half.
-# Unlisted tests cost 8 s (see sanitizer_costs.txt); plan limit 3300 s (55 min).
+# Unlisted tests cost 3 s (see sanitizer_costs.txt); plan limit 3300 s (55 min).
 set -uo pipefail
 
 usage() { echo "usage: $0 --half-for-date YYYY-MM-DD | --list FILE --costs FILE --parts N [--half H --part P | --plan]" >&2; exit 2; }
@@ -56,7 +56,7 @@ awk -v parts="$parts" -v half="$half" -v part="$part" -v plan="$plan" '
     }
     { gsub(/\r$/, ""); if ($0 == "") next; names[++n] = $0 }
     END {
-        for (i = 1; i <= n; i++) c[i] = (names[i] in cost) ? cost[names[i]] : 8
+        for (i = 1; i <= n; i++) c[i] = (names[i] in cost) ? cost[names[i]] : 3
         for (i = 2; i <= n; i++) {
             k = i; while (k > 1 && c[k] > c[k-1]) { t = c[k]; c[k] = c[k-1]; c[k-1] = t; t = names[k]; names[k] = names[k-1]; names[k-1] = t; k-- }
         }

@@ -1,5 +1,38 @@
-# seconds per test; unlisted tests cost 8 s default (run 53251825439: 4 shards x 1483 tests, 47% done in 90 min => ~7.7 s/test average, not 30)
-# refresh per-test times from that run's sanitizer logs when available; plan limit 3300 s (55 min)
-FluidScenario.DamBreakAtARiverExit | 2142
-FluidScenario.Notch1m | 2191
-FluidScenario.Notch2m | 1382
+# seconds per test; unlisted tests cost 3 s default (run 53251825439); plan limit 3300 s (55 min)
+S0Cases.Issue6298NotchOneMetre | 2191
+S0Sites.ADamBreakAtARiverExitKeepsItsWater | 2143
+S0Cases.Issue6298NotchTwoMetres | 1382
+SweReach.B_ReservoirThroughflow | 872
+S0Sites.EachRiverExitGetsItsOwnFlood | 861
+S0World.AOneMetreRoofOverADugRoomUnderWaterKeepsItDry | 523
+S0Sites.ADammedRiverIsNotRefilledAtTheWindowsEdge | 506
+S0Openings.AWallIsAWeirAtItsTrueHeight | 383
+S0Sites.ADropOverTheCapIsCounted | 377
+S0Sites.ADigInAChannelHoldsNoWaterUp | 360
+Swe3Share.DeepLakesOverThinCellsHoldLevel | 359
+S0Sites.ARiverWithAFallFlowsOnThroughTenMoves | 272
+S0World.ADigReachesTheWindowWholeAtAFixedTick | 266
+S0Sites.APondWiderThanTheWindowKeepsItsLevel | 256
+SweFilm.PuddleRuleKeepsAGentleShore | 255
+S0Sites.AFloodAtTheWindowsEdgeGoesIntoTheStoreAndComesBack | 242
+S0Openings.RoofedPlacesAtAnAngleAreAsWithoutCuts | 239
+S0Sites.ABoxDoesNotShutTheOutlet | 238
+S0Sites.AMovedWindowSettlesOnlyItsStrip | 235
+S0Sites.AFirstWindowOutOfTickBudgetGoesLiveTheSameOnAnyThreadCount | 204
+S0Sites.AQuietRiverOutsideStaysAsGenerated | 195
+S0Front.TicksFromAStrokeUntilTheGroundOpens | 192
+S0Openings.AnOpenDamTileBesideARoofedOne | 178
+S0World.ADigReachesTheWindowAndTheStripsBuiltLater | 162
+S0Sites.AnUntouchedLowSteepRiverKeepsItsInflow | 162
+PlayerAlcove.CapsuleInTheMeshersOpenAirIsNotMoved | 157
+S0Sites.WaterOnACellarsRoofStandsLevelWithTheWaterBesideIt | 155
+FluidStateHash.CachedEqualsFullWalkOverADamRunAndSleepingBricksAreNotRehashed | 149
+SweHybrid.BoxRowChangeReprobed | 148
+S0Sites.ASaveKeepsADammedRiver | 143
+S0Sites.ALoweredOutletLowersADeepLake | 143
+S0Ease.ARegionWithRealChangesSaysSo | 134
+S0Openings.ABreachInAHybridNeverShuts | 131
+FluidCpuBench.AsleepSceneConservesWaterAndCensusSeesAwakeAndAsleep | 131
+FuzzSaves.RegionFiles_3532 | 126
+FuzzSaves.ErosionPieces_3550 | 124
+S0Openings.GapsPassWaterAtEveryAngle | 110
