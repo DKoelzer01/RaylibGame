@@ -2478,6 +2478,7 @@ namespace {
         float dealt = 0.0f;
         const MsgHitResult hr = HitResultOf(session, i, ev, kNetHitMelee); // (#3391)
         const bool fell = Animals_HitNetEvent(netId, ev, drops, false, &dealt, session, Skills_CombatLevel(rit->second.skills), &gear);
+        if (b) Noise_Emit(b->id, at, NoiseTune::kHit, Animals_Clock(), kPlayerSource | session); // (#3690) a joined player's hit raises menace, as the local player's does in animals.cpp MeleeFrame (b is player.nearest; `body` above is its NetId)
         SendHitResult(session, hr, ev, dealt);
         if (fell) CreditKill(session, netId, drops, gear);
         // (#3433) the hit pays the held weapon's skill into this player's SkillState (#3477: the kill too - it pays the rest of the fight)
@@ -3514,6 +3515,7 @@ namespace {
         }
         rm.editTokens -= 1.0;
         ApplyTerrainEdit(*p, e, EditCause::Player); // a joined player's brush, resolved on the host
+        if (dig || till) Noise_Emit(p->id, centre, NoiseTune::kDig, Animals_Clock(), kPlayerSource | session); // (#3690) digging/tilling raises menace, as the local player's does in animals.cpp
         SendToJoined(out); // everyone, the asker too, in the server's order
         SendInventoryDeltas(conn, rm.inventory, before);
         ++editsApplied;

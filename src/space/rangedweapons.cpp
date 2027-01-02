@@ -343,15 +343,17 @@ TEST(RangedWeapons, TheParserRejectsBadInput) {
 
 TEST(RangedWeapons, TheShippedTableLoadsAndItsKindsResolve) {
     const auto& launchers = Launchers();
-    EXPECT_EQ(launchers.size(), 6u);
-    
-    // Check that all six ids are found
+    EXPECT_EQ(launchers.size(), 7u);
+
+    // Check that all seven ids are found. menace_test_gun is test-only:
+    // it is used only by the creatures/menace scenario, no player holds it.
     EXPECT_NE(Launcher_Find("throw_stone"), nullptr);
     EXPECT_NE(Launcher_Find("throw_spear"), nullptr);
     EXPECT_NE(Launcher_Find("sling"), nullptr);
     EXPECT_NE(Launcher_Find("bow"), nullptr);
     EXPECT_NE(Launcher_Find("sentinel_dart"), nullptr);
     EXPECT_NE(Launcher_Find("scav_stone"), nullptr);
+    EXPECT_NE(Launcher_Find("menace_test_gun"), nullptr);
     
     // Check item lookups
     EXPECT_NE(Launcher_ForItem("weapon_bow"), nullptr);
