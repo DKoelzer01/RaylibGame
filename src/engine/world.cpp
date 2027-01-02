@@ -3630,6 +3630,10 @@ bool KeepNodes_Gate(unsigned seed, unsigned lastSeed, bool bodies, bool migrated
     if (migrated) why = "save migration"; else if (seed != lastSeed) why = "seed mismatch"; else if (!bodies) why = "body lines differ"; else if (!runClean) why = "running world has edits"; else if (!saveClean) why = "save has edits"; else return true;
     return false;
 }
+bool KeepNodes_RestoreOk(bool saveClean, bool sandboxChanged, bool keyChanged, std::string& why) {
+    if (!saveClean) why = "save has terrain edits"; else if (sandboxChanged) why = "sandbox flag changed"; else if (keyChanged) why = "worldgen key changed"; else return true;
+    return false;
+}
 void KeepNodes_Stash() {
     gKeepNodes = {}; gKeepNodes.preSandbox = gSandboxWorld; gKeepNodes.preGenKey = WorldGenParams_ForSave(WorldSavePath()).key();
     for (Planetoid* p : Planetoid::All()) if (p->netId && p->ringRock < 0 && !p->vehicle && !p->contraption && (!p->nodes.empty() || !p->requestedVersion.empty())) {
@@ -3640,8 +3644,8 @@ void KeepNodes_Stash() {
 void KeepNodes_Restore(bool saveClean) {
     if (!gKeepNodes.active) return;
     gKeepNodes.active = false;
-    const char* bad = !saveClean ? "save has terrain edits" : gSandboxWorld != gKeepNodes.preSandbox ? "sandbox flag changed" : WorldGenParams_ForSave(WorldSavePath()).key() != gKeepNodes.preGenKey ? "worldgen key changed" : "";
-    if (bad) { printf("keep-nodes: refused: %s\n", bad); gKeepNodes.bodies.clear(); return; }
+    std::string badWhy;
+    if (!KeepNodes_RestoreOk(saveClean, gSandboxWorld != gKeepNodes.preSandbox, WorldGenParams_ForSave(WorldSavePath()).key() != gKeepNodes.preGenKey, badWhy)) { printf("keep-nodes: refused: %s\n", badWhy.c_str()); gKeepNodes.bodies.clear(); return; }
     size_t kept = 0;
     for (auto& b : gKeepNodes.bodies) if (Planetoid* p = Planetoid::findNet(b.netId)) {
         for (auto& kv : b.nodes) { kv.second->dropStaged(); kv.second->parent = p; kv.second->inRing = kv.second->background = kv.second->fadeOut = false; kv.second->fadeT0 = -1.0; kv.second->drawIndex = -1; p->nodes[kv.first] = std::move(kv.second); ++kept; }
@@ -5532,6 +5536,16 @@ TEST(KeepNodes, GateAcceptsOnlyUneditedMatchingWorld) {
     EXPECT_FALSE(KeepNodes_Gate(7, 7, false, false, true, true, why)) << why;
     EXPECT_FALSE(KeepNodes_Gate(7, 7, true, true, true, true, why)) << why;
     EXPECT_FALSE(KeepNodes_Gate(7, 7, true, false, false, true, why)) << why;
+}
+TEST(KeepNodes, RestoreAcceptsOnlyMatchingCleanSave) {
+    std::string why;
+    EXPECT_TRUE(KeepNodes_RestoreOk(true, false, false, why));
+    EXPECT_FALSE(KeepNodes_RestoreOk(false, false, false, why));
+    EXPECT_FALSE(why.empty()) << "restore refusal must name a reason";
+    EXPECT_FALSE(KeepNodes_RestoreOk(true, true, false, why));
+    EXPECT_FALSE(why.empty()) << "restore refusal must name a reason";
+    EXPECT_FALSE(KeepNodes_RestoreOk(true, false, true, why));
+    EXPECT_FALSE(why.empty()) << "restore refusal must name a reason";
 }
 TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
     EXPECT_FALSE(LoadNearReady(1, 1, 0, false));
