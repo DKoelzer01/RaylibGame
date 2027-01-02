@@ -14,6 +14,7 @@ namespace stack {
 
 // Inputs: height, the rock column, area. Settings: roughness in mm on hard rock. Outputs: height mm, scree mm (signed change).
 inline void Slopes(const Tile& t) {
+    static const int32_t least = getenv("RAYLIBGAME_PROBE6809_KM1") ? 1000 : 2000; // (#6809 probe) rivers protected from 1 km2
     const int H = t.halo, S = t.stride, W = t.w + 2 * H, D = t.h + 2 * H;
     const size_t N = (size_t)W * D;
     const int32_t *h = t.inputs[0], *area = t.inputs[1 + kColumnFields];
@@ -53,7 +54,7 @@ inline void Slopes(const Tile& t) {
                         else if (-fall > its) d += (-fall - its) / (k < 4 ? 24 : 48);
                     }
                 }
-                b[c] = area[c] < (getenv("RAYLIBGAME_PROBE6809_KM1") ? 1000 : 2000) ? a[c] + d : a[c]; // (probe, never merge)
+                b[c] = area[c] < least ? a[c] + d : a[c]; // (probe, never merge)
             }
         a.swap(b);
     }

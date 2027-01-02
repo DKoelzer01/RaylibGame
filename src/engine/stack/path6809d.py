@@ -146,7 +146,6 @@ def main():
             if rv.lake[q]:
                 continue
             run, path = rv.runs[q], set_[q]
-            exc = {(round(r['x'], 2), round(r['y'], 2)): r['exc'] for r in recs if False}
             exc = {}
             for r in byrun(recs).get(q, []):
                 exc[(round(r['x'], 2), round(r['y'], 2))] = r['exc']
