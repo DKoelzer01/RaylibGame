@@ -11,3 +11,6 @@ long Picture_Speckles(const unsigned char* rgba, int w, int h, int minDiff);  //
 // (max abs difference over r,g,b, in 0..255) while the two neighbours agree with each other (their max abs difference <= threshold).
 // Returns flickering pixels / (w*h), 0..1; 0 when w*h <= 0.
 double Picture_FlickerShare(const unsigned char* prev, const unsigned char* mid, const unsigned char* next, int w, int h, int threshold);
+// Pixels in half-open rect [x0,x1) x [y0,y1) (clamped) whose r,g,b each differ from the reference
+// (sr,sg,sb) by at most tol. Reference is sampled from the screen, never a fixed sky constant. 0 if null or w/h <= 0.
+long Picture_SkyNear(const unsigned char* rgba, int w, int h, int x0, int y0, int x1, int y1, int sr, int sg, int sb, int tol);

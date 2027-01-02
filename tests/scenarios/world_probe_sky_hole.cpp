@@ -3,6 +3,8 @@
 #include "scenario.h"
 #include "jobsystem.h"
 #include "s0spot.h"
+#include "envflag.h"
+#include "picturemetrics.h"
 #include "s0terrain.h"
 #include "voxel.h"
 #include "weather.h"
@@ -27,6 +29,8 @@ struct State {
     float wy = 0.0f; // the wall's middle, m north
     int frame = 0, strokes = 0, idleWait = 0;
     bool busy = false, gapIdle = false;
+    bool skyOn = false, haveSkyRef = false; // RAYLIBGAME_SKY_COUNT=1: count sky-coloured pixels after the gap
+    int skyR = 0, skyG = 0, skyB = 0, skyFrames = 0;
 };
 
 float GroundM(const State& st, float x, float y) {
@@ -83,6 +87,7 @@ bool Stroke(ScenarioCtx& c, State& st) {
 void Probe(ScenarioDef& s, bool s0, float wy) {
     auto st = std::make_shared<State>();
     st->wy = wy;
+    st->skyOn = EnvFlag("RAYLIBGAME_SKY_COUNT");
     s.tags = { "world" };
     s.world = ScenarioWorld::Planet;
     if (s0) s.env = { { "RAYLIBGAME_WATER_S0", "1" }, { "RAYLIBGAME_WATER_S0_SPOT", "1" }, { "RAYLIBGAME_FALLS_DRAW", "1" } };
@@ -143,6 +148,14 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         if (c.t < 5.0 || !WorldIdle()) return false;
         c.cue();
         st->frame = 0;
+        if (st->skyOn) { // sample the sky colour on screen before any edit (no fixed constant)
+            Image shot = LoadImageFromScreen();
+            if (shot.data && shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && shot.width > 0 && shot.height > 0) {
+                const unsigned char* p = (const unsigned char*)shot.data + ((size_t)(shot.height / 8) * shot.width + shot.width / 2) * 4;
+                st->skyR = p[0]; st->skyG = p[1]; st->skyB = p[2]; st->haveSkyRef = true;
+            }
+            UnloadImage(shot);
+        }
         return true;
     });
     s.step("strokes", 600.0, [st](ScenarioCtx& c) {
@@ -179,6 +192,23 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         snprintf(t, sizeof t, "big gap at clip frame %d", st->frame);
         c.note(t);
         return true;
+    });
+    s.step("sky count after the gap", 120.0, [st](ScenarioCtx& c) {
+        Hold(c, *st);
+        if (!st->skyOn || !st->haveSkyRef || st->skyFrames >= 60) return true;
+        Image shot = LoadImageFromScreen();
+        long n = 0;
+        if (shot.data && shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && shot.width > 0 && shot.height > 0) {
+            n = Picture_SkyNear((const unsigned char*)shot.data, shot.width, shot.height,
+                                (int)(0.35f * shot.width), (int)(0.30f * shot.height),
+                                (int)(0.65f * shot.width), (int)(0.70f * shot.height),
+                                st->skyR, st->skyG, st->skyB, 12);
+        }
+        UnloadImage(shot);
+        char t[96];
+        snprintf(t, sizeof t, "sky-count: frame=%d pixels=%ld", ++st->skyFrames, n);
+        c.note(t);
+        return st->skyFrames >= 60;
     });
     s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
         Hold(c, *st);
