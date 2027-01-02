@@ -201,7 +201,7 @@ def deepest(folder, name, places, after, big, excess, below, depth, stages, bed,
         print('R3 %s DEEP %d: %.2f m at %.0f %.0f, %.0f m long, %.1f km2, layer %s (adds %.2f m); 10 m bed upstream low %.2f, here %.2f; 25 m heights upstream low %.2f, here %.2f, 100 m down %.2f, sides at 100 m %.2f / %.2f; %.0f m from the 25 m line; %s' % (
             name, rank + 1, cut, x, y, len(v) * 10, area.at(i, j) / 1000, names[m].split(' ')[0], add[m] / 1000,
             places[b][9] / 1000, places[c][9] / 1000, h25(bi, bj), h25(i, j), h25(di, dj), sides[0], sides[1], d, label))
-        corridor(name, rank + 1, places, after, c, b, cut, stages, bed, across, d)
+        corridor(name, rank + 1, places, after, c, b, cut, stages, bed, across, d, lake)
 
 
 def flood_of(places, flood, slot, values):  # flood() reads its levels from the places: lend it these
@@ -214,7 +214,7 @@ def flood_of(places, flood, slot, values):  # flood() reads its levels from the 
     return at, flood.under
 
 
-def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
+def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25, lake):
     # (#6809 corridor check, print only) the lowest possible highest point of a path through the 10 m lattice near the laid line
     ground, slopes = stages[-1][1], stages[0][1]
     donor = {}
@@ -231,7 +231,7 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
             out.append(p)
         return out
 
-    def path(field, reach, wide):
+    def path(field, reach, wide, fromlow=False):
         up, down = walk(c, donor.get, reach // 10), walk(c, lambda p: after[p], reach // 10)
         line = up[::-1] + [c] + down
         nodes = {}
@@ -248,7 +248,8 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
             x, y = places[p][0], places[p][1]
             return min((n for n in nodes if math.hypot(n[0] * 10 - x, n[1] * 10 - y) <= 30), key=h.__getitem__)
 
-        s, t = end(line[0]), end(line[-1])
+        first = min(up + [c], key=lambda p: bed(field, p)) if fromlow else line[0]  # from the line's lowest bed upstream
+        s, t = end(first), end(line[-1])
         best, back, heap = {s: h[s]}, {}, [(h[s], 0, s)]
         while heap:
             top, steps, n = heapq.heappop(heap)
@@ -263,7 +264,7 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
         way = [t]
         while way[-1] != s:
             way.append(back[way[-1]])
-        return best[t], max(nodes[n] for n in way), max(way, key=h.__getitem__), line
+        return best[t], max(nodes[n] for n in way), first, line
 
     here = bed(ground, c)
     out = []
@@ -281,3 +282,10 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
     prof = walk(c, donor.get, 20)[::-1] + [c] + walk(c, lambda p: after[p], 20)
     print('R3 %s PROF %d (every 40 m, here at *): ' % (name, rank) + ' '.join('%s%.1f/%.1f/%.1f' % (
         '*' if p == c else '', bed(slopes, p) / 1000, bed(stages[1][1], p) / 1000, bed(ground, p) / 1000) for k, p in enumerate(prof) if (k - prof.index(c)) % 4 == 0))
+
+    at = lambda p: lake.at(round(places[p][0] / 25), round(places[p][1] / 25))
+    low = bed(ground, c) - cut * 1000  # what the cut is measured from: the 10 m bed upstream, or a 25 m lake's level
+    for reach, wide in ((150, 100), (150, 50), (150, 150), (100, 100), (300, 100), (600, 100)):
+        top, off, first, _ = path(ground, reach, wide, True)
+        print('R3 %s LOW %d %d/%d: saves %.2f of the cut (path top %.2f, from bed %.2f, 10 m rise from there %.2f m, path %.0f m off); cut measured from %.2f, upstream low bed %.2f, lake depth there %.2f m' % (
+            name, rank, reach, wide, (here - top) / 1000 / cut, top / 1000, bed(ground, first) / 1000, (here - bed(ground, first)) / 1000, off, low / 1000, bed(ground, b) / 1000, max(0, at(b)) / 1000))
