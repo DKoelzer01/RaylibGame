@@ -80,10 +80,12 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
     // Flood from the ground: the seeds are the grounded cells, then a fixed neighbour order.
     std::vector<char> supported(cells.size(), 0);
     std::vector<int> budget(cells.size(), 0);
+    std::vector<char> fromBelow(cells.size(), 0); // held from below: ground seed or climbed
     std::vector<int> qi;
     for (int j = 0; j < (int)cells.size(); ++j) {
         if (cells[j].y > groundY) continue;
         supported[j] = 1;
+        fromBelow[j] = 1;
         budget[j] = sidewaysOf(pieces[cellPiece[j]].material);
         qi.push_back(j);
     }
@@ -95,12 +97,16 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             const auto found = owner.find(n);
             if (found == owner.end()) continue;
             const int k = found->second;
-            // Climbing: the cell above gets its own material's fresh budget. Sideways: one less than the supporter's.
-            const int next = d == 0 ? sidewaysOf(pieces[cellPiece[k]].material) : budget[j] - 1;
+            // Climbing: the cell above gets its own material's fresh budget. Sideways from a
+            // from-below neighbour (a wall, a post) spends one from the target's own value;
+            // sideways from any other neighbour gets min(own, supporter's remaining - 1).
+            const int own = sidewaysOf(pieces[cellPiece[k]].material);
+            const int next = d == 0 ? own : (fromBelow[j] ? own - 1 : std::min(own, budget[j] - 1));
             if (next < 0) continue; // the run has spent its sideways budget
-            if (supported[k] && budget[k] >= next) continue; // a later path may still bring a larger budget
+            if (supported[k] && (budget[k] > next || (budget[k] == next && (d != 0 || fromBelow[k])))) continue;
             supported[k] = 1;
             budget[k] = next;
+            fromBelow[k] = d == 0 ? 1 : 0;
             qi.push_back(k);
         }
     }
@@ -154,7 +160,8 @@ TEST(Support, TableLoadsFromDataFile) {
     EXPECT_EQ(t[BuildMaterialForItem("pine_planks")], 10);
     EXPECT_EQ(t[BuildMaterialForItem("stone_brick")], 0);
     EXPECT_EQ(t[BuildMaterialForItem("brick")], 0);
-    EXPECT_EQ(t[BuildMaterialForItem("iron_plate")], 0); // not listed: the default is 0
+    EXPECT_EQ(t[BuildMaterialForItem("iron_plate")], 16); // GUESS, see support.txt
+    EXPECT_EQ(t[BuildMaterialForItem("heat_shield_tile")], 10); // GUESS, see support.txt
 }
 
 TEST(Support, FloatingPieceFalls) {
@@ -211,6 +218,40 @@ TEST(Support, LaterPathFromBelowRefreshesTheBudget) {
     EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty()); // (11,3,0) hangs off the refreshed (10,3,0)
 }
 
+TEST(Support, OakBoardOnStoneWallHeld) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick"); // sideways 0
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    const std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, stone },
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, // the wall, held from below
+        Part{ PartType::Cube, { 1, 1, 0 }, 0, oak },   // sideways off the wall: oak's own value
+    };
+    EXPECT_TRUE(Support_FindUnsupported(pieces, 0).empty());
+}
+TEST(Support, SidewaysRunLengthFollowsTable) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const int oak = BuildMaterialForItem("oak_planks");
+    const int run = Support_Sideways()[oak]; // read from the table, not hardcoded
+    std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, (uint8_t)oak },
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, (uint8_t)oak },
+    };
+    for (int x = 1; x <= run + 1; ++x) pieces.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, (uint8_t)oak });
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ (int)pieces.size() - 1 })); // the (run+1)th falls
+}
+TEST(Support, StoneAtEndOfOakRunFalls) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    std::vector<Part> pieces{
+        Part{ PartType::Cube, { 0, 0, 0 }, 0, oak },
+        Part{ PartType::Cube, { 0, 1, 0 }, 0, oak },
+    };
+    for (int x = 1; x <= 10; ++x) pieces.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, oak });
+    pieces.push_back(Part{ PartType::Cube, { 11, 1, 0 }, 0, stone }); // past the run's end: unsupported
+    EXPECT_EQ(Support_FindUnsupported(pieces, 0), (std::vector<int>{ 12 }));
+}
 TEST(Support, MultiCellBeamSupportsTheCubeAboveIt) {
     ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
     const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");

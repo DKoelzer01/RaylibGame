@@ -1,6 +1,8 @@
 # support.txt (#3728): sideways support in pieces per build material, by its name in
 # kBuildMaterials (src/engine/plots.cpp); one spent per piece along a sideways run.
 # Unlisted: 0. GUESS until a playtest: wood about 10 sideways, stone none (#3728).
+Iron | 16 # GUESS until a playtest (#3728)
+Heat shield | 10 # GUESS until a playtest (#3728)
 Oak | 10
 Birch | 10
 Pine | 10
