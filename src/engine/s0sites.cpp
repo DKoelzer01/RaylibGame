@@ -3191,7 +3191,8 @@ int64_t Site::drain(int id, int64_t um) {
         }
         join(id, k);
         if (over > kEvenUm) {
-            // (#6913) a river column comes down at most 0.3 m/s (7500 um/tick); the rest stays stored for later ticks
+            // (#6913) a river column comes down at most 0.3 m/s (7500 um per drain call); the rest stays stored, and
+            // drain calls stack across ticks
             const int64_t take = o.river ? std::min(over, kRiverStepUm) : over;
             write(id, b.cells.size() - 1, -take);
             got += take;
@@ -3219,11 +3220,11 @@ int64_t Site::drain(int id, int64_t um) {
     if (wet.empty()) return higher;
     const int64_t each = (um + (int64_t)wet.size() - 1) / (int64_t)wet.size();
     bool dried = false;
-    int64_t least = -1; // the least any wet cell gave: the level follows it, so a capped river cell does not leave the
-    // other cells' surfaces above the level and dry them out under it before the river has come down
+    int64_t pondLeast = -1, riverLeast = -1; // least full take by pond and by river cells: the level follows the pond
+    // takes, so a river cell capped at 7500 um does not hold the level above pond water that dropped by `each`
     for (const auto& [n, w] : wet) {
         if (std::find(stepped.begin(), stepped.end(), n) != stepped.end()) continue;
-        // (#6913) a river cell already in the basin also drops at most 0.3 m/s in one tick
+        // (#6913) a river cell already in the basin also drops at most 0.3 m/s in one drain call
         // (#6913) a take cut short by the remaining budget is the partial last take: it does not count toward least,
         // or the level drops by its small remainder while the other cells dropped each
         const bool partial = (um - got) < std::min(w, each);
@@ -3233,9 +3234,13 @@ int64_t Site::drain(int id, int64_t um) {
         write(id, n, -take);
         got += take;
         dried |= take == w;
-        if (!partial && (least < 0 || take < least)) least = take;
+        if (!partial) {
+            int64_t& least = land[(size_t)b.cells[n]].river ? riverLeast : pondLeast;
+            if (least < 0 || take < least) least = take;
+        }
     }
-    b.level -= least < 0 ? 0 : least;
+    const int64_t follow = pondLeast >= 0 ? pondLeast : riverLeast;
+    b.level -= follow < 0 ? 0 : follow;
     b.at.assign(b.at.size(), b.level);
     if (dried || wet.size() < b.cells.size()) { // no longer one level water: found again
         for (const int32_t k : b.cells) owner[(size_t)k] = -1;
@@ -5116,6 +5121,40 @@ TEST(S0Sites, ADrainLevelFollowsTheSmallestFullTake) {
     const int64_t mean = river / 80, edge = s.waterUm(127, 100);
     std::printf("s0sites 6913 level: edge %lld, river mean %lld, gap %lld\n", (long long)edge, (long long)mean, (long long)(edge - mean));
     EXPECT_LT(edge - mean, 50000) << "the basin level must not stay far above the river columns after a small take";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6913) Pond columns 128-129 beside river columns 130-131: after a 0.6 m take from every flooded window column, the
+// pond cells drop by `each` while the river cells cap at 7500 um per drain call. The basin level must follow the pond
+// takes, not the capped river take, so the window edge stays at most 4500 um above the pond columns at t=400 and t=2000
+// (the base left the pond 62-63 mm below the edge).
+TEST(S0Sites, APondLevelFollowsPondNotCappedRiver) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 130) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
+    }));
+    s.update(100, 100);
+    for (int t = 0; t < 2000; ++t) s.tick();
+    for (int flood = 0; flood < 2; ++flood) {
+        ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+        for (int t = 0; t < 4000; ++t) s.tick();
+    }
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 600000);
+    const auto check = [&](int t) {
+        const int64_t edge = s.waterUm(127, 100), p128 = s.waterUm(128, 100), p129 = s.waterUm(129, 100);
+        std::printf("s0sites 6913 pond level t=%d: edge %lld, pond128 %lld, pond129 %lld, gaps %lld %lld\n", t,
+                    (long long)edge, (long long)p128, (long long)p129, (long long)(edge - p128), (long long)(edge - p129));
+        EXPECT_LE(edge - p128, 4500) << "the basin level must follow the pond takes, not the capped river take";
+        EXPECT_LE(edge - p129, 4500) << "the basin level must follow the pond takes, not the capped river take";
+    };
+    for (int t = 0; t < 400; ++t) s.tick();
+    check(400);
+    for (int t = 0; t < 1600; ++t) s.tick();
+    check(2000);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
