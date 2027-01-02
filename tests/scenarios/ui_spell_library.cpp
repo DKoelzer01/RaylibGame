@@ -4,6 +4,7 @@
 //      and a blank name are not kept. The "Mine" tab lists one row.
 //   B: the kept spell is loaded into empty slot 2's draft: the draft holds its text, nothing is inscribed, undo empties it.
 //   C: the "Team" tab lists the team spellbook's row, with the player as its author.
+//   E: inserting the kept spell into slot 2's draft holds its text (3 nodes) and can be inscribed; undo returns it to Cast alone.
 //   D: both are removed: the lists and the tab's rows are empty.
 // The mouse (the tabs, the name field, the row's click and x) is not driven: the calls are the buttons' actions.
 #include "scenario.h"
@@ -23,7 +24,7 @@
 
 namespace {
 struct St {
-    int frames0 = 0, phase = 0;
+    int frames0 = 0, phase = 0, ePhase = 0;
     std::string kept; // slot 1's draft (the starter, laid out by the editor)
 } S;
 
@@ -100,6 +101,35 @@ SCENARIO("ui/spell-library") {
         c.check("C: its author is the player", !team.entries.empty() && team.entries[0].author == settings.mpName,
                 team.entries.empty() ? "no entry" : team.entries[0].author);
         c.grab("spell-library-team");
+        return true;
+    });
+    s.step("E: inserting the kept spell into slot 2's draft", 10.0, [](ScenarioCtx& c) {
+        if (S.ePhase == 0) {
+            c.check("E: slot 2 selected", SpellTab_TestSelect("wand", 0, 1));
+            SpellGraph* g = SpellTab_TestGraph();
+            if (!c.check("E: a draft", g != nullptr)) { c.fail("no draft"); return true; }
+            c.eq("E: it opens as Cast alone after step B's undo", (int)g->nodes.size(), 1);
+            S.phase = 1;
+            S.ePhase = 1;
+            return false;
+        }
+        if (S.ePhase == 1) {
+            if (!Drawn(c, 1)) return false;
+            c.grab("spell-library-before-insert");
+            c.check("E: inserted", SpellTab_TestInsert(0, "zap"));
+            c.check("E: the draft holds its text", SpellEditor_ProgramText(*SpellTab_TestGraph()) == S.kept, SpellEditor_ProgramText(*SpellTab_TestGraph()));
+            c.eq("E: the draft has 3 nodes", (int)SpellTab_TestGraph()->nodes.size(), 3);
+            c.check("E: it can be inscribed", SpellTab_TestCanInscribe());
+            S.frames0 = SpellTab_TestFrames();
+            S.ePhase = 2;
+            return false;
+        }
+        c.waitingFor("the tab to redraw 5 frames after the insert");
+        if (SpellTab_TestFrames() < S.frames0 + 5) return false;
+        c.grab("spell-library-after-insert");
+        c.check("E: undo", SpellTab_TestUndo());
+        c.eq("E: the draft is back to 1 node", (int)SpellTab_TestGraph()->nodes.size(), 1);
+        c.check("E: an unknown name inserts nothing", !SpellTab_TestInsert(0, "none"));
         return true;
     });
     s.step("D: both are removed", 10.0, [](ScenarioCtx& c) {

@@ -311,6 +311,16 @@ bool LoadKept(SpellDraft& d, int scope, const std::string& name) {
     return true;
 }
 
+// (#3698) A kept spell is appended to the draft as a copy, like the core insert; the draft itself stays.
+bool InsertKept(SpellDraft& d, int scope, const std::string& name) {
+    const SpellEntry* e = FindKept(scope, name);
+    if (!e) { GameUI_Toast("This spell can't be read."); return false; }
+    std::string why;
+    if (!SpellEditor_Insert(d, e->program, &why)) { GameUI_Toast(why.empty() ? "This spell can't be read." : why.c_str()); return false; }
+    selNode = selWire = -1; selNodes.clear(); drag = Drag::None;
+    return true;
+}
+
 // One tab's body: keep the draft under a name; the list, where a click loads and x removes. True: the draft was replaced.
 bool LibraryPane(SpellDraft& d, int scope) {
     const SpellLibrary* lib = Library(scope);
@@ -324,7 +334,7 @@ bool LibraryPane(SpellDraft& d, int scope) {
     if (ImGui::Button(replaces ? "Replace" : "Keep draft", ImVec2(-1.0f, 0.0f))) KeepDraft(d, scope, keepName);
     ImGui::EndDisabled();
     ImGui::TextDisabled("%d of %d", (int)lib->entries.size(), scope ? kSpellbookTeamMax : kSpellLibraryMax);
-    std::string load, remove; // (applied after the loop: both may change the list)
+    std::string load, remove, insert; // (applied after the loop: all may change the list)
     for (int i = 0; i < (int)lib->entries.size(); ++i) {
         const SpellEntry& e = lib->entries[i];
         ImGui::PushID(i);
@@ -337,13 +347,18 @@ bool LibraryPane(SpellDraft& d, int scope) {
         dl->AddText(ImVec2(p.x + em, p.y + ImGui::GetTextLineHeight()), ImGui::GetColorU32(ImGuiCol_TextDisabled), e.author.c_str());
         dl->PopClipRect();
         ImGui::SameLine();
+        if (ImGui::Button("+", ImVec2(1.4f * em, 0.0f))) insert = e.name;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Insert into the draft (a copy)");
+        ImGui::SameLine();
         if (ImGui::Button("x", ImVec2(1.4f * em, 0.0f))) remove = e.name;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove");
         ImGui::PopID();
         ++libraryRows;
     }
     if (!remove.empty()) LibraryEdit(scope, 1, remove, "");
-    return !load.empty() && LoadKept(d, scope, load);
+    bool changed = !load.empty() && LoadKept(d, scope, load);
+    if (!insert.empty()) changed = InsertKept(d, scope, insert) || changed;
+    return changed;
 }
 
 // ---- The canvas ----
@@ -846,6 +861,7 @@ void SpellTab_TestShowPane(int pane) { paneWanted = pane; }
 int SpellTab_TestLibraryRows() { return libraryRows; }
 bool SpellTab_TestKeep(int scope, const std::string& name) { SpellDraft* d = CurrentDraft(); return d && KeepDraft(*d, scope, name); }
 bool SpellTab_TestLoad(int scope, const std::string& name) { SpellDraft* d = CurrentDraft(); return d && LoadKept(*d, scope, name); }
+bool SpellTab_TestInsert(int scope, const std::string& name) { SpellDraft* d = CurrentDraft(); return d && InsertKept(*d, scope, name); }
 bool SpellTab_TestRemove(int scope, const std::string& name) { return LibraryEdit(scope, 1, name, ""); }
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl) { SpellDraft* d = CurrentDraft(); return d && ArrowKey(*d, dx, dy, ctrl); }   // (#2917)
 void SpellTab_TestWheel(float wheel, bool shift, bool ctrl) { const float px = canvasBase * zoom; Wheel(wheel, 0.0f, shift, ctrl, canvasW * px * 0.5f, canvasH * px * 0.5f); } // (#3032)
@@ -940,6 +956,54 @@ TEST(SpellTab, DrawsAndInscribesAWand) {
     EXPECT_EQ(SpellTab_TestGraph(), nullptr);
     ses.inventory.grid() = savedGrid;
     tome = savedTome;
+    FocusBooks_Clear();
+    haveSel = false;
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev);
+}
+
+TEST(SpellTab, InsertKeptAppendsSteps) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(SpellHost_EnsureTables());
+    ASSERT_TRUE(Tome_Load());
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1600.0f, 900.0f); io.DeltaTime = 1.0f / 60.0f; io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.Fonts->AddFontDefault();
+    Teams_Reset();
+    FocusBooks_Clear();
+    SpellEditor_ClearDrafts();
+    haveSel = false;
+    PlayerSession& ses = LocalSession();
+    const std::vector<InvSlot> savedGrid = ses.inventory.grid();
+    for (InvSlot& s : ses.inventory.grid()) s = InvSlot{};
+    const int heldCell = Inventory::kGrid + ses.hotbar.selected;
+    ses.inventory.grid()[heldCell] = InvSlot{ "wand", 100, 0.0f };
+    auto frame = [&]() {
+        io.AddMousePosEvent(5.0f, 5.0f);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f)); ImGui::SetNextWindowSize(ImVec2(1600.0f, 900.0f));
+        ImGui::Begin("game window", nullptr, ImGuiWindowFlags_NoDecoration);
+        SpellTab_Draw();
+        ImGui::End();
+        ImGui::Render();
+    };
+    frame(); frame();
+    ASSERT_TRUE(SpellTab_TestSelect("wand", 0, 0));
+    ASSERT_TRUE(SpellTab_TestKeep(0, "zap"));
+    ASSERT_TRUE(SpellTab_TestSelect("wand", 0, 1)); // slot 2: Cast alone
+    SpellGraph* g = SpellTab_TestGraph();
+    ASSERT_NE(g, nullptr);
+    ASSERT_EQ(g->nodes.size(), 1u);
+    ASSERT_TRUE(SpellTab_TestInsert(0, "zap"));
+    EXPECT_EQ(SpellTab_TestGraph()->nodes.size(), 3u) << "the starter (3 nodes) appended";
+    ASSERT_TRUE(SpellTab_TestUndo());
+    EXPECT_EQ(SpellTab_TestGraph()->nodes.size(), 1u);
+    EXPECT_FALSE(SpellTab_TestInsert(0, "no-such-spell"));
+    ses.inventory.grid() = savedGrid;
     FocusBooks_Clear();
     haveSel = false;
     ImGui::DestroyContext(ctx);
