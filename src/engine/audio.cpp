@@ -941,7 +941,7 @@ namespace {
     bool MakeProceduralLoop(const std::string& name, std::vector<float>& out);
 }
 
-namespace { bool forceQueries = false, failDevice = false; int inactiveCount = 0, deviceFailures = 0; }
+namespace { bool forceQueries = false, failDevice = false; int inactiveCount = 0, deviceFailures = 0, playCount = 0; }
 
 bool Audio_Active() {
     const bool active = Audio_V2() && (ready || forceQueries);
@@ -1171,7 +1171,9 @@ bool Audio_OcclusionBlocked(const AudioScene& scene, const DVec3& originNow, con
     return scene.anyHit(from, { d.x / len, d.y / len, d.z / len }, 0.0f, len, &from);
 }
 
+int Audio_TestPlayCount() { return playCount; } // (#4024)
 void Audio_PlayOn(Sfx s, AudioBus bus, AudioPriority priority, float volume, float pitch) {
+    ++playCount; // (#4024) count the request even when no device is ready
     if ((!ready && !captionOnly) || (int)s < 0 || (int)s >= (int)Sfx::Count) return;
     if (!Audio_V2()) {
         Sound& snd = sounds[(int)s];
@@ -1458,6 +1460,12 @@ DVec3 Audio_DebugEmitterPos(int e) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1003): the procedural registry ----
 #include "unit_helpers.h"
+
+TEST(Audio, PlayCountTracksRequests) {
+    const int before = Audio_TestPlayCount();
+    Audio_Play(Sfx::Error, 0.5f);
+    EXPECT_EQ(Audio_TestPlayCount(), before + 1);
+}
 
 TEST(AudioRegistry, HasProceduralTrueForDispatchNames) {
     const char* yes[] = { "hum", "test_noise", "wind", "water", "gas_hiss",

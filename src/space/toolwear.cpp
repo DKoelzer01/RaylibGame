@@ -1,6 +1,7 @@
 #include "toolwear.h"
 #include "playersession.h"
 #include "audio.h"
+#include "subtitles.h"
 #include "gameui.h"
 #include "inventory.h"
 #include "tools.h"
@@ -55,7 +56,7 @@ void ToolWear_OnStroke(const std::string& id, int strokes) {
         inventory.takeInstance(c);
         if (inventory.countInstances(id) <= 0 && inventory.count(id) <= 0) Hotbar_Unbind(id);
         Audio_Play(Sfx::Error, 0.6f, 0.7f);
-        GameUI_Toast(TextFormat("Your %s broke", st.name.c_str()));
+        Subtitles_Event(TextFormat("Your %s broke", st.name.c_str()), true, nullptr, Audio_GetListener());
         return;
     }
     const ToolSpec t = ToolOf(id);
@@ -73,7 +74,7 @@ void ToolWear_OnStroke(const std::string& id, int strokes) {
     if (inventory.count(id) <= 0)
         Hotbar_Unbind(id);
     Audio_Play(Sfx::Error, 0.6f, 0.7f);
-    GameUI_Toast(TextFormat("Your %s %s broke", ToolTierName(t.tier), ToolTypeName(t.type)));
+    Subtitles_Event(TextFormat("Your %s %s broke", ToolTierName(t.tier), ToolTypeName(t.type)), true, nullptr, Audio_GetListener());
 }
 
 int ToolWear_Used(const std::string& id) {
@@ -184,6 +185,31 @@ TEST(ToolWear, ComposedToolsWearInTheirOwnRecord) {
     EXPECT_EQ(inventory.countInstances("tool_pickaxe"), 1);
     EXPECT_TRUE(inventory.grid()[flint].empty());
     EXPECT_EQ(ItemData::GetInt(inventory.grid()[iron].data, "w", 0), 10);
+    inventory.clear(); inventory.preferred = -1;
+    gToolDataOf = nullptr;
+}
+
+TEST(ToolWear, BreakingIsCaptionedAndSoundedNotToasted) {
+    UnitTest::EnsureItemDB();
+    ASSERT_TRUE(Composed_Load());
+    gToolDataOf = ToolWear_HeldData;
+    inventory.clear();
+    const int flint = inventory.addInstance("tool_pickaxe", Composed_MakeData("flint"));
+    ASSERT_GE(flint, 0);
+    inventory.preferred = flint;
+    const ComposedStats st = Composed_Stats("tool_pickaxe", inventory.grid()[flint].data);
+    ASSERT_TRUE(st.valid);
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int t0 = GameUI_TestToastCount();
+    const int p0 = Audio_TestPlayCount();
+    ToolWear_OnStroke("tool_pickaxe", st.durability);
+    EXPECT_EQ(GameUI_TestToastCount(), t0) << "a break is a caption and a sound, not a toast";
+    EXPECT_EQ(Audio_TestPlayCount(), p0 + 1);
+    float ang = 0.0f; bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("Your " + st.name + " broke", &ang, &dir));
+    EXPECT_TRUE(inventory.grid()[flint].empty());
+    Subtitles_SetLevel(lvl);
     inventory.clear(); inventory.preferred = -1;
     gToolDataOf = nullptr;
 }

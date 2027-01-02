@@ -14,6 +14,8 @@
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "armour.h" // (#4024) Combat_CueArmourBreaks / ArmourWorn
+#include "itemdata.h" // (#4024 test) ItemData::SetInt for wear
 #include "damagenumbers.h"
 #include "menus.h" // (#3391 test) settings.damageNumbers
 #include "teamquests.h"
@@ -1065,7 +1067,9 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
                 for (int i = 0; i < kNetArmourSlots; ++i) { c.worn.id[i] = m.item[i]; c.worn.data[i] = m.data[i]; }
                 if (gNetRole != NetRole::Client) return; // (a host's in-process test client: not the host's own player)
+                const ArmourWorn before = LocalSession().survival.worn; // (#4024) cue only a slot that newly breaks, never the first sync
                 for (int i = 0; i < kNetArmourSlots; ++i) { LocalSession().survival.worn.id[i] = m.item[i]; LocalSession().survival.worn.data[i] = m.data[i]; }
+                Combat_CueArmourBreaks(before, LocalSession().survival.worn);
                 return;
             }
             case NetMsg::PlayerSnapshot: { // (#769) the states of one snapshot, each against one we acknowledged (or full)
@@ -2052,6 +2056,48 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+
+TEST(NetClientArmourBreak, NewlyBrokenSlotCuesOnce) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before, after;
+    Armour_Dress(before, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        before.data[i] = ItemData::SetInt(before.data[i], "w", ArmourStatsOf(before.id[i], before.data[i]).durability - 1);
+    after = before;
+    after.data[0] = ItemData::SetInt(after.data[0], "w", ArmourStatsOf(after.id[0], after.data[0]).durability);
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0 + 1);
+    float ang = 0.0f; bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("Your head armour breaks", &ang, &dir));
+    Subtitles_SetLevel(lvl);
+}
+
+TEST(NetClientArmourBreak, FirstSyncOfAlreadyBrokenArmourIsSilent) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before; // empty: the first sync on join
+    ArmourWorn after;
+    Armour_Dress(after, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        after.data[i] = ItemData::SetInt(after.data[i], "w", ArmourStatsOf(after.id[i], after.data[i]).durability);
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0);
+}
+
+TEST(NetClientArmourBreak, AlreadyBrokenStaysSilent) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before, after;
+    Armour_Dress(before, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        before.data[i] = ItemData::SetInt(before.data[i], "w", ArmourStatsOf(before.id[i], before.data[i]).durability);
+    after = before;
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0);
 }
 
 TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {

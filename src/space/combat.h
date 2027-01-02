@@ -106,7 +106,9 @@ float Combat_WalkSpeedFactor(const SurvivalState& sv); // (#5840) status effects
 void Combat_Step(PlayerSession& s, float dt, const PlayerInput& in);
 void Combat_CurePoison(PlayerSession& s); // (#1215) what bitterroot does (#1374: eating it cures through Survival_UseItemFor)
 inline bool gDoubleTapDodge = true; // (#1218) double-tapping a direction dodges (Settings, on by default)
+struct ArmourWorn; // armour.h
 void Combat_RefreshArmour(SurvivalState& sv, float weaponKg); // (#1220) resist, armourPoise, loadKg, loadClass, staminaScale from sv.worn
+void Combat_CueArmourBreaks(const ArmourWorn& before, const ArmourWorn& after); // (#4024) first newly-broken slot: sound + caption (local session only)
 
 // Hit feel, the local view only (never the simulation): a short camera shake after applyToCamera, and whether the held
 // tool's animation pauses (hit-stop). Reduce motion turns both off.
