@@ -608,12 +608,14 @@ static WaterLocs& WaterLocsFor(Shader& s) {
 
 void Scene::ensureShadowMaps() { // (#5243) once, at the first draw: the three 2048 depth maps and their terrain slots
     if (shadowMapsMade) return;
+    const double t0 = GetTime(); // (#2720) first-draw init timing, printed once
     shadowMapsMade = true;
     shadowMap = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     shadowNear = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     if (wideShadows) { shadowWide = LoadShadowmapRenderTexture(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE); terrainMaterial.maps[MATERIAL_MAP_EMISSION].texture = shadowWide.depth; } // #138
     terrainMaterial.maps[MATERIAL_MAP_HEIGHT].texture = shadowNear.depth; // a spare slot: the near cascade
     terrainMaterial.maps[MATERIAL_MAP_BRDF].texture = shadowMap.depth;
+    LOG_INFO("Scene", "first-draw init: shadow maps in %.1f ms\n", (GetTime() - t0) * 1000.0);
 }
 void Scene::drawScene(int gamestate) {
     if (!isActive) return;

@@ -821,6 +821,7 @@ void main() {
 
     bool Init() {
         if (S.tried) return S.ok;
+        const double t0 = GetTime(); // (#2720) first-draw init timing, printed once on the success path
         S.tried = true;
         if (const char* gradeId = getenv("RAYLIBGAME_GRADE_LUT_IDENTITY")) { // (#3712) write the identity strip at startup
             if (!WriteGradeLutIdentity(gradeId)) LOG_WARN("SceneTarget", "could not write identity grading LUT %s\n", gradeId);
@@ -902,6 +903,7 @@ void main() {
         S.outW = GetRenderWidth(); S.outH = GetRenderHeight();
         int sw, sh; ScaledSize(S.outW, S.outH, sw, sh);
         S.ok = Create(sw, sh);
+        LOG_INFO("SceneTarget", "first-draw init: compile and targets in %.1f ms\n", (GetTime() - t0) * 1000.0);
         return S.ok;
     }
 }
