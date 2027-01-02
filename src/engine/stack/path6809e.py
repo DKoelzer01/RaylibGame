@@ -248,7 +248,7 @@ def main():
             if a not in rv.lakepins or rv.lake[q] or L[q] < 300:
                 continue
             lv = lake_of(a)
-            if lv is None or not 150 <= size[lv] <= 3000:
+            if lv is None or not 40 <= size[lv]:
                 continue
             score = (nodes[a]['area'], size[lv])
             if best is None or score > best[0]:
@@ -360,17 +360,27 @@ def main():
         g = int((x - x0) / STEP) + n * int((y - y0) / STEP)
         return max(gt[g], gn[g], wt[g] or -1e9, wn[g] or -1e9)
     mids = [((s[0] + s[2]) / 2, (s[1] + s[3]) / 2) for s in today]
-    onriver = min(mids, key=lambda p: math.dist(p, (cx, cy)))
-    aim = onriver
+    aim = min(mids, key=lambda p: math.dist(p, (cx, cy)))
+    targets = [(x, y, zat(x, y) + .5) for x, y in [p for p in mids if math.dist(p, aim) < 150][::3]
+               + [p for p in [((s[0] + s[2]) / 2, (s[1] + s[3]) / 2) for s in new] if math.dist(p, aim) < 150]]
+
+    def seen(c, e, t):  # is the point in the picture's angle and not behind ground
+        head = math.atan2(aim[1] - c[1], aim[0] - c[0])
+        turn = math.remainder(math.atan2(t[1] - c[1], t[0] - c[0]) - head, 2 * math.pi)
+        dist = math.dist(c, t[:2])
+        if abs(turn) > math.radians(32) or dist < 25 or not -.75 < (t[2] - e) / dist < .3:
+            return False
+        for k in range(1, int(dist / 4)):
+            u = k * 4 / dist
+            if zat(c[0] + (t[0] - c[0]) * u, c[1] + (t[1] - c[1]) * u) > e + (t[2] - e) * u + .3:
+                return False
+        return True
     best = None
-    for r in (60, 100, 140):
-        for k in range(16):
-            c = (aim[0] + r * math.cos(k * math.pi / 8), aim[1] + r * math.sin(k * math.pi / 8))
-            e = zat(*c) + 8
-            score = 0
-            for g_, w_ in ((gt, wt), (gn, wn)):
-                small = view(g_, w_, n, x0, y0, far, c, aim, e, lo, hi, 96, 54)
-                score += sum(1 for o in range(0, len(small), 3) if small[o + 2] > small[o] + 90)
+    for r in (70, 110, 150):
+        for k in range(24):
+            c = (aim[0] + r * math.cos(k * math.pi / 12), aim[1] + r * math.sin(k * math.pi / 12))
+            e = zat(*c) + 9
+            score = sum(seen(c, e, t) for t in targets)
             if best is None or score > best[0]:
                 best = (score, c, e)
     _, cam, eye = best
