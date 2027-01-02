@@ -1,5 +1,6 @@
 // SCRATCH (#6833), print only, never merge. Reads the stored 10 m fields of a run that already exists (no bake).
 #define printf(...) fprintf(stderr, __VA_ARGS__)
+#include <map>
 namespace {
 
 bool Read(const std::string& dir, Field& f) { // frame.cpp's .fld layout
@@ -63,6 +64,26 @@ template <class Z> void Count(const Stored& s, const FineInputs& in, const char*
 }
 
 // soft beds alone (the node's own bed at most 350), and the ground with weather5's ledge added at the 10 m nodes
+void Closings(const Stored& s, const FineInputs& in, int seed) { // the existing `closing` setting: sweeps after the last cut and uplift
+    auto fine = [&](int64_t i, int64_t j) { return s.fine.at(i, j); };
+    std::map<std::pair<int64_t, int64_t>, int> cells;
+    for (int64_t j = 2; j <= 2398; ++j) for (int64_t i = 2; i <= 2398; ++i) {
+        if (s.fine.at(i, j) <= 0 || s.Wa.at(i, j) < 50000 || s.L.at(FloorDiv(i * 10 + 12, 25), FloorDiv(j * 10 + 12, 25)) > 0) continue;
+        const At a = Read6833(s, in, fine, i, j, s.loose.at(i, j)); if (a.layered && a.hbed <= 350 && a.link > a.bed) ++cells[{ i / 64, j / 64 }];
+    }
+    auto most = std::max_element(cells.begin(), cells.end(), [](auto& a, auto& b) { return a.second < b.second; })->first;
+    const int64_t wi0 = most.first * 64, wj0 = most.second * 64, wi1 = wi0 + 63, wj1 = wj0 + 63;
+    Config cfg; cfg.world = cfg.area = { 0, 0, 24000, 24000 }; cfg.seed = (uint64_t)seed; cfg.threads = 6;
+    for (const int closing : { 8, 40, 100 }) {
+        FineErosion m; m.s.closing = closing; m.s.box = 640; m.s.atX = wi0 * 10 + 320; m.s.atY = wj0 * 10 + 320;
+        ASSERT_TRUE(m.load(in, cfg)); m.run();
+        auto z = [&](int64_t i, int64_t j) { const int64_t x = i - m.i0, y = j - m.j0; return x < 0 || y < 0 || x >= m.W || y >= m.D ? s.fine.at(i, j) : m.h[(size_t)y * m.W + x]; };
+        int64_t differ = 0, water = 0, lower = 0, higher = 0; for (int64_t j = wj0; j <= wj1; ++j) for (int64_t i = wi0; i <= wi1; ++i) { const int64_t d = z(i, j) - s.fine.at(i, j); differ += d != 0; water += d != 0 && s.Wa.at(i, j) < 0; lower = std::min(lower, d); higher = std::max(higher, d); }
+        printf("--- seed %d, box 640 m at %lld %lld (most soft over-limit nodes), closing %d: %lld nodes differ, %lld of them water, %.1f m to +%.1f m\n", seed, (long long)wi0 * 10, (long long)wj0 * 10, closing, (long long)differ, (long long)water, lower / 1e3, higher / 1e3);
+        Count(s, in, "   box", z, wi0, wj0, wi1, wj1);
+    }
+}
+
 void Soft(const Stored& s, const FineInputs& in, int seed) {
     int64_t soft = 0, over = 0, within = 0, over35 = 0, st[2] = {}, sh[2] = {}, n[2] = {};
     auto ledge = [&](int64_t i, int64_t j) {
@@ -94,11 +115,7 @@ TEST(Stack, Print6833) {
         const Stored s("/cache/karst-" + std::to_string(seed)); ASSERT_TRUE(s.ok);
         const FineInputs in = s.in();
         printf("=== seed %d, stored 24 km fields (no ice, no weather)\n", seed);
-        auto fine = [&](int64_t i, int64_t j) { return s.fine.at(i, j); };
-        auto course = [&](int64_t i, int64_t j) { return s.H.at(i, j); };
-        Count(s, in, "after fine10  ", fine, 2, 2, 2398, 2398);
-        Count(s, in, "before fine10 ", course, 2, 2, 2398, 2398);
-        Soft(s, in, seed);
+        Closings(s, in, seed);
         if (seed != 42) continue;
     }
 }
