@@ -7,9 +7,12 @@ in vec4 fragColor;
 in vec2 fragFlow;     // (#6033) trial sheets: the lip column's depth (m; below 0: the old look) and speed (m/s)
 in vec4 trialFog;     // (#6033) from waterfall.vs
 in vec4 trialLight;   // from waterfall.vs
+in float daylight;    // from waterfall.vs: 1 by day, 0 at night
 
 uniform float time;
-uniform vec3 sunDir;      // towards the sun
+uniform vec3 sunDir;      // towards the sun (the moon's light at night)
+uniform vec3 realSun;     // towards the real sun
+uniform vec3 bodyCentre;  // the drawn body's render-space centre
 uniform vec3 ambient;
 uniform vec3 fogColor;
 uniform float fogDensity;
@@ -150,7 +153,7 @@ void trialMain()
     clearCol *= 1.0 - 0.35 * shade;
     clearCol = mix(clearCol, vec3(0.40, 0.55, 0.60), 0.75 * back * smoothstep(0.2, 1.5, onset)); // the streams behind
     vec3 col = mix(mix(clearCol, vec3(0.55, 0.70, 0.78), white), vec3(0.93, 0.96, 0.98), white * white * (3.0 - 2.0 * white));
-    float light = max(trialLight.x, mix(trialLight.x, 0.85, white)); // GUESS: aerated water scatters the sky's light
+    float light = max(trialLight.x, mix(trialLight.x, daylight * 0.85, white)); // GUESS: aerated water scatters the sky's light
     col = min(col * col * (ambient + vec3(light * light)), vec3(1.44));
     finalColor = vec4(sqrt(mix(col, trialFog.rgb, trialFog.a)), alpha);
 }
@@ -162,7 +165,11 @@ void main() {
     }
     vec3 n = normalize(fragNormal);
     vec3 v = normalize(viewPos - fragPosition);
-    float light = 0.45 + 0.55 * max(dot(n, sunDir), 0.0) + 0.25 * max(dot(-n, sunDir), 0.0); // thin water: lit through
+    vec3 rel = fragPosition - bodyCentre;
+    float s = length(rel) > 0.0 ? dot(normalize(rel), realSun) : 1.0;
+    float t = clamp((s + 0.10) / 0.12, 0.0, 1.0);
+    float day = t * t * (3.0 - 2.0 * t);
+    float light = day * 0.45 + 0.55 * max(dot(n, sunDir), 0.0) + 0.25 * max(dot(-n, sunDir), 0.0); // thin water: lit through
     vec3 water = vec3(0.55, 0.70, 0.78), foam = vec3(0.93, 0.96, 0.98);
     vec3 col;
     float alpha;

@@ -51,6 +51,7 @@ namespace {
     bool shaderReady = false;
     int locTime = -1, locSun = -1, locAmbient = -1, locFog = -1, locFogDensity = -1, locView = -1, locFogShell = -1, locS0Sheet = -1;
     int locFallTrial = -1; // (#6033)
+    int locRealSun = -1, locBodyCentre = -1; // (#6966)
 
     Planetoid* StartBody(Scene& world) { return world.objects.empty() ? nullptr : dynamic_cast<Planetoid*>(world.objects[0].get()); }
 
@@ -140,11 +141,18 @@ namespace {
             locFogShell = GetShaderLocation(shader.shader, "fogShell");
             locS0Sheet = GetShaderLocation(shader.shader, "s0Sheet");
             locFallTrial = GetShaderLocation(shader.shader, "fallTrial");
+            locRealSun = GetShaderLocation(shader.shader, "realSun");
+            locBodyCentre = GetShaderLocation(shader.shader, "bodyCentre");
         }
         if (!shaderReady) return false;
         const float t = WrappedClock(GameClock(), kWaterfallClockPeriod); // paused with the game (#511)
         SetShaderValue(shader.shader, locTime, &t, SHADER_UNIFORM_FLOAT);
         SetShaderValue(shader.shader, locSun, &world.frameSun, SHADER_UNIFORM_VEC3);
+        const Vector3 realSun = Vector3Normalize(world.sunDirection);
+        SetShaderValue(shader.shader, locRealSun, &realSun, SHADER_UNIFORM_VEC3);
+        Planetoid* body = StartBody(world);
+        const Vector3 bodyCentre = body ? body->position : Vector3{ 0, 0, 0 };
+        SetShaderValue(shader.shader, locBodyCentre, &bodyCentre, SHADER_UNIFORM_VEC3);
         SetShaderValue(shader.shader, locAmbient, &world.frameAmbient, SHADER_UNIFORM_VEC3);
         SetShaderValue(shader.shader, locFog, &world.frameFog, SHADER_UNIFORM_VEC3);
         SetShaderValue(shader.shader, locFogDensity, &world.frameFogDensity, SHADER_UNIFORM_FLOAT);
