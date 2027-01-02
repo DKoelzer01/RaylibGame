@@ -510,6 +510,12 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
     // the water (#637). Caps still hold points no span does (the outside of a bend, a head, a mouth).
     Hit inside, insideCap;
     inside.level = insideCap.level = 1e30f;
+    // (#2875) A cap's joint end: a lower cap must not steal a span result whose piece ends at that joint.
+    Vector3 spanEnds[32];
+    int nSpanEnds = 0;
+    bool spanEndsFull = false;
+    Vector3 capEnd{};
+    bool capEndValid = false;
     auto fill = [&](Hit& h, const Piece& pc, float d, float t, int i) {
         h.dist = d;
         h.level = pc.fallT < 0.0f ? pc.la + (pc.lb - pc.la) * t : t < pc.fallT ? pc.la : pc.lb; // a waterfall steps (#540)
@@ -537,7 +543,14 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             Hit h;
             fill(h, pc, d, t, i);
             Hit& best = t > 0.0f && t < 1.0f ? inside : insideCap;
-            if (h.level < best.level) best = h;
+            if (h.level < best.level) {
+                if (&best == &insideCap) { capEnd = t <= 0.0f ? pc.a : pc.b; capEndValid = true; }
+                best = h;
+            }
+            if (t > 0.0f && t < 1.0f && !spanEndsFull) { // span holds the point: record both ends (stack, no heap: hot query)
+                if (nSpanEnds < 32) spanEnds[nSpanEnds++] = pc.a; else spanEndsFull = true;
+                if (nSpanEnds < 32) spanEnds[nSpanEnds++] = pc.b; else spanEndsFull = true;
+            }
         }
         // (#641) A fall's plunge pool: the lower water out to the pool's rim, wider than the river (the half width reported is
         // the distance at which the rim lies along this point's line out from the river).
@@ -550,8 +563,19 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             if (h.level < inside.level) inside = h;
         }
     }
-    // A cap at a joint can be lower than a span piece crossing it: the lower water wins (the higher would spill into it).
-    if (insideCap.level < inside.level) hit = insideCap;
+    // A cap at a joint can be lower than a span piece crossing it: the lower water wins (the higher would spill into it),
+    // unless the span piece ends at the cap's joint (#2875: its interpolated level already accounts for that joint).
+    bool capSteals = false;
+    if (insideCap.level < inside.level && capEndValid && inside.level < 1e29f) {
+        if (!spanEndsFull) {
+            capSteals = true;
+            for (int k = 0; k < nSpanEnds; ++k)
+                if (Vector3Distance(spanEnds[k], capEnd) <= 1.0f) { capSteals = false; break; } // 1 m: span ends at the cap's joint
+        }
+    } else if (insideCap.level < inside.level) {
+        capSteals = true; // no span (or no cap end recorded): the lone cap wins as before
+    }
+    if (capSteals) hit = insideCap;
     else if (inside.level < 1e29f) hit = inside;
     else if (insideCap.level < 1e29f) hit = insideCap;
     hit.found = hit.dist < reach;

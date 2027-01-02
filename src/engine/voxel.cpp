@@ -6703,6 +6703,142 @@ TEST(Voxel, LongestRiverNeverRisesSeed574793467) {
     EXPECT_LT(worstUp, 0.05f) << "worst rise at station " << worstAt;
 }
 
+// (#2875) A point 10 m before a link's downstream joint must keep the span's interpolated level, even when a
+// neighbour's end cap at the joint is lower.
+static bool SpanBeforeJointCandidate(const std::vector<RiverNetwork::Link>& links, int i, float& expected, Vector3& point, bool requireThree) {
+    const RiverNetwork::Link& l = links[i];
+    if (l.inLake) return false;
+    const float fall = std::max(l.la, l.lb) - std::min(l.la, l.lb);
+    if (fall < 0.5f) return false; // m
+    const float length = Vector3Distance(l.a, l.b);
+    if (length < 30.0f) return false; // m
+    const bool aDown = l.la < l.lb;
+    const Vector3 joint = aDown ? l.a : l.b;
+    const Vector3 other = aDown ? l.b : l.a;
+    const float jointLevel = aDown ? l.la : l.lb;
+    const float otherLevel = aDown ? l.lb : l.la;
+    point = Vector3Add(joint, Vector3Scale(Vector3Subtract(other, joint), 10.0f / length)); // 10 m before the joint
+    expected = jointLevel + (otherLevel - jointLevel) * (10.0f / length);
+    // Endpoint grid (4 m cells), cached per links vector: links sharing a joint are the cap candidates.
+    struct Grid { std::unordered_map<uint64_t, std::vector<int>> cells; };
+    static const std::vector<RiverNetwork::Link>* cachedFor = nullptr;
+    static Grid grid;
+    auto keyOf = [](float x, float y, float z) {
+        return (uint64_t)(int64_t)floorf(x / 4.0f) * 73856093ull ^ (uint64_t)(int64_t)floorf(y / 4.0f) * 19349663ull ^ (uint64_t)(int64_t)floorf(z / 4.0f) * 83492791ull;
+    };
+    if (cachedFor != &links) {
+        cachedFor = &links;
+        grid.cells.clear();
+        for (int j = 0; j < (int)links.size(); ++j) {
+            grid.cells[keyOf(links[j].a.x, links[j].a.y, links[j].a.z)].push_back(j);
+            grid.cells[keyOf(links[j].b.x, links[j].b.y, links[j].b.z)].push_back(j);
+        }
+    }
+    std::vector<int> near;
+    for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) for (int dz = -1; dz <= 1; ++dz) {
+        const auto it = grid.cells.find(keyOf(joint.x + dx * 4.0f, joint.y + dy * 4.0f, joint.z + dz * 4.0f));
+        if (it != grid.cells.end()) near.insert(near.end(), it->second.begin(), it->second.end());
+    }
+    std::sort(near.begin(), near.end());
+    near.erase(std::unique(near.begin(), near.end()), near.end());
+    // Link wa/wb are full widths (forEachLink: 2 * half width).
+    auto capHolds = [&](const RiverNetwork::Link& m, float& level) {
+        const Vector3 ab = Vector3Subtract(m.b, m.a);
+        const float l2 = Vector3DotProduct(ab, ab);
+        const float t = l2 > 0.0f ? std::clamp(Vector3DotProduct(Vector3Subtract(point, m.a), ab) / l2, 0.0f, 1.0f) : 0.0f;
+        if (!(t <= 0.0f || t >= 1.0f)) return false;
+        const float d = Vector3Distance(point, Vector3Add(m.a, Vector3Scale(ab, t)));
+        if (d >= 0.5f * (m.wa + (m.wb - m.wa) * t)) return false; // half width at clamped t
+        level = m.la + (m.lb - m.la) * t;
+        return true;
+    };
+    auto nearJoint = [&](const RiverNetwork::Link& m) { return Vector3Distance(m.a, joint) <= 1.0f || Vector3Distance(m.b, joint) <= 1.0f; }; // 1 m
+    bool hasLowerNeighbour = false;
+    int atJoint = 0;
+    for (int j : near) {
+        if (j == i) continue;
+        if (nearJoint(links[j])) ++atJoint;
+        float level;
+        if (!capHolds(links[j], level)) continue;
+        if (level < expected - 0.05f) hasLowerNeighbour = true; // m
+        if (level < expected - 0.01f && !nearJoint(links[j])) return false; // m
+    }
+    if (!hasLowerNeighbour) return false;
+    if (requireThree && atJoint < 3) return false;
+    return true;
+}
+
+TEST(Voxel, RiverCapDoesNotStealSpanTenMetresBeforeJoint) {
+    PlanetField f(574793467u, 60000.0f, false);
+    f.bakeErosion("");
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<RiverNetwork::Link> links;
+    net->forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
+    int checked = 0;
+    for (int i = 0; i < (int)links.size(); ++i) {
+        float expected; Vector3 point;
+        if (!SpanBeforeJointCandidate(links, i, expected, point, false)) continue;
+        ++checked;
+        const RiverNetwork::Hit hit = net->nearest(Vector3Normalize(point), 60.0f);
+        EXPECT_TRUE(hit.found) << "link " << i;
+        EXPECT_EQ(hit.piece, i) << "link " << i;
+        EXPECT_NEAR(hit.level, expected, 0.01f) << "link " << i;
+    }
+    EXPECT_GT(checked, 0);
+}
+
+TEST(Voxel, RiverCapDoesNotStealSpanAtThreeLinkJoint) {
+    PlanetField f(574793467u, 60000.0f, false);
+    f.bakeErosion("");
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<RiverNetwork::Link> links;
+    net->forEachLink([&](const RiverNetwork::Link& l) { links.push_back(l); });
+    // Joints with >= 3 links ending within 1.0 m of a common endpoint (endpoint grid: 4 m cells).
+    auto cellKey = [](float x, float y, float z) {
+        return (uint64_t)(int64_t)floorf(x / 4.0f) * 73856093ull ^ (uint64_t)(int64_t)floorf(y / 4.0f) * 19349663ull ^ (uint64_t)(int64_t)floorf(z / 4.0f) * 83492791ull;
+    };
+    std::unordered_map<uint64_t, std::vector<int>> endpoints;
+    for (int j = 0; j < (int)links.size(); ++j) {
+        endpoints[cellKey(links[j].a.x, links[j].a.y, links[j].a.z)].push_back(j);
+        endpoints[cellKey(links[j].b.x, links[j].b.y, links[j].b.z)].push_back(j);
+    }
+    std::vector<Vector3> counted;
+    int joints = 0;
+    for (const RiverNetwork::Link& l : links) {
+        for (const Vector3* e : { &l.a, &l.b }) {
+            bool seen = false;
+            for (const Vector3& c : counted) if (Vector3Distance(c, *e) <= 1.0f) { seen = true; break; }
+            if (seen) continue;
+            std::vector<int> near;
+            for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy) for (int dz = -1; dz <= 1; ++dz) {
+                const auto it = endpoints.find(cellKey(e->x + dx * 4.0f, e->y + dy * 4.0f, e->z + dz * 4.0f));
+                if (it != endpoints.end()) near.insert(near.end(), it->second.begin(), it->second.end());
+            }
+            std::sort(near.begin(), near.end());
+            near.erase(std::unique(near.begin(), near.end()), near.end());
+            int n = 0;
+            for (int j : near)
+                if (Vector3Distance(links[j].a, *e) <= 1.0f || Vector3Distance(links[j].b, *e) <= 1.0f) ++n;
+            if (n >= 3) { ++joints; counted.push_back(*e); }
+        }
+    }
+    EXPECT_GT(joints, 0);
+    int checked = 0;
+    for (int i = 0; i < (int)links.size(); ++i) {
+        float expected; Vector3 point;
+        if (!SpanBeforeJointCandidate(links, i, expected, point, true)) continue;
+        ++checked;
+        const RiverNetwork::Hit hit = net->nearest(Vector3Normalize(point), 60.0f);
+        EXPECT_TRUE(hit.found) << "link " << i;
+        EXPECT_EQ(hit.piece, i) << "link " << i;
+        EXPECT_NEAR(hit.level, expected, 0.01f) << "link " << i;
+    }
+    printf("RiverCapDoesNotStealSpanAtThreeLinkJoint checked %d\n", checked);
+    EXPECT_GT(checked, 0);
+}
+
 // (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
 // switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
