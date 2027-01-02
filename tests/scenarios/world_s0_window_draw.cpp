@@ -260,6 +260,18 @@ bool ContactDry(ScenarioCtx& c, Vector3 p) {
     return s0world::Query(*c.body, p, smp) && !smp.underwater && (std::isnan(smp.surfM) || smp.heightM >= smp.surfM - 0.05f);
 }
 
+// (#6033) ContactDry's query, kept, so a failed probe explains itself.
+struct DryProbe { bool queried = false, dry = false, underwater = false; float surfM = NAN, heightM = NAN, bedM = NAN; };
+DryProbe ProbeDry(ScenarioCtx& c, Vector3 p) {
+    DryProbe d;
+    s0spot::Sample smp;
+    d.queried = s0world::Query(*c.body, p, smp);
+    if (!d.queried) return d;
+    d.underwater = smp.underwater; d.surfM = smp.surfM; d.heightM = smp.heightM; d.bedM = smp.bedM;
+    d.dry = !smp.underwater && (std::isnan(smp.surfM) || smp.heightM >= smp.surfM - 0.05f);
+    return d;
+}
+
 // How much darker the ground at the block's foot is than open ground 4 m to side s.
 double ContactDark(ScenarioCtx& c, float s, const char* name) {
     const Vector3 baseP = ContactPlot->toBody({ 0.5f, 0.0f, 0.5f });
@@ -527,22 +539,42 @@ SCENARIO("world/s0-window-falls") {
         if (phase == 0) {
             const Vector3 t = Vector3Normalize(kFallToward);
             const Vector3 east = Vector3Normalize(Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, t));
-            // First east offset whose ground, and 4 m either side of it, is all dry.
+            const Vector3 north = Vector3Normalize(Vector3CrossProduct(east, t));
+            // Nearest offset in either direction (east alone follows the river) with dry ground
+            // and 4 m either side along both axes.
+            auto groundAt = [&](float de, float dn) -> Vector3 {
+                const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(t, c.field->radius),
+                    Vector3Add(Vector3Scale(east, de), Vector3Scale(north, dn))));
+                return Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.02f);
+            };
+            std::vector<std::pair<float, float>> offsets;
+            for (float de = -40.0f; de <= 40.0f; de += 4.0f)
+                for (float dn = -40.0f; dn <= 40.0f; dn += 4.0f)
+                    if (de != 0.0f || dn != 0.0f) offsets.emplace_back(de, dn);
+            std::sort(offsets.begin(), offsets.end(), [](const std::pair<float, float>& a, const std::pair<float, float>& b) {
+                return a.first * a.first + a.second * a.second < b.first * b.first + b.second * b.second; });
             Vector3 ground{};
             bool found = false;
-            for (float d : { 4.0f, -4.0f, 8.0f, -8.0f, 12.0f, -12.0f, 16.0f, -16.0f, 20.0f, -20.0f }) {
-                const Vector3 at = Vector3Normalize(Vector3Add(Vector3Scale(t, c.field->radius), Vector3Scale(east, d)));
-                const Vector3 candidate = Vector3Scale(at, c.field->radius + c.field->elevation(at) + 0.02f);
+            std::vector<std::string> probes;
+            for (const auto& [de, dn] : offsets) {
+                const Vector3 candidate = groundAt(de, dn);
+                const DryProbe centre = ProbeDry(c, candidate);
+                probes.push_back(TextFormat("dry probe east %.0f north %.0f: q %d uw %d surf %.3f h %.3f bed %.3f ground %.3f",
+                    de, dn, (int)centre.queried, (int)centre.underwater, centre.surfM, centre.heightM, centre.bedM,
+                    c.field->elevation(Vector3Normalize(candidate))));
+                if (!centre.dry) continue;
                 const Vector3 pe = Vector3Normalize(Vector3CrossProduct({ 0.0f, 1.0f, 0.0f }, Vector3Normalize(candidate)));
-                if (ContactDry(c, candidate) && ContactDry(c, Vector3Add(candidate, Vector3Scale(pe, 4.0f))) &&
-                    ContactDry(c, Vector3Add(candidate, Vector3Scale(pe, -4.0f)))) {
-                    ground = candidate;
-                    found = true;
-                    break;
-                }
+                const Vector3 pn = Vector3Normalize(Vector3CrossProduct(pe, Vector3Normalize(candidate)));
+                bool sidesDry = true;
+                for (float s : { -4.0f, 4.0f })
+                    sidesDry = sidesDry && ProbeDry(c, Vector3Add(candidate, Vector3Scale(pe, s))).dry &&
+                               ProbeDry(c, Vector3Add(candidate, Vector3Scale(pn, s))).dry;
+                if (sidesDry) { ground = candidate; found = true; break; }
             }
             if (!found) {
-                c.check("a dry spot beside the fall for the block", false, "no dry offset in +/-20 m");
+                for (const std::string& p : probes) c.note(p.c_str());
+                c.check("a dry spot beside the fall for the block", false,
+                        TextFormat("no dry offset within 40 m in either horizontal direction (%zu probed)", probes.size()));
                 return true;
             }
             if (!c.body->plots) c.body->plots = std::make_unique<PlotSet>();
