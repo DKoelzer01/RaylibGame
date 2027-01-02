@@ -614,6 +614,17 @@ TEST(ResearchGate, TubeRecipeIsGatedByTheFiltersNode) {
     EXPECT_TRUE(ResearchGate_RecipeAllowed(s, "tube"));
 }
 
+TEST(ResearchGate, SealDraughtIsGatedByTheVacuumTubeNode) {
+    ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
+    GateOn on;
+    ASSERT_NE(ResearchGate_NodeForRecipe("potion_vacuum_seal"), nullptr) << "vacuum_tube must name recipe:potion_vacuum_seal";
+    EXPECT_EQ(ResearchGate_NodeForRecipe("potion_vacuum_seal")->id, "vacuum_tube");
+    ResearchState s; // nothing researched
+    EXPECT_FALSE(ResearchGate_RecipeAllowed(s, "potion_vacuum_seal")) << "node vacuum_tube gates recipe:potion_vacuum_seal; the team has not done it";
+    s.done.insert("vacuum_tube");
+    EXPECT_TRUE(ResearchGate_RecipeAllowed(s, "potion_vacuum_seal"));
+}
+
 TEST(ResearchGate, TheSteamTurbineNodeGatesSteelPartsTurbineAndAlternator) { // (#5966)
     ASSERT_TRUE(Research_Load()) << "resources/data/research.txt (tests run from the repo root)";
     GateOn on;

@@ -15,7 +15,7 @@
 node steam_power      | Boiler and steam engine     | tier 3 | core            | units 20 | time 10 | packs steam_pack | needs - | unlocks machine:boiler machine:steam_engine
 node steelmaking      | Coke oven and blast furnace | tier 3 | core            | units 30 | time 15 | packs steam_pack | needs steam_power | unlocks machine:coke_oven machine:blast_furnace recipe:steel_ingot
 node wire_drawing     | Wire drawing                | tier 3 | core            | units 20 | time 10 | packs steam_pack | needs - | unlocks recipe:copper_wire recipe:copper_cable
-node vacuum_tube      | Vacuum tube                 | tier 3 | core            | units 30 | time 15 | packs steam_pack | needs wire_drawing | unlocks recipe:vacuum_tube
+node vacuum_tube      | Vacuum tube                 | tier 3 | core            | units 30 | time 15 | packs steam_pack | needs wire_drawing | unlocks recipe:vacuum_tube recipe:potion_vacuum_seal
 node electricity      | Electricity (the dynamo)    | tier 3 | core            | units 40 | time 15 | packs steam_pack | needs steam_power wire_drawing | unlocks machine:dynamo
 node gunpowder        | Gunpowder and muskets       | tier 3 | branch combat   | units 20 | time 10 | packs steam_pack | needs - | unlocks recipe:gunpowder
 node blasting_powder  | Black-powder blasting charge| tier 3 | branch mining   | units 20 | time 10 | packs steam_pack | needs gunpowder | unlocks recipe:blasting_charge

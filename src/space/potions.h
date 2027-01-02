@@ -32,6 +32,7 @@ void Potion_Tick(PotionState& ps, float dt);
 bool Potion_DrinkFrom(const std::string& item, Inventory& inv, PotionState& ps, MagicPlayerState& magic, SurvivalState& survival, long long day, std::string& msg);
 long long Potion_DayOn(const Planetoid* body);   // the in-game day now by that body's day length
 float Potion_Left(const PotionState& ps, int effect);
+bool Potion_WarningCrossed(float prev, float now, float threshold); // true: remaining time fell from above `threshold` s to at or below it
 // A suit's figures under the local player's timed effects: water breathing (no extra drain under water: 0), cold (none), heat (a rating), gas filter.
 SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit);
 float Potion_StrokeScale(const PotionState& ps); // mining haste's factor (1 without it)

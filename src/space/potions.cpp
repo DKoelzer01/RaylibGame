@@ -37,6 +37,7 @@ void Potion_Tick(PotionState& ps, float dt) {
     }
 }
 float Potion_Left(const PotionState& ps, int effect) { auto it = ps.left.find(effect); return it == ps.left.end() ? 0.0f : it->second; }
+bool Potion_WarningCrossed(float prev, float now, float threshold) { return prev > threshold && now <= threshold; }
 
 SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     SuitStats s = suit;
@@ -45,6 +46,7 @@ SuitStats Potion_Suit(const PotionState& ps, const SuitStats& suit) {
     if (Potion_Left(ps, (int)PotionEffect::HeatResist) > 0.0f) // (#3668) a heat rating: the better of the draught and the suit, no stacking
         for (const PotionDef& p : Alchemy_Potions()) if (p.effect == PotionEffect::HeatResist) s.heat = std::max(s.heat, (int)p.amount);
     if (Potion_Left(ps, (int)PotionEffect::GasFilter) > 0.0f) s.gasFilter = true; // (#3668) Survival_GasDrain reads it
+    if (Potion_Left(ps, (int)PotionEffect::VacuumSeal) > 0.0f) s.vacuum = true;
     return s;
 }
 
@@ -64,7 +66,7 @@ std::string Potion_SaveText(const PotionState& ps) {
 bool Potion_LoadLine(PotionState& ps, const char* line) {
     int e = 0; float t = 0.0f; long long d = 0;
     if (sscanf(line, "magic_potion_cleansed %lld", &d) == 1) { ps.cleansedDay = d; return true; }
-    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::GasFilter && t > 0.0f) ps.left[e] = t; return true; }
+    if (sscanf(line, "magic_potion %d %f", &e, &t) == 2) { if (e >= 0 && e <= (int)PotionEffect::VacuumSeal && t > 0.0f) ps.left[e] = t; return true; }
     return false;
 }
 
@@ -117,6 +119,13 @@ void Potion_Update(float dt) {
     static bool hooked = false;
     if (!hooked) { hooked = true; gTerrainStrokeScale = [] { return Potion_StrokeScale(local); }; }
     Potion_Tick(local, dt);
+    static float sealSeen = 0.0f; // last seen remaining time; a joined client's state is replaced by the server's
+    const float now = Potion_Left(local, (int)PotionEffect::VacuumSeal);
+    if (now > 0.0f) {
+        if (Potion_WarningCrossed(sealSeen, now, 15.0f)) GameUI_Toast("Seal draught ends in 15 s");
+        else if (Potion_WarningCrossed(sealSeen, now, 60.0f)) GameUI_Toast("Seal draught ends in 60 s");
+    }
+    sealSeen = now;
 }
 
 bool Potion_NightVision() { return Potion_Left(local, (int)PotionEffect::NightVision) > 0.0f; }
@@ -253,6 +262,18 @@ TEST(Potions, TheGasDraughtStopsTheFasterDrain) {
     Potion_Tick(ps, d.seconds + 1.0f);
     EXPECT_FALSE(Potion_Suit(ps, bare).gasFilter) << "worn off";
     EXPECT_FLOAT_EQ(Survival_GasDrain(false, co2, Potion_Suit(ps, bare), worn), 1.0f) << "the affix alone";
+}
+
+TEST(Potions, SealDraughtWarnsAtSixtyAndFifteen) {
+    EXPECT_TRUE(Potion_WarningCrossed(61.0f, 60.0f, 60.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(61.0f, 59.0f, 60.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(16.0f, 15.0f, 15.0f));
+    EXPECT_TRUE(Potion_WarningCrossed(16.0f, 14.0f, 15.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(60.0f, 59.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(59.0f, 59.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(61.0f, 61.0f, 60.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(15.0f, 14.0f, 15.0f));
+    EXPECT_FALSE(Potion_WarningCrossed(61.0f, 16.0f, 15.0f));
 }
 
 TEST(Potions, StateSavesAndLoads) {
