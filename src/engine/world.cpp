@@ -112,6 +112,8 @@ struct HoleProbeState {
     std::vector<HoleProbePending> pending; // members snapshotted at release, awaiting arrival
     bool released = false; // a touched batch has been released
     double releaseMs = 0.0; // World_ArrivalNowMs() at the latest release snapshot
+    std::unordered_set<NodeKey> batchSet; // members of the armed edit's batch
+    Vector3 gapMid{}, gapFloor{}; // body-local (m), targets of the camera ray
 };
 static HoleProbeState gHoleProbe;
 static std::mutex gHoleProbeM; // worker jobs mark phases; the main thread reads them
@@ -120,6 +122,7 @@ static void HoleProbeResetLocked() {
     gHoleProbe.editRev = 0; gHoleProbe.lo = {}; gHoleProbe.hi = {}; gHoleProbe.touched.clear();
     gHoleProbe.firstExists.clear(); gHoleProbe.firstRequested.clear(); gHoleProbe.firstNewMesh.clear();
     gHoleProbe.phases.clear(); gHoleProbe.pending.clear(); gHoleProbe.released = false; gHoleProbe.releaseMs = 0.0;
+    gHoleProbe.batchSet.clear();
 }
 static std::string HoleProbeKeyStr(const NodeKey& k) { char buf[48]; std::snprintf(buf, sizeof buf, "L%d:%d,%d,%d", k.level, k.x, k.y, k.z); return buf; }
 static std::string HoleProbeMembersStr(const std::unordered_map<NodeKey, EditBatchMember>& members) {
@@ -151,6 +154,23 @@ static std::string HoleProbePhasesStr(const NodeKey& k) {
     std::snprintf(buf, sizeof buf, "HOLEPROBE member-phases key=%s request=%.3f prep=%.3f gpuQueued=%.3f gpuDone=%.3f meshed=%.3f uploaded=%.3f",
                   HoleProbeKeyStr(k).c_str(), ph[0], ph[1], ph[2], ph[3], ph[4], ph[5]);
     return buf;
+}
+// A mesh of the armed edit's revision reached the GPU (staged or swapped in): log the member's times.
+static void HoleProbeUploaded(uint64_t body, const NodeKey& key, uint64_t editRev, double callMs) {
+    if (!HoleProbeEnabled() || !gHoleProbe.active || body != gHoleProbe.body || editRev < gHoleProbe.editRev) return;
+    {
+        std::lock_guard<std::mutex> lock(gHoleProbeM);
+        auto it = gHoleProbe.phases.find(key);
+        if (it == gHoleProbe.phases.end() || it->second[5] >= 0.0) return;
+    }
+    HoleProbeMark(body, key, 5);
+    std::array<double, 6> ph;
+    { std::lock_guard<std::mutex> lock(gHoleProbeM); ph = gHoleProbe.phases[key]; }
+    double afterRelease = -1.0; // -1: arrived before the release (or not yet released)
+    for (const auto& w : gHoleProbe.pending) if (w.key == key) afterRelease = ph[5] * 1000.0 - (w.releaseMs - gHoleProbe.armMs);
+    LOG_INFO("HOLEPROBE", "%s frame=%ld workerWait=%.3f meshing=%.3f uploadWait=%.3f uploadCallMs=%.2f arrivedAfterReleaseMs=%.1f\n",
+             HoleProbePhasesStr(key).c_str(), gArrivalFrame, ph[1] >= 0 ? ph[1] - ph[0] : -1.0, ph[4] >= 0 && ph[1] >= 0 ? ph[4] - ph[1] : -1.0,
+             ph[4] >= 0 ? ph[5] - ph[4] : -1.0, callMs, afterRelease);
 }
 static std::vector<std::pair<uint64_t, NodeKey>> gDrainedBatchArrivals; // (batch id, node), for tests; the newest kMaxDrained
 static long gEditFrame = 0;
@@ -1359,6 +1379,8 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
     const size_t joinedMembers = joined.members.size();
     const std::string joinedKeys = HoleProbeMembersStr(joined.members);
     gEditBatches.push_back(std::move(joined));
+    if (HoleProbeEnabled() && gHoleProbe.active && body == gHoleProbe.body)
+        for (const auto& m : gEditBatches.back().members) gHoleProbe.batchSet.insert(m.first);
     if (HoleProbeEnabled())
         LOG_INFO("HOLEPROBE", "HOLEPROBE batch-create id=%llu frame=%ld body=%llu members=%zu hold=%d %s\n",
                  (unsigned long long)joinedId, gArrivalFrame, (unsigned long long)body, joinedMembers, BatchHoldEnabled() ? 1 : 0, joinedKeys.c_str());
@@ -1491,11 +1513,13 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                     });
                 };
                 TraceMark(id, key, &NodeTrace::gpuQueued);
+                HoleProbeMark(id, key, 2);
                 TerrainGpu_Submit(std::move(job));
                 return;
             }
         }
         BuildChunkMesh(*field, *edits, data);
+        HoleProbeMark(id, key, 4);
         if (gTraceOn.load(std::memory_order_relaxed)) {
             TraceMark(id, key, &NodeTrace::meshed);
             std::lock_guard<std::mutex> lock(gTraceM);
@@ -2374,8 +2398,9 @@ static void IntegrateResult(const ChunkMeshData& r) {
     buildCount++;
     if (r.overflow) LOG_ERROR("World", "Node L%d (%d,%d,%d) exceeds 65535 vertices; skipped\n", r.key.level, r.key.x, r.key.y, r.key.z);
     const bool wasReady = it->second->ready;
+    const double probeMs = World_ArrivalNowMs();
     it->second->setMesh(r);
-    if (!r.waterOnly) it->second->builtEditRev = r.editRev; // water-only results don't rebuild ground
+    if (!r.waterOnly) { it->second->builtEditRev = r.editRev; HoleProbeUploaded(p->id, r.key, r.editRev, World_ArrivalNowMs() - probeMs); } // water-only results don't rebuild ground
     TraceMark(r.planetoidId, r.key, &NodeTrace::uploaded);
     if (!wasReady && it->second->inRing)
         if (auto ring = gPreload.find(p->id); ring != gPreload.end()) ++ring->second.ready; // (#294 progress)
@@ -2407,6 +2432,15 @@ static void ReleaseBatch(Planetoid* p, EditBatchRec* batch, const char* reason) 
                  (unsigned long long)batch->id, gArrivalFrame, reason, batch->members.size(), staged, arrived, BatchHoldEnabled() ? 1 : 0,
                  HoleProbeMembersStr(batch->members).c_str());
     }
+    if (HoleProbeEnabled() && gHoleProbe.active && p->id == gHoleProbe.body)
+        for (const auto& m : batch->members) {
+            if (!gHoleProbe.batchSet.count(m.first)) continue;
+            gHoleProbe.released = true; gHoleProbe.releaseMs = World_ArrivalNowMs();
+            if (!m.second.staged && !m.second.arrived) gHoleProbe.pending.push_back({ m.first, gHoleProbe.releaseMs });
+            LOG_INFO("HOLEPROBE", "HOLEPROBE member-release id=%llu frame=%ld key=%s level=%d staged=%d arrived=%d sinceEditMs=%.1f\n",
+                     (unsigned long long)batch->id, gArrivalFrame, HoleProbeKeyStr(m.first).c_str(), m.first.level, m.second.staged ? 1 : 0,
+                     m.second.arrived ? 1 : 0, gHoleProbe.releaseMs - gHoleProbe.armMs);
+        }
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<NodeKey> keys;
     for (const auto& m : batch->members) keys.push_back(m.first);
@@ -2751,10 +2785,36 @@ static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per bod
 static void HoleProbeDump(Scene& world) {
     if (!HoleProbeEnabled() || !gHoleProbe.active) return;
     const long rel = gArrivalFrame - gHoleProbe.startFrame;
-    if (rel > 60) { gHoleProbe.active = false; return; }
     Planetoid* p = Planetoid::find(gHoleProbe.body);
     if (!p) { gHoleProbe.active = false; return; }
-    (void)world;
+    const Vector3 cam = p->toLocal(world.camera.position);
+    for (int target = 0; target < 2; ++target) for (int off = -3; off <= 3; off += 3) {
+        const Vector3 aim = target ? gHoleProbe.gapFloor : gHoleProbe.gapMid;
+        const Vector3 q = Vector3Add(aim, Vector3Scale(Vector3Normalize(Vector3Subtract(aim, cam)), (float)off));
+        std::string s;
+        for (int level = 0; level <= 7; ++level) {
+            const float sz = kVoxelSize * (float)(CHUNK_SIZE << level);
+            const NodeKey k{ level, (int)std::floor(q.x / sz), (int)std::floor(q.y / sz), (int)std::floor(q.z / sz) };
+            auto n = p->nodes.find(k);
+            if (n == p->nodes.end()) continue;
+            const bool drawn = std::find(p->drawList.begin(), p->drawList.end(), n->second.get()) != p->drawList.end();
+            s += ' ' + HoleProbeKeyStr(k) + (drawn ? "[draw=1" : "[draw=0") + (n->second->hasMesh() ? " mesh=1" : " mesh=0") +
+                 (gHoleProbe.batchSet.count(k) ? " batch=in]" : " batch=not]");
+        }
+        LOG_INFO("HOLEPROBE", "HOLEPROBE ray frame=%ld target=%s off=%d%s\n", gArrivalFrame, target ? "floor" : "mid", off, s.empty() ? " no-node" : s.c_str());
+    }
+    bool allIn = gHoleProbe.released;
+    {
+        std::lock_guard<std::mutex> lock(gHoleProbeM);
+        for (const auto& w : gHoleProbe.pending) { auto it = gHoleProbe.phases.find(w.key); if (it == gHoleProbe.phases.end() || it->second[5] < 0.0) allIn = false; }
+    }
+    const double nowMs = World_ArrivalNowMs();
+    if (rel > 60 && (allIn || (gHoleProbe.released ? nowMs - gHoleProbe.releaseMs > 5000.0 : nowMs - gHoleProbe.armMs > 10000.0))) {
+        for (const NodeKey& k : gHoleProbe.batchSet) LOG_INFO("HOLEPROBE", "%s final\n", HoleProbePhasesStr(k).c_str());
+        LOG_INFO("HOLEPROBE", "HOLEPROBE end frame=%ld released=%d allIn=%d\n", gArrivalFrame, gHoleProbe.released ? 1 : 0, allIn ? 1 : 0);
+        gHoleProbe.active = false; return;
+    }
+    if (rel > 60) return;
     size_t batches = 0;
     for (const auto& b : gEditBatches) if (b.body == p->id) ++batches;
     LOG_INFO("HOLEPROBE", "HOLEPROBE frame=%ld rel=%ld frameMs=%.2f hold=%d batches=%zu\n",
@@ -2923,6 +2983,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
                                 EditBatchMember& m = b->members[r.key];
                                 m.staged = true; m.stagedEditRev = r.editRev; // treat as done: no IntegrateResult
                                 staged = true;
+                                HoleProbeUploaded(r.planetoidId, r.key, r.editRev, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count());
                             } // arena full: fall through to IntegrateResult below
                         }
                     }
@@ -3346,6 +3407,10 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         gHoleProbe.armedOnce = true;
         gHoleProbe.active = true; gHoleProbe.body = p.id; gHoleProbe.startFrame = gArrivalFrame; gHoleProbe.armMs = World_ArrivalNowMs(); gHoleProbe.editRev = p.editLog.revision();
         gHoleProbe.lo = lo; gHoleProbe.hi = hi; gHoleProbe.touched = touched;
+        Vector3 mid{}; float floorR = 1e30f;
+        for (size_t i = 0; i < count; ++i) { mid = Vector3Add(mid, edits[i].center); floorR = std::min(floorR, Vector3Length(edits[i].center) - edits[i].radius); }
+        gHoleProbe.gapMid = Vector3Scale(mid, 1.0f / (float)count);
+        gHoleProbe.gapFloor = Vector3Scale(Vector3Normalize(gHoleProbe.gapMid), floorR);
         LOG_INFO("HOLEPROBE", "HOLEPROBE edit frame=%ld body=%llu cause=%d count=%zu touched=%zu editRev=%llu bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) hold=%d\n",
                  gArrivalFrame, (unsigned long long)p.id, (int)cause, count, touched.size(), (unsigned long long)gHoleProbe.editRev, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, BatchHoldEnabled() ? 1 : 0);
     }

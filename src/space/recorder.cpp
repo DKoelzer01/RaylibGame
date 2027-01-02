@@ -614,6 +614,8 @@ void Recorder_Capture() {
     // Called where WantsFrame said yes; counts rendered frames on the HUD pass (every frame reaches it).
     // Only the readback here; the writer thread does the rest (#537). F10 skips the frame when the writer is behind.
     if (!cli) { std::lock_guard<std::mutex> lk(m); if (queue.size() >= 8) { ++dropped; return; } }
+    static const bool holeProbe = getenv("RAYLIBGAME_HOLEPROBE") && std::string(getenv("RAYLIBGAME_HOLEPROBE")) == "1"; // (#6170 diagnostic)
+    if (holeProbe) LOG_INFO("HOLEPROBE", "HOLEPROBE clip recFrame=%d arrivalFrame=%ld\n", captured, World_ArrivalFrame());
     if (videoMode) { // (#5056) async PBO readback, the real clock
         VideoCaptureFrame();
         if (captured >= framesWanted || vid.stopEarly) End(false);
