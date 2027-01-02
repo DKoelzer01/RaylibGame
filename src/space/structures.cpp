@@ -3820,6 +3820,67 @@ TEST(Structures, RiverBesideFootprintAllowed) { // (#6764) a river clear of the 
     EXPECT_FALSE(RiverReachesFootprint(10.0f, 14.0f, 1.0f));
     EXPECT_FALSE(RiverCoversPoint(2.0f, 1.0f));
 }
+// (#6764) A real river spot for SpotOk: dry on its nine grown samples, so only the river grid can refuse it.
+static bool FindSpotOkRiverSpot(const PlanetField& pf, bool crossing, Vector3& out) {
+    const Int3 size{ 40, 40, 40 };
+    const float half = 10.0f; // m: 0.5 * kCellSize * max(40, 40)
+    const float grown = half + kWaterMargin; // 18.0f m
+    auto nineDry = [&](const Vector3& c) {
+        Vector3 t1, t2; TangentAxes(c, t1, t2);
+        auto at = [&](float u, float v) { return Vector3Normalize(Vector3Add(c, Vector3Add(Vector3Scale(t1, u / pf.radius), Vector3Scale(t2, v / pf.radius)))); };
+        for (int iu = -1; iu <= 1; ++iu)
+            for (int iv = -1; iv <= 1; ++iv)
+                if (Wet(pf, at((float)iu * grown, (float)iv * grown))) return false;
+        return true;
+    };
+    const RiverNetwork* net = pf.rivers(); if (!net) return false;
+    bool found = false;
+    net->forEachCentrePoint(20.0f, [&](Vector3 d, float, float) {
+        if (found) return; // first accepted spot wins
+        const RiverNetwork::Hit h = net->nearest(d, 60.0f);
+        if (!h.found) return;
+        if (h.halfWidth > 6.0f) return; // narrowest reaches only: no river here is narrower than ~5.5 m
+        if (!(h.level > pf.elevation(d) - 0.5f)) return;
+        const Vector3 down = Vector3Normalize(Vector3Subtract(h.down, Vector3Scale(d, Vector3DotProduct(h.down, d))));
+        const Vector3 side = Vector3Normalize(Vector3CrossProduct(d, down));
+        auto candidate = [&](float p, float a) {
+            return Vector3Normalize(Vector3Add(d, Vector3Add(Vector3Scale(side, p / pf.radius), Vector3Scale(down, a / pf.radius))));
+        };
+        if (crossing) {
+            for (float p : { 4.0f, 5.0f, 6.0f, -4.0f, -5.0f, -6.0f }) // m across the river, inside the grown footprint
+                for (float a : { -5.0f, 0.0f, 5.0f }) { // m along the river
+                    const Vector3 c = candidate(p, a);
+                    if (!nineDry(c)) continue; // the river must fall between the nine samples
+                    const char* why = nullptr;
+                    if (SpotOk(pf, c, size, &why, 100.0f) == false && why && std::strcmp(why, "water nearby") == 0) { out = c; found = true; return; }
+                }
+        } else {
+            for (float p : { grown + h.halfWidth + 3.0f, -(grown + h.halfWidth + 3.0f) }) { // m: clear of the grown footprint
+                const Vector3 c = candidate(p, 0.0f);
+                if (!nineDry(c)) continue;
+                const RiverNetwork::Hit hc = net->nearest(c, 60.0f);
+                if (hc.found && hc.dist > grown + h.halfWidth && SpotOk(pf, c, size, nullptr, 100.0f) == true) { out = c; found = true; return; }
+            }
+        }
+    });
+    return found;
+}
+TEST(Structures, SpotOkRefusesNarrowRiverBetweenSamples) { // (#6764) a narrow river crossing between the nine samples still refuses
+    bool found = false; Vector3 dir{};
+    for (unsigned int seed : { 42u, 1234u, 7u, 99u }) {
+        PlanetField pf(seed, 60000.0f, false);
+        if (FindSpotOkRiverSpot(pf, true, dir)) { found = true; break; }
+    }
+    ASSERT_TRUE(found) << "no narrow-river crossing spot on seeds 42, 1234, 7, 99";
+}
+TEST(Structures, SpotOkAllowsBesideRiver) { // (#6764) a river beside the grown footprint stays allowed
+    bool found = false; Vector3 dir{};
+    for (unsigned int seed : { 42u, 1234u, 7u, 99u }) {
+        PlanetField pf(seed, 60000.0f, false);
+        if (FindSpotOkRiverSpot(pf, false, dir)) { found = true; break; }
+    }
+    ASSERT_TRUE(found) << "no beside-river spot on seeds 42, 1234, 7, 99";
+}
 TEST(StructurePlans, ForcedBuiltNullByDefault) {
     // (#3244 E15) The gallery hook is off for every normal build: without the gallery nothing forces a prebuilt
     // SpBuilt into BuildSite.
