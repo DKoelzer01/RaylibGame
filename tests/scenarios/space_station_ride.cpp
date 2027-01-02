@@ -32,6 +32,9 @@ struct SState {
     DVec3 inputStart{};
     double inputMaxChange = 0.0, inputFwdMax = 0.0, inputT0 = -1.0;
     bool inputFeetAll = true, inputHeadAll = true;
+    int spawnsAtSeal = -1;
+    DVec3 evaVel0{};
+    double evaT0 = -1.0;
 };
 SState S;
 
@@ -134,6 +137,19 @@ void StationRide(ScenarioDef& s) {
         case 1:
             if (c.frame > S.frame0) gFakeHeld &= ~(1ull << (int)Act::Use);
             if (!Rocket_DockedAtStation() && (player.position - S.st->worldPos).length() < 100.0) {
+                // (#6739) Exit distance: feet within 5 m of the docked plot's beside point (Rocket_Exit's formula).
+                bool besideOk = false;
+                if (S.st->plots) for (const Plot& pl : S.st->plots->plots) {
+                    bool cockpit = false; int xmax = 0;
+                    for (const Part& part : pl.parts) cockpit = cockpit || part.type == PartType::Cockpit;
+                    for (const auto& kv : pl.cells) xmax = std::max(xmax, kv.first.x);
+                    if (!cockpit) continue;
+                    const DVec3 expect = S.st->toWorldD(DVec3(pl.toBody({ (xmax + 3.0f) * kCellSize, 1.0f, 0.5f })));
+                    const double d = (player.position - expect).length();
+                    c.note(TextFormat("station-ride exit beside: %.4f m from the beside point", d));
+                    besideOk = d < 5.0;
+                }
+                if (!besideOk) { c.fail("exit feet not within 5 m of the beside point"); return true; }
                 c.note(TextFormat("station-ride exit: %.4f m from the station centre", (player.position - S.st->worldPos).length()));
                 gFakeHeld &= ~(1ull << (int)Act::Use); gScenarioInput = false;
                 S.phase = 0;
@@ -192,6 +208,7 @@ void StationRide(ScenarioDef& s) {
         }
         S.local0 = local;
         S.t0 = c.T;
+        S.spawnsAtSeal = player.spawns;
         S.sealed = true;
         return true;
     });
@@ -208,6 +225,7 @@ void StationRide(ScenarioDef& s) {
         PressurisedFeetHead(feet, head);
         c.note(TextFormat("station-ride ride: max %.4f m, 1 s %.4f m, 5 s %.4f m, final %.4f m (dx %.4f, dy %.4f, dz %.4f m), pressurised feet %d head %d",
                           S.maxOff, S.off1, S.off5, d, off.x, off.y, off.z, feet ? 1 : 0, head ? 1 : 0));
+        c.check("player.spawns unchanged since seal (no-input)", player.spawns == S.spawnsAtSeal);
         c.lt("station-relative offset over 60 s, no input (m)", S.maxOff, 1.0);
         c.check("pressurised at feet after 60 s", feet);
         c.check("pressurised at head after 60 s", head);
@@ -239,12 +257,32 @@ void StationRide(ScenarioDef& s) {
         if (el < 10.0) S.inputFwdMax = std::max(S.inputFwdMax, change);
         if (el < 40.0) return false;
         c.note(TextFormat("station-ride input: max change %.4f m, pressurised feet %d head %d", S.inputMaxChange, S.inputFeetAll ? 1 : 0, S.inputHeadAll ? 1 : 0));
-        c.gt("station-relative change while Forward held (m)", S.inputFwdMax, 0.3);
+        c.check("player.spawns unchanged since seal (input)", player.spawns == S.spawnsAtSeal);
+        c.gt("station-relative change while Forward held (m)", S.inputFwdMax, 2.0);
         c.lt("station-relative offset change over 40 s with input (m)", S.inputMaxChange, 4.0);
         c.check("pressurised at feet on every input-ride frame", S.inputFeetAll);
         c.check("pressurised at head on every input-ride frame", S.inputHeadAll);
         gFakeHeld = 0;
         gScenarioInput = false;
+        return true;
+    });
+    // EVA fast pass (#6739): 100 m/s relative, crossing the 20/50 m riding limits must not change world velocity or jump frames.
+    s.step("EVA fast pass at 100 m/s", 30.0, [](ScenarioCtx& c) {
+        if (S.evaT0 < 0.0) {
+            const Vector3 feet = (player.position - c.world.renderOrigin).toFloat();
+            const Vector3 dir = Vector3Normalize(Vector3Subtract(feet, S.st->position));
+            player.velocity = Vector3Add(S.st->surfaceVelocity(feet), Vector3Scale(dir, 100.0f));
+            S.evaVel0 = DVec3(player.velocity);
+            player.position += DVec3(dir) * 60.0; // cross the 20/50 m limits in one move
+            c.note(TextFormat("station-ride EVA: 100 m/s relative, moved 60 m, spawns %d", player.spawns));
+            S.evaT0 = c.T;
+            return false;
+        }
+        if (c.T - S.evaT0 < 1.0) return false;
+        const double dv = (DVec3(player.velocity) - S.evaVel0).length();
+        c.note(TextFormat("station-ride EVA: world velocity change %.4f m/s after crossing the limits", dv));
+        c.lt("world velocity change crossing 20/50 m limits (m/s)", dv, 1.0);
+        c.check("player.spawns unchanged in EVA fast pass", player.spawns == S.spawnsAtSeal);
         return true;
     });
 }
