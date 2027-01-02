@@ -812,6 +812,11 @@ Run once at b10b0dd81, three sites, nothing tuned. Afterwards the rule was only 
 - **Time:** 10 rounds each, in turns on one thread, on a shared machine (load 33 to 104). Rounds of one arm spread by far more than 2 % (gorge without: 14.1 to 18.0 s per km); the least rounds read -3.0, -1.4, -0.8 %. So the line is missed as written, and the machine cannot tell 2 % from noise. Gorge has no changed sample and reads +4.0 %.
 - The switch (`Set::hang`, under `Set::tops`) stays off by default.
 
+### The local rule is on under `Set::tops` (board 18640, the Planner, decided after the result)
+- `Set::hang` is now on by default. It acts only with `Set::tops`, which stays **off**, and with it all overhangs.
+- **The one sample is accepted.** Line 2 stays MISSED on record: one sample at the end of a chain longer than 3 steps makes no visible difference, and gorge and chute are identical.
+- **Build time is OPEN, not missed:** the machine could not tell 2 % from noise. It is measured once on a quiet machine, together with the time of all overhang layers, before overhangs are switched on.
+
 ### The gorge's jump at metre 58 and the lip (board 18378 point 3; reading of stored bricks and pictures, no run) [I]
 - **The 2.4 m jump: a border between two courses, not the override and not a block border.** Shale lies under sandstone along the whole stretch, one sequence (56), no province. The boundary falls about 0.11 m per metre downstream (3.72 m over the water at metre 56, 3.06 at 62). The shale's notch goes 4 to 6 m back, the sandstone over it 1 to 2 m. The line compares the same height 1 m apart, so where the boundary passes a sample height the depth changes by 2 to 3 m. Read offline at metre 58, 3.6 m over the water: 3.9 to 1.6 m (2.3; the run logged 2.4). The same step of 2.0 m is in the second run's bricks, just at the line's limit.
 - **The lip's thin steps:** in the first run's picture too, which has no override. [I] The half-metre layers on the dipping boundary: one step every 4.5 m or so, which fits the picture.

@@ -298,6 +298,12 @@ TEST(Rock3dTops, NothingGoesFromAClosedBankOrUnderTheWater) {
     }
 }
 
+TEST(Rock3dTops, HangIsOnUnderTopsAndChangesNothingWithout) {
+    EXPECT_FALSE(Set{}.tops); EXPECT_TRUE(Set{}.hang);
+    MadeRiver m(100190); m.s = Second(m.s); Ramp(m.gr, m.rv, m.s); ASSERT_FALSE(m.s.tops);
+    const Built b = m.build(); ASSERT_FALSE(b.bricks.empty()); m.s.hang = false; EXPECT_EQ(Bytes(b.bricks), Bytes(m.build().bricks));
+}
+
 // Set::hang against the same state without it, sample by sample. changed: samples that differ; wrong: of them not rock without and air with;
 // outside: of them in no floating piece of the state without; pieces, biggest: the floating pieces without and the samples in the largest.
 struct Hung { int64_t changed = 0, wrong = 0, outside = 0, pieces = 0, biggest = 0, left = 0; std::vector<std::array<int64_t, 3>> at; };
