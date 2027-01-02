@@ -517,6 +517,91 @@ void OffReport(Ctx& c, s0world::World& w, const std::vector<Col>& cols, const st
     for (int b = 0; b < 4; ++b) printf("OFFB %s %s radius %s: n=%d high=%d low=%d mean=%+.4f\n", c.tag.c_str(), when, rb[b], nR[b], hiR[b], loR[b], nR[b] ? sumR[b] / nR[b] : 0.0);
 }
 
+// (#6913) the one-swap control and the walk's variants
+void Vary(Ctx& c, s0world::World& w, const std::vector<Col>& cols, const std::vector<Lv>& first) {
+    const char* v = getenv("S0VAR");
+    const std::string var = v ? v : "base";
+    s0sites::gDiag = {};
+    s0sites::gDiag.log = true;
+    s0sites::gDiag.depth = var == "depth" || var == "all";
+    s0sites::gDiag.depthAll = var == "depthall" || var == "all";
+    s0sites::gDiag.seam = var == "seam" || var == "all";
+    s0sites::gDiag.inflow = var == "inflow" || var == "all";
+    // every column's settled level, sea and dry ones too
+    for (int j = kMid - 340; j < kMid + 340; ++j)
+        for (int i = kMid - 340; i < kMid + 340; ++i) {
+            int64_t um, bed;
+            if (w.site()->columnWater(i, j, um, bed) || um > 0) s0sites::gDiag.start[(uint64_t)j << 32 | (uint32_t)i] = bed + um;
+        }
+}
+// off from the start level within 200 m of p at 0 / 12 / 30 / 60 s; then against the 60 s state
+void After(Ctx& c, s0world::World& w, const std::vector<Col>& cols, const std::vector<Lv>& first, const std::vector<char>& cls, P p, const std::string& what) {
+    const int at[] = { 0, 480, 1200, 2400 };
+    std::vector<Lv> lv[4];
+    int t = 0;
+    for (int n = 0; n < 4; ++n) {
+        for (; t < at[n]; ++t) Step(c, w, p);
+        Levels(c, w, cols, lv[n]);
+    }
+    for (int n = 0; n < 4; ++n)
+        for (int ref = 0; ref < 2; ++ref) {
+            const std::vector<Lv>& r = ref ? lv[3] : first;
+            if (ref && n == 3) continue;
+            int tot = 0, off = 0, high = 0, off10 = 0, by[3] = {}, of[3] = {};
+            double worst = 0, sum = 0;
+            for (size_t k = 0; k < cols.size(); ++k) {
+                if (first[k].um <= 100000 || lv[n][k].um < 0 || r[k].um < 0 || !w.site()->loaded(cols[k].i, cols[k].j)) continue;
+                if (std::hypot(cols[k].i - kMid - p.x, cols[k].j - kMid - p.y) > 200) continue;
+                const double d = lv[n][k].level - r[k].level;
+                ++tot, ++of[(int)cls[k]], sum += d;
+                worst = std::max(worst, std::fabs(d));
+                off10 += std::fabs(d) > 0.1;
+                if (std::fabs(d) > 0.05) ++off, high += d > 0, ++by[(int)cls[k]];
+            }
+            printf("ONE %s t=%d vs %s: off=%d high=%d low=%d over0.1=%d worst=%.3f of %d sum=%+.1f m; carried %d/%d new %d/%d returned %d/%d; mass err %lld\n",
+                   what.c_str(), at[n] / 40, ref ? "own60s" : "start", off, high, off - high, off10, worst, tot, sum, by[0], of[0], by[1], of[1], by[2], of[2],
+                   (long long)w.site()->massErrorUm());
+        }
+    fflush(stdout);
+}
+void OneSwap(Ctx& c, const Pick& pk) {
+    const P up = ToP(c, pk.mid.back());
+    const float len = std::hypot(up.x, up.y);
+    const P u{ up.x / len, up.y / len };
+    const std::vector<Col> cols = RiverCols(c, 340);
+    const char* v = getenv("S0VAR");
+    for (const int dir : { 1, -1 }) {
+        s0sites::gDiag = {};
+        auto w = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+        Ready(c, *w, {});
+        std::vector<Lv> first;
+        Levels(c, *w, cols, first);
+        Vary(c, *w, cols, first);
+        std::vector<char> seen(cols.size(), 0), was(cols.size(), 0), cls(cols.size(), 0);
+        for (size_t k = 0; k < cols.size(); ++k) seen[k] = w->site()->loaded(cols[k].i, cols[k].j);
+        float at = 0;
+        auto swap = [&](int d) { // walk until a window is asked for, stand until it is in
+            const int moves = w->site()->moves();
+            for (size_t k = 0; k < cols.size(); ++k) was[k] = w->site()->loaded(cols[k].i, cols[k].j);
+            for (int n = 0; n < 4000 && w->site()->moves() == moves; ++n) {
+                if (!w->site()->building()) at += d * 0.125f;
+                Step(c, *w, { u.x * at, u.y * at });
+            }
+            for (size_t k = 0; k < cols.size(); ++k) {
+                const bool is = w->site()->loaded(cols[k].i, cols[k].j);
+                cls[k] = was[k] ? 0 : seen[k] ? 2 : 1;
+                seen[k] |= is;
+            }
+            printf("ONE swap at %+.1f m, origin (%d, %d)\n", at, w->view().originX, w->view().originY);
+        };
+        const std::string tag = std::string(v ? v : "base") + (dir > 0 ? " up" : " down");
+        swap(dir);
+        After(c, *w, cols, first, cls, { u.x * at, u.y * at }, tag + " new");
+        swap(-dir);
+        After(c, *w, cols, first, cls, { u.x * at, u.y * at }, tag + " back");
+    }
+}
+
 // walk from the centre 200 m up the river, back, 200 m down and back; the change of level of each river column tick by tick
 void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     const P up = ToP(c, pk.mid.back());
@@ -540,6 +625,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     const int ox0 = w.view().originX, oy0 = w.view().originY;
     OffReport(c, w, cols, first, first, u, "start");
     const int walks = getenv("S0WALKS") ? atoi(getenv("S0WALKS")) : 1;
+    if (getenv("S0VAR")) Vary(c, w, cols, first);
     for (int walk = 1; walk <= walks; ++walk) {
     printf("WALKNO %s %d\n", c.tag.c_str(), walk);
     float at = 0.0f;
@@ -619,6 +705,11 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     for (int in = 0; in < 2; ++in)
         for (int sw = 0; sw < 2; ++sw)
             printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
+    if (getenv("S0VAR")) {
+        std::vector<char> cls(cols.size(), 0);
+        After(c, w, cols, first, cls, {}, std::string(getenv("S0VAR")) + " walk-end");
+        return;
+    }
     auto dump = [&](int t, const std::vector<Lv>& at) { // (#6913) where the columns off their start level are
         for (size_t k = 0; k < cols.size(); ++k)
             if (first[k].um > 100000 && at[k].um >= 0 && w.site()->loaded(cols[k].i, cols[k].j) && std::fabs(at[k].level - first[k].level) > 0.05)
@@ -928,6 +1019,7 @@ void Diag(ScenarioCtx& sc) {
         auto w = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
         Ready(c, *w, home);
         Hashes(c, *w, "t=0");
+        if (mode == "one") { w.reset(); OneSwap(c, picks[n]); continue; }
         if (mode == "walk") { Walk(c, *w, picks[n]); continue; }
         if (mode == "save") { SaveLoad(c, w, home); continue; }
         if (mode == "dam") { Dam(c, *w, picks[n], home); continue; }
