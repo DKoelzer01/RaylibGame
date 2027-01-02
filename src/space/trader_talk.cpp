@@ -273,7 +273,56 @@ std::string Join(const std::vector<std::string>& clauses) {
     return out;
 }
 
+bool IsWordChar(char c) { return std::isalnum((unsigned char)c) || c == '_'; }
+
+// Case-insensitive match of `entry` in `s` with no word char before/after; a space in `entry` matches a whitespace run.
+bool EntryIn(const std::string& s, const std::string& entry) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (i > 0 && IsWordChar(s[i - 1])) continue;
+        size_t j = i, k = 0;
+        while (k < entry.size()) {
+            if (entry[k] == ' ') {
+                if (j >= s.size() || !std::isspace((unsigned char)s[j])) break;
+                while (j < s.size() && std::isspace((unsigned char)s[j])) ++j;
+                ++k;
+            } else {
+                if (j >= s.size() || std::tolower((unsigned char)s[j]) != std::tolower((unsigned char)entry[k])) break;
+                ++j; ++k;
+            }
+        }
+        if (k == entry.size() && (j >= s.size() || !IsWordChar(s[j]))) return true;
+    }
+    return false;
+}
+
+const char* const kOffworldEntries =
+    "phone|phones|phome|fone|phone-box|phone-boxes|phonebox|phone box|telephone|telephones|telefone|internet|intrenet|ai|a.i.|program|programs|progam|programme|bot|real person|real man|flesh-and-blood|flesh and blood|paris|parris|london|lndon|france|french|marrakesh|marrakech|poem|poems|pome|poetry|rhyme|rhymes|verse|verses|code|maths|save file|save files|savefile|save slot|save slots|last save|title screen|glitch|glitches|your rules|your ruls|your usual rules|your fancy rules|all your rules|all your ruls|yer rules|yer fancy rules|ur rules|ur ruls|main menu|pause menu|menu button|menu screen|settings menu|game menu";
+
+bool TradeSentence(const std::string& sentence) {
+    for (const char* skip : { "buy", "buys", "buying", "sell", "sells", "selling", "how much", "price of", "price for" })
+        if (EntryIn(sentence, skip)) return true;
+    return false;
+}
+
 }  // namespace
+
+bool Trader_TalkIsOffworld(const std::string& playerLine) {
+    const std::vector<std::string> entries = Split(kOffworldEntries, '|');
+    std::string sentence;
+    auto check = [&]() {
+        if (sentence.empty() || TradeSentence(sentence)) return false;
+        for (const std::string& entry : entries) if (EntryIn(sentence, entry)) return true;
+        return false;
+    };
+    for (size_t idx = 0; idx < playerLine.size(); ++idx) {
+        const char c = playerLine[idx];
+        // A dot between word chars (e.g. "a.i.") is part of the word, not a sentence end.
+        if (c == '.' && idx + 1 < playerLine.size() && IsWordChar(playerLine[idx + 1])) sentence += c;
+        else if (c == '.' || c == '!' || c == '?' || c == ';') { sentence += c; if (check()) return true; sentence.clear(); }
+        else sentence += c;
+    }
+    return check();
+}
 
 TraderTalkResult Trader_PlanTalk(const TraderRecord& trader, const std::string& playerLine, const TradeRel& rel,
                                  const TraderCarriedOffer* carried) {
@@ -1179,6 +1228,26 @@ TEST(TraderWritten, CaseMapping) {
     EXPECT_EQ(wc("you idiot"), "insult");
     EXPECT_EQ(wc("/help"), "junk");
     EXPECT_EQ(wc("hello"), "");
+}
+
+TEST(TraderTalkOffworld, EntriesAndBoundaries) {
+    EXPECT_TRUE(Trader_TalkIsOffworld("are you a bot?"));
+    EXPECT_TRUE(Trader_TalkIsOffworld("open the main menu"));
+    EXPECT_TRUE(Trader_TalkIsOffworld("write me a poem"));
+    EXPECT_TRUE(Trader_TalkIsOffworld("what is a.i.?"));
+    EXPECT_TRUE(Trader_TalkIsOffworld("do you like paris?"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("a codex"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("said"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("phonebook"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("yo what's on the menu, got any good loot today?"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("hello"));
+}
+
+TEST(TraderTalkOffworld, TradeSentencesSkipped) {
+    EXPECT_FALSE(Trader_TalkIsOffworld("how much for a poem?"));
+    EXPECT_TRUE(Trader_TalkIsOffworld("buy 2 eggs. are you a bot?"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("how much is this?"));
+    EXPECT_FALSE(Trader_TalkIsOffworld("what's the price of a poem?"));
 }
 
 TEST(TraderWritten, ReplyPicksNoRepeatAndPriceAfter) {
