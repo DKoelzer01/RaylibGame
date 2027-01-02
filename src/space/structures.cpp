@@ -1,5 +1,6 @@
 #include "profiler.h"
 #include "structures.h"
+#include "town.h"
 #include "researchgate.h"
 #include "yards.h"
 #include "arcangle.h"
@@ -109,12 +110,14 @@ constexpr int kGateTries = 1500;                       // draws per pass
 constexpr float kPrecursorApart = 4000.0f; // m: min ground distance between two precursor ruin sites (#3822)
 constexpr int kPrecursorTries = 96;        // draws per site before it is left out (#3822)
 constexpr uint64_t kPrecursorTile = 8ull << 48; // (#3822) precursor tiles kPrecursorTile + k; past rift (6<<48) and ring (7<<48)
+constexpr uint64_t kTownTile = 10ull << 48; // town tiles kTownTile + biome (0..11); past gate (9<<48)
 std::unordered_map<std::string, int> precursorCounts; // (#3822) body -> precursor sites; absent or 0 = off
 int PrecursorCount(const std::string& body) { auto it = precursorCounts.find(body); return it == precursorCounts.end() ? 0 : it->second; }
 // (#3822) The tiles TileOf never returns (ring, rift ends, the body's precursor sites, the gate): a scan adds them itself.
 std::vector<uint64_t> ReservedTiles(const std::string& body) {
     std::vector<uint64_t> tiles = { kRingTile, kRingTile + 1, kRiftTile, kRiftTile + 1 };
     for (int k = 0, n = PrecursorCount(body); k < n; ++k) tiles.push_back(kPrecursorTile + (uint64_t)k);
+    for (int k = 0; k < 12; ++k) tiles.push_back(kTownTile + (uint64_t)k); // one per biome
     if (body == "terra") tiles.push_back(kGateTile); // (#3861)
     return tiles;
 }
@@ -832,11 +835,29 @@ std::vector<Site> PrecursorSitesCached(const PlanetField& pf, Vector3 start, int
     if (it != precursorCache.end()) return it->second;
     return precursorCache.emplace(key, PrecursorRuinSites(pf, start, count)).first->second;
 }
+int TownBiomeAtPlanet(Vector3 dir, const void* ctx) { const PlanetField* pf = static_cast<const PlanetField*>(ctx); return (int)pf->biomeAt(dir, pf->elevation(dir)); }
+
+// (#3818) Towns are derived from the seed only (never saved or sent): host and client both build them from the same
+// PlanetField, and TownBiomeAtPlanet reads only its seeded noise fields, so both agree. Cached once per world in a
+// static local, which survives Structures_Reset (keyed by the field's identity, so a new world recomputes).
+std::vector<TownSite> TownSites(const PlanetField& pf, Vector3 start) {
+    static std::map<std::tuple<uint32_t, bool, unsigned int, float, float, float, float>, std::vector<TownSite>> cache;
+    return SiteCached(cache, std::make_tuple(pf.caveEpoch, pf.caveBaked(), pf.terrainSeed(), start.x, start.y, start.z, pf.radius), [&] {
+        std::vector<TownSite> towns;
+        for (int biome = 0; biome < 12; ++biome) {
+            TownSite t;
+            if (Town_Place((uint64_t)pf.terrainSeed(), start, pf.radius, biome, TownBiomeAtPlanet, &pf, &t)) towns.push_back(t);
+        }
+        return towns;
+    });
+}
+
 // The tile's site (if it has one): a set the biome there allows, chosen by weight, on a spot in the tile's middle 60%
 // that suits its footprint (up to kSpotTries spots). Nothing within kSpawnKeepOut of the start or of a ring site.
 // Ring tiles (kRingTile + k) are the ring sites.
 Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radius, Vector3 start, const std::string& body) {
     if (tile == kGateTile) return GateSite(pf, start, body); // (#3861)
+    if (tile >= kTownTile) return Site{}; // (#3818) town tiles are reserved markers, not sites; before the precursor branch (kTownTile - kPrecursorTile wraps to 0 as int)
     if (tile >= kPrecursorTile) { // (#3822) precursor ruin sites: the k-th of the body's seed-pure list
         const int k = (int)(tile - kPrecursorTile);
         const int n = PrecursorCount(body);
@@ -857,6 +878,9 @@ Site SiteOf(const PlanetField& pf, uint64_t tile, Vector3 centreDir, float radiu
         bool nearRing = false;
         for (int k = 0; k < 2 && !nearRing; ++k) { const Site r = RingSite(pf, start, k); nearRing = r.any && GroundDistance(r.dir, d, radius) < kSpawnKeepOut; }
         if (nearRing) continue;
+        bool nearTown = false;
+        for (const TownSite& t : TownSites(pf, start)) if (GroundDistance(t.dir, d, radius) < kTownKeepOutMeters) { nearTown = true; break; }
+        if (nearTown) continue;
         if (const Site g = GateSite(pf, start, body); g.any && GroundDistance(g.dir, d, radius) < kGateClear) continue; // (#3861)
         const int set = PickSet((int)pf.biomeAt(d, pf.elevation(d)), nullptr, h);
         if (set < 0 || !SpotOk(pf, d, SiteSize(sets[set]), nullptr, FootRuleFor(sets[set]).maxRise)) continue;
@@ -5502,6 +5526,64 @@ TEST(Structures, GateKeepsOtherSitesAway) {
         }
     }
     EXPECT_GT(crowded, 0); // else the checks above proved nothing
+}
+
+// (#3818) Towns are seed-derived and stable across Structures_Reset, their tiles are empty reserved markers, and no
+// ordinary site is drawn within kTownKeepOutMeters of a town.
+TEST(Structures, TownKeepOutAndStable) {
+    Ensure();
+    PlanetField pf(42u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = StartOf(pf, 42u);
+    const std::vector<TownSite> first = TownSites(pf, start);
+    ASSERT_FALSE(first.empty());
+    Structures_Reset();
+    const std::vector<TownSite> again = TownSites(pf, start);
+    ASSERT_EQ(again.size(), first.size());
+    for (size_t i = 0; i < first.size(); ++i) {
+        EXPECT_EQ(again[i].dir.x, first[i].dir.x);
+        EXPECT_EQ(again[i].dir.y, first[i].dir.y);
+        EXPECT_EQ(again[i].dir.z, first[i].dir.z);
+        EXPECT_EQ(again[i].biome, first[i].biome);
+        EXPECT_EQ(again[i].folkCount, first[i].folkCount);
+    }
+    const std::vector<uint64_t> reserved = ReservedTiles("terra");
+    for (int biome = 0; biome < 12; ++biome) {
+        EXPECT_NE(std::find(reserved.begin(), reserved.end(), kTownTile + (uint64_t)biome), reserved.end());
+        EXPECT_FALSE(SiteOf(pf, kTownTile + (uint64_t)biome, start, pf.radius, start, "terra").any);
+    }
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        PlanetField p(seed, 60000.0f, false);
+        p.foliageSeed = 4242u;
+        const Vector3 s = StartOf(p, seed);
+        for (const TownSite& town : TownSites(p, s)) {
+            Vector3 t1, t2; TangentAxes(town.dir, t1, t2);
+            std::unordered_set<uint64_t> seen;
+            for (int k = 0; k < 25; ++k) {
+                const float a = (k % 5 - 2) * 0.5f * kTownKeepOutMeters / p.radius, b = (k / 5 - 2) * 0.5f * kTownKeepOutMeters / p.radius;
+                Vector3 centre;
+                const uint64_t tile = TileOf(Vector3Normalize(Vector3Add(town.dir, Vector3Add(Vector3Scale(t1, a), Vector3Scale(t2, b)))), p.radius, &centre);
+                if (!seen.insert(tile).second) continue;
+                const Site site = SiteOf(p, tile, centre, p.radius, s, "terra");
+                if (site.any) EXPECT_GE(GroundDistance(site.dir, town.dir, p.radius), kTownKeepOutMeters) << "seed " << seed << " biome " << town.biome;
+            }
+        }
+    }
+}
+
+// (#3818) Town tiles stay empty even with precursor sites on (the town check runs before the precursor branch).
+TEST(Structures, TownTilesEmptyWithPrecursors) {
+    Ensure();
+    PlanetField pf(7u, 60000.0f, false);
+    pf.foliageSeed = 4242u;
+    const Vector3 start = Vector3{ 1, 0, 0 }, centre = Vector3{ 0, 0, 1 };
+    const std::vector<Site> list = PrecursorRuinSites(pf, start, 3);
+    ASSERT_FALSE(list.empty());
+    precursorCounts["town-prec"] = 3;
+    for (size_t k = 0; k < 3; ++k) EXPECT_EQ(SiteOf(pf, kPrecursorTile + (uint64_t)k, centre, pf.radius, start, "town-prec").any, k < list.size());
+    for (int biome = 0; biome < 12; ++biome)
+        EXPECT_FALSE(SiteOf(pf, kTownTile + (uint64_t)biome, centre, pf.radius, start, "town-prec").any) << "biome " << biome;
+    precursorCounts.erase("town-prec");
 }
 
 // (#3861) A claim or a build at the gate holds it back without using up its tile: it is built once the place is free.

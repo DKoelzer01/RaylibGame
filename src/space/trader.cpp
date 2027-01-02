@@ -448,11 +448,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     t = TraderTalk{};  // clear only after begin's own reads: a previous Failed trade reason would be dropped
     t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
     t.playerLine = Trader_SanitizePlayerLine(line);
-    if (!Trader_LlmEnabled()) {
-        Trader_TalkFallback(t);
-        t.state = TraderTalkState::Done;
-        return;
-    }
+    const Trader_Conversation before = conv ? *conv : Trader_Conversation{};
     t.decided = true;
     t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader), conv ? &conv->carried : nullptr);
     if (conv) {
@@ -477,6 +473,13 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
             t.state = TraderTalkState::Done;
             return;
         }
+    }
+    // no written line above: model off keeps today's fallback
+    if (!Trader_LlmEnabled()) {
+        if (conv) *conv = before;  t.decided = false;  t.result = {};
+        Trader_TalkFallback(t);
+        t.state = TraderTalkState::Done;
+        return;
     }
     LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
     request.deadlineSec = deadlineSec;
@@ -1369,6 +1372,79 @@ TEST(TraderTalk, WrittenLinesSkipModel) {
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
 }
 
+TEST(TraderTalk, WrittenLinesModelOff) {
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "0");
+    TraderLineSet set;
+    TraderLines_LoadText("offer_sell|Zorblat seeks plinx\n"
+                         "accept_sell|Frobniq takes them gladly\n"
+                         "no_buy|Wizzle refuses your shears\n"
+                         "insult|Plinx spits at your insult\n"
+                         "junk|Wizzle ignores the gibberish\n", &set);
+    Trader_LinesSetForTests(set);
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    TraderTalk t;
+    auto say = [&](const char* line) {
+        t = TraderTalk{};  // begin only runs from Idle
+        Trader_TalkBegin(t, trader, line, &conv, &copper, &items);
+        EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    };
+    say("I'll take 2 eggs");
+    EXPECT_FALSE(t.reply.usedFallback);
+    EXPECT_NE(t.reply.text.find("Zorblat seeks plinx"), std::string::npos);
+    EXPECT_EQ(copper, 1000);
+    say("yes");
+    EXPECT_TRUE(t.trade.ok);
+    EXPECT_EQ(copper, 700);
+    EXPECT_EQ(items.at("egg"), 3);
+    EXPECT_EQ(trader.Find("egg")->stock, 30);
+    say("selling 1 shears, 100 copper each");
+    EXPECT_NE(t.reply.text.find("Wizzle refuses your shears"), std::string::npos);
+    EXPECT_FALSE(t.trade.ok);
+    say("you idiot");
+    EXPECT_NE(t.reply.text.find("Plinx spits at your insult"), std::string::npos);
+    say("Hello");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_NE(t.reply.text.find("Not today, friend."), std::string::npos);
+    Trader_LinesSetForTests(TraderLineSet{});
+    say("I'll take 2 eggs");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(copper, 700);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+}
+
+TEST(TraderTalk, ModelOffFallbackLeavesNoOffer) {
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "0");
+    TraderLineSet set;
+    TraderLines_LoadText("accept_sell|Frobniq takes them gladly\n", &set);
+    Trader_LinesSetForTests(set);
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    TraderTalk t;
+    auto say = [&](const char* line) {
+        t = TraderTalk{};  // begin only runs from Idle
+        Trader_TalkBegin(t, trader, line, &conv, &copper, &items);
+        EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    };
+    say("I'll take 2 eggs");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.decided);
+    say("yes");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(copper, 1000);
+    EXPECT_EQ(items.at("egg"), 1);
+    Trader_LinesSetForTests(TraderLineSet{});
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+}
+
 TEST(TraderTalk, WrittenLinesAcceptMovesGoods) {
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
@@ -1519,6 +1595,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
 #else
             chdir(s);
 #endif
+            TextSafe_ReloadNow(); // back in the repo dir: the scratch-dir pump failed to load profanity.txt and the 5 s reload throttle would leak to the next test
             UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
             UnsetEnvVar("RAYLIBGAME_LLM_ENGINE_BACKEND");
             UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");

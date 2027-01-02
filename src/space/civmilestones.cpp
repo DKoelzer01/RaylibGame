@@ -1,7 +1,9 @@
 // (#3782) Civ milestones: evaluate room-role and settlers-housed lines the world state can decide.
 #include "civmilestones.h"
 #include "net.h"
+#include "playerrecord.h"
 #include "researchgate.h"
+#include "researchtab.h"
 #include "settlementrooms.h"
 #include "settlerbody.h"
 #include "worldtypes.h"
@@ -45,19 +47,30 @@ void CivMilestones_Update(double nowSeconds) {
     if (nowSeconds < nextAt) return;
     nextAt = nowSeconds + 3.0; // (a room scan floods each structure's bounding box: not twice a second)
 
-    // Collect wanted rows from tiers 1..kLastMilestoneTier; a line already done for the marking team is dropped.
-    const ResearchState& team = ResearchGate_Team();
+    // Civ state is world-global, so every team is evaluated from one scan. Capture the entry selection first:
+    // ResearchTab_Team() can create the solo team, so it must run before teamIds is collected. With no member
+    // teams, evaluate the local team; a non-zero entry selection is always evaluated too.
+    const int entrySelected = ResearchGate_SelectedTeam();
+    const int local = entrySelected ? entrySelected : ResearchTab_Team();
+    std::vector<int> teamIds;
+    for (const TeamRecord& t : Teams_All()) if (!t.members.empty()) teamIds.push_back(t.id);
+    if (teamIds.empty()) teamIds.push_back(local);
+    else if (entrySelected && std::find(teamIds.begin(), teamIds.end(), entrySelected) == teamIds.end()) teamIds.push_back(entrySelected);
+    // Union of wanted rows over all ids' undone lines; a line already done for a team is dropped for that team.
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
     std::vector<int> settlersHousedRows;                     // N
-    for (int tier = 1; tier <= kLastMilestoneTier; ++tier) {
-        const TierMilestone* m = ResearchGate_Milestone(tier);
-        if (!m) continue;
-        for (int l = 0; l < (int)m->lines.size(); ++l) {
-            if (team.milestoneDone.count({ tier, l })) continue;
-            for (const MilestoneOption& o : m->lines[l].options) {
-                // The six other civ kinds are not evaluated here.
-                if (o.kind == "room-role") roomRoleRows.push_back({ o.what, o.count });
-                else if (o.kind == "settlers-housed") settlersHousedRows.push_back(o.count);
+    for (int id : teamIds) {
+        const ResearchState& team = Research_Team(id);
+        for (int tier = 1; tier <= kLastMilestoneTier; ++tier) {
+            const TierMilestone* m = ResearchGate_Milestone(tier);
+            if (!m) continue;
+            for (int l = 0; l < (int)m->lines.size(); ++l) {
+                if (team.milestoneDone.count({ tier, l })) continue;
+                for (const MilestoneOption& o : m->lines[l].options) {
+                    // The six other civ kinds are not evaluated here.
+                    if (o.kind == "room-role") roomRoleRows.push_back({ o.what, o.count });
+                    else if (o.kind == "settlers-housed") settlersHousedRows.push_back(o.count);
+                }
             }
         }
     }
@@ -70,8 +83,9 @@ void CivMilestones_Update(double nowSeconds) {
     bool wantBeds = false;
     for (int n : settlersHousedRows) wantBeds = wantBeds || joined >= n;
 
-    // Count beds across all bodies with plots.
+    // Scan plots once, recording only facts: total beds, and the best (largest) room count per role.
     int beds = 0;
+    int bestRoles[kRoleCount] = {};
     for (Planetoid* body : Planetoid::All()) {
         if (!body) continue;
         if (!body->plots) continue;
@@ -94,19 +108,30 @@ void CivMilestones_Update(double nowSeconds) {
             if (!hasDoor || !canMatter) continue;
             const PlotScan scan = ScanPlot(*plot);
             beds += scan.beds;
-            // Check room-role rows against this plot's rooms.
-            for (const auto& [roleName, count] : roomRoleRows) {
-                const SettlementRole role = RoleOf(roleName);
-                if (role == kRoleNone) continue; // unknown: skip
-                if (scan.roles[role] >= count) ResearchGate_MarkCiv("room-role", roleName, count);
-            }
+            for (int r = 0; r < kRoleCount; ++r) bestRoles[r] = std::max(bestRoles[r], scan.roles[r]);
         }
     }
 
-    // settlers-housed: beds >= N and settler count >= N.
-    for (int n : settlersHousedRows) {
-        if (beds >= n && joined >= n) ResearchGate_MarkCiv("settlers-housed", "", n);
+    // Mark per team, on its own selection. Only the local team's marks toast; other teams mark silently.
+    for (int id : teamIds) {
+        ResearchGate_SelectTeam(id);
+        for (int tier = 1; tier <= kLastMilestoneTier; ++tier) {
+            const TierMilestone* m = ResearchGate_Milestone(tier);
+            if (!m) continue;
+            for (int l = 0; l < (int)m->lines.size(); ++l) {
+                if (Research_Team(id).milestoneDone.count({ tier, l })) continue;
+                for (const MilestoneOption& o : m->lines[l].options) {
+                    if (o.kind == "room-role") {
+                        const SettlementRole role = RoleOf(o.what);
+                        if (role != kRoleNone && bestRoles[role] >= o.count) ResearchGate_MarkCiv("room-role", o.what, o.count, 0, id != local);
+                    } else if (o.kind == "settlers-housed") {
+                        if (beds >= o.count && joined >= o.count) ResearchGate_MarkCiv("settlers-housed", "", o.count, 0, id != local);
+                    }
+                }
+            }
+        }
     }
+    ResearchGate_SelectTeam(entrySelected);
 }
 
 void CivMilestones_Reset() { nextAt = -1.0; Settlement_ResetRooms(); }
@@ -116,6 +141,8 @@ void CivMilestones_Reset() { nextAt = -1.0; Settlement_ResetRooms(); }
 #include "world.h"
 #include "jobsystem.h"
 #include "simclock.h"
+#include "gameui.h"
+#include "menus.h"
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -314,5 +341,81 @@ TEST(CivMilestones, DISABLED_ScanTiming) {
                std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
     }
     CivMilestones_Reset();
+}
+
+TEST(CivMilestones, EveryJoinedTeamEarnsTheCivMilestone) {
+    Teams_Reset(); ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    const int a = Teams_Join("3907-a", "a", 0);
+    const int b = Teams_Join("3907-b", "b", 0);
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    SettlerGoals g;
+    g.bed = { Vector3{1.0f,1.0f,1.0f} };
+    ASSERT_EQ(Settler_Spawn("civ", g), 1);
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(a).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(Research_Team(b).milestoneDone.count({1,0}), 1u);
+    CivMilestones_Update(200.0);
+    EXPECT_EQ(Research_Team(a).milestoneDone.size(), 1u);
+    EXPECT_EQ(Research_Team(b).milestoneDone.size(), 1u);
+    delete body; Settlers().clear(); Teams_Reset(); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, TwoTeamsOnlyLocalToastsAndSelectionStaysZero) {
+    Teams_Reset(); ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    const int localTeam = Teams_Join(PlayerId_Local(), "local", 0);
+    const int otherTeam = Teams_Join("3907-other", "other", 0);
+    ASSERT_NE(localTeam, otherTeam);
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    SettlerGoals g;
+    g.bed = { Vector3{1.0f,1.0f,1.0f} };
+    ASSERT_EQ(Settler_Spawn("civ", g), 1);
+    ResearchGate_SelectTeam(0);
+    settings.showToasts = true;
+    const int toastsBefore = GameUI_TestToastCount();
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(localTeam).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(Research_Team(otherTeam).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(GameUI_TestToastCount(), toastsBefore + 1) << "only the local team's mark toasts";
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 0);
+    delete body; Settlers().clear(); Teams_Reset(); ResearchGate_LoadMilestones();
+}
+
+TEST(CivMilestones, SelectedTeamSevenIsKeptAndMarked) {
+    Teams_Reset(); ASSERT_TRUE(Research_Load());
+    std::string error;
+    ASSERT_TRUE(ResearchGate_LoadMilestonesText("1 | Copper | - | text\n"
+        "    milestone | settlers-housed 1 | house | CIV\n", error)) << error;
+    ResearchGate_SelectTeam(7);
+    Research_Team(7).milestoneDone.clear();
+    auto* body = new Planetoid("civ", DVec3(0.0,0.0,0.0), {0,0,0}, 1.0f, 42u, 100.0f);
+    body->plots = std::make_unique<PlotSet>();
+    Plot* plot = body->plots->createAt(1u, {0.0f,0.0f,0.0f});
+    BuildShell(*plot, 7, 7, 7);
+    AddGateDoor(*plot);
+    plot->place(Part{ PartType::Bed, {1,1,1}, 0, 0 });
+    SettlerGoals g;
+    g.bed = { Vector3{1.0f,1.0f,1.0f} };
+    ASSERT_EQ(Settler_Spawn("civ", g), 1);
+    CivMilestones_Reset();
+    CivMilestones_Update(100.0);
+    EXPECT_EQ(Research_Team(7).milestoneDone.count({1,0}), 1u);
+    EXPECT_EQ(ResearchGate_SelectedTeam(), 7);
+    delete body; Settlers().clear(); ResearchGate_SelectTeam(0); ResearchGate_LoadMilestones();
 }
 #endif

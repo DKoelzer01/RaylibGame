@@ -38,6 +38,7 @@ struct ArmourStatBlock {
     int durability = 0, wear = 0;
     int heat = 0; // (#3668) depth heat rating from the depth_heat affix
     bool gasFilter = false; // (#3668) the gas_filter affix
+    bool vacuum = false; // (#3668) the vacuum_seal affix
     float coldRelief = 0.0f; // (#3668) cold_share affix on this piece: share of the cold's extra hunger removed
     bool broken() const { return valid && wear >= durability; }
 };
@@ -45,7 +46,7 @@ struct ArmourStatBlock {
 // Worn pieces: the class id and the copy's record per slot ("" = empty).
 struct ArmourWorn { std::string id[kArmourSlots], data[kArmourSlots]; };
 
-struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; bool gasFilter = false; float coldShare = 1.0f; }; // heat: the best piece's, no stacking; gasFilter: any piece has it; coldShare: 1 - capped total coldRelief, never below 1 - kColdReliefCap
+struct ArmourTotals { Resistances res; float poise = 0.0f, weight = 0.0f; int heat = 0; bool gasFilter = false; bool vacuum = false; float coldShare = 1.0f; }; // heat: the best piece's, no stacking; gasFilter: any piece has it; vacuum: any piece has it; coldShare: 1 - capped total coldRelief, never below 1 - kColdReliefCap
 
 namespace ArmourTune {
     // (#3687) Resistance caps: materials alone stop at the soft cap; affixes, uniques, perks (and later wards) add past it,

@@ -170,10 +170,11 @@ jobs:
     # is only deployed from the integration branch. It was a second full compile per PR run on the shared runner.
     if: ${{ needs.plan.outputs.skip != 'true' && needs.plan.outputs.tier != 'affected' }}
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    # (#4510 task 592, #5377) The step caps add up to 195 (build 60 + unit tests 9 x 15); the other 10 are for checkout,
+    # (#4510 task 592, #5377) The step caps add up to 330 (build 60 + unit tests 18 x 15); the other 10 are for checkout,
     # env and upload (kb invariant-step-timeout-fits-job). The build cap stays above compile_slot.sh's 45 min slot wait.
-    # (#5377) s0a/s0b split out of rest3, so the job cap rises 175 -> 205 for the two extra 15-min steps.
-    timeout-minutes: 205
+    # (#5377) s0b split into s0b/s0b-roof/s0b-world/s0b-cases, swe1 into swe1-hot/swe1 and swe4 into swe4/swe4-cap/swe4-share,
+    # and rest3/s0a sharded (2 and 3 steps), so the job cap rises to 340 (60 + 15 per part + 10).
+    timeout-minutes: 340
     outputs:
       build: ${{ steps.build.outcome }}
     steps:
@@ -197,8 +198,8 @@ jobs:
       - name: Unit tests (game_tests, Ipbf*)
         # (#4510 task 592) The same suite ran 1:47 (12-15) and 9:37 (12-16) and hit the old 10-min cap on 12-17: runner
         # load, not suite growth. 15 min for the step; `timeout 840` ends the suite first so the log names the slow tests.
-        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: nine parts, each with its own 840 s limit
-        # (tools/ci/unit_tests.sh holds the suite patterns).
+        # (#5377) Hit 840 s on 12-22 and again, in three parts, on 12-23: 18 steps over 15 distinct filters, each with
+        # its own 840 s limit (tools/ci/unit_tests.sh holds the suite patterns); rest3 is sharded in 2 and s0a in 3.
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest1
       - name: Unit tests (game_tests, Fluid* and StructShell)
@@ -206,34 +207,85 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh rest2
-      - name: Unit tests (game_tests, all other non-Swe*, non-S0*)
+      - name: Unit tests (game_tests, all other non-Swe*, non-S0*, shard 0 of 2)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
-        run: bash tools/ci/unit_tests.sh rest3
-      - name: Unit tests (game_tests, S0Sites*)
+        env:
+          GTEST_TOTAL_SHARDS: '2'
+          GTEST_SHARD_INDEX: '0'
+        run: bash tools/ci/unit_tests.sh rest3-0
+      - name: Unit tests (game_tests, all other non-Swe*, non-S0*, shard 1 of 2)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
-        run: bash tools/ci/unit_tests.sh s0a
-      - name: Unit tests (game_tests, all other S0*)
+        env:
+          GTEST_TOTAL_SHARDS: '2'
+          GTEST_SHARD_INDEX: '1'
+        run: bash tools/ci/unit_tests.sh rest3-1
+      - name: Unit tests (game_tests, S0Sites*, shard 0 of 3)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          GTEST_TOTAL_SHARDS: '3'
+          GTEST_SHARD_INDEX: '0'
+        run: bash tools/ci/unit_tests.sh s0a-0
+      - name: Unit tests (game_tests, S0Sites*, shard 1 of 3)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          GTEST_TOTAL_SHARDS: '3'
+          GTEST_SHARD_INDEX: '1'
+        run: bash tools/ci/unit_tests.sh s0a-1
+      - name: Unit tests (game_tests, S0Sites*, shard 2 of 3)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          GTEST_TOTAL_SHARDS: '3'
+          GTEST_SHARD_INDEX: '2'
+        run: bash tools/ci/unit_tests.sh s0a-2
+      - name: Unit tests (game_tests, S0* catch-all)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh s0b
-      - name: Unit tests (game_tests, Swe* part 1 of 4)
+      - name: Unit tests (game_tests, S0* roof)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0b-roof
+      - name: Unit tests (game_tests, S0* world)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0b-world
+      - name: Unit tests (game_tests, S0Cases*)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh s0b-cases
+      - name: Unit tests (game_tests, Swe* part 1 (hot SweHybrid))
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh swe1-hot
+      - name: Unit tests (game_tests, Swe* part 1)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe1
-      - name: Unit tests (game_tests, Swe* part 2 of 4)
+      - name: Unit tests (game_tests, Swe* part 2)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe2
-      - name: Unit tests (game_tests, Swe* part 3 of 4)
+      - name: Unit tests (game_tests, Swe* part 3)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe3
-      - name: Unit tests (game_tests, Swe* part 4 of 4)
+      - name: Unit tests (game_tests, Swe* part 4)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         run: bash tools/ci/unit_tests.sh swe4
+      - name: Unit tests (game_tests, SweCapFallback and SweColumns)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh swe4-cap
+      - name: Unit tests (game_tests, Swe3Share and SweSites)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash tools/ci/unit_tests.sh swe4-share
       - name: Upload the server package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
