@@ -107,7 +107,8 @@ void Run(ScenarioDef& s, bool s0) {
         if (best > 1e29f) { c.fail("no spring within 10 km"); return false; }
         const Vector3 up = Vector3Normalize(S.spring);
         c.note("nearest spring " + std::to_string(best / 1000.0f) + " km from the start (" + BiomeName(c.field->biomeAt(up, c.field->elevation(up))) + ")");
-        player.spawnOn(c.world, *c.body, up);
+        // S.spring is body-fixed; spawnOn takes a world direction.
+        player.spawnOn(c.world, *c.body, c.body->dirToWorld(up));
         player.flyMode = true;
         return true;
     });
