@@ -30,7 +30,7 @@ struct Box {
     Vector3 axisUp{0.0f, 0.0f, 1.0f};
     double halfU = 0.0;   // metres along axisU
     double halfV = 0.0;   // metres along axisV
-    double halfUp = 0.25; // metres along axisUp (half the 0.5 m depth layer)
+    double halfUp = 0.25; // metres along axisUp: half the 0.5 m layer plus the bottom-corner sag
 };
 
 int TilesPerEdge(double radius);

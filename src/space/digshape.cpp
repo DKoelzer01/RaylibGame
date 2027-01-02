@@ -265,7 +265,8 @@ TEST(DigShape, NeighboursLeaveNoGap) {
     }
 }
 
-TEST(DigShape, NeighbourOverlapPrintedAndCornerAtMostThird) {
+ // Planner board #17828: 0.39 across a cube-corner seam; 1/3 holds only same-face.
+TEST(DigShape, NeighbourOverlapPrintedSameFaceThirdSeam039) {
     const double radius = 100.0; // m
     const int n = digshape::TilesPerEdge(radius);
     const uint32_t hn = (uint32_t)(n / 2);
