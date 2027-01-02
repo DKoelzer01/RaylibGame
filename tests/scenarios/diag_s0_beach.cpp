@@ -640,6 +640,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
         int legMoves = w.site()->moves();
         while (std::fabs(to - at) > 0.01f) {
             at += std::clamp(to - at, -0.125f, 0.125f);
+            s0sites::gDiagW.clear();
             Step(c, w, { u.x * at, u.y * at });
             ++tick;
             Levels(c, w, cols, now);
@@ -658,6 +659,20 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
                         printf("JUMP %s IN tick %d at %+.0f m %s: %.3f m at (%d, %d) window (%d, %d), depth %.3f -> %.3f\n", c.tag.c_str(), tick, at,
                                swapped ? "swap" : "no swap", d, cols[k].i - kMid, cols[k].j - kMid, cols[k].i - w.view().originX, cols[k].j - w.view().originY,
                                prev[k].um * 1e-6, now[k].um * 1e-6);
+                }
+            }
+            for (size_t k = 0; k < cols.size(); ++k) {
+                if (was[k] || is[k] || prev[k].um < 0 || now[k].um < 0 || (prev[k].um == 0 && now[k].um == 0)) continue;
+                const double d = std::fabs(now[k].level - prev[k].level);
+                const auto f = s0sites::gDiagW.find((uint64_t)cols[k].j << 32 | (uint32_t)cols[k].i);
+                for (int deep = 0; deep < 2; ++deep) {
+                    if (deep && prev[k].um <= 100000) continue;
+                    oWorst[deep] = std::max(oWorst[deep], d);
+                    if (d <= 0.05) continue;
+                    ++oOver[deep];
+                    if (f == s0sites::gDiagW.end()) ++oNone[deep];
+                    else if (f->second.river && f->second.dl != 0 && std::llabs(f->second.dl) >= std::llabs(f->second.other)) ++oDl[deep];
+                    else ++oOther[deep];
                 }
             }
             was = is;
@@ -708,6 +723,9 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     printf("WALK %s: %d ticks, %d swaps, worst level change in a tick: swap %.3f m (%d swaps over 0.05), other %.3f m (%d ticks over 0.05); mass err worst %lld um, "
            "worstMove %lld um; river cols %zu\n", c.tag.c_str(), tick, w.site()->moves(), worstSwap, overSwap, worstOther, overOther, (long long)worstErr,
            (long long)w.site()->worstMoveErrorUm(), cols.size());
+    for (int deep = 0; deep < 2; ++deep)
+        printf("WALKOUT %s outside-window %s: worst %.3f m, %d column-ticks over 0.05 (drain level-down on river column %d, other write %d, no write %d)\n",
+               c.tag.c_str(), deep ? "depth>0.1" : "all-wet", oWorst[deep], oOver[deep], oDl[deep], oOther[deep], oNone[deep]);
     for (int in = 0; in < 2; ++in)
         for (int sw = 0; sw < 2; ++sw)
             printf("WALKIN %s %s %s: worst %.3f m, %d column-ticks over 0.05\n", c.tag.c_str(), in ? "loaded" : "not loaded", sw ? "swap" : "no swap", w2[in][sw], o2[in][sw]);
