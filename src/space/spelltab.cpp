@@ -162,7 +162,7 @@ bool SendEdit(const std::string& program) {
     }
     PlayerSession& ses = LocalSession();
     const int heldCell = Inventory::kGrid + ses.hotbar.selected;
-    const bool wasHeld = selBook == 0 && ses.inventory.grid()[heldCell].id == selItem && !ses.inventory.grid()[heldCell].hasData();
+    const bool wasHeld = selBook == 0 && ses.inventory.grid()[heldCell].id == selItem && Focus_BookId(ses.inventory.grid()[heldCell].data) == 0;
     float fill = 0.0f;
     const bool winding = SpellHost_Winding(kSpellLocalCaster, SimTick(), fill);
     const SpellEditResult r = SpellHost_ApplyEdit(ses.inventory, selItem, selBook, selSlot, program, Team(), AllTokens(), winding);
