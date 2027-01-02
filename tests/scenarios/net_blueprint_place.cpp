@@ -23,7 +23,7 @@
 #include <vector>
 
 namespace {
-constexpr uint16_t kPort = 27994;
+constexpr uint16_t kPort = 28110;
 // A frame at most every 1/60 s of wall time (net/creative-fly: a client sending inputs faster is a flood the server kicks).
 void RealTime() {
     static double next = 0.0;
