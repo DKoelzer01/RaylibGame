@@ -1446,7 +1446,7 @@ Built Prepare(const Input& in) {
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
     { // (#6782) trickle streaks draw with the sheets (WindowFalls), not in the surface mesh above
-        const auto streaks = fallstrands::TrickleSheets(filled, onRoof, nullptr, &covered);
+        const auto streaks = fallstrands::TrickleSheets(filled, onRoof, nullptr, &covered, in.originX, in.originY);
         out.sheets.insert(out.sheets.end(), streaks.begin(), streaks.end());
     }
     out.merged = MergeFlat(m, filled);

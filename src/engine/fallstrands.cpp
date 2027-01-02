@@ -333,13 +333,16 @@ std::vector<Sheet> Build(const s0snap::Snapshot& s, const std::vector<int64_t>& 
 }
 
 std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm,
-                                 const GroundAt* /*ground*/, const std::vector<uint8_t>* only) {
+                                 const GroundAt* /*ground*/, const std::vector<uint8_t>* only,
+                                 int originX, int originY) {
     if (!TrialOn()) return {};
     const auto lift = [&](int i, int j) {
         const s0snap::Column& c = s.at(i, j);
         return groundUm.empty() ? 0.0f : DrawnLift((float)groundUm[(size_t)j * s.nx + i] * 1e-6f, c.bedM, c.depthM);
     };
-    std::vector<Sheet> out;
+    // (#6782) Group neighbouring lips into one streak per lip instead of one sheet per drop.
+    struct Cand { const s0snap::Drop* d; int across, along; float lipZ; };
+    std::vector<Cand> cands;
     for (const s0snap::Drop& d : s.trickle) {
         if (!Wet(d) || !(d.q < kTrickleLimitQ) || !(s.at(d.li, d.lj).depthM > 0)) continue;
         if (SlopeStep(s, d.i, d.j, d.li, d.lj)) continue;
@@ -350,6 +353,58 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
             if (d.landM - (c.depthM > 0 ? c.surfM : c.bedM) > kDropStepM) { bottom = false; break; }
         }
         if (!bottom) continue;
+        const bool alongY = AlongY(d.face);
+        cands.push_back({ &d, alongY ? (int)d.i : (int)d.j, alongY ? (int)d.j : (int)d.i, d.lipBedM + d.lipDepthM });
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+        return std::tie(a.d->face, a.across, a.along, a.d->i, a.d->j) < std::tie(b.d->face, b.across, b.along, b.d->i, b.d->j);
+    });
+    // Union-find over adjacent lips: neighbours in along/across, within kRunM in lip height and landing height,
+    // so diagonal lips group alike instead of depending on the sort order's chain.
+    std::vector<int> parent(cands.size());
+    for (size_t k = 0; k < parent.size(); ++k) parent[k] = (int)k;
+    auto findRoot = [&](int x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    for (size_t a = 0; a < cands.size(); ++a)
+        for (size_t b = a + 1; b < cands.size(); ++b) {
+            const Cand& ca = cands[a], &cb = cands[b];
+            if (ca.d->face != cb.d->face || std::abs(ca.along - cb.along) > 1 || std::abs(ca.across - cb.across) > 1 ||
+                std::fabs(ca.lipZ - cb.lipZ) > kRunM || std::fabs(ca.d->landM - cb.d->landM) > kRunM) continue;
+            const int ra = findRoot((int)a), rb = findRoot((int)b);
+            if (ra != rb) parent[ra] = rb;
+        }
+    std::vector<std::vector<Cand>> groups; // cands is already in sorted order, so groups emit in that order
+    {
+        std::map<int, size_t> byRoot;
+        for (size_t k = 0; k < cands.size(); ++k) {
+            const int r = findRoot((int)k);
+            auto [it, inserted] = byRoot.emplace(r, groups.size());
+            if (inserted) groups.push_back({});
+            groups[it->second].push_back(cands[k]);
+        }
+    }
+    for (std::vector<Cand>& group : groups) // members in (along, across, i, j) order, runs partition this order
+        std::sort(group.begin(), group.end(), [](const Cand& a, const Cand& b) {
+            return std::tie(a.along, a.across, a.d->i, a.d->j) < std::tie(b.along, b.across, b.d->i, b.d->j);
+        });
+    auto hashOf = [&](const s0snap::Drop& fd, int idx) -> uint32_t { // world columns: origin + local i/j
+        uint32_t h = (uint32_t(originX + fd.i) * 73856093u) ^ (uint32_t(originY + fd.j) * 19349663u) ^ (uint32_t(fd.face) * 83492791u) ^
+                     (uint32_t(idx) * 2971215073u) ^ 0x9E3779B9u;
+        h *= 0x85EBCA6Bu; h ^= h >> 13; h *= 0xC2B2AE35u; h ^= h >> 16;
+        return h;
+    };
+    auto fracOf = [&](const s0snap::Drop& fd, int idx) { return (hashOf(fd, idx) >> 8) * (1.0f / 16777216.0f); };
+    std::vector<Sheet> out;
+    for (const std::vector<Cand>& group : groups) {
+    const int count = group.size() >= 3 ? 2 : 1;
+    for (int idx = 0; idx < count; ++idx) {
+        // Contiguous runs of the sorted members, sizes differing by at most 1; each run anchors on its own first member.
+        const int lo = (int)((size_t)idx * group.size() / (size_t)count);
+        const int hi = (int)((size_t)(idx + 1) * group.size() / (size_t)count);
+        const std::vector<Cand> run(group.begin() + lo, group.begin() + hi);
+        const s0snap::Drop& d = *run.front().d;
         const int sign = Sign(d.face);
         const bool alongY = AlongY(d.face);
         const float faceAt = ((alongY ? d.i : d.j) + (sign > 0 ? 1 : 0)) * s.cellM;
@@ -372,20 +427,61 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
         Sheet sh;
         sh.faces = 1;
         sh.face = d.face;
-        sh.widthM = StreakWidthM(d.q, s.cellM);
-        sh.lips = { LipKey(d.i, d.j, d.face) };
-        sh.lipColumn = { { (int)d.i, (int)d.j } };
+        float meanQ = 0;
+        for (const Cand& m : run) meanQ += m.d->q;
+        meanQ /= (float)run.size();
+        if (run.size() == 1) {
+            sh.widthM = std::clamp(StreakWidthM(d.q, s.cellM) * (0.8f + 0.4f * fracOf(d, idx)), 0.0f, s.cellM);
+        } else {
+            sh.widthM = std::clamp(StreakWidthM(meanQ, s.cellM), 0.0f, s.cellM);
+        }
+        for (const Cand& m : run) { sh.lips.push_back(LipKey(m.d->i, m.d->j, m.d->face)); sh.lipColumn.push_back({ (int)m.d->i, (int)m.d->j }); }
+        float meanDepth = 0, Qtot = 0; // m^3/s: each member's q (m^2/s) over its own widthM (m)
+        for (const Cand& m : run) {
+            meanDepth += m.d->lipDepthM;
+            Qtot += m.d->q * (m.d->widthM > 0 ? m.d->widthM : s.cellM);
+        }
+        meanDepth /= (float)run.size();
+        const float speed = (Qtot / std::max(sh.widthM, 1e-3f)) / std::max(meanDepth, 1e-3f); // m/s along the face: per-metre flow for this streak's own width
         const s0snap::Column& water = s.at(d.i, d.j);
-        sh.depth = { d.lipDepthM, d.lipDepthM };
-        sh.velX = { water.velX, water.velX };
-        sh.velY = { water.velY, water.velY };
-        const float centre = ((alongY ? d.j : d.i) + 0.5f) * s.cellM + d.offsetM;
-        for (int r = 0; r <= kRows; ++r)
+        const float anchorVel = alongY ? water.velX : water.velY;
+        const float velSign = anchorVel == 0 ? 1.0f : (anchorVel > 0 ? 1.0f : -1.0f);
+        sh.depth = { meanDepth, meanDepth };
+        if (alongY) { // S0ColumnFlowOf reads velX for West/East faces, velY otherwise
+            sh.velX = { velSign * speed, velSign * speed };
+            sh.velY = { 0.0f, 0.0f };
+        } else {
+            sh.velX = { 0.0f, 0.0f };
+            sh.velY = { velSign * speed, velSign * speed };
+        }
+        float centre, spanLo, spanHi;
+        if (group.size() == 1) {
+            spanLo = (float)(alongY ? d.j : d.i) * s.cellM;
+            spanHi = spanLo + s.cellM;
+            centre = spanHi - spanLo <= sh.widthM ? (spanLo + spanHi) / 2
+                : spanLo + sh.widthM / 2 + fracOf(d, idx + 1) * std::max(0.0f, (spanHi - spanLo) - sh.widthM);
+        } else {
+            const float loSpan = (float)group.front().along * s.cellM, hiSpan = (float)(group.back().along + 1) * s.cellM;
+            const float subSpan = (hiSpan - loSpan) / (float)count;
+            spanLo = loSpan + idx * subSpan;
+            spanHi = spanLo + subSpan;
+            centre = subSpan <= sh.widthM ? spanLo + subSpan / 2 : spanLo + sh.widthM / 2 + fracOf(d, idx + 1) * std::max(0.0f, subSpan - sh.widthM);
+        }
+        const uint32_t h2 = hashOf(d, idx + 100);
+        for (int r = 0; r <= kRows; ++r) {
+            float shift = 0;
+            if (r > 1) {
+                const float t = (float)(r - 1) / (float)(kRows - 1);
+                shift = 0.15f * s.cellM * t * std::sin(6.2831853f * (t * (1.0f + float(h2 % 2)) + fracOf(d, idx + 100)));
+                const float loShift = spanLo - (centre - sh.widthM / 2), hiShift = spanHi - (centre + sh.widthM / 2);
+                shift = loShift <= hiShift ? std::clamp(shift, loShift, hiShift) : 0.0f;
+            }
             for (int k = 0; k <= 1; ++k) {
-                const float along = centre - sh.widthM / 2 + k * sh.widthM;
+                const float along = centre - sh.widthM / 2 + k * sh.widthM + shift;
                 sh.v.push_back(alongY ? Vertex{ path[r].flow, along, path[r].z } : Vertex{ along, path[r].flow, path[r].z });
                 sh.fallen.push_back(path[r].fallen);
             }
+        }
         for (float out_ : kBandAtM)
             for (int k = 0; k <= 1; ++k) {
                 const Vertex& v = sh.v[(size_t)kRows * 2 + k];
@@ -417,6 +513,7 @@ std::vector<Sheet> TrickleSheets(const s0snap::Snapshot& s, const std::vector<in
             sh.foot.z += sh.v[foot].z / 2;
         }
         out.push_back(std::move(sh));
+    }
     }
     return out;
 }
@@ -822,7 +919,8 @@ TEST(FallStrands, TrickleGivesANarrowStreak) {
     ASSERT_EQ(sheets.size(), 1u);
     const fallstrands::Sheet& sh = sheets[0];
     EXPECT_EQ(sh.faces, 1);
-    EXPECT_EQ(sh.widthM, fallstrands::StreakWidthM(0.01f, 1.0f));
+    EXPECT_GE(sh.widthM, 0.8f * fallstrands::StreakWidthM(0.01f, 1.0f));
+    EXPECT_LE(sh.widthM, 1.2f * fallstrands::StreakWidthM(0.01f, 1.0f));
     EXPECT_LT(sh.widthM, 1.0f);
     EXPECT_EQ(sh.v.size(), (size_t)(fallstrands::kRows + 1) * 2);
     EXPECT_GT(sh.dropM, 5.0f);
@@ -888,6 +986,114 @@ TEST(FallStrands, StreakAndFallAgreeAtTrickleLimit) {
     EXPECT_NEAR(trickle[0].v[0].z, fall[0].v[0].z, 1e-4);
     EXPECT_NEAR(trickle[0].v[2].x, fall[0].v[2].x, 1e-4);
     EXPECT_NEAR(trickle[0].v[2].z, fall[0].v[2].z, 1e-4);
+    fallstrands::gTrialForce = -1;
+}
+
+s0snap::Snapshot TrickleRow(int n, float q) {
+    s0snap::Snapshot s;
+    s.nx = 3; s.ny = n; s.nz = 16; s.cellM = 1;
+    s.col.resize((size_t)s.nx * s.ny);
+    for (int j = 0; j < n; ++j) {
+        SetColumn(s, 0, j, 0.0f, 2.0f);
+        SetColumn(s, 1, j, 0.0f, 2.0f);
+        SetColumn(s, 2, j, 10.0f, 0.5f);
+    }
+    for (int j = 0; j < n; ++j) {
+        s0snap::Drop d;
+        d.i = 2; d.j = (uint16_t)j; d.li = 1; d.lj = (uint16_t)j; d.face = s0snap::kWest;
+        d.lipBedM = 10.0f; d.lipDepthM = 0.5f; d.q = q; d.lipSpeed = 0.5f;
+        d.landM = 2.0f; d.widthM = 1.0f; d.offsetM = 0.0f;
+        s.trickle.push_back(d);
+    }
+    return s;
+}
+
+TEST(FallStrands, GroupedTrickleMakesFewerStreaks) {
+    fallstrands::gTrialForce = 1;
+    const auto sheets = fallstrands::TrickleSheets(TrickleRow(4, 0.01f), {});
+    EXPECT_GE(sheets.size(), 1u);
+    EXPECT_LE(sheets.size(), 2u);
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, GroupedTrickleStableUnderReorderedInput) {
+    fallstrands::gTrialForce = 1;
+    s0snap::Snapshot s = TrickleRow(4, 0.01f);
+    const auto forward = fallstrands::TrickleSheets(s, {});
+    std::reverse(s.trickle.begin(), s.trickle.end());
+    const auto reversed = fallstrands::TrickleSheets(s, {});
+    ASSERT_EQ(forward.size(), reversed.size());
+    std::vector<float> fy, ry;
+    for (const auto& sh : forward) fy.push_back(sh.v[1].y);
+    for (const auto& sh : reversed) ry.push_back(sh.v[1].y);
+    std::sort(fy.begin(), fy.end()); std::sort(ry.begin(), ry.end());
+    for (size_t k = 0; k < forward.size(); ++k) {
+        EXPECT_FLOAT_EQ(forward[k].widthM, reversed[k].widthM);
+        EXPECT_FLOAT_EQ(fy[k], ry[k]);
+    }
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, DifferentLipsStayApart) {
+    fallstrands::gTrialForce = 1;
+    // two groups of 2 split by a dry j gap
+    s0snap::Snapshot s = TrickleRow(5, 0.01f);
+    s.trickle.erase(s.trickle.begin() + 2);
+    EXPECT_EQ(fallstrands::TrickleSheets(s, {}).size(), 2u);
+    // lip heights differing by > kRunM also give 2 sheets
+    s0snap::Snapshot s2 = TrickleRow(2, 0.01f);
+    s2.trickle[1].lipBedM = 13.0f; // lipZ 13.5 vs 10.5: diff 3 > kRunM
+    EXPECT_EQ(fallstrands::TrickleSheets(s2, {}).size(), 2u);
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, GroupedTrickleWidthUsesMeanQ) {
+    fallstrands::gTrialForce = 1;
+    s0snap::Snapshot s = TrickleRow(2, 0.01f);
+    s.trickle[1].q = 0.04f;
+    const auto sheets = fallstrands::TrickleSheets(s, {});
+    ASSERT_EQ(sheets.size(), 1u);
+    EXPECT_GT(sheets[0].widthM, fallstrands::StreakWidthM(0.01f, 1.0f));
+    EXPECT_LE(sheets[0].widthM, fallstrands::StreakWidthM(0.04f, 1.0f));
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, SingleTrickleIsHashed) {
+    fallstrands::gTrialForce = 1;
+    auto lone = [](int keepJ) {
+        s0snap::Snapshot s = TrickleRow(2, 0.01f);
+        s.trickle.erase(s.trickle.begin() + (keepJ == 0 ? 1 : 0));
+        return fallstrands::TrickleSheets(s, {});
+    };
+    const auto a = lone(0), b = lone(1);
+    ASSERT_EQ(a.size(), 1u);
+    ASSERT_EQ(b.size(), 1u);
+    const float baseW = fallstrands::StreakWidthM(0.01f, 1.0f);
+    for (int t = 0; t < 2; ++t) {
+        const auto& sheets = t == 0 ? a : b;
+        EXPECT_GE(sheets[0].widthM, 0.8f * baseW);
+        EXPECT_LE(sheets[0].widthM, 1.2f * baseW);
+        const float centre = (sheets[0].v[0].y + sheets[0].v[1].y) / 2;
+        EXPECT_GE(centre - sheets[0].widthM / 2, (float)t - 1e-5f);
+        EXPECT_LE(centre + sheets[0].widthM / 2, (float)t + 1.0f + 1e-5f);
+    }
+    const float relA = (a[0].v[0].y + a[0].v[1].y) / 2 - 0.0f, relB = (b[0].v[0].y + b[0].v[1].y) / 2 - 1.0f;
+    EXPECT_TRUE(a[0].widthM != b[0].widthM || relA != relB);
+    fallstrands::gTrialForce = -1;
+}
+
+TEST(FallStrands, WiggleStaysOnTheLip) {
+    fallstrands::gTrialForce = 1;
+    for (int keepJ = 0; keepJ < 8; ++keepJ) {
+        s0snap::Snapshot s = TrickleRow(8, 0.04f);
+        s.trickle.erase(std::remove_if(s.trickle.begin(), s.trickle.end(), [keepJ](const s0snap::Drop& d) { return d.j != (uint16_t)keepJ; }), s.trickle.end());
+        const auto sheets = fallstrands::TrickleSheets(s, {});
+        ASSERT_EQ(sheets.size(), 1u);
+        for (const fallstrands::Vertex& v : sheets[0].v) {
+            EXPECT_GE(v.y, (float)keepJ - 1e-5f);
+            EXPECT_LE(v.y, (float)keepJ + 1.0f + 1e-5f);
+        }
+    }
     fallstrands::gTrialForce = -1;
 }
 #endif
