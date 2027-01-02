@@ -351,6 +351,7 @@ jobs:
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          ln -sfn "$GITHUB_WORKSPACE/tests" "$RUN/tests"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log" "$RUN/scenarios-extra.log"
@@ -577,6 +578,7 @@ jobs:
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          ln -sfn "$GITHUB_WORKSPACE/tests" "$RUN/tests"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
@@ -1008,6 +1010,7 @@ jobs:
         run: |
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          ln -sfn "$GITHUB_WORKSPACE/tests" "$RUN/tests"
           rm -rf "$RUN/scenarios"
           mkdir -p "$RUN"
       - name: Warm the erosion bake (one planet scenario before the S0 tests, #5455)
@@ -1098,6 +1101,7 @@ jobs:
           # The game reads resources/ and assets/ from the working directory; saves/ (the erosion bake cache) persists here.
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          ln -sfn "$GITHUB_WORKSPACE/tests" "$RUN/tests"
           rm -rf "$RUN/scenarios" "$RUN/join-logs"
           # (#1768) the nightly-only steps' logs from an earlier run in this slot must not show up in this run's failure list
           rm -f "$RUN"/scenarios-[1-8].log "$RUN/scenarios-affected.log" "$RUN/scenarios-worldgen.log" "$RUN/scenarios-pose.log" "$RUN/scenarios-tier0.log" "$RUN/parity.log" "$RUN/parity-pressure.log" "$RUN/half.log" "$RUN/scenarios-gpufluid.log" "$RUN/scenarios-gpudraw.log"
@@ -1268,6 +1272,7 @@ jobs:
         run: |
           ln -sfn "$GITHUB_WORKSPACE/resources" "$RUN/resources"
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
+          ln -sfn "$GITHUB_WORKSPACE/tests" "$RUN/tests"
       - name: tools/regression.sh --only headless --shard
         if: ${{ env.LATE != '1' }}
         timeout-minutes: 130
