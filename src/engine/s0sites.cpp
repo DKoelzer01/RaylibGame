@@ -2167,7 +2167,7 @@ void Site::swapIn(Built b) {
         for (const Built::Src& q : srcs) was += q.rate;
         for (const Built::Src& q : b.srcs) now += q.rate;
         printf("DIAG inflow old %zu sources %.4f m3/s, new %zu sources %.4f m3/s, window moved (%d, %d)\n", srcs.size(), was * 1e-9, b.srcs.size(), now * 1e-9, dx, dy);
-        if (gDiag.inflow && now > 0)
+        if (gDiag.inflow && now > 0 && was > 0) // (a window without sources must not zero the next one)
             for (Built::Src& q : b.srcs) q.rate = (int64_t)((__int128)q.rate * was / now);
     }
     for (const Built::Src& q : b.srcs) {
