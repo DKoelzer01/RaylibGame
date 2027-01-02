@@ -35,6 +35,8 @@ struct DeckRequest {
 };
 
 constexpr int kDeckRetryTicks = 12;   // after an interrupt or a pool too small: 0.2 s
+constexpr long long kDeckMaxWaitTicks = 3600;   // 60 s at 60 Hz: no real recharge (data-driven foci.txt, affixes only shorten it) can run this long, so a stored deadline further ahead belongs to an earlier process
+constexpr bool Deck_DeadlineStale(long long tick, long long readyTick) { return readyTick - tick > kDeckMaxWaitTicks; }   // (#3695) a deadline further ahead than any real recharge: treat the copy as ready
 
 constexpr long long Deck_Ticks(int ms) { return (long long)ms * 60 / 1000; }   // floored
 

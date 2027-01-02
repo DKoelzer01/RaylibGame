@@ -36,9 +36,9 @@ SpellCastAnswer SpellCastCore::Request(long long tick, const SpellCastRequest& r
     q.planOk = r.plan != nullptr && !r.plan->steps.empty();
     q.book = v.book; q.item = v.item; q.slot = r.slot;
     q.staggersNow = v.staggers;
-    // (#3695) DeckRequest has no readyTick field, so the held copy's stored deadline is applied to the
-    // deck before Deck_Begin checks it; Deck_Finish still computes the next deadline.
-    if (known) e.deck.readyTick = v.readyTick;
+    // (#3695) the held copy's stored deadline goes into the request, so Deck_Begin checks it
+    // (a stale one from an earlier process is ignored there); Deck_Finish still computes the next deadline.
+    if (known) q.readyTick = v.readyTick;
     // The deck's position decides which step winds up: a changed slot, item or book starts at 0 (Deck_Begin does that), so look
     // at the step it will use.
     const bool sameSlot = r.slot == e.deck.slot && v.item == e.deck.item && v.book == e.deck.book;
@@ -179,6 +179,16 @@ TEST(SpellCastCore, SecondFocusReadyWhileFirstRecharges) {   // (#3695) A casts,
     EXPECT_EQ(core.Request(ready - 1, rig.Req()).reason, DeckReason::Busy) << "A still waits";
     rig.view.readyTick = 0;       // B: a different copy, no deadline
     EXPECT_EQ(core.Request(ready - 1, rig.Req()).reason, DeckReason::None) << "B casts at once";
+}
+
+TEST(SpellCastCore, StaleDeadlineIsReady) {   // (#3695) a stored deadline far ahead of this process's tick casts at once; within a real wait it waits
+    Rig rig; FakeWorld w;
+    SpellCastCore core(42, [&](uint64_t, SpellCasterView& v) { v = rig.view; return true; });
+    rig.view.readyTick = 100 + kDeckMaxWaitTicks + 1;
+    EXPECT_EQ(core.Request(100, rig.Req()).reason, DeckReason::None);
+    SpellCastCore other(42, [&](uint64_t, SpellCasterView& v) { v = rig.view; return true; });
+    rig.view.readyTick = 200;
+    EXPECT_EQ(other.Request(100, rig.Req()).reason, DeckReason::Busy);
 }
 
 TEST(SpellCastCore, StaggerInterruptsAndSpendsNothing) {

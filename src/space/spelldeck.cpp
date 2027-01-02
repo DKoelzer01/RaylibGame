@@ -5,7 +5,7 @@ DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r) {
     if (!r.alive) return DeckReason::Dead;
     if (!r.holdsFocus) return DeckReason::NoFocus;
     if (!r.slotFilled) return DeckReason::EmptySlot;
-    if (d.winding || r.tick < r.readyTick) return DeckReason::Busy;
+    if (d.winding || (r.tick < r.readyTick && !Deck_DeadlineStale(r.tick, r.readyTick))) return DeckReason::Busy;
     if (!r.planOk) return DeckReason::Invalid;
 
     if (r.slot != d.slot || r.item != d.item || r.book != d.book) d.pos = 0;
@@ -121,6 +121,15 @@ TEST(SpellDeck, SecondCopyReadyWhileFirstWaits) {   // (#3695) one deck, two cop
     DeckRequest b = Req(); b.tick = 150; b.readyTick = 0; b.item = "staff";
     EXPECT_EQ(Deck_Begin(d, b), DeckReason::None) << "copy B is ready at once";
     EXPECT_EQ(d.pos, 0) << "a different item still starts at step 0";
+}
+
+TEST(SpellDeck, StaleDeadlineIsReady) {   // (#3695) a deadline from an earlier process: ready at once, a real wait still waits
+    FocusDeck d;
+    DeckRequest r = Req(); r.tick = 100; r.readyTick = 100 + kDeckMaxWaitTicks + 1;
+    EXPECT_EQ(Deck_Begin(d, r), DeckReason::None);
+    FocusDeck e;
+    DeckRequest s = Req(); s.tick = 100; s.readyTick = 100 + kDeckMaxWaitTicks;
+    EXPECT_EQ(Deck_Begin(e, s), DeckReason::Busy);
 }
 
 TEST(SpellDeck, NoManaDoesNotAdvance) {
