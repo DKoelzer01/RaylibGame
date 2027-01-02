@@ -5041,38 +5041,48 @@ TEST(S0Sites, ARiverExitColumnTakesNothingBack) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
-// (#6913) A stored river column outside the window standing 0.4 m over the neighbouring basin must come down at most
-// 7500 um (0.3 m/s) in one tick, so a 0.35 m drop takes at least 1 s, and still come down fully over several ticks.
+// (#6913) A stored river column outside the window, raised by a flood, comes back down at most 7500 um (0.3 m/s) in one
+// tick when the window's water is taken away, so a 0.35 m drop takes at least 1 s, and it still comes down fully.
 TEST(S0Sites, AStoredRiverColumnOutsideDoesNotJumpInOneTick) {
     Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
-        if (j >= 90 && j < 92 && i == 128) return Ground(4000000, 500000);
-        if (j >= 90 && j < 92 && i == 129) {
-            Column c = Ground(4000000, 500000);
-            c.flow = Flow::North;
-            return c;
-        }
-        return i < 128 ? Ground(4000000) : Ground(9000000);
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 128) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
     }));
     s.update(100, 100);
-    ASSERT_EQ(s.originX(), 64);
-    for (int j = 90; j < 92; ++j) ASSERT_EQ(s.pourUm(129, j, 400000), 400000) << j;
-    int64_t prev[2];
-    for (int j = 90; j < 92; ++j) { ASSERT_EQ(s.waterUm(129, j), 900000) << j; prev[j - 90] = 900000; }
-    int64_t worst = 0;
-    int first350 = -1;
-    for (int t = 0; t < 2000; ++t) {
-        s.tick();
-        for (int j = 90; j < 92; ++j) {
-            const int64_t now = s.waterUm(129, j);
-            ASSERT_GE(now, 0) << j;
-            worst = std::max(worst, std::abs(now - prev[j - 90]));
-            if (first350 < 0 && now <= 550000) first350 = t + 1;
-            prev[j - 90] = now;
+    for (int t = 0; t < 2000; ++t) s.tick();
+    ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+    for (int t = 0; t < 4000; ++t) s.tick();
+    int64_t start[4][20], prev[4][20];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 20; ++j) {
+            start[i][j] = prev[i][j] = s.waterUm(128 + i, 90 + j);
+            ASSERT_GE(start[i][j], 600000) << 128 + i << " " << 90 + j; // stored, over the river's own
         }
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 10000000);
+    int64_t worst = 0, most = 0;
+    int soonest = INT32_MAX; // ticks until some column had come down 0.35 m
+    for (int t = 0; t < 4000; ++t) {
+        s.tick();
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 20; ++j) {
+                const int64_t now = s.waterUm(128 + i, 90 + j);
+                ASSERT_GE(now, 0) << 128 + i << " " << 90 + j;
+                worst = std::max(worst, prev[i][j] - now);
+                most = std::max(most, start[i][j] - now);
+                if (start[i][j] - now >= 350000) soonest = std::min(soonest, t + 1);
+                prev[i][j] = now;
+            }
     }
+    std::printf("s0sites 6913: start %lld, worst drop %lld, most %lld, soonest %d, end %lld\n", (long long)start[0][10], (long long)worst, (long long)most, soonest, (long long)prev[0][10]);
     EXPECT_LE(worst, 7500) << "no stored river column drops more than 7500 um in one tick";
-    EXPECT_GE(first350, 40) << "a 0.35 m drop takes at least 1 s (40 ticks)";
-    for (int j = 90; j < 92; ++j) EXPECT_LE(s.waterUm(129, j), 530000) << j;
+    EXPECT_GE(most, 350000) << "some column comes down 0.35 m";
+    EXPECT_GE(soonest, 40) << "a 0.35 m drop takes at least 1 s (40 ticks)";
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 20; ++j) EXPECT_LE(prev[i][j], 530000) << 128 + i << " " << 90 + j;
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
