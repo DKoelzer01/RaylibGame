@@ -568,7 +568,7 @@ std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDe
     const float elev = field.elevation(d, 0.0f);
     auto solidAt = [&](float alt) {
         const Vector3 p = Vector3Scale(d, R + alt);
-        const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
+        const float base = field.densityOnMesh(p, R + alt, true);
         return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
     };
     // The bed is where the density (the ground the mesh is made of: noise, rock features and edits on top of
@@ -716,12 +716,41 @@ TEST(S0Terrain, ScanColumnGivesTheUnsnappedGround) {
         snapMoves += swe::SnapBedUm(um, 1000000) != um;
         const float top = floorM + (float)((double)um * 1e-6);
         auto solidAt = [&](float alt) {
-            return f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+            return f.densityOnMesh(Vector3Scale(d, f.radius + alt), f.radius + alt, true) >= ISO_LEVEL;
         };
         EXPECT_TRUE(solidAt(top - 0.02f)) << n;
         EXPECT_FALSE(solidAt(top + 0.02f)) << n;
     }
     EXPECT_GT(snapMoves, 0) << "no column where snapping would move the height";
+}
+
+TEST(S0Terrain, ScanColumnMatchesTheMeshGround) {
+    PlanetField f(9u, 16000.0f, false);
+    auto crossing = [](const auto& pred, float floorM, float elev) {
+        float lo = std::max(floorM, elev - 8.0f);
+        while (lo > floorM && !pred(lo)) lo = std::max(floorM, lo - 2.0f);
+        float hi = lo;
+        while (hi < floorM + 32.0f && pred(hi)) { lo = hi; hi += 0.25f; }
+        for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (pred(m) ? lo : hi) = m; }
+        return lo;
+    };
+    int checked = 0;
+    for (int n = 0; n < 4096 && checked < 3; ++n) {
+        const Vector3 d = s0terrain::DirAt(25.0f * (float)(n % 64) - 800.0f, 25.0f * (float)(n / 64) - 800.0f, f.radius);
+        const float elev = f.elevation(d, 0.0f), floorM = std::floor(elev) - 12.0f;
+        const float meshTop = crossing([&](float alt) {
+            return f.densityOnMesh(Vector3Scale(d, f.radius + alt), f.radius + alt, true) >= ISO_LEVEL;
+        }, floorM, elev);
+        const float rawTop = crossing([&](float alt) {
+            return f.densityInColumn(Vector3Scale(d, f.radius + alt), f.radius + alt, elev, 0.0f, nullptr) >= ISO_LEVEL;
+        }, floorM, elev);
+        if (std::abs(meshTop - rawTop) <= 0.1f) continue;
+        const auto solid = s0terrain::ScanColumn(f, nullptr, d, floorM, 32);
+        ASSERT_FALSE(solid.empty()) << n;
+        EXPECT_NEAR(floorM + (float)((double)solid[0].z1Um * 1e-6), meshTop, 0.05f) << n;
+        ++checked;
+    }
+    EXPECT_GT(checked, 0) << "no column where the mesh and raw crossings differ by over 0.1 m";
 }
 
 TEST(S0Terrain, ThinSlabStraddlingALayerBoundaryCountsAsRoof) {
