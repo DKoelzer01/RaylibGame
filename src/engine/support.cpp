@@ -55,11 +55,20 @@ bool Support_LoadTable(const char* path) {
 
 const std::vector<int>& Support_Sideways() { return gSideways; }
 
-// The sideways budget of one piece: sidewaysOf(m) pieces for material m, clamped into the table.
 std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY) {
-    auto sidewaysOf = [](int m) {
+    return Support_FindUnsupported(pieces, groundY, {});
+}
+
+// The sideways budget of one piece: sidewaysOf(m) pieces for material m, clamped into the table.
+// A Roof role (6) spans 10 whatever its material; a Trim role (2) is terminal (see flood below).
+std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY, const std::vector<int>& roles) {
+    auto roleOf = [&](int pieceIdx) {
+        return pieceIdx < (int)roles.size() ? roles[pieceIdx] : -1;
+    };
+    auto sidewaysOfPiece = [&](int pieceIdx) {
+        if (roleOf(pieceIdx) == 6) return 10; // GUESS: roof spans like planks
         if (Support_Sideways().empty()) return 0;
-        return Support_Sideways()[std::clamp(m, 0, (int)Support_Sideways().size() - 1)];
+        return Support_Sideways()[std::clamp((int)pieces[pieceIdx].material, 0, (int)Support_Sideways().size() - 1)];
     };
     // Every cell once, owned by the first piece that claims it. `owner` maps a cell to its
     // cell index; `cellPiece` maps that index back to the owning piece (they differ for
@@ -84,10 +93,11 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
     std::vector<int> qi;
     for (int j = 0; j < (int)cells.size(); ++j) {
         if (cells[j].y > groundY) continue;
+        if (roleOf(cellPiece[j]) == 6) continue; // a Roof needs a wall/post below it, not the ground line
         supported[j] = 1;
         fromBelow[j] = 1;
-        budget[j] = sidewaysOf(pieces[cellPiece[j]].material);
-        qi.push_back(j);
+        budget[j] = roleOf(cellPiece[j]) == 2 ? 0 : sidewaysOfPiece(cellPiece[j]); // Trim holds nothing
+        if (roleOf(cellPiece[j]) != 2) qi.push_back(j); // Trim is terminal: never flood from it
     }
     static const int kDirs[5][3] = { {0,1,0}, {1,0,0}, {-1,0,0}, {0,0,1}, {0,0,-1} };
     for (size_t head = 0; head < qi.size(); ++head) {
@@ -101,14 +111,15 @@ std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int gr
             // from the target's own value, capped by what the neighbour has left unless the
             // neighbour is held from below (a wall, a post). So a material with 0 never hangs, and
             // a from-below neighbour is never worse than a side-held one (order independent).
-            const int own = sidewaysOf(pieces[cellPiece[k]].material);
-            const int next = d == 0 ? own : (fromBelow[j] ? own : std::min(own, budget[j])) - 1;
-            if (next < 0) continue; // the run has spent its sideways budget
+            const bool isTrim = roleOf(cellPiece[k]) == 2;
+            const int own = sidewaysOfPiece(cellPiece[k]);
+            const int next = isTrim ? 0 : (d == 0 ? own : (fromBelow[j] ? own : std::min(own, budget[j])) - 1);
+            if (!isTrim && next < 0) continue; // the run has spent its sideways budget
             if (supported[k] && (budget[k] > next || (budget[k] == next && (d != 0 || fromBelow[k])))) continue;
             supported[k] = 1;
             budget[k] = next;
             fromBelow[k] = d == 0 ? 1 : 0;
-            qi.push_back(k);
+            if (!isTrim) qi.push_back(k); // Trim is terminal: mark it, never flood onward
         }
     }
     // A multi-cell piece is supported when any of its cells is.

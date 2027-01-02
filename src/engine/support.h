@@ -19,6 +19,7 @@ const std::vector<int>& Support_Sideways();
 // does not hold. A cell keeps the largest budget any path brings it. A multi-cell piece is supported
 // when any of its cells is. Fixed neighbour order: up, +x, -x, +z, -z.
 std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY);
+std::vector<int> Support_FindUnsupported(const std::vector<Part>& pieces, int groundY, const std::vector<int>& roles);
 
 // (#3728) Posts for the shell: the Cube pieces of `postMaterial` to add, straight columns from groundY up to
 // under an unsupported piece, through free cells only. Greedy, lowest piece index first. A piece with no clear
