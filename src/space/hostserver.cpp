@@ -1979,7 +1979,6 @@ namespace {
             }
         }
     }
-    void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
     // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
     // since the last tick scan. The SyncDone site sends these to that connection only.
     std::vector<MsgLeyGrid> LeyGrid_SnapshotMessages() {
@@ -4781,6 +4780,8 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
     }
     return foci;
 }
+
+void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
 
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
