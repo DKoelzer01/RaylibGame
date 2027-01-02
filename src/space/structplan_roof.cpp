@@ -341,17 +341,30 @@ struct RoofPiece { std::string kind; SpRect r; int dy = 0; }; // dy: cells above
 } // namespace
 
  // (#3727) Wall dormer: replace the two lowest near-slope rows in a seeded 2-bu bay with a front wall (one glass
- // window), cheeks and a mini-gable. Only for regular gables with overhang, span >= 4 bu and length >= 4 bu.
-void Dormer(SpBuilt& out, Seen& seen, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, uint8_t glassM, const BuildingStyle& st, unsigned seed, int u) {
+ // window), cheeks and a mini-gable. Only for regular gables with overhang, span 4 bu (a wider one would leave the attic
+ // open behind the mini-gable) and length >= 4 bu, and only where the bay faces no other part of the building.
+void Dormer(SpBuilt& out, Seen& seen, const SpMass& m, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, uint8_t glassM, const BuildingStyle& st, unsigned seed, int u) {
     if (st.overhang < 1.f) {
         return;
     }
     const RoofAxes R(V, u);
     const int nBu = R.aLen / u;
-    if (R.s < 4 || nBu < 4) {
+    if (R.s != 4 || nBu < 4) {
         return;
     }
     const int aStart = R.a0 + u * (1 + (int)(seed % (unsigned)(nBu - 3)));
+    // The two bu columns just outside the bay, in plan: a volume there would stand in front of the window.
+    const int outBu = R.c0 / u - 1;
+    const SpRect front = R.alongX ? SpRect{ aStart / u, outBu, 2, 1 } : SpRect{ outBu, aStart / u, 1, 2 };
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        const SpRect& o = m.volumes[v];
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") {
+            continue; // no roof of their own
+        }
+        if (front.x < o.x + o.w && o.x < front.x + front.w && front.y < o.y + o.h && o.y < front.y + front.h) {
+            return;
+        }
+    }
     // Drop the main-slope parts whose footprint touches the dormer zone (bay x [aStart, aStart+2u), c [c0, c0+2u), y [b, b+2u)).
     std::vector<Part> keepP;
     std::vector<SpRole> keepR;
@@ -422,7 +435,7 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
             else if (u != 1 && RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM, trimM, u); // SlopeLow has no 1-cell form; at u = 1 a low roof falls through to the regular Gable
             else { // gable (+ #3727 dormer)
                 Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM, u);
-                Dormer(out, seen, pc.r, b, roofM, wallM, glassM, st, seed, u);
+                Dormer(out, seen, m, pc.r, b, roofM, wallM, glassM, st, seed, u);
             }
         }
     }
@@ -803,6 +816,16 @@ TEST(StructRoof, WallDormerOnLongGable) {
         EXPECT_EQ((int)again.parts[i].orient, (int)out.parts[i].orient);
         EXPECT_EQ((int)again.parts[i].material, (int)out.parts[i].material);
     }
+    // A wing on the main volume's near side: no dormer facing into it, the wing's own free side keeps one.
+    SpMass two = m; two.volumes = { SpRect{ 0, 4, 10, 4 }, SpRect{ 0, 0, 10, 4 } }; two.h = 8; two.storeys = { 1, 1 }; two.kinds = { "main", "wing" };
+    SpBuilt pair; StructPlan_BuildRoofV2(p, two, *st, 7, pair);
+    int inner = 0, outer = 0;
+    for (const Part& part : pair.parts) {
+        if (part.type != PartType::Block || (int)part.material != glass) continue;
+        if (part.origin.z == 0) ++outer; else ++inner;
+    }
+    EXPECT_EQ(inner, 0);
+    EXPECT_GE(outer, 1);
     p.roofV2 = "flat"; SpBuilt flatOut; StructPlan_BuildRoofV2(p, m, *st, 7, flatOut);
     for (const Part& part : flatOut.parts) EXPECT_FALSE(part.type == PartType::Block && (int)part.material == glass);
 }
