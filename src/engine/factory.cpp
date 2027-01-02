@@ -1899,21 +1899,23 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
         for (size_t k = 0; k < mv.parts.size(); ++k) {
             const int part = mv.parts[k], to = mv.toParts.empty() ? part : mv.toParts[k];
             const std::tuple<uint64_t, uint32_t, int> src{ mv.fromBody, mv.fromPlot, part }, dst{ mv.toBody, mv.toPlot, to };
+            bool rekeyed = false; // every parked entry for the part moves, not just the first found
             if (auto parked = pendingDriveMoved.find(src); parked != pendingDriveMoved.end()) {
                 pendingDriveMoved[dst] = std::move(parked->second);
                 pendingDriveMoved.erase(src);
-                continue;
+                rekeyed = true;
             }
             if (auto parked = pendingMoved.find(src); parked != pendingMoved.end()) {
                 pendingMoved[dst] = std::move(parked->second);
                 pendingMoved.erase(src);
-                continue;
+                rekeyed = true;
             }
             if (auto loaded = pendingStates.find(src); loaded != pendingStates.end()) {
                 pendingStates[dst] = std::move(loaded->second);
                 pendingStates.erase(src);
-                continue;
+                rekeyed = true;
             }
+            if (rekeyed) continue;
             if (!from) continue; // source plot gone: nothing to carry
             auto it = from->byPart.find(part);
             if (it == from->byPart.end() || from->machines[it->second].husk) continue;
@@ -2031,7 +2033,7 @@ void ApplyLayout(const LayoutMsg& L) {
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
     // networks and belts stand as they are, nothing wakes, and nothing is rebuilt.
     if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
-        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
+        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingDriveMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
         ps->version = L.version;
         lap(applyMs[kApSame]);
         ++Factory_LayoutStats().layoutNoOps;
@@ -13297,6 +13299,43 @@ TEST(Factory, StorageDriveCarriedKeepsContentsNoRefund) {
     ASSERT_EQ(ps8.storageNets.size(), 1u);
     EXPECT_EQ(Storage_Count(ps8.storageNets[0], stone), 3);
     EXPECT_TRUE(refunds.empty());
+    MbReset();
+}
+
+TEST(Factory, StorageDriveLiftAndLandSameTickKeepsContents) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [&](uint32_t plot) {
+        LayoutMsg L{}; L.body = 9; L.plot = plot; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive });
+        L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } });
+        L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController });
+        L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } });
+        L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } };
+        L.belts = { r };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout(7));
+    ApplyLayout(layout(8));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    Factory::MoveMachines(9, 7, 9, 8, { 2 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    Factory::MoveMachines(9, 8, 9, 7, { 2 });
+    drained.clear();
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    ApplyLayout(layout(7)); // identical: would be a no-op if the parked drive were ignored
+    PlotSim& ps7 = *FindPlot(9, 7);
+    ASSERT_EQ(ps7.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Count(ps7.storageNets[0], stone), 3);
     MbReset();
 }
 
