@@ -10592,6 +10592,8 @@ int main(int argc, char** argv)
                         survival.lastJetpackFuel = player.jetpackFuel = 1.0f;
                         airStart = GetTime();
                         airPhase = 1;
+                    } else if (airPhase == 1 && !WorldIdle()) {
+                        airStart = GetTime(); // the spawn's loading screen and terrain build are not part of the 10 s (#6888)
                     } else if (airPhase == 1 && t > 2.0 && player.grounded) {
                         player.autoJump = true;
                         airFuel0 = player.jetpackFuel;
