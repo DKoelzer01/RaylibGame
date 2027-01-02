@@ -122,6 +122,7 @@ struct Column {
     // that one. The river's friction is of the generated ground, the same before a dig, after it and after a load
     int32_t cutUm = 0;
     int32_t naturalDepthUm = -1;      // -1: the bed is the generated one, depthUm its water
+    bool pond = false;                // (#6865) kind-3 waterSourceAt: a pond or drainable lake, finite water, not held
     bool head = false;                // (#6008) a stream starts here: inside a window it is a source of its own
     bool underSea = false;            // (#5854) the meshed ground is under sea level, also where the snap raised bedUm to it
 };

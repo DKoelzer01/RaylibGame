@@ -419,6 +419,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
     std::vector<uint8_t> kind((size_t)out.nx * out.ny, 0);
     std::vector<float> elev(level.size()); // the generated surface, for the sea here and the ground in Fill
     out.river.assign(level.size(), RiverColumn{});
+    out.pond.assign(level.size(), 0);
     const RiverNetwork* net = field.rivers();
     Rows(out.ny, js, threads, [&](int j) {
         const RiverNetwork::NaturalScope rows; // per thread
@@ -446,6 +447,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         const int64_t surf = std::min<int64_t>(std::llround((double)(level[q] - out.floorM) * 1e6), topUm), um = surf - out.bedUm[q];
         out.naturalDepthUm[q] = (int32_t)std::max<int64_t>(0, surf - out.naturalUm[q]);
         if (um > 0) (kind[q] == 1 ? out.riverUm : out.lakeUm)[q] = (int32_t)um;
+        if (kind[q] == 3) out.pond[q] = 1;
     }
     if (margin) {
         // Crop the 1-cell margin away, dropping the first and last row and column of every table. filledColumns
@@ -471,6 +473,7 @@ bool SampleGround(const PlanetField& field, const TerrainDeltas* deltas, const R
         crop(out.bedUm); crop(out.naturalUm); crop(out.sourceMm3s);
         crop32(out.naturalDepthUm); crop32(out.lakeUm); crop32(out.riverUm);
         cropU8(out.underSea);
+        cropU8(out.pond);
         std::vector<RiverColumn> river;
         for (int j = 1; j < out.ny - 1; ++j)
             for (int i = 1; i < out.nx - 1; ++i) river.push_back(out.river[(size_t)j * out.nx + i]);
