@@ -95,6 +95,26 @@ static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e 
 // 143 ms = worst first-to-last arrival over all edit kinds (block placed), step 0 table in PR #6797; D = max(200 ms, 1.5 x 143 ms) = 215 ms.
 static constexpr double kBatchHoldDelayMs = 215.0; // ms after first arrival; the deadline is also capped at startMs + 2000 ms
 static std::vector<EditBatchRec> gEditBatches;
+// (#6170 diagnostic) HOLEPROBE: gated by RAYLIBGAME_HOLEPROBE=1, off by default; logging only.
+static bool HoleProbeEnabled() { static const bool on = getenv("RAYLIBGAME_HOLEPROBE") && std::string(getenv("RAYLIBGAME_HOLEPROBE")) == "1"; return on; }
+struct HoleProbeState {
+    bool active = false;
+    uint64_t body = 0;
+    long startFrame = 0; // gArrivalFrame when armed
+    Vector3 lo{}, hi{}; // edit bbox, body-local (m)
+    std::vector<NodeKey> touched;
+    std::unordered_map<NodeKey, long> firstExists, firstRequested, firstArrived, firstDrawn; // first-seen gArrivalFrame
+};
+static HoleProbeState gHoleProbe;
+static std::string HoleProbeKeyStr(const NodeKey& k) { char buf[48]; std::snprintf(buf, sizeof buf, "L%d:%d,%d,%d", k.level, k.x, k.y, k.z); return buf; }
+static std::string HoleProbeMembersStr(const std::unordered_map<NodeKey, EditBatchMember>& members) {
+    std::string s;
+    for (const auto& m : members) { if (!s.empty()) s += ' '; s += HoleProbeKeyStr(m.first); }
+    return s;
+}
+static void HoleProbeRecord(std::unordered_map<NodeKey, long>& seen, const NodeKey& k, bool now) {
+    if (now && !seen.count(k)) seen[k] = gArrivalFrame;
+}
 static std::vector<std::pair<uint64_t, NodeKey>> gDrainedBatchArrivals; // (batch id, node), for tests; the newest kMaxDrained
 static long gEditFrame = 0;
 static uint64_t gNextEditBatchId = 1;
@@ -135,7 +155,7 @@ static void DropResolvedEditBatches() {
         return true;
     });
 }
-static void ReleaseBatch(Planetoid* p, EditBatchRec* batch); // defined below
+static void ReleaseBatch(Planetoid* p, EditBatchRec* batch, const char* reason = "?"); // defined below
 static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
     if (EditBatchRec* b = FindEditBatch(body, key)) {
         const uint64_t id = b->id;
@@ -145,7 +165,7 @@ static void EraseEditBatchMember(uint64_t body, const NodeKey& key) {
             for (const auto& m : b->members) if (m.second.staged || m.second.arrived) any = true;
             if (any)
                 if (Planetoid* p = Planetoid::find(body))
-                    for (auto& bb : gEditBatches) if (bb.id == id) { ReleaseBatch(p, &bb); return; }
+                    for (auto& bb : gEditBatches) if (bb.id == id) { ReleaseBatch(p, &bb, "member-freed"); return; }
         }
         DropResolvedEditBatches();
     }
@@ -1298,7 +1318,13 @@ static void PlanEditBatch(uint64_t body, const std::vector<NodeKey>& touched, Ed
         if (std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end()) joined.members.merge(b.members);
     for (const NodeKey& k : unheld) joined.members[k] = {};
     EraseEditBatchesIf( [&](const EditBatchRec& b) { return std::find(sameFrame.begin(), sameFrame.end(), b.id) != sameFrame.end(); });
+    const uint64_t joinedId = joined.id;
+    const size_t joinedMembers = joined.members.size();
+    const std::string joinedKeys = HoleProbeMembersStr(joined.members);
     gEditBatches.push_back(std::move(joined));
+    if (HoleProbeEnabled())
+        LOG_INFO("HOLEPROBE", "HOLEPROBE batch-create id=%llu frame=%ld body=%llu members=%zu hold=%d %s\n",
+                 (unsigned long long)joinedId, gArrivalFrame, (unsigned long long)body, joinedMembers, BatchHoldEnabled() ? 1 : 0, joinedKeys.c_str());
     DropResolvedEditBatches();
 }
 static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
@@ -2330,7 +2356,11 @@ static void CommitStagedMember(Planetoid* p, const NodeKey& key, EditBatchMember
     if (!chunk->background) p->lodDirty = true;
 }
 // (#6170 step 2) Swap a whole batch together (or, for unstaged arrived members, integrate their pending result).
-static void ReleaseBatch(Planetoid* p, EditBatchRec* batch) {
+static void ReleaseBatch(Planetoid* p, EditBatchRec* batch, const char* reason) {
+    if (HoleProbeEnabled())
+        LOG_INFO("HOLEPROBE", "HOLEPROBE batch-release id=%llu frame=%ld reason=%s members=%zu hold=%d %s\n",
+                 (unsigned long long)batch->id, gArrivalFrame, reason, batch->members.size(), BatchHoldEnabled() ? 1 : 0,
+                 HoleProbeMembersStr(batch->members).c_str());
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<NodeKey> keys;
     for (const auto& m : batch->members) keys.push_back(m.first);
@@ -2362,7 +2392,7 @@ static void ReleaseBatches(double nowMs) {
         double deadline = b.startMs >= 0 ? b.startMs + 2000.0 : 1e18; // ms; never extended
         if (b.firstArrivalMs >= 0) deadline = std::min(deadline, b.firstArrivalMs + kBatchHoldDelayMs);
         if (!allStaged && nowMs < deadline) continue;
-        if (Planetoid* p = Planetoid::find(b.body)) ReleaseBatch(p, &b); else gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i);
+        if (Planetoid* p = Planetoid::find(b.body)) ReleaseBatch(p, &b, allStaged ? "all-staged" : b.firstArrivalMs >= 0 ? "deadline-D" : "cap-2s"); else gEditBatches.erase(gEditBatches.begin() + (std::ptrdiff_t)i);
         if (i >= gEditBatches.size()) break; // ReleaseBatch erased it
         --i;
     }
@@ -2671,6 +2701,66 @@ static bool TreeGateStep(TreeGateState& g, Vector3 camLocal, bool forced) {
 }
 static std::unordered_map<uint64_t, TreeGateState> gTreeGates; // (#939) per body, keyed by body id
 
+// (#6170 diagnostic) Per-frame HOLEPROBE dump for the armed edit; no-op unless enabled and within 60 frames.
+static void HoleProbeDump(Scene& world) {
+    if (!HoleProbeEnabled() || !gHoleProbe.active) return;
+    const long rel = gArrivalFrame - gHoleProbe.startFrame;
+    if (rel > 60) { gHoleProbe.active = false; return; }
+    Planetoid* p = Planetoid::find(gHoleProbe.body);
+    if (!p) { gHoleProbe.active = false; return; }
+    (void)world;
+    size_t batches = 0;
+    for (const auto& b : gEditBatches) if (b.body == p->id) ++batches;
+    LOG_INFO("HOLEPROBE", "HOLEPROBE frame=%ld rel=%ld frameMs=%.2f hold=%d batches=%zu\n",
+             gArrivalFrame, rel, GetFrameTime() * 1000.0f, BatchHoldEnabled() ? 1 : 0, batches);
+    std::unordered_set<NodeKey> inDraw;
+    for (Chunk* c : p->drawList) inDraw.insert(c->key);
+    auto firstSeen = [](const std::unordered_map<NodeKey, long>& seen, const NodeKey& k) -> long {
+        auto it = seen.find(k); return it == seen.end() ? -1 : it->second;
+    };
+    for (const NodeKey& k : gHoleProbe.touched) {
+        auto node = p->nodes.find(k);
+        const bool exists = node != p->nodes.end();
+        const bool requested = p->requestedVersion.count(k) != 0;
+        const bool arrived = exists && node->second->ready;
+        const bool drawn = inDraw.count(k) != 0;
+        HoleProbeRecord(gHoleProbe.firstExists, k, exists);
+        HoleProbeRecord(gHoleProbe.firstRequested, k, requested);
+        HoleProbeRecord(gHoleProbe.firstArrived, k, arrived);
+        HoleProbeRecord(gHoleProbe.firstDrawn, k, drawn);
+        LOG_INFO("HOLEPROBE", "HOLEPROBE node %s exists=%d requested=%u ready=%d hasMesh=%d drawnVersion=%u hasStaged=%d inDraw=%d firstExists=%ld firstRequested=%ld firstArrived=%ld firstDrawn=%ld\n",
+                 HoleProbeKeyStr(k).c_str(), exists ? 1 : 0,
+                 requested ? p->requestedVersion.at(k) : 0,
+                 arrived ? 1 : 0, exists && node->second->hasMesh() ? 1 : 0,
+                 exists ? node->second->drawnVersion : 0, exists && node->second->hasStaged ? 1 : 0,
+                 drawn ? 1 : 0, firstSeen(gHoleProbe.firstExists, k), firstSeen(gHoleProbe.firstRequested, k),
+                 firstSeen(gHoleProbe.firstArrived, k), firstSeen(gHoleProbe.firstDrawn, k));
+    }
+    for (Chunk* c : p->drawList) {
+        const Vector3 o = c->key.origin();
+        const float s = c->key.size();
+        if (o.x < gHoleProbe.hi.x && o.x + s > gHoleProbe.lo.x && o.y < gHoleProbe.hi.y && o.y + s > gHoleProbe.lo.y && o.z < gHoleProbe.hi.z && o.z + s > gHoleProbe.lo.z)
+            LOG_INFO("HOLEPROBE", "HOLEPROBE cover level=%d %s origin=(%.1f,%.1f,%.1f) size=%.1f\n",
+                     c->key.level, HoleProbeKeyStr(c->key).c_str(), o.x, o.y, o.z, s);
+    }
+    for (int level = 0; level <= 4; ++level) {
+        const float s = kVoxelSize * (float)(CHUNK_SIZE << level);
+        const int x0 = (int)std::floor(gHoleProbe.lo.x / s), x1 = (int)std::floor(gHoleProbe.hi.x / s);
+        const int y0 = (int)std::floor(gHoleProbe.lo.y / s), y1 = (int)std::floor(gHoleProbe.hi.y / s);
+        const int z0 = (int)std::floor(gHoleProbe.lo.z / s), z1 = (int)std::floor(gHoleProbe.hi.z / s);
+        size_t missing = 0; std::string firstFew;
+        for (int x = x0; x <= x1; ++x) for (int y = y0; y <= y1; ++y) for (int z = z0; z <= z1; ++z) {
+            NodeKey k{ level, x, y, z };
+            const Vector3 o = k.origin();
+            if (!(o.x < gHoleProbe.hi.x && o.x + s > gHoleProbe.lo.x && o.y < gHoleProbe.hi.y && o.y + s > gHoleProbe.lo.y && o.z < gHoleProbe.hi.z && o.z + s > gHoleProbe.lo.z)) continue;
+            if (!p->nodes.count(k) || !inDraw.count(k)) {
+                ++missing;
+                if (missing <= 5) { if (!firstFew.empty()) firstFew += ' '; firstFew += HoleProbeKeyStr(k); }
+            }
+        }
+        LOG_INFO("HOLEPROBE", "HOLEPROBE missing level=%d count=%zu first=%s\n", level, missing, firstFew.c_str());
+    }
+}
 void worldUpdate(Scene& world, float uploadBudgetMs) {
     PROFILE_FUNCTION();
     ++gArrivalFrame; // (#6170 step 0) arrival-watch frame clock
@@ -2975,6 +3065,7 @@ void worldUpdate(Scene& world, float uploadBudgetMs) {
         StartPhases::Add("world-stream", stats.lastGenerationSeconds * 1000.0, sb);
         generationStart = -1.0;
     }
+    HoleProbeDump(world);
 }
 
 // False until a (re)generation has fully streamed in, and while edits/LOD changes are building.
@@ -3201,12 +3292,19 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         touched.push_back(k);
     }
     gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
+    if (HoleProbeEnabled() && cause == EditCause::Player && count >= 10) { // (#6170 diagnostic) the big-gap edit only
+        gHoleProbe.active = true; gHoleProbe.body = p.id; gHoleProbe.startFrame = gArrivalFrame;
+        gHoleProbe.lo = lo; gHoleProbe.hi = hi; gHoleProbe.touched = touched;
+        gHoleProbe.firstExists.clear(); gHoleProbe.firstRequested.clear(); gHoleProbe.firstArrived.clear(); gHoleProbe.firstDrawn.clear();
+        LOG_INFO("HOLEPROBE", "HOLEPROBE edit frame=%ld body=%llu count=%zu touched=%zu bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) hold=%d\n",
+                 gArrivalFrame, (unsigned long long)p.id, count, touched.size(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, BatchHoldEnabled() ? 1 : 0);
+    }
     if (cause == EditCause::Player && BatchHoldEnabled()) { // Flush (#6170 step 2): release earlier-frame batches touching this edit before new requests raise versions.
         std::vector<uint64_t> toRelease;
         for (const auto& b : gEditBatches)
             if (b.body == p.id && b.frame < gEditFrame) for (const NodeKey& k : touched) if (b.members.count(k)) { toRelease.push_back(b.id); break; }
         for (uint64_t id : toRelease)
-            if (EditBatchRec* b = [&]{ for (auto& bb : gEditBatches) if (bb.id == id) return &bb; return (EditBatchRec*)nullptr; }()) ReleaseBatch(&p, b);
+            if (EditBatchRec* b = [&]{ for (auto& bb : gEditBatches) if (bb.id == id) return &bb; return (EditBatchRec*)nullptr; }()) ReleaseBatch(&p, b, "player-flush");
     }
     PlanEditBatch(p.id, touched, cause);
     { PROFILE_SCOPE("edits: remesh");
