@@ -92,7 +92,7 @@ SCENARIO("terrain/edit-batch-hold") {
     s.world = ScenarioWorld::Sandbox;
     s.args = { "--day" };
     s.timeout = 240.0;
-    s.env = { { "RAYLIBGAME_UPLOAD_BUDGET_MS", "0.05" } }; // 0.05 ms: uploads backlog, batches hold
+    s.env = { { "RAYLIBGAME_UPLOAD_BUDGET_MS", "0.05" }, { "RAYLIBGAME_BATCH_HOLD", "1" } }; // 0.05 ms: uploads backlog, batches hold
 
     s.step("backlog: members never mix fresh and stale", 120.0, [](ScenarioCtx& c) {
         EnsureStarted(c);
