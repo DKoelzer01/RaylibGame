@@ -2847,7 +2847,7 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         if (inventory.addInstance(id, data, heat) < 0) { // full: the record spills as a pile at the feet, not lost
             InvSlot dropped; dropped.id = id; dropped.centi = 100; dropped.heat = heat; dropped.data = data;
             --inventory.muted;
-            Combat_Drop(LocalSession(), dropped);
+            if (Combat_Drop(LocalSession(), dropped)) inventory.overflowed = false; // (#6951) dropped, not lost: no toast; failed drop keeps the flag
             return;
         }
         --inventory.muted;
@@ -2870,12 +2870,12 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         return;
     }
     ++inventory.muted; const double left = inventory.addAmount(id, count, heat, true, fresh); --inventory.muted;
-    if (left > 0.0) { InvSlot d; d.id = id; d.centi = (int64_t)(left * 100.0 + 0.5); d.heat = heat; d.freshLeft = fresh; Combat_Drop(LocalSession(), d); } // (#6951) full: the rest drops at the feet, not lost
+    if (left > 0.0) { InvSlot d; d.id = id; d.centi = (int64_t)(left * 100.0 + 0.5); d.heat = heat; d.freshLeft = fresh; if (Combat_Drop(LocalSession(), d)) inventory.overflowed = false; } // (#6951) full: the rest drops at the feet, not lost; dropped, not lost: no toast
 }
 static void SpillSink(const std::string& id, double amount, float heat, int64_t fresh) { // (#6951) a removed machine's contents that did not fit
     if (amount <= 0.0) return;
     InvSlot d; d.id = id; d.centi = (int64_t)(amount * 100.0 + 0.5); d.heat = heat; d.freshLeft = fresh;
-    Combat_Drop(LocalSession(), d);
+    if (Combat_Drop(LocalSession(), d)) inventory.overflowed = false; // (#6951) dropped, not lost: no toast; failed drop keeps the flag
 }
 void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink); Factory::SetSpillSink(SpillSink);
@@ -3785,6 +3785,7 @@ TEST_F(InventoryMoves, SpillSinkDropsOverflowAtFeet6951) {
     player.position = DVec3{ 0.0, 60000.0, 0.0 };
     ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted; // every cell full
     SpillSink("stone", 2.5, 0.0f, 3000);
+    EXPECT_FALSE(inventory.overflowed) << "dropped at the feet, not lost: no toast (#6951)";
     EXPECT_EQ(inventory.count("stone"), 0);
     std::vector<InvSlot> pile;
     ASSERT_TRUE(Combat_TakePileNear("unit-spill-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));
@@ -3804,6 +3805,7 @@ TEST_F(InventoryMoves, CursorSinkPlainOverflowDropsAtFeet6951) {
     ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted;
     cursorStack = InvSlot{}; cursorStack.id = "dirt"; cursorStack.centi = 500;
     CursorSink("stone", 5, 0.0f, std::string(), -1);
+    EXPECT_FALSE(inventory.overflowed) << "dropped at the feet, not lost: no toast (#6951)";
     EXPECT_EQ(inventory.count("stone"), 0);
     std::vector<InvSlot> pile;
     ASSERT_TRUE(Combat_TakePileNear("unit-cursor-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));

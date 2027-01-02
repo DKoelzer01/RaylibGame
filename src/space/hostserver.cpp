@@ -4857,7 +4857,7 @@ bool Host_Start(uint16_t port, std::string& status) {
                 if (body) {
                     std::string who;
                     for (const Session& s : sessions) if (s.id == to) who = s.name;
-                    Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who);
+                    if (Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
                 }
             }
             return;
@@ -4868,7 +4868,7 @@ bool Host_Start(uint16_t port, std::string& status) {
             uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
             if (Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr) {
                 std::string who; for (const Session& s : sessions) if (s.id == to) who = s.name;
-                Host_DropDeliverOverflow(body->name, DVec3(local), who, item, left, heat, fresh);
+                if (Host_DropDeliverOverflow(body->name, DVec3(local), who, item, left, heat, fresh)) rit->second.inventory.overflowed = false; // (#6951) dropped, not lost
             }
         }
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
