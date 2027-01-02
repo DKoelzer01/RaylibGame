@@ -7788,6 +7788,40 @@ struct SaveFile {
     ~SaveFile() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
 };
 
+// After a load, lastVel is empty: the returning strip must fall back to the profile speeds
+TEST(S0Sites, ReturningStripAfterLoadUsesProfileSpeed) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    c.swapTicks = 40;
+    c.pinSwap = true;
+    const auto src = std::make_shared<FnSource>(FallRiver(280));
+    Site s(c, src);
+    s.update(232, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    s.update(296, 100);
+    for (int t = 0; t < 40; ++t) s.tick();
+    SaveFile file;
+    {
+        s0sites::SaveSite out(s, 1, 1);
+        ASSERT_TRUE(s0save::Save(file.path, out));
+    }
+    Site b(c, src);
+    {
+        s0sites::SaveSite in(b, 1, 1);
+        ASSERT_EQ(s0save::Load(file.path, in), s0save::Result::Ok);
+    }
+    b.update(232, 100);
+    for (int t = 0; t < 40; ++t) b.tick();
+    int count = 0;
+    for (int j = 98; j <= 103; ++j)
+        for (int i = b.originX(); i < b.originX() + 32; ++i)
+            if (i > 0 && b.window()->g.faceVelE9(0, i - b.originX(), j - b.originY()) != 0) ++count;
+    EXPECT_GT(count, 10);
+    EXPECT_EQ(b.massErrorUm(), 0);
+}
+
 // A drained and pumped lake, a river, the walk away and back: the store and the window both hold changed water.
 TEST(S0Sites, SaveAndLoadKeepEveryColumnsWater) {
     const Config c = Small();
