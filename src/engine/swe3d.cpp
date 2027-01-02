@@ -605,7 +605,9 @@ void Cells::passHeads(int j) {
             const int64_t z = floorUm(k) + shareAt(c), cc = capAt(c); // (#5334) the cell's own floor and capacity
             if (sol[c]) { H[c] = z; Hs[c] = z; aboveConn = false; continue; }
             int64_t fc = f[c], hs;
-            if (!sup[c]) { H[c] = z; hs = z; }                         // falling water: no pressure
+            // (#6504) falling water: no static head, but over capacity it has the slot's own, or nothing stops a neighbour pushing
+            // more and more into it (a real lake's cell held 3 m of water in 1 m after a dig)
+            if (!sup[c]) { H[c] = z + K * std::max<int64_t>(0, fc - cc); hs = z; }
             else if (aboveConn && fc >= cc) { hs = hsAbove; H[c] = hs + K * (fc - cc); } // under water, full
             else if (aboveConn) {
                 // under water with a gap of d = cc - f (d <= ten): the head goes from the full column's (d = 0) to
@@ -1539,6 +1541,34 @@ TEST(Swe3Fall, SteadyStreamSqrt2gh) {
     }
     EXPECT_LT(worst, 0.05);
     EXPECT_EQ(c.massErrorUm(), 0);
+}
+
+// (#6504) A water column loses its bottom cells next to a full neighbour. While it falls, none of it is supported, and
+// the neighbour keeps pushing sideways into it: the slot head of the over-full cells must push back.
+TEST(Swe3Fall, FallingColumnBesideFullWaterStaysAtCapacity) {
+    Cells c(C3(5, 1, 12));
+    for (int i = 0; i < 5; ++i) {
+        for (int k = 0; k < 3; ++k) c.setSolid(i, 0, k, true);
+        for (int k = 3; k < 6; ++k) c.setFillUm(i, 0, k, c.capUm());
+    }
+    for (int k = 0; k < 3; ++k) c.setSolid(4, 0, k, false); // the column's bottom goes
+    // Falling cells only: once the hole is full the column is supported, and the water running in compresses the slot
+    // (water hammer), which is not this law.
+    int32_t falling = 0, any = 0;
+    for (int n = 0; n < 200; ++n) {
+        c.step(25000);
+        for (int k = 0; k < 12; ++k)
+            for (int i = 0; i < 5; ++i) {
+                if (c.solid(i, 0, k)) continue;
+                any = std::max(any, c.fillUm(i, 0, k));
+                if (!c.supported(i, 0, k)) falling = std::max(falling, c.fillUm(i, 0, k));
+            }
+    }
+    EXPECT_EQ(c.massErrorUm(), 0);
+    std::printf("[ swe3 ] falling column: fullest falling cell %.3f m, fullest cell %.3f m\n", falling * 1e-6, any * 1e-6);
+    // 3 m of water beside the hole (staging: 3.99 m in a 1 m cell). Deeper columns still overfill, less than before:
+    // 7 m gives 2.1 m (staging 4.8), the inflow's momentum, which a falling donor cannot send back sideways.
+    EXPECT_LT(falling, c.capUm() * 11 / 10);
 }
 
 // Pressure through enclosed water: two shafts joined by a capped tunnel (a U-bend). One starts full; the levels
