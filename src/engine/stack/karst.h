@@ -77,6 +77,9 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     if (g.h.size() < n || g.area.size() < n || g.lake.size() < n || g.col.size() < n) return r;
     auto idx = [&](int x, int y) { return (size_t)y * w + x; };
     auto distM = [&](int dx, int dy) { return (dx != 0 && dy != 0) ? g.cell * 1414 / 1000 : g.cell; }; // m
+    auto pt0 = std::chrono::steady_clock::now();
+    auto pel = [&](const std::chrono::steady_clock::time_point& t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
+    double phTable = 0.0, phRuns = 0.0, phWalk = 0.0, phBodies = 0.0, phOutlets = 0.0, phFirst = 0.0, phChoose = 0.0, phSearch = 0.0;
 
     std::vector<char> holder(n);
     for (size_t c = 0; c < n; ++c) holder[c] = KarstHolder(g, c);
@@ -107,6 +110,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             if (cand < r.table[t]) { r.table[t] = (int32_t)cand; pq.push({cand, t}); }
         }
     }
+    phTable = pel(pt0); pt0 = std::chrono::steady_clock::now();
     auto solubleAtTable = [&](size_t c) { return RockSoluble(g.col[c], r.table[c] >= kUnreached ? g.h[c] : std::min(r.table[c], g.h[c])) >= 500; };
     std::vector<char> soluble(n);
     for (size_t c = 0; c < n; ++c) { soluble[c] = solubleAtTable(c); if (soluble[c]) ++r.solubleNodes; }
@@ -149,6 +153,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         if (nd == 0 || run.top < r.deepestRoofZ) r.deepestRoofZ = run.top;
     }
 
+    phRuns = pel(pt0); pt0 = std::chrono::steady_clock::now();
     // Entries by one walk down the streams (rivers25.down, (dy+1)*3+dx+1 or -1; dx = down%3-1, dy = down/3-1,
     // as in fine_erosion.h). A sink candidate is a soluble (at the bed) stream node over the table that is not
     // a holder. own[c] is the water that joins at c itself; left[c] carries it downstream until a candidate
@@ -209,6 +214,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     for (size_t c = 0; c < n; ++c) if (receiver(c) < 0) r.leftMilli += left[c];
     std::sort(r.entries.begin(), r.entries.end());
 
+    phWalk = pel(pt0); pt0 = std::chrono::steady_clock::now();
     // Bodies: 4-connected nodes (runs in non-holder columns), joined only where their runs overlap
     // in height. Runs of the same column never join directly. Scanned in (column, run) order
     // (reverseBodies scans from the end; the result must be the same either way).
@@ -240,6 +246,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     r.body.assign(n, -1); // per cell: the body of its first run
     for (size_t c = 0; c < n; ++c) if (!runs[c].empty()) r.body[c] = nodeBody[nodeOffset[c]];
 
+    phBodies = pel(pt0); pt0 = std::chrono::steady_clock::now();
     // Base-level water components (sea, lake, big river), 8-connected. One outlet per body per such
     // component it touches: the lowest-h body node adjacent to it. No contact: lowest edge node.
     auto baseLevel = [&](size_t c) { return g.h[c] <= 0 || g.lake[c] > 1000 || g.area[c] >= 2000; };
@@ -320,6 +327,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     std::sort(r.outlets.begin(), r.outlets.end());
     r.outlets.erase(std::unique(r.outlets.begin(), r.outlets.end()), r.outlets.end());
 
+    phOutlets = pel(pt0); pt0 = std::chrono::steady_clock::now();
     // Dijkstra over (column, run) nodes from the outlet nodes, whole numbers, ties by (column, run).
     // Cost = length * factor of the target run: solubility at its roof, fault zone, and factorRise
     // where the table rises toward the outlet. Diagonal steps may not cut a holder's corner. Banned
@@ -407,6 +415,7 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
     r.bodyRefused.assign((size_t)std::max(0, r.bodies), 0);
     std::vector<char> banned(totalNodes, 0);
     runSearchAll(banned);
+    phFirst = pel(pt0); pt0 = std::chrono::steady_clock::now();
     for (;;) {
         // Rule A: an entry with flow whose outlet's level is above the entry's ground cannot be real
         // (an open system spills at the entry first). Per round, per body, refuse only the HIGHEST
@@ -423,10 +432,12 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             }
             if (bestOutlet >= 0) { refuse.push_back((size_t)bestOutlet); if ((size_t)b < r.bodyRefused.size()) r.bodyRefused[(size_t)b] = 1; }
         }
-        if (refuse.empty()) break;
+        if (refuse.empty()) { phChoose += pel(pt0); pt0 = std::chrono::steady_clock::now(); break; }
+        const double rc = pel(pt0); phChoose += rc; pt0 = std::chrono::steady_clock::now();
         ++r.refusalRounds;
         for (const size_t o : refuse) { banned[o] = 1; ++r.refusedOutlets; }
         if (fullSearch) runSearchAll(banned); else runSearchScope(banned, refuse); // only the components with a refusal; the rest keep their result
+        { const double rs = pel(pt0); pt0 = std::chrono::steady_clock::now(); phSearch += rs; printf("karst: ruleA round %d choose %.3f search %.3f refused %zu\n", r.refusalRounds, rc, rs, refuse.size()); }
     }
     for (const int e : r.entries) {
         if (headFlow[(size_t)e] <= 0 || entryRun[(size_t)e] < 0) continue;
@@ -525,6 +536,25 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
             width = (int32_t)std::min<int64_t>(30000, (int64_t)width * uncapped / capped);
         nd_.widthMm = width; nd_.heightMm = capped; nd_.floorZ = nd_.top - capped;
     }
+#if defined(RAYLIBGAME_O1_BUILD)
+    printf("karst: build O1 (RAYLIBGAME_FAST_BUILD)\n");
+#elif defined(__OPTIMIZE_SIZE__)
+    printf("karst: build Os\n");
+#elif defined(__OPTIMIZE__)
+    printf("karst: build O1+ (stacksim target hardcodes -O3, CMakeLists.txt:344)\n");
+#else
+    printf("karst: build O0\n");
+#endif
+    printf("karst: phase table %.3f\n", phTable);
+    printf("karst: phase runs %.3f\n", phRuns);
+    printf("karst: phase entry-walk %.3f\n", phWalk);
+    printf("karst: phase bodies %.3f\n", phBodies);
+    printf("karst: phase outlets %.3f\n", phOutlets);
+    printf("karst: phase first-search %.3f\n", phFirst);
+    printf("karst: phase ruleA-choose %.3f\n", phChoose);
+    printf("karst: phase ruleA-search %.3f\n", phSearch);
+    printf("karst: phase tail %.3f\n", pel(pt0));
+    fflush(stdout); // the probe lines must reach the log even if a later report step fails
     return r;
 }
 
@@ -785,6 +815,7 @@ inline void KarstReport(const Result& r, const Box& box, uint64_t seed, const st
     const KarstResult k = BuildKarst(g);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     KarstPrint(k, g, seed, seconds, list);
+    fflush(stdout); // the probe lines must reach the log even if a later report step fails
     if (const char* d = getenv("KARST_DUMP")) KarstDump(r, g, k, d);
     if (!dir.empty()) KarstMap(r, box, g, k, dir + "/karst.png");
 }
