@@ -1,4 +1,5 @@
 // SCRATCH (#6833), print only, never merge. Reads the stored 10 m fields of a run that already exists (no bake).
+#define printf(...) fprintf(stderr, __VA_ARGS__)
 namespace {
 
 bool Read(const std::string& dir, Field& f) { // frame.cpp's .fld layout
@@ -64,7 +65,6 @@ template <class Z> void Count(const Stored& s, const FineInputs& in, const char*
 } // namespace
 
 TEST(Stack, Print6833) {
-    setvbuf(stdout, nullptr, _IOLBF, 0);
     for (const int seed : { 42, 7 }) {
         const Stored s("/cache/karst-" + std::to_string(seed)); ASSERT_TRUE(s.ok);
         const FineInputs in = s.in();
@@ -127,3 +127,4 @@ TEST(Stack, Print6833) {
         }
     }
 }
+#undef printf
