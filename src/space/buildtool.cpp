@@ -1177,7 +1177,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
 
     if (!in.enabled) return;
     if (Blueprint_Keys(body, aim.removePlot)) return; // B saves the plot looked at, N cycles blueprints
-    if (gBuildToolNetEdit && in.hit(Act::Secondary) && aim.canPlace) { // joined (#330): the server places and charges
+    if (gBuildToolNetEdit && in.hit(Act::Secondary) && (aim.canPlace || Blueprint_Active())) { // joined (#330): the server places and charges; a blueprint need not fit as the single held part
         if (const Blueprint* bp = Blueprint_Active()) {
             if (!aim.plot) { GameUI_Toast("Aim at an existing plot to place a blueprint on a server"); return; }
             const int n = gNetClient ? NetClient_QueueBlueprintParts(*gNetClient, *body, *aim.plot, bp->parts, aim.part.origin) : 0;
