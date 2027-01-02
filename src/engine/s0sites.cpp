@@ -1144,7 +1144,10 @@ void Site::trySwap(int px, int py) {
 bool Site::overdue() const {
     if (!pend || !h || h->tickNo() < pend->at || h->tickNo() <= dropTick) return false;
     // a build the player has left behind too is never waited for: nobody sees this window, and it is dropped when done
-    return cfg.pinSwap || (!pend->left && !pend->done.load() && !covers(atX, atY));
+    // (#6865) past the inset but still in the window the old one keeps ticking: it stays drawn and answering until
+    // the player leaves the window itself (the full rect, no new distance) or the next window is in
+    return cfg.pinSwap || (!pend->left && !pend->done.load() &&
+        !(atX >= ox && atX < ox + cfg.window && atY >= oy && atY < oy + cfg.window));
 }
 
 void Site::submit() {
@@ -5458,6 +5461,42 @@ TEST(S0Sites, TheOldWindowRunsWhileTheNewOneBuilds) {
     src->hold = false;
     waitFor(140, [&] { return s.moves() == 1; });
     EXPECT_EQ(s.waterUm(103, 99), late); // the water at the swap, not at the request
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6865) Past the inset (origin + window - window/8) but still in the old window, a late build no longer stalls
+// its ticks: it keeps running (and answering) until the player leaves the window rect or the swap lands. A take
+// and a pour during the build land in the live window, and the swap takes its water as it is then.
+TEST(S0Sites, TheOldWindowTicksPastItsInsetWhileTheNewOneBuilds) {
+    auto src = std::make_shared<FnSource>(Block);
+    JobSystem js(2);
+    Config c = Small();
+    c.swapTicks = 40;
+    Site s(c, src, &js);
+    auto waitFor = [&](int x, const std::function<bool()>& done) {
+        while (!done()) {
+            s.update(x, 100);
+            std::this_thread::yield();
+        }
+    };
+    waitFor(110, [&] { return s.window() != nullptr; });
+    const int ox = s.originX();
+    src->hold = true;
+    s.update(140, 100); // past the inset, inside the window: a build starts, held
+    ASSERT_TRUE(s.building());
+    ASSERT_LT(140, ox + c.window);
+    ASSERT_GE(140, ox + c.window - c.window / 8);
+    const int64_t before = s.totalUm();
+    const int64_t got = s.takeUm(103, 99, 100000);
+    ASSERT_GT(got, 0);
+    EXPECT_EQ(s.pourUm(103, 99, got), got);
+    EXPECT_EQ(s.totalUm(), before);
+    for (int t = 0; t < 60; ++t) s.tick();
+    s.update(140, 100);
+    EXPECT_GT(s.window()->tickNo(), 40); // past the swap tick: still ticking, not stalled on the inset
+    EXPECT_EQ(s.originX(), ox);
+    src->hold = false;
+    waitFor(140, [&] { return s.moves() == 1; });
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
