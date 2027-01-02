@@ -135,7 +135,8 @@ struct StateIn;
 enum class Edge : uint8_t {
     Wall,           // closed: no flux
     FreeOutflow,    // outward discharge copied from the face next to it (zero gradient), never inward
-    ManningOutflow, // a rating curve: q = (1/n) h^(5/3) sqrt(S) outward, with S = edgeSlopeE6 (normal depth leaves)
+    ManningOutflow, // a rating curve: q = (1/n) h^(5/3) sqrt(S) outward, with S = edgeSlopeE6 (normal depth leaves),
+                    // times the cosine of the flow's angle to square (only the part square to the face leaves)
 };
 enum Side : int { West = 0, East = 1, South = 2, North = 3 };
 

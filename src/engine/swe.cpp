@@ -908,8 +908,8 @@ void Grid::passMomentum(int t) {
         return true;
     };
     // A boundary face: d is the inside column's depth, inner the velocity of the face next to it, outwardSign -1 on
-    // the west/south edges and +1 on the east/north ones. Outflow only.
-    auto edgeQ = [&](int side, int64_t d, int64_t inner, int64_t outwardSign) -> int64_t {
+    // the west/south edges and +1 on the east/north ones. Outflow only. along: the inside column's velocity along the edge.
+    auto edgeQ = [&](int side, int64_t d, int64_t inner, int64_t along, int64_t outwardSign) -> int64_t {
         uNew = 0;
         if (d <= eps) return 0;
         Edge e = cfg.edge[side];
@@ -919,6 +919,10 @@ void Grid::passMomentum(int t) {
             uint64_t c = CbrtE4(d);
             // (1/n) h^(2/3) sqrt(S) = (1e4 / n) (c 1e-4)^2 (r 1e-6) m/s = c^2 r / (10 n) in 1e-9 m/s
             u = (int64_t)DivI128((i128)c * c * r, (i128)10 * n);
+            // (#4176) that is the speed along the flow: only its part square to the face leaves (a river 59 degrees
+            // from square drained twice too fast). Direction from the inner face and the column's own velocity, um/s.
+            const int64_t a = Abs64(inner) / 1000, t = Abs64(along) / 1000;
+            if (t != 0) u = (int64_t)DivI128((i128)u * a, (i128)ISqrt((uint64_t)(a * a + t * t)));
         } else if (e == Edge::FreeOutflow || e == Edge::ManningOutflow) {
             if (inner * outwardSign > 0) u = Abs64(inner);
         }
@@ -943,8 +947,8 @@ void Grid::passMomentum(int t) {
         for (int i = x0; i < fx1; ++i) {
             size_t f = (size_t)j * sx + i;
             int64_t q;
-            if (i == 0) q = edgeQ(West, h[idx(0, j)], nx > 1 ? UX(1, j) : 0, -1);
-            else if (i == nx) q = edgeQ(East, h[idx(nx - 1, j)], nx > 1 ? UX(nx - 1, j) : 0, +1);
+            if (i == 0) q = edgeQ(West, h[idx(0, j)], nx > 1 ? UX(1, j) : 0, (UY(0, j) + UY(0, j + 1)) / 2, -1);
+            else if (i == nx) q = edgeQ(East, h[idx(nx - 1, j)], nx > 1 ? UX(nx - 1, j) : 0, (UY(nx - 1, j) + UY(nx - 1, j + 1)) / 2, +1);
             else {
                 size_t w = idx(i - 1, j), e = idx(i, j);
                 int64_t bm = std::max(b[w], b[e]);
@@ -969,8 +973,8 @@ void Grid::passMomentum(int t) {
         for (int i = x0; i < x1; ++i) {
             size_t f = (size_t)j * nx + i;
             int64_t q;
-            if (j == 0) q = edgeQ(South, h[idx(i, 0)], ny > 1 ? UY(i, 1) : 0, -1);
-            else if (j == ny) q = edgeQ(North, h[idx(i, ny - 1)], ny > 1 ? UY(i, ny - 1) : 0, +1);
+            if (j == 0) q = edgeQ(South, h[idx(i, 0)], ny > 1 ? UY(i, 1) : 0, (UX(i, 0) + UX(i + 1, 0)) / 2, -1);
+            else if (j == ny) q = edgeQ(North, h[idx(i, ny - 1)], ny > 1 ? UY(i, ny - 1) : 0, (UX(i, ny - 1) + UX(i + 1, ny - 1)) / 2, +1);
             else {
                 size_t s = idx(i, j - 1), c = idx(i, j);
                 int64_t bm = std::max(b[s], b[c]);
@@ -1879,6 +1883,39 @@ TEST(SweManning, NormalDepth) {
     EXPECT_LT(worst, 0.02);
     EXPECT_NEAR(q, 1.0, 0.02);
     EXPECT_EQ(g.massErrorUm(), 0);
+}
+
+// (#4176) A Manning outlet takes only the flow's part square to its face: uniform 1 m/s, 1 m deep, at 0, 30 and 59 degrees
+// to square, on each side. What leaves the edge column is what comes in from the column behind, h V cos a. Straight flow gives
+// the rating's own speed to the last bit.
+TEST(SweManning, SlantedOutletPassesTheInflow) {
+    constexpr int n = 16, m = n / 2;
+    for (const Side side : { West, East, South, North })
+        for (const double deg : { 0.0, 30.0, 59.0 }) {
+            const bool x = side == West || side == East;
+            const int out = side == West || side == South ? -1 : 1;
+            Config c = Cfg(n, n, 1000, 300);
+            c.edge[side] = Edge::ManningOutflow;
+            c.edgeSlopeE6[side] = 900;      // sqrt(S) h^(2/3) / n = 1 m/s at 1 m
+            const int64_t cbrt = CbrtE4(1000000), rating = cbrt * cbrt * 10; // 1e-9 m/s; CbrtE4 is 0.02% under here
+            Grid g(c);
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) g.setDepthUm(i, j, 1000000);
+            const int64_t square = std::llround(1e9 * std::cos(deg * 3.14159265358979323846 / 180));
+            const int64_t along = std::llround(1e9 * std::sin(deg * 3.14159265358979323846 / 180));
+            for (int j = 0; j <= n; ++j)
+                for (int i = 0; i <= n; ++i) {
+                    g.setFaceVelE9(0, i, j, x ? out * square : along);
+                    g.setFaceVelE9(1, i, j, x ? along : out * square);
+                }
+            g.step(1000);
+            const int edge = out > 0 ? n : 0, col = out > 0 ? n - 1 : 0;
+            const int64_t u = out * g.faceVelE9(x ? 0 : 1, x ? edge : m, x ? m : edge);
+            if (deg == 0) EXPECT_EQ(u, rating) << "side " << side;
+            EXPECT_NEAR((double)u, (double)square * rating / 1e9, 1e4) << "side " << side << ", " << deg;
+            EXPECT_NEAR(g.depthUm(x ? col : m, x ? m : col), 1000000, 1) << "side " << side << ", " << deg;
+            EXPECT_EQ(g.massErrorUm(), 0);
+        }
 }
 
 // Gate: a small gravity wave crosses a flat 1 m pool at sqrt(g h) within 5%.
