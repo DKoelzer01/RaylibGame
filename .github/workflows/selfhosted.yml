@@ -1199,15 +1199,15 @@ jobs:
 
   # The headless half of the weekly regression (#1028): tools/regression.sh --only headless on the Linux build. The other
   # half (--only local: rendering, camera feel, perf and timing) stays on the PC. Weekly (Thursday), or a manual run with
-  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 8 shards
-  # (--shard I/8, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
+  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 10 shards
+  # (--shard I/N, N = the length of the matrix list, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
   # tools/regression_known.txt, with their issues, are reported apart) and when its time limit left tests unrun.
   # The weekly run takes four shards at a time. A shard that would start after 13:00 UTC (07:00 CST) does not run and is red:
   # on 11-30 four shards, one at a time, held a runner from 05:08 to past 17:00 UTC while PR runs queued (#2690).
   # Each shard runs the multiplayer set first, so a cut costs planet tests (hosted CI runs test_server.sh and a
   # sandbox test_join.sh of the multiplayer set, and none of the planet gates).
   regression:
-    name: Regression (--only headless, shard ${{ matrix.shard }}/8)
+    name: Regression (--only headless, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, package, linux-cpu, perf] # (#3408) perf's exclusive GPU lock first; a skipped perf is fine (!cancelled)
     if: ${{ !cancelled() && needs.package.outputs.build == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
@@ -1216,10 +1216,11 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'schedule' && 4 || 1 }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       SETS: ${{ inputs.regression_sets || 'multiplayer planet' }} # (#1367) the net tests too: they had not run since they moved to their own set
       SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ strategy.job-total }} # the matrix list is the only place with the count: a number left out of it turns the run red, its tests do not vanish
     steps:
       - name: Job start (the regression step's time limit counts from here)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -1228,11 +1229,11 @@ jobs:
         run: |
           h=$(date -u +%-H)
           if [ "$h" -ge 13 ] && [ "$h" -lt 23 ]; then
-            echo "::error::regression shard $SHARD/8 did not run at all: it would start at ${h}:xx UTC, in the working day (#2690)"
+            echo "::error::regression shard $SHARD/$SHARDS did not run at all: it would start at ${h}:xx UTC, in the working day (#2690)"
             {
-              echo "**Shard $SHARD/8 did not run at all** (it would start at ${h}:xx UTC, in the working day, #2690). List its tests with:"
+              echo "**Shard $SHARD/$SHARDS did not run at all** (it would start at ${h}:xx UTC, in the working day, #2690). List its tests with:"
               echo
-              for s in $SETS; do echo "- \`tools/regression.sh $s --only headless --shard $SHARD/8 --list\`"; done
+              for s in $SETS; do echo "- \`tools/regression.sh $s --only headless --shard $SHARD/$SHARDS --list\`"; done
             } >> "$GITHUB_STEP_SUMMARY"
             echo "LATE=1" >> "$GITHUB_ENV" # the later steps, the `!cancelled()` ones included, have nothing to run or judge
             exit 1 # red: an incomplete weekly run must not look complete
@@ -1295,7 +1296,7 @@ jobs:
           start=$SECONDS
           for s in $SETS; do
             [ ! -f "$log.at-limit" ] || break
-            RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/8"
+            RAYLIBGAME_STEP_MARK="$mark" RUNDIR="$RUN" EXE="$OUT/bin/game" EXE_GNS="$OUT/bin/game" GNS=1 bash "$GITHUB_WORKSPACE/tools/ci/gpu_lock.sh" shared 1200 -- bash tools/regression.sh "$s" --only headless --shard "$SHARD/$SHARDS"
           done 2>&1 | tee "$log"
           echo "$(( (SECONDS - start) / 60 ))" > "$RUN/regression-minutes-$SHARD"
           # past the limit the watchdog still has its KILL pass to do; before it, it is only waiting
@@ -1313,7 +1314,7 @@ jobs:
           # What the shard was to run (--list), against the log: at the time limit, if it fired. A test finished when its
           # "--- N s" line is there; a tools/ script when a PASS, FAIL or SKIP line followed its name.
           seen="$log"; [ ! -f "$log.at-limit" ] || seen="$log.at-limit"
-          planned=$(for s in $SETS; do bash tools/regression.sh "$s" --only headless --shard "$SHARD/8" --list; done |
+          planned=$(for s in $SETS; do bash tools/regression.sh "$s" --only headless --shard "$SHARD/$SHARDS" --list; done |
             sed -E 's/^[a-z]+ +(RAYLIBGAME_[A-Z0-9_]*=[^ ]* )*//; s/--host [^ ]+/--host SAV/')
           unrun=$(awk '
             FILENAME == ARGV[1] { sub(/--host [^ ]+/, "--host SAV"); sub(/\r$/, "")
@@ -1323,7 +1324,7 @@ jobs:
             NF { s = ($0 in state) ? state[$0] : "never started"; if (s != "done") print "- " s ": `" $0 "`" }' "$seen" <(printf '%s\n' "$planned"))
           rc=0 # 1 when a failure is not in tools/regression_known.txt; `||`: the shell's -e must not end the step here
           {
-            echo "## Regression --only headless, shard $SHARD/8 ($SETS, $RAYLIBGAME_VERSION)"
+            echo "## Regression --only headless, shard $SHARD/$SHARDS ($SETS, $RAYLIBGAME_VERSION)"
             if [ -f "$RUN/regression-minutes-$SHARD" ]; then echo "$(cat "$RUN/regression-minutes-$SHARD") min in all"
             else echo "**the run was cut off (the step's timeout or a crash): the results below are what finished**"; fi
             if [ -n "$unrun" ]; then printf '\n**Did not run to the end:**\n\n%s\n' "$unrun"; fi
