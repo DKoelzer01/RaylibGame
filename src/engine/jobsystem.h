@@ -30,6 +30,7 @@ public:
     // A job is background when `background` is set or its priority is at or above backgroundFrom (the preload
     // ring, #296); every other job is foreground and keeps foregroundIdle() false while queued or running.
     void submit(float priority, std::function<void()> fn, bool background = false, JobTag tag = JobTag::Other);
+    static double takeLockWaitMs(); // thread-local queue-lock acquire time in ms since the last take (resets)
     // Tags the next submit from this thread (#387: lets a multi-line submit call stay as it is).
     static void tagNext(JobTag t);
     // Per tag: queued now, and submitted / finished since the start (#387).
