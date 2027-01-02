@@ -19,7 +19,7 @@ TEST(Stack, Print6833Count) {
         int cut = 0; for (const auto& u : m.units) cut += u.cutOff;
         const size_t N = (size_t)n * n;
         auto g = [&](size_t c) { return (size_t)(m.by + (int)(c / n)) * m.W + m.bx + c % n; };
-        std::vector<int32_t> off(N), on(N), sedOff(N), sedOn(N), stand(N, 0), hbed(N), lake(N), wa(N), ledgeOff(N), ledgeOn(N);
+        std::vector<int32_t> off(N), on(N), sedOff(N), sedOn(N), stand(N, 0), hbed(N), lake(N), wa(N), ledgeOff(N), ledgeOn(N), level(N, INT32_MIN);
         std::vector<uint8_t> type(N), layered(N), massive(N), massiveOn(N);
         int64_t dh = 0, dl = 0, df = 0, worst = 0;
         for (size_t c = 0; c < N; ++c) {
@@ -31,7 +31,7 @@ TEST(Stack, Print6833Count) {
         // the stand the pass uses: as close() takes it, from the heights before the sweeps
         for (size_t c = 0; c < N; ++c) {
             const size_t o = g(c); type[c] = m.type[o];
-            if (type[c] == FineErosion::kOut) continue;
+            if (type[c] == FineErosion::kOut) { level[c] = m.level[o]; continue; }
             auto at = [&](size_t q) { return (int64_t)(m.type[q] == FineErosion::kOut ? m.level[q] : m.raw.h[q]); };
             const int64_t face = std::max(std::abs(at(o + 1) - at(o - 1)), std::abs(at(o + m.W) - at(o - m.W)));
             const Column col = in.column((int64_t)(c % n) * 10, (int64_t)(c / n) * 10);
@@ -57,6 +57,6 @@ TEST(Stack, Print6833Count) {
         }
         Dump(dir + "off.i32", off); Dump(dir + "on.i32", on); Dump(dir + "stand.i32", stand); Dump(dir + "hbed.i32", hbed);
         Dump(dir + "lake.i32", lake); Dump(dir + "wa.i32", wa); Dump(dir + "ledgeoff.i32", ledgeOff); Dump(dir + "ledgeon.i32", ledgeOn);
-        Dump(dir + "type.u8", type); Dump(dir + "layered.u8", layered); Dump(dir + "massive.u8", massive); Dump(dir + "massiveon.u8", massiveOn);
+        Dump(dir + "level.i32", level); Dump(dir + "type.u8", type); Dump(dir + "layered.u8", layered); Dump(dir + "massive.u8", massive); Dump(dir + "massiveon.u8", massiveOn);
     }
 }
