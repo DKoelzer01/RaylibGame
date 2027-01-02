@@ -58,6 +58,7 @@
 #include <mutex>
 #include <future>
 #include <string>
+#include <tuple>
 #include <random>
 #include <unordered_set>
 #include <atomic>
@@ -1637,6 +1638,8 @@ static size_t Residency_RingCap() { return (size_t)(kRingCapMedium * DetailScale
 static std::unordered_map<uint64_t, std::pair<long long, size_t>> gCacheUse; // per body: cached vertices, nodes (its last sweep)
 static std::unordered_map<uint64_t, int> gCachedCount; // per body, from its last LOD update (#295)
 static std::unordered_map<uint64_t, int> gLodUncovered; // (#1418) per body: desired nodes neither ready nor covered by a kept node (gaps)
+using UncoveredHist = std::unordered_map<uint64_t, std::map<std::tuple<int, int, int, int>, int>>; // (#5668) per body: (distBand, level, visible, wait) -> count
+static UncoveredHist gUncoveredHist; // (#5668) last selection's breakdown, for the RAYLIBGAME_LOAD_NEAR=1 log only
 static double gCamJumpAt = -1e9; // (#2802) GetTime() of the last camera jump (over 50 m in one frame: teleport, respawn)
 
 // Decide which nodes to build and draw. Old nodes stay on screen until every desired node that
@@ -1871,12 +1874,31 @@ static int LodPhase2(Planetoid& p) {
         for (const Chunk* r : retained)
             for (NodeKey k = r->key; k.level <= p.rootLevel; k = parentOf(k)) if (!keptWithin.insert(k)) break;
         int uncovered = 0;
+        const bool diagOn = [] { const char* e = getenv("RAYLIBGAME_LOAD_NEAR"); return e && strcmp(e, "1") == 0; }(); // (#5668) logging only, exactly "1"
+        if (diagOn) gUncoveredHist[p.id].clear(); // reset for this body at block start
+        std::unordered_set<NodeKey> pendingSet;
+        if (diagOn) for (const ChunkMeshData& r : pendingUploads) if (r.planetoidId == p.id) pendingSet.insert(r.key);
         for (const NodeKey& d : desired) {
             auto n = p.nodes.find(d);
             if (n != p.nodes.end() && n->second->ready) continue;
             bool covered = keptWithin.count(d) > 0;
             for (NodeKey k = parentOf(d); !covered && k.level <= p.rootLevel; k = parentOf(k)) covered = retainedSet.count(k) > 0;
-            if (!covered) ++uncovered;
+            if (!covered) {
+                ++uncovered;
+                if (diagOn) {
+                    const Vector3 lo = d.origin();
+                    const Vector3 hi = Vector3AddValue(lo, d.size());
+                    const float dist = DistanceToBox(camLocal, lo, hi);
+                    const int distBand = dist < 500.0f ? 0 : dist < 2000.0f ? 1 : dist < 8000.0f ? 2 : 3; // m
+                    const int visible = !BehindHorizon(camLocal, lo, hi, p.field ? p.field->occluderRadius() * p.scale : 0.0f) ? 1 : 0;
+                    int wait;
+                    if (auto it = p.nodes.find(d); it != p.nodes.end() && it->second->hasStaged) wait = 3; // held-staged
+                    else if (p.requestedVersion.find(d) == p.requestedVersion.end()) wait = 0; // not-requested
+                    else if (pendingSet.count(d)) wait = 2; // waiting-upload
+                    else wait = 1; // queued-or-building (no per-node flag distinguishes queued from running)
+                    ++gUncoveredHist[p.id][{distBand, d.level, visible, wait}];
+                }
+            }
         }
         gLodUncovered[p.id] = uncovered;
     }
@@ -2406,6 +2428,14 @@ void SetLodZoom(Scene& world, float zoom, Vector3 dir, float halfAngle) {
 }
 
 namespace { double worldTime = 0.0, followOffset = 0.0, followLag = 0.0; }
+void World_LogUncoveredSnapshot(uint64_t body, double elapsed, bool nearReady) { // (#5668) logging only: why stats.lodUncovered > 0 holds the loading screen
+    static const char* kDist[] = { "<500m", "500-2000m", "2000-8000m", ">8000m" };
+    static const char* kWait[] = { "not-requested", "queued-or-building", "waiting-upload", "held-staged" };
+    auto it = gUncoveredHist.find(body);
+    if (it == gUncoveredHist.end() || it->second.empty()) { printf("loading-uncovered: elapsed=%.2f nearReady=%d total=0\n", elapsed, nearReady ? 1 : 0); return; }
+    for (const auto& [key, count] : it->second) if (count != 0)
+        printf("loading-uncovered: elapsed=%.2f nearReady=%d dist=%s level=%d visible=%d wait=%s count=%d\n", elapsed, nearReady ? 1 : 0, kDist[std::get<0>(key)], std::get<1>(key), std::get<2>(key), kWait[std::get<3>(key)], count);
+}
 double WorldTime() { return worldTime; }
 void SetWorldTime(double t) { worldTime = t; followOffset = 0.0; }
 // #339: a client follows the server's world clock. Offsets under 2 s are slewed in at 10% of the frame time (spin, orbits,
