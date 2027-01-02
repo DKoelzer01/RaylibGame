@@ -1139,8 +1139,7 @@ int main(int argc, char** argv)
     double moonStart = -1.0; int moonPhase = 0; DVec3 moonLocal0{}, moonTakeoff{}; bool moonAirborne = false; float moonMaxUp = 0.0f; double moonMaxRise = 0.0, moonMinRise = 0.0; int moonStrokes = 0;
     double airStart = -1.0; int airPhase = 0; float airDist = 0.0f, airTime = 0.0f, airFuel0 = 0.0f, airPower0 = 0.0f, airPowerAir = 0.0f;
     double airTakeoffR = 0.0, airMaxR = 0.0, airLandR = 0.0; float airTakeoffG = 0.0f, airLandG = 0.0f; // --test-airjump heights from the planet's centre (#6888)
-    double airNext = 0.0, airPrevT = 0.0, airPrevR = 0.0; Vector3 airFrom = { 0, 0, 0 }; // --test-airjump trace (#6977)
-    Vector3 airPrevLocal{}; bool airOk = false;
+    Vector3 airPrevLocal{}; bool airOk = false; bool airWet = false; Vector3 airSpot{};
     bool crackCheck = false;       // --crack-check: no skybox, magenta clear; reports the share of magenta pixels
     bool occlusionEstimate = false; // --occlusion-estimate (#134): how much drawn terrain is hidden behind terrain
     int occView = 0; // --occ-view cave|structure (#134): a still camera in a natural tunnel, or looking at a factory behind a ridge
@@ -10605,7 +10604,7 @@ int main(int argc, char** argv)
                     const double t = airStart < 0.0 ? 0.0 : GetTime() - airStart;
                     const DVec3 local = p->toLocalD(player.position);
                     if (airPhase == 0) {
-                        player.spawnOn(world, *p, Vector3Normalize({ 0.6f, 0.5f, 0.6f }));
+                        player.spawnOn(world, *p, p->dirToWorld(StartSpawnDirLocal(*p))); // fixed on the turning body: dry, level (#6977)
                         inventory.add("battery_pack", 1); inventory.add("thruster_pack", 1); // recharge needs suit power (#217: the basic suit has none)
                         Suit_Reset(); Suit_Fit("battery_pack"); Suit_Fit("thruster_pack");
                         survival.power = 100.0f;
@@ -10619,6 +10618,23 @@ int main(int argc, char** argv)
                         const Vector3 ground = Vector3Subtract(player.velocity, Vector3Scale(player.up, Vector3DotProduct(player.velocity, player.up)));
                         printf("bench: air jump: before jump ground speed %.2f m/s, distance from spawn %.2f m\n",
                                Vector3Length(ground), Vector3Distance(local.toFloat(), airPrevLocal));
+                        const Vector3 at = local.toFloat(), n = Vector3Normalize(at);
+                        const Vector3 h = Vector3Normalize(Vector3CrossProduct(n, { 1, 0, 0 }));
+                        player.forward = p->dirToWorld(h);
+                        const float g = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
+                        const float len = 1.5f * (1.5f * 2.0f * player.jumpSpeed / g) * player.walkSpeed + 5.0f; // longest allowed jump plus 5 m
+                        const float r0 = Vector3Length(at);
+                        float worst = 0.0f; bool wet = player.inWater;
+                        for (float s = 0.0f; s <= len; s += 0.5f) {
+                            const Vector3 d = Vector3Normalize(Vector3Add(Vector3Scale(n, r0), Vector3Scale(h, s)));
+                            float r = r0 + 5.0f;
+                            while (r > r0 - 20.0f && p->densityAt(Vector3Scale(d, r)) < ISO_LEVEL) r -= 0.1f;
+                            worst = std::max(worst, fabsf(r - r0));
+                            wet = wet || IsUnderwater(world, p->toWorld(Vector3Scale(d, r + 0.9f)));
+                        }
+                        printf("bench: air jump: ground over %.1f m: height within %.2f m, water %d; take-off body position (%.2f %.2f %.2f), world time %.1f s\n", len, worst, (int)wet, at.x, at.y, at.z, WorldTime());
+                        if (wet || worst > 1.5f) { printf("bench: air jump: bad spot (water or not level), air control not judged -> FAIL\n"); benchAirJump = false; }
+                        else { airWet = false; airSpot = at;
                         player.autoWalk = true; // only from the jump: walking during loading ran into obstacles (#6888)
                         player.autoJump = true;
                         airFuel0 = player.jetpackFuel;
@@ -10629,25 +10645,16 @@ int main(int argc, char** argv)
                         airTakeoffG = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
                         airStart = GetTime();
                         airPhase = 2;
+                        }
                     } else if (airPhase == 1 && t > 10.0) {
                         printf("bench: air jump: never grounded within 10 s -> FAIL\n");
                         player.autoWalk = false;
                         benchAirJump = false;
                     } else if (airPhase == 2) {
-                        if (airNext == 0.0) { airPrevT = 0.0; airPrevR = airTakeoffR; airFrom = airPrevLocal; player.lastContactDot = -2.0f; }
-                        if (t >= airNext || t > 8.0 || (player.grounded && airTime > 0.2f)) {
-                            const double r = local.length();
-                            const Vector3 q = local.toFloat(), n = Vector3Normalize(q), w = Vector3Subtract(q, airFrom), f = p->dirToLocal(player.forward);
-                            float below = 0.0f;
-                            while (below < 200.0f && p->densityAt(Vector3Subtract(q, Vector3Scale(n, below))) < ISO_LEVEL) below += 0.1f;
-                            printf("bench: air trace: t %.2f h %.2f vup %.2f grounded %d hover %d water %d contact %.2f below %.1f level %.1f at (%.1f %.1f %.1f) walked (%.1f %.1f %.1f) fwd (%.2f %.2f %.2f)\n",
-                                   t, r - airTakeoffR, t > airPrevT ? (r - airPrevR) / (t - airPrevT) : 0.0, (int)player.grounded, (int)player.hovering, (int)player.inWater,
-                                   player.lastContactDot, below, Vector3Length(Vector3Subtract(w, Vector3Scale(n, Vector3DotProduct(w, n)))),
-                                   q.x, q.y, q.z, w.x, w.y, w.z, f.x, f.y, f.z);
-                            airPrevT = t; airPrevR = r; airNext += 0.25; player.lastContactDot = -2.0f;
-                        }
+                        airWet = airWet || player.inWater;
                         if (t > 8.0) {
-                            printf("bench: air jump: no landing within 8 s (airTime %.2f, dist %.1f, grounded %d) -> FAIL\n", airTime, airDist, (int)player.grounded);
+                            if (airWet) printf("bench: air jump: bad spot (water on the path), air control not judged -> FAIL\n");
+                            else printf("bench: air jump: no landing within 8 s (airTime %.2f, dist %.1f, grounded %d) -> FAIL\n", airTime, airDist, (int)player.grounded);
                             player.autoWalk = false; player.autoJump = false;
                             benchAirJump = false;
                         } else if (!player.grounded) {
@@ -10664,9 +10671,11 @@ int main(int argc, char** argv)
                             const float speed = airDist / airTime;
                             airOk = speed >= 0.5f * player.walkSpeed && speed <= 1.5f * player.walkSpeed &&
                                     fabsf(player.jetpackFuel - airFuel0) < 0.01f &&
+                                    airTime <= 1.5f * 2.0f * player.jumpSpeed / airTakeoffG && !airWet &&
                                     airPower0 - airPowerAir < 0.1f * airTime + 0.02f;
                             printf("bench: air jump: %.2f s airborne, %.1f m level relative to the ground (%.2f m/s, walk %.1f m/s); fuel %.2f -> %.2f, suit power %.2f -> %.2f\n",
                                    airTime, airDist, airDist / airTime, player.walkSpeed, airFuel0, player.jetpackFuel, airPower0, airPowerAir);
+                            { const Vector3 lp = local.toFloat(); printf("bench: air jump: landing body position (%.2f %.2f %.2f), %.2f m from take-off spot%s\n", lp.x, lp.y, lp.z, Vector3Distance(lp, airSpot), airWet ? " [bad spot (water on the path)]" : ""); }
                             player.autoWalk = false;
                             player.jetpackFuel = 0.5f; // half a tank used; recharging it on the ground costs power
                             survival.lastJetpackFuel = 0.5f;
@@ -10682,7 +10691,7 @@ int main(int argc, char** argv)
                                                 cost < 2.0f * expectedRecharge + 3.0f * survival.powerDrainPerSec / Suit_Stats().power + 0.1f;
                         printf("bench: air jump: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline) -> %s; height from centre: take-off %.2f, highest %.2f, landing %.2f m; gravity %.2f at take-off, %.2f at landing\n",
                                player.jetpackFuel, cost, expectedRecharge,
-                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, (airOk && rechargeOk) ? "PASS" : "FAIL", airTakeoffR, airMaxR, airLandR, airTakeoffG, airLandG);
+                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, airWet ? "bad spot, FAIL" : ((airOk && rechargeOk) ? "PASS" : "FAIL"), airTakeoffR, airMaxR, airLandR, airTakeoffG, airLandG);
                         benchAirJump = false;
                     }
                 } else if (benchMantle && WorldIdle()) {
