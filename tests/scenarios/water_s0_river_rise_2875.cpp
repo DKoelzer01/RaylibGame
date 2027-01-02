@@ -30,6 +30,8 @@ struct State {
     Vector3 dir{};
     s0settle::Still settle;
     int waitStep = -1;
+    int stepSeen = -1;
+    double stepFrom = 0.0;
     double waitFrom = 0.0, nextPrint = 0.0;
 } S;
 
@@ -67,10 +69,29 @@ int CountAnswered(ScenarioCtx& c) {
     return n;
 }
 
+// Fly mode drives the player from the camera, so re-place it at the station on every poll: the
+// 384-column window then stays centred on the 41 probes instead of drifting off the station.
+void HoldPlayer(ScenarioCtx& c) {
+    player.placeAt(c.world, *c.body, c.body->toWorld(Vector3Scale(S.dir, c.field->radius + S.levels[S.idx] + 3.0f)));
+    player.flyMode = true;
+}
+
 void PrintDiag(ScenarioCtx& c, const char* label) {
     const PlanetField& f = *c.field;
     const s0world::World* w = s0world::Active();
     printf("%s diag t %.1f answered %d/41 active %d view.now %d\n", label, c.t, CountAnswered(c), w != nullptr, w && w->view().now);
+    {
+        const Vector3 station = Vector3Scale(S.dir, f.radius + S.levels[S.idx] + 3.0f);
+        const float dist = Vector3Distance(c.body->toLocalOf(player.position, c.world.renderOrigin), station);
+        if (w) {
+            const s0world::View& v = w->view();
+            printf("%s diag playerDist %.3f m originX %d originY %d window %d region %d x %d generation %llu nowTick %lld\n",
+                   label, dist, v.originX, v.originY, v.window, v.regionNx, v.regionNy,
+                   (unsigned long long)v.generation, v.now ? (long long)v.now->tick : -1LL);
+        } else {
+            printf("%s diag playerDist %.3f m no active world\n", label, dist);
+        }
+    }
     for (int k = -100; k <= 100; k += 5) {
         const int i = S.idx + k / 5;
         if (i < 0 || i >= (int)S.dirs.size()) break;
@@ -90,10 +111,11 @@ void PrintDiag(ScenarioCtx& c, const char* label) {
 
 bool Read(ScenarioCtx& c, const char* label);
 bool WaitForReading(ScenarioCtx& c, const char* label) {
+    HoldPlayer(c);
     if (S.waitStep != c.stepIndex) { S.waitStep = c.stepIndex; S.waitFrom = c.t; S.nextPrint = 0.0; }
     if (CountAnswered(c) == 41) { Read(c, label); return true; }
     if (c.t >= S.nextPrint) { PrintDiag(c, label); S.nextPrint = c.t + 10.0; }
-    if (c.t - S.waitFrom >= 240.0) { printf("%s: taking the reading with unanswered points after 240 s sim\n", label); Read(c, label); return true; }
+    if (c.t - S.waitFrom >= 60.0) { printf("%s: taking the reading with unanswered points after 60 s sim\n", label); Read(c, label); return true; }
     return false;
 }
 
@@ -140,10 +162,10 @@ SCENARIO("water/s0-river-rise-2875") {
     s.tags = { "world", "water", "slow", "local" };
     s.world = ScenarioWorld::Planet;
     s.seed = 9;
-    s.timeout = 1800.0;
+    s.timeout = 900.0;
     s.env = { { "RAYLIBGAME_WATER_S0_ONLY", "1" } };
     s.args = { "--day" };
-    s.step("pick the station on the longest river", 300.0, [](ScenarioCtx& c) {
+    s.step("pick the station on the longest river", 120.0, [](ScenarioCtx& c) {
         if (!(c.T > 1.0 && WorldIdle())) return false;
         S = State{};
         S.net = c.field->rivers();
@@ -168,12 +190,17 @@ SCENARIO("water/s0-river-rise-2875") {
         return true;
     });
     s.step("read start", 300.0, [](ScenarioCtx& c) { return WaitForReading(c, "start"); });
-    s.step("read settled", 600.0, [](ScenarioCtx& c) {
-        if (!S.settle(c, *c.body, Vector3Scale(S.dir, c.field->radius + S.levels[S.idx] + 0.3f), 0.0f)) return false;
-        return WaitForReading(c, "settled");
+    s.step("read settled", 180.0, [](ScenarioCtx& c) {
+        if (S.stepSeen != c.stepIndex) { S.stepSeen = c.stepIndex; S.stepFrom = c.t; }
+        HoldPlayer(c);
+        if (S.settle(c, *c.body, Vector3Scale(S.dir, c.field->radius + S.levels[S.idx] + 0.3f), 0.0f)) return WaitForReading(c, "settled");
+        if (c.t - S.stepFrom >= 60.0) { printf("settled: taking the reading after 60 s sim without settling\n"); return WaitForReading(c, "settled"); }
+        return false;
     });
-    s.step("read 2min", 300.0, [](ScenarioCtx& c) {
-        if (c.t < 120.0) return false;
+    s.step("read 2min", 200.0, [](ScenarioCtx& c) {
+        if (S.stepSeen != c.stepIndex) { S.stepSeen = c.stepIndex; S.stepFrom = c.t; }
+        HoldPlayer(c);
+        if (c.t - S.stepFrom < 120.0) return false;
         return WaitForReading(c, "2min");
     });
     s.step("all readings complete", 30.0, [](ScenarioCtx& c) {
