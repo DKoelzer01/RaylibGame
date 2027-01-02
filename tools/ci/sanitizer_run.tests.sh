@@ -30,6 +30,9 @@ case " $* " in *--gtest_list_tests*)
   ;;
 esac
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
+if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
+if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
+printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'
 exit 0
 FAKE
     chmod +x "$build_dir/bin/game_tests_san"
@@ -41,7 +44,8 @@ chmod +x "$tmp/bin/cmake"
 
 # Run the real script from a fresh temp cwd; OUT and (optionally) the shard
 # env are unset. Sets case_dir, case_log, case_fake and case_rc.
-run_case() { local total=$1 index=$2 extra=${3:-}
+# $3 is a space-separated string of extra env assignments, e.g. "SAN_HALF=0".
+run_case() { local total=$1 index=$2 extra_env=${3:-} extra=${4:-}
   case_dir=$(mktemp -d "$tmp/case.XXXXXX")
   case_log="$case_dir/sanitizer.log"
   case_fake="$case_dir/fake.log"
@@ -50,6 +54,10 @@ run_case() { local total=$1 index=$2 extra=${3:-}
     "SAN_BUILD_DIR=build" "SAN_LOG=$case_log" "FAKE_LOG=$case_fake")
   if [ -n "$total" ]; then
     env_args+=("GTEST_TOTAL_SHARDS=$total" "GTEST_SHARD_INDEX=$index")
+  fi
+  if [ -n "$extra_env" ]; then
+    local kv
+    for kv in $extra_env; do env_args+=("$kv"); done
   fi
   (cd "$case_dir" && env "${env_args[@]}" bash "$root/tools/ci/sanitizer_run.sh" $extra >"$case_dir/stdout.log" 2>&1)
   case_rc=$?
@@ -90,7 +98,7 @@ check "index 2 of 2: non-zero exit" '[ "$case_rc" -ne 0 ]'
 check "index 2 of 2: 0 invocations" '[ ! -s "$case_fake" ]'
 
 # Build-only: builds, exits 0, never runs the binary.
-run_case 4 0 --build-only
+run_case 4 0 "" --build-only
 check "build-only: exit 0" '[ "$case_rc" -eq 0 ]'
 check "build-only: 0 invocations" '[ ! -s "$case_fake" ]'
 check "build-only: build start/end, no tests start" 'grep -q "^sanitizer: build start " "$case_dir/stdout.log" && grep -q "^sanitizer: build end " "$case_dir/stdout.log" && ! grep -q "^sanitizer: tests start " "$case_dir/stdout.log"'
@@ -107,13 +115,16 @@ case " $* " in *--gtest_list_tests*)
   ;;
 esac
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
+if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
+if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
+printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'
 exit 0
 FAKE
   chmod +x "$case_dir/build/bin/game_tests_san"
 }
 
 # Run-only with a pre-built binary: no cmake call, one invocation for shard 3 of 4.
-run_case 4 3 --run-only || true
+run_case 4 3 "" --run-only || true
 make_fake_binary
 (cd "$case_dir" && env -i "PATH=$tmp/bin:$PATH" "HOME=$case_dir" "SAN_BUILD_DIR=build" "SAN_LOG=$case_log" "FAKE_LOG=$case_fake" "GTEST_TOTAL_SHARDS=4" "GTEST_SHARD_INDEX=3" bash "$root/tools/ci/sanitizer_run.sh" --run-only >"$case_dir/stdout.log" 2>&1)
 case_rc=$?
@@ -122,8 +133,28 @@ check "run-only: exactly 1 invocation with TOTAL=4 INDEX=3" '[ "$(count)" -eq 1 
 check "run-only: no cmake call (no build start)" '! grep -q "^sanitizer: build start " "$case_dir/stdout.log"'
 
 # Run-only without a binary: non-zero exit, 0 invocations.
-run_case 4 3 --run-only
+run_case 4 3 "" --run-only
 check "run-only missing binary: non-zero exit" '[ "$case_rc" -ne 0 ]'
 check "run-only missing binary: 0 invocations" '[ ! -s "$case_fake" ]'
+
+# Half mode: half 0 part 0 of 9 with the real split script; the 2-test list
+# gives this part one test, so the run is a single named test, not "*".
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9"
+check "half 0 part 0 of 9: exit 0" '[ "$case_rc" -eq 0 ]'
+check "half 0 part 0 of 9: half line" 'grep -qx "sanitizer: half 0 of 2, part 0 of 9" "$case_dir/stdout.log"'
+check "half 0 part 0 of 9: 1 test(s) line" 'grep -qx "sanitizer: half 0 part 0: 1 test(s)" "$case_dir/stdout.log"'
+check "half 0 part 0 of 9: done 1 of 1" 'grep -q "sanitizer: done 1 of 1 (half 0 part 0)" "$case_dir/stdout.log"'
+check "half 0 part 0 of 9: main invocation filter is a single name" 'grep -qE -- "--gtest_filter=FakeSuite\.(One|Two)( |$)" "$case_fake" && ! head -1 "$case_fake" | grep -q -- "--gtest_filter=\*"'
+
+# Half mode cut off by the inner timeout: NO VERDICT, non-zero exit.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_INNER_TIMEOUT=1 SAN_SLOW=1"
+check "half inner timeout: non-zero exit" '[ "$case_rc" -ne 0 ]'
+check "half inner timeout: NO VERDICT did not run" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 0 of 1, 1 did not run" "$case_dir/stdout.log"'
+
+# Half mode sanitizer abort: FAIL, not NO VERDICT.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_ABORT=1"
+check "half abort: non-zero exit" '[ "$case_rc" -ne 0 ]'
+check "half abort: FAIL line" 'grep -q "sanitizer: FAIL half 0 part 0: 0 of 1 completed" "$case_dir/stdout.log"'
+check "half abort: no NO VERDICT" '! grep -q "NO VERDICT" "$case_dir/stdout.log"'
 
 exit $fail
