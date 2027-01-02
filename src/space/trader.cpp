@@ -1302,6 +1302,7 @@ TEST(TraderTalk, NullPointersDoNotSettle) {
 }
 
 TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1407,6 +1408,7 @@ TEST(TraderTalk, WrittenLinesAcceptMovesGoods) {
 }
 
 TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1434,6 +1436,7 @@ TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
 }
 
 TEST(TraderTalk, CarryNoThanksThenOkAcceptsNothing) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1657,6 +1660,7 @@ TEST(TraderTalk, ConversationFreezesTimeAndWeather) {
 }
 
 TEST(TraderTalk, HostileLineStoredSanitized) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
