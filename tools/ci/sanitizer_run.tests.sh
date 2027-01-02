@@ -25,13 +25,22 @@ for arg in "$@"; do
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
+  if [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
+  elif [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
   elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
   elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
 if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_PARAM:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  ran=0
+  case ":$filt:" in *":Inst/FakeSuite.One:"*) printf '[ RUN      ] Inst/FakeSuite.One\n[       OK ] Inst/FakeSuite.One\n'; ran=$((ran + 1));; esac
+  case ":$filt:" in *":FakeSuite/0.Two:"*) printf '[ RUN      ] FakeSuite/0.Two\n[       OK ] FakeSuite/0.Two\n'; ran=$((ran + 1));; esac
+  printf '[==========] %d tests ran.\n' "$ran"; exit 0
+fi
 if [ "${SAN_PARTIAL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'; exit 0; fi
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
@@ -117,13 +126,22 @@ make_fake_binary() {
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
+  if [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
+  elif [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
   elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
   elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
 if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_PARAM:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  ran=0
+  case ":$filt:" in *":Inst/FakeSuite.One:"*) printf '[ RUN      ] Inst/FakeSuite.One\n[       OK ] Inst/FakeSuite.One\n'; ran=$((ran + 1));; esac
+  case ":$filt:" in *":FakeSuite/0.Two:"*) printf '[ RUN      ] FakeSuite/0.Two\n[       OK ] FakeSuite/0.Two\n'; ran=$((ran + 1));; esac
+  printf '[==========] %d tests ran.\n' "$ran"; exit 0
+fi
 if [ "${SAN_PARTIAL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'; exit 0; fi
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
@@ -184,13 +202,36 @@ check "half skip: done 1 of 1" 'grep -q "sanitizer: done 1 of 1 (half 0 part 0)"
 # Half mode exit 0 but only 1 of 2 done (partial fake): NO VERDICT, non-zero.
 run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_PARTIAL=1"
 check "half partial: non-zero exit" '[ "$case_rc" -ne 0 ]'
-check "half partial: NO VERDICT ran 1 of 2" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 1 of 2, 1 did not run" "$case_dir/stdout.log"'
-check "half partial: no done line" '! grep -q "sanitizer: done 1 of 2" "$case_dir/stdout.log"'
+check "half partial: 3 test(s) line" 'grep -qx "sanitizer: half 0 part 0: 3 test(s)" "$case_dir/stdout.log"'
+check "half partial: NO VERDICT ran 1 of 3" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 1 of 3, 2 did not run" "$case_dir/stdout.log"'
+check "half partial: no done line" '! grep -q "sanitizer: done 1 of 3" "$case_dir/stdout.log"'
 
 # Half mode empty list (0 of 0): NO VERDICT, non-zero.
 run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_EMPTY=1"
 check "half empty: non-zero exit" '[ "$case_rc" -ne 0 ]'
 check "half empty: NO VERDICT ran 0 of 0" 'grep -q "sanitizer: NO VERDICT half 0 part 0: ran 0 of 0, 0 did not run" "$case_dir/stdout.log"'
+
+# Half mode parameterised suites with '/' in suite and test names: both
+# halves together must run each slash name once, done == count in each
+# non-empty half (an empty half prints NO VERDICT ran 0 of 0).
+param_ok=1; total_done=0; : > "$tmp/param_filters.txt"
+for h in 0 1; do
+  run_case "" "" "SAN_HALF=$h SAN_PART=0 SAN_PARTS=1 SAN_PARAM=1"
+  if grep -qx "sanitizer: half $h part 0: 0 test(s)" "$case_dir/stdout.log"; then
+    [ "$case_rc" -ne 0 ] || param_ok=0
+    grep -q "sanitizer: NO VERDICT half $h part 0: ran 0 of 0, 0 did not run" "$case_dir/stdout.log" || param_ok=0
+  else
+    [ "$case_rc" -eq 0 ] || param_ok=0
+    d=$(sed -n 's/.*sanitizer: done \([0-9]*\) of \([0-9]*\).*/\1 \2/p' "$case_dir/stdout.log")
+    [ -n "$d" ] && [ "${d%% *}" = "${d##* }" ] && [ "${d%% *}" -ge 1 ] || param_ok=0
+    total_done=$((total_done + ${d%% *}))
+  fi
+  cat "$case_fake" >> "$tmp/param_filters.txt"
+done
+[ "$total_done" -eq 2 ] || param_ok=0
+[ "$(grep -c 'Inst/FakeSuite.One' "$tmp/param_filters.txt")" -eq 1 ] || param_ok=0
+[ "$(grep -c 'FakeSuite/0.Two' "$tmp/param_filters.txt")" -eq 1 ] || param_ok=0
+check "half param: both slash suites run once, done matches count" '[ "$param_ok" -eq 1 ]'
 
 # Half mode DISABLED_ listed but never counted.
 run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_DISABLED=1"
