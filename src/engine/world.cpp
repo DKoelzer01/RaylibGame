@@ -99,11 +99,13 @@ static std::vector<EditBatchRec> gEditBatches;
 static bool HoleProbeEnabled() { static const bool on = getenv("RAYLIBGAME_HOLEPROBE") && std::string(getenv("RAYLIBGAME_HOLEPROBE")) == "1"; return on; }
 struct HoleProbeState {
     bool active = false;
+    bool armedOnce = false; // keep the first arming only (one 60-frame dump)
     uint64_t body = 0;
     long startFrame = 0; // gArrivalFrame when armed
+    uint64_t editRev = 0; // edit-log revision captured when armed
     Vector3 lo{}, hi{}; // edit bbox, body-local (m)
     std::vector<NodeKey> touched;
-    std::unordered_map<NodeKey, long> firstExists, firstRequested, firstArrived, firstDrawn; // first-seen gArrivalFrame
+    std::unordered_map<NodeKey, long> firstExists, firstRequested, firstNewMesh; // first-seen gArrivalFrame
 };
 static HoleProbeState gHoleProbe;
 static std::string HoleProbeKeyStr(const NodeKey& k) { char buf[48]; std::snprintf(buf, sizeof buf, "L%d:%d,%d,%d", k.level, k.x, k.y, k.z); return buf; }
@@ -2357,10 +2359,13 @@ static void CommitStagedMember(Planetoid* p, const NodeKey& key, EditBatchMember
 }
 // (#6170 step 2) Swap a whole batch together (or, for unstaged arrived members, integrate their pending result).
 static void ReleaseBatch(Planetoid* p, EditBatchRec* batch, const char* reason) {
-    if (HoleProbeEnabled())
-        LOG_INFO("HOLEPROBE", "HOLEPROBE batch-release id=%llu frame=%ld reason=%s members=%zu hold=%d %s\n",
-                 (unsigned long long)batch->id, gArrivalFrame, reason, batch->members.size(), BatchHoldEnabled() ? 1 : 0,
+    if (HoleProbeEnabled()) {
+        size_t staged = 0, arrived = 0; // counted just before the release acts on the members
+        for (const auto& m : batch->members) { if (m.second.staged) ++staged; if (m.second.arrived) ++arrived; }
+        LOG_INFO("HOLEPROBE", "HOLEPROBE batch-release id=%llu frame=%ld reason=%s members=%zu staged=%zu arrived=%zu hold=%d %s\n",
+                 (unsigned long long)batch->id, gArrivalFrame, reason, batch->members.size(), staged, arrived, BatchHoldEnabled() ? 1 : 0,
                  HoleProbeMembersStr(batch->members).c_str());
+    }
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<NodeKey> keys;
     for (const auto& m : batch->members) keys.push_back(m.first);
@@ -2726,15 +2731,17 @@ static void HoleProbeDump(Scene& world) {
         const bool drawn = inDraw.count(k) != 0;
         HoleProbeRecord(gHoleProbe.firstExists, k, exists);
         HoleProbeRecord(gHoleProbe.firstRequested, k, requested);
-        HoleProbeRecord(gHoleProbe.firstArrived, k, arrived);
-        HoleProbeRecord(gHoleProbe.firstDrawn, k, drawn);
-        LOG_INFO("HOLEPROBE", "HOLEPROBE node %s exists=%d requested=%u ready=%d hasMesh=%d drawnVersion=%u hasStaged=%d inDraw=%d firstExists=%ld firstRequested=%ld firstArrived=%ld firstDrawn=%ld\n",
+        // Pre-existing nodes are already ready/drawn, so first-seen arrived/drawn is meaningless;
+        // record instead when the node first carries a mesh built from the armed edit's revision.
+        HoleProbeRecord(gHoleProbe.firstNewMesh, k, exists && node->second->builtEditRev >= gHoleProbe.editRev);
+        LOG_INFO("HOLEPROBE", "HOLEPROBE node %s exists=%d requested=%u ready=%d hasMesh=%d drawnVersion=%u hasStaged=%d inDraw=%d builtEditRev=%llu firstExists=%ld firstRequested=%ld newMesh=%ld\n",
                  HoleProbeKeyStr(k).c_str(), exists ? 1 : 0,
                  requested ? p->requestedVersion.at(k) : 0,
                  arrived ? 1 : 0, exists && node->second->hasMesh() ? 1 : 0,
                  exists ? node->second->drawnVersion : 0, exists && node->second->hasStaged ? 1 : 0,
-                 drawn ? 1 : 0, firstSeen(gHoleProbe.firstExists, k), firstSeen(gHoleProbe.firstRequested, k),
-                 firstSeen(gHoleProbe.firstArrived, k), firstSeen(gHoleProbe.firstDrawn, k));
+                 drawn ? 1 : 0, exists ? (unsigned long long)node->second->builtEditRev : 0,
+                 firstSeen(gHoleProbe.firstExists, k), firstSeen(gHoleProbe.firstRequested, k),
+                 firstSeen(gHoleProbe.firstNewMesh, k));
     }
     for (Chunk* c : p->drawList) {
         const Vector3 o = c->key.origin();
@@ -3292,12 +3299,13 @@ static void AfterTerrainEdits(Planetoid& p, const TerrainEdit* edits, size_t cou
         touched.push_back(k);
     }
     gLastEditTouchedNodes = touched.size(); // (#6170) measurement only
-    if (HoleProbeEnabled() && cause == EditCause::Player && count >= 10) { // (#6170 diagnostic) the big-gap edit only
-        gHoleProbe.active = true; gHoleProbe.body = p.id; gHoleProbe.startFrame = gArrivalFrame;
+    if (HoleProbeEnabled() && !gHoleProbe.armedOnce && count >= 10) { // (#6170 diagnostic) the big-gap edit only; first arming only
+        gHoleProbe.armedOnce = true;
+        gHoleProbe.active = true; gHoleProbe.body = p.id; gHoleProbe.startFrame = gArrivalFrame; gHoleProbe.editRev = p.editLog.revision();
         gHoleProbe.lo = lo; gHoleProbe.hi = hi; gHoleProbe.touched = touched;
-        gHoleProbe.firstExists.clear(); gHoleProbe.firstRequested.clear(); gHoleProbe.firstArrived.clear(); gHoleProbe.firstDrawn.clear();
-        LOG_INFO("HOLEPROBE", "HOLEPROBE edit frame=%ld body=%llu count=%zu touched=%zu bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) hold=%d\n",
-                 gArrivalFrame, (unsigned long long)p.id, count, touched.size(), lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, BatchHoldEnabled() ? 1 : 0);
+        gHoleProbe.firstExists.clear(); gHoleProbe.firstRequested.clear(); gHoleProbe.firstNewMesh.clear();
+        LOG_INFO("HOLEPROBE", "HOLEPROBE edit frame=%ld body=%llu cause=%d count=%zu touched=%zu editRev=%llu bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) hold=%d\n",
+                 gArrivalFrame, (unsigned long long)p.id, (int)cause, count, touched.size(), (unsigned long long)gHoleProbe.editRev, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, BatchHoldEnabled() ? 1 : 0);
     }
     if (cause == EditCause::Player && BatchHoldEnabled()) { // Flush (#6170 step 2): release earlier-frame batches touching this edit before new requests raise versions.
         std::vector<uint64_t> toRelease;
