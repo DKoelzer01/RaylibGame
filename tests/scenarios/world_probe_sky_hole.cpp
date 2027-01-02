@@ -31,6 +31,8 @@ struct State {
     bool busy = false, gapIdle = false;
     bool skyOn = false, haveSkyRef = false; // RAYLIBGAME_SKY_COUNT=1: count sky-coloured pixels after the gap
     int skyR = 0, skyG = 0, skyB = 0, skyFrames = 0;
+    std::vector<std::vector<unsigned char>> skyMasks;
+    int skyMaskW = 0, skyMaskH = 0;
     std::vector<EditFrameSample> samples; // (#6170) one per step invocation from cue onward
     bool haveSample = false; double lastSampleMs = 0.0;
     bool haveGapEdit = false; double gapEditMs = 0.0; // steady_clock ms when the big gap was applied
@@ -208,23 +210,42 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
         c.note(t);
         return true;
     });
-    s.step("sky count after the gap", 120.0, [st](ScenarioCtx& c) {
+    s.step("sky count after the gap", 300.0, [st](ScenarioCtx& c) {
         Sample(*st);
         Hold(c, *st);
-        if (!st->skyOn || !st->haveSkyRef || st->skyFrames >= 60) return true;
-        Image shot = LoadImageFromScreen();
-        long n = 0;
-        if (shot.data && shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && shot.width > 0 && shot.height > 0) {
-            n = Picture_SkyNear((const unsigned char*)shot.data, shot.width, shot.height,
-                                (int)(0.35f * shot.width), (int)(0.30f * shot.height),
-                                (int)(0.65f * shot.width), (int)(0.70f * shot.height),
-                                st->skyR, st->skyG, st->skyB, 12);
+        if (st->skyOn && st->haveSkyRef && st->skyFrames < 180) {
+            Image shot = LoadImageFromScreen();
+            if (shot.data && shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && shot.width > 0 && shot.height > 0) {
+                const int x0 = (int)(0.35f * shot.width), y0 = (int)(0.30f * shot.height);
+                const int x1 = (int)(0.65f * shot.width), y1 = (int)(0.70f * shot.height);
+                if (st->skyFrames == 0) { st->skyMaskW = x1 - x0; st->skyMaskH = y1 - y0; }
+                if (st->skyMaskW == x1 - x0 && st->skyMaskH == y1 - y0 && st->skyMaskW > 0 && st->skyMaskH > 0) {
+                    std::vector<unsigned char> mask((size_t)st->skyMaskW * (size_t)st->skyMaskH);
+                    Picture_SkyMask((const unsigned char*)shot.data, shot.width, shot.height,
+                                    x0, y0, x1, y1, st->skyR, st->skyG, st->skyB, 12, mask.data());
+                    st->skyMasks.push_back(std::move(mask));
+                    ++st->skyFrames;
+                }
+            }
+            UnloadImage(shot);
         }
-        UnloadImage(shot);
+        if (st->skyFrames < 180) return false;
+        // Last mask is settled; earlier masks count pixels sky now but not settled (transient hole).
+        const std::vector<unsigned char>& settled = st->skyMasks.back();
+        long maxK = 0, framesPositive = 0;
+        for (size_t i = 0; i < st->skyMasks.size(); ++i) {
+            const long k = st->skyMasks[i].size() == settled.size()
+                ? Picture_SkyTransient(st->skyMasks[i].data(), settled.data(), st->skyMasks[i].size()) : 0;
+            char t[96];
+            snprintf(t, sizeof t, "sky-transient: frame=%d pixels=%ld", (int)i + 1, k);
+            c.note(t);
+            if (k > maxK) maxK = k;
+            if (k > 0) ++framesPositive;
+        }
         char t[96];
-        snprintf(t, sizeof t, "sky-count: frame=%d pixels=%ld", ++st->skyFrames, n);
+        snprintf(t, sizeof t, "sky-transient: max=%ld frames-positive=%ld", maxK, framesPositive);
         c.note(t);
-        return st->skyFrames >= 60;
+        return true;
     });
     s.step("after the gap", 60.0, [st](ScenarioCtx& c) {
         Sample(*st);

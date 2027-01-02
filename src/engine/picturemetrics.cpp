@@ -105,6 +105,27 @@ long Picture_SkyNear(const unsigned char* rgba, int w, int h, int x0, int y0, in
     return n;
 }
 
+void Picture_SkyMask(const unsigned char* rgba, int w, int h, int x0, int y0, int x1, int y1, int sr, int sg, int sb, int tol, unsigned char* out) {
+    if (!rgba || !out || w <= 0 || h <= 0) return;
+    x0 = std::max(0, std::min(x0, w)); y0 = std::max(0, std::min(y0, h));
+    x1 = std::max(0, std::min(x1, w)); y1 = std::max(0, std::min(y1, h));
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const unsigned char* p = rgba + ((size_t)y * w + x) * 4;
+            out[(size_t)(y - y0) * (x1 - x0) + (x - x0)] =
+                std::max({std::abs((int)p[0] - sr), std::abs((int)p[1] - sg), std::abs((int)p[2] - sb)}) <= tol ? 1 : 0;
+        }
+}
+
+long Picture_SkyTransient(const unsigned char* cur, const unsigned char* settled, size_t count) {
+    if (!cur || !settled) return 0;
+    long n = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (cur[i] && !settled[i]) ++n;
+    return n;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
 #include <vector>
@@ -142,6 +163,29 @@ TEST(PictureMetrics, SkyNear) {
     EXPECT_EQ(Picture_SkyNear(nullptr, 4, 3, 0, 0, 4, 3, 100, 150, 200, 10), 0L);
     EXPECT_EQ(Picture_SkyNear(img.data(), 0, 3, 0, 0, 4, 3, 100, 150, 200, 10), 0L);
     EXPECT_EQ(Picture_SkyNear(img.data(), 4, 3, 2, 0, 2, 1, 100, 150, 200, 10), 0L); // empty rect
+}
+
+TEST(PictureMetrics, SkyTransient) {
+    const unsigned char cur[] = {1, 1, 0, 1, 0};
+    const unsigned char settled[] = {1, 0, 0, 1, 1};
+    EXPECT_EQ(Picture_SkyTransient(cur, settled, 5), 1L);
+    EXPECT_EQ(Picture_SkyTransient(cur, cur, 5), 0L);
+    EXPECT_EQ(Picture_SkyTransient(nullptr, settled, 5), 0L);
+    EXPECT_EQ(Picture_SkyTransient(cur, nullptr, 5), 0L);
+    EXPECT_EQ(Picture_SkyTransient(cur, settled, 0), 0L);
+    // 4x3 RGBA; reference sky (100,150,200), tol 10; row 0 as in SkyNear.
+    std::vector<unsigned char> img(4u * 3u * 4u, 0);
+    auto setPx = [&](int x, int y, int r, int g, int b) {
+        size_t p = ((size_t)y * 4 + x) * 4;
+        img[p] = (unsigned char)r; img[p + 1] = (unsigned char)g; img[p + 2] = (unsigned char)b; img[p + 3] = 255;
+    };
+    setPx(0, 0, 100, 150, 200);
+    setPx(1, 0, 110, 150, 200);
+    setPx(2, 0, 111, 150, 200);
+    setPx(3, 0, 100, 140, 190);
+    std::vector<unsigned char> mask(4, 0);
+    Picture_SkyMask(img.data(), 4, 3, 0, 0, 4, 1, 100, 150, 200, 10, mask.data());
+    EXPECT_EQ(mask, (std::vector<unsigned char>{1, 1, 0, 1}));
 }
 
 TEST(PictureMetrics, NonFinite) {
