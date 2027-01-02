@@ -50,6 +50,14 @@ bool Covers(const s0sites::Config& c, int ox, int oy, int px, int py) { // Site:
     return in(px, ox, c.regionNx) && in(py, oy, c.regionNy);
 }
 
+// (#6865) While the next window builds, the last one still answers (drawn and queried) over its full rect,
+// not only its inset: no revert to generated water while in view. Ends at the swap, or when the player
+// leaves the window rect itself (the existing window extent, no new distance).
+bool Covered(const s0sites::Config& c, int ox, int oy, int px, int py, bool building) {
+    if (building) return px >= ox && px < ox + c.window && py >= oy && py < oy + c.window;
+    return Covers(c, ox, oy, px, py);
+}
+
 } // namespace
 
 Water WaterIn(const s0snap::Snapshot& s, const std::vector<uint8_t>* loaded, float x, float y, float z, float radiusM) {
@@ -1015,7 +1023,7 @@ World::Own* World::At(const Planetoid& body, Vector3 local, Point& out, bool pou
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return nullptr;
     Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return nullptr;
+    if (!s || !s->has || !(s->s0 || pour) || !r.near || !Covered(r.cfg, s->ox, s->oy, r.px, r.py, s->building)) return nullptr;
     if (!Place(r, local, out) || !(out.z >= 0 && out.z < (float)r.cfg.layers)) return nullptr;
     if (!(out.x >= 0 && out.y >= 0)) return nullptr;
     const int i = (int)out.x - s->ox, j = (int)out.y - s->oy, W = r.cfg.window;
@@ -1889,7 +1897,7 @@ bool World::Covering(const Planetoid& body, Cover& out) const {
     if (gNetRole != NetRole::Offline || !cur || cur->body != body.id) return false;
     const Own& r = *cur;
     const Shot* s = r.shot();
-    if (!s || !s->has || !s->s0 || !r.near || !Covers(r.cfg, s->ox, s->oy, r.px, r.py)) return false;
+    if (!s || !s->has || !s->s0 || !r.near || !Covered(r.cfg, s->ox, s->oy, r.px, r.py, s->building)) return false;
     out = { r.anchor, r.floorRadius, r.cfg.layers, r.cfg.regionNx, r.cfg.regionNy,
             std::max(0, s->ox + 1), std::max(0, s->oy + 1),
             std::min(r.cfg.regionNx, s->ox + r.cfg.window - 1), std::min(r.cfg.regionNy, s->oy + r.cfg.window - 1) };
@@ -3943,6 +3951,33 @@ TEST(S0World, TheViewHasTheWindowsSizeAndGeneration) {
     s0world::World other(MakerOf(Lake));
     other.Step(a, Player(kMid), 0.0);
     EXPECT_NE(other.view().generation, first) << "another world's window";
+}
+
+TEST(S0World, TheLastWindowAnswersWhileTheNextBuilds) {
+    HomeBody ta;
+    Planetoid& a = ta.p;
+    s0world::World w(MakerOf(Lake, nullptr, 16, 1000, true)); // pinSwap: the build is held past its tick
+    s0world::Cover c;
+    w.Step(a, Player(kMid), 0.0);
+    ASSERT_TRUE(w.Covering(a, c));
+    const int ox = w.view().originX;
+    const int64_t had = w.site()->totalUm(), m3 = s0spot::kUmPerM3;
+    Lockstep(w, a, Player(kMid + 28)); // past the inset (ox + window - 8), inside the window, a build on its way
+    ASSERT_LT(kMid + 28, ox + 64);
+    ASSERT_GE(kMid + 28, ox + 56);
+    ASSERT_TRUE(w.site()->building());
+    EXPECT_TRUE(w.Covering(a, c)) << "still drawn from the last window, not generated water";
+    s0spot::Sample s;
+    EXPECT_TRUE(w.Query(a, Over(kMid + 28, kMid, 5.5f), s)) << "still answering from the last window"; // dry bed is 5 m: 1.8 would be below it
+    EXPECT_EQ(w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 3 * m3, 7), 0) << "asked, not there yet";
+    Lockstep(w, a, Player(kMid + 28));
+    EXPECT_EQ(w.heldUm(), 3 * m3);
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had) << "the take moved mass to the hand, not out of the world";
+    EXPECT_EQ(w.Take(a, Over(kMid, kMid, 4.5f), 1.5f, 3 * m3, 7), 3 * m3) << "collect the hand before pouring it back";
+    EXPECT_EQ(w.Pour(a, Over(kMid, kMid, 4.5f), 3 * m3, 8), 3 * m3);
+    Lockstep(w, a, Player(kMid + 28)); // the pour and the second take
+    EXPECT_EQ(w.site()->totalUm() + w.heldUm(), had) << "take and pour during the build keep the mass";
+    EXPECT_EQ(w.site()->massErrorUm(), 0);
 }
 
 // Below S0's bed the old sim answers (its cave water), and its water there is not moved into the window.
