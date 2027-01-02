@@ -75,6 +75,18 @@ public:
 
     // Replace the mesh with freshly built data (main thread: uploads to the GPU).
     void setMesh(const ChunkMeshData& data);
+    // Staged upload (#6170): build into staged GPU slots, commit later. setMesh is stage+commit.
+    ArenaAlloc stagedArena{};
+    Mesh stagedMesh{}, stagedWater{}, stagedTrans{};
+    FoliageGpu stagedGrass{};
+    bool hasStaged = false, stagedHasTrans = false, stagedHasSurface = false;
+    uint64_t stagedWaterSeq = 0, stagedEditRev = 0;
+    uint32_t stagedVersion = 0, drawnVersion = 0;
+    std::shared_ptr<const ChunkWaterCache> stagedWaterCache;
+    int stagedWaterHandVerts = 0;
+    bool stageMesh(const ChunkMeshData& data);
+    void commitStaged();
+    void dropStaged();
     // Water (#360): the snapshot its water mesh was meshed from, what a water-only rebuild needs (chunks next to
     // simulated water only), and the redraw state (world.cpp: dirty from published changes, rebuilt while drawn).
     uint64_t waterSeq = 0;
@@ -86,6 +98,7 @@ public:
     int waterMag = 0;          // the largest fill change marked since its last redraw (coarse levels wait for a bigger one)
     double waterDirtySince = 0.0;
     void uploadWater(const ChunkMeshData& data);
+    void uploadWaterInto(Mesh& target, const ChunkMeshData& data, int& handVerts);
     // The terrain sample cache a water-only rebuild reads (null: none). Set only through setWaterCache: it keeps the list
     // of chunks holding one, which the eviction sweep walks (#4867). Main thread only, like the chunks themselves.
     const std::shared_ptr<const ChunkWaterCache>& waterCache() const { return waterCache_; }
@@ -106,6 +119,7 @@ public:
     bool drawWater(const RenderContext& ctx, const Matrix& model, int pass = 0);
     void drawGrass(const RenderContext& ctx, const Matrix& model);  // grass shader bound (Planetoid::drawFoliage)
     void uploadTranslucent(const ChunkMeshData& data); // (#2581)
+    void uploadTranslucentInto(Mesh& target, const ChunkMeshData& data);
 
 private:
     void releaseMesh(bool keepWater = false);
