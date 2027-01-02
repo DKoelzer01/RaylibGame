@@ -2218,6 +2218,8 @@ void TreeSystem::speciesCounts(Vector3 local, float range, int out[(int)WoodSpec
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
+#include <array>
+#include <map>
 // (#1856 M20) A clearing reaches a tile still building (no centre yet: its key's is used), not only built ones.
 TEST(Trees, GrowScanRunsOncePerWorldSecond) {
     double last = -1e30;
@@ -2763,5 +2765,51 @@ TEST(Trees, ProtoBakeKeepsNearUvAndMidLegacy) {
     EXPECT_TRUE(nearNonCardDarkened);
     EXPECT_TRUE(midDarkened);
     EXPECT_TRUE(farDarkened);
+}
+
+TEST(Trees, ZzProbeFarCrown) {
+    for (int v : { 2, 14 }) for (int form = 0; form < kTreeForms; ++form) {
+        const bool conifer = v == 14;
+        const unsigned seed = TreeProtoSeed(v, form, conifer);
+        TreeProtoMesh f, n; ProtoFar(f, seed, conifer); ProtoNear(n, seed, conifer);
+        std::map<std::pair<std::array<long,3>, std::array<long,3>>, int> edge;
+        int degenerate = 0;
+        for (size_t t = 0; t + 2 < f.pos.size() / 3; t += 3) {
+            if (f.col[4 * t] != 255) continue;
+            std::array<long,3> q[3];
+            for (int k = 0; k < 3; ++k) for (int a = 0; a < 3; ++a) q[k][a] = lroundf(f.pos[3 * (t + k) + a] * 1000.0f);
+            if (q[0] == q[1] || q[1] == q[2] || q[0] == q[2]) { ++degenerate; continue; }
+            for (int k = 0; k < 3; ++k) edge[{ q[k], q[(k + 1) % 3] }]++;
+        }
+        int bad = 0;
+        for (auto& e : edge) { auto it = edge.find({ e.first.second, e.first.first }); if (e.second != 1 || it == edge.end() || it->second != 1) ++bad; }
+        // side silhouettes at 4 azimuths: far covering near, and far area over near area
+        std::printf("probe v%d f%d edges %zu bad %d degenerate %d", v, form, edge.size(), bad, degenerate);
+        for (int az = 0; az < 4; ++az) {
+            const float c = cosf(az * 0.7854f), sn = sinf(az * 0.7854f);
+            auto hit = [&](const TreeProtoMesh& m, float x, float y) {
+                for (size_t t = 0; t + 2 < m.pos.size() / 3; t += 3) {
+                    if (m.col[4 * t] != 255) continue;
+                    float px[3], py[3];
+                    for (int k = 0; k < 3; ++k) { px[k] = m.pos[3 * (t + k)] * c + m.pos[3 * (t + k) + 2] * sn; py[k] = m.pos[3 * (t + k) + 1]; }
+                    const float d0 = (px[1]-px[0])*(y-py[0])-(py[1]-py[0])*(x-px[0]), d1 = (px[2]-px[1])*(y-py[1])-(py[2]-py[1])*(x-px[1]), d2 = (px[0]-px[2])*(y-py[2])-(py[0]-py[2])*(x-px[2]);
+                    if ((d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0)) { if (d0 != 0 || d1 != 0 || d2 != 0) return true; }
+                }
+                return false;
+            };
+            int nn = 0, ff = 0, both = 0;
+            for (int gy = 0; gy < 64; ++gy) for (int gx = 0; gx < 64; ++gx) {
+                const float x = -7.0f + (gx + 0.5f) * 14.0f / 64, y = (gy + 0.5f) * 20.0f / 64;
+                const bool a = hit(n, x, y), b = hit(f, x, y);
+                nn += a; ff += b; both += a && b;
+            }
+            std::printf(" | az%d cover %.2f area %.2f", az * 45, (float)both / nn, (float)ff / nn);
+        }
+        VariantMesh vn, vm, vf; TreeProtoMeshes(Variant(TreeMeshOf(v, form), 0), v, form, vn, vm, vf);
+        BakeFoliageAo(vf, false);
+        double ao = 0, g = 0; int cnt = 0;
+        for (size_t i = 0; i + 3 < vf.col.size(); i += 4) if (vf.col[i] > 127) { ao += vf.col[i + 3] / 255.0; g += vf.col[i + 1] / 255.0; ++cnt; }
+        std::printf(" | farAO %.2f shade %.2f\n", ao / cnt, g / cnt);
+    }
 }
 #endif
