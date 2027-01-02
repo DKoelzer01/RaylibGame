@@ -766,6 +766,10 @@ TEST(SpellEditor, BudgetLineShowsTheRealWait) {
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("staff")), "Parts 0/10, casts -/12, depth -/2, delay 0.35 s, wait 1.2 s");
     // (#3675) the copy's affixes shorten both
     EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, Focus("wand"), 0.92f, 0.75f), "Parts 0/6, casts -/4, depth -/1, delay 0.23 s, wait 0.6 s");
+    // delay over recharge: the wait is the delay, not the recharge
+    FocusType fast = Focus("wand");
+    fast.delayMs = 900; fast.rechargeMs = 400;
+    EXPECT_EQ(SpellEditor_BudgetLine(g, nullptr, fast), "Parts 0/6, casts -/4, depth -/1, delay 0.9 s, wait 0.9 s");
 }
 
 TEST(SpellEditor, CastTreeListsNodesTriggersAndChildren) {
