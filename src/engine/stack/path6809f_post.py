@@ -16,6 +16,7 @@ import path6809 as t1
 import path6809f as f
 
 folder, dump, seed, _, outdir = sys.argv[1:6]
+seed = int(seed)
 sys.stdout.reconfigure(line_buffering=True)
 w = f.setup(folder, dump)
 rv, nodes, lin = w['rv'], w['nodes'], w['ground'].lin
