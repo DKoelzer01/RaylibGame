@@ -254,6 +254,32 @@ bool Claimed(const Planetoid& parent, const Plot& own, const Contraption& c, Vec
     return gContraptionMayEnter && !gContraptionMayEnter(parent, own.toBody(Pivot(own, c.anchor)), own.toBody(pt), c.team);
 }
 
+bool OverTop(Vector3 feet, Vector3 lo) { // over cell `lo`: horizontal distance under the radius, height within 10 cm of top
+    const float dx = std::max({ lo.x - feet.x, 0.0f, feet.x - (lo.x + kCellSize) });
+    const float dz = std::max({ lo.z - feet.z, 0.0f, feet.z - (lo.z + kCellSize) });
+    const float top = lo.y + kCellSize;
+    return dx * dx + dz * dz < player.radius * player.radius && feet.y >= top - 0.1f && feet.y <= top + 0.1f;
+}
+
+// A rider exempted for standing on the moving body still needs headroom above the shifted capsule: a part
+// occupying a cell the shifted capsule touches holds the drive.
+bool HeadroomBlocked(const Plot& own, const std::vector<char>& ignore, Vector3 shiftedFeet) {
+    const int y0 = (int)std::floor((shiftedFeet.y + player.radius) / kCellSize);
+    const int y1 = (int)std::floor((shiftedFeet.y + player.height + 0.02f) / kCellSize);
+    const int x0 = (int)std::floor((shiftedFeet.x - player.radius) / kCellSize);
+    const int x1 = (int)std::floor((shiftedFeet.x + player.radius) / kCellSize);
+    const int z0 = (int)std::floor((shiftedFeet.z - player.radius) / kCellSize);
+    const int z1 = (int)std::floor((shiftedFeet.z + player.radius) / kCellSize);
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+            for (int z = z0; z <= z1; ++z) {
+                const int n = own.partAt({ x, y, z });
+                if (n < 0 || (n < (int)ignore.size() && ignore[n])) continue;
+                if (CapsuleTouches(shiftedFeet, { x * kCellSize, y * kCellSize, z * kCellSize })) return true;
+            }
+    return false;
+}
+
 // (#3839 b) Would the turning body be in something at angle `to`, having come from `from`? Each cell is sampled at its
 // centre and eight inset corners; terrain at the centre and the leading face. A cell on the axis turns in place: skipped.
 bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, const Plot& own, const std::vector<Int3>& cells,
@@ -268,6 +294,11 @@ bool BlockedTurn(Scene& world, const Contraption& c, const Planetoid& parent, co
         const Vector3 was = Vector3Add(pivot, Turn(rel, c.axis, Angle(from)));
         // The player: the cell as a ball around its centre against the capsule's segment.
         for (const Vector3& feet : players) {
+            const Vector3 shiftedFeet = Vector3Add(pivot, Turn(Vector3Subtract(feet, pivot), c.axis, Angle(to - c.progress))); // feet already stand at c.progress: only the delta to `to` moves them
+            if (OverTop(shiftedFeet, Vector3Subtract(mid, { 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize }))) {
+                if (HeadroomBlocked(own, ignore, shiftedFeet)) return true;
+                continue;
+            }
             const float y = std::clamp(mid.y, feet.y + player.radius, feet.y + player.height - player.radius);
             if (Vector3Distance(mid, { feet.x, y, feet.z }) < player.radius + 0.3f) return true;
         }
@@ -315,6 +346,8 @@ int SweepTurn(Scene& world, const Contraption& c, const Planetoid& parent, const
     return sign * done;
 }
 
+int Offset(const Contraption& c, int progress); // defined below: units from the lift pose
+
 // (#3839) Would the body be in something with its cells `offset` units along the axis from `cells` (the lift pose)?
 // `own` is the plot the drive stands on; `ignore` marks the parts in it that are the body itself (before the lift).
 // `self` is the body's own netId (0 before the lift). `terrainAndPlots` false: only the player (landing).
@@ -333,7 +366,11 @@ bool Blocked(Scene& world, const Planetoid& parent, const Plot& own, const std::
         }
         const Vector3 min = Vector3Add({ q.x * kCellSize, q.y * kCellSize, q.z * kCellSize }, AxisVec(axis, shift));
         const Vector3 mid = Vector3Add(min, { 0.5f * kCellSize, 0.5f * kCellSize, 0.5f * kCellSize });
-        for (const Vector3& feet : players) if (CapsuleTouches(feet, min)) return true;
+        for (const Vector3& feet : players) {
+            const Vector3 shiftedFeet = Vector3Add(feet, AxisVec(axis, (float)(offset - Offset(c, c.progress)) / kContraptionUnit * kCellSize)); // delta from c.progress only
+            if (OverTop(shiftedFeet, min) && HeadroomBlocked(own, ignore, shiftedFeet)) return true; // over this cell: rides, but needs headroom
+            if (feet.y < min.y + kCellSize - 0.1f && CapsuleTouches(feet, min)) return true; // feet on top of this shifted cell (within 10 cm) ride, not block
+        }
         if (Claimed(parent, own, c, mid)) return true;
         // Terrain: the centre and the leading face. Corners would hold every body that rests on the ground.
         if (Solid(parent, own.toBody(mid)) || Solid(parent, own.toBody(Vector3Add(mid, AxisVec(axis, sign * 0.24f))))) return true;
@@ -1267,6 +1304,47 @@ TEST(Contraption, StopsAtThePlayer) {
     player.position = DVec3(0.0, -5000.0, 0.0);
     r.run(200);
     EXPECT_TRUE(r.cubeAt(3));
+}
+
+TEST(Contraption, RiderOnTopOfTheLoadDoesNotBlockIt) {
+    Rig r;
+    ASSERT_TRUE(r.assemble());
+    player.position = r.body->toWorldD(DVec3(r.plot->toBody({1.25f, 0.5f, 0.25f}))); // feet on top of the cube at cell {1,0,0}, whose top is plot y 0.5
+    r.run(300);
+    EXPECT_TRUE(r.cubeAt(3));
+    player.position = DVec3(0.0, -5000.0, 0.0);
+}
+
+TEST(Contraption, RiderWithoutHeadroomHoldsTheDrive) {
+    Rig r;
+    r.plot->place({PartType::Cube, {1, 4, 0}, 0, 0, 0}); // y 2.0-2.5: above head top (0.5 + 1.7 = 2.2), over the load cell
+    ASSERT_TRUE(r.assemble());
+    player.position = r.body->toWorldD(DVec3(r.plot->toBody({1.25f, 0.5f, 0.25f}))); // feet on the load
+    r.run(300);
+    EXPECT_LT(r.record().progress, kPistonStroke);
+    EXPECT_FALSE(r.cubeAt(3));
+    player.position = DVec3(0.0, -5000.0, 0.0);
+}
+
+TEST(Contraption, RiderUnderACeilingHoldsTheDrive) {
+    Rig r;
+    r.plot->place({PartType::Cube, {1, 1, 0}, 0, 0, 0}); // y 0.5-1.0: a ceiling cell directly over the load cell
+    ASSERT_TRUE(r.assemble());
+    player.position = r.body->toWorldD(DVec3(r.plot->toBody({1.25f, 0.5f, 0.25f})));
+    r.run(300);
+    EXPECT_LT(r.record().progress, kPistonStroke);
+    EXPECT_FALSE(r.cubeAt(3));
+    player.position = DVec3(0.0, -5000.0, 0.0);
+}
+
+TEST(Contraption, FarOffBystanderDoesNotHoldTheDrive) {
+    Rig r;
+    r.plot->place({PartType::Cube, {5, 1, 0}, 0, 0, 0}); // over the bystander only
+    ASSERT_TRUE(r.assemble());
+    player.position = r.body->toWorldD(DVec3(r.plot->toBody({2.75f, 0.5f, 0.25f}))); // under the cube, over no moving cell
+    r.run(300);
+    EXPECT_TRUE(r.cubeAt(3));
+    player.position = DVec3(0.0, -5000.0, 0.0);
 }
 
 TEST(Contraption, SavedMidMoveLoadsAndFinishes) {

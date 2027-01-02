@@ -2103,6 +2103,8 @@ Source: `notes/water/2026-12-21-hybrid-water-ipbf-deep-dive.md`.
 
 ## Contraption core: start now, saw arm first (user, 2026-12-21, board 6386, #3839)
 - Start C1, the contraption core, now. First use: a T2 rotating saw arm; then a T3 travelling harvester.
+- One reviewed PR per slice, each with a save/load scenario (Planner, 2026-12-21, board 6386, #3839). Recorded with the ruling above
+  on 2026-12-31 (PR for the ride-contraption slice).
 - Default, not a user ruling and revertible: a blocked machine, including one blocked by a player, stops rather than
   pushes (nothing is pushed, nothing rides).
 

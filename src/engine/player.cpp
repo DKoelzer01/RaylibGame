@@ -79,6 +79,8 @@ static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
 static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nearest, Vector3 at, Vector3 nearestFrameVel) {
     return Vector3Subtract(other.surfaceVelocity(at), Vector3Subtract(nearest.surfaceVelocity(at), nearestFrameVel));
 }
+static Vector3 LiftOffCarry(const Planetoid& from, Vector3 feet) { return from.surfaceVelocity(feet); }
+void Player::groundAnchorForTest(Planetoid& body) { grounded = true; groundBody = &body; groundId = body.id; groundLocal = body.toLocalD(position); groundRotPrev = body.rotationQuat(); lastEndPosition = position; }
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
     if (!FeltIsRelative(feet, nearest)) return g;
@@ -172,7 +174,21 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
 
     // Drop a ground anchor whose body was destroyed (world regen, a load) whether or not we are
     // still flagged grounded; everything below may dereference groundBody.
-    if (groundBody && Planetoid::find(groundId) != groundBody) groundBody = nullptr;
+    if (groundBody && Planetoid::find(groundId) != groundBody) {
+        // The ground body was destroyed (TryLand erasing a landed contraption): re-anchor to the body
+        // under the player so the carry below still turns them with the planet this frame.
+        if (grounded && rideBodyId && Planetoid::find(rideBodyId)) { // (#3839) saved while the load lived
+            groundBody = Planetoid::find(rideBodyId);
+            groundId = rideBodyId;
+            groundLocal = rideLocal;
+            groundRotPrev = rideRotPrev;
+        } else if (grounded && nearest && Planetoid::find(nearest->id) == nearest) {
+            groundBody = nearest;
+            groundId = nearest->id;
+            groundLocal = nearest->toLocalD(position);
+            groundRotPrev = nearest->rotationQuat();
+        } else groundBody = nullptr;
+    }
 
     // Ride along with a spinning body we are standing on: position AND orientation turn with it,
     // so standing still on a spinning asteroid looks still (the view no longer drifts).
@@ -352,13 +368,22 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     for (int i = 0; i < steps; ++i) { stepPhysics(world, sdt, wish, jetUp, jetDown); }
 
     feet = (position - world.renderOrigin).toFloat();
-    if (grounded && nearest) {
-        groundBody = nearest;
-        groundId = nearest->id;
-        groundLocal = nearest->toLocalD(position);
-        groundRotPrev = nearest->rotationQuat();
+    if (grounded && groundContact) {
+        groundBody = groundContact;
+        groundId = groundContact->id;
+        groundLocal = groundContact->toLocalD(position);
+        groundRotPrev = groundContact->rotationQuat();
     } else {
         groundBody = nullptr;
+    }
+    // (#3839) Riding a contraption: save parent local + rotation together, after this frame's physics.
+    if (grounded && groundContact && groundContact->contraption && nearest && nearest != groundContact
+        && !nearest->contraption && Planetoid::find(nearest->id) == nearest) {
+        rideBodyId = nearest->id;
+        rideLocal = nearest->toLocalD(position);
+        rideRotPrev = nearest->rotationQuat();
+    } else if (grounded && groundBody && !groundBody->contraption && groundId != rideBodyId) {
+        rideBodyId = 0;
     }
     // Eye smoothing: walking, the collision push-out moves the feet up and down by millimetres to
     // centimetres from one frame to the next (marching-cubes facets, the contact normal changing),
@@ -699,7 +724,7 @@ void Player::stepPhysics(Scene& world, float dt, Vector3 wish, bool jetUp, bool 
     }
     if (wasGrounded && !grounded && !fxActive) { // (F2b: lifting off keeps the frame velocity as it is)
         Planetoid* from = (groundBody && Planetoid::find(groundId) == groundBody) ? groundBody : nearest;
-        if (from) velocity = Vector3Add(velocity, from->surfaceVelocity(feet));
+        if (from) velocity = Vector3Add(velocity, LiftOffCarry(*from, feet));
     }
     position = world.renderOrigin + feet;
     jumpBuffer = std::max(0.0f, jumpBuffer - dt);
@@ -821,6 +846,7 @@ bool Player::collideBody(Planetoid& p, const float* offsets, int kSamples, Vecto
 }
 
 bool Player::resolveCollisions(Scene& world, Vector3& feet) {
+    groundContact = nullptr;
     if (!nearest) return false;
     Planetoid& p = *nearest;
     bool onGround = false;
@@ -847,7 +873,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
     static const bool useCache = !(getenv("RAYLIBGAME_COLLIDE_CACHE") && atoi(getenv("RAYLIBGAME_COLLIDE_CACHE")) == 0);
     CollideCache& cc = collideCache;
     if (cc.body != &p || cc.edits != p.edits.get()) { for (bool& v : cc.valid) v = false; cc.body = &p; cc.edits = p.edits.get(); }
-    onGround = collideBody(p, offsets, kSamples, feet, collideFrameVel, pushBudget, useCache ? &cc : nullptr, world.renderOrigin) || onGround;
+    if (collideBody(p, offsets, kSamples, feet, collideFrameVel, pushBudget, useCache ? &cc : nullptr, world.renderOrigin)) { onGround = true; groundContact = &p; }
     // (Plan 11 F6, #1698) Every other body the capsule reaches, not only the nearest: two promoted ring rocks side by side, a
     // rock beside a station - the player went through the one that wasn't nearest. Each with its own surface motion for
     // the impact; the sphere cache stays the nearest body's (#768). A body is in reach when the capsule touches its bounding
@@ -857,21 +883,30 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
         auto* other = dynamic_cast<Planetoid*>(obj.get());
         if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // not a flying rocket (as frames.cpp); (#3839) a moving contraption is solid
         if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
-        onGround = collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin) || onGround;
+        if (collideBody(*other, offsets, kSamples, feet, ContactFrameVelocity(*other, p, mid, collideFrameVel), pushBudget, nullptr, world.renderOrigin)) { onGround = true; groundContact = other; }
     }
-    if (p.plots) {
-        // Standing on a part: a probe just below the feet sphere.
-        if (!onGround && Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) <= 0.5f)
-            for (auto& pl : p.plots->plots) {
-                Vector3 c = p.toLocal(Vector3Add(feet, Vector3Scale(up, radius - 0.12f))), nl;
-                Plot::Contacts hits;
-                if (!pl->collideSphere(c, radius / p.scale, nl, &hits)) continue;
-                for (int k = 0; k < hits.count; ++k) { // the floor's own normal, not its sum with a wall beside the feet (#1732)
-                    const Vector3 n = p.dirToWorld(hits.n[k]);
-                    if (Vector3DotProduct(n, up) > walkableCos && (!onGround || Vector3DotProduct(n, up) > Vector3DotProduct(groundNormal, up))) { onGround = true; groundNormal = n; }
-                }
-                if (onGround) break;
+    // Standing on a part: a probe just below the feet sphere. Run it for every body the capsule reaches, not only the
+    // nearest: a contraption load has an EmptyField, so a rider on its plot parts is grounded only if a load body is probed too.
+    auto probePlots = [&](Planetoid& body) {
+        if (!body.plots || onGround || Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) > 0.5f) return false;
+        for (auto& pl : body.plots->plots) {
+            Vector3 c = body.toLocal(Vector3Add(feet, Vector3Scale(up, radius - 0.12f))), nl;
+            Plot::Contacts hits;
+            if (!pl->collideSphere(c, radius / body.scale, nl, &hits)) continue;
+            for (int k = 0; k < hits.count; ++k) { // the floor's own normal, not its sum with a wall beside the feet (#1732)
+                const Vector3 n = body.dirToWorld(hits.n[k]);
+                if (Vector3DotProduct(n, up) > walkableCos && (!onGround || Vector3DotProduct(n, up) > Vector3DotProduct(groundNormal, up))) { onGround = true; groundNormal = n; }
             }
+            if (onGround) return true;
+        }
+        return false;
+    };
+    probePlots(p);
+    for (auto& obj : world.objects) {
+        auto* other = dynamic_cast<Planetoid*>(obj.get());
+        if (!other || other == &p || other->flat || (other->vehicle && !other->freeFall && !other->contraption)) continue; // same reach filter as the collideBody loop above
+        if (Vector3Distance(mid, other->position) > other->radius * other->scale + 0.5f * height + radius) continue;
+        if (probePlots(*other)) groundContact = other;
     }
     // Ground probe: the push-out is approximate and can leave a small gap; treat anything within a
     // few centimetres below the feet sphere as standing (unless moving away, e.g. jumping).
@@ -892,6 +927,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
             groundNormal = up;
         }
     }
+    if (onGround && !groundContact) groundContact = &p; // plots/ground probes only concern p
     return onGround;
 }
 
@@ -1050,7 +1086,8 @@ void Player::anchorTo(Planetoid& body) {
 // the body has moved on: the world position and velocity are then stale, the body-local ones are not).
 void Player::CacheNetState(const Scene& world) {
     netCached = false;
-    Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    // (#3839) A rider on a contraption load reports its parent body (nearest), not the load: the load's frame moves with the lift.
+    Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
     if (!b) return;
     const Quaternion toLocal = QuaternionInvert(b->rotationQuat()); // (dirToLocal normalizes: a speed needs the rotation)
     const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (#1855 M3) the frame path flies against the ground already
@@ -1064,7 +1101,8 @@ void Player::CacheNetState(const Scene& world) {
 const Planetoid* Player::bodyLocal(DVec3& local) const {
     if (netCached && netCacheSpawns == spawns)
         if (const Planetoid* b = Planetoid::findNet(netCache.body)) { local = netCache.local; return b; }
-    const Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+    // (#3839) A rider on a contraption load reports its parent body (nearest), not the load.
+    const Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
     if (!b) return nullptr;
     if (grounded && groundBody == b) local = groundLocal; // (#856: see netState)
     else if (!grounded && airBody == b) local = airLocal;
@@ -1082,7 +1120,8 @@ bool Player::anchoredLocal(const Planetoid& b, DVec3& local) const {
 
 bool Player::netState(const Scene& world, NetState& s) const {
     if (!netCached || netCacheSpawns != spawns) { // never stepped since a spawn: as it stands now
-        Planetoid* b = (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
+        // (#3839) A rider on a contraption load reports its parent body (nearest), not the load.
+        Planetoid* b = (grounded && groundBody && groundBody->contraption && nearest && nearest != groundBody && !nearest->contraption) ? nearest : (grounded && groundBody) ? groundBody : nearest ? nearest : airBody;
         if (!b) return false;
         const Vector3 rel = (grounded || fxActive) ? velocity : Vector3Subtract(velocity, b->surfaceVelocity((position - world.renderOrigin).toFloat())); // (M3)
         s.body = b->netId;
@@ -1234,6 +1273,8 @@ void Player::refreshCollideCache() {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#869): the multiplayer state (netState / applyNetState) in the body's frame ----
 #include "unit_helpers.h"
+#include "plots.h"
+#include "voxel.h"
 
 namespace {
 struct PlayerNetTest : ::testing::Test {
@@ -1341,6 +1382,116 @@ TEST(PlayerContact, OtherBodyMotionIsInThePlayersTerms) {
     EXPECT_LT(Vector3Distance(rel, Vector3{ 0, 0.5f, 1.0f }), 1e-3f) << rel.x << " " << rel.y << " " << rel.z;
     const Vector3 world = ContactFrameVelocity(b, a, at, a.surfaceVelocity(at)); // world-frame (airborne, frames off)
     EXPECT_LT(Vector3Distance(world, b.surfaceVelocity(at)), 1e-3f);
+}
+
+TEST(PlayerContact, ContraptionLiftOffKeepsOnlyTheVerticalPart) {
+    Planetoid b("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f);
+    b.contraption = true; b.linearVelocity = {2.0f, 3.0f, 0.0f}; b.spin = {0,0,0};
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}), {2,3,0}), 1e-4f);
+    b.contraption = false;
+    EXPECT_LT(Vector3Distance(LiftOffCarry(b, {0,0,0}), {2,3,0}), 1e-4f);
+}
+
+TEST(PlayerContact, ContraptionLoadPlotGroundsRider) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    // The scene is shared and never destroyed, so remember the base and pop the two bodies pushed below.
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parentRef = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parentRef.field = std::make_shared<PlanetField>(42u, 100.0f, false);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    load.plots = std::make_unique<PlotSet>();
+    Plot* pl = load.plots->createAt(1u, Vector3{0,0,0});
+    pl->up = {0,1,0}; pl->east = {1,0,0}; pl->north = {0,0,1};
+    pl->place({PartType::Cube, {0,0,0}, 0, 0, 0});
+    Player p; p.nearest = &parentRef; p.up = {0,1,0}; p.velocity = {0,0,0};
+    Vector3 feet{0.25f, 0.5f, 0.25f};
+    EXPECT_TRUE(p.resolveCollisionsForTest(world, feet));
+    EXPECT_EQ(p.groundContactForTest(), &load);
+    world.objects.resize(base); // remove the pushed bodies; the shared scene must stay empty
+}
+
+TEST(PlayerContact, GroundedPlayerReanchorsWhenGroundBodyIsDestroyed) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parent = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parent.field = std::make_shared<EmptyField>(100.0f);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    const uint64_t loadId = load.id;
+    Player p;
+    p.position = load.toWorldD(DVec3{0.25, 0.5, 0.25});
+    p.up = {0,1,0}; p.velocity = {0,0,0}; p.nearest = &load;
+    p.groundAnchorForTest(load);
+    world.objects.erase(world.objects.begin() + base + 1); // destroys load
+    ASSERT_EQ(Planetoid::find(loadId), nullptr);
+    p.nearest = &parent;
+    parent.rotation.y += 0.3f;
+    p.update(world, PlayerInput{}, 0.001f);
+    EXPECT_TRUE(p.grounded || Vector3Distance(p.position.toFloat(), parent.toWorldD(DVec3{0.25,0.5,0.25}).toFloat()) < 0.05f);
+    world.objects.resize(base);
+}
+
+TEST(PlayerContact, GroundedPlayerReanchorsToParentWhenContraptionDestroyedAfterParentTurns) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.push_back(std::make_unique<Planetoid>("parent", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 42u, 100.0f));
+    world.objects.push_back(std::make_unique<Planetoid>("load", DVec3{0,0,0}, Vector3{0,0,0}, 1.0f, 9u, 20.0f));
+    const size_t base = world.objects.size() - 2;
+    Planetoid& parent = *dynamic_cast<Planetoid*>(world.objects[base].get());
+    Planetoid& load = *dynamic_cast<Planetoid*>(world.objects[base + 1].get());
+    parent.field = std::make_shared<EmptyField>(100.0f);
+    load.contraption = true;
+    load.field = std::make_shared<EmptyField>(20.0f);
+    const uint64_t loadId = load.id;
+    load.plots = std::make_unique<PlotSet>();
+    Plot* pl = load.plots->createAt(1u, Vector3{0,0,0});
+    pl->up = {0,1,0}; pl->east = {1,0,0}; pl->north = {0,0,1};
+    pl->place({PartType::Cube, {0,0,0}, 0, 0, 0});
+    Player p;
+    p.position = load.toWorldD(DVec3{0.25, 0.5, 0.25});
+    p.up = {0,1,0}; p.velocity = {0,0,0}; p.nearest = &load;
+    p.groundAnchorForTest(load);
+    p.update(world, PlayerInput{}, 0.001f); // records the ride anchor while the load lives
+    ASSERT_EQ(p.groundContactForTest(), &load); // ground body is the load, not the parent
+    const DVec3 parentLocal = parent.toLocalD(p.position);
+    EXPECT_GT(std::hypot(parentLocal.x, parentLocal.z), 0.3); // feet off the spin axis: 30 deg separates the outcomes
+    const DVec3 before = p.position;
+    world.objects.erase(world.objects.begin() + base + 1); // destroys load
+    ASSERT_EQ(Planetoid::find(loadId), nullptr);
+    p.nearest = &parent;
+    parent.rotation.y += 30.0f; // degrees: parent turns before the next update sees the load gone
+    p.update(world, PlayerInput{}, 0.001f);
+    EXPECT_LT(Vector3Distance(p.position.toFloat(), parent.toWorldD(parentLocal).toFloat()), 0.05f);
+    EXPECT_GT(Vector3Distance(p.position.toFloat(), before.toFloat()), 0.1f);
+    world.objects.resize(base);
+}
+
+TEST(PlayerContact, ContraptionRiderReportsParentBody) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    Planetoid parent("parent", DVec3{0.0, 0.0, 0.0}, Vector3{0, 0, 0}, 1.0f, 42u, 100.0f);
+    parent.rotation.y = 40.0f;
+    parent.netId = 0x1000000000000001ull;
+    Planetoid load("load", DVec3{0.0, 0.0, 0.0}, Vector3{0, 0, 0}, 1.0f, 9u, 20.0f);
+    load.contraption = true;
+    load.netId = 0x1000000000000002ull;
+    Player p;
+    p.position = load.toWorldD(DVec3{1.0, 2.0, 3.0});
+    p.nearest = &parent;
+    p.groundAnchorForTest(load);
+    Player::NetState s;
+    ASSERT_TRUE(p.netState(world, s));
+    EXPECT_EQ(s.body, parent.netId);
+    EXPECT_LT((s.local - parent.toLocalD(p.position)).length(), 1e-6);
+    DVec3 local;
+    const Planetoid* reported = p.bodyLocal(local);
+    ASSERT_EQ(reported, &parent);
+    EXPECT_LT((local - parent.toLocalD(p.position)).length(), 1e-6);
 }
 
 TEST_F(PlayerNetTest, UnknownBodyIsRefused) {

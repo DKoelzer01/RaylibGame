@@ -187,7 +187,11 @@ private:
     int interpSpawns = -1;
     DVec3 groundLocal{};              // feet in the ground body's local space, double (follows its spin exactly)
     Planetoid* groundBody = nullptr;
+    Planetoid* groundContact = nullptr; // body actually grounded on in the last resolveCollisions (may be a non-nearest body)
     uint64_t groundId = 0;            // validates groundBody (bodies can be destroyed, e.g. world regen)
+    uint64_t rideBodyId = 0;          // (#3839) non-contraption body under a rider on a contraption
+    DVec3 rideLocal{};                // feet in that body's local space, recorded while the load is alive
+    Quaternion rideRotPrev = { 0, 0, 0, 1 }; // that body's rotation when rideLocal was recorded
 
     void updateFrame(Scene& world);
     Quaternion groundRotPrev = { 0, 0, 0, 1 }; // ground body's rotation at the end of last update
@@ -250,6 +254,9 @@ private:
     void CacheNetState(const Scene& world);
 public: CollideCache& cacheForTest() { return collideCache; }
     bool resolveCollisionsForTest(Scene& world, Vector3& feet) { return resolveCollisions(world, feet); }
+    Planetoid* groundContactForTest() const { return groundContact; }
+    Planetoid* groundBodyForTest() const { return groundBody; }
+    void groundAnchorForTest(Planetoid& body); // defined in player.cpp (Planetoid is incomplete here)
 };
 
 extern Player& player;         // the local PlayerSession's (src/space/playersession.h, #313)
