@@ -8195,3 +8195,70 @@ TEST(Voxel, NoStonesInARiverChannel) {
     PlanetField::tIgnoreBake = false;
 }
 #endif
+
+extern int gDiagCapMode;
+TEST(Voxel, DiagCapModes2875) {
+    for (const unsigned seed : { 574793467u, 2554u }) {
+        std::unique_ptr<PlanetField> f[3];
+        for (int m = 0; m < 3; ++m) {
+            gDiagCapMode = m;
+            f[m] = std::make_unique<PlanetField>(seed, 60000.0f, false);
+            f[m]->bakeErosion("");
+            const RiverNetwork* n = f[m]->rivers();
+            printf("DIAG seed %u mode %d content %016llx\n", seed, m, (unsigned long long)n->contentHash());
+        }
+        gDiagCapMode = 0;
+        std::vector<Vector3> dirs; std::vector<float> levels;
+        f[0]->rivers()->longestPath(5.0f, dirs, levels);
+        std::vector<float> w0(dirs.size());
+        for (int m = 0; m < 3; ++m) {
+            gDiagCapMode = m;
+            int diff = 0, diff22 = 0, up = 0; float mx = 0.0f, worstUp = 0.0f, prev = 1e30f; size_t mxAt = 0, upAt = 0;
+            for (size_t i = 0; i < dirs.size(); ++i) {
+                const float w = f[m]->waterElevation(dirs[i]), e = f[m]->elevation(dirs[i]);
+                if (m == 0) w0[i] = w;
+                const float d = w - w0[i];
+                if (fabsf(d) > 0.001f) ++diff;
+                if (fabsf(d) > 0.2f) ++diff22;
+                if (d > 0.001f) ++up;
+                if (fabsf(d) > mx) { mx = fabsf(d); mxAt = i; }
+                if (w != PlanetField::kNoWater && e < w - 0.2f) {
+                    if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; upAt = i; }
+                    prev = std::min(prev, w);
+                } else prev = 1e30f;
+            }
+            printf("DIAG seed %u mode %d path stations %zu differ %d over0.2 %d higher %d maxdiff %.3f at %zu worstRise %.3f at %zu\n", seed, m, dirs.size(), diff, diff22, up, mx, mxAt, worstUp, upAt);
+        }
+        // points on and beside every 7th centre point: nearest() against staging
+        gDiagCapMode = 0;
+        std::vector<Vector3> pts; int k = 0;
+        f[0]->rivers()->forEachCentrePoint(20.0f, [&](Vector3 d, float, float) { if (++k % 7 == 0) pts.push_back(d); });
+        const size_t nc = pts.size();
+        for (size_t i = 0; i < nc; ++i) {
+            const RiverNetwork::Hit h = f[0]->rivers()->nearest(pts[i], 60.0f);
+            if (!h.found) continue;
+            const Vector3 side = Vector3Normalize(Vector3CrossProduct(pts[i], h.down));
+            for (const float o : { -0.9f, -0.5f, 0.5f, 0.9f }) pts.push_back(Vector3Normalize(Vector3Add(pts[i], Vector3Scale(side, o * h.halfWidth / 60000.0f))));
+        }
+        for (int m = 1; m < 3; ++m) {
+            int n = 0, lv = 0, lv22 = 0, lv1 = 0, up = 0, hwd = 0, wetd = 0; float mx = 0.0f, sum = 0.0f;
+            for (const Vector3& d : pts) {
+                gDiagCapMode = 0; const RiverNetwork::Hit a = f[0]->rivers()->nearest(d, 60.0f);
+                gDiagCapMode = m; const RiverNetwork::Hit b = f[m]->rivers()->nearest(d, 60.0f);
+                if (!a.found || !b.found) continue;
+                ++n;
+                const float x = b.level - a.level;
+                if (fabsf(x) > 0.01f) { ++lv; sum += fabsf(x); }
+                if (fabsf(x) > 0.22f) ++lv22;
+                if (fabsf(x) > 1.0f) ++lv1;
+                if (x > 0.01f) ++up;
+                mx = std::max(mx, fabsf(x));
+                if (fabsf(a.halfWidth - b.halfWidth) > 0.5f) ++hwd;
+                if ((a.dist < a.halfWidth) != (b.dist < b.halfWidth)) ++wetd;
+            }
+            printf("DIAG seed %u mode %d points %d level>0.01 %d (mean %.3f) >0.22 %d >1 %d higher %d maxdiff %.3f halfwidth>0.5 %d inchannel-flip %d\n", seed, m, n, lv, lv ? sum / lv : 0.0f, lv22, lv1, up, mx, hwd, wetd);
+        }
+        fflush(stdout);
+    }
+    gDiagCapMode = 1;
+}

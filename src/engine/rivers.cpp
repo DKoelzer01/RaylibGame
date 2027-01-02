@@ -497,7 +497,9 @@ static thread_local bool tNatural = false; // a NaturalScope is open on this thr
 RiverNetwork::NaturalScope::NaturalScope() : prev(tNatural) { tNatural = true; }
 RiverNetwork::NaturalScope::~NaturalScope() { tNatural = prev; }
 
+int gDiagCapMode = 1; // diag (#2875): 0 staging, 1 branch, 2 joint-wedge only
 RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
+    struct Cap { int piece; float t; Hit h; }; std::vector<Cap> caps;
     Hit hit;
     const auto& list = index[cellOf(dir)];
     if (list.empty()) return hit;
@@ -538,6 +540,7 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
             fill(h, pc, d, t, i);
             Hit& best = t > 0.0f && t < 1.0f ? inside : insideCap;
             if (h.level < best.level) best = h;
+            if (gDiagCapMode == 2 && !(t > 0.0f && t < 1.0f)) caps.push_back({ i, t, h });
         }
         // (#641) A fall's plunge pool: the lower water out to the pool's rim, wider than the river (the half width reported is
         // the distance at which the rim lies along this point's line out from the river).
@@ -551,7 +554,9 @@ RiverNetwork::Hit RiverNetwork::nearest(Vector3 dir, float reach) const {
         }
     }
     // A cap at a joint can be lower than a span piece crossing it: the lower water wins (the higher would spill into it).
-    if (insideCap.level < inside.level) hit = insideCap;
+    // mode 2: a cap counts as a span only when both pieces at the joint hold the point in their caps (the joint's wedge)
+    for (const Cap& a : caps) if (a.t <= 0.0f) for (const Cap& b : caps) if (b.t >= 1.0f && Vector3DistanceSqr(pieces[a.piece].a, pieces[b.piece].b) < 0.01f) { if (a.h.level < inside.level) inside = a.h; if (b.h.level < inside.level) inside = b.h; }
+    if (gDiagCapMode == 1 && insideCap.level < inside.level) hit = insideCap;
     else if (inside.level < 1e29f) hit = inside;
     else if (insideCap.level < 1e29f) hit = insideCap;
     hit.found = hit.dist < reach;
