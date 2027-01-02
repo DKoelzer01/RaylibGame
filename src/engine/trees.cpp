@@ -311,6 +311,7 @@ void TreeProtoMeshes(const VariantMesh& today, int v, int form, VariantMesh& nea
     ProtoMid(pm, seed, conifer, fit); FromProto(midOut, pm);
     for (size_t i = 0; i + 2 < midOut.col.size(); i += 4) if (midOut.col[i] > 127) midOut.col[i + 2] = 0; // closed crown: no card encoding in the baked colour
     ProtoFar(pm, seed, conifer, fit); FromProto(farOut, pm);
+    if (fit.height > 0.0f) for (size_t i = 0; i + 2 < farOut.col.size(); i += 4) if (farOut.col[i] > 127) { farOut.col[i + 1] = 128; farOut.col[i + 2] = 32; } // far only: BakeFoliageAo skips b=32, alpha stays 255
 }
 namespace {
 // ---- #1995: shapes by species and by age, three seeded forms each (RAYLIBGAME_TREE_FORMS=0: the shapes above) ----
@@ -2782,5 +2783,30 @@ TEST(Trees, FarMarkedLeafSkipsBake) {
     }
     EXPECT_TRUE(trunkDarkened);
     for (size_t i = 0; i + 2 < mid.col.size(); i += 4) if (mid.col[i] > 127) EXPECT_EQ(mid.col[i + 2], 0);
+}
+TEST(Trees, FarMarkOnlyOnFarOutput) {
+    bool anyMidShadeNot128 = false;
+    for (int v = 0; v < 8; ++v) {
+        VariantMesh near, mid, far;
+        TreeProtoMeshes(Variant(TreeMeshOf(v, 0), 0), v, 0, near, mid, far);
+        bool anyMidLeaf = false, anyFarLeaf = false;
+        unsigned char firstMidLeafG = 0;
+        for (size_t i = 0; i + 3 < mid.col.size(); i += 4) if (mid.col[i] > 127) {
+            if (!anyMidLeaf) firstMidLeafG = mid.col[i + 1];
+            anyMidLeaf = true;
+            EXPECT_EQ(mid.col[i + 1], firstMidLeafG); // every leaf shares the one plan.shade
+            EXPECT_EQ(mid.col[i + 2], 0);
+            EXPECT_GE(mid.col[i + 1], 100); EXPECT_LE(mid.col[i + 1], 154); // plan.shade, not the far mark
+            if (mid.col[i + 1] != 128) anyMidShadeNot128 = true;
+        }
+        EXPECT_TRUE(anyMidLeaf);
+        BakeFoliageAo(far, false);
+        for (size_t i = 0; i + 3 < far.col.size(); i += 4) if (far.col[i] > 127) {
+            anyFarLeaf = true;
+            EXPECT_EQ(far.col[i + 2], 32); EXPECT_EQ(far.col[i + 1], 128); EXPECT_EQ(far.col[i + 3], 255);
+        }
+        EXPECT_TRUE(anyFarLeaf);
+    }
+    EXPECT_TRUE(anyMidShadeNot128); // on base every mid leaf g is the far mark 128
 }
 #endif
