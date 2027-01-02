@@ -1793,6 +1793,7 @@ TEST_F(SaveTest, SavedNameFailingTheJoinCheckBecomesPlayer) {
   Player p; Inventory inv; SurvivalState sv;
   ASSERT_TRUE(PlayerRecord_Write(PlayerRecord_Path(meta.uuid), p, inv, sv, meta, 0.0));
   for (const PlayerRecordMeta& m : PlayerRecord_List()) if (m.uuid == meta.uuid) EXPECT_EQ(m.name, "player");
+  ASSERT_GT(TextSafe_LoadWordsFile("resources/data/profanity.txt"), 0); // restore the real word list for later tests
   TextSafe_SetFilter(true);
 }
 
