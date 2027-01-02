@@ -31,6 +31,7 @@ class Scene;
 #include "avatar.h"
 #include <vector>
 struct AssemblySlots; // composed.h
+struct Part; // plots.h (the blueprint queue holds parts; its definition comes with the .cpp)
 
 // Movement (#327): the client predicts its own player from its inputs (the same Player physics as the server) and
 // keeps them; each authoritative state of its own player says which input the server applied last. Where the
@@ -216,6 +217,7 @@ struct NetClient {
     uint64_t editOrder = 14695981039346656037ull; // a hash of every edit's (session, seq) in the order applied
     // Building (#330)
     uint32_t partSeq = 0;                        // our part requests so far
+    std::vector<Part> bpQueue; uint64_t bpBody = 0; uint32_t bpPlot = 0; double bpNext = 0.0;
     int plotEdits = 0, plotEditsOwn = 0, partsRefused = 0;
     uint32_t partRefusedWhy = 0;                 // a bit per NetPartRefusal seen
     uint32_t lastNewPlot = 0;                    // the id of the last plot the server made for us
@@ -304,6 +306,7 @@ uint32_t NetClient_RequestEdit(NetClient& c, NetEditKind kind, const class Plane
 // anchored at `anchor`, body-local), or to break `plot`'s part partIndex. Returns its seq (0: not sent). The change comes
 // back as PlotEdits with it, or a PartRefused.
 uint32_t NetClient_RequestPart(NetClient& c, const class Planetoid& body, const class Plot* plot, Vector3 anchor, const struct Part& part, bool remove, int partIndex, Vector3 facing = {}); // facing: a new plot's heading (#5128)
+int NetClient_QueueBlueprintParts(NetClient& c, const class Planetoid& body, const class Plot& plot, const std::vector<Part>& parts, Int3 origin);
 // (#1429 PR 3) Ask the server to form (the wrench) or unform a multiblock controller. Returns its seq (0: not sent). The verdict
 // comes back as a PlotEdit (op Form) to everyone, or a chat line with the problem.
 uint32_t NetClient_RequestTubeFilter(NetClient& c, const Planetoid& body, const Plot& plot, int runId, const std::vector<std::string>& filter); // (#1695)
