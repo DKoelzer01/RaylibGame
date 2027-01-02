@@ -43,34 +43,11 @@ struct State {
     bool secondQueued = false; // the second blueprint has been queued
     bool queued = false;     // the first blueprint has been queued
     bool skip = false;
-    std::vector<Part> pending; // queued blueprint parts, sent one at a time
-    double nextSend = 0.0;     // wall-clock: earliest next send (4 parts a second, the host's rate)
 } S;
 
-// Queue a blueprint's parts for the server: only parts whose cell is free (canPlace) are kept, offset by
-// `origin`; the rest (already built, blocked) queue nothing. Sends are paced by ClientFrame, one part every
-// 0.25 s, so a burst of 6 does not trip the host's rate limit. Returns how many parts were queued.
-int NetClient_QueueBlueprintParts(NetClient& cl, Planetoid& body, Plot& plot, const std::vector<Part>& parts, Int3 origin) {
-    int queued = 0;
-    for (const Part& p : parts) {
-        Part q = p; q.origin = { origin.x + p.origin.x, origin.y + p.origin.y, origin.z + p.origin.z };
-        if (!plot.canPlace(q)) continue;
-        bool dup = false;
-        for (const Part& held : S.pending) if (held.type == q.type && held.origin.x == q.origin.x && held.origin.y == q.origin.y && held.origin.z == q.origin.z) dup = true;
-        if (dup) continue;
-        S.pending.push_back(q); ++queued;
-    }
-    (void)cl; (void)body;
-    return queued;
-}
-
 bool ClientFrame(ScenarioCtx& c) {
+    // NetClient_Update pumps the real bpQueue, one part per 0.25 s (netclient.cpp:1187).
     RealTime(); NetClient_Update(S.cl);
-    if (!S.pending.empty() && GetTime() >= S.nextSend) { // wall-clock: paced sends, 4 parts a second
-        NetClient_RequestPart(S.cl, *c.body, S.plot, Vector3{}, S.pending.front(), false, -1);
-        S.pending.erase(S.pending.begin());
-        S.nextSend = GetTime() + 0.25; // s between parts
-    }
     if (S.cl.state != NetClient::State::Joined) { c.fail("the client lost the server"); return false; }
     if (S.p) for (; S.stepped < SimTick(); ++S.stepped) { PlayerInput in; NetClient_Step(S.cl, c.world, *S.p, in); }
     return true;
@@ -141,7 +118,6 @@ SCENARIO("net/blueprint-place") {
         if (!S.queued) {
             const int queued = NetClient_QueueBlueprintParts(S.cl, *c.body, *S.plot, BlueprintParts(), { 0, 0, 0 });
             c.check("the blueprint queued 6 parts", queued == 6);
-            S.nextSend = GetTime(); // s: first part goes at once, then one every 0.25 s
             S.queued = true;
             return false;
         }
