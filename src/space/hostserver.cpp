@@ -4814,6 +4814,12 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
     return foci;
 }
 
+static bool Host_DropDeliverOverflow(const std::string& body, const DVec3& local, const std::string& who, const std::string& item, double left, float heat, int64_t fresh) {
+    if (left <= 0.0 || body.empty()) return false;
+    InvSlot s; s.id = item; s.centi = (int64_t)(left * 100.0 + 0.5); s.heat = heat; s.freshLeft = fresh;
+    return s.centi > 0 && Combat_DropFor(body, local, s, who);
+}
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -4857,7 +4863,14 @@ bool Host_Start(uint16_t port, std::string& status) {
             return;
         }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
-        rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
+        const double left = rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
+        if (left > 0.0) { // (#6951) what did not fit drops at their feet, not lost
+            uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+            if (Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr) {
+                std::string who; for (const Session& s : sessions) if (s.id == to) who = s.name;
+                Host_DropDeliverOverflow(body->name, DVec3(local), who, item, left, heat, fresh);
+            }
+        }
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
     };
     gFactoryCircleTaken = [](uint32_t to, const std::string& item, int count) { // (#5327) the circle's strain, on the take itself
@@ -5595,6 +5608,18 @@ TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
     EXPECT_FLOAT_EQ(health, 42.0f) << "with the local survival's health";
     EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
     LocalSession().survival.health = before;
+}
+TEST(HostServer, DeliverOverflowDropsAtFeet6951) {
+    Combat_Reset();
+    EXPECT_FALSE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 0.0, 0.0f, -1));
+    ASSERT_TRUE(Host_DropDeliverOverflow("terra", { 0, 60000, 0 }, "bob", "stone", 2.5, 0.0f, 3000));
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 250);
+    EXPECT_EQ(pile[0].freshLeft, 3000);
+    Combat_Reset();
 }
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
