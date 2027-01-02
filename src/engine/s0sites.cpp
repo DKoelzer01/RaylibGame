@@ -356,11 +356,16 @@ void SeaFlood(Land* land, int nx, int ny, int stride, int64_t seaUm, UnderFn&& u
 }
 
 // Runs on a job: reads the source and nothing of the site's.
+thread_local double tSampleCpu, tSettleCpu, tSampleMs, tSettleMs;
+static double CpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec * 1e-6; }
+
 Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int oy, const std::vector<Known>& asked,
                         const std::vector<int64_t>& above, const swe::RockEdits& edits, const std::vector<std::array<int, 4>>& cut, JobSystem* js,
                         const std::atomic<bool>* stop) {
     const auto start = std::chrono::steady_clock::now();
     const int W = cfg.window;
+    const double probeCpu = CpuMs();
+    tSampleCpu = tSettleCpu = tSampleMs = tSettleMs = 0;
     std::vector<Known> known = asked; // (#6244) the plain ones get their total below
     std::vector<Column> col((size_t)W * W);
     std::vector<ExtraRock> extra; // the window's (q: window column)
@@ -390,8 +395,12 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
         }
     };
     // The helpers go at the build's own priority: at the back of the queue they would wait for all of world generation.
+    const double sampleCpu0 = CpuMs();
+    const auto sample0 = std::chrono::steady_clock::now();
     if (threads > 1) ParallelParts(*js, threads, pull, kBuildPriority, JobTag::Other);
     else pull(0);
+    tSampleCpu = CpuMs() - sampleCpu0;
+    tSampleMs = MsSince(sample0);
     printf("s0: window (%d, %d): ground sampled in %.0f ms on %d of %d threads (%d chunks)\n", ox, oy, MsSince(start), ran.load(), threads,
            (int)sampled.size());
     for (const auto& [cx, cy, ch, more] : sampled) {
@@ -1060,7 +1069,11 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 b.trueUm[q] != std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
             b.sea.push_back((int32_t)q);
         }
+    const double settleCpu0 = CpuMs();
+    const auto settle0 = std::chrono::steady_clock::now();
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    tSettleCpu = CpuMs() - settleCpu0;
+    tSettleMs = MsSince(settle0);
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -1076,6 +1089,14 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
+    {
+        bool fresh = true;
+        for (const Known& k : asked) fresh &= k.floor < 0;
+        printf("PROBE build %s %s (%d,%d): total wall %.0f cpu %.0f | sample wall %.0f cpu %.0f | settle wall %.0f cpu %.0f ms | ticks %d (%d 3D) steady %d late %d stopped %d\n",
+               js ? "par" : "ser", fresh ? "first" : "moved", ox, oy, b.ms, CpuMs() - probeCpu, tSampleMs, tSampleCpu, tSettleMs, tSettleCpu,
+               b.settleTicks, b.ticks3D, (int)b.steady, (int)b.late, (int)b.stopped);
+        fflush(stdout);
+    }
     return b;
 }
 
@@ -1150,6 +1171,7 @@ bool Site::overdue() const {
 void Site::submit() {
     jobs->submit(kBuildPriority, [p = pend, js = jobs, c = cfg, src = source] {
         p->b = Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, js, &p->stop);
+        if (getenv("S0CPU")) Build(c, *src, p->ox, p->oy, p->known, p->above, p->edits, p->cut, nullptr, &p->stop); // diag only
         p->done.store(true);
     }, true); // background (#5872): a window build must not keep WorldIdle() false
 }
@@ -1384,6 +1406,10 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     for (const Built::Src& s : b.srcs)
         if (away[(size_t)tileOf((size_t)s.j * W + s.i)] <= kNear) { srcs.push_back(s); w.setSourceMm3s(s.i, s.j, s.rate); }
     w.setJobs(js);
+    swe::StepProf prof;
+    w.setProf(&prof);
+    size_t freshN = fresh.size(), run = 0;
+    for (size_t q = 0; q < col.size(); ++q) run += !b.wall[q] && away[(size_t)tileOf(q)] <= kNear + 1;
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
@@ -1408,6 +1434,13 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         b.steady = steady.add(sum + rest * (kStripBlock / kSettleStep));
     }
     b.late = !b.steady && budget > 0 && b.settleTicks >= budget;
+    {
+        size_t wet = 0, sea = 0;
+        for (size_t q = 0; q < col.size(); ++q) wet += w.depthUm((int)(q % W), (int)(q / W)) > 0;
+        printf("PROBE strip %s: ticks %d, columns run %zu, wet %zu, new river cols %zu, substeps %lld, tile-substeps %lld\n", js ? "par" : "ser", b.settleTicks, run, wet,
+               freshN, (long long)prof.substeps, (long long)prof.tilesProc);
+        w.setProf(nullptr);
+    }
     for (size_t q = 0; q < col.size(); ++q) {
         if (b.wall[q] || away[(size_t)tileOf(q)] > kNear) continue;
         const int i = (int)(q % W), j = (int)(q / W);
@@ -1464,6 +1497,8 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     std::vector<size_t> river;
     for (size_t q = 0; q < col.size(); ++q)
         if (col[q].flow != Flow::None && !b.wall[q]) river.push_back(q);
+    swe::StepProf prof;
+    flat.setProf(&prof);
     auto take = [&] { // the 2D run's water into the window
         for (size_t q = 0; q < col.size(); ++q) {
             if (b.wall[q]) continue;
@@ -1553,6 +1588,13 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
         in3D = true;
         w.evaluate();
         steady = {};
+    }
+    {
+        size_t wet = 0;
+        for (size_t q = 0; q < col.size(); ++q) wet += flat.depthUm((int)(q % W), (int)(q / W)) > 0;
+        printf("PROBE whole %s: ticks %d (2D %d), wet %zu, substeps %lld, tile-substeps %lld\n", js ? "par" : "ser", b.settleTicks, ticks2D, wet,
+               (long long)prof.substeps, (long long)prof.tilesProc);
+        flat.setProf(nullptr);
     }
     for (size_t q = 0; q < col.size(); ++q) // no column was visited: it goes live as it is
         if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
@@ -2112,6 +2154,8 @@ void Site::swapIn(Built b) {
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
     swapMs = MsSince(start);
+    printf("PROBE swap (%d,%d) %.1f ms on the game thread\n", ox, oy, swapMs);
+    fflush(stdout);
 }
 
 namespace {
