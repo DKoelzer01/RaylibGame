@@ -490,8 +490,6 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
 }
 
 std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine) {
-    const TraderReading reading = Trader_ReadLine(playerLine, trader);
-    if (reading.cls == TraderLineClass::Insult) return reading.insult ? "insult" : "junk";
     if (r.action == "offer" || r.action == "counter" || r.action == "accept")
         return r.action + (r.traderBuys ? "_buy" : "_sell");
     if (r.action == "refuse") {
@@ -500,6 +498,10 @@ std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResul
         if (entry && !entry->wanted && entry->stock <= 0) return "sold_out";
         return "no_sell";
     }
+    const TraderReading reading = Trader_ReadLine(playerLine, trader);
+    if (reading.cls == TraderLineClass::Insult && reading.insult) return "insult";
+    if (Trader_TalkIsOffworld(playerLine)) return "offworld";
+    if (reading.cls == TraderLineClass::Insult) return "junk";
     return "";  // talk and price asks have no written case
 }
 
@@ -1228,6 +1230,16 @@ TEST(TraderWritten, CaseMapping) {
     EXPECT_EQ(wc("you idiot"), "insult");
     EXPECT_EQ(wc("/help"), "junk");
     EXPECT_EQ(wc("hello"), "");
+}
+
+TEST(TraderWritten, OffworldCase) {
+    const TraderRecord t = TalkOtto();
+    auto wc = [&](const std::string& line) {
+        return Trader_WrittenCase(t, Trader_PlanTalk(t, line, TalkRel()), line);
+    };
+    EXPECT_EQ(wc("are you a bot?"), "offworld");
+    EXPECT_EQ(wc("you idiot, are you a bot?"), "insult");
+    EXPECT_EQ(wc("I'll take two eggs"), "offer_sell");
 }
 
 TEST(TraderTalkOffworld, EntriesAndBoundaries) {
