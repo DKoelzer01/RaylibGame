@@ -76,5 +76,20 @@ SCENARIO("water/beach") {
         c.camera(eye, target, up);
         return c.t > 3.0;
     });
+    s.step("close on the waterline (S0 still)", 4.0, [](ScenarioCtx& c) {
+        // (#6471) The eye about 2 m from the waterline, 0.35 m over the ground, looking across it: the edge of the
+        // water's top surface is clearly visible, for a shore-change check with the S0 surface on. One still only.
+        if (!S.found) return true;
+        const float R = c.field->radius;
+        const Vector3 up = Vector3Normalize(S.up);
+        const Vector3 out = Vector3Normalize(Vector3Subtract(S.sea, S.up));
+        const Vector3 eyeDir = Vector3Normalize(Vector3Add(Vector3Scale(S.up, R), Vector3Scale(out, 2.0f)));
+        const Vector3 eye = Vector3Scale(eyeDir, R + std::max(0.0f, c.field->elevation(eyeDir)) + 0.35f);
+        const Vector3 target = Vector3Scale(Vector3Normalize(Vector3Add(Vector3Scale(S.up, R), Vector3Scale(out, 6.0f))), R + 0.1f);
+        c.camera(eye, target, up);
+        static bool grabbed = false;
+        if (!grabbed && c.t > 1.5) { c.grab("beach-s0-close"); grabbed = true; }
+        return c.t > 3.0;
+    });
     s.step("done", 1.0, [](ScenarioCtx& c) { c.keepCapture("a sea shore's look (#1164): for a person to judge"); return true; });
 }
