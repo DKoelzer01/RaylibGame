@@ -2098,6 +2098,20 @@ void Site::swapIn(Built b) {
                     h->g.setFaceVelE9(axis, i, j, axis == 0 ? b.velX[q] : b.velY[q]);
                 }
             }
+    if (!b.whole && !keep.empty() && gDiag.vel) { // diag (#6913): every incoming face takes the settled start's speed
+        int n = 0;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const size_t q = (size_t)j * W + i;
+                    if ((axis == 0 ? i == 0 : j == 0) || h->boxAt(i, j) >= 0) continue;
+                    const size_t o = axis == 0 ? q - 1 : q - W;
+                    if (keep[q] && keep[o] && !(dead[q] >> axis & 1)) continue;
+                    const auto at = gDiagVel.find((uint64_t)(oy + j) << 32 | (uint32_t)(ox + i));
+                    if (at != gDiagVel.end()) h->g.setFaceVelE9(axis, i, j, at->second[(size_t)axis]), ++n;
+                }
+        printf("DIAG vel: %d faces set to the start's speed\n", n);
+    }
     if (!b.whole && !keep.empty() && gDiag.log) { // diag (#6913): faces between a carried and a new column (and the dead ones)
         int n = 0, moved = 0;
         double sum = 0;
@@ -2139,6 +2153,15 @@ void Site::swapIn(Built b) {
         past.evaporated += left - got;
         swe::gPrintStats.booked(got - left); // (#6588) print only: the roof had no room for it
     }
+    if (gDiag.srcPos && !b.whole) { // diag (#6913)
+        std::vector<Built::Src> old;
+        for (Built::Src q : srcs) {
+            q.i -= dx, q.j -= dy;
+            if (q.i >= 0 && q.j >= 0 && q.i < W && q.j < W && !wall[(size_t)q.j * W + q.i]) old.push_back(q);
+        }
+        printf("DIAG inflow positions: %zu of %zu old sources fit the new window (%s)\n", old.size(), srcs.size(), old.size() == srcs.size() && !old.empty() ? "held" : "NOT held");
+        if (old.size() == srcs.size() && !old.empty()) b.srcs = std::move(old);
+    }
     if (gDiag.log && !b.whole) { // diag (#6913): srcs is still the old window's
         int64_t was = 0, now = 0;
         for (const Built::Src& q : srcs) was += q.rate;
@@ -2170,6 +2193,11 @@ void Site::swapIn(Built b) {
     checkDepth();
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
+    if (b.whole) { // diag (#6913)
+        gDiagVel.clear();
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) gDiagVel[(uint64_t)(oy + j) << 32 | (uint32_t)(ox + i)] = { FaceVel(*h, 0, i, j), FaceVel(*h, 1, i, j) };
+    }
     swapMs = MsSince(start);
 }
 

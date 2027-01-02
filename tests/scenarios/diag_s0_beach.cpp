@@ -527,6 +527,9 @@ void Vary(Ctx& c, s0world::World& w, const std::vector<Col>& cols, const std::ve
     s0sites::gDiag.depthAll = var == "depthall" || var == "all";
     s0sites::gDiag.seam = var == "seam" || var == "all";
     s0sites::gDiag.inflow = var == "inflow" || var == "all";
+    s0sites::gDiag.srcPos = var == "srcpos";
+    s0sites::gDiag.vel = var == "vel" || var == "ideal";
+    if (var == "ideal") s0sites::gDiag.depthAll = true;
     // every column's settled level, sea and dry ones too
     for (int j = kMid - 340; j < kMid + 340; ++j)
         for (int i = kMid - 340; i < kMid + 340; ++i) {
