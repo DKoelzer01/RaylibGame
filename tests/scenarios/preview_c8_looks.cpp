@@ -39,15 +39,11 @@ SCENARIO("preview/c8looks") {
             static int frames = 0;
             static size_t placed = (size_t)-1;
             if (placed != i) { placed = i; frames = 0; }
-            { static bool first; if (frames == 0) { first = true; } if (first) { player.placeAt(c.world, *c.body, c.body->toWorld(local(k.e))); first = false; } }
-            player.position = c.world.renderOrigin + c.body->toWorld(local(k.e)); player.velocity = {}; // held in the air, without a loading screen each frame
-            player.flyMode = true;
-            const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(c.body->toLocalD(player.position).toFloat()), player.eyeHeight));
-            player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(local(k.l), eye)));
+            c.camera(local(k.e), local(k.l), Vector3Normalize(local(k.e)));
             if (++frames < 300 || c.t < 8.0 || !WorldIdle()) return false;
             c.grab(k.name.c_str());
-            const Vector3 p = c.body->toLocalD(player.position).toFloat(); double x, y; c.field->preview->toStack(Vector3Normalize(p), c.field->radius, x, y);
-            printf("c8: %s taken; feet %.0f %.0f %.1f, wanted %.0f %.0f %.1f, t %.1f frames %d\n", k.name.c_str(), x, y, Vector3Length(p) - c.field->radius, k.e[0], k.e[1], k.e[2], c.t, frames);
+            const auto eye = c.body->toLocalD(c.world.renderOrigin + c.world.camera.position).toFloat(); double x, y; c.field->preview->toStack(Vector3Normalize(eye), c.field->radius, x, y);
+            printf("c8: %s taken; camera %.0f %.0f %.1f, wanted %.0f %.0f %.1f, t %.1f frames %d\n", k.name.c_str(), x, y, Vector3Length(eye) - c.field->radius, k.e[0], k.e[1], k.e[2], c.t, frames);
             return true;
         });
 }
