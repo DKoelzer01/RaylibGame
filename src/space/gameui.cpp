@@ -7,6 +7,7 @@
 #include "playerinput.h"
 #include "hotbar.h"
 #include "inventory.h"
+#include "itemdata.h"
 #include "player.h"
 #include "audio.h"
 #include "terraintool.h"
@@ -619,6 +620,10 @@ struct ContainerGrid : SlotGrid {
         }
     }
 };
+static int PackTierOf(const std::string& id) { // (#5638) 0..3 for a pack id, -1 for anything else
+    for (int t = 0; t < kPackTiers; ++t) if (id == Pack_ItemId(t)) return t;
+    return -1;
+}
 // The creative Catalog: every item, free. A take gives a stack; a held stack put on it is deleted (as in Minecraft).
 struct CatalogGrid : SlotGrid {
     std::vector<std::string> ids; // the items shown (the search applied)
@@ -628,10 +633,22 @@ struct CatalogGrid : SlotGrid {
     int64_t put(int, const InvSlot& held, int64_t) override { return held.centi; }
     int64_t take(int i, int64_t centi, InvSlot& held) override {
         if (!held.empty() && held.id != ids[i]) return 0;
+        const int tier = PackTierOf(ids[i]);
+        if (tier >= 0 && !gCreativeGive) { // (#5638) a pack take is one fresh pk= handle, never a stack
+            if (!held.empty() || !inventory.packs) return 0;
+            held.id = ids[i]; held.centi = 100;
+            held.data = ItemData::SetInt("", "pk", (int)inventory.packs->create(tier));
+            return 100;
+        }
         return CreativeTake(ids[i], std::min(centi, capOf(ids[i]) - (held.empty() ? 0 : held.centi)), held);
     }
     void moveOut(int i, int64_t) override { // Shift-click: a stack into the inventory (joined: the server's, #866)
         if (gCreativeGive) { gCreativeGive(ids[i], StackLimit(ids[i])); return; }
+        const int tier = PackTierOf(ids[i]);
+        if (tier >= 0) { // (#5638) one real pack, not a plain stack
+            if (inventory.packs) { ++inventory.muted; Pack_Make(inventory, *inventory.packs, tier); --inventory.muted; }
+            return;
+        }
         ++inventory.muted; inventory.add(ids[i], StackLimit(ids[i])); --inventory.muted;
     }
     void pullIn(int, int64_t) override {}
