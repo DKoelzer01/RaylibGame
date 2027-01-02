@@ -41,6 +41,14 @@ run_plan() {
         bash tools/ci/ci_plan.sh >/dev/null
     grep '^batch_affected=' "$WORK/out.txt" | cut -d= -f2-
 }
+run_affected() {
+    : >"$WORK/out.txt"; : >"$WORK/summary.txt"
+    EVENT=workflow_dispatch REF=refs/heads/pr-branch TIER_INPUT=affected INTEGRATION=staging \
+        GITHUB_REPOSITORY=test/repo GITHUB_RUN_ID=1000 GITHUB_OUTPUT="$WORK/out.txt" \
+        GITHUB_STEP_SUMMARY="$WORK/summary.txt" PATH="$FAKE_BIN:$PATH" \
+        bash tools/ci/ci_plan.sh >/dev/null
+    grep '^scenarios=' "$WORK/out.txt" | cut -d= -f2-; grep '^server=' "$WORK/out.txt" | cut -d= -f2-
+}
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d); FAKE_GH_DIR="$WORK/fake"; FAKE_BIN="$WORK/bin"; export FAKE_GH_DIR
 make_fake_gh; setup_repo
@@ -52,5 +60,12 @@ printf '%s 999 success\n' "$c1" >"$FAKE_GH_DIR/runs.txt"
 check "no finished run gives empty batch_affected" "" "$(run_plan)"
 if grep -q 'batch_affected range unknown: no finished batch run found' "$WORK/summary.txt"; then got=present; else got=missing; fi
 check "summary has its own unknown-range line" "present" "$got"
+# Affected-tier cases against the real map (the ones above use a fake map).
+cd "$WORK"
+cp "$SRC/tools/ci/scenario_map.txt" tools/ci/scenario_map.txt
+rm -rf "$WORK/origin.git"; git clone --bare -q . "$WORK/origin.git"; git remote add origin "$WORK/origin.git"; git checkout -qb staging; git add tools/ci/scenario_map.txt; git commit -qm real-map; git push -q origin staging; base=$(git rev-parse HEAD); : >"$FAKE_GH_DIR/runs.txt"
+# Join scripts select SERVER only: no tag:world scenario (must_fail_on_base=true).
+printf '# test_join\n' >tools/test_join.sh; git add tools/test_join.sh; git commit -qm test-join; mapfile -t affected_out < <(run_affected); check "test_join.sh scenarios" "" "${affected_out[0]}"; check "test_join.sh server" "true" "${affected_out[1]}"; git reset --hard -q "$base"
+printf '# join_verdict\n' >tools/join_verdict.sh; git add tools/join_verdict.sh; git commit -qm join-verdict; mapfile -t affected_out < <(run_affected); check "join_verdict.sh scenarios" "" "${affected_out[0]}"; check "join_verdict.sh server" "true" "${affected_out[1]}"; git reset --hard -q "$base"
 if [ "$failures" -eq 0 ]; then printf 'all tests passed\n'; exit 0; fi
 printf '%s test(s) failed\n' "$failures" >&2; exit 1
