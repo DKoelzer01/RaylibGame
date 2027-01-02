@@ -577,6 +577,51 @@ TEST(Stack, FineErosionSameBits) {
     EXPECT_TRUE(RunFine(r, c, s));
 }
 
+// CutOnly (fine_erosion.h, FineSettings::softBeds): a shale ramp 20 m a node over a 5 m stand, one water node and one
+// massive node. On: every dry layered link within stand, water and massive unchanged, only lowers, no new pit.
+// Split: an extra outer ring of different heights leaves the box heights identical (ring heights fixed).
+TEST(Stack, SoftBedsCutOnly) {
+    const int W = 7, D = 7;
+    auto build = [&](int w, int d, int x0, int y0) {
+        std::vector<int32_t> z((size_t)w * d, 0), stand((size_t)w * d, 5000);
+        std::vector<uint8_t> type((size_t)w * d, FineErosion::kLand), layered((size_t)w * d, 1);
+        for (int y = 0; y < d; ++y) for (int x = 0; x < w; ++x) {
+            const size_t c = (size_t)y * w + x;
+            z[c] = 100000 + (x - x0) * 20000; // 20 m a node, far over the 5 m stand
+            if (x == x0 && y == y0 + 3) { type[c] = FineErosion::kOut; z[c] = 90000; } // water
+            if (x == x0 + 4 && y == y0 + 3) layered[c] = 0; // massive, never changed
+        }
+        return std::tuple{z, type, stand, layered};
+    };
+    auto check = [&](const std::vector<int32_t>& z, const std::vector<int32_t>& before, const std::vector<uint8_t>& type,
+                     const std::vector<uint8_t>& layered, int w, int d, int x0, int y0, int fw, int fh) {
+        for (int y = y0; y < y0 + fh; ++y) for (int x = x0; x < x0 + fw; ++x) {
+            const size_t c = (size_t)y * w + x;
+            EXPECT_LE(z[c], before[c]) << x << " " << y;
+            if (type[c] == FineErosion::kOut || !layered[c]) EXPECT_EQ(z[c], before[c]) << x << " " << y;
+            if (type[c] == FineErosion::kLand && layered[c]) {
+                bool wasPit = true; for (int k = 0; k < 8; ++k) if (before[c + (ptrdiff_t)FineErosion::kDy[k] * w + FineErosion::kDx[k]] <= before[c]) wasPit = false;
+                bool isPit = true; for (int k = 0; k < 8; ++k) if (z[c + (ptrdiff_t)FineErosion::kDy[k] * w + FineErosion::kDx[k]] <= z[c]) isPit = false;
+                if (!wasPit) EXPECT_FALSE(isPit) << x << " " << y;
+                for (int k = 0; k < 8; ++k) {
+                    const size_t o = c + (ptrdiff_t)FineErosion::kDy[k] * w + FineErosion::kDx[k];
+                    EXPECT_LE((int64_t)z[c] - z[o], k < 4 ? 5000 : (int64_t)5000 * 1448 >> 10) << x << " " << y << " k" << k;
+                }
+            }
+        }
+    };
+    { auto [z, type, stand, layered] = build(W, D, 1, 1); auto before = z;
+      FineErosion::CutOnly(z, type, stand, layered, W, D, 1, 1, 5, 5);
+      check(z, before, type, layered, W, D, 1, 1, 5, 5); }
+    { auto [z, type, stand, layered] = build(9, 9, 2, 2); auto before = z;
+      FineErosion::CutOnly(z, type, stand, layered, 9, 9, 2, 2, 5, 5);
+      check(z, before, type, layered, 9, 9, 2, 2, 5, 5);
+      auto [z1, type1, stand1, layered1] = build(W, D, 1, 1);
+      FineErosion::CutOnly(z1, type1, stand1, layered1, W, D, 1, 1, 5, 5);
+      for (int y = 0; y < 5; ++y) for (int x = 0; x < 5; ++x)
+          EXPECT_EQ(z[(size_t)(y + 2) * 9 + x + 2], z1[(size_t)(y + 1) * W + x + 1]) << x << " " << y; }
+}
+
 // Layer fine10 works on whole units, so a small area alone has the same ground as the large one; and it is what RunFine makes.
 // The cheap sweep (fine_sweep.h) gives the whole numbers of the plain one: random ground with cliffs, water and held nodes.
 TEST(Stack, SweepRowsAsGive) {
