@@ -1721,6 +1721,21 @@ void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
             ps.driveContents[part] = std::move(drive);
             it = pendingDrives.erase(it);
         }
+        // A loaded drive whose part is absent was removed, not merely deferred: refund its loaded contents
+        // and erase it, so they cannot survive or resurrect on a later layout.
+        for (auto it = pendingDrives.lower_bound({ L.body, L.plot, INT_MIN }); it != pendingDrives.end() && std::get<0>(it->first) == L.body && std::get<1>(it->first) == L.plot;) {
+            if (presentDrives.count(std::get<2>(it->first))) { ++it; continue; }
+            const std::vector<std::string>& words = it->second;
+            for (size_t k = 0; k + 1 < words.size(); k += 2) {
+                const int item = tables.find(words[k]);
+                if (item < 0) continue;
+                long long count = 0;
+                const auto [end, err] = std::from_chars(words[k + 1].data(), words[k + 1].data() + words[k + 1].size(), count);
+                if (err != std::errc() || end != words[k + 1].data() + words[k + 1].size() || count <= 0) continue;
+                ItemOut r; r.item = item; r.count = (int)count; r.to = L.refundTo; refunds.push_back(r);
+            }
+            it = pendingDrives.erase(it);
+        }
     }
     // A drive absent from the new layout was removed: refund its contents (one entry per item type, in
     // std::map order) to L.refundTo, then drop the entry. Present drives are kept. Runs before the flood/clear.
@@ -1980,6 +1995,11 @@ void ApplyMoveMachines(const std::vector<MoveMachinesMsg>& msgs) {
                 pendingStates.erase(src);
                 rekeyed = true;
             }
+            if (auto loaded = pendingDrives.find(src); loaded != pendingDrives.end()) {
+                pendingDrives[dst] = std::move(loaded->second);
+                pendingDrives.erase(src);
+                rekeyed = true;
+            }
             if (rekeyed) continue;
             if (!from) continue; // source plot gone: nothing to carry
             auto it = from->byPart.find(part);
@@ -2099,7 +2119,7 @@ void ApplyLayout(const LayoutMsg& L) {
     // (#4870) The same layout again (a wall or a window went up: the plot's version moved, the factory did not): the machines,
     // networks and belts stand as they are, nothing wakes, and nothing is rebuilt.
     if (ps->applied && L.refundTo == 0 && SameLayout(*ps->applied, L) && !HasPendingFor(pendingStates, L.body, L.plot)
-        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingDriveMoved, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
+        && !HasPendingFor(pendingMoved, L.body, L.plot) && !HasPendingFor(pendingDriveMoved, L.body, L.plot) && !HasPendingFor(pendingDrives, L.body, L.plot) && !HasPendingFor(pendingBelts, L.body, L.plot) && !HasPendingFor(pendingTubes, L.body, L.plot)) {
         ps->version = L.version;
         lap(applyMs[kApSame]);
         ++Factory_LayoutStats().layoutNoOps;
@@ -14013,6 +14033,81 @@ TEST(Factory, StorageDriveSaveControllerlessSurvives) {
     PlotSim& ps2 = *FindPlot(9, 7);
     ASSERT_EQ(ps2.driveContents.count(2), 1u);
     EXPECT_EQ(ps2.driveContents[2].contents[stone], 3);
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveLoadedThenMoveKeepsContents) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [&](uint32_t plot) {
+        LayoutMsg L{}; L.body = 9; L.plot = plot; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+        return L;
+    };
+    MbReset();
+    Factory::LoadSaved(9, { "s 7 2 stone 3" });
+    Factory::MoveMachines(9, 7, 9, 8, { 2 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    ApplyLayout(layout(8));
+    PlotSim& ps = *FindPlot(9, 8);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Count(ps.storageNets[0], stone), 3);
+    EXPECT_TRUE(refunds.empty());
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveMoveThenSaveKeepsContents) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [&](uint32_t plot) {
+        LayoutMsg L{}; L.body = 9; L.plot = plot; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout(7));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 5);
+    Factory::MoveMachines(9, 7, 9, 8, { 2 });
+    std::vector<MoveMachinesMsg> drained;
+    { std::lock_guard<std::mutex> q(queueMutex); drained.swap(moveMachinesQueue); }
+    ApplyMoveMachines(drained);
+    ApplyLayout(layout(8));
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_drive_move_save_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+"); ASSERT_TRUE(f);
+    Factory::Save(f, 9); rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f); fclose(f); std::remove(path.c_str());
+    EXPECT_TRUE(std::find(lines.begin(), lines.end(), "s 8 2 stone 5") != lines.end());
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout(8));
+    PlotSim& ps2 = *FindPlot(9, 8);
+    ASSERT_EQ(ps2.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 5);
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveOrphanPendingRefunds) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    MbReset();
+    Factory::LoadSaved(9, { "s 7 2 stone 3" });
+    LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1; L.refundTo = 42;
+    L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+    ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+    r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+    ApplyLayout(L);
+    ASSERT_EQ(refunds.size(), 1u);
+    EXPECT_EQ(refunds[0].item, stone);
+    EXPECT_EQ(refunds[0].count, 3);
+    EXPECT_EQ(refunds[0].to, 42u);
+    EXPECT_EQ(pendingDrives.count(std::make_tuple(uint64_t(9), uint32_t(7), 2)), 0u);
     MbReset();
 }
 #endif
