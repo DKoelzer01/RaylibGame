@@ -448,6 +448,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     t = TraderTalk{};  // clear only after begin's own reads: a previous Failed trade reason would be dropped
     t.trader = &trader; t.copper = copper; t.items = items; t.conv = conv;
     t.playerLine = Trader_SanitizePlayerLine(line);
+    const Trader_Conversation before = conv ? *conv : Trader_Conversation{};
     t.decided = true;
     t.result = Trader_PlanTalk(trader, t.playerLine, Trader_LocalRel(trader), conv ? &conv->carried : nullptr);
     if (conv) {
@@ -475,6 +476,7 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     }
     // no written line above: model off keeps today's fallback
     if (!Trader_LlmEnabled()) {
+        if (conv) *conv = before;  t.decided = false;  t.result = {};
         Trader_TalkFallback(t);
         t.state = TraderTalkState::Done;
         return;
@@ -1412,6 +1414,34 @@ TEST(TraderTalk, WrittenLinesModelOff) {
     EXPECT_TRUE(t.reply.usedFallback);
     EXPECT_FALSE(t.trade.ok);
     EXPECT_EQ(copper, 700);
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+}
+
+TEST(TraderTalk, ModelOffFallbackLeavesNoOffer) {
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "0");
+    TraderLineSet set;
+    TraderLines_LoadText("accept_sell|Frobniq takes them gladly\n", &set);
+    Trader_LinesSetForTests(set);
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    TraderTalk t;
+    auto say = [&](const char* line) {
+        t = TraderTalk{};  // begin only runs from Idle
+        Trader_TalkBegin(t, trader, line, &conv, &copper, &items);
+        EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    };
+    say("I'll take 2 eggs");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.decided);
+    say("yes");
+    EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(copper, 1000);
+    EXPECT_EQ(items.at("egg"), 1);
+    Trader_LinesSetForTests(TraderLineSet{});
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
 }
 
