@@ -231,18 +231,30 @@ def main():
                 break
         v, rel, k = max(low)
         cx, cy = (k[0] + .5) * 400, (k[1] + .5) * 400
-        print('SITE loops seed %d: %.0f %.0f, relief (10-90 %%) %.1f m, loop-drawn line %.0f m in the 400 m cell (cells under %g m: %d)' % (seed, cx, cy, rel, v, limit, len(low)))
+        print('SITE loops seed %s: %.0f %.0f, relief (10-90 %%) %.1f m, loop-drawn line %.0f m in the 400 m cell (cells under %g m: %d)' % (seed, cx, cy, rel, v, limit, len(low)))
     else:
+        level25 = ponds(folder)
+        size = {}
+        for v in level25.values():
+            size[v] = size.get(v, 0) + 1
+
+        def lake_of(a):
+            i, j = a
+            got = [level25[(i + u, j + v)] for u in (-2, -1, 0, 1, 2) for v in (-2, -1, 0, 1, 2) if (i + u, j + v) in level25]
+            return max(got, key=lambda v: size[v]) if got else None
         best = None
-        for a in rv.lakepins:
-            lakesize = sum(1 for v in rv.held.values() if v == rv.held[a])
-            arrive = [q for q in range(len(rv.runs)) if rv.runs[q][-1] == a and not rv.lake[q] and L[q] > 200]
-            if arrive and lakesize >= 25:
-                score = (nodes[a]['area'], lakesize)
-                if best is None or score > best[0]:
-                    best = (score, a)
-        cx, cy = paths[[q for q in range(len(rv.runs)) if rv.runs[q][-1] == best[1] and not rv.lake[q]][0]][-1]
-        print('SITE lake: %.0f %.0f, river %.0f km2, lake %d nodes of 25 m, level %.2f' % (cx, cy, best[0][0] / 1000, best[0][1], rv.held[best[1]] / 1000))
+        for q in range(len(rv.runs)):
+            a = rv.runs[q][-1]
+            if a not in rv.lakepins or rv.lake[q] or L[q] < 300:
+                continue
+            lv = lake_of(a)
+            if lv is None or not 150 <= size[lv] <= 3000:
+                continue
+            score = (nodes[a]['area'], size[lv])
+            if best is None or score > best[0]:
+                best = (score, q, lv)
+        cx, cy = paths[best[1]][-1]
+        print('SITE lake seed %s: %.0f %.0f, river %.0f km2, lake %d nodes of 25 m, level %.2f' % (seed, cx, cy, best[0][0] / 1000, best[0][1], best[2]))
 
     half_window = 500
     x0, y0 = cx - half_window, cy - half_window
