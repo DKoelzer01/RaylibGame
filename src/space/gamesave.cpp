@@ -1149,7 +1149,15 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
 
 // (#5668) A load leaves the player moving with the ground of a turning body, so the speed against it reads zero before any
 // update, walking or flying.
+// (#7029) restores the player as found (position, nearest, flyMode, velocity), even on an early ASSERT return.
+struct LoadedPlayerGuard7029 {
+    Player savedPlayer;
+    LoadedPlayerGuard7029() : savedPlayer(player) {}
+    ~LoadedPlayerGuard7029() { player = savedPlayer; }
+};
+
 TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
+    LoadedPlayerGuard7029 guard;
     Scene& world = UnitTest::FieldOnlyScene();
     Planetoid body("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
     body.spin = { 0, 0.1f, 0 }; // ~105 m/s at the surface
@@ -1164,7 +1172,6 @@ TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
     player.flyMode = true;
     player.velocity = { 0, 0, 0 }; // as the F toggle leaves it
     EXPECT_EQ(Vector3Length(player.groundVelocity(world)), 0.0f);
-    player = Player{};
 }
 
 // (#5643) The wallet is in the player's record; a record without the line has none.
