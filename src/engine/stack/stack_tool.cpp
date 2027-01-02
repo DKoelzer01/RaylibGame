@@ -4020,4 +4020,5 @@ TEST(Stack, CarryWetShoreKeepsLevel) {
 
 } // namespace
 #include "stack_6833_seam.inl"
+#include "stack_6833_count.inl"
 #endif
