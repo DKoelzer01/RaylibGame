@@ -6678,6 +6678,31 @@ TEST(PlanetBake, ElevationAtTheCentreDoesNotCrash) {
     EXPECT_EQ(f.elevation({ NAN, NAN, NAN }), pole);
 }
 
+// (#2875) Seed 574793467's longest river: station 7334 read 26.79 m over neighbours at 26.57 m - at a piece joint a
+// higher reach crossing it beat the joint's own level in RiverNetwork::nearest. Walking the path every 5 m, the wet
+// surface must never rise (same 0.05 m slack as world/rivers-downstream).
+TEST(Voxel, LongestRiverNeverRisesSeed574793467) {
+    PlanetField f(574793467u, 60000.0f, false);
+    f.bakeErosion("");
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<Vector3> dirs;
+    std::vector<float> levels;
+    net->longestPath(5.0f, dirs, levels);
+    ASSERT_GT(dirs.size(), 100u);
+    float worstUp = 0.0f, prev = 1e30f;
+    size_t worstAt = 0;
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        const float w = f.waterElevation(dirs[i]);
+        const float e = f.elevation(dirs[i]);
+        if (w != PlanetField::kNoWater && e < w - 0.2f) {
+            if (prev < 1e29f && w - prev > worstUp) { worstUp = w - prev; worstAt = i; }
+            prev = std::min(prev, w);
+        } else { prev = 1e30f; }
+    }
+    EXPECT_LT(worstUp, 0.05f) << "worst rise at station " << worstAt;
+}
+
 // (#2516, step 7 slice P) Today's BAKED ground, pinned: the goldens above skip the erosion bake, so they can't show that a
 // switched-off terrain step leaves the ground as it was. A small baked planet (seed 42, 6 km, baked here, never read from a
 // cache: a stale one would hide a change): the bake's params key and hash, the river network's content hash, and the
