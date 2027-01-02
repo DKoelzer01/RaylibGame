@@ -4354,6 +4354,14 @@ namespace {
                 if (!Host_Study(*hostWorld, it->second.session, rit->second, q)) SendMsg(m.conn, MsgChat{ 0, "Nothing there to study" });
                 return;
             }
+            case NetMsg::ResearchSpend: { // (#5327) spend a carried item at the research table
+                MsgResearchSpend q;
+                if (!it->second.joined || !NetRead(r, q) || !hostWorld) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit == remotes.end()) return;
+                Host_SpendItem(*hostWorld, it->second.session, rit->second, q.item);
+                return;
+            }
             case NetMsg::MachineAction: { // (#332) insert, extract, take a slot, fuel; watch / unwatch its screen
                 MsgMachineAction a;
                 if (!it->second.joined || !NetRead(r, a)) return;

@@ -1863,8 +1863,8 @@ void NetClient_Study(NetClient& c, const MsgStudy& m) {
     if (c.state == NetClient::State::Joined) SendMsg(c, m);
 }
 void NetClient_SpendItem(NetClient& c, const std::string& item) {
-    // (#5327) The host validates and pays; MsgResearchSpend (chunk 1) is not in this tree's protocol yet.
-    (void)c; (void)item;
+    if (c.state != NetClient::State::Joined || item.empty()) return;
+    SendMsg(c, MsgResearchSpend{ item });
 }
 bool NetClient_SendRift(NetClient& c, NetRiftOp op, uint64_t body, uint8_t end) {
     if (c.state != NetClient::State::Joined) return false;

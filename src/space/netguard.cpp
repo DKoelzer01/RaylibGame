@@ -44,6 +44,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::SetGem: return { 2, 6 }; // (#1219, #2649: a click in the gem screen; it was missing, so every SetGem was dropped)
         case NetMsg::BakeWant: return { 0.2, 2 };    // (#998) once a join, when its erosion cache is not the server's
         case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
+        case NetMsg::ResearchSpend: return { 2, 6 }; // (#5327: a click; the host's reach/page checks are behind it)
         case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
@@ -191,6 +192,14 @@ TEST(NetGuardCast, ArmourOpIsClientSentAndBurstLimited) {
     EXPECT_EQ(why2, "a message kind clients don't send");
 }
 
+TEST(NetGuardCast, ResearchSpendIsClientSentAndBurstLimited) {
+    NetGuard g; std::string why;
+    int admitted = 0;
+    for (int i = 0; i < 6; ++i) admitted += NetGuard_Admit(g, NetMsg::ResearchSpend, 20, true, 0.0, why) == GuardVerdict::Accept;
+    EXPECT_EQ(admitted, 6) << "the burst";
+    EXPECT_EQ(NetGuard_Admit(g, NetMsg::ResearchSpend, 20, true, 0.0, why), GuardVerdict::Drop);
+    EXPECT_EQ(why, "too many messages");
+}
 TEST(NetGuardCast, LeyGridIsHostToClientOnly) { // (#6727) LimitOf's default {0,0}: a client-sent LeyGrid is dropped
     EXPECT_EQ((int)NetMsg::LeyGrid, 107);
     NetGuard g; std::string why;
