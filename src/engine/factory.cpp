@@ -10416,6 +10416,25 @@ TEST(Factory, AMachineMakesComposedCopiesAndConveyorsLeaveRecordsAlone) {
     for (int item : wanted) wants[item] = 0;
     plots.clear(); plotIndexDirty = true; pendingStates.clear();
 }
+// (#3794) The crusher's crushing data comes from machine_recipes.txt, not a test-injected recipe:
+// stone-family rows, EU 0 (paid in grid mana by GrantLeyMana).
+TEST(Factory, GlyphCrusherHasDataRecipes) {
+    LoadRecipes();
+    const auto& mine = recipesOf[(int)PartType::GlyphCrusher];
+    ASSERT_FALSE(mine.empty()) << "glyph_crusher rows in machine_recipes.txt";
+    bool stoneRow = false;
+    for (int ri : mine) {
+        const auto& r = tables.recipes[ri];
+        EXPECT_EQ(r.eu, 0) << "a glyph crusher recipe takes no EU";
+        if (r.in.size() == 1 && r.in[0].item == tables.item("stone") && r.in[0].count == 1
+            && r.out.size() == 1 && r.out[0].item == tables.item("sand") && r.out[0].count == 2) {
+            stoneRow = true;
+            EXPECT_EQ(r.ticks, 100);
+        }
+    }
+    EXPECT_TRUE(stoneRow) << "stone -> 2 sand, as the macerator";
+}
+
 // (#3794) Two glyph crushers on one body share one stock: each job's whole cost (100) is
 // charged once at job start in (body, plot, part) order; no anchor costs nothing.
 TEST(Factory, GlyphCrusherSharesOneBodyStock) {

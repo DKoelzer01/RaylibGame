@@ -27,8 +27,8 @@ anchor_stone | Anchor stone          | block | 130,130,135 | An anchor stone: pl
 anchor_stone 1 = stone 4, quartz 2
 glyph_crusher | Glyph crusher         | block | 110,90,170  | A glyph frame that crushes items, paid in grid mana.
 glyph_mover | Glyph mover           | block | 150,120,200 | A glyph frame that moves items, paid in grid mana.
-# (#3794) Recipes hidden until the crusher and mover do a job: a machine that costs material and does nothing looks like a bug. Uncomment when the first job works.
-# glyph_crusher 1 = stone 4, quartz 2
+# (#3794) The crusher's first job works (#6982), so its recipe is visible; the mover has no job yet, so its recipe stays hidden until it does.
+glyph_crusher 1 = stone 4, quartz 2
 # glyph_mover 1 = stone 4, quartz 2
 
 # Alchemy (#1254). Essences, full phials and potions are made from aspects.txt and alchemy.txt at load (alchemy.cpp).
