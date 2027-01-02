@@ -335,7 +335,7 @@ std::vector<uint32_t> fxEnded;
 std::vector<MsgCreatureFx::Event> fxEvents;
 // (#3690) A cave creature's alert call is its warning: captioned (important) where it is heard, on the host and a client.
 void CaveAlertCaption(const CreatureSpec& c, const std::string& name, CreatureEvent e, uint64_t bodyId, Vector3 pos) {
-    if (e != CreatureEvent::Alert || c.habitat != Habitat::Cave || !Menace_On()) return;
+    if ((e != CreatureEvent::Alert && e != CreatureEvent::Warn) || (c.habitat != Habitat::Cave && c.habitat != Habitat::Mouth) || !Menace_On()) return;
     const Planetoid* b = Planetoid::find(bodyId);
     if (!b) return;
     const DVec3 at = b->toWorldD(DVec3(pos));
@@ -2055,7 +2055,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
         n.counted = true;
         for (const Animal& a : animals) {
             const CreatureSpec* c = Creature_Spec(species[a.species].id);
-            if (!c || c->habitat != Habitat::Cave || Vector3Distance(a.pos.toFloat(), n.pos) > MenaceTune::kReach) continue;
+            if (!c || (c->habitat != Habitat::Cave && c->habitat != Habitat::Mouth) || Vector3Distance(a.pos.toFloat(), n.pos) > MenaceTune::kReach) continue;
             const Planetoid* b = BodyNamed(world, a.body);
             if (!b || b->id != n.body) continue;
             Menace_Noise(gMenace[(uint32_t)(n.source & ~kPlayerPercept)], n.loudness, simClock);
@@ -2427,13 +2427,16 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 bi.role = roles[(size_t)self]; bi.attackDenied = !Squad_TokenFree(Squad_Tokens(*cs, (int)mates.size()), busy);
             }
             a.squadDenied = bi.attackDenied;
-            if (Menace_On() && cs->habitat == Habitat::Cave) { // (#3690)
+            if (Menace_On() && (cs->habitat == Habitat::Cave || cs->habitat == Habitat::Mouth)) { // (#3690)
                 bi.cave = true;
                 bi.home = a.home;
                 for (const Tgt& t : targets) {
                     if (t.body != body || !a.hasHome || Vector3Distance(selfPos, t.local) > MenaceTune::kReach) continue;
                     auto m = gMenace.find(t.session);
-                    if (m != gMenace.end() && Menace_Withdrawing(m->second, simClock)) bi.withdraw = true;
+                    if (m != gMenace.end()) {
+                        bi.menace = std::max(bi.menace, Menace_Level(m->second, simClock));
+                        if (Menace_Withdrawing(m->second, simClock)) bi.withdraw = true;
+                    }
                 }
             }
             if (a.hurtPending) { bi.hurt = true; bi.hurtBy = a.hurtBy; bi.hurtFrom = (a.hurtBy & kPlayerPercept) ? tgLocal : a.hurtFrom; a.hurtPending = false; }
@@ -2447,7 +2450,8 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             Brain_SeedPersonality(a.brain, *cs, a.netId); // (#3249) the individual's knobs, from its id (never saved)
             a.brain.forceMove = (int8_t)Creatures_ForceMove(s.id); // (#3267) debug: RAYLIBGAME_FORCE_MOVE
             bo = Brain_Step(a.brain, *cs, bi, brainDt);
-            if (bo.warnStarted) FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos); // (#3690) the warning call
+            if (bo.warnStarted) FxEvent(a, *cs, CreatureEvent::Warn, body->id, selfPos); // (#3690) the warning call
+            if (bo.callStarted) FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos); // (#3690) the middle-band call
             if (bo.mood == Mood::Withdraw && before != Mood::Withdraw) FxEvent(a, *cs, CreatureEvent::Idle, body->id, selfPos);
             a.lastBo = bo; a.lastDecideAt = simClock;
             if (bo.picked && bo.moveKind != MoveKind::Approach) {
@@ -2460,7 +2464,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
             if (getenv("RAYLIBGAME_CREATURE_LOG") && (frameNo % 60) == 0) { const Percept* pp = nullptr; for (const Percept& q : bi.others) if (q.id & kPlayerPercept) pp = &q;
                 printf("creature %s %llu: mood %s, player %.1f m seen %d heard %d safe %d, flee %.1f, health %.0f pers %s\n", s.id.c_str(), (unsigned long long)a.netId, Mood_Name(bo.mood), pp ? pp->dist : -1.0f, pp ? (int)pp->seen : -1, pp ? (int)pp->heard : -1, pp ? (int)pp->safe : -1, a.fleeTimer, a.health, Creature_Personality(*cs, a.netId).name.c_str()); }
             if ((bo.mood == Mood::Alert || bo.mood == Mood::Chase) && (before == Mood::Idle || before == Mood::Sleep || before == Mood::Wander)
-                && !(Menace_On() && cs->habitat == Habitat::Cave)) // (#3690) a cave creature's Alert call is its warning only
+                && !(Menace_On() && (cs->habitat == Habitat::Cave || cs->habitat == Habitat::Mouth))) // (#3690) a cave creature's Alert call is its warning only
                 FxEvent(a, *cs, CreatureEvent::Alert, body->id, selfPos);
             if (bo.mood == Mood::Flee || bo.mood == Mood::Retreat) { a.fleeTimer = std::max(a.fleeTimer, a.brain.timer); a.fleeFrom = bo.goal; a.fleeFromPlayer = false; }
             if ((bo.mood == Mood::Chase || bo.mood == Mood::Attack) && a.fleeTimer <= 0.0f) {
@@ -2472,7 +2476,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                 toward = Vector3Subtract(bo.goal, selfPos); steer = true; speed = s.walk;
             }
             // (#1224) Ceiling clingers (the tunnel lurker): idle in a cave with a ceiling 2.2-20 m over it (chambers run tall), it climbs up and waits
-            // there. Prey heard or seen right under it (within dropRange sideways): a rattle (the telegraph), and 0.35 s later it
+            // there. Prey heard or seen right under it (within dropRange sideways): a rattle (the telegraph), and 0.8 s later it
             // drops onto them (damage x dropScale, a heavy hit). Prey it hunts but that stays clear for 3 s: it drops anyway
             // and gives chase. Hit or staggered: it falls.
             if (cs->ceiling) {
@@ -2534,7 +2538,7 @@ void Animals_Update(Scene& world, float dt, float worldDt, bool inputEnabled) {
                         const float side = Vector3Length(Vector3Subtract(d, Vector3Scale(aup, Vector3DotProduct(d, aup))));
                         a.clingWait += step;
                         if (side < cs->dropRange || (hunting && a.clingWait > 3.0f)) {
-                            a.dropIn = 0.35f;
+                            a.dropIn = 0.8f;
                             a.dropOnSteps = preyUnder && !hunting;
                             FxEvent(a, *cs, CreatureEvent::Telegraph, body->id, selfPos);
                             if (tg->session == 0 && side < cs->dropRange) { Audio_Play(Sfx::Error, 0.4f, 1.8f); const DVec3 atRattle = body->toWorldD(a.pos); Subtitles_Event("Something rattles overhead!", true, &atRattle, Audio_GetListener()); } // (#4024) the rattle reads by caption from overhead, not by toast
