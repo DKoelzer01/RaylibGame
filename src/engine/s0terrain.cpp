@@ -100,6 +100,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
         const Vector3 p = Vector3Scale(d, R + alt);
         const float delta = dug ? deltas->sample(p) : 0.0f;
         if (delta == 0.0f && alt <= top) return true;
+        if (delta == 0.0f) return field.densityOnMesh(p, R + alt, false) >= ISO_LEVEL; // unedited: the mesh's surface, caves off
         float base = mesh ? field.densityOnMesh(p, R + alt, alt > top)
                    : alt <= top ? field.densityNoCaves(p, R + alt, elev, nullptr) : field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
         // Fill-under-top, non-mesh only: air under the top (an alcove) is filled on the generated pass, but on the
@@ -118,7 +119,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             col.elev = elev[(size_t)j * nx + i];
             PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
             c3.river = field.riverChannel(d);
-            auto ground = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, &c3) >= ISO_LEVEL; };
+            auto ground = [&](float alt) { return field.densityOnMesh(Vector3Scale(d, R + alt), R + alt, false) >= ISO_LEVEL; };
             const bool band = c3.mask > 0.0f;
             const float step = band ? 1.5f : 0.5f;
             float hi = col.elev + (band ? 48.0f : 3.0f), lo = hi;
@@ -216,7 +217,7 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
                                 && touchedGrid[(size_t)(j + dj) * nx + (i + di)]) beside = true;
                 if (!beside) continue;
                 const Vector3 d = out.columnDir(i, j, R);
-                auto rock = [&](float alt) { return field.densityNoCaves(Vector3Scale(d, R + alt), R + alt, col.elev, nullptr) >= ISO_LEVEL; };
+                auto rock = [&](float alt) { return field.densityOnMesh(Vector3Scale(d, R + alt), R + alt, false) >= ISO_LEVEL; };
                 float over = col.top + 0.5f;
                 while (over < col.elev + 48.0f && rock(over)) over += 0.5f;
                 float under = over - 0.5f;
@@ -1188,5 +1189,43 @@ TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
     EXPECT_NEAR(Prepared(DirAt(70.0f, 0.0f, R), R), 0.5f, 0.05f);
     EXPECT_EQ(Prepared(DirAt(90.0f, 0.0f, R), R), 0.0f);
     EXPECT_EQ(Prepared(Vector3{ 0.0f, -1.0f, 0.0f }, R), 0.0f);
+}
+
+TEST(S0Terrain, UneditedBankBedMatchesTheMeshGround) {
+    const PlanetField f(1234u, 16000.0f, false);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_NE(net, nullptr);
+    std::vector<Vector3> dirs;
+    std::vector<float> levels;
+    net->longestPath(5.0f, dirs, levels);
+    ASSERT_GT((int)dirs.size(), 6);
+    auto meshGround = [&](Vector3 d, float elev) {
+        auto ground = [&](float alt) { return f.densityOnMesh(Vector3Scale(d, f.radius + alt), f.radius + alt, false) >= ISO_LEVEL; };
+        const bool band = f.terrain3DColumn(d, elev).mask > 0.0f;
+        const float step = band ? 1.5f : 0.5f;
+        float hi = elev + (band ? 48.0f : 3.0f), lo = hi;
+        while (lo > elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
+        for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
+        return lo;
+    };
+    const RiverNetwork::NaturalScope natural;
+    int counted = 0, bad = 0;
+    for (const int at : { (int)dirs.size() / 6, (int)dirs.size() / 2, (int)(5 * dirs.size() / 6) }) {
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, s0terrain::Centred(dirs[at], 96, 96), t, &why)) << why;
+        for (int j = 0; j < t.ny; ++j)
+            for (int i = 0; i < t.nx; ++i) {
+                const Vector3 d = t.columnDir(i, j, f.radius);
+                const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+                if (!hit.found || hit.dist <= hit.halfWidth || hit.dist > hit.halfWidth + 10.0f) continue;
+                ++counted;
+                const float bed = t.floorM + (float)((double)t.bedUm[(size_t)j * t.nx + i] * 1e-6);
+                if (std::abs(bed - meshGround(d, f.elevation(d, 0.0f))) > 0.5f) ++bad;
+            }
+    }
+    printf("7013: bank columns %d, over 0.5 m from the mesh ground %d\n", counted, bad);
+    EXPECT_GE(counted, 200);
+    EXPECT_LE(bad * 100, counted); // at most 1 percent
 }
 #endif
