@@ -379,11 +379,27 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         std::vector<char> refused(totalNodes, 0);
         for (const size_t o : refuse) refused[o] = 1;
         std::vector<char> affected(totalNodes, 0);
+        std::vector<char> resolved(totalNodes, 0);
         for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) {
-            if (nodeParent[nd] == -2) continue; // unreached: stays unreached, unaffected
-            size_t root = nd;
-            while (nodeParent[root] >= 0) root = (size_t)nodeParent[root];
-            if (nodeParent[root] == -1 && refused[root]) affected[nd] = 1;
+            if (resolved[nd]) continue;
+            // Walk to a resolved node or a chain root, remembering the path so every node on
+            // it reuses this one decision instead of re-walking the chain.
+            std::vector<size_t> path;
+            size_t cur = nd;
+            bool value = false;
+            bool decided = false;
+            while (!resolved[cur]) {
+                if (nodeParent[cur] < 0) { // chain root (-1) or unreached (-2): decide here, including cur itself
+                    value = nodeParent[cur] == -1 && refused[cur];
+                    affected[cur] = value ? 1 : 0; resolved[cur] = 1;
+                    decided = true;
+                    break;
+                }
+                path.push_back(cur);
+                cur = (size_t)nodeParent[cur];
+            }
+            if (!decided) value = affected[cur] != 0; // stopped at an already-resolved node: reuse its decision
+            for (const size_t p : path) { affected[p] = value ? 1 : 0; resolved[p] = 1; }
         }
         for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) if (affected[nd]) { nodeParent[nd] = -2; nodeCost[nd] = std::numeric_limits<int64_t>::max(); }
         using Item = std::tuple<int64_t, size_t, int>; // (cost, column, run)
