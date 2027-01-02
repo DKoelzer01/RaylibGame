@@ -66,6 +66,7 @@
 #include "swe_state.h"
 #include "swe_tier.h"
 
+#include <unordered_map>
 #include <raylib.h>
 #include <array>
 #include <atomic>
@@ -261,6 +262,18 @@ private:
     std::vector<uint8_t> out;
     std::vector<swe::StateLater> later;
 };
+
+// diag (#6913, never merge): one-swap control switches
+struct Diag {
+    bool depth = false, depthAll = false, seam = false, inflow = false, log = false, vel = false;
+    bool srcPos = false; // the old window's sources, at the same region columns
+    std::unordered_map<uint64_t, int64_t> start; // level (bed + um) by (j << 32 | i), wet columns of the settled start
+};
+inline Diag gDiag;
+inline std::unordered_map<uint64_t, std::array<int64_t, 2>> gDiagVel; // the first window's face speeds, by column
+
+struct DiagW { int64_t dl = 0, other = 0; bool river = false; }; // diag (#6913): this tick's store writes, by column
+inline std::map<uint64_t, DiagW> gDiagW;
 
 class Cavities; // s0sites.cpp
 
