@@ -1634,6 +1634,62 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                    tick, n[0], o02[0], o005[0], worst[0] * 1e-6, n[1], o02[1], o005[1], worst[1] * 1e-6);
         }
     }
+    if (getenv("S0SLOW") && !snaps.empty()) { // diag only: the columns still over 0.2 m off the end at 4800, and movement by 400 ticks
+        const std::vector<int32_t>* at48 = nullptr;
+        for (const auto& [tick, d] : snaps) if (tick == 4800) at48 = &d;
+        const auto& end = snaps.back().second;
+        std::vector<char> seaCol(col.size(), 0), slow(col.size(), 0);
+        for (const int32_t q : b.sea) seaCol[(size_t)q] = 1;
+        int n = 0, up = 0, riv = 0, x0 = 999, x1 = -1, y0 = 999, y1 = -1, comps = 0;
+        for (size_t q = 0; at48 && q < col.size(); ++q) {
+            if (b.wall[q] || seaCol[q] || std::max((*at48)[q], end[q]) <= 50000 || std::abs((*at48)[q] - end[q]) <= 200000) continue;
+            slow[q] = 1;
+            ++n; up += end[q] > (*at48)[q]; riv += col[q].flow != Flow::None;
+            x0 = std::min(x0, (int)(q % W)); x1 = std::max(x1, (int)(q % W)); y0 = std::min(y0, (int)(q / W)); y1 = std::max(y1, (int)(q / W));
+        }
+        printf("SLOW: %d cols over 0.2 m at 4800 (%d rising after, %d river), box x %d..%d y %d..%d of %d\n", n, up, riv, x0, x1, y0, y1, W);
+        std::vector<char> seen(col.size(), 0);
+        for (size_t s0 = 0; s0 < col.size(); ++s0) {
+            if (!slow[s0] || seen[s0]) continue;
+            std::vector<size_t> open{ s0 }; seen[s0] = 1;
+            for (size_t k = 0; k < open.size(); ++k) {
+                const int i = (int)(open[k] % W), j = (int)(open[k] / W);
+                for (int y = std::max(0, j - 1); y <= std::min(W - 1, j + 1); ++y)
+                    for (int x = std::max(0, i - 1); x <= std::min(W - 1, i + 1); ++x)
+                        if (const size_t m = (size_t)y * W + x; slow[m] && !seen[m]) seen[m] = 1, open.push_back(m);
+            }
+            ++comps;
+            if (open.size() < 20) continue;
+            double bed = 0, sur = 0, d0 = 0, d4 = 0, de = 0; int r = 0, cx = 0, cy = 0, nearRiver = 0, nearSea = 0;
+            for (const size_t q : open) {
+                const int i = (int)(q % W), j = (int)(q / W);
+                bed += flat.bedUm(i, j); d0 += snaps.front().second[q]; d4 += (*at48)[q]; de += end[q]; r += col[q].flow != Flow::None; cx += i; cy += j;
+                bool nr = false, ns = false;
+                for (int y = std::max(0, j - 3); y <= std::min(W - 1, j + 3); ++y)
+                    for (int x = std::max(0, i - 3); x <= std::min(W - 1, i + 3); ++x) {
+                        nr |= col[(size_t)y * W + x].flow != Flow::None && end[(size_t)y * W + x] > 50000;
+                        ns |= seaCol[(size_t)y * W + x] != 0;
+                    }
+                nearRiver += nr; nearSea += ns;
+            }
+            const double k = 1e-6 / (double)open.size();
+            printf("SLOW group: %zu cols at (%d, %d), %d river, %d within 3 m of river water, %d within 3 m of sea; mean bed %.2f m, depth at 0 %.2f, at 4800 %.2f, end %.2f m\n",
+                   open.size(), cx / (int)open.size(), cy / (int)open.size(), r, nearRiver, nearSea, bed * k, d0 * k, d4 * k, de * k);
+        }
+        printf("SLOW: %d connected groups\n", comps);
+        for (size_t a = 1; a < snaps.size(); ++a) {
+            const auto& p = snaps[a - 1].second;
+            const auto& d = snaps[a].second;
+            int most = 0, mostFast = 0, n2 = 0, n2Fast = 0;
+            for (size_t q = 0; q < col.size(); ++q) {
+                if (b.wall[q] || seaCol[q]) continue;
+                const int m = std::abs(d[q] - p[q]);
+                most = std::max(most, m); n2 += m > 20000;
+                if (!slow[q]) mostFast = std::max(mostFast, m), n2Fast += m > 20000;
+            }
+            printf("MOVE %d..%d: worst %.3f m (%d cols over 0.02); without the slow ones %.3f m (%d over 0.02)\n", snaps[a - 1].first, snaps[a].first, most * 1e-6, n2, mostFast * 1e-6, n2Fast);
+        }
+    }
     for (size_t q = 0; q < col.size(); ++q) // no column was visited: it goes live as it is
         if (!b.wall[q]) b.genUm[q] = w.columnWaterUm((int)(q % W), (int)(q / W)) + deep[q];
     b.h = std::move(run);
