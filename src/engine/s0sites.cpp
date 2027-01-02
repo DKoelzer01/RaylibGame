@@ -1158,7 +1158,7 @@ void Site::submit() {
 }
 
 void Site::rememberLeaving(int nx, int ny) {
-    if (!h) return;
+    if (!h || getenv("NOKEEP")) return;
     for (int j = 0; j < cfg.window; ++j)
         for (int i = 0; i < cfg.window; ++i) {
             const int ri = ox + i, rj = oy + j;
@@ -1442,6 +1442,10 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
     bool any = false;
     for (size_t q = 0; q < col.size() && !any; ++q) any = !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
     if (!any) {
+        int64_t kept = 0, differ = 0;
+        for (size_t q = 0; q < col.size(); ++q)
+            if (known[q].kept && !b.velX.empty()) { ++kept; differ += b.velX[q] != known[q].velX; }
+        printf("DIAG no fresh river column: kept %lld, of them profile speed differs from kept %lld\n", (long long)kept, (long long)differ);
         if (!b.velX.empty()) return; // StartProfile already filled the profile speeds: keep them
         b.velX.clear();
         b.velY.clear();
@@ -5712,6 +5716,10 @@ TEST(S0Sites, ReturningStripKeepsFaceSpeeds) {
         for (int i = s.originX(); i < s.originX() + 32; ++i)
             if (i > 0 && s.window()->g.faceVelE9(0, i - s.originX(), j - s.originY()) != 0) ++count;
     EXPECT_GT(count, 10);
+    long long sum = 0;
+    for (int j = 98; j <= 103; ++j)
+        for (int i = 1; i < 32; ++i) sum = sum * 31 + s.window()->g.faceVelE9(0, i, j - s.originY());
+    printf("DIAG strip faces count %d hash %lld\n", count, sum);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
