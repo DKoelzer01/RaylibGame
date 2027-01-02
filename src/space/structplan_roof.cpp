@@ -340,6 +340,71 @@ struct RoofPiece { std::string kind; SpRect r; int dy = 0; }; // dy: cells above
 }
 } // namespace
 
+ // (#3727) Wall dormer: replace the two lowest near-slope rows in a seeded 2-bu bay with a front wall (one glass
+ // window), cheeks and a mini-gable. Only for regular gables with overhang, span 4 bu (a wider one would leave the attic
+ // open behind the mini-gable) and length >= 4 bu, and only where the bay faces no other part of the building.
+void Dormer(SpBuilt& out, Seen& seen, const SpMass& m, const SpRect& V, int b, uint8_t roofM, uint8_t wallM, uint8_t glassM, const BuildingStyle& st, unsigned seed, int u) {
+    if (st.overhang < 1.f) {
+        return;
+    }
+    const RoofAxes R(V, u);
+    const int nBu = R.aLen / u;
+    if (R.s != 4 || nBu < 4) {
+        return;
+    }
+    const int aStart = R.a0 + u * (1 + (int)(seed % (unsigned)(nBu - 3)));
+    // The two bu columns just outside the bay, in plan: a volume there would stand in front of the window.
+    const int outBu = R.c0 / u - 1;
+    const SpRect front = R.alongX ? SpRect{ aStart / u, outBu, 2, 1 } : SpRect{ outBu, aStart / u, 1, 2 };
+    for (size_t v = 0; v < m.volumes.size(); ++v) {
+        const SpRect& o = m.volumes[v];
+        if (m.kinds[v] == "porch" || m.kinds[v] == "gantry") {
+            continue; // no roof of their own
+        }
+        if (front.x < o.x + o.w && o.x < front.x + front.w && front.y < o.y + o.h && o.y < front.y + front.h) {
+            return;
+        }
+    }
+    // Drop the main-slope parts whose footprint touches the dormer zone (bay x [aStart, aStart+2u), c [c0, c0+2u), y [b, b+2u)).
+    std::vector<Part> keepP;
+    std::vector<SpRole> keepR;
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        std::vector<std::pair<Int3, CellShape>> fp;
+        Plot::Footprint(out.parts[i], fp);
+        bool hit = false;
+        for (const auto& c : fp) {
+            const int ca = R.alongX ? c.first.x : c.first.z; // ridge-axis cell (world x or z)
+            const int cc = R.alongX ? c.first.z : c.first.x; // span-axis cell (the other world axis)
+            if (ca >= aStart && ca < aStart + 2 * u && cc >= R.c0 && cc < R.c0 + 2 * u && c.first.y >= b && c.first.y < b + 2 * u) {
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) {
+            keepP.push_back(out.parts[i]);
+            keepR.push_back(out.roles[i]);
+        }
+    }
+    out.parts = keepP;
+    out.roles = keepR;
+    seen.clear();
+    for (const Part& part : out.parts) {
+        seen.insert({ (int)part.type, part.origin.x, part.origin.y, part.origin.z });
+    }
+    const PartType wallT = (u == 1) ? PartType::Cube : PartType::Block;
+    // Front wall and cheeks are one bu tall (y in [b, b+u)): the mini-gable slopes sit at y = b + u above them.
+    for (int a = aStart; a < aStart + 2 * u; a += u) {
+        AddPart(out, seen, wallT, R.World(a, b, R.c0), 0, (a == aStart) ? glassM : wallM);
+    }
+    for (int a : { aStart, aStart + 2 * u - u }) {
+        AddPart(out, seen, wallT, R.World(a, b, R.c0 + u), 0, wallM);
+    }
+    for (int a = aStart; a < aStart + 2 * u; a += u) {
+        AddSlope(out, seen, R, a, b + u, R.c0, -1, roofM, u);
+        AddSlope(out, seen, R, a, b + u, R.c0 + u, 1, roofM, u);
+    }
+}
+
 void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const BuildingStyle& st, unsigned seed, SpBuilt& out) {
     (void)seed;
     const int u = SpUnit(p);
@@ -368,7 +433,10 @@ void StructPlan_BuildRoofV2(const StructPlan& p, const SpMass& m, const Building
             else if (pc.kind == "gable_deck") Gable(out, seen, pc.r, b, roofM, wallM, 1, trimM, u);
             else if (pc.kind == "flat_crenel") Flat(out, seen, pc.r, b, roofM, wallM, u, true);
             else if (u != 1 && RoofIsLow(st, pc.r)) GableLow(out, seen, pc.r, b, roofM, wallM, trimM, u); // SlopeLow has no 1-cell form; at u = 1 a low roof falls through to the regular Gable
-            else Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM, u); // gable
+            else { // gable (+ #3727 dormer)
+                Gable(out, seen, pc.r, b, roofM, wallM, 1 << 20, trimM, u);
+                Dormer(out, seen, m, pc.r, b, roofM, wallM, glassM, st, seed, u);
+            }
         }
     }
 }
@@ -723,6 +791,43 @@ TEST(StructRoof, GridTwoPitchedUnchanged) {
         EXPECT_EQ((int)again.parts[i].orient, (int)out.parts[i].orient);
         EXPECT_EQ((int)again.parts[i].material, (int)out.parts[i].material);
     }
+}
+
+TEST(StructRoof, WallDormerOnLongGable) {
+    const BuildingStyle* st = StructStyle_Get("medieval");
+    ASSERT_TRUE(st != nullptr);
+    StructPlan p; p.building = "cottage"; p.culture = st->culture; p.storeys = 1; p.roofV2 = "gable";
+    SpMass m; m.volumes.push_back(SpRect{ 0, 0, 10, 4 }); m.w = 10; m.h = 4; m.storeys.push_back(1); m.kinds = { "main" };
+    SpBuilt out; StructPlan_BuildRoofV2(p, m, *st, 7, out);
+    const int b = st->storeyCells;
+    const int glass = BuildMaterialForItem(st->palette.glass.c_str());
+    int windows = 0;
+    for (const Part& part : out.parts) if (part.type == PartType::Block && (int)part.material == glass && part.origin.y == b) ++windows;
+    EXPECT_GE(windows, 1);
+    CheckNoSharedCells(out);
+    CheckRoof(out, b, SpUnit(p) * 10, SpUnit(p) * 4);
+    SpBuilt again; StructPlan_BuildRoofV2(p, m, *st, 7, again);
+    ASSERT_EQ(again.parts.size(), out.parts.size());
+    for (size_t i = 0; i < out.parts.size(); ++i) {
+        EXPECT_EQ((int)again.parts[i].type, (int)out.parts[i].type);
+        EXPECT_EQ(again.parts[i].origin.x, out.parts[i].origin.x);
+        EXPECT_EQ(again.parts[i].origin.y, out.parts[i].origin.y);
+        EXPECT_EQ(again.parts[i].origin.z, out.parts[i].origin.z);
+        EXPECT_EQ((int)again.parts[i].orient, (int)out.parts[i].orient);
+        EXPECT_EQ((int)again.parts[i].material, (int)out.parts[i].material);
+    }
+    // A wing on the main volume's near side: no dormer facing into it, the wing's own free side keeps one.
+    SpMass two = m; two.volumes = { SpRect{ 0, 4, 10, 4 }, SpRect{ 0, 0, 10, 4 } }; two.h = 8; two.storeys = { 1, 1 }; two.kinds = { "main", "wing" };
+    SpBuilt pair; StructPlan_BuildRoofV2(p, two, *st, 7, pair);
+    int inner = 0, outer = 0;
+    for (const Part& part : pair.parts) {
+        if (part.type != PartType::Block || (int)part.material != glass) continue;
+        if (part.origin.z == 0) ++outer; else ++inner;
+    }
+    EXPECT_EQ(inner, 0);
+    EXPECT_GE(outer, 1);
+    p.roofV2 = "flat"; SpBuilt flatOut; StructPlan_BuildRoofV2(p, m, *st, 7, flatOut);
+    for (const Part& part : flatOut.parts) EXPECT_FALSE(part.type == PartType::Block && (int)part.material == glass);
 }
 
 // (#3244 P4) The half-timbered gable ends: with frame posts the infill frame (top Blocks + king post) takes the trim
