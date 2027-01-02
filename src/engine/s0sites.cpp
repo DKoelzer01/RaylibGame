@@ -5042,8 +5042,10 @@ TEST(S0Sites, AStoredRiverColumnOutsideDoesNotJumpInOneTick) {
     }));
     s.update(100, 100);
     for (int t = 0; t < 2000; ++t) s.tick();
-    ASSERT_NO_FATAL_FAILURE(FloodValley(s));
-    for (int t = 0; t < 4000; ++t) s.tick();
+    for (int flood = 0; flood < 2; ++flood) { // twice: the river stands well over 0.35 m above its own
+        ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+        for (int t = 0; t < 4000; ++t) s.tick();
+    }
     int64_t start[4][20], prev[4][20];
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 20; ++j) {
