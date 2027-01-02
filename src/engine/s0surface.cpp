@@ -1965,8 +1965,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
             rlSetCullFace(RL_CULL_FACE_BACK);
             rlDisableBackfaceCulling(); // as the water pass has it
         };
+        if (byDepth) glad_glStencilFunc(GL_ALWAYS, 0, 0xFF); // first section of this tile: over earlier tiles' claims
         walls(true);
+        if (byDepth && sides) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // within the tile, first claim wins
         batch.drawPart(mesh, model, first, top);
+        if (byDepth) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // walls(false) also first-claim within the tile
         if (isWindow) ++gStats.tiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
