@@ -1701,6 +1701,7 @@ TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
 
 // Known: seeds 1 and 2 with RAYLIBGAME_FUZZ_ITERS=20000 reach `slot 4 stone_pickaxe 4294967295`, which takes a minute (#3551).
 TEST_F(SaveTest, FuzzedPlayerRecordsNeverBreakTheRead) {
+    struct GlobalsRestore7029 { Inventory savedInventory; DVec3 savedPosition; Planetoid* savedNearest; GlobalsRestore7029() : savedInventory(inventory), savedPosition(player.position), savedNearest(player.nearest) {} ~GlobalsRestore7029() { inventory = savedInventory; player.position = savedPosition; player.nearest = savedNearest; } } restoreGlobals;
     // ReadRecord (the local player's read) sets process-wide state (the wiki's "discovered only" flag, from `wiki_discovered`):
     // put it back at the end, or a later test in the same process (HelpManual.TextApi) sees the fuzzed value.
     struct RestoreWiki {

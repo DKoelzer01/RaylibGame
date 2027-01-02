@@ -5442,6 +5442,7 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
 
 // (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
 TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    AnimalInventoryGuard guard;
     Combat_Reset();
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
     LoadSpecies();
