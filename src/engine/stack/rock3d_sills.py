@@ -4,6 +4,7 @@
 # The bed is the lowest ground on 13 points across, every 10 m. Going downstream, over the whole river tree, the bed's excess is its
 # height over the lowest bed upstream (a lake starts anew at its level). A rise is a connected stretch with an excess over 0.10 m, its
 # height the largest excess, its crest the place of that. Pool: height up to the water depth at the crest (course10.deep); sill: more.
+import heapq
 import math
 
 from rock3d_contacts import Fld, River
@@ -200,6 +201,7 @@ def deepest(folder, name, places, after, big, excess, below, depth, stages, bed,
         print('R3 %s DEEP %d: %.2f m at %.0f %.0f, %.0f m long, %.1f km2, layer %s (adds %.2f m); 10 m bed upstream low %.2f, here %.2f; 25 m heights upstream low %.2f, here %.2f, 100 m down %.2f, sides at 100 m %.2f / %.2f; %.0f m from the 25 m line; %s' % (
             name, rank + 1, cut, x, y, len(v) * 10, area.at(i, j) / 1000, names[m].split(' ')[0], add[m] / 1000,
             places[b][9] / 1000, places[c][9] / 1000, h25(bi, bj), h25(i, j), h25(di, dj), sides[0], sides[1], d, label))
+        corridor(name, rank + 1, places, after, c, b, cut, stages, bed, across, d)
 
 
 def flood_of(places, flood, slot, values):  # flood() reads its levels from the places: lend it these
@@ -210,3 +212,72 @@ def flood_of(places, flood, slot, values):  # flood() reads its levels from the 
     for p, v in zip(places, kept):
         p[slot] = v
     return at, flood.under
+
+
+def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25):
+    # (#6809 corridor check, print only) the lowest possible highest point of a path through the 10 m lattice near the laid line
+    ground, slopes = stages[-1][1], stages[0][1]
+    donor = {}
+    for p, a in enumerate(after):
+        if a is not None and (a not in donor or p == a - 1):
+            donor[a] = p
+
+    def walk(p, step, count):
+        out = []
+        for _ in range(count):
+            p = step(p)
+            if p is None:
+                break
+            out.append(p)
+        return out
+
+    def path(field, reach, wide):
+        up, down = walk(c, donor.get, reach // 10), walk(c, lambda p: after[p], reach // 10)
+        line = up[::-1] + [c] + down
+        nodes = {}
+        for p in line:
+            x, y = places[p][0], places[p][1]
+            for i in range(int((x - wide) // 10), int((x + wide) // 10) + 2):
+                for j in range(int((y - wide) // 10), int((y + wide) // 10) + 2):
+                    d = math.hypot(i * 10 - x, j * 10 - y)
+                    if d <= wide and d < nodes.get((i, j), 1e9):
+                        nodes[(i, j)] = d
+        h = {n: field.lin(n[0] * 10, n[1] * 10) for n in nodes}
+
+        def end(p):  # the lowest node within 30 m of the line's end
+            x, y = places[p][0], places[p][1]
+            return min((n for n in nodes if math.hypot(n[0] * 10 - x, n[1] * 10 - y) <= 30), key=h.__getitem__)
+
+        s, t = end(line[0]), end(line[-1])
+        best, back, heap = {s: h[s]}, {}, [(h[s], 0, s)]
+        while heap:
+            top, steps, n = heapq.heappop(heap)
+            if n == t:
+                break
+            for u in (-1, 0, 1):
+                for w in (-1, 0, 1):
+                    m = n[0] + u, n[1] + w
+                    if (u or w) and m in h and max(top, h[m]) < best.get(m, 1e18):
+                        best[m], back[m] = max(top, h[m]), n
+                        heapq.heappush(heap, (best[m], steps + 1, m))
+        way = [t]
+        while way[-1] != s:
+            way.append(back[way[-1]])
+        return best[t], max(nodes[n] for n in way), max(way, key=h.__getitem__), line
+
+    here = bed(ground, c)
+    out = []
+    for reach, wide in ((150, 100), (150, 50), (150, 150), (300, 100), (600, 100), (1500, 100)):
+        top, off, _, line = path(ground, reach, wide)
+        out.append((reach, wide, top, off, (here - top) / 1000 / cut, bed(ground, line[0]), bed(ground, line[-1])))
+    r = out[0]
+    print('R3 %s CORR %d: %.2f m at %.0f %.0f; bed here %.2f, ends up %.2f down %.2f; lowest highest point %.2f (150/100), saves %.2f of the cut, path up to %.0f m off the line; ' % (
+        name, rank, cut, places[c][0], places[c][1], here / 1000, r[5] / 1000, r[6] / 1000, r[2] / 1000, r[4], r[3]) +
+        'other reach/width saves: ' + ', '.join('%d/%d %.2f' % (a, w, f) for a, w, _, _, f, _, _ in out[1:]))
+    stagebed = ', '.join('%s %.2f/%.2f' % (what.split(' ')[0], bed(f, b) / 1000, bed(f, c) / 1000) for what, f in stages)
+    top, off, _, line = path(slopes, 150, 100)
+    print('R3 %s CAUSE %d: upstream low is %.0f m away at %.0f %.0f; bed low/here by stage: %s; slopes10 minimax %.2f vs its line bed here %.2f (path %.0f m off); line %.0f m from the 25 m line' % (
+        name, rank, math.hypot(places[b][0] - places[c][0], places[b][1] - places[c][1]), places[b][0], places[b][1], stagebed, top / 1000, bed(slopes, c) / 1000, off, off25))
+    prof = walk(c, donor.get, 20)[::-1] + [c] + walk(c, lambda p: after[p], 20)
+    print('R3 %s PROF %d (every 40 m, here at *): ' % (name, rank) + ' '.join('%s%.1f/%.1f/%.1f' % (
+        '*' if p == c else '', bed(slopes, p) / 1000, bed(stages[1][1], p) / 1000, bed(ground, p) / 1000) for k, p in enumerate(prof) if (k - prof.index(c)) % 4 == 0))
