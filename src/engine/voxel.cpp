@@ -8194,7 +8194,6 @@ TEST(Voxel, NoStonesInARiverChannel) {
     EXPECT_GE(stones, 20);
     PlanetField::tIgnoreBake = false;
 }
-#endif
 
 extern int gDiagCapMode;
 TEST(Voxel, DiagCapModes2875) {
@@ -8262,3 +8261,4 @@ TEST(Voxel, DiagCapModes2875) {
     }
     gDiagCapMode = 1;
 }
+#endif
