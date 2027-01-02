@@ -210,6 +210,30 @@ SCENARIO("world/s0-source-tunnel") {
         src->setDeltas(c.body->edits);
         Compare(c, *src, c.body->edits.get(), sites, "live");
 
+        // diagnostic probe (#6970): the densities deciding the live stacked-roofs mismatch at 143,140
+        {
+            bool found = false;
+            for (const Site& site : sites)
+                for (const auto& [i, j] : site.cols)
+                    if (i == 143 && j == 140) found = true;
+            if (found) {
+                const Vector3 d = s0source::ColumnDir(reg, 143, 140, R);
+                const float elev = f.elevation(d, 0.0f);
+                const auto scan = s0terrain::ScanColumn(f, c.body->edits.get(), d, reg.floorM, reg.layers);
+                const Got got = FromSource(*src, 143, 140, reg.layers);
+                std::string spans;
+                for (size_t s = 0; s < scan.size(); ++s) {
+                    if (s) spans += ",";
+                    spans += std::to_string(scan[s].z0Um) + "," + std::to_string(scan[s].z1Um);
+                }
+                c.note("density probe 143,140: scan spans " + spans + " source bed " + std::to_string((double)got.bedUm * 1e-6) + " rock" + Runs(got.rock) + " elev " + std::to_string(elev) + " floorM " + std::to_string(reg.floorM));
+                for (float alt = reg.floorM + 44.0f; alt < reg.floorM + 68.0f; alt += 0.25f) {
+                    const Vector3 p = Vector3Scale(d, R + alt);
+                    c.note("density probe 143,140 alt " + std::to_string(alt) + " raw " + std::to_string(f.densityInColumn(p, R + alt, elev, 0.0f, nullptr)) + " meshCaves " + std::to_string(f.densityOnMesh(p, R + alt, true)) + " meshNoCaves " + std::to_string(f.densityOnMesh(p, R + alt, false)) + " delta " + std::to_string(c.body->edits->sample(p)) + " (ISO_LEVEL " + std::to_string(ISO_LEVEL) + ")");
+                }
+            }
+        }
+
         // after a load: the edits through region files, a new source
         const std::filesystem::path tmp = std::filesystem::temp_directory_path()
             / ("s0tunnel-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())); // wall-clock: a unique name
