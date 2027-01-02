@@ -70,6 +70,7 @@ void Player::spawnOn(Scene& world, Planetoid& body, Vector3 dir) {
 // gravity at its centre). A small body only counts once its own pull here is felt (0.1 m/s^2):
 // flying past ring rocks the planet stays the reference instead of "up" snapping between rocks.
 static bool FeltIsRelative(Vector3 feet, const Planetoid* nearest) {
+    if (nearest && nearest->freeFall) return true;
     return nearest && nearest->orbitParent && Vector3Length(BodyGravityAt(*nearest, feet)) >= 0.1f;
 }
 // (#2149) Another body's surface motion at `at`, in the terms of the player's velocity. That velocity is measured against
@@ -82,6 +83,8 @@ static Vector3 ContactFrameVelocity(const Planetoid& other, const Planetoid& nea
 static Vector3 FeltGravity(Scene& world, Vector3 feet, Planetoid* nearest) {
     const Vector3 g = GravityAt(world, feet);
     if (!FeltIsRelative(feet, nearest)) return g;
+    if (nearest && nearest->freeFall)
+        return Vector3Subtract(g, Vector3{ (float)nearest->freeFallAcc.x, (float)nearest->freeFallAcc.y, (float)nearest->freeFallAcc.z });
     return Vector3Subtract(g, GravityAt(world, nearest->position));
 }
 void Player::update(Scene& world, const PlayerInput& in, float dt) {
@@ -119,7 +122,7 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     if (flyMode) {
         // (#1555) The body under the player, flying too: this branch returns before the walking path sets it, so a player who
         // started flying (every scenario does) had none - the build tool, /locate and /tp found "no world" and /tp never landed.
-        nearest = NearestPlanetoid(world, (position - world.renderOrigin).toFloat());
+        nearest = RidingBody(world, (position - world.renderOrigin).toFloat(), nearest);
         // Carry the camera with its reference body's motion since recordFly() (after last frame's input).
         bool rotate = false;
         Planetoid* ref = flyFollow ? flyReference(world, rotate) : nullptr;
@@ -206,11 +209,23 @@ void Player::update(Scene& world, const PlayerInput& in, float dt) {
     Planetoid* const eyeBody = (grounded && groundBody) ? groundBody : (airBody ? airBody : nullptr);
     const DVec3 eyeFrom = (grounded && groundBody) ? groundLocal : airLocal;
 
-    nearest = NearestPlanetoid(world, feet);
+    Planetoid* const oldNearest = nearest;
+    nearest = RidingBody(world, feet, oldNearest);
     // Plan 11 F2b (#667, #1146), RAYLIBGAME_FRAMES=1: in a Fixed frame the velocity is always the speed against the turning
     // ground - airborne too, not only on the ground - so nothing converts at landing or lift-off and the move is velocity *
     // dt. An airborne frame velocity is kept in the body's axes between updates (it turns with the body, as the position
     // does); entering or leaving the frame path converts once. (Centred frames keep today's path until they are wired.)
+    if (oldNearest && oldNearest != nearest && !movedOutside) {
+        if (grounded) {
+            velocity = Vector3Add(Vector3Add(velocity, oldNearest->surfaceVelocity(feet)),
+                                  Vector3Scale(nearest ? nearest->surfaceVelocity(feet) : Vector3{ 0, 0, 0 }, -1.0f));
+        } else if (fxActive && airVelBody == oldNearest->id) {
+            velocity = Vector3Add(Vector3Scale(oldNearest->dirToWorld(airVelDir), airVelLen), oldNearest->surfaceVelocity(feet));
+        } else if (fxActive) {
+            velocity = Vector3Add(velocity, oldNearest->surfaceVelocity(feet));
+        }
+        fxActive = false; airVelBody = 0; viewBody = 0;
+    }
     {
         const bool fx = Frames_On() && nearest && frame.frame.kind == FrameKind::Fixed && frame.frame.body == nearest->netId;
         if (fx && !grounded) {
@@ -730,7 +745,7 @@ bool Player::collideBody(Planetoid& p, const float* offsets, int kSamples, Vecto
     bool onGround = false;
     auto solid = [&](Vector3 c) { return p.densityAt(p.toLocal(c)) >= ISO_LEVEL; };
     constexpr float kClearMargin = 0.05f; // m
-    for (int iter = 0; iter < 6 && pushBudget > 0.0f; ++iter) {
+    if (!p.freeFall) for (int iter = 0; iter < 6 && pushBudget > 0.0f; ++iter) {
         bool moved = false;
         // Contacts deepest first; one push per pass (the next pass re-measures).
         struct Cand { float d, off; Vector3 n; } cand[8]; int nc = 0;
@@ -875,7 +890,7 @@ bool Player::resolveCollisions(Scene& world, Vector3& feet) {
     }
     // Ground probe: the push-out is approximate and can leave a small gap; treat anything within a
     // few centimetres below the feet sphere as standing (unless moving away, e.g. jumping).
-    if (!onGround && Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) <= 0.5f) {
+    if (!p.freeFall && !onGround && Vector3DotProduct(Vector3Subtract(velocity, collideFrameVel), up) <= 0.5f) {
         float dist; Vector3 n;
         const float skin = 0.12f;
         if (TerrainSurfaceDistance(p, Vector3Add(feet, Vector3Scale(up, radius)), dist, n) && dist < radius + skin && Vector3DotProduct(n, up) > walkableCos) { // (#1855 M5: grip boots lower walkableCos; 0.55 here kept them off steep ground)
@@ -1139,7 +1154,8 @@ void Player::updateFrame(Scene& world) {
     // The velocity is against the ground: on the ground, and airborne on the frame path (F2b) - add the ground's motion.
     const Planetoid* ground = grounded ? ((groundBody && Planetoid::find(groundId) == groundBody) ? groundBody : nearest) : fxActive ? nearest : nullptr;
     const Vector3 vw = ground ? Vector3Add(velocity, ground->surfaceVelocity(feet)) : velocity;
-    const FrameRef to = Frames_Choose(Planetoid::All(), position, frame.frame, grounded);
+    FrameRef to = Frames_Choose(Planetoid::All(), position, frame.frame, grounded);
+    if (nearest && nearest->freeFall) to = FrameRef{ nearest->netId, FrameKind::Fixed }; // riding a freeFall body: its Fixed frame
     if (to.body != 0) Frames_FromGlobal(position, DVec3(vw.x, vw.y, vw.z), to, frame);
 }
 
@@ -1532,5 +1548,52 @@ TEST(PlayerDragoonWindow, AirborneOrDodgedRule) { // (#3433) airborne, landed un
     EXPECT_TRUE(p.airborneOrDodged(true)) << "the dodge window counts";
     p.grounded = false; p.sinceAirborne = 0.0f;
     EXPECT_TRUE(p.airborneOrDodged(false)) << "airborne";
+}
+
+TEST(PlayerFeltGravity, FreeFallSubtractsFreeFallAcc) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto planet = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    planet->surfaceGravity = 5.886f; planet->gravityRadius = 60000.0f;
+    auto station = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 105000.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 4.0f);
+    station->freeFall = true; station->freeFallAcc = DVec3{ 0.0, -2.0, 0.0 };
+    Planetoid* stationRaw = station.get();
+    world.objects.push_back(std::move(planet));
+    world.objects.push_back(std::move(station));
+    const Vector3 feet = { 0, 105000, 0 };
+    EXPECT_LT(Vector3Distance(FeltGravity(world, feet, stationRaw),
+                              Vector3Subtract(GravityAt(world, feet), Vector3{ 0, -2, 0 })), 1e-4f);
+    EXPECT_TRUE(FeltIsRelative(feet, stationRaw));
+    world.objects.clear();
+}
+
+TEST(PlayerRiding, BodyChangeKeepsWorldVelocityAt100) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto A = std::make_unique<Planetoid>("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 100.0f);
+    A->spin = { 0, 10, 0 }; A->surfaceGravity = 0; A->gravityRadius = 100.0f; A->netId = 0x7001;
+    Planetoid* aRaw = A.get();
+    world.objects.push_back(std::move(A));
+    Player p;
+    p.dampeners = false;
+    p.placeAt(world, *aRaw, aRaw->toWorldD(DVec3{ 100.0, 0, 0 }).toFloat());
+    p.position = p.position + DVec3{ 0.0, 1.0, 0.0 };
+    p.velocity = { 100, 0, 0 };
+    p.update(world, PlayerInput::None(), 1.0f / 60.0f);
+    p.update(world, PlayerInput::None(), 1.0f / 60.0f);
+    auto station = std::make_unique<Planetoid>("unit", DVec3{ 94.75, -0.25, -0.25 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 100.0f);
+    station->freeFall = true; station->vehicle = false; station->spin = { 0, 0.1f, 0 };
+    station->surfaceGravity = 0; station->netId = 0x7002;
+    station->plots = std::make_unique<PlotSet>();
+    auto plot = std::make_unique<Plot>();
+    plot->origin = DVec3{ 0, 0, 0 }; plot->east = { 1, 0, 0 }; plot->up = { 0, 1, 0 }; plot->north = { 0, 0, 1 };
+    if (plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }) < 0) FAIL();
+    station->plots->plots.push_back(std::move(plot));
+    Planetoid* stationRaw = station.get();
+    world.objects.push_back(std::move(station));
+    p.update(world, PlayerInput::None(), 1.0f / 60.0f);
+    EXPECT_EQ(p.nearest, stationRaw);
+    EXPECT_LT(Vector3Distance(p.velocity, Vector3{ 100, 0, 0 }), 1.0f);
+    world.objects.clear();
 }
 #endif
