@@ -6007,6 +6007,41 @@ TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
     CaveGas_Reset();
 }
 
+// (#3668) The server's survival step for a joined player in vacuum: the 60 s grace lapses without a rating, the affix on the
+// server's copy of the worn armour (or the draught) holds it, and taking the affix off restarts the grace.
+TEST(HostMagic, VacuumRatingReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear(); // no atmosphere on the shared scene, so the player is in vacuum
+    Remote& r = remotes[0xF3669u];
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto step61 = [&] {
+        r.survival.health = 100.0f; r.survival.oxygen = 100.0f; r.survival.vacuumTime = 0.0f;
+        for (int i = 0; i < 61; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        return r.survival.health;
+    };
+    step61();
+    EXPECT_TRUE(r.survival.inVacuum);
+    EXPECT_LT(step61(), 99.0f); // the 60 s grace lapses
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "vacuum_seal:1000");
+    EXPECT_FLOAT_EQ(step61(), 100.0f) << "the affix on the server's copy of the worn armour";
+    EXPECT_LT(r.survival.oxygen, 100.0f); // a rating is not air
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", ""); // taking it off starts the grace
+    r.survival.health = 100.0f; r.survival.oxygen = 100.0f; // vacuumTime stays as it is (0)
+    for (int i = 0; i < 60; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.health, 100.0f);
+    RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_LT(r.survival.health, 99.0f);
+    r.potions.left[(int)PotionEffect::VacuumSeal] = 100.0f; // the draught on the server
+    EXPECT_FLOAT_EQ(step61(), 100.0f);
+    EXPECT_LT(r.survival.oxygen, 100.0f);
+    r.potions.left.clear();
+    remotes.erase(0xF3669u);
+    world.objects.clear();
+}
+
 // (#3906) A joined player's food ages on the server; the rot and the freshness reach the client's copy by the deltas.
 TEST(HostServer, AJoinedPlayersFoodSpoilsAndItsClientFollows) {
     Remote r;
