@@ -39,7 +39,8 @@ SCENARIO("preview/c8looks") {
             static int frames = 0;
             static size_t placed = (size_t)-1;
             if (placed != i) { placed = i; frames = 0; }
-            player.placeAt(c.world, *c.body, c.body->toWorld(local(k.e))); // every frame: a camera hanging in the air
+            { static bool first; if (frames == 0) { first = true; } if (first) { player.placeAt(c.world, *c.body, c.body->toWorld(local(k.e))); first = false; } }
+            player.position = c.world.renderOrigin + c.body->toWorld(local(k.e)); player.velocity = {}; // held in the air, without a loading screen each frame
             player.flyMode = true;
             const Vector3 eye = Vector3Add(c.body->toLocalD(player.position).toFloat(), Vector3Scale(Vector3Normalize(c.body->toLocalD(player.position).toFloat()), player.eyeHeight));
             player.forward = c.body->dirToWorld(Vector3Normalize(Vector3Subtract(local(k.l), eye)));
