@@ -1,6 +1,6 @@
 # (#2694) Seconds each headless regression test takes on the runner (nightly 2026-11-30, run 46357576540: the slowest of its
 # runs, under load), used by tools/regression.sh to spread the tests over the --shard I/N jobs by cost (longest first onto the
-# lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a nightly's regression logs
+# lightest shard) instead of every Nth. A test not listed counts as 90 s. Refresh it from a weekly run's regression logs
 # ("=== cmd" then "--- N s"); a stale number only unbalances the shards, it never skips a test.
 #   <test's flag, with its argument (or the script)> | <seconds>
 --test-rivers | 958
