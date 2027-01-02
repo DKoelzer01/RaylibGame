@@ -109,7 +109,7 @@ namespace {
 
     // One batch off the queue into `jobs`: live blocks of one field, in priority order. `staleLeft`: stale entries the
     // walk may still retire this pump; at 0 it stops, and the next pump finds the front that much shorter.
-    void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead) {
+    void TakeBatch(JobQueue& q, std::vector<GpuBlockJob>& jobs, int maxBlocks, bool hold, bool& backgroundSent, int& staleLeft, DeadJobs& dead, bool editsOnly = false) {
         const PlanetField* f = nullptr;
         int background = 0, skipped = 0;
         for (auto it = q.begin(); it != q.end() && (int)jobs.size() < maxBlocks;) {
@@ -121,6 +121,7 @@ namespace {
                 it = Retire(q, it, dead);
                 continue;
             }
+            if (editsOnly && j.priority >= 0.0f) break;
             if (gBackgroundThrottle && j.priority >= gBackgroundFrom) { // the rest of the queue is background too
                 if (backgroundSent || background >= kMaxBackgroundBlocks) break;
                 ++background;
@@ -353,6 +354,8 @@ void TerrainGpu_SetBackground(float from, bool throttle) { gBackgroundFrom = fro
 // batch in every free slot every frame, and the density compute plus its uploads ate the frame (66 FPS at 250 m/s).
 static int gLaunchLimit = kSlots;
 void TerrainGpu_SetLaunchLimit(int n) { gLaunchLimit = n; }
+// (#6170 edit-fast) Edits get a full-size, launch-limit-free batch when one heads the queue.
+static const bool editFast = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && std::string(e) == "1"; }();
 static float gFrameBudgetMs = 0.0f;
 void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
 
@@ -473,18 +476,25 @@ void TerrainGpu_Pump() {
     }
     for (Slot& sl : S.slots) {
         if (sl.fence || !sl.jobs.empty()) continue;
-        if (launched >= gLaunchLimit) break;                         // (#1122) the frame's share
+        bool editBatch = false;
+        { // (#6170 edit-fast) peek: an edit at the front earns the full-size batch below
+            std::lock_guard<std::mutex> lock(S.m);
+            editBatch = editFast && !S.queue.empty() && S.queue.begin()->first.first < 0.0f;
+        }
+        if (!editBatch && launched >= gLaunchLimit) break;          // (#1122) the frame's share
         // (#1924) The blocks that fit the frame's GPU budget at the measured cost: at least one a frame (streaming never
         // stops), and no budget until a batch has been timed.
         int maxBlocks = kMaxBlocks;
-        if (gFrameBudgetMs > 0.0f && S.msPerBlock > 0.0) {
+        if (editBatch) {
+            maxBlocks = kMaxBlocks;
+        } else if (gFrameBudgetMs > 0.0f && S.msPerBlock > 0.0) {
             const int fit = (int)(budgetLeft / S.msPerBlock);
             if (fit < 1 && launched > 0) break;
             maxBlocks = std::clamp(fit, 1, kMaxBlocks);
         }
         {
             std::lock_guard<std::mutex> lock(S.m);
-            TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead);
+            TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead, editBatch);
         }
         if (sl.jobs.empty()) break;
         ++launched;
@@ -617,6 +627,19 @@ TEST(TerrainGpuQueue, ShortQueueTakesLiveBlocksInOrderAndRetiresStale) {
     EXPECT_EQ(q.size(), 5u);
     FreeDead(dead, kStaleFreePerPump);
     EXPECT_TRUE(dead.empty());
+}
+TEST(TerrainGpuQueue, EditFastBatchTakesOnlyEdits) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    for (int i = 0; i < 3; ++i) Push(q, -1.0f, (uint64_t)i, true, token);
+    Push(q, 0.0f, 3, true, token); Push(q, 1.0f, 4, true, token); Push(q, 2.0f, 5, true, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead, true);
+    ASSERT_EQ(jobs.size(), 3u);
+    for (const auto& j : jobs) EXPECT_LT(j.priority, 0.0f);
+    EXPECT_EQ(q.size(), 3u);
 }
 TEST(TerrainGpuQueue, LongStaleFrontIsBoundedAndDoesNotStarveLiveBlocks) {
     JobQueue q; DeadJobs dead;
