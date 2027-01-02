@@ -177,7 +177,7 @@ void BakeFoliageAo(VariantMesh& m, bool stone) {
     auto ss = [](float a, float b, float x) { const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
     for (size_t i = 0; i < nv; ++i) {
         // Near cards store u in alpha and v in g (b=128); baking alpha would destroy u, so leave them alone.
-        if (m.col[4 * i] > 127 && m.col[4 * i + 2] == 128) continue;
+        if (m.col[4 * i] > 127 && (m.col[4 * i + 2] == 128 || m.col[4 * i + 2] == 32)) continue; // far marker b=32: flat g=128 shade, alpha stays 255
         const Vector3 p = { m.pos[3 * i], m.pos[3 * i + 1], m.pos[3 * i + 2] };
         const float ny = m.nrm[3 * i + 1];
         float ao = 1.0f;
@@ -2754,14 +2754,33 @@ TEST(Trees, ProtoBakeKeepsNearUvAndMidLegacy) {
         if (mid.col[i + 3] < 255) midDarkened = true;
     }
     for (size_t i = 0; i + 3 < far.col.size(); i += 4) {
-        if (far.col[i] > 127) { // leaf vertex: closed crown, no card encoding; the flat shade survives the bake
-            EXPECT_EQ(far.col[i + 2], 0);
-            EXPECT_EQ(far.col[i + 1], farColBefore[i + 1]);
+        if (far.col[i] > 127) { // far leaf: marker b=32, flat shade g=128, alpha untouched by the bake
+            EXPECT_EQ(far.col[i + 2], 32);
+            EXPECT_EQ(far.col[i + 1], 128);
+            EXPECT_EQ(far.col[i + 3], 255);
+            EXPECT_EQ(farColBefore[i + 3], 255);
         }
-        if (far.col[i + 3] < 255) farDarkened = true;
+        if (far.col[i] <= 127 && far.col[i + 3] < 255) farDarkened = true; // trunk still bakes
     }
     EXPECT_TRUE(nearNonCardDarkened);
     EXPECT_TRUE(midDarkened);
     EXPECT_TRUE(farDarkened);
+}
+TEST(Trees, FarMarkedLeafSkipsBake) {
+    const int mesh = TreeMeshOf(2, 0);
+    VariantMesh near, mid, far;
+    TreeProtoMeshes(Variant(mesh, 0), 2, 0, near, mid, far);
+    bool anyLeaf = false;
+    for (size_t i = 0; i + 3 < far.col.size(); i += 4)
+        if (far.col[i] > 127) { anyLeaf = true; EXPECT_EQ(far.col[i + 2], 32); EXPECT_EQ(far.col[i + 1], 128); }
+    EXPECT_TRUE(anyLeaf);
+    BakeFoliageAo(far, false);
+    bool trunkDarkened = false;
+    for (size_t i = 0; i + 3 < far.col.size(); i += 4) {
+        if (far.col[i] > 127) EXPECT_EQ(far.col[i + 3], 255);
+        else if (far.col[i + 3] < 255) trunkDarkened = true;
+    }
+    EXPECT_TRUE(trunkDarkened);
+    for (size_t i = 0; i + 2 < mid.col.size(); i += 4) if (mid.col[i] > 127) EXPECT_EQ(mid.col[i + 2], 0);
 }
 #endif

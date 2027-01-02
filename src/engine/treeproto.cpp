@@ -262,10 +262,12 @@ void ProtoFar(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProto
     for (int s = 0; s < 8; ++s) Tri({ 0.0f, maxY, 0.0f }, ring[5][s], ring[5][(s + 1) % 8]);
     for (int s = 0; s < 8; ++s) Tri({ 0.0f, minY, 0.0f }, ring[0][(s + 1) % 8], ring[0][s]);
     Normalize(m, plan, fit, kPrismVerts);
+    if (fit.height > 0.0f) for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] > 127) { m.col[i + 1] = 128; m.col[i + 2] = 32; }
 }
 
 void ProtoMid(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit) {
     ProtoFar(m, seed, conifer, fit);
+    for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] > 127) m.col[i + 2] = 0; // reset the far marker: mid keeps the bake
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
