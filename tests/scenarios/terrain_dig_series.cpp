@@ -17,6 +17,7 @@ struct State {
     std::unordered_set<NodeKey> everReady; // ready at any poll: evicted nodes stay counted, they completed
     std::vector<NodeKey> ordinary;
     int digs = 0, duringReady = 0;
+    double lastDigStartMs = -1.0; // World_ArrivalNowMs() just before the last dig
     Clock::time_point start{}, lastFrame{}, lastDig{};
     std::vector<double> frameMs;
 } S;
@@ -74,6 +75,7 @@ SCENARIO("terrain/dig-series") {
             const Vector3 d = Vector3Normalize(Vector3Add(S.ground, Vector3Scale(S.side, along)));
             const Vector3 at = Vector3Scale(d, c.field->radius + c.field->elevation(d));
             c.camera(Vector3Add(at, Vector3Scale(d, 30.0f)), at, d);
+            S.lastDigStartMs = World_ArrivalNowMs();
             ApplyTerrainEdit(*c.body, { at, 1.5f, -1.0f, true }, EditCause::Player);
             if (++S.digs == 40) World_WatchLastEdit();
         }
@@ -92,7 +94,7 @@ SCENARIO("terrain/dig-series") {
         const EditArrivalStats a = World_EditArrivalStats();
         if (!a.complete && c.wall < 30.0) return false; // wall-clock: arrival can lag AllReady by a frame; keep waiting
         c.check("last edited node arrived", a.complete && a.members > 0, std::to_string(a.arrived) + "/" + std::to_string(a.members));
-        c.metric("dig-series: ms until last edited node arrived", a.lastMs, "ms");
+        c.metric("dig-series: ms until last edited node arrived", EditArrivalElapsedMs(a.lastMs, S.lastDigStartMs), "ms");
         return true;
     });
 }

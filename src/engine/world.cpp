@@ -5486,4 +5486,10 @@ TEST(LoadNear, PredicateNeedsFreshZeroUncoveredAndAllNearReady) {
     EXPECT_FALSE(LoadNearReady(0, 0, 0, true));
     EXPECT_TRUE(LoadNearReady(3, 3, 0, true));
 }
+
+TEST(EditArrival, ElapsedMsSubtractsAbsoluteClocks) {
+    EXPECT_EQ(EditArrivalElapsedMs(155804686.0, 155804650.0), 36.0);
+    EXPECT_EQ(EditArrivalElapsedMs(42.0, -1.0), -1.0); // unset start
+    EXPECT_EQ(EditArrivalElapsedMs(-1.0, 42.0), -1.0); // unset last
+}
 #endif
