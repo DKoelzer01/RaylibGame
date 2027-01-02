@@ -1150,6 +1150,7 @@ void FillWindow(const s0world::View& v, s0snap::Snapshot& out) {
     out.cut = s.cut;
     out.cellar = s.cellar;
     out.drop = s.drop;
+    out.trickle = s.trickle;
     const bool ground = v.groundUm && v.groundUm->size() == out.col.size();
     for (size_t q = 0; q < out.col.size(); ++q) {
         s0snap::Column& c = out.col[q];
@@ -1362,6 +1363,7 @@ Input Copy(const s0world::View& v) {
     in.raw.cut = s.cut;
     in.raw.cellar = s.cellar;
     in.raw.drop = s.drop;
+    in.raw.trickle = s.trickle;
     if (v.loaded) in.loaded = *v.loaded;
     if (v.counted) in.counted = *v.counted;
     if (v.under) in.under = *v.under;
@@ -1456,6 +1458,10 @@ Built Prepare(const Input& in) {
         }
     out.sheets = fallstrands::Build(filled, onRoof, out.landed, &covered, ground ? &ground : nullptr);
     Mesh m = Build(filled, in.ground, &covered, &out.sheets, in.originX, in.originY);
+    { // (#6782) trickle streaks draw with the sheets (WindowFalls), not in the surface mesh above
+        const auto streaks = fallstrands::TrickleSheets(filled, onRoof, nullptr, &covered, in.originX, in.originY);
+        out.sheets.insert(out.sheets.end(), streaks.begin(), streaks.end());
+    }
     out.merged = MergeFlat(m, filled);
     const double ox = (double)in.originX * filled.cellM, oy = (double)in.originY * filled.cellM;
     Snap(m, ox, oy);
@@ -3674,6 +3680,35 @@ TEST(S0Surface, OnlyChangedTilesAreUploadedNeighboursIncluded) {
     EXPECT_TRUE(changed.count({ 67, 66 }));  // the one beside it
     EXPECT_FALSE(changed.count({ 64, 64 })); // far off
     EXPECT_LT(changed.size(), flat.tiles.size() / 2);
+}
+
+TEST(S0Surface, CopyAndFillWindowCarryTrickle) {
+    s0snap::Snapshot s = Flat(4);
+    s.trickle.push_back(s0snap::Drop{});
+    s0world::View v;
+    v.now = &s;
+    const s0surface::Input in = s0surface::Copy(v);
+    EXPECT_EQ(in.raw.trickle.size(), 1u);
+    s0snap::Snapshot out;
+    s0surface::FillWindow(v, out);
+    EXPECT_EQ(out.trickle.size(), 1u);
+}
+
+TEST(S0Surface, WindowTrickleGivesAStreak) {
+    fallstrands::gTrialForce = 1;
+    s0surface::Input in = WindowAt(512, 512, 64, Lake);
+    s0snap::Drop d;
+    d.i = 30; d.j = 30; d.li = 29; d.lj = 30; d.face = s0snap::kWest;
+    d.q = 0.01f; d.lipBedM = 1; d.lipDepthM = 2; d.lipSpeed = 0.5f; d.landM = 3;
+    in.raw.trickle.push_back(d);
+    const s0surface::Built built = s0surface::Prepare(in);
+    ASSERT_EQ(built.sheets.size(), 1u);
+    EXPECT_EQ(built.sheets[0].faces, 1);
+    EXPECT_LT(built.sheets[0].widthM, 1.0f);
+    in.loaded.assign(64 * 64, 1);
+    in.loaded[30 * 64 + 30] = 0;
+    EXPECT_TRUE(s0surface::Prepare(in).sheets.empty());
+    fallstrands::gTrialForce = -1;
 }
 
 // A window move: the tiles well inside both windows are the same, though their columns sit elsewhere in the box.

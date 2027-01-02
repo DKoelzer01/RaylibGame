@@ -475,6 +475,8 @@ namespace {
                 const fallstrands::GroundAt ground = // (#6014) as the surface's (s0surface::Pass)
                     s0surface::DrawnGround(spot, std::dynamic_pointer_cast<const PlanetField>(p->field), p->edits);
                 s0Sheets = fallstrands::Build(*spot.snap, spot.groundUm ? *spot.groundUm : none, s0Landed, nullptr, &ground);
+                const auto streaks = fallstrands::TrickleSheets(*spot.snap, spot.groundUm ? *spot.groundUm : none, nullptr, nullptr, 0, 0);
+                s0Sheets.insert(s0Sheets.end(), streaks.begin(), streaks.end());
                 RebuildS0Falls(spot, s0Sheets);
             }
         } else { // (#5985) the walking window's, with its surface and only while that stands in for the old water
