@@ -107,6 +107,7 @@ struct ConduitPortAt {
     int face = 0;
     ConduitPortKind kind = ConduitPortKind::PowerIn;
     int maxSize = 4;
+    bool directed = false; // gated by declared item direction (#3064)
 };
 
 struct ConduitPlaceResult {
@@ -137,6 +138,9 @@ bool Conduit_PipeEndAtPort(CInt3 end, CInt3 next, int size, const ConduitPortAt&
 // (#2559) An end of `run` (the point `end`, the next point along it `next`) meets `port`: its kind fits the port's and the
 // belt or pipe end rule above holds.
 bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port);
+// As Conduit_EndAtPort, plus direction for directed ports: an ItemIn port takes only a sinking end (`sink`),
+// an ItemOut port only a loading end.
+bool Conduit_EndAtPortRole(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port, bool sink);
 // Where the runs' ends meet ports: for the renderer's mini-port models (belt chute, pipe flange, cable socket).
 struct ConduitJoint {
     int runId = 0;
@@ -162,7 +166,7 @@ CInt3 Conduit_PortSlot(CInt3 partCell, int partFacing, const ConduitPortDef& por
 // the part (cell and face order N E S W U D). `declared` empty: an item_in on each of the four side faces (the default
 // until a machine declares its own). The one place the game, the belt tool and the factory take their ports from.
 // `facing` 0..3 (default 0) turns the declared side faces N E S W around +y (1: N becomes E); U and D stay.
-std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing = 0);
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing = 0, bool gated = false);
 
 // "run <id> <cable|pipe|belt|tube> <material> <size> <n> x y z x y z ..." one run per line.
 std::string Conduit_SaveRuns(const std::vector<ConduitRun>& runs);

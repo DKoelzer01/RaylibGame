@@ -303,6 +303,14 @@ bool Conduit_EndAtPort(const ConduitRun& run, CInt3 end, CInt3 next, const Condu
         : Conduit_PipeEndAtPort(end, next, run.size, port);
 }
 
+bool Conduit_EndAtPortRole(const ConduitRun& run, CInt3 end, CInt3 next, const ConduitPortAt& port, bool sink) {
+    if (!Conduit_EndAtPort(run, end, next, port)) return false;
+    if (!port.directed) return true;
+    if (port.kind == ConduitPortKind::ItemIn) return sink;
+    if (port.kind == ConduitPortKind::ItemOut) return !sink;
+    return true;
+}
+
 std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, const std::vector<ConduitPortAt>& ports) {
     std::vector<ConduitJoint> out;
     for (const ConduitRun& r : runs) {
@@ -312,7 +320,7 @@ std::vector<ConduitJoint> Conduit_Joints(const std::vector<ConduitRun>& runs, co
             const CInt3 pt = e == 0 ? r.points[0] : r.points[n - 1];
             const CInt3 other = e == 0 ? r.points[1] : r.points[n - 2];
             for (size_t i = 0; i < ports.size(); ++i)
-                if (Conduit_EndAtPort(r, pt, other, ports[i])) { out.push_back({ r.id, e, (int)i, pt }); break; } // the first port, as Conduit_CheckPlace picks
+                if (Conduit_EndAtPortRole(r, pt, other, ports[i], e == 1)) { out.push_back({ r.id, e, (int)i, pt }); break; } // the first port, as Conduit_CheckPlace picks
         }
     }
     return out;
@@ -481,7 +489,7 @@ std::vector<ConduitPortDef> Conduit_MachinePorts(bool powerIn, bool powerOut, bo
     return out;
 }
 
-std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing) {
+std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, const std::vector<ConduitPortDef>& declared, int facing, bool gated) {
     static const CInt3 kOut[6] = { { 0, 0, -1 }, { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 } }; // N E S W U D
     std::vector<ConduitPortDef> defs = declared;
     if (defs.empty()) // the default until a machine declares its own: an item port on each side face
@@ -493,7 +501,7 @@ std::vector<ConduitPortAt> Conduit_CellPorts(const std::vector<CInt3>& cells, co
             if (inPart.count({ c.x + kOut[f].x, c.y + kOut[f].y, c.z + kOut[f].z })) continue; // an inner face
             for (const ConduitPortDef& d : defs) {
                 if ((d.face < 4 ? ((d.face + ((facing % 4) + 4) % 4) % 4) : d.face) != f) continue; // the declared face, turned by facing
-                ConduitPortAt p; p.slot = Conduit_PortSlot(c, facing, d); p.face = f; p.kind = d.kind; p.maxSize = d.maxSize;
+                ConduitPortAt p; p.slot = Conduit_PortSlot(c, facing, d); p.face = f; p.kind = d.kind; p.maxSize = d.maxSize; p.directed = gated;
                 out.push_back(p);
             }
         }
@@ -1318,6 +1326,30 @@ TEST(Conduit, CellPorts) {
     ASSERT_EQ(one.size(), 4u);
     EXPECT_EQ(one[1].face, 1);
     EXPECT_EQ(one[1].slot, (CInt3{ 47, 4, 3 }));
+}
+
+// (#3064) Gated ports: a belt's last point sinks into an ItemIn port, its first point loads from an ItemOut port.
+TEST(Conduit, ItemPortDirectionGated) {
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("W:item_in E:item_out", decl, &why)) << why;
+    const std::vector<ConduitPortAt> gated = Conduit_CellPorts({{0, 0, 0}}, decl, 0, true);
+    ASSERT_EQ(gated.size(), 2u);
+    for (const ConduitPortAt& p : gated) EXPECT_TRUE(p.directed);
+    EXPECT_EQ(gated[0].face, 1); EXPECT_EQ(gated[0].kind, ConduitPortKind::ItemOut); // face order N E S W
+    EXPECT_EQ(gated[1].face, 3); EXPECT_EQ(gated[1].kind, ConduitPortKind::ItemIn);
+    const std::vector<ConduitPortAt> ungated = Conduit_CellPorts({{0, 0, 0}}, decl, 0, false);
+    ASSERT_EQ(ungated.size(), 2u);
+    for (const ConduitPortAt& p : ungated) EXPECT_FALSE(p.directed);
+    // Only one end reaches the cell: slot 0 is the W face (ItemIn), slot 6 the E face (ItemOut, slot 7).
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {-8, 0, 4}, {0, 0, 4} }) }, gated).size(), 1u); // last point on W: sinks
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {0, 0, 4}, {8, 0, 4} }) }, gated).size(), 0u);  // first point on W: loads, rejected
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {6, 0, 4}, {16, 0, 4} }) }, gated).size(), 1u); // first point on E: loads
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {-8, 0, 4}, {6, 0, 4} }) }, gated).size(), 0u); // last point on E: sinks, rejected
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {-8, 0, 4}, {0, 0, 4} }) }, ungated).size(), 1u);
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {0, 0, 4}, {8, 0, 4} }) }, ungated).size(), 1u);
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {6, 0, 4}, {16, 0, 4} }) }, ungated).size(), 1u);
+    EXPECT_EQ(Conduit_Joints({ Belt(1, { {-8, 0, 4}, {6, 0, 4} }) }, ungated).size(), 1u);
 }
 
 // (#3064) Conduit_CellPorts with a facing: a port declared N sits on the E face at facing 1, its slot turned with it;
