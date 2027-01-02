@@ -5731,6 +5731,38 @@ TEST(S0Sites, ReturningStripKeepsFaceSpeeds) {
     for (int j = 98; j <= 103; ++j)
         for (int i = 1; i < 32; ++i) sum = sum * 31 + s.window()->g.faceVelE9(0, i, j - s.originY());
     printf("DIAG strip faces count %d hash %lld\n", count, sum);
+    printf("DIAG at %d\n", s.originX());
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ReturningStripDiag) {
+    Config c = Small();
+    c.window = 128;
+    c.moveAt = 32;
+    c.settleMaxTicks = 48000;
+    c.swapTicks = 40;
+    c.pinSwap = true;
+    Site s(c, std::make_shared<FnSource>(FallRiver(280)));
+    s.update(232, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    s.update(296, 100);
+    for (int t = 0; t < 400; ++t) s.tick();
+    s.update(296, 100);
+    printf("DIAG at %d\n", s.originX());
+    for (int t = 0; t < 40; ++t) s.tick();
+    s.update(232, 100);
+    for (int t = 0; t < 41; ++t) s.tick();
+    s.update(232, 100);
+    printf("DIAG at %d\n", s.originX());
+    int count = 0;
+    for (int j = 98; j <= 103; ++j)
+        for (int i = s.originX(); i < s.originX() + 32; ++i)
+            if (i > 0 && s.window()->g.faceVelE9(0, i - s.originX(), j - s.originY()) != 0) ++count;
+    EXPECT_GT(count, 10);
+    long long sum = 0;
+    for (int j = 98; j <= 103; ++j)
+        for (int i = 1; i < 32; ++i) sum = sum * 31 + s.window()->g.faceVelE9(0, i, j - s.originY());
+    printf("DIAG strip faces count %d hash %lld\n", count, sum);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
