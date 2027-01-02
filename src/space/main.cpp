@@ -767,6 +767,7 @@ static void fmaProbeGpu() {
     bin.destroy(); bout.destroy(); prog.unload();
 }
 
+#ifndef RAYLIBGAME_UNIT_TESTS // the test build links the objects but has its own main (gtest_main)
 int main(int argc, char** argv)
 {
     if (!CpuAffinity_ApplyFromEnv()) return 1; // (#3123) pin before any thread pool starts
@@ -3802,7 +3803,10 @@ int main(int argc, char** argv)
             if (benchStart < 0.0 && preloadT0 >= 0.0) {
                 // --preload-spawn: the timed window starts after the spawn preload, as play does
             } else if (benchStart < 0.0) {
-                if (Scenario_Frame(world)) {} else // (#870) a running scenario holds the bench start, as the tests below do
+                GpuTimer_CpuMark("bench-pre-scenario"); // (#6170 diag) charges frame start to here; the next mark charges Scenario_Frame itself
+                const bool scenarioRunning = Scenario_Frame(world);
+                GpuTimer_CpuMark("bench-scenario"); // (#6170 diag) Scenario_Frame's time, split out of bench-logic; the rest stays bench-logic
+                if (scenarioRunning) {} else // (#870) a running scenario holds the bench start, as the tests below do
                 if (WorldIdle() && benchDigStrokes > 0) {
                     // Scripted edit test: carve a shaft straight down under the player.
                     TerrainHit hit;
@@ -16147,5 +16151,28 @@ int main(int argc, char** argv)
     if (progressionExit) printf("bench: progression: not passed or not finished -> FAIL (exit 1)\n"); // (regression.sh counts FAIL lines)
     return scenarioExit ? scenarioExit : progressionExit; // (#2137) a scenario's FAIL, TIMEOUT or ERROR is a non-zero exit
 }
+#endif // RAYLIBGAME_UNIT_TESTS
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+// (#6170 diag) the split marks are timing only, so these tests just drive the public CPU-mark API the way main.cpp
+// does around Scenario_Frame; with no GL context GpuTimer_Enable stays off and the marks are no-ops.
+TEST(GpuTimer, BenchMarksAreSafeWithoutGl) {
+    GpuTimer_CpuFrameStart(false);
+    GpuTimer_CpuMark("bench-pre-scenario");
+    GpuTimer_CpuMark("bench-scenario");
+    GpuTimer_CpuMark("bench-logic");
+    GpuTimer_CpuFrameStart(false);
+}
+
+// (#6170 step 1/2) the edit-batch bookkeeping stays record only for an unknown body: no batches, nothing held.
+TEST(EditBatchRec, UnknownBodyHasNoBatches) {
+    const uint64_t body = 0x6170;
+    EXPECT_TRUE(World_EditBatches(body).empty());
+    EXPECT_EQ(World_HeldBatchCount(body), 0u);
+    EXPECT_EQ(World_StagedNodeCount(body), 0u);
+}
+#endif // RAYLIBGAME_UNIT_TESTS
 
 
