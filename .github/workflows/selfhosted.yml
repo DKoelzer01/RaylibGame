@@ -1199,7 +1199,7 @@ jobs:
 
   # The headless half of the weekly regression (#1028): tools/regression.sh --only headless on the Linux build. The other
   # half (--only local: rendering, camera feel, perf and timing) stays on the PC. Weekly (Thursday), or a manual run with
-  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 10 shards
+  # regression = headless; never on pushes. After the checks above, also when one of them failed. Split into 8 shards
   # (--shard I/N, N = the length of the matrix list, spread by tools/regression_costs.txt). A shard fails on new failures (the ones in
   # tools/regression_known.txt, with their issues, are reported apart) and when its time limit left tests unrun.
   # The weekly run takes four shards at a time. A shard that would start after 13:00 UTC (07:00 CST) does not run and is red:
@@ -1211,12 +1211,12 @@ jobs:
     needs: [plan, package, linux-cpu, perf] # (#3408) perf's exclusive GPU lock first; a skipped perf is fine (!cancelled)
     if: ${{ !cancelled() && needs.package.outputs.build == 'success' && needs.plan.outputs.regression == 'true' }} # (#1871, #3902: the weekly run, or regression=headless)
     runs-on: [self-hosted, linux, raylibgame-linux, cpu]
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'schedule' && 4 || 1 }}
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SETS: ${{ inputs.regression_sets || 'multiplayer planet' }} # (#1367) the net tests too: they had not run since they moved to their own set
       SHARD: ${{ matrix.shard }}
@@ -1270,7 +1270,7 @@ jobs:
           ln -sfn "$GITHUB_WORKSPACE/assets" "$RUN/assets"
       - name: tools/regression.sh --only headless --shard
         if: ${{ env.LATE != '1' }}
-        timeout-minutes: 100
+        timeout-minutes: 130
         run: |
           # The run folder keeps saves/ (the erosion bake of seed 42 is cached there after the first night).
           for s in $SETS; do
@@ -1279,11 +1279,11 @@ jobs:
           log="$RUN/regression-$SHARD.log"
           set +e
           # (#5453) A step or job timeout leaves the game processes running and the job's writes no summary. Before either
-          # cap (5700 of the step's 6000 s; 420 of the job's 7200 s kept for the steps after), end the processes this step
+          # cap (7500 of the step's 7800 s; 420 of the job's 9000 s kept for the steps after), end the processes this step
           # started: those with its marker in their environment (never by name). The log as it stood then says what ran.
           mark="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-regression-$SHARD"
-          limit=$((7200 - 420 - ($(date +%s) - JOB_START)))
-          [ "$limit" -le 5700 ] || limit=5700
+          limit=$((9000 - 420 - ($(date +%s) - JOB_START)))
+          [ "$limit" -le 7500 ] || limit=7500
           end_marked() {
             for f in /proc/[0-9]*/environ; do
               if grep -qzxF "RAYLIBGAME_STEP_MARK=$mark" "$f" 2> /dev/null; then
