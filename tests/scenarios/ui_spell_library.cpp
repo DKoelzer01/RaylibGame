@@ -24,7 +24,7 @@
 
 namespace {
 struct St {
-    int frames0 = 0, phase = 0;
+    int frames0 = 0, phase = 0, ePhase = 0;
     std::string kept; // slot 1's draft (the starter, laid out by the editor)
 } S;
 
@@ -104,20 +104,28 @@ SCENARIO("ui/spell-library") {
         return true;
     });
     s.step("E: inserting the kept spell into slot 2's draft", 10.0, [](ScenarioCtx& c) {
-        if (S.phase == 0) {
+        if (S.ePhase == 0) {
             c.check("E: slot 2 selected", SpellTab_TestSelect("wand", 0, 1));
             SpellGraph* g = SpellTab_TestGraph();
             if (!c.check("E: a draft", g != nullptr)) { c.fail("no draft"); return true; }
             c.eq("E: it opens as Cast alone after step B's undo", (int)g->nodes.size(), 1);
             S.phase = 1;
+            S.ePhase = 1;
             return false;
         }
-        if (!Drawn(c, 1)) return false;
-        c.grab("spell-library-before-insert");
-        c.check("E: inserted", SpellTab_TestInsert(0, "zap"));
-        c.check("E: the draft holds its text", SpellEditor_ProgramText(*SpellTab_TestGraph()) == S.kept, SpellEditor_ProgramText(*SpellTab_TestGraph()));
-        c.eq("E: the draft has 3 nodes", (int)SpellTab_TestGraph()->nodes.size(), 3);
-        c.check("E: it can be inscribed", SpellTab_TestCanInscribe());
+        if (S.ePhase == 1) {
+            if (!Drawn(c, 1)) return false;
+            c.grab("spell-library-before-insert");
+            c.check("E: inserted", SpellTab_TestInsert(0, "zap"));
+            c.check("E: the draft holds its text", SpellEditor_ProgramText(*SpellTab_TestGraph()) == S.kept, SpellEditor_ProgramText(*SpellTab_TestGraph()));
+            c.eq("E: the draft has 3 nodes", (int)SpellTab_TestGraph()->nodes.size(), 3);
+            c.check("E: it can be inscribed", SpellTab_TestCanInscribe());
+            S.frames0 = SpellTab_TestFrames();
+            S.ePhase = 2;
+            return false;
+        }
+        c.waitingFor("the tab to redraw 5 frames after the insert");
+        if (SpellTab_TestFrames() < S.frames0 + 5) return false;
         c.grab("spell-library-after-insert");
         c.check("E: undo", SpellTab_TestUndo());
         c.eq("E: the draft is back to 1 node", (int)SpellTab_TestGraph()->nodes.size(), 1);
