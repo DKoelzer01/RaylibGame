@@ -231,7 +231,7 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25, l
             out.append(p)
         return out
 
-    def path(field, reach, wide, fromlow=False):
+    def path(field, reach, wide, fromlow=False, snap=30):
         up, down = walk(c, donor.get, reach // 10), walk(c, lambda p: after[p], reach // 10)
         line = up[::-1] + [c] + down
         nodes = {}
@@ -246,7 +246,7 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25, l
 
         def end(p):  # the lowest node within 30 m of the line's end
             x, y = places[p][0], places[p][1]
-            return min((n for n in nodes if math.hypot(n[0] * 10 - x, n[1] * 10 - y) <= 30), key=h.__getitem__)
+            return min((n for n in nodes if math.hypot(n[0] * 10 - x, n[1] * 10 - y) <= snap), key=h.__getitem__)
 
         first = min(up + [c], key=lambda p: bed(field, p)) if fromlow else line[0]  # from the line's lowest bed upstream
         s, t = end(first), end(line[-1])
@@ -289,3 +289,7 @@ def corridor(name, rank, places, after, c, b, cut, stages, bed, across, off25, l
         top, off, first, _ = path(ground, reach, wide, True)
         print('R3 %s LOW %d %d/%d: saves %.2f of the cut (path top %.2f, from bed %.2f, 10 m rise from there %.2f m, path %.0f m off); cut measured from %.2f, upstream low bed %.2f, lake depth there %.2f m' % (
             name, rank, reach, wide, (here - top) / 1000 / cut, top / 1000, bed(ground, first) / 1000, (here - bed(ground, first)) / 1000, off, low / 1000, bed(ground, b) / 1000, max(0, at(b)) / 1000))
+
+    for snap in (8, 15):  # the ends held nearer the line
+        a, b_ = path(ground, 150, 100, False, snap), path(ground, 150, 100, True, snap)
+        print('R3 %s SNAP %d %d m: saves %.2f of the cut from 150 m up, %.2f from the lowest bed' % (name, rank, snap, (here - a[0]) / 1000 / cut, (here - b_[0]) / 1000 / cut))
