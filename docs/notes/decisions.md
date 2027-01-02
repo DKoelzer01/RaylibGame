@@ -2917,7 +2917,7 @@ The user saw the pictures and clips and answered seven questions.
   stays unsupported. Guesses: wood 10, iron 16, heat shield 10, masonry 0. Values are not raised just to get the count of unsupported parts to zero.
 - F9 loading (#5668): the near-area rule also waits for trees within 300 m (a guess).
 
-## Six answers by the user (user, 2027-01-02, 00:05 CST, #3695, #3087, #6882, #5387)
+## Six answers by the user (user, 2027-01-02, 00:05 CST, #3695, #3087, #6882, #5387, #6910)
 
 - **Lanes:** six Claude lanes go on (Water & physics, Terrain, Worldgen, Magic, Engine & performance, Tools & CI). In the
   user's words: "other lanes continue as local lanes (1 or 2 active at a time depending on local model usage)". Replaces the
@@ -2929,5 +2929,7 @@ The user saw the pictures and clips and answered seven questions.
   back to the user.
 - **Trader deal sentences (#6882 (written trader sentences)):** the 58 lines and the 8 off-world lines go in as shown.
 - **Tubes (#5387 (tubes on the floor layer)):** items are hard to see from 15 m; that stays as it is.
+- **Ribs in the river overhangs (#6910 (faults to settle before overhangs go on)):** accepted from pictures, 00:12 CST: "the ribs look
+  fixed enough for now". Overhangs stay off until the flecks are settled in the game and the build time is measured.
 - **Chained `after` triggers (#3695; Planner, from the same ruling, revertible):** the payload delays along one chain add
   up in the wind-up; across parallel branches the largest counts.
