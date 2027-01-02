@@ -1,3 +1,4 @@
+#include <time.h>
 #include "s0sites.h"
 #include "profiler.h"
 #include "s0profile.h"
@@ -24,6 +25,7 @@ namespace {
 
 constexpr int32_t kMinSlopeE6 = 1000, kMaxSlopeE6 = 10000;
 constexpr int kHeadNear = 3;     // columns: a head this near an edge inflow is that inflow's river
+static const char* gDiagWhy = "?"; // diag (#6913): who writes the store
 constexpr int32_t kHeadUm = 1000000; // a channel carved less is a river's head (rivers.cpp: 1 + 0.7 s m, ramped up from a trickle)
 constexpr int64_t kMaxOutletE6 = 200000; // an outlet's rating slope * 1e6
 
@@ -1140,7 +1142,13 @@ void Site::trySwap(int px, int py) {
         }
     } else if (pend->left || pend->b.stopped) ++nStale;
     else if (!pend->b.steady && !pend->b.late) refuse(pend->b);
-    else swapIn(std::move(pend->b));
+    else { // diag (#6913): the swap's thread CPU time
+        timespec t0{}, t1{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+        swapIn(std::move(pend->b));
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1);
+        printf("SWAPCPU %.3f ms\n", (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6);
+    }
     pend.reset();
 }
 
@@ -1200,6 +1208,27 @@ void Site::update(int px, int py) {
     pend->oy = ny;
     pend->at = h ? h->tickNo() + cfg.swapTicks : 0;
     rememberLeaving(nx, ny);
+    if (h && gDiag.log) { // diag (#6913): the stored columns this window brings back, against the settled start
+        int n = 0, off = 0, high = 0;
+        double sum = 0;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) {
+                const int ri = nx + i, rj = ny + j;
+                if (loaded(ri, rj) || !stored(ri, rj)) continue;
+                const auto at = gDiag.start.find((uint64_t)rj << 32 | (uint32_t)ri);
+                if (at == gDiag.start.end()) continue;
+                Tile& t = store.at(TileKey(ri, rj));
+                const int c = TileCell(ri, rj);
+                const int64_t want = std::max<int64_t>(0, at->second - t.bed[c]), diff = want - t.um[c];
+                ++n, off += std::llabs(diff) > 50000, high += diff < -50000, sum += -diff * 1e-6;
+                if (gDiag.depth || gDiag.depthAll) {
+                    unplain(t, c);
+                    t.um[c] = want;
+                    past.edits += diff;
+                }
+            }
+        printf("DIAG returning stored wet cols %d, off start by > 0.05 m %d (high %d), stored - start %+.1f m3\n", n, off, high, sum);
+    }
     pend->known = known(nx, ny);
     pend->above = aboveEdges(nx, ny);
     pend->edits = edits;
@@ -1994,6 +2023,9 @@ void Site::swapIn(Built b) {
                     const int c = TileCell(ox + i, oy + j);
                     const bool seen = t && t->seen[c];
                     int64_t um = seen ? t->um[c] : b.genUm[q];
+                    if (gDiag.depthAll && !seen && !b.whole) // diag (#6913)
+                        if (const auto at = gDiag.start.find((uint64_t)(oy + j) << 32 | (uint32_t)(ox + i)); at != gDiag.start.end())
+                            um = std::max<int64_t>(0, at->second - trueUm[q]);
                     const int64_t storedUm = um;
                     int64_t under = seen ? t->under[c] : 0;
                     // (#6427) under its roof again where the roof is the bed; a cavity that is open now: one water. (A
@@ -2093,6 +2125,46 @@ void Site::swapIn(Built b) {
                     h->g.setFaceVelE9(axis, i, j, axis == 0 ? b.velX[q] : b.velY[q]);
                 }
             }
+    if (!b.whole && !keep.empty() && gDiag.vel) { // diag (#6913): every incoming face takes the settled start's speed
+        int n = 0;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const size_t q = (size_t)j * W + i;
+                    if ((axis == 0 ? i == 0 : j == 0) || h->boxAt(i, j) >= 0) continue;
+                    const size_t o = axis == 0 ? q - 1 : q - W;
+                    if (keep[q] && keep[o] && !(dead[q] >> axis & 1)) continue;
+                    const auto at = gDiagVel.find((uint64_t)(oy + j) << 32 | (uint32_t)(ox + i));
+                    if (at != gDiagVel.end()) h->g.setFaceVelE9(axis, i, j, at->second[(size_t)axis]), ++n;
+                }
+        printf("DIAG vel: %d faces set to the start's speed\n", n);
+    }
+    if (!b.whole && !keep.empty() && gDiag.log) { // diag (#6913): faces between a carried and a new column (and the dead ones)
+        int n = 0, moved = 0;
+        double sum = 0;
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const size_t q = (size_t)j * W + i;
+                    const int d = axis == 0 ? dx : dy;
+                    if (d == 0 || (axis == 0 ? i == 0 : j == 0) || h->boxAt(i, j) >= 0) continue;
+                    const size_t o = axis == 0 ? q - 1 : q - W;
+                    const bool deadFace = dead[q] >> axis & 1;
+                    if (keep[q] == keep[o] && !deadFace) continue;
+                    for (int k = 1; k <= 3; ++k) { // the nearest live face inward between two carried columns
+                        const int at = (axis == 0 ? i : j) + (d > 0 ? -k : k);
+                        if (at < 1 || at >= W) break;
+                        const int ii = axis == 0 ? at : i, jj = axis == 0 ? j : at;
+                        const size_t a = (size_t)jj * W + ii, ao = axis == 0 ? a - 1 : a - W;
+                        if (!keep[a] || !keep[ao] || dead[a] >> axis & 1 || h->boxAt(ii, jj) >= 0) continue;
+                        const int64_t old = h->g.faceVelE9(axis, ii, jj), now = h->g.faceVelE9(axis, i, j);
+                        if (h->columnWaterUm(ii, jj) > 20000) ++n, sum += std::llabs(old - now) * 1e-9, moved += std::llabs(old - now) > 50000000;
+                        if (gDiag.seam) h->g.setFaceVelE9(axis, i, j, old);
+                        break;
+                    }
+                }
+        printf("DIAG seam wet faces %d, mean |build - old side| %.4f m/s, over 0.05 m/s %d, velX %s\n", n, n ? sum / n : 0.0, moved, b.velX.empty() ? "StartFlow" : "settled");
+    }
     // a carried column may have drifted past its floor since the build chose floors
     for (size_t q = 0; q < keep.size(); ++q)
         if (keep[q]) settle((int)(q % W), (int)(q / W));
@@ -2107,6 +2179,23 @@ void Site::swapIn(Built b) {
         past.edits -= got; // stored water, no edit
         past.evaporated += left - got;
         swe::gPrintStats.booked(got - left); // (#6588) print only: the roof had no room for it
+    }
+    if (gDiag.srcPos && !b.whole) { // diag (#6913)
+        std::vector<Built::Src> old;
+        for (Built::Src q : srcs) {
+            q.i -= dx, q.j -= dy;
+            if (q.i >= 0 && q.j >= 0 && q.i < W && q.j < W && !wall[(size_t)q.j * W + q.i]) old.push_back(q);
+        }
+        printf("DIAG inflow positions: %zu of %zu old sources fit the new window (%s)\n", old.size(), srcs.size(), old.size() == srcs.size() && !old.empty() ? "held" : "NOT held");
+        if (old.size() == srcs.size() && !old.empty()) b.srcs = std::move(old);
+    }
+    if (gDiag.log && !b.whole) { // diag (#6913): srcs is still the old window's
+        int64_t was = 0, now = 0;
+        for (const Built::Src& q : srcs) was += q.rate;
+        for (const Built::Src& q : b.srcs) now += q.rate;
+        printf("DIAG inflow old %zu sources %.4f m3/s, new %zu sources %.4f m3/s, window moved (%d, %d)\n", srcs.size(), was * 1e-9, b.srcs.size(), now * 1e-9, dx, dy);
+        if (gDiag.inflow && now > 0 && was > 0) // (a window without sources must not zero the next one)
+            for (Built::Src& q : b.srcs) q.rate = (int64_t)((__int128)q.rate * was / now);
     }
     for (const Built::Src& q : b.srcs) {
         h->setSourceMm3s(q.i, q.j, q.rate);
@@ -2131,6 +2220,11 @@ void Site::swapIn(Built b) {
     checkDepth();
     if (jobs && old) // freeing a whole window's arrays takes a while
         jobs->submit(1.0f, [p = std::shared_ptr<swe::Hybrid>(std::move(old))]() mutable { p.reset(); });
+    if (b.whole) { // diag (#6913)
+        gDiagVel.clear();
+        for (int j = 0; j < W; ++j)
+            for (int i = 0; i < W; ++i) gDiagVel[(uint64_t)(oy + j) << 32 | (uint32_t)(ox + i)] = { FaceVel(*h, 0, i, j), FaceVel(*h, 1, i, j) };
+    }
     swapMs = MsSince(start);
 }
 
@@ -3069,7 +3163,7 @@ void Site::flush(int id) {
     b.raised = false;
     for (size_t n = 0; n < b.cells.size(); ++n)
         if (b.level > b.at[n]) {
-            write(id, n, b.level - b.at[n]);
+            gDiagWhy = "flush-raise"; write(id, n, b.level - b.at[n]);
             b.at[n] = b.level;
         }
 }
@@ -3105,6 +3199,13 @@ void Site::write(int id, size_t n, int64_t um) {
         t.bed[c] = o.bed; // no lower than before, or no water was on it: what it holds stays where it is
         unplain(t, c);    // (#6244) it differs from now on (a basin's later writes go through this pointer)
         b.um[n] = &t.um[c];
+    }
+    if (std::llabs(um) > 80000) {
+        static std::map<std::string, int> seen;
+        const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
+        if (++seen[gDiagWhy] <= 25)
+            printf("JUMP store %s: %+.3f m at (%d, %d), held %.3f m, basin level %.3f cells %zu, river %d, window (%d, %d)\n", gDiagWhy, um * 1e-6,
+                   ox + k % L - kEdgeReach - 512, oy + k / L - kEdgeReach - 512, *b.um[n] * 1e-6, b.level * 1e-6, b.cells.size(), (int)land[(size_t)k].river, ox, oy);
     }
     *b.um[n] += um;
     past.edits += um;
@@ -3159,7 +3260,7 @@ void Site::pour(int id, int64_t um) {
             }
             join(id, k);
             if (const int64_t fill = std::min(um, basins[(size_t)id]->level - s); fill > 0) {
-                write(id, basins[(size_t)id]->cells.size() - 1, fill);
+                gDiagWhy = "pour-fill"; write(id, basins[(size_t)id]->cells.size() - 1, fill);
                 um -= fill;
             }
             continue;
@@ -3168,7 +3269,7 @@ void Site::pour(int id, int64_t um) {
         int64_t room = um;
         if (grows && b.next.top().first > b.level) room = std::min(um, (b.next.top().first - b.level) * n);
         const int64_t each = room / n, rest = room % n;
-        for (int64_t c = 0; c < rest; ++c) write(id, (size_t)c, 1);
+        for (int64_t c = 0; c < rest; ++c) gDiagWhy = "pour-rest", write(id, (size_t)c, 1);
         b.level += each;
         b.raised |= each > 0;
         um -= room;
@@ -3209,7 +3310,7 @@ int64_t Site::drain(int id, int64_t um) {
         }
         join(id, k);
         if (over > kEvenUm) {
-            write(id, b.cells.size() - 1, -over);
+            gDiagWhy = "drain-level-down"; write(id, b.cells.size() - 1, -over);
             got += over;
         }
     }
@@ -3237,7 +3338,7 @@ int64_t Site::drain(int id, int64_t um) {
     for (const auto& [n, w] : wet) {
         const int64_t take = std::min({ w, each, um - got });
         if (take <= 0) break;
-        write(id, n, -take);
+        gDiagWhy = "drain-take"; write(id, n, -take);
         got += take;
         dried |= take == w;
     }
