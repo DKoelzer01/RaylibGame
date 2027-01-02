@@ -57,6 +57,28 @@ split --list "$tmp/list.txt" --costs "$tmp/costs.txt" --parts 8 --half 0 --part 
 split --list "$tmp/list.txt" --costs "$tmp/costs.txt" --parts 8 --half 2 --part 0 >/dev/null 2>&1; [ $? -ne 0 ]; check "invalid --half exits non-zero" $?
 split --list "$tmp/list.txt" --costs "$tmp/costs.txt" --parts 0 --plan >/dev/null 2>&1; [ $? -ne 0 ]; check "parts<1 exits non-zero" $?
 
+# Adding one unlisted name at the front changes no other unlisted name's half.
+half_of() {
+    for h in 0 1; do for p in $(seq 0 7); do
+        out=$(split --list "$1" --costs "$tmp/costs.txt" --parts 8 --half "$h" --part "$p")
+        case ":$out:" in *":$2:"*) echo "$h"; return ;; esac
+    done; done
+    echo -1
+}
+{ printf '%s\n' ZzFront.Unlisted; cat "$tmp/list.txt"; } > "$tmp/list-front.txt"
+stable=0
+for i in $(seq -w 1 40); do
+    [ "$(half_of "$tmp/list.txt" "Suite.T$i")" = "$(half_of "$tmp/list-front.txt" "Suite.T$i")" ] || stable=1
+done
+check "front-inserted unlisted name changes no other unlisted half" $stable
+
+# Full-size --plan: cost-file names plus 5900 generated unlisted stay <=3300 s/part.
+{
+    awk -F'|' '$1 !~ /^[[:space:]]*#/ && $1 ~ /[^[:space:]]/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); print $1 }' tools/ci/sanitizer_costs.txt
+    for i in $(seq 1 5900); do printf 'Bulk.T%05d\n' "$i"; done
+} > "$tmp/full.txt"
+split --list "$tmp/full.txt" --costs "$tmp/costs.txt" --parts 8 --plan >/dev/null; check "full-size --plan --parts 8 exits 0" $?
+
 # Costs names exist as TEST definitions.
 missing=0
 while IFS='|' read -r name _sec; do

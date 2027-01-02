@@ -45,6 +45,12 @@ else
 fi
 
 awk -v parts="$parts" -v half="$half" -v part="$part" -v plan="$plan" '
+    function hash_half(s,   h, k, pos, alpha) {
+        alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-"
+        h = 5381
+        for (k = 1; k <= length(s); k++) { pos = index(alpha, substr(s, k, 1)); if (pos == 0) pos = 1; h = (h * 33 + pos) % 1000000007 }
+        return h % 2
+    }
     FNR == NR {
         if ($0 ~ /^[[:space:]]*(#|$)/) next
         nf = split($0, f, "|")
@@ -56,17 +62,28 @@ awk -v parts="$parts" -v half="$half" -v part="$part" -v plan="$plan" '
     }
     { gsub(/\r$/, ""); if ($0 == "") next; names[++n] = $0 }
     END {
-        for (i = 1; i <= n; i++) c[i] = (names[i] in cost) ? cost[names[i]] : 3
-        for (i = 2; i <= n; i++) {
-            k = i; while (k > 1 && c[k] > c[k-1]) { t = c[k]; c[k] = c[k-1]; c[k-1] = t; t = names[k]; names[k] = names[k-1]; names[k-1] = t; k-- }
+        # Listed tests first, heaviest first (as before); unlisted keep list order.
+        for (i = 1; i <= n; i++) {
+            if (names[i] in cost) { ln[++nl] = names[i]; lc[nl] = cost[names[i]] }
+            else un[++nu] = names[i]
+        }
+        for (i = 2; i <= nl; i++) {
+            k = i; while (k > 1 && lc[k] > lc[k-1]) { t = lc[k]; lc[k] = lc[k-1]; lc[k-1] = t; t = ln[k]; ln[k] = ln[k-1]; ln[k-1] = t; k-- }
         }
         for (h = 0; h < 2; h++) for (p = 0; p < parts; p++) load[h SUBSEP p] = 0
         for (h = 0; h < 2; h++) hload[h] = 0
-        for (i = 1; i <= n; i++) {
+        for (i = 1; i <= nl; i++) {
             bh = 0; if (hload[1] < hload[0]) bh = 1
             bp = 0; for (p = 1; p < parts; p++) if (load[bh SUBSEP p] < load[bh SUBSEP bp]) bp = p
-            ah[i] = bh; ap[i] = bp
-            load[bh SUBSEP bp] += c[i]; hload[bh] += c[i]
+            for (j = 1; j <= n; j++) if (names[j] == ln[i]) { ah[j] = bh; ap[j] = bp }
+            load[bh SUBSEP bp] += lc[i]; hload[bh] += lc[i]
+            cnt[bh SUBSEP bp]++
+        }
+        for (i = 1; i <= nu; i++) {
+            bh = hash_half(un[i])
+            bp = 0; for (p = 1; p < parts; p++) if (load[bh SUBSEP p] < load[bh SUBSEP bp]) bp = p
+            for (j = 1; j <= n; j++) if (names[j] == un[i]) { ah[j] = bh; ap[j] = bp }
+            load[bh SUBSEP bp] += 3; hload[bh] += 3
             cnt[bh SUBSEP bp]++
         }
         if (plan) {
