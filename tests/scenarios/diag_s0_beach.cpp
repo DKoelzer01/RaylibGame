@@ -175,6 +175,106 @@ void Report(Ctx& c, const Snap& a, const Snap& s, const std::vector<char>& drySe
     fflush(stdout);
 }
 
+// Probe only (S0DIAG_LAKEEDGE): where the lake's level comes from. Store outside the window, the edge pairs, the sills.
+void LakeEdge(Ctx& c, s0world::World& w, const Snap& s) {
+    const s0sites::Site* site = w.site();
+    constexpr int M = 320, L = kN + 2 * M; // columns round the window
+    const double base = (double)(s.floorM - c.f->radius);
+    std::vector<double> bed((size_t)L * L, 0.0), um((size_t)L * L, 0.0), gen((size_t)L * L, 0.0);
+    std::vector<char> seen((size_t)L * L, 0), lake((size_t)L * L, 0), flow((size_t)L * L, 0);
+    for (int y = 0; y < L; ++y)
+        for (int x = 0; x < L; ++x) {
+            const size_t q = (size_t)y * L + x;
+            const int i = kMid - kHalf - M + x, j = kMid - kHalf - M + y;
+            int64_t u = 0, b = 0;
+            seen[q] = site->columnWater(i, j, u, b);
+            const s0sites::Column& g = c.gen(i, j);
+            bed[q] = base + b * 1e-6;
+            um[q] = u * 1e-6;
+            gen[q] = g.depthUm > 0 ? std::max(0.0, (double)(g.bedUm + g.depthUm - b) * 1e-6) : 0.0;
+            flow[q] = g.flow != s0sites::Flow::None;
+            float level = 0.0f, outside = 0.0f;
+            lake[q] = !flow[q] && g.depthUm > kWet &&
+                      c.f->rivers()->lakeAt(c.dirAt({ (float)(x - M - kHalf), (float)(y - M - kHalf) }), level, outside) && outside < RiverNetwork::kLakeMargin;
+        }
+    const auto inWin = [&](int x, int y) { return x >= M && y >= M && x < M + kN && y < M + kN; };
+    // the store outside: what the edge's exchange has visited
+    int vis = 0, visLake = 0, x0 = L, x1 = -1, y0 = L, y1 = -1;
+    double excess = 0.0, excessLake = 0.0, sum = 0.0, lo = 1e9, hi = -1e9;
+    for (int y = 0; y < L; ++y)
+        for (int x = 0; x < L; ++x) {
+            const size_t q = (size_t)y * L + x;
+            if (!seen[q] || inWin(x, y)) continue;
+            ++vis;
+            excess += um[q] - gen[q];
+            x0 = std::min(x0, x - M); x1 = std::max(x1, x - M); y0 = std::min(y0, y - M); y1 = std::max(y1, y - M);
+            if (!lake[q] || um[q] <= 0.02) continue;
+            ++visLake;
+            excessLake += um[q] - gen[q];
+            const double v = bed[q] + um[q];
+            sum += v; lo = std::min(lo, v); hi = std::max(hi, v);
+        }
+    double inExcess = 0.0;
+    int inLake = 0, outLake = 0;
+    for (size_t q = 0; q < lake.size(); ++q) {
+        const int x = (int)(q % L), y = (int)(q / L);
+        if (inWin(x, y)) { inLake += lake[q]; if (lake[q]) inExcess += um[q] - gen[q]; }
+        else outLake += lake[q];
+    }
+    printf("LP t=%d store: visited outside %d (lake wet %d), x %d..%d y %d..%d (window 0..255); over generated %.1f m3 (lake cols %.1f); their surface mean %.4f min %.4f max %.4f; "
+           "lake cols in window %d over generated %.1f m3; generated lake cols outside (320 round) %d\n",
+           s.tick, vis, visLake, x0, x1, y0, y1, excess, excessLake, visLake ? sum / visLake : 0.0, visLake ? lo : 0.0, visLake ? hi : 0.0, inLake, inExcess, outLake);
+    // the edge pairs: inside column, the column outside it
+    for (int side = 0; side < 4; ++side) {
+        int n = 0, nLake = 0, dry = 0, over2 = 0, river = 0;
+        double in = 0.0, out = 0.0, sill = 1e9, outBed = 1e9;
+        for (int p = 0; p < kN; ++p) {
+            const int x = M + (side == 0 ? 0 : side == 1 ? kN - 1 : p), y = M + (side == 2 ? 0 : side == 3 ? kN - 1 : p);
+            const int ex = x + (side == 1) - (side == 0), ey = y + (side == 3) - (side == 2);
+            const size_t q = (size_t)y * L + x, e = (size_t)ey * L + ex;
+            sill = std::min(sill, std::max(bed[q], bed[e]));
+            outBed = std::min(outBed, bed[e]);
+            if (um[q] <= 0.02) continue;
+            ++n; nLake += lake[q]; river += flow[q]; dry += um[e] <= 0.0;
+            in += bed[q] + um[q]; out += bed[e] + um[e];
+            over2 += bed[q] + um[q] - (bed[e] + um[e]) >= 0.04;
+        }
+        printf("LP t=%d side %s: wet edge cols %d (lake %d, river %d), outside dry %d, inside over outside by 4 cm %d; mean surface in %.4f out %.4f; lowest pair sill %.4f, lowest outside bed %.4f\n",
+               s.tick, side == 0 ? "W" : side == 1 ? "E" : side == 2 ? "S" : "N", n, nLake, river, dry, over2, n ? in / n : 0.0, n ? out / n : 0.0, sill, outBed);
+    }
+    // sills: the lowest level at which the lake's water (window) reaches (a) the window's edge, (b) far outside, over the beds
+    std::vector<double> at((size_t)L * L, 1e9);
+    std::vector<int> from((size_t)L * L, -1);
+    std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>, std::greater<>> next;
+    for (size_t q = 0; q < lake.size(); ++q)
+        if (lake[q] && inWin((int)(q % L), (int)(q / L))) { at[q] = bed[q]; next.push({ at[q], (int)q }); }
+    bool edge = false, far = false;
+    while (!next.empty() && !(edge && far)) {
+        const auto [h, k] = next.top();
+        next.pop();
+        const int x = k % L, y = k / L;
+        const bool onEdge = !edge && inWin(x, y) && (x == M || y == M || x == M + kN - 1 || y == M + kN - 1);
+        const bool onFar = !far && (x == 0 || y == 0 || x == L - 1 || y == L - 1);
+        if (onEdge || onFar) {
+            // the column on the path whose bed set the height
+            int top = k;
+            for (int a = from[(size_t)k]; a >= 0; a = from[(size_t)a])
+                if (bed[(size_t)a] > bed[(size_t)top]) top = a;
+            printf("LP t=%d sill to %s: %.4f m, set at window %d,%d (lake %d flow %d), path ends at %d,%d\n", s.tick, onEdge ? "window edge" : "320 outside",
+                   h, top % L - M, top / L - M, lake[(size_t)top], flow[(size_t)top], x - M, y - M);
+            edge |= onEdge; far |= onFar;
+        }
+        const int nb[4] = { x > 0 ? k - 1 : -1, x < L - 1 ? k + 1 : -1, y > 0 ? k - L : -1, y < L - 1 ? k + L : -1 };
+        for (const int m : nb)
+            if (m >= 0 && std::max(h, bed[(size_t)m]) < at[(size_t)m]) {
+                at[(size_t)m] = std::max(h, bed[(size_t)m]);
+                from[(size_t)m] = k;
+                next.push({ at[(size_t)m], m });
+            }
+    }
+    fflush(stdout);
+}
+
 // the deepest of the dried columns and its neighbours, over time
 void Detail(Ctx& c, const std::vector<Snap>& snaps, const std::vector<char>& dried) {
     const Snap& a = snaps.front();
@@ -744,6 +844,8 @@ void Diag(ScenarioCtx& sc) {
         Inflow(c, *w, "t=0");
         River(c, snaps[0], snaps[0]);
         Hollow(c, snaps[0]);
+        const bool edgeProbe = getenv("S0DIAG_LAKEEDGE") && cases && n == 0;
+        if (edgeProbe) LakeEdge(c, *w, snaps[0]);
         int at = 0;
         for (const int t : { 300, 600, 1200, 2400, 4800 }) {
             for (; at < t; ++at) Step(c, *w, home);
@@ -754,6 +856,7 @@ void Diag(ScenarioCtx& sc) {
             }
             Report(c, snaps[0], snaps.back(), dried1200);
             River(c, snaps[0], snaps.back());
+            if (edgeProbe) LakeEdge(c, *w, snaps.back());
         }
         if (getenv("S0DIAG_LAKECAUSE") && cases && n == 0) {
             // Probe only: why the generated lake water does not stay. Print; change nothing.
