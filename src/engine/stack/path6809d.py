@@ -182,27 +182,32 @@ def main():
     worst = 0
     for a in rv.lakepins:
         L = rv.held[a]
+        arrive = []
         for q in range(len(rv.runs)):
-            if rv.runs[q][-1] != a or rv.lake[q]:
-                continue
-            F = new[0][new[2][rv.runs[q][0]]]['F']
-            low = min([F] + [ground.lin(*p) for p in paths[q][1:]])
-            if L - low <= 500 or L <= ground.lin(*pin[a][0]):
-                continue
-            back = paths[q][::-1]
-            under = [p for p in back if ground.lin(*p) < L]
-            deep = min(back, key=lambda p: ground.lin(*p))
-            holds = fill[int(deep[1] / 10 + .5) * n + int(deep[0] / 10 + .5)] >= L
-            ins = sum(pond(*p) for p in under)
-            tally['entries'] += 1
-            tally['spill'] += not holds
-            tally['outside'] += holds and ins < len(under)
-            tally['covered'] += holds and ins == len(under)
-            tally['under'] += len(under)
-            tally['inpond'] += ins
-            tally['over5'] += L - low > 5000
-            worst = max(worst, L - low)
-            break
+            if rv.runs[q][-1] == a and not rv.lake[q]:
+                F = new[0][new[2][rv.runs[q][0]]]['F']
+                arrive.append((min([F] + [ground.lin(*p) for p in paths[q][1:]]), q))
+        if not arrive or L - min(arrive)[0] <= 500:
+            continue
+        low, q = min(arrive)
+        back = paths[q][::-1]
+        under = [p for p in back if ground.lin(*p) < L]
+        deep = min(back, key=lambda p: ground.lin(*p))
+        holds = fill[int(deep[1] / 10 + .5) * n + int(deep[0] / 10 + .5)] >= L
+        ins = sum(pond(*p) for p in under)
+        tally['entries'] += 1
+        tally['spill'] += not holds
+        tally['outside'] += holds and ins < len(under)
+        tally['covered'] += holds and ins == len(under)
+        tally['under'] += len(under)
+        tally['inpond'] += ins
+        tally['over5'] += L - low > 5000
+        worst = max(worst, L - low)
+    # the half page's dry-pin count read the ground at the pin's 10 m INDEX as metres (path6809c.py: ground.lin(*pin[a][0])); recount
+    rv0 = t2.River(nodes, w['all_held'])
+    pin0 = t2.pins(rv0, ground)[0]
+    print('PINS seed %d: test 2 lake pins %d: dry by the 10 m node %d (the half page\'s wrong read gives %d)' % (
+        seed, len(rv0.lakepins), sum(ground.at(*pin0[a][0]) > rv0.held[a] for a in rv0.lakepins), sum(ground.lin(*pin0[a][0]) > rv0.held[a] for a in rv0.lakepins)))
     print('LIFT seed %d: entries over 0.5 m %d (over 5 m %d, largest %.2f): covered by the lake water %d, not %d (spills: %d, path partly outside it: %d); path points under level %d, on pond nodes %d' % (
         seed, tally['entries'], tally['over5'], worst / 1000, tally['covered'], tally['entries'] - tally['covered'], tally['spill'], tally['outside'], tally['under'], tally['inpond']))
     s, total, zig = lattice(rv, paths)
