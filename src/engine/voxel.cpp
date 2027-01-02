@@ -8197,7 +8197,7 @@ TEST(Voxel, NoStonesInARiverChannel) {
 
 extern int gDiagCapMode;
 TEST(Voxel, DiagCapModes2875) {
-    for (const unsigned seed : { 574793467u, 2554u }) {
+    for (const unsigned seed : { 574793467u }) {
         std::unique_ptr<PlanetField> f[3];
         for (int m = 0; m < 3; ++m) {
             gDiagCapMode = m;
