@@ -63,13 +63,17 @@ SCENARIO("terrain/dig-series") {
             const size_t over33 = (size_t)std::count_if(S.frameMs.begin(), S.frameMs.end(), [](double v) { return v > 33.0; });
             c.metric("dig-series: frames over 33 ms", (double)over33, "");
             c.metric("dig-series: worst frame", S.frameMs.empty() ? 0.0 : *std::max_element(S.frameMs.begin(), S.frameMs.end()), "ms");
+            c.metric("dig-series: ordinary blocks requested", (double)S.ordinary.size(), "");
+            c.metric("dig-series: ordinary blocks ready at series end", (double)S.duringReady, "");
             return true;
         }
         if (now - S.lastDig >= std::chrono::milliseconds(250)) {
             S.lastDig = now;
             const float along = 20.0f * (float)S.digs;
-            const Vector3 at = Vector3Add(S.ground, Vector3Scale(S.side, along));
-            c.camera(Vector3Add(at, Vector3Scale(S.up, 30.0f)), at, S.up);
+            // On a sphere a tangent step leaves the ground: re-project onto the surface along the radial direction.
+            const Vector3 d = Vector3Normalize(Vector3Add(S.ground, Vector3Scale(S.side, along)));
+            const Vector3 at = Vector3Scale(d, c.field->radius + c.field->elevation(d));
+            c.camera(Vector3Add(at, Vector3Scale(d, 30.0f)), at, d);
             ApplyTerrainEdit(*c.body, { at, 1.5f, -1.0f, true }, EditCause::Player);
             if (++S.digs == 40) World_WatchLastEdit();
         }
@@ -87,7 +91,7 @@ SCENARIO("terrain/dig-series") {
         c.waitingForWall("last edited node arriving"); // wall-clock: arrival polling, not sim time
         const EditArrivalStats a = World_EditArrivalStats();
         if (!a.complete && c.wall < 30.0) return false; // wall-clock: arrival can lag AllReady by a frame; keep waiting
-        c.check("last edited node arrived", a.complete, std::to_string(a.arrived) + "/" + std::to_string(a.members));
+        c.check("last edited node arrived", a.complete && a.members > 0, std::to_string(a.arrived) + "/" + std::to_string(a.members));
         c.metric("dig-series: ms until last edited node arrived", a.lastMs, "ms");
         return true;
     });
