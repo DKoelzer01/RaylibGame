@@ -377,8 +377,18 @@ void TerrainGpu_SetBackground(float from, bool throttle) { gBackgroundFrom = fro
 // batch in every free slot every frame, and the density compute plus its uploads ate the frame (66 FPS at 250 m/s).
 static int gLaunchLimit = kSlots;
 void TerrainGpu_SetLaunchLimit(int n) { gLaunchLimit = n; }
+EditFastMode ParseEditFastEnv(const char* value) {
+    if (!value) return EditFastMode::Unset;
+    if (std::string(value) == "1") return EditFastMode::On;
+    if (std::string(value) == "0") return EditFastMode::Off;
+    return EditFastMode::Unset;
+}
+EditFastMode EditFastEnvMode() {
+    static const EditFastMode mode = ParseEditFastEnv(getenv("RAYLIBGAME_EDIT_FAST"));
+    return mode;
+}
 // (#6170 edit-fast) Edits get a full-size, launch-limit-free batch when one heads the queue.
-static const bool editFast = [] { const char* e = getenv("RAYLIBGAME_EDIT_FAST"); return e && std::string(e) == "1"; }();
+static const bool editFast = EditFastEnvMode() == EditFastMode::On;
 static float gFrameBudgetMs = 0.0f;
 void TerrainGpu_SetFrameBudget(float ms) { gFrameBudgetMs = ms; }
 
@@ -774,6 +784,13 @@ TEST(TerrainGpuLaunch, NonNegativePlayerBatchFrontStillTakenOrdinary) {
     EXPECT_EQ(jobs.front().priority, 0.0f);
     EXPECT_EQ(jobs.front().editBatchId, 7u);
     EXPECT_FALSE(PlayerEditBatchExempt(jobs, 0, true));
+}
+TEST(TerrainGpuEditFastEnv, ParseTriState) {
+    EXPECT_EQ(ParseEditFastEnv(nullptr), EditFastMode::Unset);
+    EXPECT_EQ(ParseEditFastEnv("1"), EditFastMode::On);
+    EXPECT_EQ(ParseEditFastEnv("0"), EditFastMode::Off);
+    EXPECT_EQ(ParseEditFastEnv("2"), EditFastMode::Unset);
+    EXPECT_EQ(ParseEditFastEnv(""), EditFastMode::Unset);
 }
 TEST(TerrainGpuEditFastCap, UntimedGivesMax) {
     EXPECT_EQ(EditFastBlockCap(0.0), 32);
