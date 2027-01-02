@@ -499,7 +499,7 @@ void TerrainGpu_Pump() {
             std::lock_guard<std::mutex> lock(S.m);
             if (editFast && !S.queue.empty()) {
                 const GpuBlockJob& front = S.queue.begin()->second;
-                if ((!front.wanted || front.wanted()) && front.playerEdit && front.editBatchId != 0) {
+                if ((!front.wanted || front.wanted()) && front.priority < 0.0f && front.playerEdit && front.editBatchId != 0) {
                     bool held = false;
                     for (const Slot& other : S.slots) if (other.editBatch) held = true;
                     if (!held) { editBatch = true; playerBatchId = front.editBatchId; }
@@ -522,7 +522,7 @@ void TerrainGpu_Pump() {
             TakeBatch(S.queue, sl.jobs, maxBlocks, gHold.load(), backgroundSent, staleLeft, S.dead, editBatch, playerBatchId);
         }
         if (sl.jobs.empty()) break;
-        if (PlayerEditBatchExempt(sl.jobs, playerLaunchedId, editFast)) { // (#6170) a player edit batch is free: no launch limit / budget
+        if (editBatch && PlayerEditBatchExempt(sl.jobs, playerLaunchedId, editFast)) { // (#6170) only the peeked batch is free: no launch limit / budget
             sl.editBatch = true;
             playerLaunchedId = sl.jobs.front().editBatchId;
         } else { ++launched; budgetLeft -= (double)sl.jobs.size() * S.msPerBlock; }
@@ -742,17 +742,45 @@ TEST(TerrainGpuLaunch, OrdinaryBlocksStillLaunchAfterPlayerBatch) {
     std::vector<GpuBlockJob> jobs;
     bool backgroundSent = false;
     int staleLeft = kStaleTakePerPump;
-    int launched = 0;
     TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead, false, 7);
     ASSERT_EQ(jobs.size(), 2u);
     for (const auto& j : jobs) { EXPECT_TRUE(j.playerEdit); EXPECT_EQ(j.editBatchId, 7u); }
-    EXPECT_EQ(launched, 0);
+    EXPECT_TRUE(PlayerEditBatchExempt(jobs, 0, true)); // the peeked batch is exempt
     jobs.clear();
     staleLeft = kStaleTakePerPump;
     TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
     ASSERT_EQ(jobs.size(), 2u);
     for (const auto& j : jobs) EXPECT_FALSE(j.playerEdit);
-    ++launched;
-    EXPECT_EQ(launched, 1);
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 7, true)); // ordinary batch: counted, not exempt
+}
+TEST(TerrainGpuLaunch, NonNegativePlayerBatchFrontStillTakenOrdinary) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    PushJob(q, 0.0f, 0, false, 7, token); // RequestNode gates priority >= 0 out of playerEdit
+    PushJob(q, 1.0f, 1, false, 0, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_EQ(jobs.front().priority, 0.0f);
+    EXPECT_EQ(jobs.front().editBatchId, 7u);
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 0, true));
+}
+TEST(TerrainGpuLaunch, OrdinaryPathTakesRestOfPlayerBatchNotReExempt) {
+    JobQueue q; DeadJobs dead;
+    auto token = std::make_shared<int>(0);
+    for (uint64_t i = 0; i < 35; ++i) PushJob(q, -1.0f, i, true, 7, token);
+    std::vector<GpuBlockJob> jobs;
+    bool backgroundSent = false;
+    int staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead, false, 7);
+    ASSERT_EQ(jobs.size(), 32u);
+    jobs.clear();
+    staleLeft = kStaleTakePerPump;
+    TakeBatch(q, jobs, 32, false, backgroundSent, staleLeft, dead);
+    ASSERT_EQ(jobs.size(), 3u);
+    for (const auto& j : jobs) { EXPECT_TRUE(j.playerEdit); EXPECT_EQ(j.editBatchId, 7u); }
+    EXPECT_FALSE(PlayerEditBatchExempt(jobs, 7, true));
 }
 #endif

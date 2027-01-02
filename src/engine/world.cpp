@@ -1443,7 +1443,7 @@ static void RequestNode(Planetoid& p, const NodeKey& key, float priority) {
                 job.field = pf;
                 job.wanted = [wanted, version] { return wanted->load() == version; };
                 job.priority = priority; // edits (negative) go ahead of background LOD builds
-                job.playerEdit = playerEdit; job.editBatchId = batchId; // (#6170) only player-edit batches may skip the pump limits
+                job.playerEdit = playerEdit && priority < 0.0f; job.editBatchId = batchId; // (#6170) only negative-priority player edits may skip the pump limits
                 auto shared = std::make_shared<ChunkMeshData>(std::move(data));
                 auto grid = std::make_shared<const PlanetField::BlockGrid>(job.grid); // the materials read the surface from it (#148)
                 job.done = [field, edits, shared, wanted, version, priority, prepMs, token, grid, key, E = job.block.E](std::shared_ptr<const float> batch, size_t offset) {
