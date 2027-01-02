@@ -1,8 +1,11 @@
  // visual/s0-fall-look (#6033): three stills of the real S0 fall from fixed cameras - close (~10 m), about 30 m and far
-// (~100 m) - at one forced daylight sun, for a person to judge the fall trial by eye. Run it twice, with
-// RAYLIBGAME_FALL_TRIAL=1 set outside the scenario and without it, with RAYLIBGAME_SLIDE_SHOTS=DIR: both runs use the
-// same cameras and sun (the scenario sets neither the trial nor its own sun per run), so DIR gets the same three
-// fall_close / fall_30m / fall_far pictures with the trial on and off. Picture only: no checks, no assertions.
+// (~100 m) - at one forced daylight sun, plus an 8 s kept clip of the 30 m view (c.cue() then hold, kept by
+// keepCapture) so the motion of the falling water can be judged, for a person to judge the fall trial by eye. Run it
+// twice, with RAYLIBGAME_FALL_TRIAL=1 set outside the scenario and without it, with RAYLIBGAME_SLIDE_SHOTS=DIR: both
+// runs use the same cameras and sun (the scenario sets neither the trial nor its own sun per run), so DIR gets the
+// same three fall_close / fall_30m / fall_far pictures with the trial on and off. Picture only: no checks, no assertions.
+// No --day: it pins a persistent sunOverride over the start (main.cpp benchDay) that overwrites DaySun every frame,
+// leaving the fall at night; DaySun alone sets the sun high at the fall.
 // No step requires WorldIdle(): the harness pauses a step deadline while the world is not idle, so requiring it
 // hung the first step for 1300 s sim (#6033). Ready() waits only on the tick and drawn frames, and after 120 s sim
 // shoots anyway, noting which condition was still false.
@@ -11,6 +14,7 @@
 #include "s0world.h"
 #include "weather.h"
 #include "world.h"
+#include <cmath>
 #include <raymath.h>
 
 namespace {
@@ -26,8 +30,14 @@ void DaySun(ScenarioCtx& c, Vector3 eye, Vector3 target) {
     const Vector3 up = Vector3Normalize(target);
     Vector3 back = Vector3Subtract(eye, target);
     back = Vector3Normalize(Vector3Subtract(back, Vector3Scale(up, Vector3DotProduct(back, up))));
+    const Vector3 localSun = Vector3Normalize(Vector3Add(Vector3Scale(up, 0.8f), Vector3Scale(back, 0.6f)));
+    static bool heightLogged = false;
+    if (!heightLogged) { // the sun's height over the local horizon, once (53.1 deg: 0.8 up / 0.6 back)
+        heightLogged = true;
+        c.note(TextFormat("sun height over the local horizon: %.1f deg", asinf(Vector3DotProduct(localSun, up)) * 57.29578f));
+    }
     Weather_Force((int)WeatherKind::Clear);
-    c.world.sunDirection = c.body->dirToWorld(Vector3Normalize(Vector3Add(Vector3Scale(up, 0.8f), Vector3Scale(back, 0.6f))));
+    c.world.sunDirection = c.body->dirToWorld(localSun);
 }
 
 Vector3 GroundAt(ScenarioCtx& c, Vector3 dir, float height) {
@@ -68,7 +78,7 @@ bool Ready(ScenarioCtx& c, double minT) {
 SCENARIO("visual/s0-fall-look") {
     s.tags = { "visual", "water" };
     s.world = ScenarioWorld::Planet;
-    s.args = { "--day", "--no-hud" };
+    s.args = { "--no-hud" }; // no --day: its sunOverride pins the sun over the start, night at the fall (see header)
     s.env = { { "RAYLIBGAME_WATER_S0", "1" } };
     s.timeout = 900.0;
     s.needsRender = true;
@@ -97,6 +107,14 @@ SCENARIO("visual/s0-fall-look") {
         if (!Ready(c, 2.0)) return false;
         c.grab("fall_30m");
         return true;
+    });
+    s.step("30 m clip", 60.0, [](ScenarioCtx& c) {
+        static bool cued = false;
+        static double cuedAt = 0.0;
+        LookFrom(c, 27.0f, 9.0f);
+        if (!Ready(c, 2.0)) return false;
+        if (!cued) { c.cue(); cued = true; cuedAt = c.t; } // the kept recording starts here
+        return c.t - cuedAt >= 8.0; // 8 s of the falling water from the 30 m view
     });
     s.step("far", 180.0, [](ScenarioCtx& c) {
         LookFrom(c, 100.0f, 22.0f);
