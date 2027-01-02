@@ -117,20 +117,26 @@ void main()
         vec3 vl = normalize(toLocalX * v.x + toLocalY * v.y + toLocalZ * v.z);
         float b = dot(camLocal, vl), c = dot(camLocal, camLocal) - cloudShell * cloudShell, disc2 = b * b - c;
         float t = disc2 < 0.0 ? -1.0 : (c < 0.0 ? -b + sqrt(disc2) : -b - sqrt(disc2));
+        // (#4884) n and its derivative here, in the uniform (cloudShell/density) branch, before the
+        // per-fragment t > 0.0 branch below: fwidth is undefined in non-uniform control flow.
+        // The t <= 0 fallback p is still finite, so evaluating n there is harmless.
+        vec3 p = camLocal + vl * t + cloudDrift;
+        float n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
+        float dn = fwidth(n);
+        // Half-res pass only (skyPart == 1): one texel covers 2x2 full pixels, so the steep edge
+        // point-sampled over the 450 m noise quantises to hard, stair-edged bright patches. Widen
+        // around the full-res midpoints (edge thr + 0.06, lit thr + 0.15), by half of one texel's
+        // variation in n (0.5 * dn), never below the full-res half-widths: where n is smooth the
+        // half-res pass is exactly full-res, and only fast-changing n widens. Full-res widths stay.
+        float edgeHalf = skyPart == 1 ? max(0.06, 0.5 * dn) : 0.06;
+        float litHalf = skyPart == 1 ? max(0.15, 0.5 * dn) : 0.15;
         if (t > 0.0) {
-            vec3 p = camLocal + vl * t + cloudDrift;
             float cover = clamp(max(cloudCover, 0.22), 0.0, 1.0);
             float thr = 0.66 - 0.32 * cover;                              // a few clouds at the floor, a full deck at 1
-            float n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
-            // (#4884) Half-res pass only (skyPart == 1): one texel covers 2x2 full pixels, so the steep 0.12 edge
-            // point-sampled over the 450 m noise quantises to hard, stair-edged bright patches. Widening the edge
-            // (and the lit ramp) there approximates integrating n over the texel footprint; full-res widths stay.
-            // Widen around the old midpoints (edge thr + 0.06, lit thr + 0.15), not upward from thr,
-            // so widening does not fade thin clouds: half-res edge thr - 0.07..thr + 0.19, lit thr - 0.10..thr + 0.40.
-            float edgeLo = skyPart == 1 ? thr - 0.07 : thr;
-            float edgeHi = skyPart == 1 ? thr + 0.19 : thr + 0.12;
-            float litLo = skyPart == 1 ? thr - 0.10 : thr;
-            float litHi = skyPart == 1 ? thr + 0.40 : thr + 0.3;
+            float edgeLo = thr + 0.06 - edgeHalf;
+            float edgeHi = thr + 0.06 + edgeHalf;
+            float litLo = thr + 0.15 - litHalf;
+            float litHi = thr + 0.15 + litHalf;
             float a = smoothstep(edgeLo, edgeHi, n) * exp(-t / 45000.0) * smoothstep(-0.02, 0.10, dot(vl, normalize(camLocal)));
             float lit = mix(0.72, 1.0, smoothstep(litLo, litHi, n));    // denser cores read brighter on top, greyer below
             vec3 cloud = vec3(lit) * mix(vec3(1.0), vec3(0.62, 0.64, 0.68), overcast);
