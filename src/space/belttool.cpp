@@ -665,6 +665,11 @@ void BeltTool_Draw3D(Scene& world) {
         for (const ConduitRun& r : hovered->belts)
             if (r.id == hover.belt) under(*hovered, [&] { DrawRun(r, Fade(ORANGE, 0.35f), ORANGE, false); });
     }
+    if (!drag.on && hovered) { // (#3064) a placed belt on the wrong side of a directed hatch stays laid, but draws red
+        for (const ConduitRun& r : hovered->belts)
+            if (!BeltTool_WrongSideWhy(*hovered, r).empty())
+                under(*hovered, [&] { DrawRun(r, Fade(Ui().bad, 0.32f), Ui().bad, true); });
+    }
     if (drag.on && planPlot && planned.points.size() >= 2) {
         const bool ok = plannedCheck.ok && plannedWrongSide.empty();
         under(*planPlot, [&] { DrawRun(planned, ok ? Fade(Ui().good, 0.30f) : Fade(Ui().bad, 0.32f), ok ? Ui().good : Ui().bad, !ok); });
@@ -1127,6 +1132,27 @@ TEST(BeltTool, WrongSidePlannedStatus) {
     Plot outPlot = hatchPlot("item_out_hatch");
     EXPECT_TRUE(docked(outPlot, right)) << "the run docks at the hatch";
     EXPECT_EQ(BeltTool_WrongSideWhy(outPlot, right), "wrong side: this hatch only gives out");
+}
+
+// (#3064) Placed (in plot.belts) wrong-side runs are flagged for the red overlay; sink-end runs are not.
+TEST(BeltTool, WrongSidePlacedEnds) {
+    PartType t = PartType::Count;
+    int material = -1;
+    ASSERT_TRUE(Multiblock_ItemPart("item_in_hatch", t, material));
+    auto makeRun = [](CInt3 a, CInt3 b) {
+        ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = { a, b }; return run;
+    };
+    Plot plot;
+    Part hatch;
+    hatch.type = PartType::MbHatch;
+    hatch.origin = Int3{ 0, 0, 0 };
+    hatch.orient = 0;
+    hatch.material = (uint8_t)material;
+    ASSERT_GE(plot.place(hatch), 0);
+    plot.belts = { makeRun({ 6, 0, 4 }, { -6, 0, 4 }) };
+    EXPECT_FALSE(BeltTool_WrongSideWhy(plot, plot.belts[0]).empty()) << "load end on the hatch";
+    plot.belts = { makeRun({ -6, 0, 4 }, { 6, 0, 4 }) };
+    EXPECT_EQ(BeltTool_WrongSideWhy(plot, plot.belts[0]), "") << "sink end on the hatch";
 }
 
 #endif

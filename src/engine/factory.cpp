@@ -11999,6 +11999,37 @@ TEST(Factory, DeclaredItemPortDirectionGatesBelts) {
     MbReset();
 }
 
+// (#3064) A placed belt on the wrong side of a directed hatch attaches to nothing, so re-laying it keeps its items and hatch contents.
+TEST(Factory, WrongSideBeltKeepsItemsAndHatch) {
+    LoadRecipes();
+    const std::vector<ConduitPortDef> saved = machineDefs[(int)PartType::Chest].ports;
+    const bool savedDeclared = machineDefs[(int)PartType::Chest].portsDeclared;
+    std::vector<ConduitPortDef> decl;
+    std::string why;
+    ASSERT_TRUE(Conduit_ParsePorts("W:item_in E:item_out", decl, &why)) << why;
+    machineDefs[(int)PartType::Chest].ports = decl;
+    machineDefs[(int)PartType::Chest].portsDeclared = true;
+    MbReset();
+    const LayoutMsg layout = BeltLayout({ PartType::Chest, PartType::Chest }, { BeltRun(1, { { 32, 0, 4 }, { 6, 0, 4 } }) });
+    ApplyLayout(layout);
+    PlotSim& ps = *FindPlot(9, 7);
+    ps.belts[0].items.push_back({ tables.item("stone"), 0 });
+    ps.machines[0].in[0] = Stack{};
+    ps.machines[0].in[0].item = tables.item("stone");
+    ps.machines[0].in[0].count = 3;
+    ApplyLayout(layout);
+    PlotSim& kept = *FindPlot(9, 7);
+    ASSERT_EQ(kept.belts.size(), 1u);
+    ASSERT_EQ(kept.belts[0].items.size(), 1u) << "the seeded item is still on the belt";
+    EXPECT_EQ(kept.belts[0].items[0].item, tables.item("stone"));
+    EXPECT_EQ(kept.belts[0].end, BeltEnd::None);
+    EXPECT_TRUE(kept.beltLoads.empty());
+    EXPECT_EQ(kept.machines[0].in[0].count, 3);
+    machineDefs[(int)PartType::Chest].ports = saved;
+    machineDefs[(int)PartType::Chest].portsDeclared = savedDeclared;
+    MbReset();
+}
+
 // A machine that declares no ports in machines.txt gets them from its power kind: the four item ports, then the power,
 // fluid and rotation ports the kind needs (Conduit_MachinePorts).
 TEST(Factory, MachinesGetDefaultPortsByPowerKind) {
