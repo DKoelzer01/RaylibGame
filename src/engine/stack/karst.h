@@ -459,7 +459,17 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         if (refuse.empty()) break;
         ++r.refusalRounds;
         for (const size_t o : refuse) { banned[o] = 1; ++r.refusedOutlets; }
+        if (std::getenv("KARST_FULL")) fullSearch = true; // scratch probe
+        const auto pt = std::chrono::steady_clock::now();
         if (fullSearch) runSearchAll(banned); else runSearchIncremental(banned, refuse); // only the nodes drained by a refused outlet change; the rest keep their result
+        const double ps = std::chrono::duration<double>(std::chrono::steady_clock::now() - pt).count();
+        size_t dp = 0, dc = 0;
+        if (std::getenv("KARST_CHECK")) {
+            const auto ip = nodeParent; const auto ic = nodeCost;
+            runSearchAll(banned);
+            for (size_t nd = 0; nd < (size_t)totalNodes; ++nd) { dp += ip[nd] != nodeParent[nd]; dc += ip[nd] != -2 && ic[nd] != nodeCost[nd]; }
+        }
+        printf("karst: probe round %d refused %zu search %.3f s diffParent %zu diffCost %zu\n", r.refusalRounds, refuse.size(), ps, dp, dc);
     }
     for (const int e : r.entries) {
         if (headFlow[(size_t)e] <= 0 || entryRun[(size_t)e] < 0) continue;
@@ -557,6 +567,16 @@ inline KarstResult BuildKarst(const KarstGrid& g, const KarstSettings& s = Karst
         if (capped < uncapped && capped > 0) // run thinner than wanted: widen to keep the area
             width = (int32_t)std::min<int64_t>(30000, (int64_t)width * uncapped / capped);
         nd_.widthMm = width; nd_.heightMm = capped; nd_.floorZ = nd_.top - capped;
+    }
+    { // scratch probe: one digest per KarstResult field
+        auto fnv = [](uint64_t& h, int64_t v) { h = (h ^ (uint64_t)v) * 1099511628211ull; };
+        auto vec = [&](const char* name, const auto& a) { uint64_t h = 14695981039346656037ull; for (const auto v : a) fnv(h, (int64_t)v); printf("karst: probe field %s size %zu %016llx\n", name, a.size(), (unsigned long long)h); };
+        vec("table", r.table); vec("body", r.body); vec("flow", r.flow); vec("entryNode", r.entryNode); vec("entries", r.entries); vec("outlets", r.outlets); vec("bodyRefused", r.bodyRefused);
+        uint64_t h = 14695981039346656037ull;
+        for (const auto& x : r.nodes) for (const int64_t v : { (int64_t)x.cell, (int64_t)x.run, (int64_t)x.top, (int64_t)x.bot, (int64_t)x.parent, x.flow, (int64_t)x.widthMm, (int64_t)x.heightMm, (int64_t)x.floorZ, (int64_t)x.chamber, (int64_t)x.fault, (int64_t)x.underPressure }) fnv(h, v);
+        printf("karst: probe field nodes size %zu %016llx\n", r.nodes.size(), (unsigned long long)h);
+        const int64_t sc[] = { r.bodies, r.inMilli, r.outMilli, r.passageMm, r.longestMm, r.ownMilli, r.leftMilli, r.zeroPassageEntries, r.refusedOutlets, r.refusalRounds, r.edgeAboveGround, r.solubleNodes, r.passableNodes, r.underPressureNodes, r.deepestRoofZ };
+        printf("karst: probe scalars"); for (const int64_t v : sc) printf(" %lld", (long long)v); printf("\n");
     }
     return r;
 }
