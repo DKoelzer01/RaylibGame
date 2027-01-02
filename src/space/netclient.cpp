@@ -267,6 +267,8 @@ namespace {
         if (has) { if (Planetoid* sb = Planetoid::findNet(dm.body)) src = pb->toLocalD(sb->toWorldD(dm.local)); else has = false; }
         DamageNumbers_Taken(pb->netId, local, has, src, p1, (DamageType)dm.type, p2, (DamageType)dm.extraType);
     }
+    double gFlushGroundTotal = 0.0; // (#2720) running total of FlushGround apply time: a message's timer subtracts how much it grew, so nested OnMessage calls (SyncDone, Resync) keep terrain out of their own time too
+    bool SlowMsgOver(double elapsed, double excluded) { return elapsed - excluded > 1.0; }
     // (#5637) The host's saved rules replace ours once; then every change of ours goes to it, two a second at most.
     void SyncPickupRules(NetClient& c) {
         if (!c.inventory || !c.pickupSynced) return;
@@ -324,8 +326,12 @@ namespace {
     }
     void FlushGround(NetClient& c) { // (#5621)
         if (c.ground.empty()) return;
+        const size_t edits = c.ground.size(); const double started = GetTime(); // (#2720) timed here, with its own line
         if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
         c.ground.clear();
+        const double dt = GetTime() - started;
+        gFlushGroundTotal += dt;
+        if (dt > 1.0) printf("join: slow terrain apply: %zu edits in %.2f s\n", edits, dt);
     }
     // (#3699) The desync dump: one line per region whose checksum differs from the server's (0: that side has no edits).
     // At 256 KiB it becomes desync_dump.old.txt (replacing that) and a new one starts.
@@ -448,7 +454,10 @@ namespace {
     void OnMessage(NetClient& c, const NetMessage& m) {
         c.lastHeard = GetTime();
         const NetMsg kind = NetPeek(m.data);
-        if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds)
+        // (#2720) name the message a joined client stands in: one line per message handled over 1 s, with type and size.
+        struct SlowMsg { NetMsg kind; size_t bytes; double started; double flushAtStart; ~SlowMsg() { if (SlowMsgOver(GetTime() - started, gFlushGroundTotal - flushAtStart)) printf("join: slow net message %s %zu bytes in %.2f s\n", NetMsgName(kind), bytes, GetTime() - started - (gFlushGroundTotal - flushAtStart)); } };
+        SlowMsg slow{ kind, m.data.size(), GetTime(), gFlushGroundTotal };
+        if (kind != NetMsg::TerrainEdit) FlushGround(c); // (#5621: the server's order holds; the apply is timed inside FlushGround, not charged here)
         // (#4758) SyncIndex is on the streaming lane: it can overtake the Welcome (lane 0), so it waits for it.
         if (c.state == NetClient::State::AwaitingWelcome && kind == NetMsg::SyncIndex) { c.syncHeld.push_back(m); return; }
         if (c.syncHold && (kind == NetMsg::SyncIndex || kind == NetMsg::SyncData || kind == NetMsg::SyncDone || kind == NetMsg::Plants || kind == NetMsg::FarmFields || kind == NetMsg::Claims)) { c.syncHeld.push_back(m); return; } // (#776; #335: plants and fields need the bodies too)
@@ -564,7 +573,7 @@ namespace {
                 if (!(t.flags & 3) && t.strength > 0.0f) ++c.placesSeen;
                 if (c.keepPlotLog) c.terrainLog.push_back(t);
                 if (Host_Listening()) return;
-                if (t.body != c.groundBody) FlushGround(c);
+                if (t.body != c.groundBody) FlushGround(c); // (#2720) the previous body's apply is timed inside FlushGround, not charged to this TerrainEdit
                 c.groundBody = t.body; c.ground.push_back(NetClient_ToEdit(t)); // (#5621: a site's hundreds go in as one fold)
                 return;
             }
@@ -2137,6 +2146,12 @@ TEST(SlowLoop, SplitDrawStatsAndLoadFormat) {
 }
 // ---- Unit tests (#1446): a client follows the server's items with their own data ----
 #include "unit_helpers.h"
+
+TEST(NetClientSlowMsg, TerrainTimeDoesNotMakeAMessageSlow) { // (#2720) only the message's own handling counts: a FlushGround apply inside it is excluded
+    EXPECT_FALSE(SlowMsgOver(1.5, 0.6)); // 1.5 s elapsed, 0.6 s of it terrain apply: not slow
+    EXPECT_TRUE(SlowMsgOver(1.5, 0.4)); // 1.1 s of own handling: slow
+    EXPECT_FALSE(SlowMsgOver(1.0, 0.0)); // exactly 1 s is not over
+}
 
 TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     UnitTest::EnsureItemDB();
