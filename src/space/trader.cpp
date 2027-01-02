@@ -1413,6 +1413,7 @@ TEST(TraderTalk, EngineFailureReasonSurfaced) {
 #else
             chdir(s);
 #endif
+            TextSafe_ReloadNow(); // back in the repo dir: the scratch-dir pump failed to load profanity.txt and the 5 s reload throttle would leak to the next test
             UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
             UnsetEnvVar("RAYLIBGAME_LLM_ENGINE_BACKEND");
             UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
