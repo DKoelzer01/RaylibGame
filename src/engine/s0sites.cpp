@@ -5119,6 +5119,40 @@ TEST(S0Sites, AStoredRiverColumnOutsideDoesNotJumpInOneTick) {
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
+// probe (#6913, never merge): part of the window's water taken; how far the stored river stays over the window
+TEST(S0Sites, Probe6913PartTake) {
+    for (const int64_t take : { 50000, 150000, 300000, 600000 }) {
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+            if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+            if (i < 128) return Ground(4000000);
+            Column c = Ground(4000000, 500000);
+            c.flow = Flow::North;
+            return c;
+        }));
+        s.update(100, 100);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        for (int flood = 0; flood < 2; ++flood) {
+            ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+            for (int t = 0; t < 4000; ++t) s.tick();
+        }
+        for (int j = 90; j < 110; ++j)
+            for (int i = 81; i < 128; ++i) s.takeUm(i, j, take);
+        for (int t = 0; t <= 8000; ++t) {
+            if (t == 400 || t == 2000 || t == 8000) {
+                int64_t lo = INT64_MAX, hi = INT64_MIN, sum = 0;
+                for (int i = 128; i < 132; ++i)
+                    for (int j = 90; j < 110; ++j) {
+                        const int64_t u = s.waterUm(i, j);
+                        lo = std::min(lo, u), hi = std::max(hi, u), sum += u;
+                    }
+                std::printf("PROBE take %lld t %d: window edge %lld, stored river min %lld mean %lld max %lld, mass %lld\n", (long long)take, t,
+                            (long long)s.waterUm(127, 100), (long long)lo, (long long)(sum / 80), (long long)hi, (long long)s.massErrorUm());
+            }
+            s.tick();
+        }
+    }
+}
+
 // What a window step costs at a river exit, with the exchange and without it (the step less the exchange's own time). Run by
 // hand, on an -O3 build: --gtest_also_run_disabled_tests.
 TEST(S0Sites, DISABLED_TheWindowStepAtARiverExitTimed) {
@@ -10233,37 +10267,3 @@ TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
 
 } // namespace
 #endif
-
-// probe (#6913, never merge): part of the window's water taken; how far the stored river stays over the window
-TEST(S0Sites, Probe6913PartTake) {
-    for (const int64_t take : { 50000, 150000, 300000, 600000 }) {
-        Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
-            if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
-            if (i < 128) return Ground(4000000);
-            Column c = Ground(4000000, 500000);
-            c.flow = Flow::North;
-            return c;
-        }));
-        s.update(100, 100);
-        for (int t = 0; t < 2000; ++t) s.tick();
-        for (int flood = 0; flood < 2; ++flood) {
-            ASSERT_NO_FATAL_FAILURE(FloodValley(s));
-            for (int t = 0; t < 4000; ++t) s.tick();
-        }
-        for (int j = 90; j < 110; ++j)
-            for (int i = 81; i < 128; ++i) s.takeUm(i, j, take);
-        for (int t = 0; t <= 8000; ++t) {
-            if (t == 400 || t == 2000 || t == 8000) {
-                int64_t lo = INT64_MAX, hi = INT64_MIN, sum = 0;
-                for (int i = 128; i < 132; ++i)
-                    for (int j = 90; j < 110; ++j) {
-                        const int64_t u = s.waterUm(i, j);
-                        lo = std::min(lo, u), hi = std::max(hi, u), sum += u;
-                    }
-                std::printf("PROBE take %lld t %d: window edge %lld, stored river min %lld mean %lld max %lld, mass %lld\n", (long long)take, t,
-                            (long long)s.waterUm(127, 100), (long long)lo, (long long)(sum / 80), (long long)hi, (long long)s.massErrorUm());
-            }
-            s.tick();
-        }
-    }
-}
