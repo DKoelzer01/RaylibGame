@@ -90,8 +90,8 @@ static void NoteArrival(uint64_t body, const NodeKey& key, uint32_t version, boo
 // A node is a member of at most one batch. A batch ends when every member has arrived or was freed.
 struct EditBatchMember { uint32_t version = 0; bool arrived = false; bool staged = false; uint64_t stagedEditRev = 0; }; // version: the newest request; arrival is never undone
 struct EditBatchRec { uint64_t body, id; long frame; std::unordered_map<NodeKey, EditBatchMember> members; double startMs = -1, firstArrivalMs = -1; }; // steady_clock ms
-// (#6170 step 2) Hold: only the exact string "0" disables it; any other value (including invalid ones) keeps it on.
-static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_BATCH_HOLD"); return !e || std::string(e) != "0"; }(); return enabled; }
+// (#6170 step 2) Hold: off by default since a GPU probe showed it does not remove the sky hole, #6170.
+static bool BatchHoldEnabled() { static const bool enabled = [] { const char* e = getenv("RAYLIBGAME_BATCH_HOLD"); return e && std::string(e) == "1"; }(); return enabled; }
 // 143 ms = worst first-to-last arrival over all edit kinds (block placed), step 0 table in PR #6797; D = max(200 ms, 1.5 x 143 ms) = 215 ms.
 static constexpr double kBatchHoldDelayMs = 215.0; // ms after first arrival; the deadline is also capped at startMs + 2000 ms
 static std::vector<EditBatchRec> gEditBatches;
