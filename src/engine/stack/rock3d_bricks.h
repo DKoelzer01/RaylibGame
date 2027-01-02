@@ -59,6 +59,21 @@ inline int64_t Joint(int64_t c, int axis, int every) {
     return k;
 }
 
+// Set::hang: a sample the bed-edge rule itself turned into rock hangs on nothing if no chain of rock samples (by faces, 3 steps at most)
+// leads from it to one that is rock without that rule too. at(sample): 0 air, 1 rock only by the rule, 2 rock without it as well. Nothing
+// farther than 3 steps is read, so two tiles read it the same.
+template <class F> bool Hangs(const std::array<int64_t, 3>& from, const F& at) {
+    std::array<std::array<int64_t, 3>, 64> q{ { from } }; int done = 0, count = 1; // 63 samples lie within 3 steps
+    for (int step = 0; step < 3; ++step) for (const int end = count; done < end; ++done) for (int d = 0; d < 6; ++d) {
+        std::array<int64_t, 3> p = q[(size_t)done]; p[(size_t)(d / 2)] += d & 1 ? 1 : -1;
+        if (std::find(q.begin(), q.begin() + count, p) != q.begin() + count) continue;
+        const int v = at(p);
+        if (v == 2) return false;
+        if (v) q[(size_t)count++] = p;
+    }
+    return true;
+}
+
 class Tile3 {
 public:
     Tile3(const Ground& ground, const River& river, const Set& set, const Rect& core, int halo) : gr(ground), rv(river), s(set), in(core) {
@@ -560,19 +575,11 @@ private:
         return v;
     }
 
-    // Set::hang: a sample the bed-edge rule itself turned into rock hangs on nothing if no chain of rock samples (by faces, 3 steps at most)
-    // leads from it to one that is rock without that rule too. It looks at samples 3 away at most, so two tiles read it the same.
-    bool hangs(int x, int y, int64_t Z, const std::vector<Top>& t, const std::vector<int16_t>& move) const {
-        std::array<std::array<int64_t, 3>, 64> q{ { { x, y, Z } } }; int from = 0, count = 1; // 63 samples lie within 3 steps
-        for (int step = 0; step < 3; ++step) for (const int end = count; from < end; ++from) for (int d = 0; d < 6; ++d) {
-            std::array<int64_t, 3> p = q[(size_t)from]; p[(size_t)(d / 2)] += d & 1 ? 1 : -1;
-            if (std::find(q.begin(), q.begin() + count, p) != q.begin() + count) continue;
+    bool hangs(int x, int y, int64_t Z, const std::vector<Top>& t, const std::vector<int16_t>& move) const { // Hangs() on the stored samples, x and y of the tile
+        return Hangs({ x, y, Z }, [&](const std::array<int64_t, 3>& p) {
             const size_t c2 = (size_t)p[1] * nx + (size_t)p[0]; const int8_t k = kept(c2, p[2], move);
-            if (second(c2, p[2], k, t, move) <= 0) continue;
-            if (second(c2, p[2], k, t, move, false) > 0) return false;
-            q[(size_t)count++] = p;
-        }
-        return true;
+            return second(c2, p[2], k, t, move) <= 0 ? 0 : second(c2, p[2], k, t, move, false) > 0 ? 2 : 1;
+        });
     }
 
     bool mine(int x, int y) const { return at.x0 + x >= in.x0 && at.x0 + x < in.x1 && at.y0 + y >= in.y0 && at.y0 + y < in.y1; }

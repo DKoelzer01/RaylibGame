@@ -311,21 +311,23 @@ Hung Compare(const Look& off, const Look& on) {
     return h;
 }
 
-TEST(Rock3dTops, HangingSamplesGoBackAndTwoTilesAgree) {
-    int64_t all = 0;
-    for (int over : { 0, 100, 200, 310, 400 }) for (int level : { 100000, 100190 }) {
-        Made m(3500, 70000, 1000, 14000); m.s.wall = 8; m.s.river = true; for (Place& p : m.rv.line) p.level = level; for (int32_t& v : m.gr.bed) v += over;
-        Open(m.gr, m.rv, m.s); m.s = Cured(m.s); Ramp(m.gr, m.rv, m.s);
-        Set was = m.s; was.hang = false;
-        const Built a = Build(m.gr, m.rv, was, m.all, was.rounds), b = m.build(); const Look off(m.gr, m.rv, was, m.all, a), on(m.gr, m.rv, m.s, m.all, b); const Hung h = Compare(off, on);
-        printf("hang, bed +%d level %d: %lld samples back to air; %lld floating pieces without the rule, largest %lld samples, %lld with it\n", over, level, (long long)h.changed, (long long)h.pieces, (long long)h.biggest, (long long)h.left);
-        EXPECT_EQ(h.wrong, 0); EXPECT_EQ(h.outside, 0); if (h.biggest <= 3) EXPECT_EQ(h.left, 0);
-        all += h.changed; if (!h.changed) continue;
-        const std::vector<uint8_t> one = Bytes(b.bricks); std::set<int> shifts; // a tile border 0 to 7 cells to either side of each such sample
-        for (const auto& p : h.at) if (shifts.size() < 4) for (int64_t X : { p[0] / 8 * 8, p[0] / 8 * 8 + 8 }) shifts.insert((int)(X % 128));
-        for (int shift : shifts) EXPECT_EQ(one, Bytes(m.build(8, 128, shift).bricks)) << shift;
-    }
-    EXPECT_GT(all, 0) << "no made case fires the rule: the test says nothing";
+// The rule itself on made samples (no made world of these tests makes the bed-edge rule leave one hanging; the real sites do)
+TEST(Rock3dTops, HangsOnlyWhereNoRockIsWithinThreeSteps) {
+    using P = std::array<int64_t, 3>;
+    auto hangs = [](const std::set<P>& made, const std::set<P>& stood) {
+        return Hangs({ 0, 0, 0 }, [&](const P& p) {
+            EXPECT_LE(std::abs(p[0]) + std::abs(p[1]) + std::abs(p[2]), 3); // nothing farther is read: two tiles read the same
+            return stood.count(p) ? 2 : made.count(p) ? 1 : 0;
+        });
+    };
+    EXPECT_TRUE(hangs({}, {}));
+    EXPECT_FALSE(hangs({}, { { 0, 0, -1 } }));
+    EXPECT_FALSE(hangs({ { 1, 0, 0 }, { 2, 0, 0 } }, { { 3, 0, 0 } })); // 3 steps
+    EXPECT_TRUE(hangs({ { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 } }, { { 4, 0, 0 } })); // 4 steps
+    EXPECT_TRUE(hangs({}, { { 2, 0, 0 } })); // no rock between
+    EXPECT_TRUE(hangs({}, { { 1, 1, 0 } })); // an edge is not a face
+    std::set<P> piece; for (int x = -3; x <= 3; ++x) for (int y = -3; y <= 3; ++y) for (int z = -3; z <= 3; ++z) piece.insert({ x, y, z });
+    EXPECT_TRUE(hangs(piece, {}));
 }
 
 // One row of the wear's own whole numbers: mm an even face goes back in `rounds`
