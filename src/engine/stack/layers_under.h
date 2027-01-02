@@ -21,7 +21,7 @@ inline void Under(const Tile& t) {
     std::vector<int32_t> a(N), rise(N);
     for (size_t c = 0; c < N; ++c) {
         const bool wet = h[c] <= 0 || area[c] >= t.set[0] || lake[c] > 1000;
-        a[c] = wet ? h[c] + lake[c] : kNone;
+        a[c] = wet ? std::max(0, h[c] + lake[c]) : kNone; // a wet source never seeds below sea level
         rise[c] = t.cell * (RockSoluble(rock.at(c), h[c] - 10000) >= 500 ? t.set[2] : t.set[1]);
     }
     std::vector<int32_t> b(a);
@@ -38,7 +38,7 @@ inline void Under(const Tile& t) {
         a.swap(b);
     }
     const int32_t deep = t.set[3] * 1000;
-    auto table = [&](size_t c) { return a[c] >= kNone ? h[c] - deep : std::max(h[c] - deep, std::min(h[c] + lake[c], a[c])); };
+    auto table = [&](size_t c) { return a[c] >= kNone ? h[c] - deep : std::max(h[c] - deep, std::min(std::max(0, h[c] + lake[c]), a[c])); };
     for (int y = 0; y < t.h; ++y)
         for (int x = 0; x < t.w; ++x) {
             const size_t c = (size_t)(y + H) * S + x + H, o = (size_t)y * t.w + x;
@@ -61,7 +61,7 @@ inline void Under(const Tile& t) {
 }
 
 inline Layer UnderLayer() {
-    Layer l; l.version = 2; l.name = "under25"; l.smooth = 1; l.cell = 25; l.halo = 24; l.cpu = Under;
+    Layer l; l.version = 3; l.name = "under25"; l.smooth = 1; l.cell = 25; l.halo = 24; l.cpu = Under;
     l.in = { "height", "area", "lake" };
     for (const char* n : kColumnName) l.in.push_back(n);
     l.out = { { "table", "mm" }, { "spring", "flag" }, { "cavez", "mm" }, { "caver", "mm radius" } };
