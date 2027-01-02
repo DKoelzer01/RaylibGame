@@ -5,7 +5,7 @@ DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r) {
     if (!r.alive) return DeckReason::Dead;
     if (!r.holdsFocus) return DeckReason::NoFocus;
     if (!r.slotFilled) return DeckReason::EmptySlot;
-    if (d.winding || r.tick < d.readyTick) return DeckReason::Busy;
+    if (d.winding || r.tick < r.readyTick) return DeckReason::Busy;
     if (!r.planOk) return DeckReason::Invalid;
 
     if (r.slot != d.slot || r.item != d.item || r.book != d.book) d.pos = 0;
@@ -52,7 +52,7 @@ DeckRequest Req() {
 TEST(SpellDeck, RefusalOrder) {
     FocusDeck d;
     DeckRequest r = Req();
-    r.alive = false; r.holdsFocus = false; r.slotFilled = false; r.planOk = false; d.readyTick = 200;
+    r.alive = false; r.holdsFocus = false; r.slotFilled = false; r.planOk = false; r.readyTick = 200;
     EXPECT_EQ(Deck_Begin(d, r), DeckReason::Dead);
     r.alive = true;      EXPECT_EQ(Deck_Begin(d, r), DeckReason::NoFocus);
     r.holdsFocus = true; EXPECT_EQ(Deck_Begin(d, r), DeckReason::EmptySlot);
@@ -83,7 +83,7 @@ TEST(SpellDeck, DeckAdvancesAndRecharges) {
     EXPECT_EQ(d.readyTick, 150);
     EXPECT_FALSE(d.winding);
     DeckRequest r = Req();
-    r.tick = 149; EXPECT_EQ(Deck_Begin(d, r), DeckReason::Busy);
+    r.tick = 149; r.readyTick = 150; EXPECT_EQ(Deck_Begin(d, r), DeckReason::Busy);
     r.tick = 150; EXPECT_EQ(Deck_Begin(d, r), DeckReason::None);
     EXPECT_EQ(Deck_Tick(d, 179, true, 0), DeckEvent::Fire);
     Deck_Finish(d, 179, false, 2, 350, 1200);
@@ -105,10 +105,22 @@ TEST(SpellDeck, SlotSwitchResetsPositionNotReadyTick) {
     Deck_Finish(d, 129, false, 2, 350, 1200);
     ASSERT_EQ(d.pos, 1);
     ASSERT_EQ(d.readyTick, 150);
-    DeckRequest r = Req(); r.tick = 150; r.slot = 1;
+    DeckRequest r = Req(); r.tick = 150; r.readyTick = 150; r.slot = 1;
     EXPECT_EQ(Deck_Begin(d, r), DeckReason::None);
     EXPECT_EQ(d.pos, 0) << "another slot starts at its first step";
     EXPECT_EQ(d.readyTick, 150) << "Begin never moves readyTick: swapping skips nothing";
+}
+
+TEST(SpellDeck, SecondCopyReadyWhileFirstWaits) {   // (#3695) one deck, two copies: the wait travels with the copy
+    FocusDeck d;
+    ASSERT_EQ(Deck_Begin(d, Req()), DeckReason::None);
+    Deck_Finish(d, 129, false, 1, 350, 1200);
+    ASSERT_EQ(d.readyTick, 201) << "copy A waits until 201";
+    DeckRequest a = Req(); a.tick = 150; a.readyTick = 201;
+    EXPECT_EQ(Deck_Begin(d, a), DeckReason::Busy) << "copy A still waits";
+    DeckRequest b = Req(); b.tick = 150; b.readyTick = 0; b.item = "staff";
+    EXPECT_EQ(Deck_Begin(d, b), DeckReason::None) << "copy B is ready at once";
+    EXPECT_EQ(d.pos, 0) << "a different item still starts at step 0";
 }
 
 TEST(SpellDeck, NoManaDoesNotAdvance) {

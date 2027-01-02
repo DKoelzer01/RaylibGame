@@ -15,7 +15,7 @@ struct FocusDeck {
     uint32_t book = 0;            // the focus the deck last cast from
     std::string item;
     int slot = -1, pos = 0;       // pos: the next step of that slot's plan
-    long long readyTick = 0;      // the next request is accepted from this tick (belongs to the player, not the item)
+    long long readyTick = 0;      // the last wait computed by Deck_Tick/Deck_Finish; the host writes it onto the held copy (#3695)
     bool winding = false;
     long long fireTick = 0;       // when the wind-up ends
     int staggers = 0;             // survival.staggers when the wind-up began
@@ -31,6 +31,7 @@ struct DeckRequest {
     int slot = 0;
     int windupMs = 0;             // the wind-up of the step at `pos` (PlanStep::windupMs)
     int staggersNow = 0;          // survival.staggers now
+    long long readyTick = 0;      // the held copy's stored deadline (#3695): the next request is accepted from this tick
 };
 
 constexpr int kDeckRetryTicks = 12;   // after an interrupt or a pool too small: 0.2 s
@@ -38,7 +39,7 @@ constexpr int kDeckRetryTicks = 12;   // after an interrupt or a pool too small:
 constexpr long long Deck_Ticks(int ms) { return (long long)ms * 60 / 1000; }   // floored
 
 // The checks in order, the first that fails is the answer: !alive Dead; !holdsFocus NoFocus; !slotFilled EmptySlot; winding or
-// tick < readyTick Busy; !planOk Invalid. On None: if slot, item or book differs from the deck's, pos = 0 first; then
+// tick < r.readyTick Busy; !planOk Invalid. On None: if slot, item or book differs from the deck's, pos = 0 first; then
 // winding = true, fireTick = tick + Deck_Ticks(windupMs), staggers = staggersNow, ++casts, and the deck remembers book, item, slot.
 // A refusal changes nothing.
 DeckReason Deck_Begin(FocusDeck& d, const DeckRequest& r);
