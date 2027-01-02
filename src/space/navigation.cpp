@@ -1,4 +1,5 @@
 #include "textsafe.h"
+#include "playertext.h" // (#6706) map-pin and claim team-name labels draw and measure through PlayerText
 #include "fluid.h"
 #include "uipalette.h"
 #include "colourcues.h"
@@ -45,6 +46,7 @@ std::vector<ShaderCheck_Unit> Navigation_EmbeddedShaders() {
     return { ShaderCheck_Unit{ "navigation:minimask", "", kMiniMaskFs, false } };
 }
 
+static const Font& PlayerTextPrimary() { static const Font font = GetFontDefault(); return font; } // GetFontDefault returns by value; cache it (file scope: DrawMarker is in the anonymous namespace, the claim label is not)
 namespace {
 
 // ---------------------------------------------------------------------------------------------
@@ -328,7 +330,7 @@ Vector2 OnImage(const MapImage& m, Vector3 dir) {
 void DrawMarker(Vector2 at, Color col, const char* label, float size) {
     DrawPoly(at, 4, size, 45.0f, col);
     DrawPolyLines(at, 4, size, 45.0f, BLACK);
-    if (label && *label) DrawText(label, (int)(at.x + size + 3), (int)(at.y - 7), 14, RAYWHITE);
+    if (label && *label) PlayerText::Draw(label, (int)(at.x + size + 3), (int)(at.y - 7), 14, RAYWHITE, &PlayerTextPrimary(), PlayerText::Fallback());
 }
 // (#1017) A creature on the minimap: its kind by shape as well as colour.
 void DrawCreatureMark(Vector2 at, MiniMark mark, Color col) {
@@ -344,7 +346,7 @@ void DrawGraveMarker(Vector2 at, const char* label) {
     DrawRectangleRoundedLines(stone, 0.6f, 6, BLACK);
     DrawLine((int)at.x, (int)(at.y - 3), (int)at.x, (int)(at.y + 3), DARKGRAY); // a cross cut in it
     DrawLine((int)(at.x - 2), (int)(at.y - 1), (int)(at.x + 3), (int)(at.y - 1), DARKGRAY);
-    if (label && *label) DrawText(label, (int)(at.x + 9), (int)(at.y - 7), 14, RAYWHITE);
+    if (label && *label) PlayerText::Draw(label, (int)(at.x + 9), (int)(at.y - 7), 14, RAYWHITE, &PlayerTextPrimary(), PlayerText::Fallback());
 }
 
 } // namespace
@@ -711,7 +713,7 @@ void Nav_DrawMap(Scene& world) {
             const Color col = { (unsigned char)(c.colour >> 16), (unsigned char)(c.colour >> 8), (unsigned char)c.colour, 255 };
             DrawCircleV(cp, rp, Fade(col, 0.18f));
             DrawCircleLinesV(cp, rp, Fade(col, 0.9f));
-            if (rp > 14.0f) { const char* t = TextFormat("%s%s", c.teamName.c_str(), c.ours ? " (yours)" : c.allowed ? " (ally)" : ""); DrawText(t, (int)(cp.x - MeasureText(t, 14) * 0.5f), (int)cp.y - 7, 14, Fade(RAYWHITE, 0.85f)); }
+            if (rp > 14.0f) { const char* t = TextFormat("%s%s", c.teamName.c_str(), c.ours ? " (yours)" : c.allowed ? " (ally)" : ""); PlayerText::Draw(t, (int)(cp.x - PlayerText::Measure(t, 14, &PlayerTextPrimary(), PlayerText::Fallback()) * 0.5f), (int)cp.y - 7, 14, Fade(RAYWHITE, 0.85f), &PlayerTextPrimary(), PlayerText::Fallback()); }
         }
         // (#1795) Machine icons over their footprints, once a machine is big enough on screen to read one.
         if (m.plots)
