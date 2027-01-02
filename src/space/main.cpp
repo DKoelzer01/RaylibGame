@@ -455,6 +455,19 @@ static bool SpawnDirOverride(Vector3& d) {
 
 static constexpr const char* kJoinCancelled = "cancelled"; // (#2249) joinServer's answer when the player stopped the join
 static bool gInFrame = false; // between the main loop's BeginDrawing and EndDrawing (#362: gWorldGenWait must not nest a frame)
+static bool WaitLoop_NothingShownHere() {
+#if RAYLIBGAME_HEADLESS_PLATFORM
+    return WaitLoop_NothingShown(true, gHeadless, gNoRender);
+#else
+    return WaitLoop_NothingShown(false, gHeadless, gNoRender);
+#endif
+}
+static bool gWaitLoopNothingShownLogged = false;
+static void WaitLoop_LogNothingShown(const char* loop) {
+    if (gWaitLoopNothingShownLogged) return;
+    gWaitLoopNothingShownLogged = true;
+    printf("wait loop: %s nothing-shown=%s\n", loop, WaitLoop_NothingShownHere() ? "yes" : "no");
+}
 // --perf-log (#387): once a second, the frames per screen state (menu, newworld, bake, loading, play, paused): count,
 // average and worst frame, to stdout and log.txt. Called once per drawn frame.
 static bool gFpsLog = false;
@@ -1817,10 +1830,12 @@ int main(int argc, char** argv)
     gBeforeSaveWorld = [] { Events_FinishLandings(); BuildTool_ApplyPendingFoundations(0.0); }; // (#1183) a save holds every queued foundation; (#2732) and every meteor still landing
     gWorldGenWait = [bench](float progress, const char* what) {
         static SlowLoopStats slowStats; static double slowPrevEnd = 0.0; static std::string slowLastWhat; static float slowLastProgress = 0.0f; static bool slowSummaryPrinted = false;
+        static int slowFramesDrawn = 0; static double slowLongest = 0.0;
+        WaitLoop_LogNothingShown("world generation");
         const double slowEntry = GetTime();
         if (!slowLastWhat.empty() && (std::string(what) != slowLastWhat || progress < slowLastProgress)) { // a new wait supersedes the previous one: its summary, then fresh stats
-            if (!slowSummaryPrinted && gNetRole == NetRole::Client) printf("slow loop: world generation ended: %s\n", SlowLoop_Summary(slowStats).c_str());
-            slowStats = SlowLoopStats{}; slowSummaryPrinted = false;
+            if (!slowSummaryPrinted && gNetRole == NetRole::Client) printf("slow loop: world generation ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), slowFramesDrawn, slowLongest);
+            slowStats = SlowLoopStats{}; slowSummaryPrinted = false; slowFramesDrawn = 0; slowLongest = 0.0;
         }
         slowLastWhat = what; slowLastProgress = progress;
         const double slowT0 = slowPrevEnd > 0.0 ? slowPrevEnd : slowEntry; // from the previous callback's end, so a stall between callbacks is seen
@@ -1833,7 +1848,7 @@ int main(int argc, char** argv)
         // more than the loading work it reports, so draw at most 10/s. A skipped call sleeps 5 ms
         // first: the caller polls gWorldGenWait with no sleep of its own and this return also skips
         // FramePacer_Wait, so without it the main thread would spin. Normal runs draw every call.
-        static const bool slowDraw = gHeadless || gNoRender;
+        static const bool slowDraw = WaitLoop_NothingShownHere();
         static double lastDraw = 0.0;
         if (slowDraw && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowReport(0.0, 0.0); return; }
         lastDraw = GetTime();
@@ -1854,8 +1869,9 @@ int main(int argc, char** argv)
         if (LoadCancel_OffersBake(what) && LoadCancel_Frame(LoadCancelKind::Load)) PlanetErosion_RequestAbort(); // (#2279) Cancel on the first bake: the bake stops at its next progress point
         if (settings.showFps) DrawFPS(10, 10); // every screen when the setting is on (#572)
         const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0; FramePacer_Wait(); // (#1583) the cap raylib held before
+        FrameFence_EndFrame(); ++slowFramesDrawn; slowLongest = std::max(slowLongest, GetTime() - slowT0);
         slowReport(drawCmd, endDrawing);
-        if (progress >= 1.0f && gNetRole == NetRole::Client) { printf("slow loop: world generation ended: %s\n", SlowLoop_Summary(slowStats).c_str()); slowSummaryPrinted = true; }
+        if (progress >= 1.0f && gNetRole == NetRole::Client) { printf("slow loop: world generation ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), slowFramesDrawn, slowLongest); slowSummaryPrinted = true; }
     };
     if (!IsWindowReady()) {
         // raylib is built for an OpenGL 4.3 core context (compute shaders, multi-draw indirect, SSBOs): without
@@ -2076,7 +2092,12 @@ int main(int argc, char** argv)
         LoadCancel_Reset();
         double startingSince = -1.0; // (#2824) the server's first "starting" answer: then every 3 s for up to 2 min
         double waitDrawCmd = 0.0, waitEndDraw = 0.0; // the wait frame's draw split, set by waitFrame for the slow-loop line
+        int waitFramesDrawn = 0; double waitLongest = 0.0;
         auto waitFrame = [&]() { // one frame of the wait; Cancel sets `cancelled`
+            WaitLoop_LogNothingShown("connect");
+            static double lastDraw = 0.0;
+            if (WaitLoop_NothingShownHere() && GetTime() - lastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); return; }
+            lastDraw = GetTime();
             const double drawT0 = GetTime();
             BeginDrawing(); ClearBackground(BLACK);
             Slideshow_Draw(0.5f); // (#1070) the screenshots behind the join too
@@ -2084,7 +2105,7 @@ int main(int argc, char** argv)
             if (retrySeconds > 0.0 || startingSince >= 0.0) DrawText(TextFormat("%.0f s", GetTime() - t0), 40, 84, 24, Fade(RAYWHITE, 0.6f));
             ShaderProgress_Draw(); // (#2240)
             if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-            waitDrawCmd = GetTime() - drawT0; const double endT0 = GetTime(); EndDrawing(); waitEndDraw = GetTime() - endT0; FramePacer_Wait();
+            waitDrawCmd = GetTime() - drawT0; const double endT0 = GetTime(); EndDrawing(); waitEndDraw = GetTime() - endT0; FramePacer_Wait(); FrameFence_EndFrame(); ++waitFramesDrawn;
         };
         for (;;) {
             gJoin = NetClient{};
@@ -2095,13 +2116,13 @@ int main(int argc, char** argv)
             if (const char* v = getenv("RAYLIBGAME_TEST_PROTOCOL")) gJoin.protocol = (uint32_t)atoi(v); // tests (#2824): a client of another version
             NetClient_Connect(gJoin, addr.c_str(), cleanName, password);
             const double a0 = GetTime();
-            SlowLoopStats slowStats;
+            SlowLoopStats slowStats; waitFramesDrawn = 0; waitLongest = 0.0;
             while ((gJoin.state == NetClient::State::Connecting || gJoin.state == NetClient::State::AwaitingWelcome) && GetTime() - a0 < kClientConnectTimeout + 1.0 && !WindowShouldClose() && !cancelled) {
                 const double slowT0 = GetTime(); const double n0 = GetTime(); NetClient_Update(gJoin); const double net = GetTime() - n0;
                 waitFrame();
-                const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, false, false), total, net, 0.0, waitDrawCmd, waitEndDraw, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total);
+                const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line(SlowLoop_Phase(gJoin.state, gJoin.bake, false, false), total, net, 0.0, waitDrawCmd, waitEndDraw, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total); waitLongest = std::max(waitLongest, total);
             }
-            if (gNetRole == NetRole::Client) printf("slow loop: connecting ended: %s\n", SlowLoop_Summary(slowStats).c_str());
+            if (gNetRole == NetRole::Client) printf("slow loop: connecting ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), waitFramesDrawn, waitLongest);
             const bool starting = gJoin.state == NetClient::State::Rejected && gJoin.reject.reason == NetReject::Starting;
             // after a "starting" answer an unanswered attempt is retried too (a loaded server); other refusals are not
             const bool unanswered = startingSince >= 0.0 && gJoin.state != NetClient::State::Joined && gJoin.state != NetClient::State::Rejected;
@@ -2170,13 +2191,16 @@ int main(int argc, char** argv)
             const bool cached = PlanetErosion::PeekHash(bake, have) && have == gJoin.welcome.bakeHash;
             if (gJoin.welcome.bakeHash != 0 && !cached && !EnvFlag("RAYLIBGAME_NO_BAKE_FETCH") && NetClient_FetchBake(gJoin, bake)) {
                 const double f0 = GetTime();
-                SlowLoopStats slowStats;
+                SlowLoopStats slowStats; int bakeFramesDrawn = 0; double bakeLongest = 0.0; static double bakeLastDraw = 0.0;
+                WaitLoop_LogNothingShown("bake download");
                 while (gJoin.bake == NetClient::Bake::Fetching && gJoin.state == NetClient::State::Joined && !WindowShouldClose() && !cancelled) {
                     const double slowT0 = GetTime(); double slowNet = 0.0, slowDrawStart = 0.0;
                     { const double n0 = GetTime(); NetClient_Update(gJoin); slowNet += GetTime() - n0; }
                     const double mb = gJoin.bakeGot / 1048576.0, totalMb = gJoin.welcome.bakeBytes / 1048576.0, secs = GetTime() - f0;
                     static double lastPrint = -10.0;
                     if (bench && GetTime() - lastPrint > 2.0) { lastPrint = GetTime(); printf("join: erosion bake from the server: %.1f of %.1f MB\n", mb, totalMb); }
+                    if (WaitLoop_NothingShownHere() && GetTime() - bakeLastDraw < 0.1) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); slowStats.Add(GetTime() - slowT0); continue; }
+                    bakeLastDraw = GetTime();
                     slowDrawStart = GetTime();
                     BeginDrawing(); ClearBackground(BLACK);
                     Slideshow_Draw(0.5f);
@@ -2186,10 +2210,10 @@ int main(int argc, char** argv)
                     DrawRectangle(bx, by, (int)(bw * std::clamp((float)(mb / std::max(0.001, totalMb)), 0.02f, 1.0f)), 14, SKYBLUE);
                     DrawText(TextFormat("%.1f of %.1f MB, %.1f MB/s", mb, totalMb, secs > 0.5 ? mb / secs : 0.0), bx, by + 24, 20, Fade(RAYWHITE, 0.7f));
                     if (LoadCancel_Frame(retrySeconds > 0.0 ? LoadCancelKind::Host : LoadCancelKind::Join)) cancelled = true;
-                    const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0;
+                    const double drawCmd = GetTime() - slowDrawStart; const double endT0 = GetTime(); EndDrawing(); const double endDrawing = GetTime() - endT0; FrameFence_EndFrame(); ++bakeFramesDrawn; bakeLongest = std::max(bakeLongest, GetTime() - slowT0);
                     const double total = GetTime() - slowT0; if (gNetRole == NetRole::Client && SlowLoop_IsSlow(total)) printf("%s\n", SlowLoop_Line("bake download", total, slowNet, 0.0, drawCmd, endDrawing, slowStats, SlowLoop_LoadAvg1()).c_str()); slowStats.Add(total);
                 }
-                if (gNetRole == NetRole::Client) printf("slow loop: bake download ended: %s\n", SlowLoop_Summary(slowStats).c_str());
+                if (gNetRole == NetRole::Client) printf("slow loop: bake download ended: %s; frames drawn %d, longest %.2f s\n", SlowLoop_Summary(slowStats).c_str(), bakeFramesDrawn, bakeLongest);
                 printf("join: erosion bake from the server: %s, %.1f MB in %.1f s\n",
                        gJoin.bake == NetClient::Bake::Done ? "done" : cancelled ? "cancelled" : "failed (baking it here)", gJoin.bakeGot / 1048576.0, GetTime() - f0);
                 if (cancelled || WindowShouldClose() || gJoin.state != NetClient::State::Joined) {

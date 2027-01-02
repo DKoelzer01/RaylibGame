@@ -20,6 +20,12 @@ void FramePacer_Wait();             // once a frame, after EndDrawing: until thi
 // wait is bounded (1 s; a timeout is warned about once and the frame goes on).
 void FrameFence_EndFrame();
 
+// (#2720) Nothing is shown: a headless-platform build has no window system (off-screen EGL / null GL),
+// or the run hides the window (gHeadless) or draws no picture (gNoRender). Waiting loops cap at 10 fps only then.
+inline bool WaitLoop_NothingShown(bool headlessPlatform, bool headless, bool noRender) {
+    return headlessPlatform || headless || noRender;
+}
+
 // The pure part: a ring of fence handles with injectable GL calls (unit-tested without a GL context).
 struct FrameFenceRing {
     using Handle = unsigned long long;                 // 0 = no fence

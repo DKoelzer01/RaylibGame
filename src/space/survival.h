@@ -218,7 +218,7 @@ inline std::function<bool(int tier)> gQuestTierGate;
 inline std::function<bool(int tier)> gQuestTierOnMilestones;
 void QuestBook_Update();
 void QuestBook_NotePlaced(const std::string& item);
-void QuestBook_NoteMade(const std::string& item, double n = 1.0); // (#1728) a machine of this book finished n of item
+void QuestBook_NoteMade(const std::string& item, double n = 1.0, bool fromFactory = false); // (#1728) a machine of this book finished n of item; (#2358) fromFactory: the host's team is credited by Host_Start's claim lookup instead of the mirror
 double QuestBook_MadeCap(const std::string& item);                 // (#1728) the most any "get" task or node asks of it (0: none)
 // Events counted for "do <event> <n>" tasks (eat, feed, penned, till, plant, harvest, waypoint, modules, explored).
 void QuestBook_Count(const std::string& event, double n = 1.0);

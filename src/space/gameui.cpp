@@ -2875,7 +2875,7 @@ void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
     // (#1728) a machine finishing a recipe counts for this game's own quest book, whether or not anyone takes the item (the local
     // player's world: single player, and a host's own player; a server's teams are credited by Host_Start's hook on top of this)
-    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count); };
+    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count, true); }; // (#2358) factory: Host_Start credits the claim's team, not the mirror
 }
 
 // (#604) Your teammates on the HUD: each one's name and health (offline ones greyed), on the left under the quests; only

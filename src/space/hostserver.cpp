@@ -540,6 +540,7 @@ namespace {
         return s;
     }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before); // (below)
+    MsgInvLayout InvLayoutOf(const Inventory& inv); // (below, #6929)
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
@@ -2767,6 +2768,7 @@ namespace {
             SendInventoryDeltas(conn, rm.inventory, before);
             for (const InvSlot& c : rm.inventory.grid()) // (#1446) and each item with its own record, one by one
                 if (!c.empty() && c.hasData()) SendMsg(conn, MsgInventoryDelta{ c.id, 1.0, c.data, {} });
+            SendMsg(conn, InvLayoutOf(rm.inventory)); // (#6929) and the whole layout, cell by cell
         }
         rm.record.uuid = s.uuid; rm.record.name = s.name;
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
@@ -3355,6 +3357,51 @@ namespace {
             const double d = inv.amount(item) - was;
             if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) { // (#6929) one cell per grid cell, in order
+        MsgInvLayout m;
+        for (const InvSlot& c : inv.grid()) m.cells.push_back({ c.id, c.centi, c.data });
+        return m;
+    }
+    bool ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) { // (#6929) only a re-arrangement of what the host already holds
+        if (m.cells.size() != (size_t)kNetInvCells) return false;
+        for (const auto& c : m.cells) if (!c.data.empty() && c.centi != 100) return false; // a data cell holds exactly one unit (100 centi)
+        using Key = std::pair<std::string, std::string>;
+        std::map<Key, int64_t> want, have, largest;
+        for (const auto& c : m.cells) if (!c.id.empty() && c.centi > 0) want[{ c.id, c.data }] += c.centi;
+        for (const InvSlot& c : inv.grid()) if (!c.empty()) {
+            have[{ c.id, c.data }] += c.centi;
+            int64_t& big = largest[{ c.id, c.data }]; // largest non-empty old cell of this key, in centi
+            if (c.centi > big) big = c.centi;
+        }
+        for (const auto& c : m.cells) { // a plain cell may not exceed the stack limit, nor outgrow the largest cell already held
+            if (!c.id.empty() && c.data.empty() && c.centi > 0) {
+                const auto it = largest.find({ c.id, c.data });
+                const int64_t held = it == largest.end() ? 0 : it->second;
+                if (c.centi > std::max((int64_t)StackLimit(c.id) * 100, held)) return false;
+            }
+        }
+        if (want != have) return false; // nothing is created or destroyed: the totals must already match
+        struct Agg { int64_t centi = 0; double heatSum = 0.0; int64_t freshLeft = -1; }; // per (id,data), over the old grid in order
+        std::map<Key, Agg> agg;
+        for (const InvSlot& s : inv.grid()) if (!s.empty()) {
+            Agg& a = agg[{ s.id, s.data }];
+            if (a.centi == 0) a.freshLeft = s.freshLeft; // first old cell of the key seeds the freshness fold
+            else a.freshLeft = MixFresh(a.centi, a.freshLeft, s.centi, s.freshLeft);
+            a.centi += s.centi;
+            a.heatSum += (double)s.heat * (double)s.centi;
+        }
+        for (size_t i = 0; i < m.cells.size(); ++i) {
+            InvSlot& dst = inv.grid()[i];
+            dst.id = m.cells[i].id; dst.centi = m.cells[i].centi; dst.data = m.cells[i].data;
+            dst.heat = 0.0f; dst.freshLeft = -1; // (no old match keeps these defaults)
+            const auto it = agg.find({ dst.id, dst.data });
+            if (it != agg.end() && it->second.centi > 0) {
+                dst.heat = (float)(it->second.heatSum / (double)it->second.centi); // amount-weighted mean heat
+                dst.freshLeft = it->second.freshLeft;
+            }
+        }
+        return true;
     }
     void RefuseEdit(uint32_t conn, uint32_t seq, NetEditRefusal why) {
         SendMsg(conn, MsgEditRefused{ seq, why });
@@ -4493,6 +4540,13 @@ namespace {
                 if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
+            case NetMsg::InvLayout: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
+                MsgInvLayout q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) ApplyInvLayout(rit->second.inventory, q); // (a failed layout is dropped silently)
+                return;
+            }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
                 MsgArmourOp q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -5587,6 +5641,70 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+// (#6929) A layout moving cells to new positions, with the same (id,data) totals, applies.
+TEST(HostServer, InvLayoutAcceptsPermutedCells) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    inv.grid()[1] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = {}; m.cells[1] = {};
+    m.cells[5] = { "stone", 300, "" };
+    m.cells[6] = { "sword", 100, "q=1" };
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].id, "");
+    EXPECT_EQ(inv.grid()[5].id, "stone");
+    EXPECT_EQ(inv.grid()[5].centi, 300);
+    EXPECT_EQ(inv.grid()[6].id, "sword");
+    EXPECT_EQ(inv.grid()[6].data, "q=1");
+}
+// (#6929) A layout claiming more than the host holds is rejected and changes nothing.
+TEST(HostServer, InvLayoutRejectsExcess) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 400;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 300);
+}
+// (#6929) A data cell must hold exactly one unit (100 centi).
+TEST(HostServer, InvLayoutRejectsDataCentis) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 200;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 100);
+}
+// (#6929) A plain cell may not outgrow the stack limit or the largest held cell, even when totals match.
+TEST(HostServer, InvLayoutRejectsOversizedPlainCell) {
+    UnitTest::EnsureItemDB();
+    std::string block;
+    for (const ItemDef& d : itemDB.items()) if (d.kind == ItemKind::Block && !IsWildcardItem(d.id)) { block = d.id; break; }
+    ASSERT_FALSE(block.empty());
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ block, 25600 };
+    inv.grid()[1] = InvSlot{ block, 25600 };
+    inv.grid()[2] = InvSlot{ block, 25600 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { block, 76800, "" }; // 768 units: over the 256-unit stack limit and over any held cell
+    m.cells[1] = {}; m.cells[2] = {};
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 25600);
+    EXPECT_EQ(inv.grid()[1].centi, 25600);
+    EXPECT_EQ(inv.grid()[2].centi, 25600);
+}
+// (#6929) Merging cells averages heat and freshness by amount.
+TEST(HostServer, InvLayoutAveragesHeatAndFreshnessByAmount) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 100, 1.0f, "", 1000 };
+    inv.grid()[1] = InvSlot{ "stone", 200, 0.0f, "", 0 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { "stone", 300, "" };
+    m.cells[1] = {};
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_NEAR(inv.grid()[0].heat, 1.0f / 3.0f, 0.001f);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 333);
+}
 TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
     const float before = LocalSession().survival.health;
     LocalSession().survival.health = 42.0f;

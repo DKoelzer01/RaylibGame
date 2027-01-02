@@ -201,10 +201,13 @@ struct NetClient {
     // Terrain edits (#329)
     class Inventory* inventory = nullptr;        // follows the server's copy (InventoryDelta); the game's: the local one
     std::vector<MsgInventoryDelta> pendingInventory; // (#803) deltas heard before `inventory` was attached, applied then
+    bool hasPendingLayout = false; // (#6929) a layout heard before `inventory` was attached, applied then
+    MsgInvLayout pendingLayout;
     // (#5637) Pickup rules: the host sends what it has saved at the join; after that a change of ours goes to it.
     std::unordered_map<std::string, int> pickupSent; // the set both sides have
     bool pickupSynced = false, pickupPending = false; // heard from the host; heard before `inventory` was attached
     double pickupSentAt = -1e9;
+    std::string layoutSent; double layoutSentAt = -1e9; // (#6929) the cell layout fingerprint last sent
     uint32_t editSeq = 0;                        // our requests so far
     int editsSeen = 0, editsOwn = 0, editsRefused = 0, inventoryDeltas = 0;
     int placesSeen = 0;                          // edits that placed ground (the soft brush)
