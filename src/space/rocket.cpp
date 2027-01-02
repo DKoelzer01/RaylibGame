@@ -29,6 +29,7 @@ static const PlayerInput* gRocketIn = &PlayerInput::None();
 #include "researchgate.h"
 #include "deltav.h"
 #include "manoeuvre.h"
+#include "rendezvous.h"
 #include "subtitles.h"
 
 #include <raymath.h>
@@ -1102,7 +1103,7 @@ bool Rocket_Exit(Scene& world) {
 void Rocket_SetThrottle(float t) { Flight().throttle = std::clamp(t, 0.0f, 1.0f); }
 void Rocket_SetAutopilot(RocketAutopilot mode, double target) { Flight().autopilot = mode; Flight().autoTarget = target; }
 
-// (#1279) Cycle the transfer target: non-vehicle, non-ring-rock bodies within 10x the dominant body's SOI,
+// (#1279) Cycle the transfer target: non-ring-rock bodies within 10x the dominant body's SOI (stations included, other vehicles excluded),
 // nearest first; wraps, and restarts at the nearest when the current target is not among them.
 void CyclePlannedTarget(FlightState& fs, Scene& world) {
     DVec3 p = fs.com;
@@ -1117,7 +1118,7 @@ void CyclePlannedTarget(FlightState& fs, Scene& world) {
     std::vector<Planetoid*> cands;
     for (auto& obj : world.objects) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
-        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if (!o || o == b || (o->vehicle && !Station_Is(*o)) || o->ringRock >= 0) continue;
         if ((o->worldPos - b->worldPos).length() <= soi * 10.0) cands.push_back(o);
     }
     if (cands.empty()) { plannedTarget = 0; return; }
@@ -1334,6 +1335,8 @@ RocketTelemetry Rocket_Telemetry(Scene& world) {
     return t;
 }
 
+static bool MapShowsBody(const Planetoid& o) { return !o.vehicle || Station_Is(o); } // stations are vehicle bodies but belong on the map
+
 // (#6734) pure: join parts with three spaces, breaking to a new line before a part that would exceed maxW.
 std::vector<std::string> OrbitInfoLines(const std::vector<std::string>& parts, float maxW, const std::function<float(const std::string&)>& measure) {
     std::vector<std::string> lines; std::string cur;
@@ -1426,7 +1429,7 @@ static void DrawOrbitMap(Scene& world) {
     // Other bodies that fit on the map (the moon), projected onto the orbit plane.
     for (auto& obj : world.objects) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
-        if (!o || o == b || o->vehicle || o->ringRock >= 0) continue;
+        if (!o || o == b || !MapShowsBody(*o) || o->ringRock >= 0) continue;
         const DVec3 d = o->worldPos - b->worldPos;
         const Vector2 sp = toScreen(dot(d, P), dot(d, Q));
         if (fabs(sp.x - cx) > panel * 1.2f || fabs(sp.y - cy) > panel * 1.2f) continue;
@@ -1508,7 +1511,7 @@ static void DrawOrbitMap(Scene& world) {
         auto* o = dynamic_cast<Planetoid*>(obj.get());
         if (o && o != b && o->id == plannedTarget) { target = o; break; }
     }
-    if (target) {
+    if (target && !Station_Is(*target)) {
         const DVec3 d = target->worldPos - b->worldPos;
         const double r2 = d.length();
         if (r2 > 1.0 && rl > 1.0) {
@@ -1527,6 +1530,8 @@ static void DrawOrbitMap(Scene& world) {
             }
             parts.push_back(TextFormat("TOF %.0f min -> %s", h.tof / 60.0, target->name.c_str()));
         }
+    } else if (target) { // a station target: no Hohmann arc, but name it
+        parts.push_back(TextFormat("-> %s", target->name.c_str()));
     }
     // (#6734) wrap at the screen's width instead of running past the right edge; grow upward from H-70, and when
     // wrapped, lift the block above the hotbar so no line crosses it.
@@ -1563,7 +1568,8 @@ static DVec3 StationNearestPart(FlightState& fs, Planetoid& st) {
 void Rocket_DrawHUD(Scene& world) {
     FlightState& fs = Flight();
     const int x = 20, w = 470;
-    int y = 290;
+    int y = 240;
+    const int hudTop = y; // flight-box top: the TARGET/STATION bases anchor here, not the advanced y
     if (fs.state == RocketState::None) {
         if (!aimPlot) return;
         Planetoid* body = Planetoid::find(aimBody);
@@ -1595,7 +1601,7 @@ void Rocket_DrawHUD(Scene& world) {
         const RocketStats st = Rocket_Stats(*vp, FlightBody(fs, world));
         if (st.isp > 0.0f) dvLeft = StageDeltaV(st.dryMass, t.fuel, st.isp);
     }
-    DrawRectangle(x - 8, y - 8, w, 190 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
+    DrawRectangle(x - 8, y - 8, w, 165 + (dvLeft > 0.0f ? 20 : 0), Fade(BLACK, 0.55f));
     DrawText(fs.state == RocketState::OnPad ? "ROCKET  on the ground" : "ROCKET  flying", x, y, 20, SKYBLUE); y += 26;
     DrawText(TextFormat("%s: altitude %.0f m (%.0f m above ground)", t.body.c_str(), t.altitude, t.groundAltitude), x, y, 16, RAYWHITE); y += 20;
     DrawText(TextFormat("vertical %+.1f m/s   surface %.1f m/s   orbital %.0f m/s", t.verticalSpeed, t.surfaceSpeed, t.orbitalSpeed), x, y, 16, RAYWHITE); y += 20;
@@ -1606,6 +1612,32 @@ void Rocket_DrawHUD(Scene& world) {
     if (dvLeft > 0.0f) { DrawText(TextFormat("delta-v left ~%.0f m/s", dvLeft), x, y, 16, RAYWHITE); y += 20; }
     DrawText("Shift / Ctrl throttle   X cut   W/S A/D Z/C steer   M map   , . warp", x, y, 14, Fade(RAYWHITE, 0.75f)); y += 18;
     if (fs.state == RocketState::OnPad) DrawText("E leave the cockpit", x, y, 14, Fade(RAYWHITE, 0.75f));
+    // (#1012) Rendezvous readout for the selected target (plannedTarget): range, relative speed and
+    // closest approach if neither accelerates. Drawn under the flight box, above the docking aid.
+    int rendH = 0;
+    if (fs.state == RocketState::Flying && plannedTarget != 0) {
+        if (Planetoid* tgt = Planetoid::find(plannedTarget); tgt && tgt->id != fs.vehicleId && Station_Is(*tgt)) {
+            Planetoid* parent = Dominant(world, tgt->worldPos);
+            if (parent && parent != tgt) {
+                const double R = parent->gravityRadius > 0.0f ? parent->gravityRadius : parent->radius * parent->scale;
+                const double mu = parent->surfaceGravity * R * R;
+                const Rendezvous r = ComputeRendezvousOrbit(mu, fs.com - parent->worldPos, DVec3(fs.vel) - DVec3(parent->linearVelocity), tgt->worldPos - parent->worldPos, DVec3(tgt->linearVelocity) - DVec3(parent->linearVelocity));
+                const int by = hudTop + 165 + (dvLeft > 0.0f ? 20.0 : 0.0); // under the flight box
+                if (!r.propagated) {
+                    DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
+                    DrawText(TextFormat("TARGET %s  range %.0f m", tgt->name.c_str(), r.range), x, by, 16, RAYWHITE);
+                    DrawText(TextFormat("relative %.1f m/s (closing %+.1f)", r.relativeSpeed, r.closingSpeed), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
+                    rendH = 50;
+                } else {
+                    DrawRectangle(x - 8, by - 4, w, 66, Fade(BLACK, 0.55f));
+                    DrawText(TextFormat("TARGET %s  range %.0f m", tgt->name.c_str(), r.range), x, by, 16, RAYWHITE);
+                    DrawText(TextFormat("relative %.1f m/s (closing %+.1f)", r.relativeSpeed, r.closingSpeed), x, by + 20, 16, Fade(RAYWHITE, 0.8f));
+                    DrawText(TextFormat("closest %.0f m in %.0f s", r.closestApproach, r.timeToClosest), x, by + 40, 16, Fade(RAYWHITE, 0.8f));
+                    rendH = 70;
+                }
+            }
+        }
+    }
     // (#1275) Docking aid: a station within 2 km: range to its nearest part, relative speed, closest approach if nothing
     // changes. Green when Rocket_Dock would join now.
     if (fs.state == RocketState::Flying) {
@@ -1616,7 +1648,7 @@ void Rocket_DrawHUD(Scene& world) {
             const double rel = std::sqrt(aid.closingSpeed * aid.closingSpeed + aid.lateralSpeed * aid.lateralSpeed);
             const bool noPort = Station_DockPort(*st, fs.com, kDockRange) == DockPortCheck::Refused;
             const bool ready = aid.range <= kDockRange && rel <= kDockSpeed && !noPort;
-            const int by = 290 + 190 + (dvLeft > 0.0f ? 20 : 0); // under the flight box
+            const int by = hudTop + 165 + (dvLeft > 0.0f ? 20.0 : 0.0) + rendH; // under the flight box (and any TARGET block)
             DrawRectangle(x - 8, by - 4, w, 46, Fade(BLACK, 0.55f));
             DrawText(TextFormat("STATION  range %.0f m   relative %.1f m/s (closing %+.1f)", aid.range, rel, aid.closingSpeed), x, by, 16, ready ? GREEN : RAYWHITE);
             DrawText(TextFormat("closest %.0f m in %.0f s   %s", aid.closestApproach, aid.timeToClosest,
@@ -1918,6 +1950,15 @@ bool Rocket_TestState(DVec3& c, Vector3& v, FrameRef* frame, FramePos* framePos)
     return true;
 }
 
+bool Rocket_TestSetTarget(uint64_t planetoidId) {
+    Planetoid* p = Planetoid::find(planetoidId);
+    if (!p || !Station_Is(*p)) return false;
+    plannedTarget = planetoidId;
+    return true;
+}
+
+uint64_t Rocket_TestTarget() { return plannedTarget; }
+
 bool Rocket_TestSetState(const DVec3& c, const Vector3& v) {
     FlightState& fs = Flight();
     if (fs.state != RocketState::Flying) return false;
@@ -2054,6 +2095,27 @@ TEST(RocketFlights, KeyChangeKeepsTheRecordAndItsReference) {
     EXPECT_EQ(Flight().landings, 3);
     EXPECT_EQ(flights.size(), 1u);
     Rocket_Reset();
+}
+
+TEST(MapShowsBody, VehiclesHiddenStationsShown) {
+    Planetoid body("maptest", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    EXPECT_TRUE(MapShowsBody(body));
+    body.vehicle = true;
+    EXPECT_FALSE(MapShowsBody(body)); // a plain vehicle is not a station
+
+    Scene& world = UnitTest::FieldOnlyScene(); world.objects.clear();
+    auto parentOwned = std::make_unique<Planetoid>("mapparent", DVec3(0, 0, 0), Vector3{ 0, 0, 0 }, 1.0f, 7u, 1000.0f);
+    Planetoid* parent = parentOwned.get();
+    world.objects.push_back(std::move(parentOwned));
+    const double R = parent->gravityRadius > 0 ? parent->gravityRadius : parent->radius * parent->scale;
+    const double mu = parent->surfaceGravity * R * R;
+    Planetoid* st = Station_Create(world, *parent, DVec3(10000, 0, 0), Vector3{ 0.0f, (float)std::sqrt(mu / 10000.0), 0.0f }, Quaternion{ 0, 0, 0, 1 }, 6.0f);
+    ASSERT_NE(st, nullptr);
+    ASSERT_TRUE(st->vehicle);
+    ASSERT_TRUE(Station_Is(*st));
+    EXPECT_TRUE(MapShowsBody(*st)); // a station is a vehicle body but belongs on the map
+    Station_Reset();
+    world.objects.clear();
 }
 
 TEST(RocketReset, ClearsPlannerAndAim) { // (#5516)

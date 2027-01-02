@@ -50,37 +50,10 @@ namespace {
     double Dot(const DVec3& a, const DVec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
     DVec3 Scale(const DVec3& a, double s) { return DVec3(a.x * s, a.y * s, a.z * s); }
 
-    // Elements from a state (r, v relative to the parent); false if not a bound orbit.
-    bool Elements(Station& s, const DVec3& r, const DVec3& v, double now) {
-        const double rl = r.length(), v2 = Dot(v, v);
-        const double energy = 0.5 * v2 - s.mu / rl;
-        if (energy >= 0.0 || rl < 1.0) return false;
-        const DVec3 h = Cross(r, v);
-        const double hl = h.length();
-        if (hl < 1e-9) return false;
-        const DVec3 ev = Scale(Cross(v, h), 1.0 / s.mu) - Scale(r, 1.0 / rl);
-        s.e = std::min(ev.length(), 0.99);
-        s.a = -s.mu / (2.0 * energy);
-        s.P = s.e > 1e-7 ? Scale(ev, 1.0 / ev.length()) : Scale(r, 1.0 / rl);
-        s.Q = Cross(Scale(h, 1.0 / hl), s.P);
-        const double nu = atan2(Dot(r, s.Q), Dot(r, s.P));
-        const double E = 2.0 * atan(sqrt((1.0 - s.e) / (1.0 + s.e)) * tan(nu / 2.0));
-        s.M0 = E - s.e * sin(E);
-        s.n = sqrt(s.mu / (s.a * s.a * s.a));
-        s.t0 = now;
-        return true;
-    }
-
-    void State(const Station& s, double t, DVec3& r, DVec3& v) {
-        const double M = s.M0 + s.n * (t - s.t0);
-        double E = M;
-        for (int k = 0; k < 10; ++k) E -= (E - s.e * sin(E) - M) / (1.0 - s.e * cos(E));
-        const double b = s.a * sqrt(1.0 - s.e * s.e);
-        const double x = s.a * (cos(E) - s.e), y = b * sin(E);
-        const double f = s.n * s.a / (1.0 - s.e * cos(E));
-        r = Scale(s.P, x) + Scale(s.Q, y);
-        v = Scale(s.P, -f * sin(E)) + Scale(s.Q, f * sqrt(1.0 - s.e * s.e) * cos(E));
-    }
+    // Kepler_Elements / Kepler_State are declared globally in station.h (usable by tests); their
+    // bodies live below, after the anonymous namespace, using the helpers above.
+    bool Elements(Station& s, const DVec3& r, const DVec3& v, double now);
+    void State(const Station& s, double t, DVec3& r, DVec3& v);
 
     Planetoid* Body(uint64_t id) { return Planetoid::find(id); }
     Planetoid* ParentOf(Scene& world, Station& s) {
@@ -374,6 +347,65 @@ bool Station_LoadLine(const char* tok, FILE* f) {
     return true;
 }
 
+// Reusable two-body propagator (#1012): same maths and clamps as the original Elements/State.
+bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, KeplerOrbit& out) {
+    const double rl = r.length(), v2 = Dot(v, v);
+    const double energy = 0.5 * v2 - mu / rl;
+    if (energy >= 0.0 || rl < 1.0) return false;
+    const DVec3 h = Cross(r, v);
+    const double hl = h.length();
+    if (hl < 1e-9) return false;
+    const DVec3 ev = Scale(Cross(v, h), 1.0 / mu) - Scale(r, 1.0 / rl);
+    out.e = std::min(ev.length(), 1.0 - 1e-9); // near-radial bound orbits can round e to 1.0 or above (NaN from sqrt(1-e*e))
+    out.a = -mu / (2.0 * energy);
+    out.P = out.e > 1e-7 ? Scale(ev, 1.0 / ev.length()) : Scale(r, 1.0 / rl);
+    out.Q = Cross(Scale(h, 1.0 / hl), out.P);
+    const double nu = atan2(Dot(r, out.Q), Dot(r, out.P));
+    const double E = 2.0 * atan(sqrt((1.0 - out.e) / (1.0 + out.e)) * tan(nu / 2.0));
+    out.M0 = E - out.e * sin(E);
+    out.n = sqrt(mu / (out.a * out.a * out.a));
+    out.t0 = now;
+    out.mu = mu;
+    return true;
+}
+
+void Kepler_State(const KeplerOrbit& o, double t, DVec3& r, DVec3& v) {
+    const double M = std::remainder(o.M0 + o.n * (t - o.t0), 2.0 * M_PI);
+    double E = o.e > 0.8 ? std::copysign(M_PI, M) : M; // from M, Newton diverges at high e (derivative near 0); signed pi converges there
+    for (int k = 0; k < 50; ++k) {
+        const double step = (E - o.e * sin(E) - M) / (1.0 - o.e * cos(E));
+        E -= step;
+        if (fabs(step) < 1e-12) break;
+    }
+    const double b = o.a * sqrt(1.0 - o.e * o.e);
+    const double x = o.a * (cos(E) - o.e), y = b * sin(E);
+    const double f = o.n * o.a / (1.0 - o.e * cos(E));
+    r = Scale(o.P, x) + Scale(o.Q, y);
+    v = Scale(o.P, -f * sin(E)) + Scale(o.Q, f * sqrt(1.0 - o.e * o.e) * cos(E));
+}
+
+namespace {
+    // Elements from a state (r, v relative to the parent); false if not a bound orbit.
+    bool Elements(Station& s, const DVec3& r, const DVec3& v, double now) {
+        KeplerOrbit tmp;
+        if (!Kepler_Elements(s.mu, r, v, now, tmp)) return false;
+        s.a = tmp.a; s.e = tmp.e; s.n = tmp.n; s.M0 = tmp.M0; s.t0 = tmp.t0; s.P = tmp.P; s.Q = tmp.Q;
+        if (s.e > 0.99) { // stations keep the old 0.99 clamp; recompute M0 at the clamped e
+            s.e = 0.99;
+            const double nu = atan2(Dot(r, s.Q), Dot(r, s.P));
+            const double E = 2.0 * atan(sqrt((1.0 - 0.99) / (1.0 + 0.99)) * tan(nu / 2.0));
+            s.M0 = E - 0.99 * sin(E);
+        }
+        return true;
+    }
+
+    void State(const Station& s, double t, DVec3& r, DVec3& v) {
+        KeplerOrbit o;
+        o.mu = s.mu; o.a = s.a; o.e = s.e; o.n = s.n; o.M0 = s.M0; o.t0 = s.t0; o.P = s.P; o.Q = s.Q;
+        Kepler_State(o, t, r, v);
+    }
+} // namespace
+
 void Station_Init(Scene* world) { gScene = world; }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -662,5 +694,68 @@ TEST(DockAid, Tolerance) {
     EXPECT_FALSE(DockWithinTolerance(aid2, 100.0, 0.5, 0.1, 5.0));
     DockAid aid3 = ComputeDockAid(DVec3(100.0, 100.0, 0.0), DVec3(0.0, 0.0, 0.0), DVec3(0.0, 0.0, 1.0), DVec3(0.0, 1.0, 0.0));
     EXPECT_FALSE(DockWithinTolerance(aid3, 100.0, 0.5, 0.1, 5.0));
+}
+
+TEST(Kepler, CircularReturnsAfterPeriod) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(0, 10, 0), 0.0, o));
+    EXPECT_DOUBLE_EQ(o.a, 10000.0);
+    EXPECT_LT(o.e, 1e-9);
+    DVec3 r, v;
+    Kepler_State(o, 2.0 * M_PI * 1000.0, r, v);
+    EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
+    EXPECT_LT((v - DVec3(0, 10, 0)).length(), 1e-6);
+}
+
+TEST(Kepler, EllipticalPeriapsisAndApoapsis) {
+    // r=10000 at half circular speed is apoapsis: a = 10000/(1+e) with e = 1 - v^2*r/mu = 0.75,
+    // so a = 5714.285714..., periapsis a(1-e) = 1428.571428... on the opposite side after half a period.
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(0, 5, 0), 0.0, o));
+    EXPECT_NEAR(o.e, 0.75, 1e-9);
+    EXPECT_NEAR(o.a, 5714.285714285714, 1e-6);
+    DVec3 r, v;
+    Kepler_State(o, M_PI * sqrt(o.a * o.a * o.a / 1e6), r, v);
+    EXPECT_LT((r - DVec3(-1428.5714285714287, 0, 0)).length(), 1e-3);
+}
+
+TEST(Kepler, HighEccentricityStartReproduced) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(13.4, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.998);
+    EXPECT_LT(o.e, 1.0);
+    EXPECT_NEAR(o.a, 51440.5, 1.0);
+    DVec3 r, v;
+    Kepler_State(o, 0.0, r, v);
+    EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
+    EXPECT_LT((v - DVec3(13.4, 1, 0)).length(), 1e-4);
+}
+
+TEST(Kepler, HighEccentricityDescendingStartReproduced) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(-10, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.99);
+    EXPECT_LT(o.e, 1.0);
+    DVec3 r, v;
+    Kepler_State(o, 0.0, r, v);
+    EXPECT_LT((r - DVec3(10000, 0, 0)).length(), 1e-3);
+    EXPECT_LT((v - DVec3(-10, 1, 0)).length(), 1e-4);
+}
+
+TEST(Kepler, HighEccentricityLargeTimePeriapsis) {
+    KeplerOrbit o;
+    ASSERT_TRUE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(-10, 1, 0), 0.0, o));
+    EXPECT_GT(o.e, 0.8);
+    // -M0/n reaches periapsis (M=0, E=0); adding 10 whole periods must give the same state.
+    const double t = -o.M0 / o.n + 10.0 * (2.0 * M_PI / o.n);
+    DVec3 r, v;
+    Kepler_State(o, t, r, v);
+    EXPECT_LT((r - o.P * (o.a * (1.0 - o.e))).length(), 1e-3);
+    EXPECT_LT((v - o.Q * (o.n * o.a / (1.0 - o.e) * std::sqrt(1.0 - o.e * o.e))).length(), 1e-4);
+}
+
+TEST(Kepler, EscapeIsNotBound) {
+    KeplerOrbit o;
+    EXPECT_FALSE(Kepler_Elements(1e6, DVec3(10000, 0, 0), DVec3(0, 15, 0), 0.0, o));
 }
 #endif

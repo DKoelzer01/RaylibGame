@@ -22,6 +22,12 @@ Planetoid* Station_Create(Scene& world, Planetoid& parent, DVec3 pos, Vector3 ve
 void Station_Init(Scene* world);                // once at start (loads need the scene)
 void Station_Update(Scene& world);             // before the player and the rocket each frame
 bool Station_Is(const Planetoid& body);
+
+struct KeplerOrbit { double mu = 1.0, a = 1.0, e = 0.0, n = 0.0, M0 = 0.0, t0 = 0.0; DVec3 P, Q; };
+// Bound-orbit elements from parent-relative state (r, v) at time now; false when unbound or degenerate (energy >= 0, |r| < 1, |h| < 1e-9). e is clamped to at most 1 - 1e-9; the station wrapper clamps it to 0.99.
+bool Kepler_Elements(double mu, const DVec3& r, const DVec3& v, double now, KeplerOrbit& out);
+// Parent-relative state at absolute time t, by Kepler's equation: mean anomaly wrapped to [-pi, pi], Newton start signed pi for e > 0.8, up to 50 iterations.
+void Kepler_State(const KeplerOrbit& o, double t, DVec3& r, DVec3& v);
 int Station_Count();
 // (#1275) True when a world position is inside a sealed room of the station `body` with air to breathe (>= 0.5 atm). A room
 // opened to space (a missing or destroyed wall) is not a room, so it has none.

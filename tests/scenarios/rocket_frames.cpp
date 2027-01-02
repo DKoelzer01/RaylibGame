@@ -564,6 +564,54 @@ static void StationHold(ScenarioDef& s) {
     });
 }
 
+// rocket/rdv-capture (#1012): picture evidence for the rendezvous display. Like StationHold, a station 20 m off the
+// coasting rocket on its 45 km circular orbit, but targeted via Rocket_TestSetTarget; after 2 s the HUD (TARGET
+// readout) and the orbit map (highlighted station) are shot. Counted checks before each shot: target set, station
+// name non-empty (the readout's first line) and separation > 0 (the range line).
+static void RdvCapture(ScenarioDef& s) {
+    Common(s);
+    s.step("target a station and capture HUD and map", 60.0, [](ScenarioCtx& c) {
+        Planetoid& t = *S.terra;
+        const double R = t.radius * t.scale, r = R + 45000.0, mu = Mu(t);
+        static Planetoid* st = nullptr;
+        static bool hudDone = false, mapDone = false;
+        if (!S.placed) {
+            hudDone = mapDone = false;
+            const DVec3 u(0.0, 1.0, 0.0), e(1.0, 0.0, 0.0);
+            const DVec3 pos = t.worldPos + u * r;
+            const DVec3 v = DVec3(t.linearVelocity) + e * sqrt(mu / r);
+            if (!Rocket_TestSetState(pos, v.toFloat())) { c.fail("not flying"); return true; }
+            st = Station_Create(c.world, t, pos + DVec3(0.0, 0.0, 20.0), v.toFloat(), { 0, 0, 0, 1 }, 4.0f);
+            if (!st) { c.fail("no station"); return true; }
+            if (!Rocket_TestSetTarget(st->id)) { c.fail("target hook refused the station"); return true; }
+            S.placed = true; S.t0 = c.T;
+            return false;
+        }
+        DVec3 com; Vector3 vel;
+        if (!Rocket_TestState(com, vel)) { c.fail("the rocket stopped flying"); return true; }
+        const double sep = (com - st->worldPos).length();
+        c.waitingFor(TextFormat("rdv capture (%.2f m from the targeted station)", sep));
+        if (!hudDone && c.T - S.t0 >= 2.0) {
+            c.check("target set before the HUD shot", Rocket_TestTarget() == st->id);
+            c.check("readout name non-empty before the HUD shot", !st->name.empty());
+            c.gt("range non-zero before the HUD shot (m)", sep, 0.0);
+            c.shot("rdv_hud");
+            hudDone = true;
+            return false;
+        }
+        if (hudDone && !mapDone) {
+            Rocket_SetMapView(true);
+            c.check("target set before the map shot", Rocket_TestTarget() == st->id);
+            c.check("readout name non-empty before the map shot", !st->name.empty());
+            c.gt("range non-zero before the map shot (m)", sep, 0.0);
+            c.shot("rdv_map");
+            Rocket_SetMapView(false);
+            mapDone = true;
+        }
+        return mapDone;
+    });
+}
+
 // rocket/frame-save (Plan 11 F7a, #2074), frames on: coasting in a circular orbit 45 km over Terra, the world is saved and
 // loaded mid-flight. The rocket's frame state (its frame, double position and velocity) must come back to 1e-6 m and
 // 1e-6 m/s (the save's rocket_frame line), and the orbit must go on as before: after 10 s more its radius is within 5 m
@@ -700,4 +748,5 @@ SCENARIO("rocket/soi-trip") { SoiTrip(s); }
 SCENARIO("rocket/soi-trip-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; SoiTrip(s); s.tags = { "pose", "local" }; }
 SCENARIO("rocket/dock-warp") { D = DState{}; DockWarp(s); }
 SCENARIO("rocket/station-hold") { StationHold(s); }
+SCENARIO("rocket/rdv-capture") { RdvCapture(s); }
 SCENARIO("rocket/station-hold-pose") { s.env = { { "RAYLIBGAME_FRAMES", "1" } }; StationHold(s); s.tags = { "pose", "local" }; }
