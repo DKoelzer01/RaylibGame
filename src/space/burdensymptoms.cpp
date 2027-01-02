@@ -175,7 +175,7 @@ void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Plan
     switch (Shade_Update(state, burden, ShadeDay(world), dist, dt, BurdenQuiet{})) {
         case ShadeAct::Warn: break; // a remote shade makes no caption or sound
         case ShadeAct::Summon:
-            id = body ? Animals_SpawnHauntAt(world, body, worldPos, "shade", kShadeDist) : 0;
+            id = body ? Animals_SpawnHauntAt(world, body, worldPos, "shade", kShadeDist, session) : 0;
             if (!id) { Shade_Gone(state); id = 0; } // no ground round the player: today's is spent
             break;
         case ShadeAct::Dismiss:
