@@ -46,6 +46,7 @@ Limit LimitOf(NetMsg k) {
         case NetMsg::TomeUnlock: return { 1, 3 };    // (#2592: a click on a tome page)
         case NetMsg::ResearchSpend: return { 2, 6 }; // (#5327: a click; the host's reach/page checks are behind it)
         case NetMsg::FocusEdit: return { 2, 6 };     // (#2595: an inscription click)
+        case NetMsg::SpellLibraryEdit: return { 2, 6 }; // (#2920: a keep or remove click)
         case NetMsg::Fire: return { 4, 8 };          // (#1222: a throw or shot every 0.6 s; the server's cooldown is checked behind this)
         case NetMsg::CastRequest: return { 6, 12 };  // (#2597: a cast press; the client's gate sends far fewer, the deck's Busy is checked behind this)
         case NetMsg::BarterRequest: return { 2, 6 }; // (#3781) a barter click
@@ -217,6 +218,8 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
     EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
     EXPECT_EQ((int)NetMsg::InvLayout, 108);                                                    // (#6929)
+    EXPECT_EQ((int)NetMsg::SpellLibraryEdit, 110);                                             // (#2920)
+    EXPECT_EQ((int)NetMsg::SpellLibrary, 111);                                                 // (#2920)
 }
 
 TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)

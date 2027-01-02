@@ -2,6 +2,7 @@
 #include "envflag.h"
 #include "gpumem.h"
 #include <rlgl.h>
+#include <raymath.h>
 
 extern "C" {
     typedef void (*PfnSkyGetIntegerv)(unsigned int, int*);
@@ -39,7 +40,7 @@ bool SkyHalf_On() {
     return on;
 }
 
-bool SkyHalf_Draw(Model& dome, const Shader& upsample, Vector3 sunDir) {
+bool SkyHalf_Draw(Model& dome, const Shader& upsample, Vector3 sunDir, Vector3 camPos, Vector3 planetCentre, float planetRadius) {
     if (!upsample.id || !glad_glGetIntegerv) return false;
     int prevFbo = 0, vp[4] = { 0, 0, 0, 0 };
     glad_glGetIntegerv(0x8CA6, &prevFbo); // GL_DRAW_FRAMEBUFFER_BINDING
@@ -68,6 +69,22 @@ bool SkyHalf_Draw(Model& dome, const Shader& upsample, Vector3 sunDir) {
     dome.materials[0].shader = upsample;
     const float rect[4] = { (float)vp[0], (float)vp[1], 1.0f / (float)vp[2], 1.0f / (float)vp[3] };
     SetShaderValue(upsample, GetShaderLocation(upsample, "viewRect"), rect, SHADER_UNIFORM_VEC4);
+    const float halfSize[2] = { (float)gW, (float)gH };
+    SetShaderValue(upsample, GetShaderLocation(upsample, "halfSize"), halfSize, SHADER_UNIFORM_VEC2);
+    {   // (#4884) the silhouette gate for the upsample's brighter-neighbour rule: x = 0 disables it
+        // (camera inside the planet, or no atmosphere), so the rule only fires next to the rim.
+        const Vector3 toCentre = Vector3Subtract(planetCentre, camPos);
+        const float dist = Vector3Length(toCentre);
+        Vector3 rimDir = { 0, 0, 0 };
+        float rimPR[2] = { 0, 0 };
+        if (planetRadius > 0.0f && dist > planetRadius) {
+            rimDir = Vector3Scale(toCentre, 1.0f / dist);
+            rimPR[0] = planetRadius;
+            rimPR[1] = dist;
+        }
+        SetShaderValue(upsample, GetShaderLocation(upsample, "rimDir"), &rimDir, SHADER_UNIFORM_VEC3);
+        SetShaderValue(upsample, GetShaderLocation(upsample, "rimPR"), rimPR, SHADER_UNIFORM_VEC2);
+    }
     SetShaderValue(upsample, GetShaderLocation(upsample, "sunDir"), &sunDir, SHADER_UNIFORM_VEC3);
     rlSetBlendMode(RL_BLEND_ALPHA_PREMULTIPLY);
     DrawModel(dome, Vector3{ 0, 0, 0 }, 1.0f, WHITE);

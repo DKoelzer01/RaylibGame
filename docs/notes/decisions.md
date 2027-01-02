@@ -2857,6 +2857,7 @@ The user saw the pictures and clips and answered seven questions.
   0.82 m off after a walk; and the lake rule below is in.
 - The review of #6897 found that the first settle has no sink at the sea, so water piles up there (#6916). That cure goes onto the same branch, with a
   test that runs with settling on, and the whole PR gets a fresh review before it is merged. Times and the 0.82 m are read again after it.
+- The conditions on the first window above are replaced by "New water: what has to be in before it is the default" below.
 - Lakes: every lake column is held at its level the way the sea is, with the same exceptions (enclosed water is not refilled). A lake that is cut open
   keeps flowing. Order: the sink in the settle, then the cause of a lake level that is 0.335 m too high if it is still there, then the hold, then rivers
   feed lakes. Needed before the S0 default; rivers that end on the polar ice shelf are not.
@@ -2871,6 +2872,8 @@ The user saw the pictures and clips and answered seven questions.
 - Overhangs over dry ground (#6802) wait for upright walls in the bake (#6875): seepage and old river banks did not give roofs that hold.
 
 ## Rock detail: build time and materials (Planner, revertible, 2027-01-01, #2516)
+
+- **PARKED later the same day, see "Rock detail is parked" below.** The rest of this section is history.
 
 - The line of 25 % more build time was missed for one dug-out room (26 to 32 %). Accepted after the result, without tuning; it stays missed on record.
 - Ledges were painted as gravel and grass and looked like cracks. One bounded fix: the material follows the slope of the surface without the detail.
@@ -2933,3 +2936,77 @@ The user saw the pictures and clips and answered seven questions.
   fixed enough for now". Overhangs stay off until the flecks are settled in the game and the build time is measured.
 - **Chained `after` triggers (#3695; Planner, from the same ruling, revertible):** the payload delays along one chain add
   up in the wind-up; across parallel branches the largest counts.
+
+## New water: what has to be in before it is the default (Planner, revertible, 2027-01-02, #6865, #6913, #6970)
+
+- **Windows that move (#6865):** the last window goes on being drawn and answering questions until the next one is ready. Aiming ahead is not built now.
+  The rule "stop settling when nothing moves" is out (it broke two tests), and so are the time limits for a first window (1.25 times a crossing, 10.7 s
+  walking, 5.3 s running): the times were noise, so work is compared by count and CPU seconds.
+- **Water outside every window (#6865):** today the generated water is drawn there, so a dam the player built looks empty from afar and right after a
+  load. Cure: the stored water is drawn as a still surface. The old water is left out by a mask with one texel per 16 m tile; the surface is rebuilt
+  when the level moves by 5 cm (a guess); at most 0.2 ms more per frame (a guess). Answers from the store are a second PR. The loading screen does not
+  wait for the water.
+- **Jumps (#6913):** the remaining difference after a walk is accepted. The jump when a window comes in is capped per second (guess: 0.35 m over at
+  least 1 s within 200 m). Jumps on a first visit are their own issue, needed before the default only if they are on screen nearer than 200 m (a guess).
+- **Order:** jump, keep the last window, still surface, answers from the store.
+- **One ground (#6970):** the new water reads the ground the mesh is made from, never the raw density, which was about 2 m off at one place. Any reader
+  in the game on the raw density is cured before the default.
+- **Lakes (#6865)** are held at the generated level, also where a river's pool spills over a crest just above the lake.
+- **Deep water solver (#6504):** the first step, three trial scenes on the prototype, is the gate for the rest. The CPU check after step 2 compares
+  today, prototype and port.
+
+## Rivers: lakes, line faults and the path (Planner, revertible, 2027-01-02, #6809, #2516)
+
+- A lake that the 10 m ground does not hold at 0.5 m or deeper is no lake: no water, and the river does not start again there. Held lakes take the sill
+  of the 10 m ground.
+- 23 of 30 deep cuts were faults of the river's line, not of the ground, so step 2 was held. Smoothing, random bends and drawn loops move the line out of
+  the valley and make about nine tenths of the cut.
+- A trial path along the lowest ground met its lines on paper and in scratch runs. It is the candidate, NOT decided: the user chooses between "follow the
+  valley" and "erosion routes the river", and no PR is opened before that.
+- Filled ponds and carried wetness missed their count together and stay off. They are measured once more after step 2; then one is kept or both go.
+- Caves (#2516): a passage whose roof would stand above the final ground, or under less than 1 m of it (a guess), becomes an open mouth. Built after the
+  river cures.
+
+## Rock detail is parked (Planner, told to the user, 2027-01-01, #2516)
+
+- The switch stays off. The material fix worked, but the relief reads as a ruled grid from 50 m and as folds from 8 m, and building the ground takes
+  31 % longer (line: 25 %). The older lines for rock detail no longer count.
+
+## Overhangs: what is left (Planner, revertible, 2027-01-01, #6910)
+
+- Samples that hang on nothing within 3 cells go back to air; all others stay as they are, and one extra sample is accepted. The jump in the gorge is the
+  dipping border of the river's course and is accepted. Left before overhangs go on: the flecks in the game, and the build time on a quiet machine.
+
+## Ground after a load and after edits: next steps (Planner, revertible, 2027-01-02, #5668, #6170)
+
+- **Load (#5668):** the near rule saves nothing at -O3 (33 s with and without it), so it stays off and there is no clip yet. Ground and trees are ready at
+  about 16 s; the screen then waits for 2 to 33 pieces that may be anywhere on the planet. One logging run finds out why. If 90 % or more lie under the
+  horizon, only visible gaps count. Simply ignoring everything beyond 2000 m is not approved.
+- **Edits (#6170):** the missing piece is in the batch but arrives late. Its arrival is made faster first, behind a switch: all pieces within 215 ms in
+  three runs, and no extra frame over 33 ms. Waiting for the whole batch is switched on together with it.
+
+## Sky at half resolution (Planner, revertible, 2027-01-02, #4884, PR #6918)
+
+- In staging, switched off. Meant for the Minimum and Low presets only (3.10 to 1.06 ms on the UHD). First a check with a turning camera; then the user
+  decides from pictures.
+
+## Saved spell inside a spell (Planner, told to the user, 2027-01-02, #3698)
+
+- Putting a saved spell into another one COPIES its steps. A later change to the saved spell does not reach the copy.
+
+## Contents, hatches, repairs (Planner, revertible, 2027-01-01, #6951, #3815, #3064, #3907)
+
+- **Contents are never destroyed (#6951, #3815):** removing a chest, machine or drive drops what does not fit, or refuses. Drive contents are saved.
+- **Hatches get a direction (#3064; told to the user):** "in" only takes and "out" only gives. A belt on the wrong side shows a readable status. Taking and
+  putting by hand is not affected.
+- **Part damage in multiplayer (#3907):** the host decides and sends it for all parts, also to players who join late. Rockets follow after #6739.
+
+## Generated buildings: the span rule in full (Planner, revertible, 2027-01-01, #3728)
+
+- A piece gets the smaller of its own material's span and what is left of its neighbour's, less one. Trim counts as fixed to its wall. Roof parts span
+  like wood, 10 (a guess). Lintels are drawn over openings. The check covers generated buildings and wear only.
+
+## Trader small talk: the last training (Planner, revertible, 2027-01-01, #3087)
+
+- Nothing ships: 36 to 40 % bad own replies (line: 10 %), and 40 of 120 replies fit (the older model: 49). The next step is the user's choice: written
+  lines, dropping small talk, or more training.

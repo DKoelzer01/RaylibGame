@@ -55,7 +55,7 @@ DEFAULT | tag:world
 ^src/space/(farming|fishing|crops|foods|trapping|toolwear)\.(h|cpp)$ | tag:craft,tag:world
 ^src/space/(magic[a-z_]*|mana[a-z_]*|potions|tome[a-z_]*|aspects|burden)\.(h|cpp)$ | tag:craft,tag:skills
 # The spell editor and its HUD line (#2598).
-^src/space/(spelleditor|spelltab|spellstyle|spellicons)\.(h|cpp)$ | ui/spell-editor
+^src/space/(spelleditor|spelltab|spellstyle|spellicons)\.(h|cpp)$ | ui/spell-editor,ui/spell-library
 ^src/space/storage\.(h|cpp)$ | tag:factory,tag:craft
 # Suits, stations and ships.
 ^src/space/(suit[a-z_]*|ship_parts|station|telescope)\.(h|cpp)$ | tag:frames,tag:craft
@@ -65,3 +65,5 @@ DEFAULT | tag:world
 ^resources/data/(ores\.txt|worlds/luna\.txt)$ | space/luna-ores,tag:world
 # (#1279) the rock tug
 ^(src/space/(rocktug|beltcapture)\.(h|cpp)|tests/scenarios/net_rock_tug\.cpp)$ | net/rock-tug
+# The spell library and team spellbook (#2920).
+^src/space/spelllibrary\.(h|cpp)$ | magic/spellbook-team

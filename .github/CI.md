@@ -203,7 +203,7 @@ than on the PC because the runner is slower, and are L until they have sim-time 
 - `tools/regression.sh planet --only headless`: the runner's half (the `regression` job of `selfhosted.yml`, after the
   checks; 71 tests, historical timings: ~85 min on the PC, ~2.5 h on the runner, which ran at about half the PC's frame rate). The job
   runs it with the multiplayer set as 8 jobs (`--shard 1/8` .. `8/8`, spread by `tools/regression_costs.txt`; step
-  cap 100 min, job cap 120 min), four at a time in the weekly run and one at a time on a dispatch; never on pushes.
+  cap 130 min, job cap 150 min), four at a time in the weekly run and one at a time on a dispatch; never on pushes.
   Each shard runs multiplayer first. A shard that its time limit cuts is red and its summary names the tests that did
   not run to the end.
 - `tools/regression.sh planet --only local`: the local half (30 tests; historical: ~30 min instead of ~2 h on the PC, which is retired).

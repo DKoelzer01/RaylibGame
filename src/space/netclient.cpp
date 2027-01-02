@@ -19,6 +19,7 @@
 #include "damagenumbers.h"
 #include "menus.h" // (#3391 test) settings.damageNumbers
 #include "teamquests.h"
+#include "spelllibrary.h"
 #include "teamstore.h"
 #include "tome.h"
 #include "treeplants.h" // (#4325)
@@ -1085,6 +1086,14 @@ namespace {
                 if (gNetRole == NetRole::Client) FocusBooks_Mirror(f.book, f.slot, f.program);
                 return;
             }
+            case NetMsg::SpellLibrary: { // (#2920) our personal library as the server keeps it (a host in this process has the real one)
+                MsgSpellLibrary l;
+                if (c.state != NetClient::State::Joined || !NetRead(r, l)) return;
+                ++c.spellLibraryMsgs;
+                c.spellLibraryText = l.text;
+                if (gNetRole == NetRole::Client) SpellLibrary_SetText(SpellLibrary_Personal(PlayerId_Local()), l.text);
+                return;
+            }
             case NetMsg::Graves: { // (#804) the server's graves: drawn here; ours (and our team's) marked on the compass
                 MsgGraves g;
                 if (c.state != NetClient::State::Joined || !NetRead(r, g)) return;
@@ -1698,6 +1707,12 @@ bool NetClient_SendMapPin(NetClient& c, bool add, const std::string& body, Vecto
     if (c.state != NetClient::State::Joined || !c.conn) return false;
     SendMsg(c, NetClient_MakeMapPin(add, body, dir, name));
     ++c.mapPinsSent;
+    return true;
+}
+
+bool NetClient_SendSpellLibraryEdit(NetClient& c, int scope, int op, const std::string& name, const std::string& program) {
+    if (c.state != NetClient::State::Joined || !c.conn || scope < 0 || scope > 1 || op < 0 || op > 1 || name.empty()) return false;
+    SendMsg(c, MsgSpellLibraryEdit{ (uint8_t)scope, (uint8_t)op, name, program });
     return true;
 }
 

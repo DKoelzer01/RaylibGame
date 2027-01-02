@@ -69,6 +69,7 @@
 #include "flares.h"
 #include "research.h"
 #include "teamquests.h"
+#include "spelllibrary.h"
 #include "teamstore.h"
 #include "navigation.h"
 #include "recipebook.h"
@@ -850,6 +851,10 @@ namespace {
         if (!TeamStoreTextForNet(team, m.text)) return;
         SendMsg(conn, m);
         ++teamStoreMsgs;
+    }
+    int spellLibraryEdits = 0, spellLibraryRefused = 0; // (#2920)
+    void SendSpellLibrary(uint32_t conn, const std::string& uuid) {
+        SendMsg(conn, MsgSpellLibrary{ SpellLibrary_Text(SpellLibrary_Personal(uuid)) });
     }
     void SendTomePages(uint32_t conn, int team); // (#2592)
     void SendQuestBook(uint32_t conn, int team) {
@@ -2909,7 +2914,7 @@ namespace {
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
         if (emptied) {
-            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); SpellLibrary_MergeTeam(from, team); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
             TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
             questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
             Claims_MoveTeam(emptied, team);
@@ -3257,6 +3262,7 @@ namespace {
             // (#5638) Joined players keep inventory.packs unset: packs do not work for them yet (slice 3).
             SendMsg(conn, MsgChat{ 0, "Pouches and backpacks don't work for joined players yet." });
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
+            SendSpellLibrary(conn, remotes[sid].record.uuid); // (#2920) their kept spells
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
@@ -3722,6 +3728,12 @@ namespace {
         MsgRiftResult res; res.code = NetRiftCode::KeystoneDropped; res.session = session; res.reqId = q.seq; res.body = q.body; res.part = ToNet(part);
         SendMsg(conn, res);
     }
+    // (#6951) A removed part's own refund on the server: what does not fit drops at the part, not lost.
+    static void GiveRemovedPartServer(Inventory& inv, std::map<std::string, double>& before, const std::string& body, const DVec3& at, const std::string& who, const std::string& item, int n) {
+        before.emplace(item, inv.amount(item));
+        const double left = inv.addAmount(item, n);
+        if (left > 0.0) { InvSlot s; s.id = item; s.centi = (int64_t)(left * 100.0 + 0.5); if (Combat_DropFor(body, at, s, who)) inv.overflowed = false; } // (#6951) dropped, not lost
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -3778,7 +3790,8 @@ namespace {
             if (removed.type == PartType::Meteorite) {
                 give = Events_MeteoriteLoot(); // (#4308)
             } else {
-                give.push_back({ PartItem(removed), PartCostCount(removed.type) });
+                std::string who; for (const Session& s : sessions) if (s.id == session) who = s.name;
+                GiveRemovedPartServer(rm.inventory, before, p->name, DVec3(at), who, PartItem(removed), PartCostCount(removed.type)); // (#6951) own part: overflow drops at the part
                 Structures_BreakLoot(*p, q.plot, (int)q.partIndex, removed, give); // (#1641 slice 2c) a dungeon urn or crate: its loot too
             }
             for (const auto& [item, n] : give) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.add(item, n); }
@@ -3788,8 +3801,9 @@ namespace {
             if (const int key = Structures_RiftKeystoneLoose(*p, *plot); key >= 0) {
                 const Part stone = plot->parts[key];
                 if (plot->remove(key)) {
-                    before.emplace(PartItem(stone), rm.inventory.amount(PartItem(stone)));
-                    rm.inventory.add(PartItem(stone), PartCostCount(stone.type));
+                    const Vector3 stoneAt = plot->toBody({ (stone.origin.x + 0.5f) * kCellSize, (stone.origin.y + 0.5f) * kCellSize, (stone.origin.z + 0.5f) * kCellSize });
+                    std::string who; for (const Session& s : sessions) if (s.id == session) who = s.name;
+                    GiveRemovedPartServer(rm.inventory, before, p->name, DVec3(stoneAt), who, PartItem(stone), PartCostCount(stone.type)); // (#6951) keystone overflow drops too
                     SendPartEdits(q.body, q.plot, { PartEdit{ true, key, {} } });
                     SendKeystoneDropped(conn, session, q, stone);
                 }
@@ -4830,6 +4844,26 @@ namespace {
                 ++focusSlotsSent;
                 return;
             }
+            case NetMsg::SpellLibraryEdit: { // (#2920) a player keeps or removes a spell; the author is the server's name for them
+                MsgSpellLibraryEdit e;
+                if (!it->second.joined || !NetRead(r, e)) return;
+                auto rit = remotes.find(it->second.session);
+                const int team = TeamOfSession(it->second.session);
+                const uint32_t conn = ConnOf(it->second.session);
+                if (rit == remotes.end() || !conn) return;
+                std::string name; for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;
+                std::string error = "you have no team";
+                if (e.scope == 0 || team) {
+                    SpellLibrary& lib = e.scope ? SpellLibrary_Team(team) : SpellLibrary_Personal(rit->second.record.uuid);
+                    error = e.op ? SpellLibrary_Remove(lib, e.name)
+                                 : SpellLibrary_Put(lib, e.scope ? kSpellbookTeamMax : kSpellLibraryMax, e.name, e.program, name);
+                }
+                if (!error.empty()) { ++spellLibraryRefused; SendMsg(conn, MsgChat{ 0, "Spell library: " + error }); return; }
+                ++spellLibraryEdits;
+                if (e.scope) teamStoreNow.insert(team); // the members hear it at the next tick
+                else SendSpellLibrary(conn, rit->second.record.uuid);
+                return;
+            }
             case NetMsg::CastRequest: { // (#2597) a press of the cast key (a slot of 6 or more never parses: NetGuard dropped it)
                 MsgCastRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -5559,6 +5593,8 @@ std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(sessio
 int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
 int Host_TomePagesSent() { return tomePagesSent; }
+int Host_SpellLibraryEdits() { return spellLibraryEdits; }
+int Host_SpellLibraryRefused() { return spellLibraryRefused; }
 int Host_TomeUnlocks() { return tomeUnlocks; }
 int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 int Host_FocusEdits() { return focusEdits; }
@@ -5795,6 +5831,34 @@ TEST(HostServer, DeliverOverflowDropsAtFeet6951) {
     EXPECT_EQ(pile[0].id, "stone");
     EXPECT_EQ(pile[0].centi, 250);
     EXPECT_EQ(pile[0].freshLeft, 3000);
+    Combat_Reset();
+}
+TEST(HostServer, RemovedPartOnFullInventoryDropsAtPart6951) {
+    Combat_Reset();
+    Inventory inv;
+    ++inv.muted; inv.addAmount("dirt", 1e9); --inv.muted; // every cell full
+    std::map<std::string, double> before;
+    GiveRemovedPartServer(inv, before, "terra", DVec3{ 0, 60000, 0 }, "bob", "chest", 2);
+    EXPECT_EQ(inv.count("chest"), 0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "chest");
+    EXPECT_EQ(pile[0].centi, 200);
+    Combat_Reset();
+}
+TEST(HostServer, KeystoneRefundOnFullInventoryDropsAtPart6951) { // (#3859) the keystone refund now uses GiveRemovedPartServer too
+    Combat_Reset();
+    Inventory inv;
+    ++inv.muted; inv.addAmount("dirt", 1e9); --inv.muted;
+    std::map<std::string, double> before;
+    const Part stone{ PartType::Arch, { 0, 0, 0 }, 0, 0 };
+    GiveRemovedPartServer(inv, before, "terra", DVec3{ 0, 60000, 0 }, "bob", PartItem(stone), PartCostCount(stone.type));
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, PartItem(stone));
+    EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(stone.type) * 100);
     Combat_Reset();
 }
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
