@@ -90,6 +90,7 @@ void Animals_TestProvokeAll(int part = 0, int parts = 1); // (#1649 tests) creat
 float Animals_Heading(int index); // (#1717 tests) radians from east toward north in its local tangent frame
 float Animals_StuckTime(int index); // (#3692 tests) s it has tried to move without progress (0 out of range; reset past 4 s)
 void Animals_TestSetHeading(int index, float heading); // (#1717 tests) also its previous heading (no turn from the old one)
+uint32_t Animals_TestHauntSession(int index); // tests: the haunt's session (UINT32_MAX out of range)
 int Animals_CaveSpawned();
 int Animals_CaveSites();
 // (#1740, #1739) A cave spawn site is dark: no fire, lamp or carried light within 12 m, and the light grid 1 m over its floor
@@ -121,8 +122,10 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& species, Vec
 // (#2496) A haunting creature (the burden's shade): one `species` on the ground `dist` m from the local player. It minds only
 // that player (no other player draws it) and is never saved. Returns its net id (0: no ground found round the player).
 uint64_t Animals_SpawnHaunt(Scene& world, const std::string& species, float dist);
+uint64_t Animals_SpawnHauntAt(Scene& world, Planetoid* body, const DVec3& worldPos, const std::string& species, float dist, uint32_t session = 0); // (#6995) near worldPos on body; 0: no ground
 bool Animals_Despawn(uint64_t netId);           // gone at once, no drops or toast (the caller tells why); false: no such animal
 float Animals_DistanceToPlayer(uint64_t netId); // m from the local player; -1: no such animal, or on another body
+float Animals_DistanceTo(uint64_t netId, Planetoid* body, const DVec3& worldPos); // (#6995) m from worldPos on body; -1: no such animal, or on another body
 // Every species as (id, display name), in animals.txt order: the Creative tab's spawner (#529).
 std::vector<std::pair<std::string, std::string>> Animals_SpeciesList();
 double Animals_BiteWindUp();            // s from a hostile's warning to its strike (#165)

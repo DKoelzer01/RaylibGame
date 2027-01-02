@@ -1196,12 +1196,14 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 
 }
 
 uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
-    Planetoid* here = player.nearest;
+    return Animals_SpawnHauntAt(world, player.nearest, player.position, id, dist);
+}
+uint64_t Animals_SpawnHauntAt(Scene& world, Planetoid* here, const DVec3& worldPos, const std::string& id, float dist, uint32_t session) {
     const auto* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
     const int si = SpeciesIndex(id);
     if (!pf || si < 0) return 0;
     (void)world;
-    const Vector3 local = here->toLocalD(player.position).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
+    const Vector3 local = here->toLocalD(worldPos).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
     const Vector3 up = Vector3Normalize(local);
     Vector3 east, north;
     TangentFrame(up, east, north);
@@ -1220,7 +1222,7 @@ uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
         a.rng = h ^ 0x5bd1e995u;
         a.productReady = WorldTime();
         a.haunt = true;
-        a.hauntSession = 0;
+        a.hauntSession = session;
         a.netId = NetId_Allocate(NetKind::Animal);
         animals.push_back(a);
         gAiGridDirty = true;
@@ -1238,10 +1240,12 @@ bool Animals_Despawn(uint64_t netId) {
 }
 
 float Animals_DistanceToPlayer(uint64_t netId) {
+    return Animals_DistanceTo(netId, player.nearest, player.position);
+}
+float Animals_DistanceTo(uint64_t netId, Planetoid* here, const DVec3& worldPos) {
     const int i = Animals_FindNet(netId);
-    Planetoid* here = player.nearest;
     if (i < 0 || !here || animals[i].body != here->name) return -1.0f;
-    return (float)(animals[i].pos - here->toLocalD(player.position)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
+    return (float)(animals[i].pos - here->toLocalD(worldPos)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
 }
 
 int Animals_Nearest(Vector3 local, float range) {
@@ -1933,6 +1937,7 @@ void Animals_TestProvokeAll(int part, int parts) { for (size_t i = 0; i < animal
 float Animals_Heading(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].heading : 0.0f; } // (#1717)
 float Animals_StuckTime(int i) { return i >= 0 && i < (int)animals.size() ? animals[i].stuckTime : 0.0f; } // (#3692)
 void Animals_TestSetHeading(int i, float h) { if (i >= 0 && i < (int)animals.size()) { animals[i].heading = animals[i].prevHeading = h; } } // (#1717)
+uint32_t Animals_TestHauntSession(int index) { return index >= 0 && index < (int)animals.size() ? animals[index].hauntSession : UINT32_MAX; }
 double Animals_Clock() { return simClock; }
 float Animals_MenaceLevel(uint32_t session, double now) { const auto m = gMenace.find(session); return m == gMenace.end() ? 0.0f : Menace_Level(m->second, now); }
 int Animals_CaveSites() { return caveSites; }
@@ -4345,6 +4350,25 @@ TEST(Animals, BumpCautionRaisesFleeTimerAndIgnoresUnknown) { // (#3799)
     Animals_BumpCaution(world, 0x7FFF000000000000ull, 20.0f); // unknown: no-op, no crash
     Animals_BumpCaution(world, 8901, -1.0f);                  // non-positive: no-op
     EXPECT_FLOAT_EQ(animals[0].fleeTimer, 20.0f);
+    animals.clear();
+}
+TEST(Animals, SpawnHauntAtCarriesSession) {
+    LoadSpecies();
+    if (SpeciesIndex("shade") < 0) GTEST_SKIP() << "species data not loaded";
+    animals.clear();
+    Planetoid body("haunt-test", DVec3{}, Vector3{}, 1.0f, 42u, 1000.0f);
+    body.field = std::make_shared<PlanetField>(42u, 1000.0f, false); // SpawnHauntAt needs a PlanetField, not the asteroid field
+    uint64_t id = 0;
+    for (int k = 0; k < 8 && !id; ++k) {
+        const Vector3 dir = Vector3Normalize(Vector3{ cosf(k * PI / 4.0f), sinf(k * PI / 4.0f) * 0.3f, sinf(k * PI / 4.0f) });
+        const DVec3 worldPos = body.toWorldD(DVec3(Vector3Scale(dir, body.radius)));
+        id = Animals_SpawnHauntAt(UnitTest::FieldOnlyScene(), &body, worldPos, "shade", 18.0f, 7u);
+    }
+    ASSERT_NE(id, 0u);
+    const int i = Animals_FindNet(id);
+    ASSERT_GE(i, 0);
+    EXPECT_EQ(Animals_TestHauntSession(i), 7u);
+    Animals_Despawn(id);
     animals.clear();
 }
 TEST(AnimalLagCompensation, AHitCountsWhereTheAnimalWasWithinTheRewind) { // (#1108)

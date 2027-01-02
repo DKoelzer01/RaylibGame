@@ -2,6 +2,10 @@
 
 #include <cstdint>
 
+#include "dvec3.h"
+
+class Planetoid;
+
 // Burden symptoms, the visible half (#2403, Magic pass 2 U5; the magic doc section 6). Unsettled and up: a shimmer at the
 // screen edges. Marked and up: a harmless wisp sometimes follows you (a cast shoos it). The shade (Overburdened) is a
 // creature and comes in a later slice. Never unfair: nothing here touches the world, only the player's own view, and every
@@ -58,6 +62,12 @@ void Shade_Gone(BurdenShade& s);          // it fell, or could not be placed
 class Scene;
 void BurdenSymptoms_Update(Scene& world, float dt);   // local player: advances the wisp and the shade (from the magic update)
 uint64_t BurdenSymptoms_ShadeId();                    // the shade's animal net id, 0 none (tests)
+bool BurdenSymptoms_RemoteInWard(Planetoid* body, const DVec3& worldPos); // whether a remote host's world position is inside a shrine's ward
+void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Planetoid* body, const DVec3& worldPos, float dt);
+void BurdenSymptoms_HostShadeDrop(uint32_t session); // despawn its shade (if any) and erase its state
+uint64_t BurdenSymptoms_HostShadeId(uint32_t session); // tests: 0 none
+void BurdenSymptoms_HostShadeClearAll();               // despawn every remote shade and drop all their state
+bool BurdenSymptoms_HostShadeHasState(uint32_t session); // tests: whether the session has any shade state
 void BurdenSymptoms_DrawHUD();                        // the edge shimmer
 void BurdenSymptoms_Draw3D(Scene& world);             // the wisp
 void BurdenSymptoms_Shoo();                           // (#1253) the local player cast: the wisp drifts off

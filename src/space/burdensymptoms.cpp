@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 // ---- The rules (pure) ----
@@ -116,12 +118,16 @@ namespace {
     // Only a host or single player owns the shade's animal; a client runs the presentation only.
     bool Shade_OwnsCreature(bool isClient) { return !isClient; }
 
+    long long ShadeDay(Scene& world) {
+        const double daySec = BodyDaySeconds(world) > 0.0 ? BodyDaySeconds(world) : 3600.0; // (no spin: an hour)
+        return (long long)std::floor(WorldTime() / daySec);
+    }
+
     // The shade on the game side: every role runs the presentation; a host or a single player also owns the creature
     // (a client's animals are the server's, so it spawns and despawns nothing).
     void ShadeUpdate(Scene& world, float dt) {
         const bool isClient = gNetRole == NetRole::Client;
-        const double daySec = BodyDaySeconds(world) > 0.0 ? BodyDaySeconds(world) : 3600.0; // (no spin: an hour)
-        const long long day = (long long)std::floor(WorldTime() / daySec);
+        const long long day = ShadeDay(world);
         float dist = -1.0f; // unknown on a client: counts as away, so it fades after kShadeLeashFor
         if (Shade_OwnsCreature(isClient) && gShade.present) {
             if (Animals_FindNet(gShadeId) < 0) { Shade_Gone(gShade); gShadeId = 0; } // it fell (its drops were toasted)
@@ -148,6 +154,64 @@ namespace {
 }
 
 uint64_t BurdenSymptoms_ShadeId() { return gShadeId; }
+
+// Host-side per-session shade state (#6995): one BurdenShade and creature id per joined session.
+namespace {
+    std::unordered_map<uint32_t, std::pair<BurdenShade, uint64_t>> gRemoteShades; // state, creature net id
+}
+
+bool BurdenSymptoms_RemoteInWard(Planetoid* body, const DVec3& worldPos) {
+    if (!body || !body->plots) return false;
+    return Shrine_InWard(*body->plots, body->toLocalD(worldPos));
+}
+
+void BurdenSymptoms_HostShade(Scene& world, uint32_t session, float burden, Planetoid* body, const DVec3& worldPos, float dt) {
+    auto it = gRemoteShades.find(session);
+    const bool present = it != gRemoteShades.end() && it->second.first.present;
+    if ((!body || dt <= 0.0f) && !present && burden < kShadeBurden) return; // no shade to fade and nothing to summon: don't create state
+    if (it == gRemoteShades.end()) it = gRemoteShades.emplace(session, std::make_pair(BurdenShade{}, 0ull)).first;
+    BurdenShade& state = it->second.first;
+    uint64_t& id = it->second.second;
+    float dist = -1.0f;
+    if (state.present && id != 0) {
+        if (Animals_FindNet(id) < 0) { Shade_Gone(state); id = 0; } // it fell
+        else dist = Animals_DistanceTo(id, body, worldPos); // null body: -1 (away)
+    }
+    BurdenQuiet quiet; quiet.inWard = BurdenSymptoms_RemoteInWard(body, worldPos);
+    switch (Shade_Update(state, burden, ShadeDay(world), dist, dt, quiet)) {
+        case ShadeAct::Warn: break; // a remote shade makes no caption or sound
+        case ShadeAct::Summon:
+            id = body ? Animals_SpawnHauntAt(world, body, worldPos, "shade", kShadeDist, session) : 0;
+            if (!id) { Shade_Gone(state); id = 0; } // no ground round the player: today's is spent
+            break;
+        case ShadeAct::Dismiss:
+            if (id) { Animals_Despawn(id); id = 0; }
+            break;
+        case ShadeAct::None: break;
+    }
+}
+
+void BurdenSymptoms_HostShadeDrop(uint32_t session) {
+    auto it = gRemoteShades.find(session);
+    if (it == gRemoteShades.end()) return;
+    if (it->second.second) Animals_Despawn(it->second.second);
+    gRemoteShades.erase(it);
+}
+
+uint64_t BurdenSymptoms_HostShadeId(uint32_t session) {
+    auto it = gRemoteShades.find(session);
+    return it == gRemoteShades.end() ? 0 : it->second.second;
+}
+
+void BurdenSymptoms_HostShadeClearAll() {
+    for (const auto& kv : gRemoteShades)
+        if (kv.second.second) Animals_Despawn(kv.second.second);
+    gRemoteShades.clear();
+}
+
+bool BurdenSymptoms_HostShadeHasState(uint32_t session) {
+    return gRemoteShades.find(session) != gRemoteShades.end();
+}
 
 void BurdenSymptoms_Update(Scene& world, float dt) {
     if (!Magic_Enabled()) return;
@@ -198,6 +262,7 @@ void BurdenSymptoms_Draw3D(Scene& world) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2403): the shimmer's strength, when a wisp comes, stays, fades and is shooed ----
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(BurdenSymptoms, ShimmerStartsAtUnsettledAndGrows) {
     EXPECT_FLOAT_EQ(Burden_ShimmerStrength(0.0f), 0.0f);
@@ -340,6 +405,44 @@ TEST(BurdenShade, ComingAndGoingAreCaptionsNotToasts) { // (#4024)
     EXPECT_TRUE(Subtitles_DebugLine("A cold presence draws near", &ang, &dir));
     EXPECT_TRUE(Subtitles_DebugLine("The cold presence fades", &ang, &dir));
     Subtitles_SetLevel(lvl);
+}
+
+TEST(BurdenShade, HostShadeClearAllDropsEverySession) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    BurdenSymptoms_HostShadeDrop(5150);
+    BurdenSymptoms_HostShade(world, 5150, 90.0f, nullptr, DVec3{}, 1.0f);
+    BurdenSymptoms_HostShadeDrop(5151);
+    BurdenSymptoms_HostShade(world, 5151, 90.0f, nullptr, DVec3{}, 1.0f);
+    ASSERT_TRUE(BurdenSymptoms_HostShadeHasState(5150));
+    ASSERT_TRUE(BurdenSymptoms_HostShadeHasState(5151));
+    BurdenSymptoms_HostShadeClearAll();
+    EXPECT_FALSE(BurdenSymptoms_HostShadeHasState(5150));
+    EXPECT_FALSE(BurdenSymptoms_HostShadeHasState(5151));
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(5150), 0u);
+}
+
+TEST(BurdenShade, HostShadeDropUnknownSessionIsNoop) {
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(4242), 0u);
+    BurdenSymptoms_HostShadeDrop(4242);
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(4242), 0u);
+}
+
+TEST(BurdenShade, HostShadeSessionsAreIndependent) {
+    BurdenSymptoms_HostShadeDrop(4243);
+    BurdenSymptoms_HostShadeDrop(4244);
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(4243), 0u);
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(4244), 0u);
+}
+
+TEST(BurdenShade, RemoteInWardFollowsTheShrineWard) {
+    Planetoid body("ward-test", DVec3{}, std::make_shared<EmptyField>(1000.0f), 1000.0f);
+    body.plots = std::make_unique<PlotSet>();
+    Plot* plot = body.plots->createAt(1, Vector3{0.0f, 100.0f, 0.0f});
+    ASSERT_NE(plot, nullptr);
+    ASSERT_GE(plot->place(Part{PartType::Shrine, {0, 0, 0}, 0, 0}), 0);
+    EXPECT_TRUE(BurdenSymptoms_RemoteInWard(&body, body.toWorldD(DVec3(plot->toBody(Vector3{0.5f, 0.75f, 0.5f}))))) << "pillar middle";
+    EXPECT_FALSE(BurdenSymptoms_RemoteInWard(&body, body.toWorldD(DVec3(plot->toBody(Vector3{17.5f, 0.75f, 0.5f}))))) << "past the 16 m ward";
+    EXPECT_FALSE(BurdenSymptoms_RemoteInWard(nullptr, DVec3{}));
 }
 
 TEST(BurdenShade, ClientRunsPresentationWithoutOwningTheCreature) { // (#3907)

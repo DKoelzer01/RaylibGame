@@ -10,6 +10,7 @@
 #include "netguard.h"
 #include "textsafe.h"
 #include "tome.h"
+#include "burdensymptoms.h"
 #include "spellhost.h"
 #include "trader.h"
 #include "caravan.h" // (#3781) the visiting caravan, for BarterRequest
@@ -442,6 +443,7 @@ namespace {
             Host_StepRemoteMagic(world, r, (float)(SimTick() - r.tick) * SimDt()); // (#5300) by the sim time passed, inputs or none
             Host_RemoteMagicEvents(world, session, r, (float)(SimTick() - r.tick) * SimDt()); // (#5327)
             Host_StepRemoteStatus(r, (float)(SimTick() - r.tick) * SimDt()); // (#4021) by the sim time passed, as magic
+            BurdenSymptoms_HostShade(world, session, r.magic.burden, r.player.nearest, r.player.position, (float)(SimTick() - r.tick) * SimDt());
             if (const uint32_t conn = ConnOf(session); conn && SimTick() > r.tick) SpoilRemote(conn, r, SimTick() - r.tick); // (#3906)
             r.budget = std::min(kMaxBudget, r.budget + (double)(SimTick() - r.tick));
             r.tick = SimTick();
@@ -2766,6 +2768,7 @@ namespace {
             if (auto rit = remotes.find(session); rit != remotes.end() && !rit->second.tilesAlone.empty())
                 printf("host: session %u revealed %zu map tiles itself; its team explored %.0f\n", session, rit->second.tilesAlone.size(), TeamQuests_Explored(TeamOfSession(session)));
             ResolveHeldHits(SimTime(), session); // (#3685)
+            BurdenSymptoms_HostShadeDrop(session);
             SaveRecord(session); remotes.erase(session);
             for (auto it = lastAnimalHit.begin(); it != lastAnimalHit.end();) // (#3433) its cooldowns go too
                 if (it->first.first == session) it = lastAnimalHit.erase(it); else ++it;
@@ -3236,6 +3239,7 @@ namespace {
         }
         if (const char* d = getenv("RAYLIBGAME_HOST_DIFFICULTY")) worldDifficulty = std::clamp(atoi(d), 0, kDifficultyMax); // tests (#338): e.g. peaceful, no night threats; 3 = easy
         if (const char* hunger = getenv("RAYLIBGAME_HOST_HUNGER")) remotes[s->id].survival.food = (float)atof(hunger); // tests (#337): a hungry joiner
+        if (const char* b = getenv("RAYLIBGAME_HOST_BURDEN")) remotes[s->id].magic.burden = std::clamp((float)atof(b), 0.0f, 100.0f); // tests (#6995): a joiner already Overburdened
         if (const char* give = getenv("RAYLIBGAME_HOST_GIVE")) { // tests (#337): "item count[,item count...]" to each player as they join
             for (const char* g = give; g && *g; ) {
                 char item[64] = ""; int n = 0;
@@ -5373,6 +5377,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    BurdenSymptoms_HostShadeClearAll(); // the remote shades go with their remotes
     heldHits.clear(); testPingMs = -1; // (#3685)
     machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
     machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
@@ -5592,6 +5597,7 @@ bool Host_TestMagic(uint32_t session, float pool, int studiedTimes) { // (#2400 
 std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(session); return it == remotes.end() ? std::string() : MagicText(it->second.magic, it->second.potions); }
 int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
+float Host_TestRemoteShadeDistance(uint32_t session) { auto it = remotes.find(session); if (it == remotes.end()) return -1.0f; const uint64_t id = BurdenSymptoms_HostShadeId(session); if (id == 0) return -1.0f; return Animals_DistanceTo(id, it->second.player.nearest, it->second.player.position); }
 int Host_TomePagesSent() { return tomePagesSent; }
 int Host_SpellLibraryEdits() { return spellLibraryEdits; }
 int Host_SpellLibraryRefused() { return spellLibraryRefused; }
@@ -5723,6 +5729,7 @@ int Host_InstanceCount(uint32_t session, const std::string& item) {
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
     sessions.clear(); remotes.clear(); heldHits.clear();
+    BurdenSymptoms_HostShadeClearAll(); // the remote shades go with their remotes
     return true;
 }
 
