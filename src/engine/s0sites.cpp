@@ -3269,6 +3269,8 @@ int64_t Site::drain(int id, int64_t um) {
     // before it had all of its pond: connected water standing higher comes down to the level, and that is given first.
     std::vector<std::pair<int64_t, int32_t>> aside; // not this water's: back in the queue
     int64_t got = 0;
+    constexpr int64_t kRiverStepUm = 7500; // (#6913) 0.3 m/s at 40 ticks/s
+    std::vector<size_t> stepped; // river cells already stepped this call: not again in the even phase below
     while ((int)b.cells.size() < kBasinCols && joins < kJoinsPerTick && !b.next.empty() && (got < um || b.next.top().first <= b.level + kEvenUm)) {
         const auto [s, k] = b.next.top();
         b.next.pop();
@@ -3278,8 +3280,8 @@ int64_t Site::drain(int id, int64_t um) {
         const int64_t over = o.surface() - b.level, spare = o.river ? o.um - o.generated : o.um;
         const bool same = over >= -kEvenUm && over <= kEvenUm;
         // (a river's column standing higher comes down only by water that is not its own)
-        if (o.blocked || o.sea || o.um == 0 || o.bed >= b.level || over < -kEvenUm || (o.river && over > std::max(kEvenUm, spare)) ||
-            (has >= 0 && !same)) {
+        if (o.blocked || o.sea || o.um == 0 || o.bed >= b.level || over < -kEvenUm ||
+            (o.river && over > std::max(kEvenUm, spare) && std::min(over, kRiverStepUm) > spare) || (has >= 0 && !same)) {
             aside.push_back({ s, k });
             continue;
         }
@@ -3289,8 +3291,11 @@ int64_t Site::drain(int id, int64_t um) {
         }
         join(id, k);
         if (over > kEvenUm) {
-            gDiagWhy = "drain-level-down"; write(id, b.cells.size() - 1, -over);
-            got += over;
+            // (#6913) a river column comes down at most 0.3 m/s (7500 um/tick); the rest stays stored for later ticks
+            const int64_t take = o.river ? std::min(over, kRiverStepUm) : over;
+            gDiagWhy = "drain-level-down"; write(id, b.cells.size() - 1, -take);
+            got += take;
+            if (o.river) stepped.push_back(b.cells.size() - 1);
         }
     }
     for (const auto& a : aside) b.next.push(a);
@@ -3314,14 +3319,23 @@ int64_t Site::drain(int id, int64_t um) {
     if (wet.empty()) return higher;
     const int64_t each = (um + (int64_t)wet.size() - 1) / (int64_t)wet.size();
     bool dried = false;
+    int64_t least = -1; // the least any wet cell gave: the level follows it, so a capped river cell does not leave the
+    // other cells' surfaces above the level and dry them out under it before the river has come down
     for (const auto& [n, w] : wet) {
-        const int64_t take = std::min({ w, each, um - got });
+        if (std::find(stepped.begin(), stepped.end(), n) != stepped.end()) continue;
+        // (#6913) a river cell already in the basin also drops at most 0.3 m/s in one tick
+        // (#6913) a take cut short by the remaining budget is the partial last take: it does not count toward least,
+        // or the level drops by its small remainder while the other cells dropped each
+        const bool partial = (um - got) < std::min(w, each);
+        int64_t take = std::min({ w, each, um - got });
+        if (land[(size_t)b.cells[n]].river) take = std::min(take, kRiverStepUm);
         if (take <= 0) break;
         gDiagWhy = "drain-take"; write(id, n, -take);
         got += take;
         dried |= take == w;
+        if (!partial && (least < 0 || take < least)) least = take;
     }
-    b.level -= got / (int64_t)wet.size();
+    b.level -= least < 0 ? 0 : least;
     b.at.assign(b.at.size(), b.level);
     if (dried || wet.size() < b.cells.size()) { // no longer one level water: found again
         for (const int32_t k : b.cells) owner[(size_t)k] = -1;
@@ -5127,6 +5141,81 @@ TEST(S0Sites, ARiverExitColumnTakesNothingBack) {
     int gained = 0;
     for (int j = 90; j < 110; ++j) if (s.waterUm(127, j) > 600000) ++gained;
     EXPECT_EQ(gained, 0) << "an exit column takes nothing back";
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6913) A stored river column outside the window, raised by a flood, comes back down at most 7500 um (0.3 m/s) in one
+// tick when the window's water is taken away, so a 0.35 m drop takes at least 1 s, and it still comes down fully.
+TEST(S0Sites, AStoredRiverColumnOutsideDoesNotJumpInOneTick) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 128) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
+    }));
+    s.update(100, 100);
+    for (int t = 0; t < 2000; ++t) s.tick();
+    for (int flood = 0; flood < 2; ++flood) { // twice: the river stands well over 0.35 m above its own
+        ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+        for (int t = 0; t < 4000; ++t) s.tick();
+    }
+    int64_t start[4][20], prev[4][20];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 20; ++j) {
+            start[i][j] = prev[i][j] = s.waterUm(128 + i, 90 + j);
+            ASSERT_GE(start[i][j], 600000) << 128 + i << " " << 90 + j; // stored, over the river's own
+        }
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 10000000);
+    int64_t worst = 0, most = 0;
+    int soonest = INT32_MAX; // ticks until some column had come down 0.35 m
+    for (int t = 0; t < 4000; ++t) {
+        s.tick();
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 20; ++j) {
+                const int64_t now = s.waterUm(128 + i, 90 + j);
+                ASSERT_GE(now, 0) << 128 + i << " " << 90 + j;
+                worst = std::max(worst, prev[i][j] - now);
+                most = std::max(most, start[i][j] - now);
+                if (start[i][j] - now >= 350000) soonest = std::min(soonest, t + 1);
+                prev[i][j] = now;
+            }
+    }
+    std::printf("s0sites 6913: start %lld, worst drop %lld, most %lld, soonest %d, end %lld\n", (long long)start[0][10], (long long)worst, (long long)most, soonest, (long long)prev[0][10]);
+    EXPECT_LE(worst, 7500) << "no stored river column drops more than 7500 um in one tick";
+    EXPECT_GE(most, 350000) << "some column comes down 0.35 m";
+    EXPECT_GE(soonest, 40) << "a 0.35 m drop takes at least 1 s (40 ticks)";
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 20; ++j) EXPECT_LE(prev[i][j], 530000) << 128 + i << " " << 90 + j;
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6913) After a small (0.05 m per window column) take, the basin level must follow the least full take, not the partial
+// last take: the window edge stays within 0.05 m of the stored river columns' mean, not 0.33 m above them.
+TEST(S0Sites, ADrainLevelFollowsTheSmallestFullTake) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 128) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
+    }));
+    s.update(100, 100);
+    for (int t = 0; t < 2000; ++t) s.tick();
+    for (int flood = 0; flood < 2; ++flood) {
+        ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+        for (int t = 0; t < 4000; ++t) s.tick();
+    }
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 50000);
+    for (int t = 0; t < 40; ++t) s.tick();
+    int64_t river = 0;
+    for (int i = 128; i < 132; ++i)
+        for (int j = 90; j < 110; ++j) river += s.waterUm(i, j);
+    const int64_t mean = river / 80, edge = s.waterUm(127, 100);
+    std::printf("s0sites 6913 level: edge %lld, river mean %lld, gap %lld\n", (long long)edge, (long long)mean, (long long)(edge - mean));
+    EXPECT_LT(edge - mean, 50000) << "the basin level must not stay far above the river columns after a small take";
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
