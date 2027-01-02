@@ -1,0 +1,356 @@
+#include "treeproto.h"
+#include <algorithm>
+#include <cmath>
+#include <random>
+
+namespace {
+
+struct Vec3 { float x, y, z; };
+
+Vec3 operator+(Vec3 a, Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+Vec3 operator-(Vec3 a, Vec3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+Vec3 operator*(Vec3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+
+Vec3 cross(Vec3 a, Vec3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 normalize(Vec3 a) { const float l = std::sqrt(dot(a, a)); return l > 0.0f ? a * (1.0f / l) : a; }
+
+// Uniform float in [0,1) from the fixed-order RNG: determinism depends on draw order.
+float U(std::mt19937& r) { return std::uniform_real_distribution<float>(0.0f, 1.0f)(r); }
+
+void Emit(TreeProtoMesh& m, Vec3 p, Vec3 n, bool leaf, unsigned char shade, bool card) {
+    m.pos.insert(m.pos.end(), { p.x, p.y, p.z });
+    m.nrm.insert(m.nrm.end(), { n.x, n.y, n.z });
+    m.col.insert(m.col.end(), { (unsigned char)(leaf ? 255 : 0), shade, (unsigned char)(card ? 128 : 0), 255 });
+}
+
+// One quad as two triangles, normal flipped so it faces away from centre.
+void Quad(TreeProtoMesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 centre, bool leaf, unsigned char shade, bool card) {
+    Vec3 n = normalize(cross(b - a, d - a));
+    const Vec3 mid = (a + b + c + d) * 0.25f;
+    if (dot(n, mid - centre) < 0.0f) { n = n * -1.0f; std::swap(b, d); } // outward, CCW
+    Emit(m, a, n, leaf, shade, card); Emit(m, b, n, leaf, shade, card); Emit(m, c, n, leaf, shade, card);
+    Emit(m, a, n, leaf, shade, card); Emit(m, c, n, leaf, shade, card); Emit(m, d, n, leaf, shade, card);
+}
+
+constexpr size_t kPrismVerts = 36; // 6 quads
+
+// Square tapered prism from a to b (w0 at a, w1 at b), turned by `twist`; bark.
+void Prism(TreeProtoMesh& m, Vec3 a, Vec3 b, float w0, float w1, float twist, unsigned char shade) {
+    const Vec3 d = normalize(b - a);
+    const Vec3 ref = std::fabs(d.y) >= 0.95f ? Vec3{ 1, 0, 0 } : Vec3{ 0, 1, 0 };
+    Vec3 s = normalize(cross(d, ref));
+    Vec3 t = cross(d, s);
+    const float c = std::cos(twist), sn = std::sin(twist);
+    const Vec3 s2 = s * c + t * sn;
+    const Vec3 t2 = t * c - s * sn;
+    s = s2; t = t2;
+    const float sx[4] = { 1, -1, -1, 1 }, ty[4] = { 1, 1, -1, -1 };
+    Vec3 A[4], B[4];
+    for (int k = 0; k < 4; ++k) {
+        A[k] = a + s * (sx[k] * w0 * 0.5f) + t * (ty[k] * w0 * 0.5f);
+        B[k] = b + s * (sx[k] * w1 * 0.5f) + t * (ty[k] * w1 * 0.5f);
+    }
+    const Vec3 centre = (a + b) * 0.5f;
+    for (int k = 0; k < 4; ++k) Quad(m, A[k], A[(k + 1) % 4], B[(k + 1) % 4], B[k], centre, false, shade, false);
+    Quad(m, B[0], B[1], B[2], B[3], centre, false, shade, false); // top
+    Quad(m, A[0], A[1], A[2], A[3], centre, false, shade, false); // bottom
+}
+
+// Vertical leaf billboard, both windings: trees draw (and cast shadows) with backface culling, so one side of the card is kept
+// from any view and from any sun direction, each with its own normal.
+void LeafCard(TreeProtoMesh& m, Vec3 centre, float yaw, float hw, float hh, unsigned char shade) {
+    const Vec3 dir{ std::cos(yaw), 0.0f, std::sin(yaw) };
+    const Vec3 up{ 0.0f, 1.0f, 0.0f };
+    const Vec3 a = centre - dir * hw - up * hh, b = centre + dir * hw - up * hh;
+    const Vec3 c = centre + dir * hw + up * hh, d = centre - dir * hw + up * hh;
+    const Vec3 n = normalize(cross(b - a, d - a));
+    for (const Vec3& p : { a, b, c, a, c, d }) Emit(m, p, n, true, shade, true);
+    for (const Vec3& p : { a, c, b, a, d, c }) Emit(m, p, n * -1.0f, true, shade, true);
+}
+
+struct Plan { float H, reach, trunkW; unsigned char shade; };
+
+// Drawn in this fixed order; every leaf vertex uses this one shade.
+Plan MakePlan(std::mt19937& r, bool conifer) {
+    Plan p;
+    p.H = conifer ? 8.5f + 2.0f * U(r) : 4.2f + 1.6f * U(r);
+    p.reach = conifer ? 3.5f + 1.0f * U(r) : 3.0f + 1.0f * U(r);
+    p.trunkW = conifer ? 0.5f + 0.2f * U(r) : 0.6f + 0.3f * U(r);
+    p.shade = (unsigned char)(100.0f + 55.0f * U(r));
+    return p;
+}
+
+// Rescale the built mesh to the target height and horizontal reach (the fit's, else the plan's), give the trunk (the first
+// trunkVerts vertices) the fit's radius, and record the trunk size. Normals take the inverse scale.
+void Normalize(TreeProtoMesh& m, const Plan& plan, const TreeProtoFit& fit, size_t trunkVerts) {
+    float top = 0.0f, mr = 0.0f;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) {
+        top = std::max(top, m.pos[i + 1]);
+        mr = std::max(mr, std::hypot(m.pos[i], m.pos[i + 2]));
+    }
+    if (top <= 0.0f || mr <= 0.0f) return;
+    const float height = fit.height > 0.0f ? fit.height : plan.H;
+    const float sy = height / top, sxz = (fit.reach > 0.0f ? fit.reach : plan.reach) / mr;
+    const float trunk = fit.trunkRadius > 0.0f ? fit.trunkRadius / (plan.trunkW * 0.5f * sxz) : 1.0f;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) {
+        const float sh = i / 3 < trunkVerts ? sxz * trunk : sxz;
+        m.pos[i] *= sh;
+        m.pos[i + 1] *= sy;
+        m.pos[i + 2] *= sh;
+        const Vec3 n = normalize(Vec3{ m.nrm[i] / sh, m.nrm[i + 1] / sy, m.nrm[i + 2] / sh });
+        m.nrm[i] = n.x; m.nrm[i + 1] = n.y; m.nrm[i + 2] = n.z;
+    }
+    m.trunkHeight = height;
+    m.trunkRadius = plan.trunkW * 0.5f * sxz * trunk;
+}
+
+// Recursive broadleaf branch; child yaw/pitch offsets spread the crown.
+void Branch(TreeProtoMesh& m, std::mt19937& r, unsigned char shade, Vec3 start, Vec3 dir, float len, float width, int depth) {
+    const Vec3 end = start + dir * len;
+    Prism(m, start, end, width, width * 0.6f, U(r), shade);
+    if (depth == 0) {
+        const float yaw0 = std::atan2(dir.z, dir.x);
+        LeafCard(m, end, yaw0, 0.85f, 1.0f, shade);
+        LeafCard(m, end, yaw0 + 3.14159265f / 2.0f, 0.85f, 1.0f, shade);
+    } else {
+        const float yaw = std::atan2(dir.z, dir.x);
+        const float pitch = std::asin(std::max(-1.0f, std::min(1.0f, dir.y)));
+        for (int k = 0; k < 2; ++k) {
+            const float cyaw = yaw + (k == 0 ? 0.6f : -0.6f);
+            const float cpitch = pitch + (k == 0 ? 0.25f : -0.25f);
+            const Vec3 cdir = normalize(Vec3{ std::cos(cpitch) * std::cos(cyaw), std::sin(cpitch), std::cos(cpitch) * std::sin(cyaw) });
+            Branch(m, r, shade, end, cdir, len * 0.65f, width * 0.6f, depth - 1);
+        }
+    }
+    if (depth == 1) {
+        const float yaw1 = std::atan2(dir.z, dir.x);
+        LeafCard(m, end, yaw1, 0.65f, 0.75f, shade);
+        LeafCard(m, end, yaw1 + 3.14159265f / 2.0f, 0.65f, 0.75f, shade);
+    }
+}
+
+} // namespace
+
+void ProtoNear(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit) {
+    m.pos.clear(); m.nrm.clear(); m.col.clear();
+    m.trunkRadius = 0.0f; m.trunkHeight = 0.0f;
+    std::mt19937 r(seed);
+    const Plan plan = MakePlan(r, conifer);
+    const float H = plan.H;
+    if (conifer) {
+        Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.92f * H, 0.0f }, plan.trunkW, 0.12f, 0.0f, plan.shade);
+        for (int k = 0; k < 10; ++k) {
+            const float f = static_cast<float>(k) / 9.0f;
+            const float y = H * (0.15f + 0.75f * f);
+            const float yaw = U(r) * 2.0f * 3.14159265f;
+            const float reach = 0.55f * plan.reach * (1.0f - 0.4f * f);
+            const Vec3 end{ std::cos(yaw) * reach, y + 0.3f, std::sin(yaw) * reach };
+            const Vec3 opp{ -end.x, end.y, -end.z };
+            Prism(m, { 0.0f, y, 0.0f }, end, 0.18f, 0.1f, 0.0f, plan.shade);
+            const float hw = 0.55f * plan.reach * (1.0f - 0.55f * f);
+            LeafCard(m, end, yaw, hw, 1.15f, plan.shade);
+            LeafCard(m, end, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
+            LeafCard(m, opp, yaw, hw, 1.15f, plan.shade);
+            LeafCard(m, opp, yaw + 3.14159265f / 2.0f, hw, 1.15f, plan.shade);
+        }
+        Prism(m, { 0.0f, 0.92f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.3f, 0.05f, 0.0f, plan.shade);
+    } else {
+        Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.35f * H, 0.0f }, plan.trunkW, 0.7f * plan.trunkW, 0.0f, plan.shade);
+        Prism(m, { 0.0f, 0.35f * H, 0.0f }, { 0.0f, 0.7f * H, 0.0f }, 0.7f * plan.trunkW, 0.5f * plan.trunkW, 0.0f, plan.shade);
+        Prism(m, { 0.0f, 0.7f * H, 0.0f }, { 0.0f, H, 0.0f }, 0.5f * plan.trunkW, 0.35f * plan.trunkW, 0.0f, plan.shade);
+        for (int i = 0; i < 4; ++i) {
+            const float yaw = static_cast<float>(i) * 3.14159265f / 2.0f + U(r) * 0.4f;
+            const float elev = 0.6f + 0.3f * U(r);
+            const Vec3 dir = normalize(Vec3{ std::cos(elev) * std::cos(yaw), std::sin(elev), std::cos(elev) * std::sin(yaw) });
+            Branch(m, r, plan.shade, { 0.0f, H * (0.45f + 0.12f * i), 0.0f }, dir, 0.45f * plan.reach, 0.22f, 2);
+        }
+    }
+    Normalize(m, plan, fit, (conifer ? 1 : 3) * kPrismVerts);
+}
+
+void ProtoMid(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit) {
+    m.pos.clear(); m.nrm.clear(); m.col.clear();
+    m.trunkRadius = 0.0f; m.trunkHeight = 0.0f;
+    std::mt19937 r(seed);
+    const Plan plan = MakePlan(r, conifer);
+    const float H = plan.H;
+    Prism(m, { 0.0f, -0.4f, 0.0f }, { 0.0f, 0.9f * H, 0.0f }, plan.trunkW, 0.12f, 0.0f, plan.shade);
+    // Golden-angle branches, each capped with a leaf card.
+    for (int i = 0; i < 5; ++i) {
+        const float y = H * (0.3f + 0.13f * i);
+        const float yaw = i * 2.39996f + U(r) * 0.3f;
+        const Vec3 end{ std::cos(yaw) * 0.8f * plan.reach, y + 0.5f, std::sin(yaw) * 0.8f * plan.reach };
+        Prism(m, { 0.0f, y, 0.0f }, end, 0.2f, 0.1f, yaw, plan.shade);
+        LeafCard(m, end, yaw, 0.42f * plan.reach, 1.1f, plan.shade);
+        if (i == 0 || i == 2 || i == 4) LeafCard(m, end, yaw + 3.14159265f / 2.0f, 0.42f * plan.reach, 1.1f, plan.shade);
+    }
+    Normalize(m, plan, fit, kPrismVerts);
+}
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+
+namespace {
+size_t Tris(const TreeProtoMesh& m) { return m.pos.size() / 9; } // 3 floats/vertex, 3 vertices/triangle
+float Top(const TreeProtoMesh& m) {
+    float t = 0.0f;
+    for (size_t i = 1; i < m.pos.size(); i += 3) t = std::max(t, m.pos[i]);
+    return t;
+}
+float Reach(const TreeProtoMesh& m) {
+    float r = 0.0f;
+    for (size_t i = 0; i + 2 < m.pos.size(); i += 3) r = std::max(r, std::hypot(m.pos[i], m.pos[i + 2]));
+    return r;
+}
+float AvgShade(const TreeProtoMesh& m) {
+    double s = 0.0; size_t n = 0;
+    for (size_t i = 0; i + 1 < m.col.size(); i += 4) if (m.col[i] == 255) { s += m.col[i + 1]; ++n; }
+    return n ? static_cast<float>(s / static_cast<double>(n)) : 0.0f;
+}
+size_t CardVerts(const TreeProtoMesh& m) {
+    size_t n = 0;
+    for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255 && m.col[i + 2] == 128) ++n;
+    return n;
+}
+} // namespace
+
+TEST(TreeProto, NearConifer) {
+    TreeProtoMesh m; ProtoNear(m, 42, true);
+    EXPECT_GT(Tris(m), 0u); EXPECT_LE(Tris(m), 600u);
+    EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    EXPECT_GT(CardVerts(m), 0u);
+}
+TEST(TreeProto, NearBroadleaf) {
+    TreeProtoMesh m; ProtoNear(m, 43, false);
+    EXPECT_GT(Tris(m), 0u); EXPECT_LE(Tris(m), 600u);
+    EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    EXPECT_GT(CardVerts(m), 0u);
+}
+TEST(TreeProto, NearCrownsDense) {
+    TreeProtoMesh oak; ProtoNear(oak, 43, false);
+    EXPECT_LE(Tris(oak), 600u);
+    EXPECT_GE(CardVerts(oak), 576u); // 48 crossed cards: 12 per branch root
+    TreeProtoMesh pine; ProtoNear(pine, 42, true);
+    EXPECT_LE(Tris(pine), 600u);
+    EXPECT_GE(CardVerts(pine), 480u); // 40 cards: 4 per tier, both sides of the trunk
+}
+TEST(TreeProto, MidBudgets) {
+    for (unsigned seed : {44u, 45u}) for (bool c : {true, false}) {
+        TreeProtoMesh m; ProtoMid(m, seed, c);
+        EXPECT_LE(Tris(m), 150u) << "seed " << seed;
+        EXPECT_GT(CardVerts(m), 0u);
+        EXPECT_GT(m.trunkRadius, 0.0f); EXPECT_GT(m.trunkHeight, 0.0f);
+    }
+}
+TEST(TreeProto, CardHoleCoverageAcrossScales) {
+    // Mirrors the card cutout in trees.fs / tree_depth.fs, including the coarsening selection: the cell
+    // is the 12.5 cm base times a power of two, doubled while below the pixel footprint. (The shader
+    // itself cannot be unit-tested; this pins the rule it implements.)
+    auto selectCell = [](float footprint) {
+        float cell = 0.125f;
+        while (cell < footprint) cell *= 2.0f;
+        return cell;
+    };
+    auto hash = [](int x, int y, int z) {
+        unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^ (unsigned)z * 83492791u;
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        return float((h ^ (h >> 16u)) >> 8u) / 16777216.0f;
+    };
+    for (float footprint : {0.01f, 0.05f, 0.124f, 0.125f, 0.126f, 0.2f, 0.25f, 0.3f, 0.9f, 1.0f, 1.7f, 3.3f, 5.0f, 6.0f}) {
+        float cell = selectCell(footprint);
+        EXPECT_GE(cell, footprint) << "footprint " << footprint;
+        if (footprint <= 0.125f) EXPECT_EQ(cell, 0.125f) << "footprint " << footprint; // close range unchanged
+        else EXPECT_LT(cell * 0.5f, footprint) << "footprint " << footprint; // not over-coarsened
+        float ratio = cell / 0.125f; // must be a power of two
+        EXPECT_EQ(ratio, std::floor(ratio)) << "cell " << cell;
+        EXPECT_EQ(ratio, std::pow(2.0f, std::round(std::log2(ratio)))) << "cell " << cell;
+    }
+    // Hole share at every coarsened scale the selection above can pick. Sample mesh-space points
+    // (3 subpoints per axis inside each selected cell, so several fall in different 12.5 cm base
+    // cells) over 64x64x16 selected cells, and quantise each point by the selected cell exactly
+    // as the shaders do: foliageHash(floor(point / cell) + 11) < 0.18. Quantising by the base
+    // cell instead would still give ~18% holes, but points in one selected cell would disagree.
+    auto isHole = [&](float px, float py, float pz, float cell) {
+        return hash((int)std::floor(px / cell) + 11, (int)std::floor(py / cell) + 11,
+                    (int)std::floor(pz / cell) + 11) < 0.18f;
+    };
+    for (float cell : {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
+        int holes = 0, total = 0;
+        for (int cx = 0; cx < 64; ++cx) for (int cy = 0; cy < 64; ++cy) for (int cz = 0; cz < 16; ++cz)
+            for (int sx = 0; sx < 3; ++sx) for (int sy = 0; sy < 3; ++sy) for (int sz = 0; sz < 3; ++sz) {
+                ++total;
+                if (isHole((cx + (sx + 0.5f) / 3.0f) * cell, (cy + (sy + 0.5f) / 3.0f) * cell,
+                           (cz + (sz + 0.5f) / 3.0f) * cell, cell)) ++holes;
+            }
+        EXPECT_NEAR((float)holes / (float)total, 0.18f, 0.02f) << "cell " << cell;
+        // Two points in the same selected cell must get the same answer.
+        for (int cx = 0; cx < 64; cx += 7) for (int cy = 0; cy < 64; cy += 7) for (int cz = 0; cz < 16; cz += 3) {
+            bool first = isHole((cx + 1.0f / 6.0f) * cell, (cy + 1.0f / 6.0f) * cell, (cz + 1.0f / 6.0f) * cell, cell);
+            for (int sx = 0; sx < 3; ++sx) for (int sy = 0; sy < 3; ++sy) for (int sz = 0; sz < 3; ++sz)
+                EXPECT_EQ(isHole((cx + (sx + 0.5f) / 3.0f) * cell, (cy + (sy + 0.5f) / 3.0f) * cell,
+                                 (cz + (sz + 0.5f) / 3.0f) * cell, cell), first)
+                    << "cell " << cell << " at " << cx << "," << cy << "," << cz;
+        }
+    }
+}
+TEST(TreeProto, MidMatchesNear) {
+    for (unsigned seed : {46u, 47u}) for (bool c : {true, false}) {
+        TreeProtoMesh near, mid; ProtoNear(near, seed, c); ProtoMid(mid, seed, c);
+        EXPECT_LE(std::fabs(Top(mid) - Top(near)), 0.15f * Top(near));
+        EXPECT_LE(std::fabs(Reach(mid) - Reach(near)), 0.25f * Reach(near));
+        EXPECT_EQ(AvgShade(mid), AvgShade(near));
+    }
+}
+TEST(TreeProto, CardsMarked) {
+    for (bool c : {true, false}) {
+        for (int which = 0; which < 2; ++which) {
+            TreeProtoMesh m; if (which == 0) ProtoNear(m, 48, c); else ProtoMid(m, 48, c);
+            bool any = false;
+            for (size_t i = 0; i + 2 < m.col.size(); i += 4) if (m.col[i] == 255) { EXPECT_EQ(m.col[i + 2], 128); any = true; }
+            EXPECT_TRUE(any);
+        }
+    }
+}
+// Every card triangle has a twin with the other winding and the opposite normal, so backface culling keeps one of the two.
+TEST(TreeProto, CardsHaveBothSides) {
+    for (bool c : {true, false}) for (int which = 0; which < 2; ++which) {
+        TreeProtoMesh m; if (which == 0) ProtoNear(m, 48, c); else ProtoMid(m, 48, c);
+        std::vector<size_t> cards;
+        for (size_t v = 0; v < m.pos.size() / 3; v += 3) if (m.col[4 * v + 2] == 128) cards.push_back(v);
+        ASSERT_FALSE(cards.empty());
+        auto p = [&](size_t v) { return Vec3{ m.pos[3 * v], m.pos[3 * v + 1], m.pos[3 * v + 2] }; };
+        auto face = [&](size_t v) { return normalize(cross(p(v + 1) - p(v), p(v + 2) - p(v))); };
+        for (size_t v : cards) {
+            const Vec3 n = face(v), stored{ m.nrm[3 * v], m.nrm[3 * v + 1], m.nrm[3 * v + 2] };
+            EXPECT_GT(dot(n, stored), 0.9f);
+            bool twin = false;
+            for (size_t w : cards) {
+                const Vec3 gap = (p(v) + p(v + 1) + p(v + 2)) - (p(w) + p(w + 1) + p(w + 2));
+                twin = twin || (w != v && dot(gap, gap) < 1e-6f && dot(n, face(w)) < -0.9f);
+            }
+            EXPECT_TRUE(twin) << "card triangle at vertex " << v;
+        }
+    }
+}
+TEST(TreeProto, FitsAskedSize) {
+    const TreeProtoFit fit{ 12.0f, 4.0f, 0.4f };
+    for (bool c : {true, false}) for (int which = 0; which < 2; ++which) {
+        TreeProtoMesh m; if (which == 0) ProtoNear(m, 51, c, fit); else ProtoMid(m, 51, c, fit);
+        EXPECT_NEAR(Top(m), fit.height, 0.01f);
+        EXPECT_NEAR(Reach(m), fit.reach, 0.01f);
+        EXPECT_NEAR(m.trunkRadius, fit.trunkRadius, 0.001f);
+        float foot = 0.0f; // the trunk is the first prism: its lowest corners are half a side from the axis on each of two axes
+        for (size_t i = 0; i < 3 * kPrismVerts; i += 3) if (m.pos[i + 1] < 0.0f) foot = std::max(foot, std::hypot(m.pos[i], m.pos[i + 2]));
+        EXPECT_NEAR(foot, fit.trunkRadius * std::sqrt(2.0f), 0.005f);
+        for (size_t i = 0; i + 2 < m.nrm.size(); i += 3)
+            EXPECT_NEAR(std::hypot(std::hypot(m.nrm[i], m.nrm[i + 1]), m.nrm[i + 2]), 1.0f, 0.001f);
+    }
+}
+TEST(TreeProto, Deterministic) {
+    TreeProtoMesh a, b, c;
+    ProtoNear(a, 49, true); ProtoNear(b, 49, true); ProtoNear(c, 50, true);
+    EXPECT_EQ(a.pos, b.pos); EXPECT_EQ(a.col, b.col);
+    EXPECT_NE(a.pos, c.pos);
+}
+#endif

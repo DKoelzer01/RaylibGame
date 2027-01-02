@@ -31,6 +31,7 @@ out vec3 fragLocal;        // #1995: the mesh-space position and normal (before 
 out vec3 fragLocalN;
 out float fragFar;         // #745: 0 near .. 1 far (0 with the switch off)
 out float fragAo;          // (#933 layer 2) baked ambient occlusion (trees.cpp BakeFoliageAo): 1 open
+out float fragCard;
 
 void main()
 {
@@ -86,7 +87,8 @@ void main()
     fragLeaf = leaf;
     fragShade = vertexColor.g;
     fragAo = vertexColor.a;
-    fragStone = vertexColor.b;  // loose stones: grey rock
+    fragStone = step(0.999, vertexColor.b);  // loose stones: grey rock
+    fragCard = (leaf > 0.5 && vertexColor.b >= 64.0 / 255.0 && vertexColor.b < 192.0 / 255.0) ? 1.0 : 0.0;
     fragHash = h;
     fragLatitude = abs(up.y);
     float cl = length(instUpHash.xyz);
