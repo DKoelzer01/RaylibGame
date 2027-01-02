@@ -34,8 +34,9 @@ Hard rules (each has its card; read the card before relying on the rule):
 8. `Planetoid::vehicle` is true for stations too; plot frames are left-handed (Launch flips z); telemetry and the
    orbit map measure against the strongest pull, not the frame body. (`space.gotcha-vehicle-flag`,
    `space.gotcha-plot-left-handed`, `space.gotcha-telemetry-dominant`)
-9. Station air is rooms from a flood fill, scanned only when `Station_Pressurised` is asked; a breach empties a
-   room at once and nothing refills it. `StationAir` and the dock aid's alignment are tested but unused by the
+9. Station air is rooms from a flood fill; a breach empties a room at once. A sealed room on a plot with a working
+   StationCore refills from the station's air reserve (`Station_AddAir` is its only input, canisters today; saved as
+   `station_reserve`, a save without the line loads full; host only). `StationAir` and the dock aid's alignment are tested but unused by the
    game: check what the game calls. (`space.station-air`, `space.gotcha-rooms-lazy-rebuild`,
    `space.gotcha-stationair-unwired`, `space.gotcha-dock-aid-alignment`)
 10. Multiply a `dt` by `Rocket_Warp()` only for what runs on world time; nothing on foot warps. Rocket drag uses

@@ -23,7 +23,7 @@ read only when frames are on and the rocket is flying). It is written only while
 ordinary plot of its body, and loading the `rocket` line calls `Rocket_Reset`, so a player boarded on the pad is on
 foot after a load.
 
-**Station.** `station <parentName> <r xyz> <v xyz> <rot xyz> <radius>`, its plots and machines, `station_id <netId>`.
+**Station.** `station <parentName> <r xyz> <v xyz> <rot xyz> <radius>`, its plots and machines, `station_id <netId>`, `station_reserve <m3>`.
 Elements are rebuilt from r and v; the parent is found by name.
 
 **Ring rocks** (outside the extras block, written by `RingSystem::save` after the bodies). `ringrock <ringNo> <rock> strokes <N>` with plots and machines; the body save skips `vehicle` bodies
@@ -31,7 +31,7 @@ and promoted rocks. A `ringNo` with no ring is skipped on load.
 
 **Space promises:** ids are saved (`space.invariant-netids-saved`); a body's name in bodies.txt is not changed once stations can orbit it.
 
-**Not saved:** room air (rooms load at 1 atm), warp level, autopilot mode, the rocket's leading-face temperature.
+**Not saved:** room air (rooms load at 1 atm if the station has a reserve, else empty), warp level, autopilot mode, the rocket's leading-face temperature.
 
 **The save side promises:** an unknown token is dropped, word by word (`space.gotcha-save-unknown-tokens`); parts
 are saved by name through the `part_palette` line (version 14, #1881); saves from version 13 to 16 are migrated

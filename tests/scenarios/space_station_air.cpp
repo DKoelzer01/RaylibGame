@@ -1,9 +1,8 @@
 // Station air (#1275): the rooms of a station plot decide whether a player in it can breathe.
-//   space/station-air: a station is founded over Terra and a sealed 9x9x9-cell cube of parts is built on its plot. A player
-//     standing inside breathes with no vacuum clock (Survival_StepFor on copies of the player and the survival state). The
-//     plot's wall cell is then removed (a breach): the room is gone, and the same player is in vacuum and cannot breathe.
-//     Patched again, the room is back but empty (no air carried from a vented space). With a StationCore it refills; a wall
-//     destroyed by damage vents it, and repaired it refills again.
+//   space/station-air: a station is founded over Terra and a sealed 9x9x9-cell cube of parts is built on its plot. The new
+//     station's reserve is empty, so the room holds no air and a player inside is in vacuum. With a StationCore and air in
+//     the reserve it refills (not with an empty one). A wall destroyed by damage or removed vents it; patched, it is back but
+//     empty (no air carried from a vented space), and it refills again from the reserve.
 #include "scenario.h"
 #include "inventory.h"
 #include "player.h"
@@ -45,7 +44,7 @@ SCENARIO("space/station-air") {
     struct Built { Planetoid* st = nullptr; Plot* plot = nullptr; };
     auto b = std::make_shared<Built>();
     const Vector3 feet = { 2.25f, 0.55f, 2.25f }; // on the floor, in the middle (plot metres)
-    s.step("a station with a sealed room: breathable; breached: vacuum; patched: empty", 20.0, [b, feet](ScenarioCtx& c) {
+    s.step("a new station's sealed room is empty", 20.0, [b, feet](ScenarioCtx& c) {
         Planetoid& t = *c.body;
         const double R = t.radius * t.scale, r = R + 45000.0, mu = Mu(t);
         const DVec3 pos = t.worldPos + DVec3(0.0, 1.0, 0.0) * r;
@@ -60,18 +59,9 @@ SCENARIO("space/station-air") {
             for (int y = 0; y < n; ++y)
                 for (int x = 0; x < n; ++x)
                     if (x == 0 || y == 0 || z == 0 || x == n - 1 || y == n - 1 || z == n - 1) plot->place(Part{ PartType::Cube, { x, y, z }, 0, 0 });
-        c.check("a room at its feet", Station_Pressurised(*st, st->toWorldD(DVec3(plot->toBody(feet)))));
+        c.check("new station: the sealed room holds no air", !Station_Pressurised(*st, st->toWorldD(DVec3(plot->toBody(feet)))));
         SurvivalState inside = Stand(c, *st, *plot, feet);
-        c.check("sealed: breathes, no vacuum", inside.breathable && !inside.inVacuum);
-        const int wall = plot->partAt({ 4, 0, 4 });
-        const Part hole = plot->parts[wall];
-        plot->remove(wall);
-        c.check("breached: no pressurised room", !Station_Pressurised(*st, st->toWorldD(DVec3(plot->toBody(feet)))));
-        SurvivalState vented = Stand(c, *st, *plot, feet);
-        c.check("breached: vacuum, cannot breathe", vented.inVacuum && !vented.breathable);
-        plot->place(hole);
-        SurvivalState empty = Stand(c, *st, *plot, feet);
-        c.check("patched: the room is back but holds no air", !empty.breathable && empty.inVacuum);
+        c.check("new station: vacuum, cannot breathe", inside.inVacuum && !inside.breathable);
         c.check("a core is placed", plot->place(Part{ PartType::StationCore, { 1, 1, 1 }, 0, 0 }) >= 0);
         b->st = st;
         b->plot = plot;
@@ -82,6 +72,14 @@ SCENARIO("space/station-air") {
         c.waitingFor("the core to refill the room");
         return Stand(c, *b->st, *b->plot, feet).breathable;
     };
+    s.step("an empty reserve refills nothing", 10.0, [b, feet](ScenarioCtx& c) {
+        if (!b->plot) return true;
+        c.waitingFor("two seconds of air steps");
+        if (c.t < 2.0) return false;
+        c.check("no reserve: still empty", Station_AirReserve(*b->st) == 0.0f && !Stand(c, *b->st, *b->plot, feet).breathable);
+        c.check("air added", Station_AddAir(*b->st, 100.0f) == 100.0f);
+        return true;
+    });
     s.step("the core refills the room", 30.0, refilled);
     s.step("a destroyed wall vents it; repaired: empty", 10.0, [b, feet](ScenarioCtx& c) {
         if (!b->plot) return true;
@@ -94,4 +92,18 @@ SCENARIO("space/station-air") {
         return true;
     });
     s.step("repaired: breathable again", 30.0, refilled);
+    s.step("the refills came out of the reserve; a removed wall vents it", 5.0, [b, feet](ScenarioCtx& c) {
+        if (!b->st) return true;
+        c.check("reserve drawn down", Station_AirReserve(*b->st) < 100.0f);
+        const int wall = b->plot->partAt({ 4, 0, 4 });
+        const Part hole = b->plot->parts[wall];
+        b->plot->remove(wall);
+        c.check("breached: no pressurised room", !Station_Pressurised(*b->st, b->st->toWorldD(DVec3(b->plot->toBody(feet)))));
+        SurvivalState vented = Stand(c, *b->st, *b->plot, feet);
+        c.check("breached: vacuum, cannot breathe", vented.inVacuum && !vented.breathable);
+        b->plot->place(hole);
+        SurvivalState empty = Stand(c, *b->st, *b->plot, feet);
+        c.check("patched: the room is back but holds no air", !empty.breathable && empty.inVacuum);
+        return true;
+    });
 }

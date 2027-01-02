@@ -45,6 +45,7 @@ SCENARIO("space/station-hatch") {
         const DVec3 v = DVec3(t.linearVelocity) + DVec3(1.0, 0.0, 0.0) * sqrt(mu / r);
         Planetoid* st = Station_Create(c.world, t, pos, v.toFloat(), { 0, 0, 0, 1 }, 8.0f);
         if (!st) { c.fail("no station"); return true; }
+        Station_AddAir(*st, 100.0f); // a new station starts empty (#1275); with a reserve the first scan is at 1 atm
         if (!st->plots) st->plots = std::make_unique<PlotSet>();
         Plot* plot = st->plots->plotFor({ 0.0f, 2.0f, 0.0f }, 0.0f, true);
         if (!plot) { c.fail("no plot"); return true; }

@@ -86,7 +86,8 @@ inline std::vector<AirRoom> Station_FindRooms(const Plot& plot) {
 // The pressure (atm) of each room of `now` after the plot changed from `before` (with `beforeP`): a room keeps the volume-
 // weighted mean pressure of the old rooms its cells were in; cells that were outside or in no old room count as vacuum, so
 // a room sealed off a vented space starts empty and a room split by a new wall keeps its air on both sides. `fresh`: the
-// first scan of a loaded plot, where every room starts at 1 atm (air is derived, not saved: only breaches are, as walls).
+// first scan of a plot whose station has a positive reserve, where every room starts at 1 atm (air is derived, not saved:
+// only breaches are, as walls); a first scan with an empty reserve starts at 0.
 inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& before, const std::vector<float>& beforeP, const std::vector<AirRoom>& now, bool fresh) {
     std::vector<float> out(now.size(), fresh ? 1.0f : 0.0f);
     if (fresh) return out;
@@ -104,13 +105,18 @@ inline std::vector<float> Station_CarryPressure(const std::vector<AirRoom>& befo
     return out;
 }
 
-// (#1275) Refill: a plot carrying a StationCore refills its sealed rooms toward 1.0 atm.
+// (#1275) Refill: a plot carrying a StationCore refills its sealed rooms toward 1.0 atm from the station's air reserve.
 constexpr float kAirRefillPerSec = 0.05f; // atm per second toward 1.0 (GUESS, #1275)
 
-// One step of room air: supplied refills p toward 1.0 atm at kAirRefillPerSec per second; not supplied
-// leaves p unchanged (a room open to space vents at once, #2677). dt: seconds, >= 0, caller clamps it.
-inline void Station_StepRoomAir(float& p, float dt, bool supplied) {
-    if (supplied) p = std::min(1.0f, p + kAirRefillPerSec * dt);
+// One step of room air: supplied refills p toward 1.0 atm at kAirRefillPerSec per second, taking p's rise times `volume`
+// (m^3) out of `reserve` (m^3 of air at 1 atm) and no further than the reserve goes; not supplied leaves both unchanged
+// (a room open to space vents at once, #2677). dt: seconds, >= 0, caller clamps it.
+inline void Station_StepRoomAir(float& p, float dt, bool supplied, float volume, float& reserve) {
+    if (!supplied || volume <= 0.0f) return;
+    const float add = std::min({ 1.0f - p, kAirRefillPerSec * dt, reserve / volume });
+    if (add <= 0.0f) return;
+    p = std::min(1.0f, p + add);
+    reserve = std::max(0.0f, reserve - add * volume);
 }
 
 #endif

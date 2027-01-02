@@ -37,6 +37,7 @@
 #include "net.h"
 #include "netclient.h" // (#3859) rift requests of a joined client
 #include "hostserver.h" // (#1684) Host_BroadcastPartEdits
+#include "station.h" // (#1275) Station_NoAir for the hatch warning
 #include "ruincache.h"  // (#2072)
 #include "teamstore.h"  // (#2072) a joined client's team: its alternate recipes
 #include "navigation.h" // (#2072) Nav_MinimapRect: the cache panel keeps clear of the minimap
@@ -1678,6 +1679,7 @@ void MachineInteract(Scene& world, const PlayerInput& in) {
         if (open == -2) { GameUI_Toast("Interlocked: the other door of the lock is open"); Audio_Play(Sfx::Error, 0.5f); return; }
         if (gNetRole == NetRole::Host) Host_BroadcastPartEdits(*hb, *hp, edits);
         GameUI_Toast(open ? "The hatch swings open" : "The hatch seals shut");
+        if (open && Station_NoAir(*hb)) { GameUI_Toast("No air in this station: load oxygen canisters (I) before entering"); Audio_Play(Sfx::Error, 0.5f); } // (#1275) warn before entering an airless station
         SpaceSound_Play(open ? SpaceCue::HatchOpen : SpaceCue::HatchShut);
         return;
     }
