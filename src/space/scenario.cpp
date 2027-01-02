@@ -8,6 +8,7 @@
 #include "survival.h"
 #include "waterfield.h"
 #include "s0sites.h"
+#include "swe_tier.h"
 #include "s0world.h"
 #include "fluid.h"
 #include "player.h"
@@ -376,6 +377,17 @@ void Finish(const std::string& verdict, const std::string& reason) {
     }
     R.finished = true;
     R.verdict = verdict; R.reason = reason;
+    // (#6588) every scenario that ran S0 water (cap < 0: none did). The peak is one Hybrid's; refusals are all of theirs.
+    if (const int64_t cap = swe::gPrintStats.cap.load(); cap >= 0)
+        for (const std::string& l : { std::string(TextFormat("3D cells, peak %lld (cap %lld)", (long long)swe::gPrintStats.peak.load(), (long long)cap)),
+                                      std::string(TextFormat("edits refused by the cell limit %lld", (long long)swe::gPrintStats.refused.load())),
+                                      std::string(TextFormat("tiles refused by the cell limit %lld tile-ticks", (long long)swe::gPrintStats.tiles.load())),
+                                      std::string(TextFormat("tiles of falls kept in 2D by choice %lld tile-ticks", (long long)swe::gPrintStats.kept.load())),
+                                      std::string(TextFormat("water booked by terrain or roof changes: out %.3f m^3, in %.3f m^3",
+                                                             (double)swe::gPrintStats.outUm.load() * 1e-6, (double)swe::gPrintStats.inUm.load() * 1e-6)) }) {
+            R.notes.push_back(l);
+            printf("scenario: %s\n", l.c_str());
+        }
     int failed = 0; for (const auto& c : R.checks) failed += c.pass ? 0 : 1;
     printf("scenario: %s -> %s%s%s (%zu checks, %d failed, %d shots recorded, not compared; %.1f s sim, %.1f s wall)\n", R.def.name.c_str(), verdict.c_str(), reason.empty() ? "" : ": ", reason.c_str(),
            R.checks.size(), failed, NotCompared(R.checks), SimTime() - R.simStart, Wall() - R.wallStart);
@@ -605,8 +617,8 @@ static bool OwnBakeEnv(const std::vector<std::pair<std::string, std::string>>& v
 }
 
 // (#4546) A --host run must be hermetic: main.cpp's --host block probes the save it was given and loads or keeps it
-// as is, so a stale save from an earlier run decides the verdicts. Delete the five paths derived from the argument
-// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/): the exact path
+// as is, so a stale save from an earlier run decides the verdicts. Delete the six paths derived from the argument
+// after --host in args (the save, its .erosion sidecar, .regions/, .backups/, .players/ and .s0): the exact path
 // re-derived, no globbing. Then put the shared erosion bake back beside it (the cache Scenario_Setup picks for the
 // scratch save), or each --host run rebakes erosion from scratch; the cache is keyed on its parameters.
 static void ClearHostSave(const std::vector<std::string>& args) {
@@ -619,6 +631,7 @@ static void ClearHostSave(const std::vector<std::string>& args) {
         fs::remove_all(save + ".regions", ec);
         fs::remove_all(save + ".backups", ec);
         fs::remove_all(save + ".players", ec);
+        fs::remove(save + ".s0", ec);
         const char* shared = R.def.world == ScenarioWorld::Sandbox ? "saves/sandbox.sav.erosion" : "saves/bench.sav.erosion";
         if (fs::exists(shared, ec)) fs::copy_file(shared, save + ".erosion", fs::copy_options::overwrite_existing, ec);
         return;
@@ -1367,7 +1380,7 @@ TEST(ScenarioRegionHashes, TerrainTableIsSortedByRegionAndEqualForEqualEdits) {
     EXPECT_EQ(TerrainRegionHashes(e), table) << "equal edits, equal table";
 }
 
-// (#4546) ClearHostSave deletes the five paths derived from the argument after --host and may replace .erosion
+// (#4546) ClearHostSave deletes the six paths derived from the argument after --host and may replace .erosion
 // with the shared bake; the planted marker must be gone either way.
 TEST(Scenario, ClearHostSaveRemovesStalePaths) {
     std::error_code ec;
@@ -1379,10 +1392,11 @@ TEST(Scenario, ClearHostSaveRemovesStalePaths) {
         fs::create_directories(fs::path(p).parent_path(), ec);
         FILE* f = fopen(p.c_str(), "wb"); ASSERT_TRUE(f); fputs("stale", f); fclose(f);
     };
-    plant(save); plant(save + ".erosion");
+    plant(save); plant(save + ".erosion"); plant(save + ".s0");
     plant(save + ".regions/r.rgn"); plant(save + ".backups/b.bak"); plant(save + ".players/p.player");
     ClearHostSave({ "--host", save });
     EXPECT_FALSE(fs::exists(save, ec)) << ec.message();
+    EXPECT_FALSE(fs::exists(save + ".s0", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".regions", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".backups", ec)) << ec.message();
     EXPECT_FALSE(fs::exists(save + ".players", ec)) << ec.message();

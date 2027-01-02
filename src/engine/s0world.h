@@ -73,6 +73,7 @@
 
 #include <atomic>
 #include <raylib.h>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -138,6 +139,7 @@ struct View {
 // Lower than this under a column's bed is the old sim's (cave water). The slack keeps the old water lying on the ground,
 // where the old voxel ground and the column's one bed differ, S0's.
 constexpr float kBedSlackM = 0.5f;
+constexpr float kFarRoomDepthM = 32.0f; // (#6427) a far cellar's floor is looked for at most this far under the point
 
 // (#2089) Which column a pour at (x, y) columns, z metres above the floor, goes into. A column takes it unless z is more than
 // kPourUnderM under its bed (the water would appear on the ground above) or kPourOverM over its lid (it would go through the
@@ -249,6 +251,10 @@ public:
     Gap GapAt(const Planetoid& body, Vector3 local) const;
     // As s0spot's: false / kNotS0 where the old water decides.
     bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out) const;
+    // (#6647) Query at localSample (the feet + 0.9 m, as before), with the velocity of the band feet..head over the
+    // snapshot's cells when that point lies in a box column with cells; the column mean otherwise (no box, a
+    // snapshot without detail, a cellar: its water has no current).
+    bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out) const;
     // (#6031) WaterIn of the player's region's window; zero wherever Covering is false for this body. The point need not be in the window.
     Water Around(const Planetoid& body, Vector3 local, float radiusM) const;
     // (#6008) The river's section through `local`, along body-local `dir`: discharge, and the surface backM up and down the river
@@ -356,7 +362,10 @@ private:
     bool FarReady(const FarView& v, int i, int j) const; // its column answers without sampling the source
     // The column at `local`: 1: stored in a region. 0: not; with `generatedToo` the first region's generated one (um -1: no
     // region holds it, or it was not asked). -1: that one is on its way
-    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo) const;
+    int FarColumn(const std::vector<FarView>& views, Vector3 local, int64_t& um, float& bedR, bool generatedToo,
+                  int64_t* cellarUm = nullptr, // (#6427) the water in the column's cellar
+                  std::array<float, 2>* roomR = nullptr) const; // and its {floor, ceiling} radii; {0, 0}: not known
+    bool FarRoom(const Planetoid& body, Vector3 local, float bedR, float& floorR, float& ceilR) const; // (#6427)
     void LoadFar(const Planetoid& body, Stored& s); // (#5991) starts s.load, or takes what it made
     int64_t FarThere(const Planetoid& body, const std::vector<FarView>& views, Vector3 local, float reachM) const;
     int64_t BookedNear(const Planetoid& body, Vector3 local, float reachM) const; // signed
@@ -486,6 +495,7 @@ bool CoverNow(const Planetoid& body, Cover& out); // false unless drawn and the 
 
 // What the game asks: the test spot first, then the window.
 bool Query(const Planetoid& body, Vector3 local, s0spot::Sample& out);
+bool BodyCurrent(const Planetoid& body, Vector3 localSample, Vector3 localFeet, Vector3 localHead, s0spot::Sample& out); // asked at localSample, band feet..head, #6647
 bool River(const Planetoid& body, Vector3 local, Vector3 dir, float backM, s0snap::Section& out); // the window only, not the test spot
 World::Gap GapAt(const Planetoid& body, Vector3 local); // NoWindow without a World
 // (#6031) The window's only (World::Around; not the test spot's). Zero / false without a World or where it does not cover the body. WaterNear: m^3;

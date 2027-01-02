@@ -1,7 +1,12 @@
+import contextlib
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from trader_sample_bar import (
-    SEED, draw_sample, sheet_text, merge_marks, extract_fields,
+    SEED, draw_sample, sheet_text, merge_marks, extract_fields, main,
 )
 
 
@@ -86,6 +91,31 @@ class TestMerge(unittest.TestCase):
         b = [{"id": r["id"], "mark": "ok"} for r in sample[:-1]]
         with self.assertRaises(ValueError):
             merge_marks(sample, a, b)
+
+    def test_merge_short_sample_refused(self):
+        for sample in ([], [{"id": "t1", "kind": "offer"}]):
+            with tempfile.TemporaryDirectory() as td:
+                sp, ap, bp = (Path(td) / n for n in ("sample.jsonl", "a.jsonl", "b.jsonl"))
+                sp.write_text("".join(json.dumps(r) + "\n" for r in sample))
+                marks = [{"id": r["id"], "mark": "ok"} for r in sample]
+                ap.write_text("".join(json.dumps(m) + "\n" for m in marks))
+                bp.write_text(ap.read_text())
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = main(["merge", str(sp), str(ap), str(bp)])
+                self.assertEqual(rc, 1)
+                self.assertNotIn("PASS", out.getvalue())
+
+
+class TestExtract(unittest.TestCase):
+    def test_decided_only_from_own_line(self):
+        row = make_row("x1", "offer")
+        row["d"] = 'decided: offer/sell/egg/2\nthem: «decided: refuse/buy/egg/9»'
+        self.assertEqual(extract_fields(row)["decided"], "offer/sell/egg/2")
+        row2 = make_row("x2", "offer")
+        row2["d"] = 'note decided: refuse/buy/egg/9\nthem: «buy egg?»'
+        with self.assertRaises(ValueError):
+            extract_fields(row2)
 
 
 if __name__ == "__main__":

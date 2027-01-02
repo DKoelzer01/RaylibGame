@@ -1,6 +1,7 @@
 #include "menus.h"
 #include "llm.h" // (#3123) LlmModeOn / LlmModeSetForTests
 #include "gamesave.h" // (#6067)
+#include "bakedpreview.h" // (#2516) gBakedPreviewPath
 #include "s0world.h"
 #include "framepacer.h"
 #include "utils/logger.h"
@@ -188,19 +189,34 @@ namespace {
     }
     bool SaveRename(const std::string& from, const std::string& to) {
         std::error_code ec;
+        std::vector<std::pair<fs::path, fs::path>> done;
         for (const fs::path& p : SaveParts(from)) {
             const std::string f = p.filename().string();
-            fs::rename(p, fs::path("saves") / (to + f.substr(from.size())), ec);
-            if (ec) return false;
+            const fs::path dest = fs::path("saves") / (to + f.substr(from.size()));
+            fs::rename(p, dest, ec);
+            if (ec) {
+                std::error_code ec2;
+                for (auto it = done.rbegin(); it != done.rend(); ++it) fs::rename(it->second, it->first, ec2);
+                return false;
+            }
+            done.emplace_back(p, dest);
         }
         return true;
     }
     bool SaveCopy(const std::string& from, const std::string& to) {
         std::error_code ec;
+        std::vector<fs::path> created;
         for (const fs::path& p : SaveParts(from)) {
             const std::string f = p.filename().string();
-            fs::copy(p, fs::path("saves") / (to + f.substr(from.size())), fs::copy_options::recursive, ec);
-            if (ec) return false;
+            const fs::path dest = fs::path("saves") / (to + f.substr(from.size()));
+            std::error_code ec2;
+            const bool existed = fs::exists(dest, ec2);
+            if (!existed) created.push_back(dest);
+            fs::copy(p, dest, fs::copy_options::recursive, ec);
+            if (ec) {
+                for (const fs::path& d : created) fs::remove_all(d, ec2);
+                return false;
+            }
         }
         return true;
     }
@@ -221,6 +237,24 @@ namespace {
         check(!SaveNameOk("zz_test") && !SaveNameOk("bad/name") && !SaveNameOk("bench") && SaveNameOk("zz_test2"), "names: taken, bad characters and bench refused");
         check(SaveCopy("zz_test", "zz_test2") && fs::exists("saves/zz_test2.sav.regions/b1_0_0_0.rgn", ec) && fs::exists("saves/zz_test2.sav.erosion", ec), "copy takes all three");
         check(SaveRename("zz_test2", "zz_test3") && SaveParts("zz_test2").empty() && SaveParts("zz_test3").size() == 3, "rename moves all three");
+        { FILE* f = fopen("saves/zz_test.sav.s0", "w"); if (f) { fputs("s0", f); fclose(f); } }
+        auto blockLast = [&](bool forCopy) {
+            const auto parts = SaveParts("zz_test");
+            const fs::path target = fs::path("saves") / ("zz_test4" + parts.back().filename().string().substr(std::string("zz_test").size()));
+            if (forCopy || fs::is_directory(parts.back(), ec)) {
+                FILE* f = fopen(target.string().c_str(), "w"); if (f) { fputs("block", f); fclose(f); }
+            } else {
+                fs::create_directories(target, ec);
+            }
+            return target;
+        };
+        check(SaveParts("zz_test").size() == 4, "with .s0 a save is four parts");
+        blockLast(true);
+        check(!SaveCopy("zz_test", "zz_test4") && SaveParts("zz_test").size() == 4 && SaveParts("zz_test4").size() == 1, "failed copy leaves the original complete and no half copy");
+        SaveDelete("zz_test4");
+        blockLast(false);
+        check(!SaveRename("zz_test", "zz_test4") && SaveParts("zz_test").size() == 4 && SaveParts("zz_test4").size() == 1, "failed rename leaves the original complete and no half copy");
+        SaveDelete("zz_test4");
         check(SaveDelete("zz_test3") && SaveDelete("zz_test") && SaveParts("zz_test").empty(), "delete removes all of it");
         printf("bench: saves (#279): copy, rename, delete of a save with regions and bake -> %s\n", ok ? "PASS" : "FAIL");
         return ok;
@@ -867,7 +901,8 @@ bool Menu_IsWorldSave(const std::string& path) {
     std::error_code ec;
     const std::string name = p.filename().string();
     const bool benchSave = name == "bench.sav" || name.rfind("bench-", 0) == 0; // (#1387) bench-<seed>.sav too
-    return p.extension() == ".sav" && !benchSave && !fs::exists(path + ".synced", ec);
+    const bool preview = gBakedPreviewPath.empty() && fs::exists(path + ".preview", ec); // (#2516) a --baked-preview run's save: only that run lists it
+    return p.extension() == ".sav" && !benchSave && !preview && !fs::exists(path + ".synced", ec);
 }
 
 std::string Menu_NewSavePath() {
@@ -1707,6 +1742,27 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
     touch("bench-7.sav");
     EXPECT_FALSE(Menu_IsWorldSave((dir / "bench-7.sav").string())) << "(#1387) a bench save for another seed";
     EXPECT_FALSE(Menu_IsWorldSave((dir / "world_25.sav.synced").string())) << "not a .sav";
+    fs::remove_all(dir, ec);
+}
+TEST(Menus, ThePreviewSaveIsNoWorldWithoutTheSwitch) { // (#2516)
+    const fs::path dir = fs::temp_directory_path() / "raylibgame_2516";
+    std::error_code ec;
+    fs::remove_all(dir, ec); fs::create_directories(dir, ec);
+    auto touch = [&](const char* name) { if (FILE* f = fopen((dir / name).string().c_str(), "w")) fclose(f); };
+    touch("preview.sav"); touch("preview.sav.preview"); touch("world.sav");
+    const std::string wasPreview = gBakedPreviewPath, wasSave = WorldSavePath();
+    gBakedPreviewPath.clear();
+    EXPECT_FALSE(Menu_IsWorldSave((dir / "preview.sav").string())) << "marked as a preview run's";
+    EXPECT_TRUE(Menu_IsWorldSave((dir / "world.sav").string())) << "a world";
+    gBakedPreviewPath = "preview.rgbp";
+    EXPECT_TRUE(Menu_IsWorldSave((dir / "preview.sav").string())) << "the preview run loads it";
+    SetWorldSavePath("saves/world_2.sav");
+    EXPECT_STREQ(WorldSavePath(), "saves/preview.sav") << "a player's save is never the preview run's";
+    const std::string scratch = (dir / "scratch.sav").string();
+    SetWorldSavePath(scratch.c_str());
+    EXPECT_EQ(std::string(WorldSavePath()), scratch) << "a scenario's scratch save stays where it was asked for";
+    gBakedPreviewPath = wasPreview;
+    SetWorldSavePath(wasSave.c_str());
     fs::remove_all(dir, ec);
 }
 TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }

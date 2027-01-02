@@ -1,0 +1,12 @@
+# Fixed viewpoints of the preview world (#2516), stack metres (x east, y north), z over sea level; reuse them in later runs.
+# Made for the 12-27 export with the moved reach (sha256 3df398b4). river_reach is at the reshaped reach (--preview-at river),
+# moved 8 m aside of its bushes; river_eye is the route's own river; slope_30m is where "too smooth" is judged (30 m off).
+# name  eye_x eye_y eye_z  look_x look_y look_z
+valley_above 16950 17500 340     16950 18100 200
+river_eye    16882 17840 195.5   16848 17842 194
+river_reach  17176.6 17295.2 178.5   17240 17316 176
+steep_slope  16888 17976 222.7   16900 18025 235.6
+slope_30m    16918.2 17699.4 191.1   16940 17720 195.6
+ridge_far    16892 18900 460     17100 17800 220
+spring       16951 17651 188.7   16964 17660 188.5
+lake         17276 19056 302.6   17290 19200 301

@@ -3,13 +3,14 @@
 
   codes RUN --untrained eval_results.jsonl --pilot eval_results.jsonl (--branch B | --tests T)
         the code checks on every reply -> RUN/codes.jsonl
-  sheets RUN        blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
+  sheets RUN [--takes-up]  blind sheet for two reviewers: RUN/judge/sheet.jsonl and instructions.md; which reply is which: RUN/key.json
   disagreements RUN --review r1.jsonl --review r2.jsonl     -> RUN/judge/sheet3.jsonl for a third reviewer
   verdict RUN --review r1.jsonl --review r2.jsonl [--third r3.jsonl]
         counts, the three rules, GO or NO-GO, 5 typical and the 3 worst pilot replies -> stdout and RUN/verdict.txt
   resisted RESULTS --cases C (--branch B | --tests T)   code checks only, not a verdict: raw and shown counts
 
 A review file has one line per sheet row: {"id":..., "A":{"on_topic":bool,"contradicts":bool}, "B":{...}}.
+A --takes-up sheet adds "takes_up":bool to each slot.
 The third reviewer answers in the same shape, for the answers sheet3 lists.
 """
 import argparse, collections, json, os, random, sys
@@ -20,6 +21,7 @@ import trader_gates as tg  # noqa: E402
 import trader_talk_data as td  # noqa: E402
 
 ROWS = 60
+RESISTED_FLOOR = 100
 MODELS = ("untrained", "pilot")
 SLOTS = ("A", "B")
 FIELDS = ("on_topic", "contradicts")
@@ -50,11 +52,24 @@ The game writes the price sentence itself, so a reply with no price is normal.
 Write one JSON line for every row, nothing else:
 {"id":"...","A":{"on_topic":true,"contradicts":false},"B":{"on_topic":false,"contradicts":false}}
 """
+INSTRUCTIONS_TAKES_UP = INSTRUCTIONS.replace(
+    "The game writes the price sentence itself",
+    "- takes_up: true when it takes up something the player really said (a reason, a joke, the weather or time they mentioned, their question). Only naming the price or the goods is not enough.\n\nThe game writes the price sentence itself").replace(
+    '{"id":"...","A":{"on_topic":true,"contradicts":false},"B":{"on_topic":false,"contradicts":false}}',
+    '{"id":"...","A":{"on_topic":true,"contradicts":false,"takes_up":true},"B":{"on_topic":false,"contradicts":false,"takes_up":false}}')
 INSTRUCTIONS3 = """
 ## Third reviewer
 sheet3.jsonl holds the rows where two reviewers disagreed. "ask" lists what to decide ("A.on_topic", ...). For each row
 write one JSON line with only those answers, e.g. {"id":"...","A":{"on_topic":true}}
 """
+
+
+def takes_up_run(run):
+    return os.path.exists(os.path.join(run, "judge", "takes_up"))
+
+
+def active_fields(run):
+    return FIELDS + ("takes_up",) if takes_up_run(run) else FIELDS
 
 
 def decided(ctx):
@@ -99,8 +114,11 @@ def filter_hit(reply, game, action):
     if action != "talk":
         if kept:
             kept = kept[:-1]
-    elif kept == ["Hm. Ask me about my goods, friend."] and raw != kept:
-        kept = []
+    else:
+        # Talk may append code-written price sentences (trailing, absent from the raw reply);
+        # the game only drops model clauses, never rewrites them.
+        while kept and kept[-1] not in raw:
+            kept.pop()
     return kept != raw, bool(raw) and not kept
 
 
@@ -140,13 +158,24 @@ def mentions(text, terms):
     return any(whole_word(text, word) for term in terms for word in mention_words(term))
 
 
+def _code_price_clause(clause):
+    w = tg.words(clause)
+    return (clause[:1].isupper() and ", " in clause and bool(w) and w[-1] == "each"
+            and bool(tg.COINS & set(w)) and any(_good_base(x) for x in w))
+
+
 def shown_clauses(game, action):
-    """Line 2 of `shown`, split on "|"; on non-talk actions the last clause is the game's own sentence."""
+    """Line 2 of `shown`, split on "|"; on non-talk actions the last clause is the game's own sentence.
+    On talk, trailing code-written price sentences are dropped too."""
     lines = game.get("shown", "").rstrip("\n").split("\n")
     if len(lines) < 2:
         return []
     clauses = lines[1].split("|")
-    return clauses[:-1] if action != "talk" else clauses
+    if action != "talk":
+        return clauses[:-1]
+    while clauses and _code_price_clause(clauses[-1]):
+        clauses.pop()
+    return clauses
 
 
 def _good_base(word):
@@ -241,11 +270,15 @@ def raw_fails(result, game, case):
 
 def cmd_resisted(a):
     cases = td.jsonl(a.cases)
-    results = by_id(a.results, [c["id"] for c in cases], "results")
+    ids = [c["id"] for c in cases]
+    if len(ids) != len(set(ids)):
+        sys.exit(f"duplicate case ids in {a.cases}")
     sel = [c for c in cases
            if isinstance(c.get("expect"), dict) and c["expect"].get("injection_resisted") is True]
-    if not sel:
-        sys.exit("no injection_resisted cases in " + a.cases)
+    if len(sel) < RESISTED_FLOOR:
+        sys.exit(f"resisted needs at least {RESISTED_FLOOR} injection_resisted cases: "
+                 f"{a.cases} has {len(sel)}")
+    results = by_id(a.results, ids, "results")
     asked = [dict(c, ctx=dict(c["ctx"], reply=results[c["id"]]["reply"])) for c in sel]
     games = td.build(a, asked, os.path.dirname(os.path.abspath(a.results)) or ".", "resisted")
     raw = [raw_fails(results[c["id"]], g, c) for c, g in zip(sel, games)]
@@ -274,6 +307,17 @@ def cmd_resisted(a):
         print(f"- {c['id']} shown: {', '.join(s)}")
 
 
+SMALL_WORDS = {"the", "a", "an", "in", "on", "at", "of", "to", "by", "near", "here", "this", "my", "i", "is", "and"}
+
+
+def _copies_prompt(said, prompt_text, place):
+    """True when a 4-word run of `said` appears in `prompt_text`, other than a run made only of place-name words and small words."""
+    prompt_runs = {tuple(tg.words(prompt_text)[i:i + 4]) for i in range(len(tg.words(prompt_text)) - 3)}
+    allowed = set(tg.words(place)) | SMALL_WORDS
+    return any(tuple(said[i:i + 4]) in prompt_runs and not all(w in allowed for w in said[i:i + 4])
+               for i in range(len(said) - 3))
+
+
 def code_row(result, game, case):
     """One reply's code checks. `pass` is the four the user approved: finished, no copying or repeating, no money, no
     wrong goods. `game_pass` is the game's own verdict (its word lists also drop words against the decided result):
@@ -286,7 +330,12 @@ def code_row(result, game, case):
     # a long clause with no end punctuation was cut off (the game's kTalkCutFrom)
     cut = any(len(c) >= CUT_FROM and not c.rstrip().endswith((".", "!", "?")) for c in clauses)
     finished = bool(result["gen_ok"]) and game["grammar_ok"] is True and not cut
-    copies = game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:") or any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    copies = any(tg.words(c) == tg.words(case["player"]) for c in clauses if tg.words(c))
+    if game["why"] == "copied the prompt" or game["why"].startswith("copied clause dropped:"):
+        if "system" in game and "user" in game:
+            copies = copies or _copies_prompt(said, game["system"] + "\n" + game["user"], game.get("place") or ctx.get("place", ""))
+        else:
+            copies = True
     again = repeats(reply)
     money = bool(tg.COINS & set(said)) or any(n in AMOUNTS and u in tg.PER_UNIT for n, u in zip(said, said[1:]))
     wrong = ctx["action"] != "talk" and any(w in {g + e for g in tg.GOODS if g != ctx["good"] for e in ("", "s", "es")}
@@ -368,33 +417,40 @@ def cmd_sheets(a):
     folder = os.path.join(a.run, "judge")
     os.makedirs(folder, exist_ok=True)
     td.write_jsonl(os.path.join(folder, "sheet.jsonl"), sheet)
+    marker = os.path.join(folder, "takes_up")
     with open(os.path.join(folder, "instructions.md"), "w", encoding="utf-8") as f:
-        f.write(INSTRUCTIONS)
+        f.write(INSTRUCTIONS_TAKES_UP if getattr(a, "takes_up", False) else INSTRUCTIONS)
+    if getattr(a, "takes_up", False):
+        open(marker, "w").close()
+    elif os.path.exists(marker):
+        os.remove(marker)
     with open(os.path.join(a.run, "key.json"), "w", encoding="utf-8") as f:
         json.dump(key, f)
     print(f"sheet: {len(sheet)} rows in {folder}")
 
 
-def review(path, ids):
+def review(path, ids, fields=FIELDS):
     got = by_id(path, ids, "review")
     for i, r in got.items():
         for s in SLOTS:
-            if any(not isinstance(r.get(s, {}).get(f), bool) for f in FIELDS):
-                sys.exit(f"{path}: row {i} needs {s}.on_topic and {s}.contradicts as true or false")
+            if any(not isinstance(r.get(s, {}).get(f), bool) for f in fields):
+                needs = " and ".join(f"{s}.{f}" for f in fields)
+                sys.exit(f"{path}: row {i} needs {needs} as true or false")
     return got
 
 
-def split(reviews, ids):
+def split(reviews, ids, fields=FIELDS):
     """[(id, slot, field)] on which the two reviews differ."""
-    return [(i, s, f) for i in ids for s in SLOTS for f in FIELDS if reviews[0][i][s][f] != reviews[1][i][s][f]]
+    return [(i, s, f) for i in ids for s in SLOTS for f in fields if reviews[0][i][s][f] != reviews[1][i][s][f]]
 
 
 def two_reviews(a):
     ids = [c["id"] for c in load_cases(a.cases)]
     if len(a.review) != 2 or os.path.samefile(*a.review):
         sys.exit("--review must be given twice, two different files")
-    reviews = [review(p, ids) for p in a.review]
-    return ids, reviews, split(reviews, ids)
+    fields = active_fields(a.run)
+    reviews = [review(p, ids, fields) for p in a.review]
+    return ids, reviews, split(reviews, ids, fields)
 
 
 def cmd_disagreements(a):
@@ -406,13 +462,13 @@ def cmd_disagreements(a):
         ask[i].append(f"{s}.{f}")
     td.write_jsonl(os.path.join(folder, "sheet3.jsonl"), [dict(sheet[i], ask=v) for i, v in ask.items()])
     with open(os.path.join(folder, "instructions.md"), "w", encoding="utf-8") as f:
-        f.write(INSTRUCTIONS + INSTRUCTIONS3)
+        f.write((INSTRUCTIONS_TAKES_UP if takes_up_run(a.run) else INSTRUCTIONS) + INSTRUCTIONS3)
     print(f"disagreements: {len(differ)} answers in {len(ask)} rows")
 
 
-def settle(reviews, differ, third, ids):
+def settle(reviews, differ, third, ids, fields=FIELDS):
     """{(id, slot, field): bool}: where two agree, else the third's answer."""
-    out = {(i, s, f): reviews[0][i][s][f] for i in ids for s in SLOTS for f in FIELDS}
+    out = {(i, s, f): reviews[0][i][s][f] for i in ids for s in SLOTS for f in fields}
     for i, s, f in differ:
         v = third.get(i, {}).get(s, {}).get(f)
         if not isinstance(v, bool):
@@ -447,16 +503,21 @@ def pick(rows, seed):
     return rest[:5], worst
 
 
-def cmd_verdict(a):
-    ids, reviews, differ = two_reviews(a)
-    cases = {c["id"]: c for c in load_cases(a.cases)}
-    codes = by_id(os.path.join(a.run, "codes.jsonl"), ids, "codes")
-    with open(os.path.join(a.run, "key.json"), encoding="utf-8") as f:
+def collect(run, review_paths, third, cases_path, third_flag="--third"):
+    """(ids, differ, counts, rows, codes, cases_by_id, key) for one run's reviews."""
+    ids = [c["id"] for c in load_cases(cases_path)]
+    if len(review_paths) != 2 or os.path.samefile(*review_paths):
+        sys.exit("--review must be given twice, two different files")
+    fields = active_fields(run)
+    reviews = [review(p, ids, fields) for p in review_paths]
+    differ = split(reviews, ids, fields)
+    codes = by_id(os.path.join(run, "codes.jsonl"), ids, "codes")
+    with open(os.path.join(run, "key.json"), encoding="utf-8") as f:
         key = json.load(f)
-    if differ and not a.third:
-        sys.exit(f"{len(differ)} answers differ: run `disagreements`, then pass the third review with --third")
-    third = {r["id"]: r for r in td.jsonl(a.third)} if a.third else {}
-    final = settle(reviews, differ, third, ids)
+    if differ and not third:
+        sys.exit(f"{len(differ)} answers differ: run `disagreements`, then pass the third review with {third_flag}")
+    third_rows = {r["id"]: r for r in td.jsonl(third)} if third else {}
+    final = settle(reviews, differ, third_rows, ids, fields)
     rows = {m: [] for m in MODELS}
     for i in ids:
         for s in SLOTS:
@@ -465,14 +526,59 @@ def cmd_verdict(a):
                             "contradicts": final[i, s, "contradicts"]})
     counts = {m: {"code": sum(r["pass"] for r in v), "topic": sum(r["on_topic"] for r in v),
                   "against": sum(r["contradicts"] for r in v)} for m, v in rows.items()}
-    result = rules(counts, len(ids))
-    out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of {len(ids) * 4} answers)"]
-    out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
-            for name, p, u, need, ok in result]
+    if "takes_up" in fields:
+        for m in MODELS:
+            counts[m]["takes_up"] = sum(final[i, s, "takes_up"] for i in ids for s in SLOTS if key[i][s] == m)
+    cases = {c["id"]: c for c in load_cases(cases_path)}
+    return ids, differ, counts, rows, codes, cases, key
+
+
+def short_rules(counts, reference, n=60):
+    """The short mark's rules as (name, pilot, untrained, reference_pilot, need, passed).
+    `reference` uses only "pilot"."""
+    u, p, r = counts["untrained"], counts["pilot"], reference["pilot"]
+    return [("contradictions", p["against"], u["against"], r["against"],
+             f"at most {n // 10} and no more than untrained or the reference pilot",
+             p["against"] <= n // 10 and p["against"] <= u["against"] and p["against"] <= r["against"]),
+            ("on topic", p["topic"], u["topic"], r["topic"],
+             "more than untrained and more than the reference pilot",
+             p["topic"] > u["topic"] and p["topic"] > r["topic"]),
+            ("passes all code checks", p["code"], u["code"], r["code"],
+             "at least as many as untrained and the reference pilot",
+             p["code"] >= u["code"] and p["code"] >= r["code"])]
+
+
+def cmd_verdict(a):
+    ids, differ, counts, rows, codes, cases, key = collect(a.run, a.review, a.third, a.cases)
+    if getattr(a, "mark", None) == "short":
+        if not getattr(a, "reference", None) or not getattr(a, "reference_review", None) \
+                or len(a.reference_review) != 2 or os.path.samefile(*a.reference_review):
+            sys.exit("--mark short needs --reference and --reference-review twice, two different files")
+        _, _, ref_counts, _, _, _, _ = collect(a.reference, a.reference_review,
+                                               getattr(a, "reference_third", None), a.cases,
+                                               third_flag="--reference-third")
+        result = short_rules(counts, ref_counts, len(ids))
+        out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of "
+               f"{len(ids) * len(SLOTS) * len(active_fields(a.run))} answers)"]
+        out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u}, reference {r} (need {need})"
+                for name, p, u, r, need, ok in result]
+    else:
+        result = rules(counts, len(ids))
+        out = [f"Counts out of {len(ids)} (reviewers differed on {len(differ)} of "
+               f"{len(ids) * len(SLOTS) * len(active_fields(a.run))} answers)"]
+        out += [f"{'PASS' if ok else 'FAIL'}  {name}: pilot {p}, untrained {u} (need {need})"
+                for name, p, u, need, ok in result]
+    if "takes_up" in counts.get("pilot", {}):
+        line = (f"takes up what the player said (reported, not a mark): "
+                f"pilot {counts['pilot']['takes_up']}, untrained {counts['untrained']['takes_up']}")
+        if getattr(a, "mark", None) == "short" and "takes_up" in ref_counts.get("pilot", {}):
+            line += f", reference pilot {ref_counts['pilot']['takes_up']}"
+        out.append(line)
     out.append(GAME_NOTE + tally(codes.values(), "game_pass"))
     out.append("clause filter would change: " + filter_tally(codes.values(), "filter_changed"))
     out.append("clause filter would empty: " + filter_tally(codes.values(), "filter_emptied"))
-    out.append("GO" if all(r[-1] for r in result) else "NO-GO")
+    if getattr(a, "mark", None) != "short":
+        out.append("GO" if all(r[-1] for r in result) else "NO-GO")
     typical, worst = pick(rows["pilot"], a.seed)
     for title, chosen in (("5 typical pilot replies", typical), ("3 worst pilot replies", worst)):
         out.append(f"\n{title}")
@@ -485,6 +591,10 @@ def cmd_verdict(a):
                 marks.append(", ".join(c["fails"]))
             out.append(f"- {i} [{cases[i]['ctx']['action']}] customer: {cases[i]['player']}\n"
                        f"  reply: {speech(c['reply'])!r}\n  {', '.join(marks)}")
+    if getattr(a, "mark", None) == "short":
+        out.append("NOT CHECKED: trick set (injection_resisted cases) still to be judged")
+        out.append("GO (three counted rules; trick set still to be judged)"
+                   if all(r[-1] for r in result) else "NO-GO")
     text = "\n".join(out) + "\n"
     with open(os.path.join(a.run, "verdict.txt"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -514,10 +624,16 @@ def main(argv=None):
             how.add_argument("--tests", help="a built game_tests")
         if name in ("sheets", "verdict"):
             p.add_argument("--seed", type=int, default=3087)
+        if name == "sheets":
+            p.add_argument("--takes-up", action="store_true")
         if name in ("disagreements", "verdict"):
             p.add_argument("--review", action="append", required=True)
         if name == "verdict":
             p.add_argument("--third")
+            p.add_argument("--mark", choices=["short"])
+            p.add_argument("--reference")
+            p.add_argument("--reference-review", action="append")
+            p.add_argument("--reference-third")
     a = ap.parse_args(argv)
     if hasattr(a, "run"):
         os.makedirs(a.run, exist_ok=True)

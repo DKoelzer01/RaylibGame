@@ -21,6 +21,7 @@ struct TraderTalkResult {
     std::string good;             // item id; "" when the action names none
     int count = 0;
     int price = 0;                // copper each. Never in the prompt: code writes the price sentence.
+    std::vector<std::pair<std::string, int>> prices;  // price questions naming two or more goods: (item id, rule price copper each), in order named.
     bool traderBuys = false;      // the trader buys `good` from the customer
     std::string tier = "neutral", tone = "plain";
     std::string name = "Otto", trade = "trader", temper = "calm", speech = "plain";
@@ -45,8 +46,12 @@ constexpr bool kTraderTalkThinkBlock = false;
 bool Trader_AppendEmptyThink(const LlmTokenizer& tok, std::vector<int32_t>* ids, std::string* err);
 // The fixed leading text of every talk system message (the engine's shared KV prefix).
 std::string Trader_TalkSharedPrefix(bool adapter = false);
+constexpr size_t kTraderTalkHistoryTurns = 3;  // last turns a talk prompt carries, as Trader_BuildTalkRequest does
 // ChatML ids with the generation prompt; thinkBlock appends Qwen3's empty think block (false + *err without those tokens).
+// history (oldest first, {d, reply}) renders as user/assistant pairs before the user turn, capped at the last
+// kTraderTalkHistoryTurns; empty history is exactly system + user ids.
 bool Trader_TalkPromptIds(const LlmTokenizer& tok, const TraderTalkResult& r, const std::string& playerLine, bool thinkBlock,
                           std::vector<int32_t>* ids, std::string* err, bool adapter = false,
-                          const char* exampleText = nullptr);
+                          const char* exampleText = nullptr,
+                          const std::vector<std::pair<std::string, std::string>>& history = {});
 const uint32_t kTraderTalkMaxTokens = 44;  // the game's reply budget (#3104)

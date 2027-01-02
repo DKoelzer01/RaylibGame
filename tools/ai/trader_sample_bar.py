@@ -25,7 +25,7 @@ def extract_fields(row):
         player = m.group(1)
         decided = None
         for line in lines:
-            if "decided: " in line:
+            if line.startswith("decided: "):
                 decided = line.split("decided: ", 1)[1].strip().split()[0] if line.split("decided: ", 1)[1].strip() else ""
         if not decided:
             raise ValueError
@@ -164,6 +164,16 @@ def merge_marks(sample, marks_a, marks_b):
 
 def cmd_merge(sample_path, a_path, b_path):
     sample = _read_jsonl(sample_path)
+    counts = {}
+    for r in sample:
+        counts[r.get("kind")] = counts.get(r.get("kind"), 0) + 1
+    for kind in TRADE_KINDS:
+        if counts.get(kind, 0) != PER_KIND:
+            raise ValueError(f"kind {kind} has {counts.get(kind, 0)} rows in sample, need {PER_KIND}")
+    if counts.get("talk", 0) != TALK_N:
+        raise ValueError(f"kind talk has {counts.get('talk', 0)} rows in sample, need {TALK_N}")
+    if set(counts) - set(TRADE_KINDS) - {"talk"}:
+        raise ValueError(f"unexpected kind in sample: {sorted(set(counts) - set(TRADE_KINDS) - {'talk'})}")
     result = merge_marks(sample, a_path, b_path)
     print(f"contradictions: {result['contradictions']} of 60 trade rows (clear {result['clear']}, borderline both {result['borderline_both']})")
     if result["contradictions"] == 0:

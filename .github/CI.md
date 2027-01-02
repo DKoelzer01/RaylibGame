@@ -33,11 +33,11 @@ machine, which the hosted runners don't give; the gpu-jobs above do (historical,
   with Mesa's software OpenGL, a new sandbox world, save and exit. If Mesa or Steam Audio cannot be downloaded, the
   step ends green with `zip_smoke: SKIPPED (download)` and the exe was not started from the zip
   layout (no world, save or clean exit).
-- **Windows unit tests 1/4 .. 4/4** (#5961): after a successful build job, four jobs on their own VMs run its
-  `game_tests.exe` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1, 2 and 3 name their suites, part 4 is
-  every other test, and each job first checks that the four listed counts add up to the whole list). Job limit
+- **Windows unit tests 1/5 .. 5/5** (#5961, #6660): after a successful build job, five jobs on their own VMs run its
+  `game_tests.exe` from the repo root (`tools/ci/windows_unit_tests.sh`: parts 1 to 4 name their suites, part 5 is
+  every other test, and each job first checks that the five listed counts add up to the whole list). Job limit
   30 min, unit test step 25 min; a failed part does not cancel the others. Per-test times are in the artifacts
-  `game-tests-xml-windows-1` / `-2` / `-3` / `-4` (3 days). Part 4 also runs the known failing tests (report only).
+  `game-tests-xml-windows-1` / `-2` / `-3` / `-4` / `-5` (3 days). Part 4 also runs the known failing tests (report only).
 - **Linux build (headless server, GNS)**: Ubuntu 24.04, `RAYLIBGAME_HEADLESS=ON` (the server's raylib
   backend), `-DENABLE_GNS=ON`, `game` + `game_tests`, then `tools/test_server.sh` on the null GL, and stages the game
   for the scenario shards. The job limit is 60 min: at 45 a run was cancelled (#5734); another passed at 44 min 27 s (#5729).

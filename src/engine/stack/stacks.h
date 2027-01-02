@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 #include "fine_erosion.h"
+#include "layers_basins.h"
 #include "layers_demo.h"
 #include "layers_extra.h"
 #include "layers_mesh.h"
@@ -13,6 +14,8 @@
 #include "layers_slopes.h"
 
 namespace stack {
+
+inline bool UseBasins() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_BASINS_LAYER"); return v && v[0] != '0'; }(); return on; }
 
 // Layer 1 is plates400. rock400 stays as the reference: stacksim --rock400, or RAYLIBGAME_STACK_PLATES=0.
 inline bool& UsePlates() { static bool on = [] { const char* v = getenv("RAYLIBGAME_STACK_PLATES"); return !(v && v[0] == '0'); }(); return on; }
@@ -47,13 +50,16 @@ inline std::vector<Layer> WideStack(int cell) {
 // S2: layers 1, 2, 4, 6 end to end.
 inline std::vector<Layer> ThinStack() {
     std::vector<Layer> l = SkeletonStack();
-    l.push_back(Rivers100()); if (UseMesh() > 1) l.back().smooth = 5;
-    l.push_back(Rivers50()); if (UseMesh() > 2) l.back().smooth = 5;
-    l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
+    if (UseBasins()) l.push_back(BasinsLayer());
+    else {
+        l.push_back(Rivers100()); if (UseMesh() > 1) l.back().smooth = 5;
+        l.push_back(Rivers50()); if (UseMesh() > 2) l.back().smooth = 5;
+        l.push_back(Rivers25()); l.back().smooth = 5; // the crests are lost at this hand-down with a B-spline
+    }
     if (ExtraOn().under) l.push_back(UnderLayer());
     l.push_back(SlopesLayer());
     if (ExtraOn().course) l.push_back(CourseLayer());
-    if (ExtraOn().erode && ExtraOn().course) { l.push_back(FineLayer()); if (ExtraOn().weather) l.push_back(WeatherLayer()); if (ExtraOn().rock3d) l.push_back(Rock3dLayer()); return l; }
+    if (ExtraOn().erode && ExtraOn().course) { l.push_back(FineLayer()); if (ExtraOn().weather) l.push_back(WeatherLayer()); if (ExtraOn().rock3d) l.push_back(Rock3dLayer()); if (ExtraOn().detail) l.push_back(DetailMaskLayer()); if (ExtraOn().surf) l.push_back(SurfLayer(true, true, ExtraOn().rock3d, false)); return l; }
     // the drawn draws, benches and ledges (--drawn)
     if (ExtraOn().valley) l.push_back(ValleyLayer("gully10", 10, ExtraOn().course));
     if (ExtraOn().weather) l.push_back(WeatherLayer());
@@ -61,6 +67,8 @@ inline std::vector<Layer> ThinStack() {
     if (ExtraOn().fine) l.push_back(LedgeLayer());
     if (ExtraOn().creek) l.push_back(CreekLayer(ExtraOn().fine ? 2 : 5));
     if (ExtraOn().rock3d) l.push_back(Rock3dLayer());
+    if (ExtraOn().detail) l.push_back(DetailMaskLayer());
+    if (ExtraOn().surf) l.push_back(SurfLayer(ExtraOn().course, false, ExtraOn().rock3d, ExtraOn().creek));
     return l;
 }
 

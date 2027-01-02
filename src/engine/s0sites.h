@@ -10,8 +10,10 @@
 // the job before the swap: the whole window when it is the first, else only the strip that came in (SettleStrip).
 // Water volume is exact. Single player only (NetRole::Offline).
 //
-// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring with no river
-// evens its surface with the water outside, both ways, at most to level. What leaves goes downhill from the column just
+// The window's edge (#6047): the store does not flow. After each tick a column of the window's outer ring evens its
+// surface with the water outside, both ways, at most to level; a river column only takes back, never gives, and where the
+// river leaves the window by that side it does neither (#6643).
+// What leaves goes downhill from the column just
 // outside to the lowest connected columns (a hollow, standing water, or kBasinCols columns), no further than kEdgeReach
 // columns from the window; reaching the sea it is sunk (and the sea gives it back). On a river it is held in the store over
 // the river's own water, and only that excess comes back. Where a river leaves the window, what leaves by the window beyond
@@ -64,6 +66,7 @@
 #include "swe_state.h"
 #include "swe_tier.h"
 
+#include <raylib.h>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -216,8 +219,11 @@ struct GeneratedColumns {
 
 // (#5991) The water of 16 x 16 columns as they were when copied, for reads beside a step (Site::farDelta)
 struct FarTile {
-    std::array<int64_t, 256> um{}, bed{};
+    std::array<int64_t, 256> um{}, bed{}, under{}; // under: (#6427) the water in the column's cellar, beside um
     std::bitset<256> seen; // the site holds the column (window or store)
+    // (#6427) {floor, ceiling} of the dug closed cavity the window chose for a column (Site::closedGap), um over the floor,
+    // kept when the window has left. Not saved: a column no window has held since the load has none
+    std::map<uint8_t, std::array<int64_t, 2>> rooms;
 };
 using FarTiles = std::vector<std::pair<uint32_t, std::shared_ptr<const FarTile>>>;
 
@@ -233,6 +239,8 @@ struct FarCopy {
         for (const auto& [key, t] : changed) tiles[key] = t;
     }
     bool columnWater(int i, int j, int64_t& um, int64_t& bedUm) const;
+    int64_t cellarUm(int i, int j) const; // (#6427) 0: none, or a column the copy does not hold
+    bool cellarRoom(int i, int j, std::array<int64_t, 2>& out) const; // (#6427) FarTile::rooms; false: none known
 };
 
 // (#6368) The window's motion as captured between two ticks: copies, encoded into bytes once, on whichever thread asks first.
@@ -277,7 +285,8 @@ public:
     // counted) and returns what it took; pourUm counts what the window cannot hold. -1 and nothing done: the column was
     // never visited (its water is not generated yet).
     int64_t takeUm(int i, int j, int64_t um);
-    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um
+    int64_t pourUm(int i, int j, int64_t um); // returns what it added: a column holds at most INT32_MAX um, one of the window
+                                              // under a roof at most what is free under it (#6552)
     // (#6427) Cellars. waterUm is the column's own water (what stands on its bed, the roof of a cellar); a cellar's water is
     // apart, in cellarUm. A closed cavity of dug columns: pourHeightUm at zUm (um over the floor) puts water into it when
     // zUm is under its roof and over the roof when it is above. That boxes a wet cellar, and takeUm never takes its water;
@@ -285,6 +294,11 @@ public:
     struct Gap { int64_t floorUm = 0, ceilUm = 0, topUm = 0; }; // the cellar's floor, its roof's underside and top
     int64_t pourHeightUm(int i, int j, int64_t zUm, int64_t um, bool whole = false);
     int64_t cellarUm(int i, int j) const;
+    // A take by the taker's height: at (x, y) in region columns, zUm over the floor, at most wantUm from the window's columns
+    // as s0spot::ReachColumns orders them; nothing when less than leastUm is there. A column over a closed cavity gives its
+    // cellar's water to a taker under its roof and the water on the roof to one above it, never through floor, roof or wall
+    // (a straight line over the ground, column by column). Returns the um taken
+    int64_t takeHeightUm(float x, float y, float z, float reachM, int64_t wantUm, int64_t leastUm = 0);
     const std::map<size_t, Gap>& cellarGaps() const { return gaps; } // by window column: the dug closed cavities
     int64_t sourceUm(int i, int j, int64_t um); // pourUm of water that is new to the world (a spring): Ledger::sourced
 
@@ -311,6 +325,8 @@ public:
     int staleBuilds() const { return nStale; }          // built windows dropped: the player had left them
     int unsteadyBuilds() const { return nUnsteady; }    // built windows dropped: their river did not settle in time
     int lastSettleTicks() const { return settleT; }     // the ticks the last swapped-in window was settled for
+    int lastTicks3D() const { return settle3D; }        // of those, the ticks run with the 3D boxes
+    bool lastLate() const { return lateT; }              // the last swapped-in window went live out of its tick budget
     double lastBuildMs() const { return buildMs; }      // wall time of the last swapped-in window's build (the job)
     double lastSwapMs() const { return swapMs; }        // and of its swap (the caller's thread)
     double lastEdgeMs() const { return edgeMs; }        // (#6047) the last tick's exchange over the edge (the step's thread)
@@ -397,6 +413,7 @@ private:
         std::vector<Land> land;       // beyond the region: not set, and never read
         std::vector<uint8_t> wall;    // window * window: not loaded (an open side's column the river does not leave by)
         std::vector<uint8_t> river;   // window * window: a loaded river column
+        std::vector<uint8_t> outCross; // window * window: bit s set where the column's flow or cross leaves by side s
         std::vector<Exit> exits;      // (#6047) where rivers leave
         // a source: a window column, and the most velocity (1e-9 m/s) its water arrives with, 0: none of its own (PushSources).
         // Poured in at rest it stood 0.4 m high at the edge, the head that brings it up to speed
@@ -464,6 +481,10 @@ private:
                            int64_t totalUm, Cavities& cavities) const;
     // Region columns (some outside the window or a wall: skipped) as `edits` has them now, into the window `h`
     swe::ColumnsDone applyEdits(const std::vector<std::array<int, 2>>& cols);
+    // (#6427) the dug ground of window column (x, y) is rock at zUm; whether the straight line from a to b (x, y in window
+    // columns, z in metres over the floor) meets none past its start
+    bool groundAt(int x, int y, int64_t zUm) const;
+    bool clearLine(Vector3 a, Vector3 b) const;
     // (#6427) the gap of window column (x, y) from the rock as the edits have it now; false: no closed cavity there
     bool closedGap(Cavities& cavities, int x, int y, Gap& out) const;
     swe::RockRuns cellarRock(int x, int y, const Gap& gap) const; // the column's true rock, all under the gap filled
@@ -570,6 +591,7 @@ private:
     swe::RockEdits edits;                        // region columns
     std::vector<Built::Ground> ground;           // window * window, with wall
     std::vector<uint8_t> river;                  // window * window, with wall
+    std::vector<uint8_t> outCross;               // window * window, with wall: bit s where the column leaves by side s
     std::vector<Exit> exits;                     // see Built
     // (#6047) the window ledger's left and sourced at the last tick, and what left by the exits beyond the river's flow
     int64_t seenLeftUm = 0, seenSourcedUm = 0, exitUm = 0;
@@ -603,7 +625,8 @@ private:
     std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
-    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0;
+    int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0, settle3D = 0;
+    bool lateT = false;
     int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change
     double buildMs = 0, swapMs = 0, edgeMs = 0;
     int64_t worstErr = 0;

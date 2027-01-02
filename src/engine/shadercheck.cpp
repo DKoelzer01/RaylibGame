@@ -216,6 +216,34 @@ TEST(ShaderCheck, WaterFsHasNoLookOrRule1) {
     EXPECT_EQ(src.find("foamRule == 1"), std::string::npos);
     EXPECT_NE(src.find("uniform int foamRule;"), std::string::npos);
 }
+TEST(ShaderCheck, WaterFsPatternSpeedUngated) {
+    std::vector<std::string> inc;
+    const std::string src = LoadShaderSource("resources/water.fs", inc);
+    ASSERT_FALSE(src.empty());
+    EXPECT_NE(src.find("float patSpeed"), std::string::npos);
+    // (#6638) steep faces blend the fixed-direction crests back to the dot(p, fd) crests by `face`.
+    EXPECT_NE(src.find("float face = fragS0 > 0.5 ? smoothstep(0.08, 0.2, 1.0 - ny) : 0.0;"), std::string::npos);
+    EXPECT_NE(src.find("crest = mix(crest, mix(cos(c0), cos(c1), abs(q0 * 2.0 - 1.0)), face);"), std::string::npos);
+    EXPECT_NE(src.find("float foamSpeed"), std::string::npos);
+    EXPECT_NE(src.find("waveHeight(p, nb, time, 1.0,"), std::string::npos);
+    EXPECT_NE(src.find("float h1 ="), std::string::npos);
+    EXPECT_NE(src.find("float ampEff = lookC ? amp : 1.0;"), std::string::npos);
+    EXPECT_EQ(src.find("dFdx(hw)"), std::string::npos);
+    EXPECT_EQ(src.find("dFdy(hw)"), std::string::npos);
+    EXPECT_EQ(src.find("s0Diag"), std::string::npos);
+    // Edge blend on the pattern speed is faded in on the ungated speed, never a hard > 0.01 step.
+    EXPECT_NE(src.find("mix(patSpeed, s0EdgeSpeed(fragPosition, patSpeed), smoothstep(0.01, 0.05, patSpeed))"), std::string::npos);
+    EXPECT_EQ(src.find("patSpeed > 0.01"), std::string::npos);
+    // S0 crests cross-fade two neighbouring fixed directions by the current's angle.
+    EXPECT_NE(src.find("int di = j == 0 ? i : (i + 1) % 8;"), std::string::npos);
+    EXPECT_NE(src.find("float ph = dot(cl, dir) * 4.0 + float(di) * 2.4;"), std::string::npos);
+    const size_t flowAmtPos = src.find("float flowAmt");
+    const size_t foamPos = src.find("if (foamSpeed > 0.01)");
+    ASSERT_NE(flowAmtPos, std::string::npos);
+    ASSERT_NE(foamPos, std::string::npos);
+    EXPECT_LT(flowAmtPos, foamPos);
+    EXPECT_NE(src.substr(flowAmtPos, foamPos - flowAmtPos).find("patSpeed"), std::string::npos);
+}
 // (#6036) look C is on all water or on S0's surface only; narrowing it to S0's surface is the one constant.
 TEST(ShaderCheck, WaterFsLookCHasOneSwitch) {
     std::vector<std::string> inc;
@@ -227,7 +255,8 @@ TEST(ShaderCheck, WaterFsLookCHasOneSwitch) {
     EXPECT_NE(src.find("uniform int lookRule;"), std::string::npos);
     size_t count = 0, pos = 0;
     while ((pos = src.find("fragS0 > 0.5", pos)) != std::string::npos) { ++count; ++pos; }
-    EXPECT_EQ(count, 3u); // the switch, foam v6, S0's fade-in
+    EXPECT_EQ(count, 7u); // the switch, foam v6, S0's fade-in, a cellar's unlit water (#6427: not look C), fixed-direction crests, steep-face ny and face (#6638)
+    EXPECT_NE(src.find("float open = fragS0 > 0.5 && fragShut > 0.5 ? 0.0 : 1.0;"), std::string::npos);
 }
 TEST(ShaderCheck, WaterFsFoamEarlyExit) {
     std::vector<std::string> inc;

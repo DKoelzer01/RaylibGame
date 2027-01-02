@@ -6,7 +6,7 @@ namespace {
     // A new flag goes here too (the CliFlags.ListsEveryParsedFlag test reads the parsers' sources).
     const char* const kFlags[] = {
         "--aa", "--ab-a", "--ab-b", "--ab-max-delta", "--ab-metric", "--ab-order", "--ab-runs", "--ab-seed", "--at-save",
-        "--autosave-minutes", "--bench", "--bench-biome", "--bench-fluid-cpu", "--bench-fluid-cpu-asleep",
+        "--autosave-minutes", "--baked-preview", "--bench", "--bench-biome", "--bench-fluid-cpu", "--bench-fluid-cpu-asleep",
         "--bench-fluid-cpu-canal", "--bench-fluid-cpu-canal-steady", "--bench-fluid-cpu-dam", "--bench-fluid-cpu-lake",
         "--bench-fluid-cpu-river", "--bench-fluid-publish", "--bench-fly", "--bench-fly-alt", "--bench-fly-back",
         "--bench-height", "--bench-inventory-fps", "--bench-pitch", "--bench-pond", "--bench-stand", "--bench-toward",
@@ -25,7 +25,8 @@ namespace {
         "--native-window", "--nocull", "--no-eye-smooth", "--no-foliage", "--no-history", "--no-hud", "--no-msaa",
         "--occlusion-estimate", "--occ-view", "--ore-slices", "--ore-stats", "--outcrop-high", "--overlay", "--perf-log",
         "--plan-check", "--plan-key", "--plan-kind", "--plan-model", "--plan-no-grammar", "--plan-out", "--plan-seed",
-        "--plan-url", "--play-load", "--play-new", "--port", "--port-free", "--preload", "--preload-spawn", "--probe-films",
+        "--plan-url", "--play-load", "--play-new", "--port", "--port-free", "--preload", "--preload-spawn", "--preview-at", "--preview-no-trees",
+        "--probe-films",
         "--probe-water", "--profile-density", "--pvp", "--record", "--record-compare", "--record-continue",
         "--record-every", "--record-hud", "--record-on-cue", "--record-start", "--record-time-dt", "--render-scale",
         "--ride-spin", "--sandbox", "--scenario", "--scenario-ab", "--scenario-keep", "--scenario-list",

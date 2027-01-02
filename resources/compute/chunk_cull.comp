@@ -18,7 +18,8 @@ uniform uint base;         // this flush's first entry in the command / record r
 uniform dmat3 rot;         // body rotation
 uniform double scale;
 uniform dvec3 offset;      // body position - render origin
-uniform double texPeriod;  // texture repeat (m): the texturing origin is the chunk origin wrapped to it
+uniform double texPeriod;  // chunk-origin wrap (m): the long period (#5241, 7000 m when the texture repeat
+                           // divides it, else the repeat); lighting.vs folds it back for fragTexPos
 uniform int useFrustum;
 uniform vec4 planes[6];    // render space
 uniform int useColumn;     // shadow passes: the light box's column, body-local

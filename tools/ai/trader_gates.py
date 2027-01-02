@@ -191,9 +191,24 @@ def reply_faults(user, mood, say):
 
 
 def prompt_differences(examples, prompts):
-    """Examples whose system or user turn is not, byte for byte, what the game's builder wrote for their id."""
-    return sum(1 for e in examples
-               if e.get("history") or prompts.get(e.get("id")) != (e.get("system"), e.get("d")))
+    """Examples whose system, user or history is not, byte for byte, what the game's builder wrote for their id.
+
+    Prompt values may be (system, user) or (system, user, history) tuples (len 2 means history []),
+    or dicts with system/user/history."""
+    n = 0
+    for e in examples:
+        p = prompts.get(e.get("id"))
+        if isinstance(p, dict):
+            expected = (p.get("system"), p.get("user"), p.get("history") or [])
+        elif isinstance(p, (tuple, list)) and len(p) == 3:
+            expected = (p[0], p[1], p[2])
+        elif isinstance(p, (tuple, list)) and len(p) == 2:
+            expected = (p[0], p[1], [])
+        else:
+            expected = None
+        if expected != (e.get("system"), e.get("d"), e.get("history") or []):
+            n += 1
+    return n
 
 
 def rule_breaks(examples):
@@ -416,7 +431,7 @@ def main(argv=None):
         sys.exit("empty train or val")
     sets = [gate_set(p) for p in a.gate_set]
     players, said = [s for p, _ in sets for s in p], [s for _, r in sets for s in r]
-    prompts = {r["id"]: (r["system"], r["user"]) for r in jsonl(a.prompts)}
+    prompts = {r["id"]: (r["system"], r["user"], r.get("history") or []) for r in jsonl(a.prompts)}
     rows, info = training_gates(train, val, players, said, prompts)
     print(f"train {len(train)}, val {len(val)}, gate set player lines {len(players)}, replies {len(said)}")
     for name, v, limit, ok in rows:

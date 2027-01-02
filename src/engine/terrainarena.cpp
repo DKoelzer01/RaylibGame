@@ -819,6 +819,86 @@ TEST(ArenaStagingFence, DeadFenceRetiresSpan) {
     EXPECT_FALSE(FenceRetired((GLsync)1, GL_TIMEOUT_EXPIRED));
 }
 
+// (#5241) CPU mirror of lighting.vs's hash3/pvnoise (same constants and cell wrap), so the wrap rule can
+// be checked headless: a body-local point sampled through two neighbouring chunks' wrapped origins must
+// give the same fragMacro, also across the 7000 m seam and at negative origins.
+namespace {
+uint32_t MacroHashCell(int x, int y, int z) {
+    const uint32_t h0 = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u;
+    const uint32_t h1 = (h0 ^ (h0 >> 13u)) * 1274126177u;
+    return (h1 ^ (h1 >> 16u)) >> 8u;
+}
+double MacroHash3(double x, double y, double z) {
+    auto cell = [](double p) { return (int)std::floor(std::fmod(p + 0.5, 289.0)); }; // GLSL: mod(p + 0.5, 289)
+    return MacroHashCell(cell(x), cell(y), cell(z)) / 16777216.0;
+}
+double MacroPvNoise(double x, double y, double z, double cells) {
+    const double ix = std::floor(x), iy = std::floor(y), iz = std::floor(z);
+    double fx = x - ix, fy = y - iy, fz = z - iz;
+    fx = fx * fx * (3.0 - 2.0 * fx); fy = fy * fy * (3.0 - 2.0 * fy); fz = fz * fz * (3.0 - 2.0 * fz);
+    auto posMod = [&](double v) { const double r = std::fmod(v, cells); return r < 0.0 ? r + cells : r; }; // GLSL mod: always in [0, cells)
+    auto h = [&](double cx, double cy, double cz) { return MacroHash3(posMod(cx), posMod(cy), posMod(cz)); };
+    const double x00 = h(ix, iy, iz) + (h(ix + 1, iy, iz) - h(ix, iy, iz)) * fx;
+    const double x10 = h(ix, iy + 1, iz) + (h(ix + 1, iy + 1, iz) - h(ix, iy + 1, iz)) * fx;
+    const double x01 = h(ix, iy, iz + 1) + (h(ix + 1, iy, iz + 1) - h(ix, iy, iz + 1)) * fx;
+    const double x11 = h(ix, iy + 1, iz + 1) + (h(ix + 1, iy + 1, iz + 1) - h(ix, iy + 1, iz + 1)) * fx;
+    return (x00 + (x10 - x00) * fy) + ((x01 + (x11 - x01) * fy) - (x00 + (x10 - x00) * fy)) * fz;
+}
+double MacroAt(double x, double y, double z) {
+    return MacroPvNoise(x / 70.0, y / 70.0, z / 70.0, 100.0) * 0.6 + MacroPvNoise(x / 250.0, y / 250.0, z / 250.0, 28.0) * 0.4;
+}
+// fragMacro for a body-local point sampled through a chunk with the given origin.
+double MacroThroughChunk(double bx, double by, double bz, double ox, double oy, double oz, double period) {
+    return MacroAt(bx - ox + WrapTexOrigin(ox, period), by - oy + WrapTexOrigin(oy, period), bz - oz + WrapTexOrigin(oz, period));
+}
+} // namespace
+
+TEST(TexOriginWrap, LongPeriodOnlyWhenRepeatDividesIt) {
+    EXPECT_DOUBLE_EQ(TexOriginPeriod(0.05), 7000.0);
+    EXPECT_DOUBLE_EQ(TexOriginPeriod(0.5), 7000.0);
+    EXPECT_DOUBLE_EQ(TexOriginPeriod(0.005), 7000.0);
+    EXPECT_NEAR(TexOriginPeriod(0.1234), 1.0 / 0.1234, 1e-9); // 7000 * 0.1234 is not whole: old short wrap
+    EXPECT_DOUBLE_EQ(WrapTexOrigin(-1.0, 7000.0), 6999.0);
+    EXPECT_DOUBLE_EQ(WrapTexOrigin(7000.0, 7000.0), 0.0);
+}
+
+TEST(TexOriginWrap, MacroContinuousAcrossChunkBorders) {
+    const double period = TexOriginPeriod(0.05);
+    uint64_t s = 0x5241u;
+    auto next = [&]() { s = s * 6364136223846793005ull + 1442695040888963407ull; return (double)(s >> 11) / 9007199254740992.0; };
+    for (int i = 0; i < 1000; ++i) {
+        // Chunk origins straddling the 7000 m seam and negative space; a border point in body-local coords.
+        const double ox = -15000.0 + next() * 30000.0;
+        const double oy = -15000.0 + next() * 30000.0;
+        const double oz = -15000.0 + next() * 30000.0;
+        const double step = 64.0; // chunk size along x
+        const double bx = ox + next() * step; // on the shared border plane x = ox + step
+        const double by = oy + next() * 64.0, bz = oz + next() * 64.0;
+        const double a = MacroThroughChunk(bx, by, bz, ox, oy, oz, period);
+        const double b = MacroThroughChunk(bx, by, bz, ox + step, oy, oz, period);
+        EXPECT_LT(std::fabs(a - b), 1e-9) << "border " << i << " ox=" << ox;
+    }
+}
+
+// (#5241) Along one 400 m line, 1 m steps, sampled through 64 m chunks: the short 20 m wrap jumps at
+// chunk borders, the long wrap does not (smooth noise slope only).
+TEST(TexOriginWrap, ShortWrapJumpsLongWrapDoesNot) {
+    auto maxJump = [](double period) {
+        double prev = 0.0, worst = 0.0;
+        for (int x = 0; x <= 400; ++x) {
+            const double ox = std::floor(x / 64.0) * 64.0;
+            const double v = MacroThroughChunk(x, 123.4, -56.7, ox, 0.0, 0.0, period);
+            if (x > 0) worst = std::max(worst, std::fabs(v - prev));
+            prev = v;
+        }
+        return worst;
+    };
+    const double shortJump = maxJump(20.0), longJump = maxJump(TexOriginPeriod(0.05));
+    printf("5241 line: max 1 m jump short wrap %.4f, long wrap %.4f\n", shortJump, longJump);
+    EXPECT_GT(shortJump, 0.05) << "short wrap must jump at a chunk border";
+    EXPECT_LT(longJump, 0.02) << "long wrap stays smooth (noise slope only)";
+}
+
 // (#2433) The arena reserve phase's detail text.
 TEST(ArenaReserveDetail, NamesTheReservedSizes) {
     EXPECT_EQ(ArenaReserveDetail(5000000, 15000000), "5000000 vertices, 15000000 indices reserved");

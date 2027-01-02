@@ -61,6 +61,11 @@ done
 hash="$(sha256sum < "$pack_dir/$base" | awk '{print $1}')"
 if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then echo "error: failed to hash model: $pack_dir/$base" >&2; cleanup; exit 1; fi
 printf 'base %s %s\n' "$base" "$hash" > "$pack_dir/manifest.txt"
+for f in LICENSE NOTICE PROVENANCE.txt; do
+  hash="$(sha256sum < "$pack_dir/$f" | awk '{print $1}')"
+  if ! printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$'; then echo "error: failed to hash licence file: $pack_dir/$f" >&2; cleanup; exit 1; fi
+  printf 'file %s %s\n' "$f" "$hash" >> "$pack_dir/manifest.txt"
+done
 
 trap - ERR INT TERM HUP
 exit 0

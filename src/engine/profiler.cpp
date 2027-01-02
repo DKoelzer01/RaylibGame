@@ -369,6 +369,10 @@ void Profiler_PrintSummary() {
     for (size_t i = 0; i < zs.size() && i < 12; ++i)
         printf("profile: %-28s %7.3f ms/frame  n %-7llu p50 %.3f p95 %.3f p99 %.3f max %.3f ms\n", zs[i].first.c_str(), zs[i].second->sumNs / gFrames.count / 1e6,
                (unsigned long long)zs[i].second->count, zs[i].second->pct(0.5) / 1e6, zs[i].second->pct(0.95) / 1e6, zs[i].second->pct(0.99) / 1e6, zs[i].second->maxNs / 1e6);
+    for (const auto& z : zs) // (#6627) every S0 zone, with mean and p99, past the top 12
+        if (z.first.rfind("s0: ", 0) == 0)
+            printf("profile: s0 zone %-18s n %llu mean %.3f p99 %.3f max %.3f ms\n", z.first.c_str(),
+                   (unsigned long long)z.second->count, z.second->sumNs / z.second->count / 1e6, z.second->pct(0.99) / 1e6, z.second->maxNs / 1e6);
 }
 
 void Profiler_SetHitchStamp(double (*gameClock)(), std::string (*context)()) { gGameClock = gameClock; gHitchContext = context; }

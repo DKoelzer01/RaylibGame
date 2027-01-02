@@ -124,6 +124,10 @@ bool Grid::restoreState(StateIn& r) {
     Get(r, qx); Get(r, qy);
     Get(r, rx); Get(r, ry);
     Get(r, fed);
+    filmRowPend.assign((size_t)cfg.ny, 0);   // (#5348) rebuild the row flags from the saved kFilmPend marks, as the scan left them: flagging every row would decide films in rows the scan never flagged
+    for (int j = 0; j < cfg.ny; ++j)
+        for (int i = 0; i < cfg.nx; ++i)
+            if (fed[(size_t)j * (size_t)cfg.nx + (size_t)i] & kFilmPend) { filmRowPend[(size_t)j] = 1; break; }
     Get(r, tileSpeed);
     filmUs = r.s(); nSub = r.s(); simUs = r.s();
     const int64_t cols = (int64_t)h.size();

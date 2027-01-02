@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <raylib.h>
 
@@ -120,6 +121,52 @@ struct GrassPlotState {
     float radius = 0.0f; // grow-only bound over the plot's cells, metres; readers gate reach on it
 };
 
+// A set of node keys for the LOD selection: open addressing, buffers kept between calls (#258/#204: the selection
+// rebuilt six std::unordered_sets of thousands of keys every time the camera moved, a heap allocation per insert;
+// it was ~2 ms a frame flying). A body owns its published selection's sets, so Phase 2 can move them in.
+struct FlatKeySet {
+    std::vector<NodeKey> keys;
+    std::vector<uint8_t> used;
+    size_t mask = 0, n = 0;
+    static size_t Hash(const NodeKey& k) {
+        uint64_t h = (uint64_t)(uint32_t)k.x * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uint32_t)k.y * 0xC2B2AE3D27D4EB4Full ^
+                     (uint64_t)(uint32_t)k.z * 0x165667B19E3779F9ull ^ (uint64_t)(uint32_t)k.level * 0x27D4EB2F165667C5ull;
+        h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 29;
+        return (size_t)h;
+    }
+    void reset(size_t expected) {
+        size_t cap = 16;
+        while (cap < expected * 2 + 16) cap <<= 1;
+        if (keys.size() != cap) { keys.resize(cap); used.assign(cap, 0); }
+        else std::fill(used.begin(), used.end(), 0);
+        mask = cap - 1; n = 0;
+    }
+    bool insert(const NodeKey& k) { // true if it was not in yet
+        if ((n + 1) * 2 > keys.size()) grow();
+        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
+            if (!used[i]) { used[i] = 1; keys[i] = k; ++n; return true; }
+            if (keys[i] == k) return false;
+        }
+    }
+    size_t count(const NodeKey& k) const {
+        if (keys.empty()) return 0;
+        for (size_t i = Hash(k) & mask;; i = (i + 1) & mask) {
+            if (!used[i]) return 0;
+            if (keys[i] == k) return 1;
+        }
+    }
+    bool empty() const { return n == 0; }
+private:
+    void grow() {
+        std::vector<NodeKey> old;
+        std::vector<uint8_t> oldUsed;
+        old.swap(keys); oldUsed.swap(used);
+        keys.resize(old.size() * 2); used.assign(keys.size(), 0);
+        mask = keys.size() - 1; n = 0;
+        for (size_t i = 0; i < old.size(); ++i) if (oldUsed[i]) insert(old[i]);
+    }
+};
+
 class Planetoid : public Object {
 public:
     const uint64_t id;                                   // stable handle for async results
@@ -179,6 +226,37 @@ public:
     double lastFreeSweep = -1e9; // GetTime() of the last pass over every node for frees and cache evictions (#295)
     Vector3 lodCamLocal = { 1e30f, 1e30f, 1e30f };
     double lodSelectedAt = -1e9;     // (#1579) when the LOD was last selected (zoomed re-selections are rate-limited)
+    // (#5302) Split selection, behind RAYLIBGAME_LOD_SPLIT: lodPhase 0 idle, 1 frame 1 done (collect and
+    // request), 2 frame 2 done (keep and draw published). The pending selection lives here, per body.
+    int lodPhase = 0;
+    int lodSplitPhases = 0;          // phase dispatches, for tests
+    std::vector<NodeKey> lodPendDesired;
+    std::vector<NodeKey> lodPendKeep;
+    std::vector<NodeKey> lodPendDrawn;
+    Vector3 lodPendCam = { 1e30f, 1e30f, 1e30f };
+    double lodPendNow = -1e9;
+    const DensityField* lodPendField = nullptr; // body field at frame 1; changed = rebuilt, drop the selection
+    // (#5302) Sets of the last published selection, built once in LodPhase2 (bridges included in
+    // lodKeepSet). Both free sweeps read these instead of rebuilding them every frame.
+    FlatKeySet lodDesiredSet, lodDrawnSet, lodKeepSet;
+    // (#5302) Sliced free sweep: one eighth of the node buckets a frame (lodSweepBucket 0..7),
+    // then frees from the sorted candidate list (lodSweepPos is the read position). A walk
+    // restarts only when the bucket count changes; more than 3 restarts in a row finishes the
+    // walk in one frame.
+    bool lodSweepActive = false;
+    int lodSweepBucket = 0;
+    int lodSweepRestarts = 0;
+    size_t lodSweepBucketCount = 0;
+    std::vector<NodeKey> lodSweepPending; // keys of a bucket slice not yet processed (cap hit)
+    size_t lodSweepPendingPos = 0;        // read position in lodSweepPending
+    struct LodSweepCand { double lastWanted; NodeKey key; long long verts; };
+    std::vector<LodSweepCand> lodSweepCached;
+    size_t lodSweepPos = 0;
+    long long lodSweepVerts = 0;
+    int lodSweepPasses = 0; // complete sliced walks finished (walk + frees)
+    // (#5302) Worst time of each UpdateLod part in ms, since the last reset (a scenario resets
+    // them at flight start to get flight-only worsts; the profile prints only the w-lod whole).
+    double lodMaxPhase1Ms = 0.0, lodMaxKeepDrawMs = 0.0, lodMaxSweepWalkMs = 0.0, lodMaxSweepFreesMs = 0.0;
 
     Planetoid(std::string name, DVec3 worldPos, Vector3 rotation, float scale, unsigned int seed, float radius);
     // Open-world terrain body.

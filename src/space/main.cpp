@@ -25,6 +25,7 @@
 #include "conjurefield.h"
 #include "mainmenu.h"
 #include "world.h"
+#include "bakedpreview.h"
 #include "playerinput.h"
 #include "playersession.h"
 #include "netid.h"
@@ -485,6 +486,7 @@ static Vector3 ViewDir(const Scene& world) { return Vector3Normalize(Vector3Subt
 // A new game on the world as generated: the player at the start, a
 // clearing (no tree on the spot), the starting kit. `reset` also clears what a previous game left behind
 // (inventory, quest tier, survival state).
+static bool gPreviewLightNote = false; // (#2516) say where the preview's light is, once the world is on screen
 // dawn (#259): a new world starts just before sunrise at the spawn (not for benches: they keep their fixed start).
 static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (reset) {
@@ -558,6 +560,8 @@ static void StartNewWorld(Scene& world, bool reset, bool dawn) {
     if (inventory.count("telescope") == 0) inventory.add("telescope", 1);
     if (inventory.count("map") == 0 && worldDifficulty != 2) inventory.add("map", 1); // hard: find your own way
     if (reset && worldDifficulty == 0) inventory.add("berries", 6);
+    // (#2516) The preview's passage is black and the start kit has no light: a torch in the off hand (it lights by itself).
+    if (!gBakedPreviewPath.empty() && inventory.offHand().empty()) { inventory.grid()[Inventory::kOffHand] = InvSlot{ "torch", 100 }; gPreviewLightNote = true; }
 }
 
 // --bench <seconds>: windowed 1920x1080, uncapped FPS, skips the menu, holds a fixed
@@ -1399,6 +1403,9 @@ int main(int argc, char** argv)
         if (std::string(argv[i]) == "--test-bucket") benchBucket = true;
         if (std::string(argv[i]) == "--test-water-speed") benchWaterSpeed = true;
         if (std::string(argv[i]) == "--sandbox") gSandboxWorld = true; // #662: a flat test plane
+        if (std::string(argv[i]) == "--baked-preview" && i + 1 < argc) gBakedPreviewPath = argv[i + 1]; // #2516: a test world from the offline stack's file
+        if (std::string(argv[i]) == "--preview-at" && i + 1 < argc) gBakedPreviewAt = argv[i + 1]; // #2516: a new game there, e.g. mouth
+        if (std::string(argv[i]) == "--preview-no-trees") gBakedPreviewNoTrees = true; // #2516: the views without the forest
         if (std::string(argv[i]) == "--test-fluid-load" && i + 1 < argc) benchFluidLoad = (float)atof(argv[i + 1]); // basin side (m)
         if (std::string(argv[i]) == "--test-fluid-settle" && i + 1 < argc) { benchFluidLoad = (float)atof(argv[i + 1]); benchFluidSettle = true; } // #855: the basin poured once, then asleep?
         if (std::string(argv[i]) == "--test-dam-break") benchDamBreak = true; // best with --sandbox
@@ -1671,7 +1678,12 @@ int main(int argc, char** argv)
     const bool bench = benchSeconds > 0.0;
     const bool warmsFingerprint = serverMode || (!hostSave.empty() && !bench); // (#2735, #2824)
     benchMode = bench;
-    if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
+    if (!gBakedPreviewPath.empty()) {
+        if (serverMode || !hostSave.empty() || !joinAddr.empty() || steamLobbyId != 0) { printf("--baked-preview is single player only\n"); return 1; } // #2516
+        SetWorldSavePath("saves/preview.sav"); // its own save
+        std::error_code ec; std::filesystem::create_directories("saves", ec);
+        if (FILE* f = fopen("saves/preview.sav.preview", "w")) fclose(f); // #2516: the mark that keeps it out of a normal run's worlds (Menu_IsWorldSave)
+    } else if (bench) SetWorldSavePath(gSandboxWorld ? "saves/sandbox.sav" : BenchSavePath(worldGen.seed).c_str()); // tests save and load; keep the player's F5 save out of it (#662: the sandbox its own)
     Scenario_Setup(); // (#870) a scenario saves to its run's scratch dir
     if (bench && !benchThreats && !benchAnimalPath) Animals_SetThreats(false); // hostile animals and night spawns would upset other tests
 
@@ -2000,6 +2012,7 @@ int main(int argc, char** argv)
     // clock (#339) and draws the others (gNetClient). It never writes the single-player save: anything saved goes to
     // saves/mp_cache/client_<name>.sav (#1110). Returns "" when joined, else why not (the client is back offline).
     auto joinServer = [&](const std::string& addr, const std::string& name, const std::string& password, uint32_t suit, double retrySeconds, const std::string& waiting) -> std::string {
+        if (!gBakedPreviewPath.empty()) return "the baked preview world (--baked-preview) is single player only"; // #2516
         std::string err;
         if (!Net_Init(err)) return "no network transport (" + err + ")";
         gNetRole = NetRole::Client;
@@ -15221,6 +15234,7 @@ int main(int argc, char** argv)
             static MenuResult hostNewWorldReq;      // (#1147) the Host page's request while its New World screen is open
             static bool hostNewWorldPending = false;
             auto hostSave = [&](const MenuResult& h, const std::string& save, unsigned int seed, bool newWorld) {
+                if (!gBakedPreviewPath.empty()) { Menu_MultiplayerFailed(true, "The baked preview world is single player only"); return false; } // #2516
                 if (!HostProcess_PortFree(h.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", h.port)); return false; }
                 ServerConfig cfg;
                 cfg.save = save; cfg.port = h.port; cfg.maxPlayers = h.maxPlayers; cfg.password = h.password; cfg.log = save + ".server.log";
@@ -15259,6 +15273,10 @@ int main(int argc, char** argv)
                     gameState = 3; newWorldFrames = 0;
                     break;
                 case MenuAction::LoadGame:
+                    if (!gBakedPreviewPath.empty() && std::filesystem::path(m.path).filename() != "preview.sav") { // #2516: it would load preview.sav instead
+                        GameUI_Toast("--baked-preview loads only its own save (preview.sav): start without it for your worlds");
+                        break;
+                    }
                     SetWorldSavePath(m.path.c_str());
                     if (LoadWorldSave(world)) { worldFresh = false; enterGame(); }
                     else GameUI_Toast(LastLoadError().empty() ? TextFormat("Could not load %s", m.path.c_str()) : LastLoadError().c_str()); // (#1693) a newer or pre-13 save says so
@@ -15300,6 +15318,7 @@ int main(int argc, char** argv)
                     break;
                 }
                 case MenuAction::HostGame:
+                    if (!gBakedPreviewPath.empty()) { Menu_MultiplayerFailed(true, "The baked preview world is single player only"); break; } // #2516: before anything is written
                     if (m.path.empty()) { // (#1147) a new world: the New World screen first (seed, terrain, preview), as New Game
                         if (!HostProcess_PortFree(m.port)) { Menu_MultiplayerFailed(true, TextFormat("Port %d is already in use (another game, or another program)", m.port)); break; }
                         hostNewWorldReq = m; hostNewWorldPending = true;
@@ -15570,7 +15589,8 @@ int main(int argc, char** argv)
             justPaused = false;
             if (gameState != 0 && !gHeadless) {
                 GpuTimer_Mark("hud");
-                if (gameState == 1) GameUI_PrepareFrame(world); // (#822) the inventory screen's player preview, rendered before ImGui
+                if (gPreviewLightNote && gameState == 1 && !loading && GameUI_ToastReady()) { GameUI_Toast("Preview: the torch in your off hand lights the way. Nothing to press."); gPreviewLightNote = false; }
+            if (gameState == 1) GameUI_PrepareFrame(world); // (#822) the inventory screen's player preview, rendered before ImGui
                 GameUI_ApplyStyleScale(); // (#891) the interface scale (fonts, padding) before the frame
                 rlImGuiBegin();
                 DebugUI_Draw(world);
