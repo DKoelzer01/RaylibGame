@@ -224,6 +224,28 @@ void LakeEdge(Ctx& c, s0world::World& w, const Snap& s) {
     printf("LP t=%d store: visited outside %d (lake wet %d), x %d..%d y %d..%d (window 0..255); over generated %.1f m3 (lake cols %.1f); their surface mean %.4f min %.4f max %.4f; "
            "lake cols in window %d over generated %.1f m3; generated lake cols outside (320 round) %d\n",
            s.tick, vis, visLake, x0, x1, y0, y1, excess, excessLake, visLake ? sum / visLake : 0.0, visLake ? lo : 0.0, visLake ? hi : 0.0, inLake, inExcess, outLake);
+    // the window's water by kind, and the lake's surface over 64 x 64 blocks (south row first)
+    double riv = 0.0, lk = 0.0, other = 0.0;
+    for (int y = 0; y < kN; ++y)
+        for (int x = 0; x < kN; ++x) {
+            const size_t q = (size_t)(y + M) * L + x + M;
+            (flow[q] ? riv : lake[q] ? lk : other) += um[q];
+        }
+    printf("LP t=%d window water: river cols %.1f, lake cols %.1f, other %.1f m3; ledger left %.1f sourced %.1f m3\n", s.tick, riv, lk, other,
+           s.l.leftEdges * 1e-6, s.l.sourced * 1e-6);
+    printf("LP t=%d blocks:", s.tick);
+    for (int by = 0; by < 4; ++by)
+        for (int bx = 0; bx < 4; ++bx) {
+            double t = 0.0;
+            int n = 0;
+            for (int y = by * 64; y < by * 64 + 64; ++y)
+                for (int x = bx * 64; x < bx * 64 + 64; ++x) {
+                    const size_t q = (size_t)(y + M) * L + x + M;
+                    if (lake[q] && um[q] > 0.02) { t += bed[q] + um[q]; ++n; }
+                }
+            if (n) printf(" [%d,%d] %.3f(%d)", bx, by, t / n, n);
+        }
+    printf("\n");
     // the edge pairs: inside column, the column outside it
     for (int side = 0; side < 4; ++side) {
         int n = 0, nLake = 0, dry = 0, over2 = 0, river = 0;
@@ -857,6 +879,13 @@ void Diag(ScenarioCtx& sc) {
             Report(c, snaps[0], snaps.back(), dried1200);
             River(c, snaps[0], snaps.back());
             if (edgeProbe) LakeEdge(c, *w, snaps.back());
+        }
+        if (edgeProbe && getenv("S0DIAG_LAKELONG")) {
+            const int last = atoi(getenv("S0DIAG_LAKELONG"));
+            for (int t = 7200; t <= last; t += 2400) {
+                for (; at < t; ++at) Step(c, *w, home);
+                LakeEdge(c, *w, Take(c, *w, t));
+            }
         }
         if (getenv("S0DIAG_LAKECAUSE") && cases && n == 0) {
             // Probe only: why the generated lake water does not stay. Print; change nothing.
