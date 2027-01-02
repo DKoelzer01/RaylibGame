@@ -1,5 +1,6 @@
 #include "spelllibrary.h"
 
+#include "menus.h" // Settings_LocalNameOrDefault
 #include "spellgraph.h"
 #include "spellhost.h"
 #include "textsafe.h"
@@ -14,7 +15,7 @@ std::map<std::string, SpellLibrary>& Personal() { static std::map<std::string, S
 std::map<int, SpellLibrary>& Team() { static std::map<int, SpellLibrary> m; return m; }
 constexpr size_t kProgramMax = 400; // SpellGraph's text limit, as MsgFocusEdit's
 
-// A name or author: 1..48 bytes, no control characters (the text form is split at tabs and lines).
+// A name or author: 1..24 bytes, no control characters (the text form is split at tabs and lines).
 bool NameOk(const std::string& s) {
     if (s.empty() || s.size() > (size_t)kSpellEntryNameMax) return false;
     for (unsigned char c : s) if (c < ' ' || c == 0x7F) return false;
@@ -35,6 +36,9 @@ std::string SpellLibrary_CleanName(const std::string& name) {
     }
     return s;
 }
+
+// The author is the session name, through the same default/filter as the session itself.
+std::string SpellLibrary_AuthorName(const std::string& name) { return Settings_LocalNameOrDefault(name); }
 
 std::string SpellLibrary_Put(SpellLibrary& lib, int cap, const std::string& name, const std::string& program, const std::string& author) {
     const std::string n = SpellLibrary_CleanName(name);
@@ -200,6 +204,16 @@ TEST_F(SpellLibraryTest, CleanNameMatchesExistingEntryAndCapsAt24) {
     EXPECT_EQ(lib.entries[0].author, "bob");
     ASSERT_EQ(SpellLibrary_Put(lib, 2, std::string(30, 'a'), starter, "ann"), "");
     EXPECT_EQ(lib.entries.back().name, std::string(24, 'a'));
+}
+
+TEST_F(SpellLibraryTest, AuthorNameDefaultsForBadNames) {
+    TextSafe_SetFilter(true);
+    TextSafe_LoadWords("bad\n");
+    EXPECT_EQ(SpellLibrary_AuthorName("bad"), "player"); // a filtered word becomes the default author
+    EXPECT_EQ(SpellLibrary_AuthorName(""), "player"); // an empty name becomes the default author
+    EXPECT_EQ(SpellLibrary_AuthorName("alice"), "alice"); // a good name passes through unchanged
+    TextSafe_LoadWordsFile("resources/data/profanity.txt"); // restore the real word list
+    TextSafe_SetFilter(true);
 }
 
 TEST_F(SpellLibraryTest, TextAndSaveRoundTrip) {

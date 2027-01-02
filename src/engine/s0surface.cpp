@@ -1110,11 +1110,10 @@ fallstrands::GroundAt DrawnGround(const Source& frame, std::shared_ptr<const Pla
                                   std::shared_ptr<const TerrainDeltas> edits) {
     return [frame, field, edits](float x, float y, float zLo, float zHi) {
         const Vector3 dir = Vector3Normalize(Local(frame, x, y, 0.0f).toFloat());
-        const float elev = field->elevation(dir, 0.0f);
         const auto solid = [&](float z) {
             const float d = frame.floorRadius + z;
             const Vector3 p = Vector3Scale(dir, d);
-            const float base = field->densityInColumn(p, d, elev, 0.0f, nullptr);
+            const float base = field->densityOnMesh(p, d, true);
             return (edits ? base + edits->sample(p) : base) >= ISO_LEVEL;
         };
         float hi = zHi, lo = zHi;

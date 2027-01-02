@@ -1161,7 +1161,7 @@ void Scene::drawScene(int gamestate) {
                 atmosphereDome.materials[0].shader = as;
             }
             // (#4884) RAYLIBGAME_SKY_HALF: at half resolution and upsampled (the sun disc at full), else plainly.
-            if (!SkyHalf_On() || !SkyHalf_Draw(atmosphereDome, skyHalfShader.shader, sun))
+            if (!SkyHalf_On() || !SkyHalf_Draw(atmosphereDome, skyHalfShader.shader, sun, camera.position, atmosphere.enabled ? atmosphere.centre : Vector3{ 0, 0, 0 }, atmosphere.enabled ? atmosphere.radius : 0.0f))
                 DrawModel(atmosphereDome, (Vector3){ 0, 0, 0 }, 1.0f, WHITE);
         };
         if (drawSkybox && !skyLate) drawDome();

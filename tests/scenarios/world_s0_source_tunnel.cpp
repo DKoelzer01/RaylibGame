@@ -7,6 +7,7 @@
 #include "rivers.h"
 #include "s0sites.h"
 #include "s0source.h"
+#include "s0terrain.h"
 #include "terraindeltas.h"
 #include "voxel.h"
 #include "world.h"
@@ -24,31 +25,6 @@
 namespace {
 
 using s0sites::kChunk;
-
-// s0terrain::ScanColumn of PR #5893 (feat/s0-terrain-edits-5863, unmerged), copied; use that one once it is in.
-std::vector<swe::SolidSpan> ScanColumn(const PlanetField& field, const TerrainDeltas* deltas, Vector3 d, float floorM, int nz) {
-    const float R = field.radius;
-    const bool edited = deltas && !deltas->empty();
-    const float elev = field.elevation(d, 0.0f);
-    auto solidAt = [&](float alt) {
-        const Vector3 p = Vector3Scale(d, R + alt);
-        const float base = field.densityInColumn(p, R + alt, elev, 0.0f, nullptr);
-        return (edited ? base + deltas->sample(p) : base) >= ISO_LEVEL;
-    };
-    float lo = std::max(floorM, elev - 8.0f);
-    if (edited)
-        for (float a = floorM + 0.5f; a < lo; a += 1.0f)
-            if (deltas->sample(Vector3Scale(d, R + a)) != 0.0f && !solidAt(a)) { lo = std::max(floorM, a - 1.0f); break; }
-    while (lo > floorM && !solidAt(lo)) lo = std::max(floorM, lo - 2.0f);
-    float hi = lo;
-    while (hi < floorM + (float)nz && solidAt(hi)) { lo = hi; hi += 0.25f; }
-    for (int k = 0; k < 10; ++k) { const float m = 0.5f * (lo + hi); (solidAt(m) ? lo : hi) = m; }
-    const int64_t um = std::clamp<int64_t>(std::llround((double)(lo - floorM) * 1e6), 0, (int64_t)nz * 1000000);
-    std::vector<swe::SolidSpan> solid{ { 0, swe::SnapBedUm(um, 1000000) } };
-    for (int k = (int)(solid[0].z1Um / 1000000) + 1; k < nz; ++k)
-        if (solidAt(floorM + (float)k + 0.5f)) solid.push_back({ (int64_t)k * 1000000, (int64_t)(k + 1) * 1000000 });
-    return solid;
-}
 
 // A column as the window gets it: its bed and which layers over the bed's own are rock.
 struct Got { int64_t bedUm = 0; std::vector<uint8_t> rock; };
@@ -92,7 +68,7 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
         std::string first;
         for (const auto& [i, j] : site.cols) {
             const Vector3 d = s0source::ColumnDir(r, i, j, f.radius);
-            const auto scan = ScanColumn(f, deltas, d, r.floorM, r.layers);
+            const auto scan = s0terrain::ScanColumn(f, deltas, d, r.floorM, r.layers);
             bool touched = false;
             for (int k = 0; k < r.layers && !touched; ++k)
                 touched = deltas->sample(Vector3Scale(d, f.radius + r.floorM + (float)k + 0.5f)) != 0.0f;
@@ -104,13 +80,16 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
             for (size_t k = 0; k < want.size(); ++k) runs += want[k] && (k == 0 || !want[k - 1]);
             stacked += runs > 1;
             const Got got = FromSource(src, i, j, r.layers);
+            // ScanColumn's bed is the true (unsnapped) height; the source keeps SnapBedUm of it, as the scan's own
+            // roof layers are taken over the snapped bed.
+            const int64_t scanBed = swe::SnapBedUm(scan[0].z1Um, 1000000);
             // The sampler fills the generator's voids (denser under the top ground), the scan does not: its dug surfaces
             // stand up to 0.52 m inside the scan's (measured here). So: beds to 0.6 m, and a run's edge may be a layer off.
-            worstBed = std::max(worstBed, std::llabs(got.bedUm - scan[0].z1Um) * 1e-6);
-            const bool badBed = std::llabs(got.bedUm - scan[0].z1Um) > 600000;
+            worstBed = std::max(worstBed, std::llabs(got.bedUm - scanBed) * 1e-6);
+            const bool badBed = std::llabs(got.bedUm - scanBed) > 600000;
             // over both beds' layers: the layer a bed is in belongs to the bed
             bool badRock = false;
-            for (int k = (int)(std::max(got.bedUm, scan[0].z1Um) / 1000000) + 1; k < r.layers; ++k)
+            for (int k = (int)(std::max(got.bedUm, scanBed) / 1000000) + 1; k < r.layers; ++k)
             {
                 auto nextTo = [&](const std::vector<uint8_t>& v) { return v[(size_t)k - 1] || v[(size_t)k] || (k + 1 < r.layers && v[(size_t)k + 1]); };
                 badRock = badRock || (got.rock[(size_t)k] && !nextTo(want)) || (want[(size_t)k] && !nextTo(got.rock));
@@ -119,7 +98,7 @@ void Compare(ScenarioCtx& c, const s0source::Source& src, const TerrainDeltas* d
             rock += badRock;
             if ((badBed || badRock) && first.empty())
                 first = " first at " + std::to_string(i) + "," + std::to_string(j) + ": bed " + std::to_string(got.bedUm * 1e-6) + " against "
-                        + std::to_string(scan[0].z1Um * 1e-6) + ", rock" + Runs(got.rock) + " against" + Runs(want);
+                        + std::to_string(scanBed * 1e-6) + ", rock" + Runs(got.rock) + " against" + Runs(want);
         }
         const std::string what = when + ", " + site.name;
         c.note(what + ": " + std::to_string(edited) + " edited columns, " + std::to_string(stacked) + " with stacked roofs, "

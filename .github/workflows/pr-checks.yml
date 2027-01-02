@@ -375,7 +375,7 @@ jobs:
         run: |
           ccache -z > /dev/null
           start=$SECONDS
-          cmake --build build/ci -j 4 --target game game_tests
+          cmake --build build/ci -j 4 --target game game_tests llmrun rbmconvert
           echo "build: $((SECONDS - start)) s"
           ccache -s | tee ccache-stats.txt
           { echo "### Linux build"; echo "$((SECONDS - start)) s"; echo '```'; cat ccache-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
