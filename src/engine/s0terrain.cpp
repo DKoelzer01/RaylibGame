@@ -118,7 +118,6 @@ void Fill(const PlanetField& field, const TerrainDeltas* deltas, Table& out, flo
             Col& col = cols[(size_t)j * nx + i];
             col.elev = elev[(size_t)j * nx + i];
             PlanetField::Column3D c3 = field.terrain3DColumn(d, col.elev);
-            c3.river = field.riverChannel(d);
             auto ground = [&](float alt) { return field.densityOnMesh(Vector3Scale(d, R + alt), R + alt, false) >= ISO_LEVEL; };
             const bool band = c3.mask > 0.0f;
             const float step = band ? 1.5f : 0.5f;
