@@ -1,6 +1,8 @@
 #include "cliflags.h"
 
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace {
     // A new flag goes here too (the CliFlags.ListsEveryParsedFlag test reads the parsers' sources).
@@ -77,6 +79,16 @@ namespace {
     }
     // Their value is any text, so it may start with "--".
     bool TakesFreeText(const char* a) { return !strcmp(a, "--name") || !strcmp(a, "--join-password") || !strcmp(a, "--host-password"); }
+    // --test-* flags that run without --bench (early exits in main, or self-tests that print and return); every
+    // other --test-* runs only inside a bench world, so without --bench it sat at the title menu until timeout (#5374).
+    bool TestNeedsBench(const char* a) {
+        if (strncmp(a, "--test-", 7) != 0) return false;
+        for (const char* f : { "--test-netproto", "--test-claims", "--test-surface-velocity", "--test-net-guard",
+                               "--test-server-admin", "--test-net-interest", "--test-crash", "--test-machine-stack",
+                               "--test-saves", "--test-team-quests", "--test-compute", "--test-heat" })
+            if (!strcmp(a, f)) return false;
+        return true;
+    }
 }
 
 const char* CliFlags_FirstUnknown(int argc, const char* const* argv) {
@@ -112,6 +124,17 @@ int CliFlags_Check(int argc, const char* const* argv) {
     if (CliFlags_WantsHelp(argc, argv)) { CliFlags_PrintHelp(stdout); return 0; }
     if (const char* bad = CliFlags_FirstUnknown(argc, argv)) {
         fprintf(stderr, "unknown flag: %s (--help lists the flags)\n", bad);
+        return 2;
+    }
+    const char* need = nullptr;
+    double benchSeconds = 0.0;
+    for (int i = 1; i < argc; ++i) {
+        if (TakesFreeText(argv[i])) { ++i; continue; }
+        if (!strcmp(argv[i], "--bench")) benchSeconds = (i + 1 < argc) ? atof(argv[i + 1]) : 10.0; // as main.cpp parses it
+        else if (!need && TestNeedsBench(argv[i])) need = argv[i];
+    }
+    if (need && benchSeconds <= 0.0) {
+        fprintf(stderr, "%s needs --bench (e.g. --bench 3 %s)\n", need, need);
         return 2;
     }
     return -1;
@@ -155,6 +178,23 @@ TEST(CliFlags, ExitCodes) {
     EXPECT_EQ(Check({ "--nope" }), 2);
     EXPECT_EQ(Check({ "--help" }), 0);
     EXPECT_EQ(Check({ "-h" }), 0);
+}
+
+TEST(CliFlags, BenchRequiredForWorldTests) {
+    EXPECT_EQ(Check({ "--test-progression" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "full" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "--bench", "0" }), 2);
+    EXPECT_EQ(Check({ "--test-netproto", "--test-progression" }), 2);
+    EXPECT_EQ(Check({ "--test-progression", "--bench", "3" }), -1);
+    EXPECT_EQ(Check({ "--bench", "3", "--test-progression" }), -1);
+    EXPECT_EQ(Check({ "--test-progression", "--bench" }), -1);
+    EXPECT_EQ(Check({ "--test-netproto" }), -1);
+    EXPECT_EQ(Check({ "--test-crash", "segv" }), -1);
+    EXPECT_EQ(Check({ "--test-machine-stack" }), -1);
+    EXPECT_EQ(Check({ "--test-saves" }), -1);
+    EXPECT_EQ(Check({ "--test-team-quests" }), -1);
+    EXPECT_EQ(Check({ "--test-compute" }), -1);
+    EXPECT_EQ(Check({ "--test-heat" }), -1);
 }
 
 TEST(CliFlags, ListsEveryParsedFlag) { // run from the repo root

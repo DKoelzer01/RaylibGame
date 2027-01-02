@@ -1,4 +1,5 @@
 #include "trader.h"
+#include "trader_lines.h"
 #include "trader_price.h"
 #include "trader_talk.h"
 #include <algorithm>
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <thread>
 #include "llm.h"
@@ -179,7 +181,8 @@ TraderTradeResult Trader_Settle(TraderRecord& trader, Inventory& inv, int64_t& c
     TraderTradeResult result = Trader_ValidateDeal(trader, deal, &items, &copper, rel, &purse);
     if (!result.ok) return result;
     // Inventory::add drops what does not fit, and remove is all or nothing: try on a silent copy first.
-    Inventory probe = inv;
+    PackTable scratch;
+    Inventory probe = inv.trial(scratch);
     probe.journal = false; probe.onAdded = nullptr; ++probe.muted;
     if (deal.side == "sell" ? probe.addAmount(deal.item, (double)result.qty) > 0.0 : !probe.remove(deal.item, (int)result.qty)) {
         result = TraderTradeResult{};
@@ -414,6 +417,20 @@ static void Trader_TalkSettle(TraderTalk& t, const std::string& modelText, std::
     t.state = TraderTalkState::Done;
 }
 
+TraderLineSet gTraderLines;
+bool gTraderLinesLoaded = false;
+
+static void Trader_LinesEnsureLoaded() {
+    if (gTraderLinesLoaded) return;  // loaded once; a missing file leaves the empty set, as before
+    TraderLines_LoadFile("resources/data/trader_lines.txt", &gTraderLines);
+    gTraderLinesLoaded = true;
+}
+
+void Trader_LinesSetForTests(const TraderLineSet& set) {
+    gTraderLines = set;
+    gTraderLinesLoaded = true;
+}
+
 void Trader_TalkPrepare(const TraderRecord& trader, Trader_Conversation& conv, const Scene* world) {
     if (!Trader_LlmEnabled() || !Llm_PrepareWanted()) return;  // off: conv is left alone
     TraderTalkResult result;
@@ -446,6 +463,20 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
             // failed carried revalidation) ends the standing offer, so a later
             // bare "ok" cannot accept it.
             conv->carried = {};
+    }
+    // A written line answers without the model; an empty set or no fitting line falls through unchanged.
+    Trader_LinesEnsureLoaded();
+    if (!gTraderLines.byCase.empty()) {
+        const std::string written = Trader_WrittenReply(trader, t.result, t.playerLine, conv, gTraderLines, std::random_device{}());
+        if (!written.empty()) {
+            t.reply = { written, false, "" };
+            if (conv) Trader_Conversation_AddTurn(*conv, t.playerLine, written);
+            t.trade = t.result.action == "accept" && t.copper && t.items
+                          ? Trader_ApplyLocal(*t.trader, t.copper, t.items, t.reply.text)
+                          : TraderTradeResult{ false, "no deal", 0, 0 };
+            t.state = TraderTalkState::Done;
+            return;
+        }
     }
     LlmRequest request = Trader_TalkRequest(trader, t.result, t.playerLine, world, conv);
     request.deadlineSec = deadlineSec;
@@ -1271,6 +1302,7 @@ TEST(TraderTalk, NullPointersDoNotSettle) {
 }
 
 TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1303,7 +1335,80 @@ TEST(TraderTalk, ScriptedInvalidGetsTheNeutralLine) {
     EXPECT_EQ(conv.round, 0);
 }
 
+TEST(TraderTalk, WrittenLinesSkipModel) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    TraderLineSet set;
+    TraderLines_LoadText("offer_sell|Zorblat seeks plinx\n"
+                         "offer_sell|Frobniq offers wizzle\n", &set);
+    Trader_LinesSetForTests(set);
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 100;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs", &conv, &copper, &items);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_FALSE(Trader_TalkBusy(t));
+    EXPECT_TRUE(t.reply.text.find("Zorblat seeks plinx") != std::string::npos ||
+                t.reply.text.find("Frobniq offers wizzle") != std::string::npos);
+    EXPECT_NE(t.reply.text.find("|Eggs, one silver fifty each."), std::string::npos);
+    EXPECT_EQ(t.reply.text.rfind("sell egg 2 150\n"), t.reply.text.size() - std::string("sell egg 2 150\n").size());
+    EXPECT_TRUE(t.reply.reason.empty());
+    EXPECT_EQ(conv.history.size(), 1u);
+    TraderTalk t2;
+    Trader_TalkBegin(t2, trader, "Hello", &conv, &copper, &items);
+    EXPECT_EQ((int)t2.state, (int)TraderTalkState::Waiting);
+    Trader_TalkCancel(t2);
+    Trader_LinesSetForTests(TraderLineSet{});
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
+TEST(TraderTalk, WrittenLinesAcceptMovesGoods) {
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    TraderLineSet set;
+    TraderLines_LoadText("accept_sell|Plinx accepts the eggs.\n", &set);
+    Trader_LinesSetForTests(set);
+    const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
+    { std::ofstream f(path); ASSERT_TRUE(f.good()); f << "hello there\n"; }
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "1");
+    SetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE", path);
+    TraderTalk t;
+    Trader_TalkBegin(t, trader, "I'll take 2 eggs at 1 silver 50 each", &conv, &copper, &items);
+    EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    EXPECT_FALSE(Trader_TalkBusy(t));
+    EXPECT_EQ(t.id, 0u);  // no model request submitted
+    EXPECT_EQ(t.reply.text, "accept flat\nPlinx accepts the eggs.|Eggs, one silver fifty each.\nsell egg 2 150\n");
+    EXPECT_TRUE(t.reply.reason.empty());
+    EXPECT_TRUE(t.trade.ok);
+    EXPECT_EQ(t.trade.side, "sell");
+    EXPECT_EQ(t.trade.item, "egg");
+    EXPECT_EQ(t.trade.qty, 2);
+    EXPECT_EQ(t.trade.price, 150);
+    EXPECT_EQ(copper, 700);
+    EXPECT_EQ(items.at("egg"), 3);
+    ASSERT_NE(trader.Find("egg"), nullptr);
+    EXPECT_EQ(trader.Find("egg")->stock, 30);
+    ASSERT_EQ(conv.history.size(), 1u);
+    EXPECT_EQ(conv.history[0].d, "I'll take 2 eggs at 1 silver 50 each");
+    EXPECT_EQ(conv.history[0].reply, t.reply.text);
+    Trader_LinesSetForTests(TraderLineSet{});
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+}
+
 TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1331,6 +1436,7 @@ TEST(TraderTalk, CarrySetOnOfferClearedOnAccept) {
 }
 
 TEST(TraderTalk, CarryNoThanksThenOkAcceptsNothing) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";
@@ -1554,6 +1660,7 @@ TEST(TraderTalk, ConversationFreezesTimeAndWeather) {
 }
 
 TEST(TraderTalk, HostileLineStoredSanitized) {
+    Trader_LinesSetForTests(TraderLineSet{});  // model path: no written lines, whatever the file holds
     UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
     UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
     const std::string path = UnitTest::ScratchDir() + "/scripted_talk.txt";

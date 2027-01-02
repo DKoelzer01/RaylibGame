@@ -7,6 +7,7 @@
 #include <vector>
 #include "trader_purse.h"
 #include "trader_rel.h"
+#include "trader_lines.h"
 #include "llm/trader_prompt.h"
 class Scene;
 class Inventory;
@@ -45,6 +46,7 @@ struct Trader_Conversation {
     std::string time, place;
     unsigned id = 0;   // LlmRequest::conversationId (#3123), given by the first request built for it
     TraderCarriedOffer carried;  // last offer, in-memory only; not serialised
+    std::map<std::string, int> lineLast;  // last TraderLines_Pick index per case (#6882), in-memory only; not serialised
 };
 // Append one exchange: push {d, reply} onto history keeping only the last 3 turns (drop the
 // oldest), then round = min(round + 1, 3).
@@ -153,3 +155,5 @@ std::vector<std::string> Trader_TalkSpeechClauses(const TraderTalk& t);
 std::string Trader_WarmPrefixText(bool adapter = false);
 // Test-only override of the TalkBegin wall deadline (s); default 4.0.
 void Trader_TalkSetDeadlineForTests(double seconds);
+// Test-only override of the loaded written-lines file (see Trader_TalkBegin).
+void Trader_LinesSetForTests(const TraderLineSet& set);

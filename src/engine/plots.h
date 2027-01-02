@@ -34,6 +34,8 @@ struct RenderContext;
 struct Frustum;
 struct NetMicro; // (#3405) the wire form of a micro edit (netproto.h); only microApplyNet needs it
 struct NetMicroBox; // (#3405) one box of a micro edit (netproto.h); only microBoxProbes needs it
+struct SectionInput; // (plotsection.h) a section's worker-mesh input; only sectionSnapshot needs it
+struct SectionMeshOut; // (plotsection.h) a section's worker-mesh result; only uploadSectionMesh needs it
 struct MicroSectionInput; // (#3405) a section's micro mesh input (micromesh.h); only microSnapshot needs it
 struct MicroSectionMesh; // (#3405) a section's micro mesh result (micromesh.h); only updateMicro's job needs it
 
@@ -174,7 +176,7 @@ inline bool IsMultiblockPart(PartType t) { return t >= PartType::MbController &&
 // (#343) a claim banner's tier (0-3), or -1; and how far across its claim reaches (m)
 inline int ClaimBannerTier(PartType t) { return t >= PartType::ClaimBanner && t <= PartType::ClaimBanner4 ? (int)t - (int)PartType::ClaimBanner : -1; }
 constexpr float kClaimBannerAcross[4] = { 100.0f, 200.0f, 400.0f, 800.0f };
-inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug || t == PartType::GlyphCrusher || t == PartType::GlyphMover; }
+inline bool IsMachine(PartType t) { return (t >= PartType::Chest && t <= PartType::SteamMacerator) || (t >= PartType::OreWasher && t <= PartType::PrecisionAssembler) || t == PartType::FusionReactor || t == PartType::MassDriver || (t >= PartType::Millstone && t <= PartType::Press) || (t >= PartType::LvLab && t <= PartType::HvLab) || t == PartType::ManaSiphon || t == PartType::ManaDynamo || (t >= PartType::Distillery && t <= PartType::Cauldron) || (t >= PartType::SteamEngine && t <= PartType::SteamLab) || (t >= PartType::Bloomery && t <= PartType::Wiremill) || (t >= PartType::TripHammer && t <= PartType::InfusionCoil) || (t >= PartType::TransmutationCircle && t <= PartType::TransmutationChamberMv) || t == PartType::TreeFarm || t == PartType::SteamTurbine || t == PartType::Alternator || t == PartType::RockTug || t == PartType::GlyphCrusher || t == PartType::GlyphMover || (t >= PartType::StorageController && t <= PartType::StorageTerminal); }
 // (#6478) A part holds items iff the factory layout gives it a Machine, which only IsMachine parts get (in/out slots);
 // the other parts reaching Machine_DrawHUD (contraption drives, bed, hatches) have no slots.
 inline bool PartHoldsItems(PartType t) { return IsMachine(t); }
@@ -228,6 +230,13 @@ int BuildMaterialForItem(const char* item);  // index, or -1
 // The 24 axis-aligned rotations (index 0 = identity).
 const int* Orientation(int index);          // 3x3 integer matrix, row-major
 int RotateOrientation(int index, int axis); // turn a further 90 degrees about plot axis 0/1/2
+// (#3064) A part's conduit facing 0..3 from its orient: the world face of its local -z (N E S W), 0 when -z points up or down.
+inline int PartFacing(uint8_t orient) {
+    const int* M = Orientation(orient);
+    if (M[5] != 0) return 0;
+    const int dx = -M[2], dz = -M[8];
+    return dx == 1 ? 1 : dz == 1 ? 2 : dx == -1 ? 3 : 0;
+}
 
 struct Part {
     PartType type;
@@ -319,6 +328,8 @@ public:
     std::vector<Part> parts;            // index = part id (removed parts have type Count)
     float fuel = 0.0f;                  // rocket fuel loaded (kg), when the plot is a rocket
     std::unordered_map<int, float> damage; // rocket parts: part index -> 0 sound .. 1 out of action (saved)
+    std::unordered_map<int, std::string> placers; // (#3361) part index -> placing player's uuid; empty/absent: scripted or unknown
+    void SetPlacer(int idx, const std::string& uuid); // empty uuid erases the entry
     uint32_t damageVersion = 0;         // (#1275) bumped when damage changes (not by place/remove); not saved, the station air watches it
     std::unordered_map<int, FreeXform> freeX; // (#3289) furniture: part index -> its free sub-cell transform (saved)
     float air = 0.0f;                   // rocket life support: minutes of breathable air loaded (saved)
@@ -399,6 +410,7 @@ public:
     int partCount() const { return livePartCount; }
     int sectionCount() const;      // (#3564) sections the plot has (built or not)
     int dirtySectionCount() const; // (#3564) sections waiting for a rebuild
+    int microPending() const; // microDirty.size() + inflight in microJobs (locked on microJobs->m) + 1 if microAllDirty && !micro.empty()
     bool sectionDirtyAt(Int3 cell) const; // (#3564) the section holding this cell waits for a rebuild (false when it has no section)
     int sectionCellCount(Int3 key) const; // (#3564) occupied cells indexed under a section key (0 when none)
     void farTiles(std::unordered_set<Int3>& out) const; // (#3564 B) add Plot::farTiles: the tiles this plot's section centres fall in
@@ -441,6 +453,12 @@ public:
     // (#5690) The sections holding a cell of a part `changed` says yes to (an art model came or went). Asks every cell's part.
     void remeshWhere(const std::function<bool(const Part&)>& changed);
     void rebuildNow(const PlanetField* field) { rebuildDirty(field); } // (#3244 E8) benches: the dirty sections' mesh pass, synchronous, main thread
+    // Worker-mesh test hooks (public: free tests cannot call private).
+    struct SectionMeshCapture { std::vector<float> pos, nrm, sky; std::vector<unsigned char> col; std::vector<std::pair<size_t, size_t>> glassRanges; };
+    void testBuildSection(Int3 key, SectionMeshCapture* capture) { buildSection(key, sections[key], sections[key].cells, nullptr, capture); }
+    bool testSectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const { return sectionSnapshot(key, field, out); }
+    std::vector<Int3> testSectionKeys() const { std::vector<Int3> keys; for (const auto& kv : sections) keys.push_back(kv.first); return keys; }
+    uint32_t testSectionGen(Int3 key) const { auto it = sections.find(key); return it == sections.end() ? 0 : it->second.gen; }
     ~Plot();
 
     // Collision: push a sphere (body-local centre, radius in m) out of parts; returns true and the
@@ -483,7 +501,9 @@ private:
     void growMicroBox(Int3 c); // (#3405) the micro box over the cells holding bits (grow only)
     void rebuildBox();
     bool boxOverlaps(Vector3 cellPos, float rc) const; // the cells a sphere's loops visit (floor(p -+ rc)) meet the box
-    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; std::vector<Int3> cells; uint32_t version = 0; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
+    // Worker-mesh generation state: edit ++gen | snapshot dirty=false,pending=true,erase dirtyKeys | drain one per key, newer replaces, drop gen<=drawnGen | upload only gen>drawnGen, drawnGen=gen, pending=(drawnGen!=gen) | rebuildNow/inline/empty ++gen first, drawnGen=gen, pending=false.
+    struct Section { Mesh mesh{}; Mesh glass{}; bool dirty = false; bool built = false; std::vector<Int3> cells; uint32_t version = 0; uint32_t gen = 0; uint32_t drawnGen = 0; bool pending = false; }; // cells: (#3564) the occupied cells of this section (kept by place / remove); version: (#3652) the plot version at its last change
+    struct SectionDone { Int3 key; uint32_t gen; std::shared_ptr<SectionMeshOut> out; };
     std::unordered_map<Int3, Section> sections;
     std::vector<Int3> dirtyKeys; // (#3564) the keys of the sections with dirty == true, each once
     std::vector<SectionChange> sectionRing; // (#3652) bounded ring of touched sections: kSectionRingCapacity entries, oldest overwritten
@@ -497,11 +517,16 @@ private:
     // Every dirty section in one pass over the cells. `field` (the body's, when it is a planet) gives each
     // cell its sky exposure (#216: parts underground took full sky light).
     void rebuildDirty(const PlanetField* field = nullptr);
-    void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field);
+    void buildSection(Int3 key, Section& s, const std::vector<Int3>& sectionCells, const PlanetField* field, const SectionMeshCapture* capture = nullptr);
+    bool sectionSnapshot(Int3 key, const PlanetField* field, SectionInput& out) const;
+    void uploadSectionMesh(Int3 key, Section& s, const SectionMeshOut& out, uint32_t gen);
     // (#3405) The micro meshes: built off the main thread (the job holds the state by shared_ptr, so a destroyed plot just
     // drops its results), uploaded here at the next draw.
     struct MicroJobState;
     std::shared_ptr<MicroJobState> microJobs;
+    struct SectionJobState;
+    std::shared_ptr<SectionJobState> sectionJobs;
+    std::vector<SectionDone> sectionReady;
     std::unordered_map<Int3, Mesh> microMeshes;
     std::unordered_map<Int3, Mesh> microFarMeshes; // (#3405) the same sections downsampled, drawn past 48 m
     std::unordered_map<Int3, int> microLod; // (#3405) the last draw's micro LOD per section, so drawDepth (no eye) picks the mesh draw used
@@ -510,6 +535,8 @@ private:
 
 // (#5690) Main-thread section meshing per body per draw pass (ms); one section may overrun it.
 constexpr double kPlotMeshBudgetMs = 12.0;
+// First-build cap per meshDirty call (#6693); remeshes of built sections are not counted.
+constexpr int kPlotFirstBuildsPerFrame = 4;
 // What Planetoid::draw spends. Screenshot runs (--shot-*, --test-*, scenarios outside perf/) set it to
 // kPlotMeshNoBudget, so a picture never shows a half-meshed plot.
 constexpr double kPlotMeshNoBudget = 1e30;

@@ -14,6 +14,8 @@
 #include "terraintool.h"
 #include "animals.h"
 #include "combat.h"
+#include "armour.h" // (#4024) Combat_CueArmourBreaks / ArmourWorn
+#include "itemdata.h" // (#4024 test) ItemData::SetInt for wear
 #include "damagenumbers.h"
 #include "menus.h" // (#3391 test) settings.damageNumbers
 #include "teamquests.h"
@@ -275,6 +277,50 @@ namespace {
         for (const auto& [item, n] : mine) m.rules.emplace_back(item, (uint32_t)std::min(n, 1000000));
         SendMsg(c, m);
     }
+    // (#6929) The fingerprint of a cell layout: id, centi and data per cell, joined by `|` (the layout is sent only when it changes).
+    std::string InvLayoutKey(const Inventory& inv) {
+        std::string key;
+        for (const InvSlot& s : inv.grid()) {
+            if (!key.empty()) key += '|';
+            key += s.id; key += ':'; key += std::to_string(s.centi); key += ':'; key += s.data;
+        }
+        return key;
+    }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) {
+        MsgInvLayout m;
+        for (const InvSlot& s : inv.grid()) m.cells.push_back({ s.id, s.centi, s.data });
+        return m;
+    }
+    // (#6929) heat/freshness follow the (id, data) key, not the cell: aggregate the old grid by key, then write the
+    // message cells, taking heat (amount-weighted) and freshLeft from the key's aggregate.
+    void ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) {
+        const std::vector<InvSlot> old = inv.grid(); // snapshot before writing
+        struct Agg { int64_t total = 0; double heatSum = 0.0; int64_t fresh = -1; }; // fresh folded with MixFresh in old-cell order
+        std::map<std::pair<std::string, std::string>, Agg> byKey;
+        for (const InvSlot& s : old) {
+            if (s.empty()) continue;
+            Agg& a = byKey[{ s.id, s.data }];
+            a.total += s.centi;
+            a.heatSum += (double)s.centi * (double)s.heat;
+            a.fresh = MixFresh(a.total - s.centi, a.fresh, s.centi, s.freshLeft); // fold in old-cell order
+        }
+        auto& g = inv.grid();
+        for (size_t i = 0; i < m.cells.size() && i < g.size(); ++i) {
+            g[i].id = m.cells[i].id; g[i].centi = m.cells[i].centi; g[i].data = m.cells[i].data;
+            if (m.cells[i].id.empty()) { g[i].centi = 0; g[i].heat = 0.0f; g[i].freshLeft = -1; continue; }
+            auto it = byKey.find({ m.cells[i].id, m.cells[i].data });
+            if (it == byKey.end() || it->second.total <= 0) { g[i].heat = 0.0f; g[i].freshLeft = -1; }
+            else { g[i].heat = (float)(it->second.heatSum / (double)it->second.total); g[i].freshLeft = it->second.fresh; }
+        }
+    }
+    void SyncInvLayout(NetClient& c) {
+        if (c.hasPendingLayout) return;
+        if (c.state != NetClient::State::Joined || !c.inventory) return;
+        const std::string key = InvLayoutKey(*c.inventory);
+        if (key == c.layoutSent || GetTime() - c.layoutSentAt < 0.5) return; // unchanged, or two a second at most
+        c.layoutSent = key; c.layoutSentAt = GetTime();
+        SendMsg(c, InvLayoutOf(*c.inventory));
+    }
     void FlushGround(NetClient& c) { // (#5621)
         if (c.ground.empty()) return;
         if (Planetoid* p = Planetoid::findNet(c.groundBody)) ApplyTerrainEdits(*p, c.ground.data(), c.ground.size(), EditCause::Remote);
@@ -296,6 +342,30 @@ namespace {
         fprintf(f, "resync %.1f body %llu region %d %d %d mine %016llx host %016llx\n", WorldTime(), (unsigned long long)body, rx, ry, rz,
                 (unsigned long long)mine, (unsigned long long)host);
         fclose(f);
+    }
+    // (#3699) Pure desync dump from two (body, region key) -> hash tables: a header counting every difference
+    // (differing, missing on either side), then at most 20 detail lines in sorted key order. Empty when equal.
+    std::vector<std::string> DesyncDumpLines(const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& mine,
+                                             const std::map<std::pair<uint64_t, uint64_t>, uint64_t>& host) {
+        std::vector<std::pair<uint64_t, uint64_t>> keys;
+        for (const auto& [k, v] : mine) keys.push_back(k);
+        for (const auto& [k, v] : host) if (!mine.count(k)) keys.push_back(k);
+        std::vector<std::string> detail;
+        for (const auto& k : keys) {
+            const auto mi = mine.find(k), hi = host.find(k);
+            if (mi != mine.end() && hi != host.end() && mi->second == hi->second) continue;
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "resync desync body %llu region %llu mine %016llx host %016llx%s%s",
+                          (unsigned long long)k.first, (unsigned long long)k.second,
+                          (unsigned long long)(mi == mine.end() ? 0 : mi->second),
+                          (unsigned long long)(hi == host.end() ? 0 : hi->second),
+                          mi == mine.end() ? " missing locally" : "", hi == host.end() ? " missing on host" : "");
+            detail.push_back(buf);
+        }
+        if (detail.empty()) return {};
+        std::vector<std::string> out{ "resync desync: " + std::to_string(detail.size()) + " regions differ" };
+        for (size_t i = 0; i < detail.size() && i < 20; ++i) out.push_back(detail[i]);
+        return out;
     }
     // (#3699) Seconds between automatic compares, from RAYLIBGAME_RESYNC_EVERY: 0 or less = off, else at least 10 (the
     // server takes one per 10 s); unset or not a number: 10 minutes.
@@ -355,6 +425,11 @@ namespace {
                 for (TerrainDeltas::Key k : Regions_List(*p->edits))
                     if (!listed[p->netId].count(k) && Region_Install(*p, k, nullptr, 0)) ++c.syncCleared;
             }
+        }
+        if (held) {
+            std::map<std::pair<uint64_t, uint64_t>, uint64_t> host;
+            for (const NetSyncEntry& e : c.syncIndex) if (e.kind == NetSyncKind::Region) host[{ e.body, e.key }] = e.hash;
+            for (const std::string& line : DesyncDumpLines(held->mine, host)) printf("%s\n", line.c_str());
         }
         c.resyncWanted = held != nullptr;
         SendMsg(c, want);
@@ -513,6 +588,13 @@ namespace {
                 for (const auto& [item, n] : m.rules) c.pickupSent[item] = (int)n;
                 c.pickupSynced = c.pickupPending = true;
                 SyncPickupRules(c);
+                return;
+            }
+            case NetMsg::InvLayout: { // (#6929) the host's saved cell layout for us, at the join: heat/freshness stay ours
+                MsgInvLayout m;
+                if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
+                if (!c.inventory) { c.pendingLayout = m; c.hasPendingLayout = true; return; } // before attach: kept for then
+                ApplyInvLayout(*c.inventory, m);
                 return;
             }
             case NetMsg::Contraption: { // (#3839) the host's lifted bodies; a host in this process already has them
@@ -1027,6 +1109,7 @@ namespace {
                 if (dead && !sv.dead) { sv.dead = true; sv.deathTime = SimTime(); }
                 else if (!dead && sv.dead) sv.dead = false; // (respawned: the server put the player at the start; its state carries it)
                 sv.deaths = v.deaths;
+                Survival_ApplySickFlag(sv, (v.flags & 32) != 0); // (#3907) sick from raw meat: the host's flag, the client's drain and SICK indicator follow it
                 if (((v.flags & 128) != 0) != terrainTool.creative) GameMode_SetCreative((v.flags & 128) != 0); // (#823) the server's /gamemode for us
                 return;
             }
@@ -1035,7 +1118,9 @@ namespace {
                 if (c.state != NetClient::State::Joined || !NetRead(r, m)) return;
                 for (int i = 0; i < kNetArmourSlots; ++i) { c.worn.id[i] = m.item[i]; c.worn.data[i] = m.data[i]; }
                 if (gNetRole != NetRole::Client) return; // (a host's in-process test client: not the host's own player)
+                const ArmourWorn before = LocalSession().survival.worn; // (#4024) cue only a slot that newly breaks, never the first sync
                 for (int i = 0; i < kNetArmourSlots; ++i) { LocalSession().survival.worn.id[i] = m.item[i]; LocalSession().survival.worn.data[i] = m.data[i]; }
+                Combat_CueArmourBreaks(before, LocalSession().survival.worn);
                 return;
             }
             case NetMsg::PlayerSnapshot: { // (#769) the states of one snapshot, each against one we acknowledged (or full)
@@ -1081,6 +1166,7 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
     if (!Host_Listening()) { std::string err; if (!Net_Init(err)) { c.state = NetClient::State::Closed; return false; } }
     c.name = name; c.password = password;
     c.pickupSynced = c.pickupPending = false; c.pickupSent.clear(); // (#5637)
+    c.layoutSent.clear(); c.layoutSentAt = -1e9; c.hasPendingLayout = false; // (#6929) a new join sends its layout afresh
     c.conn = Net_Connect(address);
     if (!c.conn) { c.state = NetClient::State::Closed; return false; }
     if (Host_Listening()) Host_SetLocalClient(c.conn); // a host in this process receives for us
@@ -1095,7 +1181,13 @@ void NetClient_Update(NetClient& c) {
         for (const MsgInventoryDelta& d : c.pendingInventory) ApplyInventoryDelta(*c.inventory, d);
         c.pendingInventory.clear();
     }
+    if (c.inventory && c.hasPendingLayout) { // (#6929) a layout heard before attach: apply it, and mark it sent so it is not echoed back
+        ApplyInvLayout(*c.inventory, c.pendingLayout);
+        c.layoutSent = InvLayoutKey(*c.inventory); c.layoutSentAt = GetTime();
+        c.hasPendingLayout = false;
+    }
     SyncPickupRules(c);
+    SyncInvLayout(c);
     if (!c.syncHold && c.state != NetClient::State::AwaitingWelcome && !c.syncHeld.empty()) { // (#776) the world is ready now: the sync's messages held so far, in order
         std::vector<NetMessage> held;
         held.swap(c.syncHeld);
@@ -1560,6 +1652,10 @@ void NetClient_SendChat(NetClient& c, const std::string& text) {
     SendMsg(c, MsgChat{ 0, TextSafe_Sanitize(text, TextKind::Chat) });
 }
 
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds) {
+    return !wantPeer || peerReady || waitedSeconds >= deadlineSeconds;
+}
+
 MsgMapPin NetClient_MakeMapPin(bool add, const std::string& body, Vector3 dir, const std::string& name) {
     MsgMapPin m; m.add = add; m.body = body; m.name = Nav_PinName(name);
     m.dir[0] = dir.x; m.dir[1] = dir.y; m.dir[2] = dir.z;
@@ -1920,7 +2016,79 @@ void NetClient_PlantAction(NetClient& c, int action, uint64_t bodyNetId, uint64_
     SendMsg(c, a);
 }
 
+bool SlowLoop_IsSlow(double totalSeconds) { return totalSeconds > kSlowLoopSeconds; }
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused) {
+    if (state == NetClient::State::Connecting || state == NetClient::State::AwaitingWelcome) return "connecting";
+    if (bake == NetClient::Bake::Fetching) return "bake download";
+    if (loading) return "loading screen";
+    if (paused) return "pause menu";
+    if (inGame) return "in game";
+    return "world generation";
+}
+std::string SlowLoop_Summary(const SlowLoopStats& prior) {
+    if (prior.count == 0) return "no prior iterations";
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "prior %lld iterations avg %.2f s, largest under %.2f s %.2f s",
+                  prior.count, prior.Average(), kSlowLoopSeconds, prior.maxUnder);
+    return buf;
+}
+double SlowLoop_LoadAvg1() {
+#if defined(__linux__)
+    std::FILE* f = std::fopen("/proc/loadavg", "r");
+    if (!f) return -1.0;
+    double load = -1.0;
+    if (std::fscanf(f, "%lf", &load) != 1) load = -1.0;
+    std::fclose(f);
+    return load;
+#else
+    return -1.0;
+#endif
+}
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg) {
+    char loadBuf[32];
+    if (loadAvg >= 0) std::snprintf(loadBuf, sizeof loadBuf, "load 1m %.2f", loadAvg);
+    else std::snprintf(loadBuf, sizeof loadBuf, "load n/a");
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "slow loop: %s %.2f s (net %.2f s, world %.2f s, draw commands %.2f s, EndDrawing %.2f s, other %.2f s) [%s; %s]",
+                  phase.c_str(), total, net, world, drawCmd, endDrawing,
+                  std::max(0.0, total - net - world - drawCmd - endDrawing),
+                  SlowLoop_Summary(prior).c_str(), loadBuf);
+    return buf;
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(SlowLoop, ThresholdAndPhaseAndLine) { // (#2720)
+    EXPECT_FALSE(SlowLoop_IsSlow(5.0));
+    EXPECT_TRUE(SlowLoop_IsSlow(5.01));
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Connecting, NetClient::Bake::None, false, false), "connecting");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::Fetching, false, false), "bake download");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, true), "in game");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false), "world generation");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, false, false, true), "pause menu");
+    EXPECT_EQ(SlowLoop_Phase(NetClient::State::Joined, NetClient::Bake::None, true, false, true), "loading screen");
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 1.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 1.00 s, EndDrawing 0.00 s, other 0.50 s) [no prior iterations; load n/a]");
+    EXPECT_EQ(SlowLoop_Line("connecting", 6.0, 9.0, 0.0, 0.0, 0.0, SlowLoopStats{}, -1.0),
+              "slow loop: connecting 6.00 s (net 9.00 s, world 0.00 s, draw commands 0.00 s, EndDrawing 0.00 s, other 0.00 s) [no prior iterations; load n/a]");
+}
+TEST(SlowLoop, SplitDrawStatsAndLoadFormat) {
+    SlowLoopStats stats;
+    stats.Add(0.1); stats.Add(0.3); stats.Add(7.0);
+    EXPECT_EQ(stats.count, 3);
+    EXPECT_NEAR(stats.Average(), 2.47, 0.01);
+    EXPECT_DOUBLE_EQ(stats.maxUnder, 0.3);
+    EXPECT_EQ(SlowLoop_Summary(stats), "prior 3 iterations avg 2.47 s, largest under 5.00 s 0.30 s");
+    EXPECT_EQ(SlowLoop_Summary(SlowLoopStats{}), "no prior iterations");
+    SlowLoopStats prior; prior.Add(0.1); prior.Add(0.3);
+    EXPECT_EQ(SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, -1.0),
+              "slow loop: in game 7.50 s (net 1.00 s, world 5.00 s, draw commands 0.60 s, EndDrawing 0.40 s, other 0.50 s) [prior 2 iterations avg 0.20 s, largest under 5.00 s 0.30 s; load n/a]");
+    std::string loaded = SlowLoop_Line("in game", 7.5, 1.0, 5.0, 0.6, 0.4, prior, 1.5);
+    EXPECT_EQ(loaded.substr(loaded.size() - std::string("load 1m 1.50]").size()), "load 1m 1.50]");
+    double load = SlowLoop_LoadAvg1();
+    EXPECT_TRUE(load == -1.0 || load >= 0.0);
+}
 // ---- Unit tests (#1446): a client follows the server's items with their own data ----
 #include "unit_helpers.h"
 
@@ -1946,6 +2114,48 @@ TEST(NetClientInventory, ReplayingTheServersJournalGivesTheSameItems) {
     // A change to an item the client never heard of: nothing happens.
     ApplyInventoryDelta(client, MsgInventoryDelta{ "stone_pickaxe", -1.0, "h=nothing", {} });
     EXPECT_EQ(client.countInstances("stone_pickaxe"), 1);
+}
+
+TEST(NetClientArmourBreak, NewlyBrokenSlotCuesOnce) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before, after;
+    Armour_Dress(before, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        before.data[i] = ItemData::SetInt(before.data[i], "w", ArmourStatsOf(before.id[i], before.data[i]).durability - 1);
+    after = before;
+    after.data[0] = ItemData::SetInt(after.data[0], "w", ArmourStatsOf(after.id[0], after.data[0]).durability);
+    const SubtitleLevel lvl = Subtitles_Level();
+    Subtitles_SetLevel(SubtitleLevel::All);
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0 + 1);
+    float ang = 0.0f; bool dir = false;
+    EXPECT_TRUE(Subtitles_DebugLine("Your head armour breaks", &ang, &dir));
+    Subtitles_SetLevel(lvl);
+}
+
+TEST(NetClientArmourBreak, FirstSyncOfAlreadyBrokenArmourIsSilent) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before; // empty: the first sync on join
+    ArmourWorn after;
+    Armour_Dress(after, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        after.data[i] = ItemData::SetInt(after.data[i], "w", ArmourStatsOf(after.id[i], after.data[i]).durability);
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0);
+}
+
+TEST(NetClientArmourBreak, AlreadyBrokenStaysSilent) {
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn before, after;
+    Armour_Dress(before, "leather");
+    for (int i = 0; i < kArmourSlots; ++i)
+        before.data[i] = ItemData::SetInt(before.data[i], "w", ArmourStatsOf(before.id[i], before.data[i]).durability);
+    after = before;
+    const int p0 = Audio_TestPlayCount();
+    Combat_CueArmourBreaks(before, after);
+    EXPECT_EQ(Audio_TestPlayCount(), p0);
 }
 
 TEST(NetClientStatus, TheHitByteAppliesTheStatusToOurSurvival) {
@@ -1992,6 +2202,26 @@ TEST(NetClientResync, TheAutomaticOneLeavesARecurringDifferenceAlone) {
     EXPECT_FALSE(ResyncKnown(c, 1, 3, 11, 21)) << "another region";
     c.resyncQuiet = false;
     EXPECT_FALSE(ResyncKnown(c, 1, 2, 11, 21)) << "a typed /resync fetches all that differs";
+}
+
+TEST(NetClientResync, DumpLinesListsDifferencesAndCapsAt20) {
+    using Table = std::map<std::pair<uint64_t, uint64_t>, uint64_t>;
+    const Table same{ {{1, 2}, 0xaa}, {{1, 3}, 0xbb} };
+    EXPECT_TRUE(DesyncDumpLines(same, same).empty());
+    const Table mine{ {{1, 2}, 0xaa}, {{1, 3}, 0x11}, {{2, 1}, 0x22} };
+    const Table host{ {{1, 2}, 0xaa}, {{1, 3}, 0x33}, {{3, 1}, 0x44} };
+    const std::vector<std::string> lines = DesyncDumpLines(mine, host);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "resync desync: 3 regions differ");
+    EXPECT_EQ(lines[1], "resync desync body 1 region 3 mine 0000000000000011 host 0000000000000033");
+    EXPECT_EQ(lines[2], "resync desync body 2 region 1 mine 0000000000000022 host 0000000000000000 missing on host");
+    EXPECT_EQ(lines[3], "resync desync body 3 region 1 mine 0000000000000000 host 0000000000000044 missing locally");
+    Table manyMine, manyHost;
+    for (uint64_t k = 1; k <= 25; ++k) { manyMine[{7, k}] = k; manyHost[{7, k}] = k + 100; }
+    const std::vector<std::string> capped = DesyncDumpLines(manyMine, manyHost);
+    EXPECT_EQ(capped.size(), 21u);
+    EXPECT_EQ(capped[0], "resync desync: 25 regions differ");
+    EXPECT_EQ(capped[20], "resync desync body 7 region 20 mine 0000000000000014 host 0000000000000078");
 }
 
 TEST(NetClientResync, OnlyAnInstalledRefetchIsRemembered) {
@@ -2547,6 +2777,35 @@ TEST(NetClientPickup, TheHostsSavedRulesReplaceOurs) { // (#5637)
     EXPECT_EQ(inv.pickup.keepUpTo, (std::unordered_map<std::string, int>{ { "stone", 200 }, { "dirt", 0 } }));
 }
 
+TEST(NetClientInvLayout, HostLayoutAppliesToTheGrid) { // (#6929)
+    MsgInvLayout m; m.cells.resize(61); m.cells[3] = { "stone", 200, "" };
+    NetMessage msg; NetWriter w; NetWrite(w, m); msg.data = w.bytes;
+    NetClient c; c.state = NetClient::State::Joined;
+    Inventory inv; c.inventory = &inv;
+    OnMessage(c, msg);
+    EXPECT_EQ(inv.grid()[3].id, "stone");
+    EXPECT_EQ(inv.grid()[3].centi, 200);
+    for (size_t i = 0; i < inv.grid().size(); ++i) if (i != 3) EXPECT_TRUE(inv.grid()[i].empty()) << "cell " << i;
+}
+
+TEST(NetClientInvLayout, LayoutBeforeAttachIsAppliedAfterPendingDeltas) { // (#6929)
+    MsgInvLayout m; m.cells.resize(61); m.cells[3] = { "stone", 300, "" };
+    NetMessage msg; NetWriter w; NetWrite(w, m); msg.data = w.bytes;
+    NetClient c; c.state = NetClient::State::Joined;
+    OnMessage(c, msg); // no inventory yet: kept, nothing applied
+    EXPECT_TRUE(c.hasPendingLayout);
+    Inventory inv; inv.grid()[0].id = "stone"; inv.grid()[0].centi = 300; inv.grid()[0].heat = 1.0f; inv.grid()[0].freshLeft = 1000;
+    c.inventory = &inv;
+    NetClient_Update(c);
+    EXPECT_EQ(inv.grid()[3].id, "stone");
+    EXPECT_EQ(inv.grid()[3].centi, 300);
+    EXPECT_FLOAT_EQ(inv.grid()[3].heat, 1.0f);
+    EXPECT_EQ(inv.grid()[3].freshLeft, 1000);
+    EXPECT_TRUE(inv.grid()[0].empty());
+    EXPECT_EQ(c.layoutSent, InvLayoutKey(inv));
+    EXPECT_FALSE(c.hasPendingLayout);
+}
+
 TEST(NetClientTreePlants, DoubleDeliveryIsIdempotent) {
     const NetRole savedRole = gNetRole; // the apply half runs only for a client (netclient.cpp:636)
     TreePlants_Reset(); gNetRole = NetRole::Client;
@@ -2766,5 +3025,14 @@ TEST(NetClient, LeyGridStoreKeyedByBodyAndClears) {
     EXPECT_EQ(LeyGridStoreGet(s, 9).permille, 500u); // body 9 unchanged
     LeyGridStoreClear(s);
     EXPECT_EQ(LeyGridStoreGet(s, 7).permille, 0u);
+}
+
+TEST(TestJoinBarrier, StartsWithoutPeerOnReadyOrDeadline) {
+    EXPECT_TRUE(TestJoin_ShouldStart(false, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 0.0, 150.0));
+    EXPECT_FALSE(TestJoin_ShouldStart(true, false, 149.9, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, true, 0.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 150.0, 150.0));
+    EXPECT_TRUE(TestJoin_ShouldStart(true, false, 200.0, 150.0));
 }
 #endif

@@ -615,7 +615,7 @@ struct ContainerGrid : SlotGrid {
             emptying = !s.empty();
             const int64_t placed = put(i, moving, moving.centi);
             emptying = false;
-            if (placed < moving.centi) { ++inventory.muted; if (moving.hasData()) inventory.addInstance(moving.id, moving.data, moving.heat); else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; }
+            if (placed < moving.centi) { ++inventory.muted; bool spill = false; if (moving.hasData()) spill = inventory.addInstance(moving.id, moving.data, moving.heat) < 0; else inventory.addAmount(moving.id, (moving.centi - placed) / 100.0, moving.heat); --inventory.muted; if (spill) Combat_Drop(LocalSession(), moving); } // full: the record spills as a pile at the feet, not lost
         }
     }
 };
@@ -2843,7 +2843,14 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
             cursorCredited = true;
             return;
         }
-        ++inventory.muted; inventory.addInstance(id, data, heat); --inventory.muted;
+        ++inventory.muted;
+        if (inventory.addInstance(id, data, heat) < 0) { // full: the record spills as a pile at the feet, not lost
+            InvSlot dropped; dropped.id = id; dropped.centi = 100; dropped.heat = heat; dropped.data = data;
+            --inventory.muted;
+            Combat_Drop(LocalSession(), dropped);
+            return;
+        }
+        --inventory.muted;
         return;
     }
     if (cursorStack.empty()) {
@@ -2868,7 +2875,7 @@ void GameUI_InitPickupFeed() {
     inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
     // (#1728) a machine finishing a recipe counts for this game's own quest book, whether or not anyone takes the item (the local
     // player's world: single player, and a host's own player; a server's teams are credited by Host_Start's hook on top of this)
-    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count); };
+    gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count, true); }; // (#2358) factory: Host_Start credits the claim's team, not the mirror
 }
 
 // (#604) Your teammates on the HUD: each one's name and health (offline ones greyed), on the left under the quests; only

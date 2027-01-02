@@ -10,7 +10,8 @@
 #        | colour <RRGGBB> | once_a_day | text <one line>
 # Effects: heal <health>, night_vision, water_breathing, cold_resist, mining_haste <speed factor>, cleanse_burden <burden>,
 # heat_resist <rating 1|2> (#3668: the suit heat rating it gives against the depth heat; the better of it and the suit's),
-# gas_filter (#3668: gas no longer drains oxygen faster; the air stays unbreathable).
+# gas_filter (#3668: gas no longer drains oxygen faster; the air stays unbreathable),
+# vacuum_seal (#3668: rated for vacuum; oxygen still runs down).
 
 set tank_measures   256   # an essence tank holds this many measures of one aspect
 set jar_measures    8     # measures of essence one full mana jar pours into a tank
@@ -48,3 +49,4 @@ potion heat_resist     | Quench draught    | brew frost 2, water 2 | makes 2 | e
 potion gas_filter      | Clearbreath draught | brew air 2, order 2 | makes 2 | effect gas_filter      | seconds 300 | colour b0f0b0 | text Gas no longer drains your oxygen faster; you still need oxygen. 5 minutes.
 potion mining_haste    | Delver's draught  | brew metal 2, earth 2 | makes 2 | effect mining_haste 1.5  | seconds 120 | colour a0a0b0 | text Dig and chop half as fast again for 2 minutes.
 potion cleansing       | Cleansing draught | brew life 2, order 2  | makes 1 | effect cleanse_burden 15 | seconds 0   | colour e8f0ff | once_a_day | text Lifts 15 burden; it works once a day.
+potion vacuum_seal | Seal draught | brew air 2, void 2 | makes 2 | effect vacuum_seal | seconds 300 | colour d0e8ff | text Vacuum-rated for 5 minutes; oxygen still runs down.

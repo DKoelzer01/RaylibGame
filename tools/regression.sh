@@ -2,11 +2,11 @@
 # Regression: the scripted --test-* gates and benchmarks, run one after another.
 #   tools/regression.sh [planet|eroded|space|multiplayer|all] [--only headless|local] [--list]
 #   (default set: all; erosion is the default terrain since #362: "eroded" keeps its own gates)
-# Every test is tagged (#1028): H = headless, runs on the Linux headless/EGL build (the deweyserver runner's nightly job,
+# Every test is tagged (#1028): H = headless, runs on the Linux headless/EGL build (the deweyserver runner's weekly regression job,
 # .github/workflows/selfhosted.yml): simulation, fluids, building, saves, inventory and crafting, multiplayer, terrain
 # logic. L = local, needs the Windows client on the PC: rendering and judged screenshots, camera and movement feel,
 # perf benches, verdicts that read frame times or time the machine (ms gates), menus. When unsure: L.
-#   --only headless   only the H tests (the runner's nightly)
+#   --only headless   only the H tests (the runner's weekly)
 #   --only local      only the L tests (the PC's midnight run)
 #   --list            print the tag and arguments of every test in the set, run nothing
 #   --shard I/N       only every Nth of the selected tests, starting with the Ith (1..N): the runner splits the headless

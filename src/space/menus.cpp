@@ -29,6 +29,7 @@
 #include "bugreport.h"
 #include "voicechat.h"
 #include "simclock.h"
+#include "lanaddress.h"
 #include "utils/logger.h"
 
 #include <raylib.h>
@@ -644,6 +645,7 @@ void Settings_Load() {
     FILE* f = fopen("settings.txt", "r");
     if (f) {
         settings.mpBlocked.clear(); // (#3134) rebuilt from the file below
+        settings.mpRecent.clear(); // rebuilt from the file below, no duplicates
         bool haveFoam = false; // (#6036) a file from before the water foam setting has no line for it
         bool haveLook = false;
         char key[64], val[64];
@@ -685,7 +687,7 @@ void Settings_Load() {
             }
             if (!strcmp(key, "mp_name")) { settings.mpName = val; continue; }
             if (!strcmp(key, "mp_address")) { settings.mpAddress = val; continue; }
-            if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5) settings.mpRecent.push_back(val); continue; }
+            if (!strcmp(key, "mp_recent")) { if (settings.mpRecent.size() < 5 && std::find(settings.mpRecent.begin(), settings.mpRecent.end(), val) == settings.mpRecent.end()) settings.mpRecent.push_back(val); continue; }
             if (!strcmp(key, "mp_suit")) { settings.mpSuit = (uint32_t)strtoul(val, nullptr, 16) & 0xFFFFFFu; continue; }
             if (!strcmp(key, "mp_port")) { settings.mpPort = std::clamp((int)v, 1024, 65535); continue; }
             if (!strcmp(key, "mp_maxplayers")) { settings.mpMaxPlayers = std::clamp((int)v, 1, 64); continue; }
@@ -1148,20 +1150,36 @@ namespace {
             TextField(row(i++), "Password (optional)", mpPassword, 3, 32, kPassChars, true);
         }
         SuitPicker(row(i++), settings.mpSuit);
+        std::string hostAddrLine; // host only, drawn on the message row below, never consuming a row
+        if (!join) { // the address friends on this network use; cached, the port follows portText edits
+            static const std::string lan = LanAddress_Best();
+            const std::string portSuffix = portText.empty() ? "" : ":" + portText;
+            hostAddrLine = lan.empty()
+                ? "No network address found - friends join at 127.0.0.1" + portSuffix + " (this computer only)"
+                : "Friends on your network join at: " + lan + portSuffix;
+        }
         if (join && !settings.mpRecent.empty()) { // recent addresses: click to fill it in
             const Rectangle rr = row(i++);
             const int fs = (int)(rr.height * 0.4f);
             DrawText("Recent", (int)rr.x, (int)(rr.y + (rr.height - fs) * 0.5f), fs, Fade(kText, 0.8f));
-            float x = rr.x + rr.width * 0.34f;
-            for (size_t k = 0; k < settings.mpRecent.size() && k < 3; ++k) {
+            const size_t shown = std::min(settings.mpRecent.size(), size_t{5});
+            const int lines = (int)((shown + 1) / 2); // 2 per line, up to 3 lines
+            const float gap = 8 * s;
+            const float bw = (rr.width * 0.66f - gap) * 0.5f;
+            for (size_t k = 0; k < shown; ++k) {
                 const std::string& a = settings.mpRecent[k];
-                const float bw = std::min(rr.width * 0.66f / 3.0f - 8 * s, (float)MeasureText(a.c_str(), fs) + 24 * s);
-                if (Button({ x, rr.y + rr.height * 0.1f, bw, rr.height * 0.8f }, a.c_str())) settings.mpAddress = a;
-                x += bw + 8 * s;
+                const float x = rr.x + rr.width * 0.34f + (float)(k % 2) * (bw + gap);
+                const float y = rr.y + (float)(k / 2) * (rr.height + 14 * s);
+                const std::string label = MpRecent_Label(a, bw, fs, [](const char* t, int sz) { return MeasureText(t, sz); });
+                if (Button({ x, y + rr.height * 0.1f, bw, rr.height * 0.8f }, label.c_str())) settings.mpAddress = a; // full address, not the shortened label
             }
+            i += lines - 1; // Message and the Join/Back rows move below the grid
         }
         const Rectangle go = row(i + 1);
-        Message(row(i).y + 8 * s);
+        if (!join && mpMessage.empty() && !hostAddrLine.empty()) {
+            const int fs = (int)(24 * s);
+            DrawText(hostAddrLine.c_str(), (GetScreenWidth() - MeasureText(hostAddrLine.c_str(), fs)) / 2, (int)(row(i).y + 8 * s), fs, Fade(kText, 0.8f));
+        } else Message(row(i).y + 8 * s);
         const bool nameOk = !settings.mpName.empty();
         const Rectangle bGo = { go.x, go.y, go.width * 0.49f, go.height }, bBack = { go.x + go.width * 0.51f, go.y, go.width * 0.49f, go.height };
         if (join) {
@@ -1200,11 +1218,20 @@ void Menu_HostAnswer(bool host, MenuResult& r) {
     hostAsk = {};
 }
 void Menu_MultiplayerFailed(bool host, const std::string& why) { mainPage = host ? Page::Host : Page::Join; mpMessage = why; mpMessageBad = true; }
+std::string MpRecent_Label(const std::string& address, float maxWidth, int fontSize, int (*measure)(const char*, int)) {
+    if (measure(address.c_str(), fontSize) <= maxWidth) return address;
+    std::string out = address;
+    while (!out.empty() && measure((out + "...").c_str(), fontSize) > maxWidth) out.pop_back();
+    return out + "...";
+}
+void MpRecent_Add(std::vector<std::string>& recent, const std::string& address) {
+    if (address.empty()) return;
+    recent.erase(std::remove(recent.begin(), recent.end(), address), recent.end());
+    recent.insert(recent.begin(), address);
+    if (recent.size() > 5) recent.resize(5);
+}
 void Menu_RememberServer(const std::string& address) {
-    auto& v = settings.mpRecent;
-    v.erase(std::remove(v.begin(), v.end(), address), v.end());
-    v.insert(v.begin(), address);
-    if (v.size() > 5) v.resize(5);
+    MpRecent_Add(settings.mpRecent, address);
     Settings_Save();
 }
 void Menu_TestMultiplayer(int page) { mainPage = page == 1 ? Page::Join : page == 2 ? Page::Host : Page::Multiplayer; if (page == 2) { RefreshSaves(); hostWorld = -1; portText = std::to_string(settings.mpPort); maxText = std::to_string(settings.mpMaxPlayers); } }
@@ -1918,4 +1945,60 @@ TEST(Menus, AJoinedGamesCacheIsNotAWorldToHost) { // (#1110: hosting the client'
 }
 TEST(Menus, TheFrameCapIsHeldAt30WhileTheSettingsPageIsOpen) { EXPECT_EQ(EffectiveFpsCap(5, true), 30); EXPECT_EQ(EffectiveFpsCap(5, false), 5); EXPECT_EQ(EffectiveFpsCap(0, true), 0); EXPECT_EQ(EffectiveFpsCap(144, true), 144); EXPECT_EQ(EffectiveFpsCap(29, true), 30); EXPECT_EQ(EffectiveFpsCap(30, true), 30); EXPECT_EQ(EffectiveFpsCap(-3, true), 0); }
 TEST(Menus, SettingsRowsShrinkSoTheTallestTabFitsAboveBack) { const float s = 1.0f, avail = 994.0f - 16.0f - 394.0f; /* 1080p: Back at 994, rows from 394 */ for (int rows : { 5, 8, 11, 14, 15 }) { const float h = SettingsRowHeight(avail, s, rows); EXPECT_LE((float)rows * h * 1.12f, avail) << rows; } EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 3), SettingsRowHeight(avail, s, 5)); EXPECT_FLOAT_EQ(SettingsRowHeight(avail, s, 5), 52.0f); }
+TEST(Menus, RecentServersList) {
+    std::vector<std::string> recent;
+    MpRecent_Add(recent, "a:1"); MpRecent_Add(recent, "b:2");
+    EXPECT_EQ(recent, (std::vector<std::string>{"b:2", "a:1"}));
+    MpRecent_Add(recent, "a:1");
+    EXPECT_EQ(recent, (std::vector<std::string>{"a:1", "b:2"}));
+    for (int i = 0; i < 6; ++i) MpRecent_Add(recent, "s" + std::to_string(i) + ":1");
+    EXPECT_EQ(recent.size(), size_t{5});
+    EXPECT_EQ(recent.front(), std::string("s5:1"));
+    EXPECT_EQ(std::find(recent.begin(), recent.end(), "a:1"), recent.end()); // oldest dropped
+    const std::vector<std::string> before = recent;
+    MpRecent_Add(recent, "");
+    EXPECT_EQ(recent, before);
+}
+TEST(Menus, RecentServersSettingsRoundTrip) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_recent_servers";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    settings = GameSettings{};
+    settings.mpRecent = {"b:2", "a:1"};
+    Settings_Save();
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"b:2", "a:1"}));
+    settings = saved; Settings_Save(); // leave a clean file
+    fs::current_path(old);
+    fs::remove_all(dir);
+}
+TEST(Menus, RecentServersLoadDedupesAndCaps) {
+    namespace fs = std::filesystem;
+    const GameSettings saved = settings;
+    const fs::path old = fs::current_path(), dir = fs::temp_directory_path() / "rg_settings_recent_dedupe";
+    fs::create_directories(dir);
+    fs::current_path(dir);
+    { // hand-written file: a duplicate, and more than 5 mp_recent lines
+        FILE* f = fopen("settings.txt", "w");
+        for (const char* a : { "a:1", "b:2", "a:1", "c:3", "d:4", "e:5", "f:6", "b:2" }) fprintf(f, "mp_recent %s\n", a);
+        fclose(f);
+    }
+    settings = GameSettings{};
+    Settings_Load();
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    Settings_Load(); // loaded twice: no re-accumulation
+    EXPECT_EQ(settings.mpRecent, (std::vector<std::string>{"a:1", "b:2", "c:3", "d:4", "e:5"}));
+    settings = saved; Settings_Save(); // leave a clean file
+    fs::current_path(old);
+    fs::remove_all(dir);
+}
+TEST(Menus, RecentLabelShortensWithDots) {
+    auto fake = [](const char* t, int) { return (int)strlen(t) * 10; }; // 10 px per byte
+    EXPECT_EQ(MpRecent_Label("a:1", 1000.0f, 20, fake), std::string("a:1"));
+    EXPECT_EQ(MpRecent_Label("192.168.100.200:27015", 120.0f, 20, fake), std::string("192.168.1..."));
+    EXPECT_EQ(MpRecent_Label("host.example.com:27015", 10.0f, 20, fake), std::string("..."));
+}
 #endif

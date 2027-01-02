@@ -1,6 +1,7 @@
 // v2 shell builder (#3244 E7): walls once per shared line, plinth, module shells, windows, doors with trim.
 // Deterministic: integer maths only, no rand().
 #include "structplan.h"
+#include "support.h" // Support_FindUnsupported (#3728)
 #include "voxel.h" // Int3
 
 #include <algorithm>
@@ -721,6 +722,17 @@ bool StructPlan_BuildV2(const SiteBrief& brief, unsigned seed, SpBuilt& out, std
     return ok;
 }
 
+std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built) {
+    if (built.parts.empty()) return {};
+    int groundY = 1 << 30;
+    std::vector<std::pair<Int3, CellShape>> fp;
+    for (const Part& part : built.parts) {
+        Plot::Footprint(part, fp);
+        for (const auto& c : fp) groundY = std::min(groundY, c.first.y);
+    }
+    return Support_FindUnsupported(built.parts, groundY);
+}
+
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include <gtest/gtest.h>
 
@@ -767,6 +779,65 @@ TEST(StructShell, Skeleton) {
         }
     }
 }
+TEST(StructShell, UnsupportedOverhangInBuilt) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    SpBuilt overhang;
+    overhang.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, oak }, Part{ PartType::Cube, { 0, 1, 0 }, 0, oak } };
+    for (int x = 1; x <= 11; ++x) overhang.parts.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, oak });
+    EXPECT_EQ(StructPlan_UnsupportedParts(overhang), (std::vector<int>{ 12 })); // x = 1..10 hold, the 11th falls
+    SpBuilt supported = overhang;
+    supported.parts.pop_back();
+    EXPECT_TRUE(StructPlan_UnsupportedParts(supported).empty());
+}
+
+TEST(StructShell, GalleryStylesUnsupportedCounts) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    int checked = 0;
+    for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
+        const StructKind* k = StructKind_Get(kindName);
+        ASSERT_TRUE(k != nullptr) << kindName;
+        for (const std::string& culture : k->cultures) {
+            if (StructStyle_Get(culture) == nullptr) continue;
+            SiteBrief brief;
+            brief.building = kindName; brief.culture = culture; brief.size = "tiny"; brief.storeys = k->storeysMin;
+            SpBuilt out; std::vector<SpIssue> issues;
+            if (!StructPlan_BuildV2(brief, 3u, out, issues)) continue;
+            const std::vector<int> bad = StructPlan_UnsupportedParts(out);
+            ++checked;
+            int groundY = 1 << 30;
+            for (const Part& p : out.parts) { std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(p, fp); for (const auto& c : fp) groundY = std::min(groundY, c.first.y); }
+            int atGround = 0, multiCell = 0;
+            std::map<int, int> byType;
+            std::map<std::string, int> byMaterial;
+            std::map<int, int> byRole;
+            std::map<int, int> masonryByType;
+            static const char* kMasonry[] = { "Stone brick", "Granite brick", "Basalt brick", "Sandstone brick", "Limestone brick", "Marble brick", "Brick" };
+            for (int i : bad) {
+                byType[(int)out.parts[i].type]++;
+                const std::string matName = GetBuildMaterial((int)out.parts[i].material).name;
+                byMaterial[matName]++;
+                if (i < (int)out.roles.size()) byRole[(int)out.roles[i]]++;
+                for (const char* m : kMasonry) if (matName == m) { masonryByType[(int)out.parts[i].type]++; break; }
+                std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(out.parts[i], fp);
+                if ((int)fp.size() > 1) ++multiCell;
+                for (const auto& c : fp) if (c.first.y == groundY) ++atGround;
+            }
+            printf("support %s %s unsupported %zu of %zu parts atGround %d multiCell %d types", kindName, culture.c_str(), bad.size(), out.parts.size(), atGround, multiCell);
+            for (const auto& kv : byType) printf(" %d:%d", kv.first, kv.second);
+            printf(" byMaterial");
+            for (const auto& kv : byMaterial) printf(" %s:%d", kv.first.c_str(), kv.second);
+            printf(" byRole");
+            for (const auto& kv : byRole) printf(" %d:%d", kv.first, kv.second);
+            printf(" masonryByType");
+            for (const auto& kv : masonryByType) printf(" %d:%d", kv.first, kv.second);
+            printf("\n");
+            EXPECT_EQ(atGround, 0) << kindName << " " << culture; // a grounded part always has support
+        }
+    }
+    EXPECT_GT(checked, 0); // the sweep built something
+}
+
 TEST(StructShell, BuildV2AllKinds) {
     for (const char* kindName : { "cottage", "hall", "hab", "depot", "temple", "workshop" }) {
         const StructKind* k = StructKind_Get(kindName); ASSERT_TRUE(k != nullptr) << kindName;

@@ -49,6 +49,8 @@ lighter | armour | - | 0 | 40 | 1 | 100 | 0.05-0.08 | 0.15-0.20 | -{v}% weight
 gas_filter | armour | - | 2 | 15 | 1 | 1 | 1-1 | 1-1 | gas no longer drains your oxygen faster; you still need oxygen
 # (#3668) the explore answer to cold hunger: each piece cuts the cold's extra hunger by its value, capped in Armour_Totals (never immunity). Rare+, so loot (not the bench). GUESS.
 cold_share | armour | - | 2 | 15 | 1 | 100 | 0.10-0.15 | 0.20-0.25 | feel {v}% less of the cold's extra hunger
+# (#3668)
+vacuum_seal | armour | - | 3 | 15 | 1 | 1 | 1-1 | 1-1 | vacuum-rated: no vacuum damage | 3
 dodge_cost | legs,feet | - | 0 | 30 | 0 | 100 | 0.05-0.08 | 0.20-0.25 | -{v}% dodge stamina
 temp_comfort | head,chest | - | 0 | 30 | 0 | 1 | 2-3 | 8-10 | +{v} C comfort range
 oxygen | head | - | 0 | 30 | 0 | 100 | 0.03-0.05 | 0.10-0.12 | -{v}% oxygen use

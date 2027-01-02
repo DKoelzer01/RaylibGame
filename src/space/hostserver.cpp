@@ -540,6 +540,7 @@ namespace {
         return s;
     }
     void SendInventoryDeltas(uint32_t conn, const Inventory& inv, const std::map<std::string, double>& before); // (below)
+    MsgInvLayout InvLayoutOf(const Inventory& inv); // (below, #6929)
     void FlushInstanceDeltas(); // (below, #1446)
     void SendFocusBooksOf(uint32_t conn, const Inventory& inv); // (below, #2595)
     ToolSpec RemoteToolOf(uint32_t session, const std::string& held); // (below, #1449)
@@ -581,6 +582,23 @@ namespace {
         DVec3 local;
         return b && p.bodyLocal(local) == b ? local.toFloat() : Vector3{ 1e30f, 0, 0 };
     }
+    // (#3134) One listener's relay gate, shared by RelayVoice and its byte-count test: joined, not the speaker,
+    // on the speaker's body, within kNetVoiceRangeM once the body's scale is applied.
+    struct VoiceListener { bool joined; uint32_t session; uint64_t body; Vector3 at; double scale; };
+    bool VoiceRelayEligible(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth, const VoiceListener& l) {
+        return l.joined && l.session != v.from && l.body == fromBody &&
+               Vector3Distance(l.at, mouth) * (float)l.scale <= kNetVoiceRangeM;
+    }
+#ifdef RAYLIBGAME_UNIT_TESTS
+    // (#3134) Bytes one frame costs the host for one speaker: the serialized frame times the eligible listeners.
+    size_t VoiceRelayFrameBytes(const MsgVoiceChat& v, uint64_t fromBody, const Vector3& mouth,
+                                const std::vector<VoiceListener>& listeners) {
+        NetWriter w; NetWrite(w, v);
+        size_t n = 0;
+        for (const VoiceListener& l : listeners) if (VoiceRelayEligible(v, fromBody, mouth, l)) ++n;
+        return n * w.bytes.size();
+    }
+#endif
     // (#3134) A voice frame to the other joined players on the speaker's body within kNetVoiceRangeM, unreliable.
     void RelayVoice(const MsgVoiceChat& v) {
         auto sit = remotes.find(v.from);
@@ -591,7 +609,8 @@ namespace {
             if (!p.joined || p.session == v.from) continue;
             auto rit = remotes.find(p.session);
             uint64_t body = 0; Vector3 at{}; double s = 1.0;
-            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) || body != from || Vector3Distance(at, mouth) * (float)s > kNetVoiceRangeM) continue;
+            if (rit == remotes.end() || !RemoteLocal(rit->second, body, at, s) ||
+                !VoiceRelayEligible(v, from, mouth, VoiceListener{ p.joined, p.session, body, at, s })) continue;
             Net_Send(conn, w.bytes.data(), (uint32_t)w.bytes.size(), false);
         }
     }
@@ -2121,6 +2140,21 @@ namespace {
         if (ups > 0) it->second.skillsSentAt = -1e9;
         TeamXp(session, event, n);
     }
+    // (#3361) A remote machine place pays engineering XP unless a removal of the same type armed a credit in the
+    // SkillState (saved with the record); a creative placement neither pays nor spends a credit.
+    void RemoteMachinePlace(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        if (Skills_MachinePlacePays(it->second.skills, partType)) RemoteXp(session, "machine_place");
+        else it->second.skillsDirty = true;
+    }
+    // (#3361) A remote machine removal notes the removal in the SkillState (arming the next place's anti-farm credit); creative earns none.
+    void RemoteNoteMachineRemoved(uint32_t session, int partType) {
+        auto it = remotes.find(session);
+        if (it == remotes.end() || it->second.creative) return;
+        Skills_NoteMachineRemoved(it->second.skills, partType);
+        it->second.skillsDirty = true;
+    }
     // (#920, the user's answer on #167) Teammates near the earner get a share of the XP (Skills_TeamShare: 10%, within
     // teamXpRange). n: the earner's event count after the anti-farming share.
     int teamXpGiven = 0; // tests: shares handed out
@@ -2750,6 +2784,7 @@ namespace {
             SendInventoryDeltas(conn, rm.inventory, before);
             for (const InvSlot& c : rm.inventory.grid()) // (#1446) and each item with its own record, one by one
                 if (!c.empty() && c.hasData()) SendMsg(conn, MsgInventoryDelta{ c.id, 1.0, c.data, {} });
+            SendMsg(conn, InvLayoutOf(rm.inventory)); // (#6929) and the whole layout, cell by cell
         }
         rm.record.uuid = s.uuid; rm.record.name = s.name;
         if (rm.record.firstSeen <= 0.0) rm.record.firstSeen = (double)time(nullptr);
@@ -2781,6 +2816,13 @@ namespace {
     constexpr int kMaxTeam = 8;
     constexpr double kInviteSeconds = 120.0;
     const Session* SessionOfUuid(const std::string& uuid) { for (const Session& s : sessions) if (s.uuid == uuid && s.online) return &s; return nullptr; }
+    // (#2358) a member's health when online: a joined session's remote, or a listen host's own player (no session,
+    // its health is the local survival). A dedicated (headless) host has no local player.
+    bool OnlineMemberHealth(const std::string& uuid, float& health) {
+        if (const Session* o = SessionOfUuid(uuid)) { auto it = remotes.find(o->id); health = it != remotes.end() ? it->second.survival.health : 0.0f; return true; }
+        if (!Headless() && uuid == PlayerId_Local()) { health = LocalSession().survival.health; return true; }
+        return false;
+    }
     const Session* OnlineNamed(const std::string& name) { for (const Session& s : sessions) if (s.online && SameName(s.name, name)) return &s; return nullptr; }
     std::string NameOfUuid(const std::string& uuid) {
         for (const Session& s : sessions) if (s.uuid == uuid) return s.name;
@@ -2809,7 +2851,7 @@ namespace {
             for (const std::string& u : t->members) {
                 MsgTeamState::Member x;
                 x.name = NameOfUuid(u); x.owner = u == owner; x.you = u == s.uuid;
-                if (const Session* o = SessionOfUuid(u)) { x.online = true; x.session = o->id; auto it = remotes.find(o->id); x.health = it != remotes.end() ? it->second.survival.health : 0.0f; }
+                if (OnlineMemberHealth(u, x.health)) { x.online = true; if (const Session* o = SessionOfUuid(u)) x.session = o->id; }
                 else x.lastSeen = SecondsSinceRecord(u); // (#828) their record is written when they leave
                 m.members.push_back(x);
             }
@@ -3332,6 +3374,51 @@ namespace {
             if (std::fabs(d) >= 0.005) SendMsg(conn, ItemDelta(inv, item, d));
         }
     }
+    MsgInvLayout InvLayoutOf(const Inventory& inv) { // (#6929) one cell per grid cell, in order
+        MsgInvLayout m;
+        for (const InvSlot& c : inv.grid()) m.cells.push_back({ c.id, c.centi, c.data });
+        return m;
+    }
+    bool ApplyInvLayout(Inventory& inv, const MsgInvLayout& m) { // (#6929) only a re-arrangement of what the host already holds
+        if (m.cells.size() != (size_t)kNetInvCells) return false;
+        for (const auto& c : m.cells) if (!c.data.empty() && c.centi != 100) return false; // a data cell holds exactly one unit (100 centi)
+        using Key = std::pair<std::string, std::string>;
+        std::map<Key, int64_t> want, have, largest;
+        for (const auto& c : m.cells) if (!c.id.empty() && c.centi > 0) want[{ c.id, c.data }] += c.centi;
+        for (const InvSlot& c : inv.grid()) if (!c.empty()) {
+            have[{ c.id, c.data }] += c.centi;
+            int64_t& big = largest[{ c.id, c.data }]; // largest non-empty old cell of this key, in centi
+            if (c.centi > big) big = c.centi;
+        }
+        for (const auto& c : m.cells) { // a plain cell may not exceed the stack limit, nor outgrow the largest cell already held
+            if (!c.id.empty() && c.data.empty() && c.centi > 0) {
+                const auto it = largest.find({ c.id, c.data });
+                const int64_t held = it == largest.end() ? 0 : it->second;
+                if (c.centi > std::max((int64_t)StackLimit(c.id) * 100, held)) return false;
+            }
+        }
+        if (want != have) return false; // nothing is created or destroyed: the totals must already match
+        struct Agg { int64_t centi = 0; double heatSum = 0.0; int64_t freshLeft = -1; }; // per (id,data), over the old grid in order
+        std::map<Key, Agg> agg;
+        for (const InvSlot& s : inv.grid()) if (!s.empty()) {
+            Agg& a = agg[{ s.id, s.data }];
+            if (a.centi == 0) a.freshLeft = s.freshLeft; // first old cell of the key seeds the freshness fold
+            else a.freshLeft = MixFresh(a.centi, a.freshLeft, s.centi, s.freshLeft);
+            a.centi += s.centi;
+            a.heatSum += (double)s.heat * (double)s.centi;
+        }
+        for (size_t i = 0; i < m.cells.size(); ++i) {
+            InvSlot& dst = inv.grid()[i];
+            dst.id = m.cells[i].id; dst.centi = m.cells[i].centi; dst.data = m.cells[i].data;
+            dst.heat = 0.0f; dst.freshLeft = -1; // (no old match keeps these defaults)
+            const auto it = agg.find({ dst.id, dst.data });
+            if (it != agg.end() && it->second.centi > 0) {
+                dst.heat = (float)(it->second.heatSum / (double)it->second.centi); // amount-weighted mean heat
+                dst.freshLeft = it->second.freshLeft;
+            }
+        }
+        return true;
+    }
     void RefuseEdit(uint32_t conn, uint32_t seq, NetEditRefusal why) {
         SendMsg(conn, MsgEditRefused{ seq, why });
         printf("host: edit %u refused: %s\n", seq, NetEditRefusalText(why));
@@ -3652,6 +3739,7 @@ namespace {
             if (bannerClaim && bannerTeam != TeamOfSession(session) && !IsOpSession(session)) { RefusePart(conn, q.seq, NetPartRefusal::Claim); return; }
             if (IsMachine(plot->parts[q.partIndex].type)) plot->refundTo = session; // (#854) its contents go to this player (the factory's next layout)
             if (!plot->remove((int)q.partIndex)) { RefusePart(conn, q.seq, NetPartRefusal::NoPart); return; }
+            if (IsMachine(removed.type)) RemoteNoteMachineRemoved(session, (int)removed.type);
             // The refund (a meteorite breaks into ore, rolled here: the authority rolls, #316).
             std::vector<std::pair<std::string, int>> give;
             if (removed.type == PartType::Meteorite) {
@@ -3732,7 +3820,9 @@ namespace {
             }
             before.emplace(item, rm.inventory.amount(item));
             if (!rm.creative) rm.inventory.remove(item, cost);
-            BuildTool_ApplyPart(*p, *plot, part);
+            { std::string placer; for (const Session& s : sessions) if (s.id == session) placer = s.uuid; // (#3361) empty if not found: never another player's
+              BuildTool_ApplyPart(*p, *plot, part, placer); }
+            if (IsMachine(part.type)) RemoteMachinePlace(session, (int)part.type);
             if (bannerClaim) {
                 Claims_SetBanner(bannerClaim, plot->id, plot->partAt(part.origin));
                 PlotSet::MarkFounded(*plot); // (#5422) as BuildTool_Place
@@ -4466,6 +4556,13 @@ namespace {
                 if (rit != remotes.end()) SetPickupRules(rit->second.inventory.pickup, q);
                 return;
             }
+            case NetMsg::InvLayout: { // (#6929) InvLayout: the client's re-arranged layout; only what the host already holds
+                MsgInvLayout q;
+                if (!it->second.joined || !NetRead(r, q)) return;
+                auto rit = remotes.find(it->second.session);
+                if (rit != remotes.end()) ApplyInvLayout(rit->second.inventory, q); // (a failed layout is dropped silently)
+                return;
+            }
             case NetMsg::ArmourOp: { // (#3345) a click on an armour slot: wear (op 1) or take off (op 2)
                 MsgArmourOp q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -4819,7 +4916,18 @@ bool Host_Start(uint16_t port, std::string& status) {
     gFactoryDeliver = [](uint32_t to, const std::string& item, double count, float heat, const std::string& data, int64_t fresh) { // (#1102: an amount)
         auto rit = remotes.find(to);
         if (rit == remotes.end() || count <= 0) return;
-        if (!data.empty()) { rit->second.inventory.addInstance(item, data, heat); return; } // (#1446) one item with its record: the journal tells its client
+        if (!data.empty()) { // (#1446) one item with its record: the journal tells its client
+            if (rit->second.inventory.addInstance(item, data, heat) < 0) { // a full inventory: drop it at their feet, not lose it
+                uint64_t bodyId = 0; Vector3 local{}; double scale = 1.0;
+                Planetoid* body = RemoteLocal(rit->second, bodyId, local, scale) ? Planetoid::findNet(bodyId) : nullptr;
+                if (body) {
+                    std::string who;
+                    for (const Session& s : sessions) if (s.id == to) who = s.name;
+                    Combat_DropFor(body->name, DVec3(local), InvSlot{ item, 100, heat, data }, who);
+                }
+            }
+            return;
+        }
         const std::map<std::string, double> before{ { item, rit->second.inventory.amount(item) } };
         rit->second.inventory.addAmount(item, count, heat, true, fresh); // (#3906) as old as it left the chest
         if (const uint32_t conn = ConnOf(to)) SendInventoryDeltas(conn, rit->second.inventory, before);
@@ -5551,6 +5659,79 @@ bool Host_SetCreative(const std::string& name, bool on) {
 #include "cavegas.h" // (#3668) a test pocket
 #include "rotationplot.h" // (#3839)
 #include <thread>
+// (#6929) A layout moving cells to new positions, with the same (id,data) totals, applies.
+TEST(HostServer, InvLayoutAcceptsPermutedCells) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    inv.grid()[1] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = {}; m.cells[1] = {};
+    m.cells[5] = { "stone", 300, "" };
+    m.cells[6] = { "sword", 100, "q=1" };
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].id, "");
+    EXPECT_EQ(inv.grid()[5].id, "stone");
+    EXPECT_EQ(inv.grid()[5].centi, 300);
+    EXPECT_EQ(inv.grid()[6].id, "sword");
+    EXPECT_EQ(inv.grid()[6].data, "q=1");
+}
+// (#6929) A layout claiming more than the host holds is rejected and changes nothing.
+TEST(HostServer, InvLayoutRejectsExcess) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 300 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 400;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 300);
+}
+// (#6929) A data cell must hold exactly one unit (100 centi).
+TEST(HostServer, InvLayoutRejectsDataCentis) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "sword", 100, 0.0f, "q=1" };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0].centi = 200;
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 100);
+}
+// (#6929) A plain cell may not outgrow the stack limit or the largest held cell, even when totals match.
+TEST(HostServer, InvLayoutRejectsOversizedPlainCell) {
+    UnitTest::EnsureItemDB();
+    std::string block;
+    for (const ItemDef& d : itemDB.items()) if (d.kind == ItemKind::Block && !IsWildcardItem(d.id)) { block = d.id; break; }
+    ASSERT_FALSE(block.empty());
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ block, 25600 };
+    inv.grid()[1] = InvSlot{ block, 25600 };
+    inv.grid()[2] = InvSlot{ block, 25600 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { block, 76800, "" }; // 768 units: over the 256-unit stack limit and over any held cell
+    m.cells[1] = {}; m.cells[2] = {};
+    EXPECT_FALSE(ApplyInvLayout(inv, m));
+    EXPECT_EQ(inv.grid()[0].centi, 25600);
+    EXPECT_EQ(inv.grid()[1].centi, 25600);
+    EXPECT_EQ(inv.grid()[2].centi, 25600);
+}
+// (#6929) Merging cells averages heat and freshness by amount.
+TEST(HostServer, InvLayoutAveragesHeatAndFreshnessByAmount) {
+    Inventory inv;
+    inv.grid()[0] = InvSlot{ "stone", 100, 1.0f, "", 1000 };
+    inv.grid()[1] = InvSlot{ "stone", 200, 0.0f, "", 0 };
+    MsgInvLayout m = InvLayoutOf(inv);
+    m.cells[0] = { "stone", 300, "" };
+    m.cells[1] = {};
+    EXPECT_TRUE(ApplyInvLayout(inv, m));
+    EXPECT_NEAR(inv.grid()[0].heat, 1.0f / 3.0f, 0.001f);
+    EXPECT_EQ(inv.grid()[0].freshLeft, 333);
+}
+TEST(HostServer, OnlineMemberHealthReportsTheListenHostsOwnPlayer) {
+    const float before = LocalSession().survival.health;
+    LocalSession().survival.health = 42.0f;
+    float health = 0.0f;
+    EXPECT_TRUE(OnlineMemberHealth(PlayerId_Local(), health)) << "a listen host's own player is online";
+    EXPECT_FLOAT_EQ(health, 42.0f) << "with the local survival's health";
+    EXPECT_FALSE(OnlineMemberHealth("no-such-player-uuid", health)) << "an unknown uuid is offline";
+    LocalSession().survival.health = before;
+}
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
     Plot p;
     p.parts.push_back(Part{ PartType::AnchorStone, { 2, 0, 3 }, 0, 0 });
@@ -6021,6 +6202,41 @@ TEST(HostMagic, GasProtectionReachesAJoinedPlayer) {
     CaveGas_Reset();
 }
 
+// (#3668) The server's survival step for a joined player in vacuum: the 60 s grace lapses without a rating, the affix on the
+// server's copy of the worn armour (or the draught) holds it, and taking the affix off restarts the grace.
+TEST(HostMagic, VacuumRatingReachesAJoinedPlayer) {
+    ASSERT_TRUE(remotes.empty());
+    ASSERT_TRUE(Armour_Load());
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear(); // no atmosphere on the shared scene, so the player is in vacuum
+    Remote& r = remotes[0xF3669u];
+    r.player.position = DVec3(0.0, 100.0, 0.0);
+    auto step61 = [&] {
+        r.survival.health = 100.0f; r.survival.oxygen = 100.0f; r.survival.vacuumTime = 0.0f;
+        for (int i = 0; i < 61; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+        return r.survival.health;
+    };
+    step61();
+    EXPECT_TRUE(r.survival.inVacuum);
+    EXPECT_LT(step61(), 99.0f); // the 60 s grace lapses
+    Armour_Dress(r.survival.worn, "leather");
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", "vacuum_seal:1000");
+    EXPECT_FLOAT_EQ(step61(), 100.0f) << "the affix on the server's copy of the worn armour";
+    EXPECT_LT(r.survival.oxygen, 100.0f); // a rating is not air
+    r.survival.worn.data[1] = ItemData::Set(r.survival.worn.data[1], "a", ""); // taking it off starts the grace
+    r.survival.health = 100.0f; r.survival.oxygen = 100.0f; // vacuumTime stays as it is (0)
+    for (int i = 0; i < 60; ++i) RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_FLOAT_EQ(r.survival.health, 100.0f);
+    RemoteSurvivalStep(world, r, PlayerInput::None(), 1.0f);
+    EXPECT_LT(r.survival.health, 99.0f);
+    r.potions.left[(int)PotionEffect::VacuumSeal] = 100.0f; // the draught on the server
+    EXPECT_FLOAT_EQ(step61(), 100.0f);
+    EXPECT_LT(r.survival.oxygen, 100.0f);
+    r.potions.left.clear();
+    remotes.erase(0xF3669u);
+    world.objects.clear();
+}
+
 // (#3906) A joined player's food ages on the server; the rot and the freshness reach the client's copy by the deltas.
 TEST(HostServer, AJoinedPlayersFoodSpoilsAndItsClientFollows) {
     Remote r;
@@ -6189,6 +6405,32 @@ TEST(HostDefence, RemoteParryPaysXp) {
     EXPECT_NEAR(r.skills.xp["shields"], 10.8, 1e-9); // "xp shields parry 6" x tier-2 scale 1.8 x worldXpRate 1.0
     EXPECT_TRUE(r.skillsDirty);
     EXPECT_TRUE(r.survival.blocking); // the old hook overwrote it from lastHeld
+    remotes.erase(id);
+}
+
+TEST(HostServer, MachinePlacePaysOnceAcrossSaveRoundTrip) { // (#3361) joined place pays once; a removal blocks the next place, even across a record write/read
+    ASSERT_TRUE(Skills_Load("resources/data/skills.txt"));
+    const uint32_t id = 81;
+    Remote& r = remotes[id];
+    auto xp = [&] { auto it = r.skills.xp.find("engineering"); return it == r.skills.xp.end() ? 0.0 : it->second; };
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp(), 5.0 * worldXpRate, 1e-9) << "first place of type 7 pays 5 XP";
+    RemoteNoteMachineRemoved(id, 7);
+    { SkillState loaded; std::istringstream in(Skills_SaveText(r.skills)); std::string line; while (std::getline(in, line)) EXPECT_TRUE(Skills_LoadLine(loaded, line.c_str())); r.skills = loaded; } // a player-record write and read
+    double before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "re-placing a removed type 7 pays 0, credit kept across the save";
+    before = xp();
+    RemoteMachinePlace(id, 7);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the one credit is spent, so the next place pays again";
+    r.creative = true;
+    RemoteNoteMachineRemoved(id, 9);
+    before = xp();
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 0.0, 1e-9) << "creative pays nothing";
+    r.creative = false;
+    RemoteMachinePlace(id, 9);
+    EXPECT_NEAR(xp() - before, 5.0 * worldXpRate, 1e-9) << "the creative removal spent no credit";
     remotes.erase(id);
 }
 
@@ -6890,4 +7132,30 @@ TEST(HostContraption, AJoinedPlayerHearsWhyADriveWillNotLift) {
     EXPECT_EQ(heard, (std::vector<std::string>{ "Nothing to move" })) << "once, not once a retry";
 }
 #endif
+
+// (#3134) Relay byte count: 20 ms frames, 50/s, nominal 60-byte Opus frame (24 kbit/s).
+TEST(HostServer, VoiceRelayBytesForFourAndEightPlayersAndNothingBeyondFiftyMetres) {
+    const MsgVoiceChat frame{ 1, 1, kNetVoiceContinue, std::vector<uint8_t>(60, 7) };
+    NetWriter w; NetWrite(w, frame);
+    const size_t frameBytes = w.bytes.size(); // id + from + seq + talk + varu length + opus
+    EXPECT_EQ(frameBytes, 71u);
+    const auto perListenerPerSecond = [&](int players) {
+        std::vector<VoiceListener> all;
+        for (int i = 0; i < players; ++i) all.push_back(VoiceListener{ true, (uint32_t)(i + 1), 42, Vector3{ (float)(i * 7), 0, 0 }, 1.0 }); // 7 m apart: all 8 within 50 m
+        const size_t oneSpeaker = VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, all);
+        EXPECT_EQ(oneSpeaker, (size_t)(players - 1) * frameBytes) << "every other player in range gets the frame";
+        return (size_t)(players - 1) * frameBytes * 50; // 50 frames/s
+    };
+    const size_t four = perListenerPerSecond(4), eight = perListenerPerSecond(8);
+    printf("voice relay: 4 players = %zu bytes/listener/s, 8 players = %zu bytes/listener/s\n", four, eight);
+    EXPECT_EQ(four, 3u * 71u * 50u);
+    EXPECT_EQ(eight, 7u * 71u * 50u);
+    const auto only = [&](const VoiceListener& l) { return VoiceRelayFrameBytes(frame, 42, Vector3{ 0, 0, 0 }, { l }); };
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 51, 0, 0 }, 1.0 }), 0u) << "51 m: nothing";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 50, 0, 0 }, 1.0 }), frameBytes) << "50 m exactly: in range";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 42, Vector3{ 30, 0, 0 }, 2.0 }), 0u) << "scale doubles the distance";
+    EXPECT_EQ(only(VoiceListener{ true, 2, 43, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "another body";
+    EXPECT_EQ(only(VoiceListener{ false, 2, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "not joined";
+    EXPECT_EQ(only(VoiceListener{ true, 1, 42, Vector3{ 10, 0, 0 }, 1.0 }), 0u) << "the speaker";
+}
 #endif

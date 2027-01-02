@@ -120,6 +120,7 @@ size_t Chunk::sweepWaterCaches(double now, size_t cursor, size_t count) {
 Chunk::~Chunk() {
     setWaterCache(nullptr);
     wanted->store(0);
+    dropStaged();
     releaseMesh();
     if (transFading.vaoId > 0) UnloadMesh(transFading);
 }
@@ -164,22 +165,26 @@ static T* CopyToRaylib(const std::vector<T>& v) {
 
 // The water surface from a build (full or water-only): every fluid surface in this node (may exist without any
 // terrain surface: open sea). A vertex's second texcoord is its fluid kind (#360).
-void Chunk::uploadWater(const ChunkMeshData& data) {
-    if (waterMesh.vaoId > 0) UnloadMesh(waterMesh);
-    waterMesh = Mesh{};
-    waterSeq = data.waterSeq;
-    waterHandVerts = data.waterPositions.empty() ? 0 : data.waterHandVerts;
+void Chunk::uploadWaterInto(Mesh& target, const ChunkMeshData& data, int& handVerts) {
+    if (target.vaoId > 0) UnloadMesh(target);
+    target = Mesh{};
+    handVerts = data.waterPositions.empty() ? 0 : data.waterHandVerts;
     if (data.waterPositions.empty()) return;
-    waterMesh.vertexCount = (int)(data.waterPositions.size() / 3);
-    waterMesh.triangleCount = (int)(data.waterIndices.size() / 3);
-    waterMesh.vertices = CopyToRaylib(data.waterPositions);
-    waterMesh.normals = CopyToRaylib(data.waterNormals);
-    if (!data.waterDepth.empty()) waterMesh.texcoords = CopyToRaylib(data.waterDepth);
-    if (!data.waterFlow.empty()) waterMesh.colors = CopyToRaylib(data.waterFlow); // the current (#361)
-    waterMesh.indices = CopyToRaylib(data.waterIndices);
+    target.vertexCount = (int)(data.waterPositions.size() / 3);
+    target.triangleCount = (int)(data.waterIndices.size() / 3);
+    target.vertices = CopyToRaylib(data.waterPositions);
+    target.normals = CopyToRaylib(data.waterNormals);
+    if (!data.waterDepth.empty()) target.texcoords = CopyToRaylib(data.waterDepth);
+    if (!data.waterFlow.empty()) target.colors = CopyToRaylib(data.waterFlow); // the current (#361)
+    target.indices = CopyToRaylib(data.waterIndices);
     GpuMemTag gmWater_("water"); // VRAM accounting (#302)
-    UploadMesh(&waterMesh, false);
-    if (waterMesh.vaoId > 0) DropCpuVertexData(waterMesh);
+    UploadMesh(&target, false);
+    if (target.vaoId > 0) DropCpuVertexData(target);
+}
+
+void Chunk::uploadWater(const ChunkMeshData& data) {
+    uploadWaterInto(waterMesh, data, waterHandVerts);
+    waterSeq = data.waterSeq;
 }
 
 constexpr unsigned char kPatManaField = 25; // parts.fs pattern id for a mana-field shell (#2581)
@@ -205,29 +210,129 @@ static void FillTranslucentColours(std::vector<unsigned char>& colors, const flo
 
 // (#2581) The translucent ground's shell. Its vertex colour carries the parts shader's pattern id for a mana field in
 // alpha (parts.fs kPatManaField) and the field's tint (FillTranslucentColours).
-void Chunk::uploadTranslucent(const ChunkMeshData& data) {
+void Chunk::uploadTranslucentInto(Mesh& target, const ChunkMeshData& data) {
+    if (target.vaoId > 0) UnloadMesh(target);
+    target = Mesh{};
     if (data.transIndices.empty()) return;
-    transMesh.vertexCount = (int)(data.transPositions.size() / 3);
-    transMesh.triangleCount = (int)(data.transIndices.size() / 3);
-    transMesh.vertices = CopyToRaylib(data.transPositions);
-    transMesh.normals = CopyToRaylib(data.transNormals);
+    target.vertexCount = (int)(data.transPositions.size() / 3);
+    target.triangleCount = (int)(data.transIndices.size() / 3);
+    target.vertices = CopyToRaylib(data.transPositions);
+    target.normals = CopyToRaylib(data.transNormals);
     std::vector<unsigned char> colors;
-    FillTranslucentColours(colors, data.transPositions.data(), transMesh.vertexCount, data.planetoidId, data.key);
-    transMesh.colors = CopyToRaylib(colors);
+    FillTranslucentColours(colors, data.transPositions.data(), target.vertexCount, data.planetoidId, data.key);
+    target.colors = CopyToRaylib(colors);
     // (#2775) texcoord y = 1 on the ground (parts.vs: fragSun 0): parts.fs mode 2 fades the shell out towards the ground, so
     // its rim (where the mirrored density bends its normals into grazing, fresnel-bright fins) ends softly.
-    if (data.transGround.size() == (size_t)transMesh.vertexCount) {
-        std::vector<float> uv((size_t)transMesh.vertexCount * 2, 0.0f);
-        for (int v = 0; v < transMesh.vertexCount; ++v) uv[(size_t)v * 2 + 1] = data.transGround[v];
-        transMesh.texcoords = CopyToRaylib(uv);
+    if (data.transGround.size() == (size_t)target.vertexCount) {
+        std::vector<float> uv((size_t)target.vertexCount * 2, 0.0f);
+        for (int v = 0; v < target.vertexCount; ++v) uv[(size_t)v * 2 + 1] = data.transGround[v];
+        target.texcoords = CopyToRaylib(uv);
     }
-    transMesh.indices = CopyToRaylib(data.transIndices);
+    target.indices = CopyToRaylib(data.transIndices);
     GpuMemTag gmTrans_("translucent ground"); // VRAM accounting (#302)
-    UploadMesh(&transMesh, false);
-    if (transMesh.vaoId > 0) DropCpuVertexData(transMesh);
+    UploadMesh(&target, false);
+    if (target.vaoId > 0) DropCpuVertexData(target);
+}
+
+void Chunk::uploadTranslucent(const ChunkMeshData& data) {
+    uploadTranslucentInto(transMesh, data);
+}
+
+void Chunk::dropStaged() {
+    TerrainArena_Free(stagedArena);
+    stagedArena = ArenaAlloc{};
+    if (stagedMesh.vaoId > 0) UnloadMesh(stagedMesh);
+    if (stagedWater.vaoId > 0) UnloadMesh(stagedWater);
+    if (stagedTrans.vaoId > 0) UnloadMesh(stagedTrans);
+    stagedMesh = Mesh{}; stagedWater = Mesh{}; stagedTrans = Mesh{};
+    Foliage_Release(stagedGrass); // Foliage_Release resets stagedGrass itself
+    hasStaged = false;
+    stagedHasTrans = false;
+    stagedHasSurface = false;
+    stagedWaterCache.reset();
+}
+
+bool Chunk::stageMesh(const ChunkMeshData& data) {
+    dropStaged();
+    stagedHasSurface = !data.positions.empty();
+    if (stagedHasSurface) {
+        if (TerrainArena_Available()) {
+            stagedArena = TerrainArena_Upload(data);
+            if (!stagedArena.valid()) return false; // arena full: nothing staged yet
+        } else {
+            stagedMesh.vertexCount = (int)(data.positions.size() / 3);
+            stagedMesh.triangleCount = (int)(data.indices.size() / 3);
+            stagedMesh.vertices = CopyToRaylib(data.positions);
+            stagedMesh.normals = CopyToRaylib(data.normals);
+            stagedMesh.colors = CopyToRaylib(data.colors);
+            if (!data.texcoords.empty()) stagedMesh.texcoords = CopyToRaylib(data.texcoords);
+            if (!data.texcoords2.empty()) stagedMesh.texcoords2 = CopyToRaylib(data.texcoords2);
+            if (!data.tangents.empty()) stagedMesh.tangents = CopyToRaylib(data.tangents);
+            stagedMesh.indices = CopyToRaylib(data.indices);
+            GpuMemTag gm147_("terrain chunks"); // VRAM accounting (#302)
+            UploadMesh(&stagedMesh, false);
+            if (stagedMesh.vaoId > 0) DropCpuVertexData(stagedMesh);
+        }
+    }
+    stagedWaterSeq = data.waterSeq;
+    stagedWaterHandVerts = data.waterHandVerts;
+    stagedEditRev = data.editRev;
+    stagedVersion = data.version;
+    stagedWaterCache = data.waterCache;
+    uploadWaterInto(stagedWater, data, stagedWaterHandVerts); // always, even if older: commit re-tests
+    stagedHasTrans = !data.transIndices.empty();
+    if (stagedHasTrans) uploadTranslucentInto(stagedTrans, data);
+    Foliage_Upload(stagedGrass, data.grass);
+    hasStaged = true;
+    return true;
+}
+
+void Chunk::commitStaged() {
+    if (!hasStaged) return;
+    const bool keepWater = stagedWaterSeq < waterSeq;
+    // (#2775) A field gone from this node (expired): its shell dissolves instead of vanishing in one frame.
+    if (transMesh.vaoId > 0 && !stagedHasTrans) {
+        if (transFading.vaoId > 0) UnloadMesh(transFading);
+        transFading = transMesh;
+        transFadeT0 = SimTime(); // (#2840) game time: a headless run steps faster than the wall clock
+        transMesh = Mesh{};
+    }
+    // (#4869) The arena slot (or own mesh) changes below, on several return paths: the body's flat record follows.
+    struct SyncRec {
+        Chunk& c;
+        ~SyncRec() {
+            Planetoid* p = static_cast<Planetoid*>(c.parent);
+            const size_t i = (size_t)c.drawIndex;
+            if (p && i < p->drawRecs.size() && i < p->drawList.size() && p->drawList[i] == &c) p->drawRecs[i] = c.drawRec();
+        }
+    } syncRec{ *this };
+    releaseMesh(keepWater);
+    setWaterCache(stagedWaterCache);
+    if (keepWater) { waterDirty = true; waterMag = 255; waterDirtySince = GetTime(); }
+    else {
+        waterMesh = stagedWater; stagedWater = Mesh{}; // raylib Mesh move is a copy: clear the staged copy
+        waterSeq = stagedWaterSeq;
+        waterHandVerts = stagedWaterHandVerts;
+    }
+    grass = stagedGrass; stagedGrass = FoliageGpu{}; // same for FoliageGpu: clear the staged copy
+    transMesh = stagedTrans; stagedTrans = Mesh{};
+    if (stagedHasSurface) {
+        const bool hadArena = stagedArena.valid();
+        arena = stagedArena; stagedArena = ArenaAlloc{};
+        if (!hadArena) { mesh = stagedMesh; stagedMesh = Mesh{}; }
+    }
+    ready = true;
+    drawnVersion = stagedVersion;
+    hasStaged = false;
+    stagedHasTrans = false;
+    stagedHasSurface = false;
+    stagedWaterCache.reset();
 }
 
 void Chunk::setMesh(const ChunkMeshData& data) {
+    if (stageMesh(data)) { commitStaged(); return; }
+    dropStaged();
+    // Fallback (stageMesh failed, e.g. arena full): the original body, verbatim.
     ready = true;
     // Water a water-only rebuild meshed from a newer snapshot stays (this build saw older water); it is redrawn
     // against the new terrain soon (waterDirty).

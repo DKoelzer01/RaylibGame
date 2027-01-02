@@ -50,6 +50,7 @@ struct SkillState {
     // Anti-farming (not saved): ground this player filled (a cell key) and when, so filling a hole and digging it out again
     // pays little (digging on into the same spot, a hole going down, pays in full).
     std::unordered_map<uint64_t, double> filledCells;
+    std::map<int, int> machineRemovals; // (#3361) PartType cast to int -> unused removal credits for that type
 };
 
 // The tables (resources/data/skills.txt), loaded once. Tests may load their own text.
@@ -94,6 +95,9 @@ std::string Skills_RangedSkill(const std::string& itemId);
 // 0.1 of its XP in a cell this player filled within the last 10 minutes, else all of it.
 void Skills_NoteFill(SkillState& s, uint64_t cell, double now);
 double Skills_DigShare(const SkillState& s, uint64_t cell, double now);
+// (#3361) A removal earns a credit for that part type; the next place of the same type spends it and pays no XP.
+void Skills_NoteMachineRemoved(SkillState& s, int partType);
+bool Skills_MachinePlacePays(SkillState& s, int partType);
 // Death (Q2): loses `share` of the progress toward the next level in every skill, never a level.
 void Skills_OnDeath(SkillState& s, double share = 0.25);
 
@@ -106,6 +110,8 @@ int Skills_ForgePercent(const SkillState& s, const std::string& stat);
 int Skills_CombatLevel(const SkillState& s); // the sum of the levels of every "combat" skill (an unstarted one counts 1)
 int Skills_PointsSpent(const SkillState& s, const std::string& skill);
 int Skills_PointsFree(const SkillState& s, const std::string& skill); // its level, less what its tree has spent
+bool Skills_TreePending(const std::string& skill); // true only for the known skills whose perk tree has not arrived yet (arcane, engineering); the single list the level-up text and the tree-coverage test share
+std::string Skills_LevelUpText(const std::string& skill, int level); // "Name level: a point to spend (Skills)", or just "Name level" when Skills_TreePending
 
 // Perks. CanBuy explains why not ("" when it can).
 std::string Skills_CanBuy(const SkillState& s, const std::string& perk);

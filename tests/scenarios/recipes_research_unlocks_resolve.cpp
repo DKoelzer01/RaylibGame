@@ -1,5 +1,5 @@
 // recipes/research-unlocks-resolve (#3790): every "recipe:<id>" unlock in resources/data/research.txt must be an
-// output of a recipe - a hand-craft row of recipes.txt or a machine row of machine_recipes.txt - or the unlock is
+// output of a recipe - a hand-craft row of recipes.txt, a machine row of machine_recipes.txt, or a cauldron row of alchemy.txt - or the unlock is
 // silently inert. #3790 added the rows for rifle, shield_module, diving_suit and survey_scanner; this guards the
 // class. kKnownGaps are the ids that dangled on 2026-12-14 (#3797: gunpowder, blasting_charge; the rest unfiled);
 // when one starts resolving, the check fails so the list stays honest. Data files are CRLF: lines may end in '\r'.
@@ -46,6 +46,11 @@ std::set<std::string> Outputs() {
         f = f.substr(s);
         const std::size_t e = f.find_first_of(" \t");
         out.insert(f.substr(0, e));
+    }
+    for (const std::string& l : Lines("resources/data/alchemy.txt")) {
+        if (l.rfind("potion ", 0) != 0) continue;
+        const std::size_t e = l.find_first_of(" \t|", 7);
+        if (e != std::string::npos) out.insert("potion_" + l.substr(7, e - 7));
     }
     return out;
 }

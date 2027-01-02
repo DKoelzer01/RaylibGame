@@ -29,6 +29,7 @@ bool Audio_Active();
 void Audio_DebugForceQueries(bool on); // test hook: Audio_Active with no device (a scenario timing those queries)
 void Audio_DebugFailDevice(bool on);   // test hook: Audio_Init takes its "no device opened" path (any platform)
 int Audio_DebugInactiveCount();        // how often Audio_Active has said no
+int Audio_TestPlayCount();             // (#4024) Audio_PlayOn requests since process start, for tests
 void Audio_Update();     // once a frame: emitters, ducking, finished voices, gains, panning (v2; nothing in the old engine)
 class Scene;
 // (#1293) Once a frame, before Audio_Update: the world for occlusion (a snapshot of the ground and parts around the
@@ -49,7 +50,7 @@ void Audio_SetMuffle(float cutoffHz);   // > 0: everything low-passed (vacuum th
 
 // Sounds by name (v2): the Sfx names, the procedural loops ("hum", "wind", "water"), or any file in resources/audio
 // (a long .ogg/.mp3/.flac over 1 MB, or one named music_* / bed_*, is streamed: centred, no low-pass, one at a time).
-// -1 when there is no such sound or audio is off. Sfx s is sound id (int)s.
+// -1 when there is no such sound: no file in resources/audio and no procedural synth, or audio is off outside caption-only mode. Sfx s is sound id (int)s.
 int Audio_Sound(const char* name);
 // (#1245) A sound's length at pitch 1 (s), and whether it comes from a file in resources/audio (a recording or a real
 // piece of music) rather than the procedural fallback. 0 / false for no such sound.

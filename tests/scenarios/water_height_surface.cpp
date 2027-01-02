@@ -91,7 +91,8 @@ void Build(ScenarioDef& s, bool surface) {
     s.args = { "--day" };
     s.timeout = 180.0;
     s.needsRender = true; // the grid has to be drawn for the draw counts (and for a capture)
-    if (surface) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" } };
+    if (surface) s.env = { { "RAYLIBGAME_WATER_HF", "1" }, { "RAYLIBGAME_WATER_HF_DRAW", "1" }, { "RAYLIBGAME_WATER_HF_CHECK", "1" }, { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: pinned to the old start; the scored start (#1883) moves the ground the basin and groove are carved on
+    else s.env = { { "RAYLIBGAME_SPAWN_SCORE", "0" } }; // #5749: same pin for the marched variant
     // (#3537) the surface variant needs compute (the tile buffer): the GPU filter skips it elsewhere.
     if (surface) s.needsGpuFluid = true;
     s.step("carve a basin and a groove sloping into it", 30.0, [](ScenarioCtx& c) {

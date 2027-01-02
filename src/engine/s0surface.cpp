@@ -582,13 +582,26 @@ Mesh Build(const s0snap::Snapshot& s, const std::vector<int64_t>& groundUm, cons
                 at += out.ground[o];
                 ++n;
             }
-            if (lip || !open) return v;
+            // (#6471) A dry shaft-floor column drawn a hair over the pool (its ground within 2 cm over the water) would
+            // drop the square's triangles, whose corner ground caps at its own ground: lift the corner 2 mm over it.
+            // Per corner point, so columns sharing it lift identically. Sunk corners sit kSinkM below ground, outside
+            // the window; a wall slope stays undrawn.
+            const auto lift = [&] {
+                const float base = v.z;
+                for (int m = 0; m < 4; ++m) {
+                    if (!in[m] || Wet(s.col[col[m]])) continue;
+                    const float g = out.ground[col[m]];
+                    if (g > base && g <= base + 0.02f) v.z = std::max(v.z, g + 0.002f);
+                }
+            };
+            if (lip || !open) { lift(); return v; }
             const float up = std::clamp(2.0f * fill / n - 1.0f, 0.0f, 1.0f);
             if (!(up < 1)) return v;
             const float under = at / n - kSinkM;
             v.z = std::min(v.z, under + up * (v.z - under));
             v.depth *= up;
             flag = 1;
+            lift();
             return v;
         };
         const size_t q = (size_t)j * nx + i;
@@ -1965,8 +1978,11 @@ void Pass::draw(const RenderContext& c, ChunkBatch& batch, float d2) {
             rlSetCullFace(RL_CULL_FACE_BACK);
             rlDisableBackfaceCulling(); // as the water pass has it
         };
+        if (byDepth) glad_glStencilFunc(GL_ALWAYS, 0, 0xFF); // first section of this tile: over earlier tiles' claims
         walls(true);
+        if (byDepth && sides) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // within the tile, first claim wins
         batch.drawPart(mesh, model, first, top);
+        if (byDepth) glad_glStencilFunc(GL_EQUAL, 0, 0xFF); // walls(false) also first-claim within the tile
         if (isWindow) ++gStats.tiles;
         walls(false);
         if (c.drawCalls) *c.drawCalls += sides ? 3 : 1;
@@ -2061,6 +2077,93 @@ TEST(S0Surface, ShaftCornersStayAtWaterLevel) {
         if (v.x < 0.99f || v.x > 4.01f || v.y < 0.99f || v.y > 4.01f) continue;
         ++corners;
         EXPECT_NEAR(v.z, 2.0f, 0.01f) << "corner at " << v.x << "," << v.y;
+    }
+    EXPECT_GT(corners, 0);
+}
+
+bool HasTri(const s0surface::Mesh& m, float x1, float y1, float x2, float y2, float x3, float y3) {
+    const float xs[3] = { x1, x2, x3 }, ys[3] = { y1, y2, y3 };
+    for (size_t t = 0; t + 2 < m.verts.size(); t += 3) {
+        bool used[3] = { false, false, false };
+        bool ok = true;
+        for (int k = 0; k < 3; ++k) {
+            bool hit = false;
+            for (int p = 0; p < 3; ++p)
+                if (!used[p] && std::fabs(m.verts[t + k].x - xs[p]) <= 1e-3f && std::fabs(m.verts[t + k].y - ys[p]) <= 1e-3f) {
+                    used[p] = true; hit = true; break;
+                }
+            ok = ok && hit;
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+TEST(S0Surface, ShaftDryFloorTrianglesDrawn) {
+    // (#6471) Dug-shaft floor columns drawn 13 mm over the pool (58.750 m vs 58.737 m): their squares' triangles
+    // must survive the corner-ground drop. Indices are dump coords minus (125, 127).
+    s0snap::Snapshot s = Flat(6);
+    for (int j = 0; j < 6; ++j)
+        for (int i = 0; i < 6; ++i) Dry(s, i, j, 69.0f);
+    const auto wet = [&](int i, int j, float bed, float depth) { Fill(s, i, j, bed, depth); };
+    wet(1, 2, 58.654f, 0.083f); wet(2, 2, 58.541f, 0.196f); wet(3, 2, 58.545f, 0.192f);
+    wet(2, 3, 58.536f, 0.200f); wet(3, 3, 58.552f, 0.184f); wet(4, 3, 58.603f, 0.134f);
+    wet(2, 4, 58.677f, 0.060f); wet(3, 4, 58.709f, 0.028f);
+    Dry(s, 2, 1, 58.750f); Dry(s, 4, 2, 58.750f); Dry(s, 1, 3, 58.750f);
+    Dry(s, 3, 1, 59.197f); Dry(s, 4, 4, 60.009f);
+    std::vector<int64_t> ground(36);
+    for (int j = 0; j < 6; ++j)
+        for (int i = 0; i < 6; ++i) ground[j * 6 + i] = std::llround(s.col[j * 6 + i].bedM * 1e6);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    const auto both = [&](int i, int j) {
+        EXPECT_TRUE(HasTri(m, i, j, i + 1, j, i + 1, j + 1)) << i << "," << j;
+        EXPECT_TRUE(HasTri(m, i, j, i + 1, j + 1, i, j + 1)) << i << "," << j;
+    };
+    both(2, 1); both(4, 2); both(1, 3);
+    EXPECT_FALSE(HasTri(m, 3, 1, 4, 1, 4, 2));
+    EXPECT_FALSE(HasTri(m, 3, 1, 4, 2, 3, 2));
+}
+
+TEST(S0Surface, ShoreBankOver2cmUnlifted) {
+    // (#6471) A bank 5 cm over the 2.0 m water is over the 2 cm lift window: no vertex lifts past it.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 2.05f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 1.0f, 1.0f);
+    const std::vector<int64_t> ground(25, 1000000);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i)
+            EXPECT_EQ(m.drawn[j * 5 + i] != 0, i >= 1 && i <= 3 && j >= 1 && j <= 3) << i << "," << j;
+    for (const s0surface::Vertex& v : m.verts) EXPECT_LE(v.z, 2.001f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) {
+            EXPECT_TRUE(HasTri(m, i, j, i + 1, j, i + 1, j + 1)) << i << "," << j;
+            EXPECT_TRUE(HasTri(m, i, j, i + 1, j + 1, i, j + 1)) << i << "," << j;
+        }
+}
+
+TEST(S0Surface, ShaftLiftDoesNotChain) {
+    // (#6471) Water at 58.737 m, dry columns sharing corner (2, 1) stepped at 58.752 m then 58.767 m (3 cm over
+    // the water): only the first step is within 2 cm of the corner's own height, so the corner lifts to 58.754 m
+    // and no further, not 58.769 m by chaining off the first lift.
+    s0snap::Snapshot s = Flat(5);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) Dry(s, i, j, 69.0f);
+    for (int j = 1; j <= 3; ++j)
+        for (int i = 1; i <= 3; ++i) Fill(s, i, j, 58.637f, 0.1f);
+    Dry(s, 2, 1, 58.752f);
+    Dry(s, 2, 0, 58.767f);
+    std::vector<int64_t> ground(25);
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) ground[j * 5 + i] = std::llround(s.col[j * 5 + i].bedM * 1e6);
+    const s0surface::Mesh m = s0surface::Build(s, ground);
+    int corners = 0;
+    for (const s0surface::Vertex& v : m.verts) {
+        if (std::fabs(v.x - 2.0f) > 1e-3f || std::fabs(v.y - 1.0f) > 1e-3f) continue;
+        ++corners;
+        EXPECT_LE(v.z, 58.7541f) << "corner chained past the first step";
     }
     EXPECT_GT(corners, 0);
 }
