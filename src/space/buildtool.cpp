@@ -2592,8 +2592,15 @@ TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
     EXPECT_DOUBLE_EQ(book.counts["arcane_table"], 1.0) << "a chest is not a research table";
 }
 
+// (#7026) restores the globals the full-inventory tests fill, even on an early ASSERT return.
+struct FullInventoryGuard6951 {
+    Inventory savedInventory; DVec3 savedPosition; Planetoid* savedNearest;
+    FullInventoryGuard6951() : savedInventory(inventory), savedPosition(player.position), savedNearest(player.nearest) { Combat_Reset(); }
+    ~FullInventoryGuard6951() { inventory = savedInventory; player.position = savedPosition; player.nearest = savedNearest; Combat_Reset(); }
+};
+
 TEST(BuildTool, RemovedPartOnFullInventoryDropsAtFeet6951) {
-    Combat_Reset();
+    FullInventoryGuard6951 guard;
     Planetoid body("unit-ownpart-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
     player.nearest = &body;
     player.position = DVec3{ 0.0, 60000.0, 0.0 };
@@ -2606,12 +2613,10 @@ TEST(BuildTool, RemovedPartOnFullInventoryDropsAtFeet6951) {
     ASSERT_EQ(pile.size(), 1u);
     EXPECT_EQ(pile[0].id, PartItem(Part{ PartType::Chest, { 0, 0, 0 }, 0, 0 }));
     EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(PartType::Chest) * 100);
-    player.nearest = nullptr;
-    Combat_Reset();
 }
 
 TEST(BuildTool, KeystoneRefundOnFullInventoryDropsAtFeet6951) { // (#3859) the keystone refund now uses GiveRemovedPart too
-    Combat_Reset();
+    FullInventoryGuard6951 guard;
     Planetoid body("unit-keystone-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
     player.nearest = &body;
     player.position = DVec3{ 0.0, 60000.0, 0.0 };
@@ -2623,7 +2628,5 @@ TEST(BuildTool, KeystoneRefundOnFullInventoryDropsAtFeet6951) { // (#3859) the k
     ASSERT_EQ(pile.size(), 1u);
     EXPECT_EQ(pile[0].id, PartItem(Part{ PartType::Arch, { 0, 0, 0 }, 0, 0 }));
     EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(PartType::Arch) * 100);
-    player.nearest = nullptr;
-    Combat_Reset();
 }
 #endif
