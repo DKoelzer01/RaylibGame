@@ -12,6 +12,7 @@
 #include "playerinput.h"
 #include "suit.h"
 #include "questtree.h"
+#include "../engine/headless.h" // (#2358) a dedicated server never mirrors into a team
 #include "teamquests.h" // (#2358) mirroring the host's own events into its team's book
 #include "playerrecord.h" // Teams_Of, PlayerId_Local
 #include "weather.h"
@@ -661,7 +662,7 @@ QuestBookState& QuestBook_Selected() { return Q(); }
 // (#2358) A listen host's own events also count for its team: the team id when the local book is selected on a
 // host, else 0 (a TeamQuests_* call selects a team book, so this never re-mirrors; single player has no host).
 int HostQuestTeam() {
-    if (gNetRole != NetRole::Host || &QuestBook_Selected() != &QuestBook_LocalState()) return 0;
+    if (Headless() || gNetRole != NetRole::Host || &QuestBook_Selected() != &QuestBook_LocalState()) return 0;
     return Teams_Of(PlayerId_Local());
 }
 void QuestBook_NotePlaced(const std::string& item) {
@@ -680,7 +681,7 @@ double QuestBook_MadeCap(const std::string& item) {
     caps[item] = cap;
     return cap;
 }
-void QuestBook_NoteMade(const std::string& item, double n) {
+void QuestBook_NoteMade(const std::string& item, double n, bool fromFactory) {
     if (n <= 0.0) return;
     // (#3771) a7/a8: a jar filled (the mana siphon), a draught brewed (the cauldron). AtLeast: a met count never changes again.
     if (item.rfind("jar_", 0) == 0) QuestBook_AtLeast("arcane_jar", 1.0);
@@ -688,7 +689,7 @@ void QuestBook_NoteMade(const std::string& item, double n) {
     const double cap = QuestBook_MadeCap(item);
     double& m = Q().made[item];
     if (m < cap) m = std::min(cap, m + n);
-    if (const int team = HostQuestTeam()) TeamQuests_Made(team, item, n);
+    if (!fromFactory) if (const int team = HostQuestTeam()) TeamQuests_Made(team, item, n); // (#2358) factory output: Host_Start credits the claim's team only
 }
 bool QuestBook_Met(const std::string& kind, const std::string& target, double n) { Task t; t.kind = kind; t.target = target; t.n = n; return TaskMet(t); }
 void QuestBook_Count(const std::string& event, double n) {
@@ -1351,6 +1352,29 @@ TEST(Survival, HostLocalEventsMirrorIntoTeamBook) {
     QuestBook_Count("host_mirror_eat", 1.0);
     EXPECT_DOUBLE_EQ(tb.counts["host_mirror_eat"], 3.0) << "offline: no mirror";
     gNetRole = before;
+    TeamQuests_Reset();
+    QuestBook_Reset();
+}
+
+ // (#2358) Factory output must not mirror: Host_Start's gFactoryMade wrapper credits the plot's claim team, so a
+// factory-flagged NoteMade updates only the local book; hand-made output mirrors once; a headless host mirrors nothing.
+TEST(Survival, HostFactoryMadeCountsOnceNotThroughMirror) {
+    const NetRole before = gNetRole; const bool wasHeadless = gHeadless;
+    TeamQuests_Reset();
+    int team = Teams_Of(PlayerId_Local());
+    if (!team) team = Teams_CreateSolo(PlayerId_Local(), "Host");
+    QuestBook_Reset();
+    gNetRole = NetRole::Host; gHeadless = false;
+    QuestBook_NoteMade("fired_crucible", 1.0, true); // factory: local only, Host_Start's claim path does the team
+    QuestBookState& tb = TeamQuests_Book(team);
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 0.0) << "factory output is not mirrored to the host's team";
+    EXPECT_DOUBLE_EQ(QuestBook_Selected().made["fired_crucible"], 1.0);
+    QuestBook_NoteMade("fired_crucible", 1.0); // hand-made: mirrors exactly once
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 1.0);
+    gHeadless = true; // a dedicated server: no mirror at all
+    QuestBook_NoteMade("fired_crucible", 1.0);
+    EXPECT_DOUBLE_EQ(tb.made["fired_crucible"], 1.0);
+    gNetRole = before; gHeadless = wasHeadless;
     TeamQuests_Reset();
     QuestBook_Reset();
 }
