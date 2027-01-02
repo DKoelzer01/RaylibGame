@@ -139,6 +139,8 @@ enum class NetMsg : uint8_t {
     LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     InvLayout = 108,    // both ways (#6929): a joined player's whole inventory cell layout
     ResearchSpend = 109, // client -> server (#5327): spend a carried item at the research table for its aspects
+    SpellLibraryEdit = 110, // client -> server (#2920): keep or remove a spell in the personal library or the team spellbook
+    SpellLibrary = 111, // server -> one player (#2920): their personal library, at the join and after each change (the team's is in TeamStore)
     Count
 };
 const char* NetMsgName(NetMsg m);
@@ -379,6 +381,10 @@ struct MsgTomePages { uint32_t version = 0; std::vector<std::string> pages; }; /
 struct MsgResearchSpend { std::string item; }; // client -> server (#5327): an item id, at most 48 characters, as MsgUseItem
 struct MsgFocusEdit { std::string item; uint32_t book = 0; uint8_t slot = 0; std::string program; }; // (#2595) inscribe a spell program into a slot of a focus
 struct MsgFocusSlot { uint32_t book = 0; uint8_t slot = 0; std::string program; }; // (#2595) one slot of a focus book: the program, as the server keeps it
+constexpr size_t kMaxSpellEntryName = 48, kMaxSpellLibraryText = 32 * 1024; // (#2920) bytes: 32 entries are under 17 KB
+// (#2920) scope 0 the sender's library, 1 their team's spellbook; op 0 keeps `program` under `name`, 1 removes `name`.
+struct MsgSpellLibraryEdit { uint8_t scope = 0, op = 0; std::string name, program; };
+struct MsgSpellLibrary { std::string text; }; // (#2920) SpellLibrary_Text of the player's own list
 // (#2597, the spell grammar #2578; spec section 5.1) A cast over the wire. The client sends the focus book, the slot and the
 // creature it aims at (a NetId, 0 none): never a program, never an aim. `seq` is the client's request number, echoed in every
 // CastResult that request leads to (the wind-up, the cast or its refusal, later refunds).
@@ -853,6 +859,10 @@ void NetWrite(NetWriter& w, const MsgFocusEdit& m);
 bool NetRead(NetReader& r, MsgFocusEdit& m);
 void NetWrite(NetWriter& w, const MsgFocusSlot& m);
 bool NetRead(NetReader& r, MsgFocusSlot& m);
+void NetWrite(NetWriter& w, const MsgSpellLibraryEdit& m);
+bool NetRead(NetReader& r, MsgSpellLibraryEdit& m);
+void NetWrite(NetWriter& w, const MsgSpellLibrary& m);
+bool NetRead(NetReader& r, MsgSpellLibrary& m);
 void NetWrite(NetWriter& w, const MsgCastRequest& m);
 bool NetRead(NetReader& r, MsgCastRequest& m);
 void NetWrite(NetWriter& w, const MsgCastResult& m);

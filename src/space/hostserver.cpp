@@ -69,6 +69,7 @@
 #include "flares.h"
 #include "research.h"
 #include "teamquests.h"
+#include "spelllibrary.h"
 #include "teamstore.h"
 #include "navigation.h"
 #include "recipebook.h"
@@ -850,6 +851,10 @@ namespace {
         if (!TeamStoreTextForNet(team, m.text)) return;
         SendMsg(conn, m);
         ++teamStoreMsgs;
+    }
+    int spellLibraryEdits = 0, spellLibraryRefused = 0; // (#2920)
+    void SendSpellLibrary(uint32_t conn, const std::string& uuid) {
+        SendMsg(conn, MsgSpellLibrary{ SpellLibrary_Text(SpellLibrary_Personal(uuid)) });
     }
     void SendTomePages(uint32_t conn, int team); // (#2592)
     void SendQuestBook(uint32_t conn, int team) {
@@ -2909,7 +2914,7 @@ namespace {
         if (from) TeamQuests_Book(from); // (loaded from its record now: Teams_Move removes an emptied team's record)
         const int emptied = Teams_Move(s.uuid, team);
         if (emptied) {
-            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
+            if (emptied == from) { TeamQuests_Merge(from, team); Research_Merge(Research_Team(from), Research_Team(team)); SpellLibrary_MergeTeam(from, team); teamStoreNow.insert(team); } // (#3467) a joiner who was alone brings their research
             TeamQuests_Forget(emptied); TeamStore_Forget(emptied); // (#3467) the id is reused: nothing of it stays
             questContributor.erase(emptied); questBookSent.erase(emptied); teamStoreSent.erase(emptied); teamStoreSentAt.erase(emptied);
             Claims_MoveTeam(emptied, team);
@@ -3257,6 +3262,7 @@ namespace {
             // (#5638) Joined players keep inventory.packs unset: packs do not work for them yet (slice 3).
             SendMsg(conn, MsgChat{ 0, "Pouches and backpacks don't work for joined players yet." });
             SendFocusBooksOf(conn, remotes[sid].inventory); // (#2595) and the programs of the foci it already holds
+            SendSpellLibrary(conn, remotes[sid].record.uuid); // (#2920) their kept spells
         }
         if (const int t = Teams_Of(s->uuid)) SendQuestBook(conn, t); // (#338) their team's book
         SendTreePlantsAll(conn); // (#4325) and the planted trees
@@ -4830,6 +4836,26 @@ namespace {
                 ++focusSlotsSent;
                 return;
             }
+            case NetMsg::SpellLibraryEdit: { // (#2920) a player keeps or removes a spell; the author is the server's name for them
+                MsgSpellLibraryEdit e;
+                if (!it->second.joined || !NetRead(r, e)) return;
+                auto rit = remotes.find(it->second.session);
+                const int team = TeamOfSession(it->second.session);
+                const uint32_t conn = ConnOf(it->second.session);
+                if (rit == remotes.end() || !conn) return;
+                std::string name; for (const Session& s : sessions) if (s.id == it->second.session) name = s.name;
+                std::string error = "you have no team";
+                if (e.scope == 0 || team) {
+                    SpellLibrary& lib = e.scope ? SpellLibrary_Team(team) : SpellLibrary_Personal(rit->second.record.uuid);
+                    error = e.op ? SpellLibrary_Remove(lib, e.name)
+                                 : SpellLibrary_Put(lib, e.scope ? kSpellbookTeamMax : kSpellLibraryMax, e.name, e.program, name);
+                }
+                if (!error.empty()) { ++spellLibraryRefused; SendMsg(conn, MsgChat{ 0, "Spell library: " + error }); return; }
+                ++spellLibraryEdits;
+                if (e.scope) teamStoreNow.insert(team); // the members hear it at the next tick
+                else SendSpellLibrary(conn, rit->second.record.uuid);
+                return;
+            }
             case NetMsg::CastRequest: { // (#2597) a press of the cast key (a slot of 6 or more never parses: NetGuard dropped it)
                 MsgCastRequest q;
                 if (!it->second.joined || !NetRead(r, q)) return;
@@ -5559,6 +5585,8 @@ std::string Host_TestMagicText(uint32_t session) { auto it = remotes.find(sessio
 int Host_MagicStatesSent() { return magicStatesSent; }
 bool Host_TestAspect(uint32_t session, const std::string& aspect, float amount) { auto it = remotes.find(session); if (it == remotes.end()) return false; it->second.magic.aspects[aspect] = amount; return true; }
 int Host_TomePagesSent() { return tomePagesSent; }
+int Host_SpellLibraryEdits() { return spellLibraryEdits; }
+int Host_SpellLibraryRefused() { return spellLibraryRefused; }
 int Host_TomeUnlocks() { return tomeUnlocks; }
 int Host_TomeUnlocksRefused() { return tomeUnlocksRefused; }
 int Host_FocusEdits() { return focusEdits; }

@@ -65,3 +65,5 @@ DEFAULT | tag:world
 ^resources/data/(ores\.txt|worlds/luna\.txt)$ | space/luna-ores,tag:world
 # (#1279) the rock tug
 ^(src/space/(rocktug|beltcapture)\.(h|cpp)|tests/scenarios/net_rock_tug\.cpp)$ | net/rock-tug
+# The spell library and team spellbook (#2920).
+^src/space/spelllibrary\.(h|cpp)$ | magic/spellbook-team
