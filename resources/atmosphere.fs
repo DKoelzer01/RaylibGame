@@ -117,12 +117,17 @@ void main()
         vec3 vl = normalize(toLocalX * v.x + toLocalY * v.y + toLocalZ * v.z);
         float b = dot(camLocal, vl), c = dot(camLocal, camLocal) - cloudShell * cloudShell, disc2 = b * b - c;
         float t = disc2 < 0.0 ? -1.0 : (c < 0.0 ? -b + sqrt(disc2) : -b - sqrt(disc2));
-        // (#4884) n and its derivative here, in the uniform (cloudShell/density) branch, before the
-        // per-fragment t > 0.0 branch below: fwidth is undefined in non-uniform control flow.
-        // The t <= 0 fallback p is still finite, so evaluating n there is harmless.
-        vec3 p = camLocal + vl * t + cloudDrift;
-        float n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
-        float dn = fwidth(n);
+        // (#4884) Half-res only: n and its derivative here, in the uniform skyPart branch, before
+        // the per-fragment t > 0.0 branch below: fwidth is undefined in non-uniform control flow.
+        // The t <= 0 fallback p is still finite, so evaluating n there is harmless. Other modes
+        // compute n inside if (t > 0.0) below, so misses pay no noise cost.
+        float n = 0.0;
+        float dn = 0.0;
+        if (skyPart == 1) {
+            vec3 p = camLocal + vl * t + cloudDrift;
+            n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
+            dn = fwidth(n);
+        }
         // Half-res pass only (skyPart == 1): one texel covers 2x2 full pixels, so the steep edge
         // point-sampled over the 450 m noise quantises to hard, stair-edged bright patches. Widen
         // around the full-res midpoints (edge thr + 0.06, lit thr + 0.15), by half of one texel's
@@ -131,6 +136,10 @@ void main()
         float edgeHalf = skyPart == 1 ? max(0.06, 0.5 * dn) : 0.06;
         float litHalf = skyPart == 1 ? max(0.15, 0.5 * dn) : 0.15;
         if (t > 0.0) {
+            if (skyPart != 1) {
+                vec3 p = camLocal + vl * t + cloudDrift;
+                n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
+            }
             float cover = clamp(max(cloudCover, 0.22), 0.0, 1.0);
             float thr = 0.66 - 0.32 * cover;                              // a few clouds at the floor, a full deck at 1
             float edgeLo = thr + 0.06 - edgeHalf;
