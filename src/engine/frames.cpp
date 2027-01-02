@@ -168,7 +168,8 @@ double Frames_Soi(const Planetoid& b) {
     return kInf;                                        // root bodies reach everywhere
 }
 
-FrameRef Frames_Choose(const std::vector<Planetoid*>& bodies, const DVec3& pg, FrameRef current, bool contact) {
+FrameRef Frames_Choose(const std::vector<Planetoid*>& bodies, const DVec3& pg, FrameRef current, bool contact, const Planetoid* riding) {
+    if (riding && riding->freeFall && riding->netId != 0) return FrameRef{ riding->netId, FrameKind::Fixed }; // riding a freeFall station: always its Fixed frame
     const Planetoid* best = nullptr;
     double bestSoi = kInf * 10.0, bestGap = kInf;
     for (const Planetoid* b : bodies) {
@@ -316,6 +317,21 @@ TEST(FramesCore, StationFrameAndFreeFall) {
     const DVec3 g = st->freeFallAcc;
     EXPECT_GT(g.length(), 1.0); // ~1.9 m/s^2 at 105 km
     EXPECT_LT(Dist(Frames_Pose(*st).acc, g), 1e-9);
+}
+
+// A freeFall body being ridden is always Fixed, even 1000 m out where its parent's frame would be Centred;
+// a non-freeFall riding body (Terra) changes nothing.
+TEST(FramesCore, RidingFreeFallForcesFixed) {
+    auto terra = Body("terra", 0x9201, { 0.0, 0.0, 0.0 }, 60000.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.1f, 0.0f }, BodyKind::Planet);
+    auto st = Body("station", 0x9202, { 0.0, 105000.0, 0.0 }, 4.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, BodyKind::Asteroid);
+    st->surfaceGravity = 0.0f;
+    st->freeFall = true;
+    st->vehicle = true;
+    const std::vector<Planetoid*> bodies{ terra.get(), st.get() };
+    const DVec3 p{ 0.0, 106000.0, 0.0 };
+    EXPECT_EQ(Frames_Choose(bodies, p, FrameRef{ 0x9201, FrameKind::Centred }, false, st.get()), (FrameRef{ 0x9202, FrameKind::Fixed }));
+    EXPECT_EQ(Frames_Choose(bodies, p, FrameRef{ 0x9201, FrameKind::Centred }, false, terra.get()), (FrameRef{ 0x9201, FrameKind::Centred }));
+    EXPECT_EQ(Frames_Choose(bodies, p, FrameRef{ 0x9201, FrameKind::Centred }), (FrameRef{ 0x9201, FrameKind::Centred }));
 }
 
 // F8a (#2114): on by default; a value starting with '0' is the escape. The switch is read once per process, so each

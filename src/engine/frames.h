@@ -64,6 +64,6 @@ double Frames_Soi(const Planetoid& body);
 // The frame a global point belongs in: the smallest SOI that holds it (a child's before its parent's), Fixed below that
 // body's line, Centred above. With hysteresis against `current` (a body is kept out to 1.03 x its SOI and entered inside
 // 0.97 x; the line is crossed upward at 1.05 x and downward at 0.95 x); `contact` forces Fixed.
-FrameRef Frames_Choose(const std::vector<Planetoid*>& bodies, const DVec3& posGlobal, FrameRef current, bool contact = false);
+FrameRef Frames_Choose(const std::vector<Planetoid*>& bodies, const DVec3& posGlobal, FrameRef current, bool contact = false, const Planetoid* riding = nullptr);
 
 #endif
