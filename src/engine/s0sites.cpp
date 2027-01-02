@@ -3224,13 +3224,16 @@ int64_t Site::drain(int id, int64_t um) {
     for (const auto& [n, w] : wet) {
         if (std::find(stepped.begin(), stepped.end(), n) != stepped.end()) continue;
         // (#6913) a river cell already in the basin also drops at most 0.3 m/s in one tick
+        // (#6913) a take cut short by the remaining budget is the partial last take: it does not count toward least,
+        // or the level drops by its small remainder while the other cells dropped each
+        const bool partial = (um - got) < std::min(w, each);
         int64_t take = std::min({ w, each, um - got });
         if (land[(size_t)b.cells[n]].river) take = std::min(take, kRiverStepUm);
         if (take <= 0) break;
         write(id, n, -take);
         got += take;
         dried |= take == w;
-        if (least < 0 || take < least) least = take;
+        if (!partial && (least < 0 || take < least)) least = take;
     }
     b.level -= least < 0 ? 0 : least;
     b.at.assign(b.at.size(), b.level);
@@ -5085,6 +5088,34 @@ TEST(S0Sites, AStoredRiverColumnOutsideDoesNotJumpInOneTick) {
     EXPECT_GE(soonest, 40) << "a 0.35 m drop takes at least 1 s (40 ticks)";
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 20; ++j) EXPECT_LE(prev[i][j], 530000) << 128 + i << " " << 90 + j;
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+// (#6913) After a small (0.05 m per window column) take, the basin level must follow the least full take, not the partial
+// last take: the window edge stays within 0.05 m of the stored river columns' mean, not 0.33 m above them.
+TEST(S0Sites, ADrainLevelFollowsTheSmallestFullTake) {
+    Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+        if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+        if (i < 128) return Ground(4000000);
+        Column c = Ground(4000000, 500000);
+        c.flow = Flow::North;
+        return c;
+    }));
+    s.update(100, 100);
+    for (int t = 0; t < 2000; ++t) s.tick();
+    for (int flood = 0; flood < 2; ++flood) {
+        ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+        for (int t = 0; t < 4000; ++t) s.tick();
+    }
+    for (int j = 90; j < 110; ++j)
+        for (int i = 81; i < 128; ++i) s.takeUm(i, j, 50000);
+    for (int t = 0; t < 40; ++t) s.tick();
+    int64_t river = 0;
+    for (int i = 128; i < 132; ++i)
+        for (int j = 90; j < 110; ++j) river += s.waterUm(i, j);
+    const int64_t mean = river / 80, edge = s.waterUm(127, 100);
+    std::printf("s0sites 6913 level: edge %lld, river mean %lld, gap %lld\n", (long long)edge, (long long)mean, (long long)(edge - mean));
+    EXPECT_LT(edge - mean, 50000) << "the basin level must not stay far above the river columns after a small take";
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
