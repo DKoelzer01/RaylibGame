@@ -765,7 +765,7 @@ void Move(Ctx& c, P from, P to, int want, const char* leg) {
     int done = 0, unsteady = 0, moves = w->site()->moves();
     float walked = 0;
     while (done < want && walked < 400.0f) {
-        const float cx = (float)(w->view().originX + kHalf - kMid), cy = (float)(w->view().originY + kHalf - kMid);
+        const float cx = from.x + (float)(w->view().originX + kHalf - kMid), cy = from.y + (float)(w->view().originY + kHalf - kMid); // the region is centred where the player first was
         if (std::max(std::fabs(at.x - cx), std::fabs(at.y - cy)) < 33.0f) {
             at = { at.x + u.x * 0.15f, at.y + u.y * 0.15f };
             walked += 0.15f;
