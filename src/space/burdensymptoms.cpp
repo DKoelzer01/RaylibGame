@@ -113,13 +113,17 @@ namespace {
         else if (act == ShadeAct::Dismiss) Subtitles_Event("The cold presence fades", true, nullptr, Audio_GetListener());
     }
 
-    // The shade on the game side: a host or a single player runs it (a client's animals are the server's).
+    // Only a host or single player owns the shade's animal; a client runs the presentation only.
+    bool Shade_OwnsCreature(bool isClient) { return !isClient; }
+
+    // The shade on the game side: every role runs the presentation; a host or a single player also owns the creature
+    // (a client's animals are the server's, so it spawns and despawns nothing).
     void ShadeUpdate(Scene& world, float dt) {
-        if (gNetRole == NetRole::Client) return;
+        const bool isClient = gNetRole == NetRole::Client;
         const double daySec = BodyDaySeconds(world) > 0.0 ? BodyDaySeconds(world) : 3600.0; // (no spin: an hour)
         const long long day = (long long)std::floor(WorldTime() / daySec);
-        float dist = -1.0f;
-        if (gShade.present) {
+        float dist = -1.0f; // unknown on a client: counts as away, so it fades after kShadeLeashFor
+        if (Shade_OwnsCreature(isClient) && gShade.present) {
             if (Animals_FindNet(gShadeId) < 0) { Shade_Gone(gShade); gShadeId = 0; } // it fell (its drops were toasted)
             else dist = Animals_DistanceToPlayer(gShadeId);
         }
@@ -129,13 +133,14 @@ namespace {
                 ShadeCaption(ShadeAct::Warn);
                 break;
             case ShadeAct::Summon:
-                gShadeId = Animals_SpawnHaunt(world, "shade", kShadeDist);
-                if (!gShadeId) Shade_Gone(gShade); // no ground round the player: today's is spent (GUESS: not retried)
+                if (Shade_OwnsCreature(isClient)) { // a client keeps `present` and fades on the unknown distance
+                    gShadeId = Animals_SpawnHaunt(world, "shade", kShadeDist);
+                    if (!gShadeId) Shade_Gone(gShade); // no ground round the player: today's is spent (GUESS: not retried)
+                }
                 break;
             case ShadeAct::Dismiss:
                 ShadeCaption(ShadeAct::Dismiss);
-                Animals_Despawn(gShadeId);
-                gShadeId = 0;
+                if (Shade_OwnsCreature(isClient)) { Animals_Despawn(gShadeId); gShadeId = 0; }
                 break;
             case ShadeAct::None: break;
         }
@@ -335,5 +340,15 @@ TEST(BurdenShade, ComingAndGoingAreCaptionsNotToasts) { // (#4024)
     EXPECT_TRUE(Subtitles_DebugLine("A cold presence draws near", &ang, &dir));
     EXPECT_TRUE(Subtitles_DebugLine("The cold presence fades", &ang, &dir));
     Subtitles_SetLevel(lvl);
+}
+
+TEST(BurdenShade, ClientRunsPresentationWithoutOwningTheCreature) { // (#3907)
+    EXPECT_FALSE(Shade_OwnsCreature(true));
+    EXPECT_TRUE(Shade_OwnsCreature(false));
+    BurdenShade s;
+    EXPECT_EQ(RunShade(s, 90.0f, 1, kShadeWarn + 1.0f, -1.0f), (std::vector<ShadeAct>{ ShadeAct::Warn, ShadeAct::Summon })) << "announced, then it comes (no creature on a client)";
+    ASSERT_TRUE(s.present);
+    EXPECT_EQ(RunShade(s, 90.0f, 1, kShadeLeashFor + 1.0f, -1.0f), (std::vector<ShadeAct>{ ShadeAct::Dismiss })) << "unknown distance fades it, caption and all";
+    EXPECT_FALSE(s.present);
 }
 #endif
