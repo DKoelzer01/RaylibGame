@@ -2847,7 +2847,7 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         if (inventory.addInstance(id, data, heat) < 0) { // full: the record spills as a pile at the feet, not lost
             InvSlot dropped; dropped.id = id; dropped.centi = 100; dropped.heat = heat; dropped.data = data;
             --inventory.muted;
-            Combat_Drop(LocalSession(), dropped);
+            if (Combat_Drop(LocalSession(), dropped)) inventory.overflowed = false; // (#6951) dropped, not lost: no toast; failed drop keeps the flag
             return;
         }
         --inventory.muted;
@@ -2869,10 +2869,16 @@ static void CursorSink(const std::string& id, int count, float heat, const std::
         cursorCredited = true;
         return;
     }
-    ++inventory.muted; inventory.addAmount(id, count, heat, true, fresh); --inventory.muted;
+    ++inventory.muted; const double left = inventory.addAmount(id, count, heat, true, fresh); --inventory.muted;
+    if (left > 0.0) { InvSlot d; d.id = id; d.centi = (int64_t)(left * 100.0 + 0.5); d.heat = heat; d.freshLeft = fresh; if (Combat_Drop(LocalSession(), d)) inventory.overflowed = false; } // (#6951) full: the rest drops at the feet, not lost; dropped, not lost: no toast
+}
+static void SpillSink(const std::string& id, double amount, float heat, int64_t fresh) { // (#6951) a removed machine's contents that did not fit
+    if (amount <= 0.0) return;
+    InvSlot d; d.id = id; d.centi = (int64_t)(amount * 100.0 + 0.5); d.heat = heat; d.freshLeft = fresh;
+    if (Combat_Drop(LocalSession(), d)) inventory.overflowed = false; // (#6951) dropped, not lost: no toast; failed drop keeps the flag
 }
 void GameUI_InitPickupFeed() {
-    inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink);
+    inventory.onAdded = OnPickup; Factory::SetCursorSink(CursorSink); Factory::SetSpillSink(SpillSink);
     // (#1728) a machine finishing a recipe counts for this game's own quest book, whether or not anyone takes the item (the local
     // player's world: single player, and a host's own player; a server's teams are credited by Host_Start's hook on top of this)
     gFactoryMade = [](uint64_t, uint32_t, const std::string& item, int count) { QuestBook_NoteMade(item, count, true); }; // (#2358) factory: Host_Start credits the claim's team, not the mirror
@@ -3768,6 +3774,44 @@ TEST_F(InventoryMoves, ReturnToAFullInventoryDropsTheRestAtTheFeet) { // (#3500)
     }
     EXPECT_TRUE(dirt); EXPECT_TRUE(pick);
     EXPECT_EQ(Combat_DroppedPiles(), piles0);
+    player.nearest = nullptr;
+    Combat_Reset();
+}
+
+TEST_F(InventoryMoves, SpillSinkDropsOverflowAtFeet6951) {
+    Combat_Reset();
+    Planetoid body("unit-spill-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted; // every cell full
+    SpillSink("stone", 2.5, 0.0f, 3000);
+    EXPECT_FALSE(inventory.overflowed) << "dropped at the feet, not lost: no toast (#6951)";
+    EXPECT_EQ(inventory.count("stone"), 0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("unit-spill-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 250);
+    EXPECT_EQ(pile[0].freshLeft, 3000);
+    player.nearest = nullptr;
+    Combat_Reset();
+}
+
+TEST_F(InventoryMoves, CursorSinkPlainOverflowDropsAtFeet6951) {
+    Combat_Reset();
+    Planetoid body("unit-cursor-6951", DVec3{ 0, 0, 0 }, Vector3{ 0, 0, 0 }, 1.0f, 42u, 60000.0f);
+    player.nearest = &body;
+    player.position = DVec3{ 0.0, 60000.0, 0.0 };
+    ++inventory.muted; inventory.addAmount("dirt", 1e9); --inventory.muted;
+    cursorStack = InvSlot{}; cursorStack.id = "dirt"; cursorStack.centi = 500;
+    CursorSink("stone", 5, 0.0f, std::string(), -1);
+    EXPECT_FALSE(inventory.overflowed) << "dropped at the feet, not lost: no toast (#6951)";
+    EXPECT_EQ(inventory.count("stone"), 0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("unit-cursor-6951", body.toLocalD(player.position).toFloat(), 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "stone");
+    EXPECT_EQ(pile[0].centi, 500);
     player.nearest = nullptr;
     Combat_Reset();
 }

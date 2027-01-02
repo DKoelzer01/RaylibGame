@@ -289,6 +289,7 @@ namespace Factory {
     // down in Minecraft; what doesn't fit goes back as Insert's leftovers do. Not a chest: as Insert (machines route inputs).
     void InsertSlot(uint64_t bodyId, uint32_t plotId, int part, const std::string& item, int count, int slot, uint32_t to = 0, int centi = 0, const std::string& data = {}, int64_t fresh = -1); // centi (#1102): a fraction more; fresh (#3802): ticks the sending stack carries, -1 = untracked
     void SetCursorSink(void (*sink)(const std::string& item, int count, float heat, const std::string& data, int64_t fresh)); // heat: 1 fresh out of a heating machine (#580); data (#1446): one item's record; fresh (#3802): ticks the stack carries, -1 = untracked
+    void SetSpillSink(void (*sink)(const std::string& item, double amount, float heat, int64_t fresh)); // (#6951) what a `back` addAmount did not fit: drop it at the feet, not lose it
     void (*CursorSink())(const std::string& item, int count, float heat, const std::string& data, int64_t fresh); // (#854) the one set (a joined client puts a server take on the cursor)
     // Water pumps (waterworks): water units in a pump's outputs (as of the last tick), and removing
     // them as they go down its pipes.
