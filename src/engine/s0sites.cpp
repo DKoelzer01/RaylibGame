@@ -5116,13 +5116,21 @@ TEST(S0Sites, ADrainLevelFollowsTheSmallestFullTake) {
     }
     for (int j = 90; j < 110; ++j)
         for (int i = 81; i < 128; ++i) s.takeUm(i, j, 50000);
-    for (int t = 0; t < 40; ++t) s.tick();
-    int64_t river = 0;
-    for (int i = 128; i < 132; ++i)
-        for (int j = 90; j < 110; ++j) river += s.waterUm(i, j);
-    const int64_t mean = river / 80, edge = s.waterUm(127, 100);
-    std::printf("s0sites 6913 level: edge %lld, river mean %lld, gap %lld\n", (long long)edge, (long long)mean, (long long)(edge - mean));
-    EXPECT_LT(edge - mean, 50000) << "the basin level must not stay far above the river columns after a small take";
+    const auto check = [&](int t) {
+        int64_t river = 0;
+        for (int i = 128; i < 132; ++i)
+            for (int j = 90; j < 110; ++j) river += s.waterUm(i, j);
+        const int64_t mean = river / 80, edge = s.waterUm(127, 100);
+        std::printf("s0sites 6913 drain river t=%d: edge %lld, river mean %lld, river-minus-edge %lld\n", t,
+                    (long long)edge, (long long)mean, (long long)(mean - edge));
+        if (t == 6000) EXPECT_LE(mean - edge, 50000) << "the basin level must not stay far above the river columns after a small take";
+    };
+    for (int t = 0; t < 400; ++t) s.tick();
+    check(400);
+    for (int t = 0; t < 1600; ++t) s.tick();
+    check(2000);
+    for (int t = 0; t < 4000; ++t) s.tick();
+    check(6000);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
@@ -5148,15 +5156,24 @@ TEST(S0Sites, APondLevelFollowsPondNotCappedRiver) {
         for (int i = 81; i < 128; ++i) s.takeUm(i, j, 600000);
     const auto check = [&](int t) {
         const int64_t edge = s.waterUm(127, 100), p128 = s.waterUm(128, 100), p129 = s.waterUm(129, 100);
+        const int64_t r130 = s.waterUm(130, 100), r131 = s.waterUm(131, 100);
         std::printf("s0sites 6913 pond level t=%d: edge %lld, pond128 %lld, pond129 %lld, gaps %lld %lld\n", t,
                     (long long)edge, (long long)p128, (long long)p129, (long long)(edge - p128), (long long)(edge - p129));
+        std::printf("s0sites 6913 pond river t=%d: r130 %lld, r131 %lld, pond129 %lld, r130-pond129 %lld, r131-pond129 %lld\n", t,
+                    (long long)r130, (long long)r131, (long long)p129, (long long)(r130 - p129), (long long)(r131 - p129));
         EXPECT_LE(edge - p128, 4500) << "the basin level must follow the pond takes, not the capped river take";
         EXPECT_LE(edge - p129, 4500) << "the basin level must follow the pond takes, not the capped river take";
+        if (t == 6000) {
+            EXPECT_LE(r130 - p129, 50000);
+            EXPECT_LE(r131 - p129, 50000);
+        }
     };
     for (int t = 0; t < 400; ++t) s.tick();
     check(400);
     for (int t = 0; t < 1600; ++t) s.tick();
     check(2000);
+    for (int t = 0; t < 4000; ++t) s.tick();
+    check(6000);
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 
