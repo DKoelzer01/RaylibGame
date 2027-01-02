@@ -87,6 +87,14 @@ void SpellLibrary_SetText(SpellLibrary& lib, const std::string& text) {
 }
 
 SpellLibrary& SpellLibrary_Personal(const std::string& uuid) { return Personal()[uuid]; }
+
+void SpellLibrary_ReplacePlayer(const std::string& oldUuid, const std::string& newUuid) {
+    if (oldUuid == newUuid) return;
+    const auto it = Personal().find(oldUuid); // find, not Personal(): a missing oldUuid must not create an entry
+    if (it == Personal().end() || (it->second.entries.empty() && it->second.version == 0)) return; // a never-written entry has nothing to move
+    Personal()[newUuid] = it->second; // the whole library, entries and version, overwriting any under newUuid
+    Personal().erase(it);
+}
 SpellLibrary& SpellLibrary_Team(int team) { return Team()[team]; }
 std::string SpellLibrary_TeamText(int team) { return SpellLibrary_Text(Team()[team]); }
 void SpellLibrary_SetTeamText(int team, const std::string& text) { SpellLibrary_SetText(Team()[team], text); }
@@ -205,6 +213,21 @@ TEST_F(SpellLibraryTest, TextAndSaveRoundTrip) {
     ASSERT_EQ(fscanf(f, " %63s", tok), 1);
     EXPECT_STREQ(tok, "after") << "the block stops at its end line";
     fclose(f);
+}
+
+TEST_F(SpellLibraryTest, ReplacePlayerMovesTheLibrary) {
+    ASSERT_EQ(SpellLibrary_Put(SpellLibrary_Personal("old-uuid"), kSpellLibraryMax, "burn", starter, "ann"), "");
+    SpellLibrary_ReplacePlayer("old-uuid", "new-uuid");
+    const SpellLibrary& moved = SpellLibrary_Personal("new-uuid");
+    ASSERT_EQ(moved.entries.size(), 1u);
+    EXPECT_EQ(moved.entries[0].name, "burn");
+    EXPECT_EQ(moved.version, 1u);
+    EXPECT_TRUE(SpellLibrary_Personal("old-uuid").entries.empty());
+    SpellLibrary_ReplacePlayer("old-uuid", "new-uuid"); // absent old: no crash, library stays
+    ASSERT_EQ(SpellLibrary_Personal("new-uuid").entries.size(), 1u);
+    SpellLibrary_ReplacePlayer("new-uuid", "new-uuid"); // same: no change
+    ASSERT_EQ(SpellLibrary_Personal("new-uuid").entries.size(), 1u);
+    EXPECT_EQ(SpellLibrary_Personal("new-uuid").version, 1u);
 }
 
 TEST_F(SpellLibraryTest, AJoinersTeamSpellsMoveWithoutReplacing) {

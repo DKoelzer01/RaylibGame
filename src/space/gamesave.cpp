@@ -1,5 +1,6 @@
 #include "gamesave.h"
 #include "spellhost.h"
+#include "spelllibrary.h"
 #include "laddermigrate.h"
 #include "blueprint.h"
 #include "fishing.h"
@@ -659,6 +660,7 @@ void GameSave_Register() {
             from = PlayerRecord_Path(own);
             Teams_ReplaceMember(own, me);
             TradeRel_ReplacePlayer(own, me); // (#3212)
+            SpellLibrary_ReplacePlayer(own, me);
         }
         if (FileExists(from.c_str())) { if (ReadRecord(from)) recordReadFrom = from; }
         if (!playerLoaded && newPlayerHook) newPlayerHook(); // nobody's player here for us: start at the world's start
