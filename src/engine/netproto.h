@@ -130,8 +130,6 @@ enum class NetMsg : uint8_t {
     RiftResult = 95,   // server -> client (#3859): its answer
     RiftState = 96,    // server -> client (#3859): the rift ends whose arch was built, and which are repaired
     AssembleRequest = 97, // client -> server (#5589): the assembly window's Assemble (class and part item ids); changes come back as InventoryDelta (93 is ChargeFx's, 94 to 96 are #3859's)
-    SpellLibraryEdit = 98, // client -> server (#2920): keep or remove a spell in the personal library or the team spellbook (93 to 97 are ChargeFx's, #3859's and #5589's)
-    SpellLibrary = 99,  // server -> one player (#2920): their personal library, at the join and after each change (the team's is in TeamStore)
     Wallet = 100,       // server -> owner (#5643): their copper, both trader purses and their best trade prices; at join and on change (94-99 and 102 are other numbers'; 103-105 are #5576's)
     PickupRules = 102,  // client -> server (#5637): a joined player's whole set of pickup rules; server -> owner once at join: the set it has saved (101 is another branch's)
     SettlerState = 103,  // server -> clients (#5576): every settler near the player on its body, the whole list; unreliable
@@ -140,6 +138,8 @@ enum class NetMsg : uint8_t {
     Contraption = 106,  // server -> joined clients (#3839): a lifted contraption body: its lift, progress or landing (101, 102 are other branches'; 103-105 are #5576's)
     LeyGrid = 107,      // server -> client (#6727): a body's ley grid strength in permille (0-1000) and its anchor count
     InvLayout = 108,    // both ways (#6929): a joined player's whole inventory cell layout
+    SpellLibraryEdit = 109, // client -> server (#2920): keep or remove a spell in the personal library or the team spellbook
+    SpellLibrary = 110, // server -> one player (#2920): their personal library, at the join and after each change (the team's is in TeamStore)
     Count
 };
 const char* NetMsgName(NetMsg m);

@@ -1,1 +1,1 @@
-#2920: SpellLibraryEdit (NetMsg 98, client -> server) and SpellLibrary (NetMsg 99, server -> owner), the personal spell library; the team spellbook is a new "spells" section of the TeamStore text.
+#2920: SpellLibraryEdit (NetMsg 109, client -> server) and SpellLibrary (NetMsg 110, server -> owner), the personal spell library; the team spellbook is a new "spells" section of the TeamStore text.

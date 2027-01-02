@@ -209,6 +209,8 @@ TEST(NetGuardCast, TheTableHoldsEveryKind) {
     EXPECT_EQ((int)NetMsg::VoiceChat, 87);                                                     // (#3134)
     EXPECT_EQ((int)NetMsg::Wallet, 100);                                                       // (#5643)
     EXPECT_EQ((int)NetMsg::InvLayout, 108);                                                    // (#6929)
+    EXPECT_EQ((int)NetMsg::SpellLibraryEdit, 109);                                             // (#2920)
+    EXPECT_EQ((int)NetMsg::SpellLibrary, 110);                                                 // (#2920)
 }
 
 TEST(NetGuardCrank, HoldingACrankForTwoMinutesIsNeverDropped) { // (#1311)
