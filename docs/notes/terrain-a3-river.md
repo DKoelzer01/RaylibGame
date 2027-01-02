@@ -734,3 +734,12 @@ Section 15's rule in the bake's own prototype, behind `Set::tops` (site runs: `R
 **My expectation:** right on the gorge's ribs, the stripe line, the chute's flecks and its water. Wrong on the bend's and the gorge's river-worn figure (0.05 to 0.08 expected, 0.14 read), on the bend's fringe (not better), and on the jumps (the bend's are gone). The floating samples I did not expect at all.
 
 **Not shown:** today's rule with 1 + 2 and without 4; the game's rock detail; any other seed or site; why any of the faults above comes about.
+
+### The 8 floating samples: the confirming run (board 18378), expectation before it starts
+**Reading [I]:** change 1 (`second()`, `rock3d_bricks.h`) puts a lone hard sample back as rock, from the cell flag alone, where the worn volume leaves next to nothing.
+
+**Run, once:** the bend, code 21fc229dd, changes 1 + 2 + cure without 4, with `bedEdge` off and nothing else changed (probe branch `probe/6910-bedoff`, one line in the site test). Read: the `lines` part.
+
+**Expected:** floating pieces 8 to 0. The wear's counts are the same (cells worn 10784, broke 38, carried off 114), since change 1 touches stored samples only. The brick hash differs from 4f1245ad9bd50a4a. Least sure: the one piece of the 8 that lies outside the stored part.
+
+**If the 8 do not go to 0: stop, report, build no cure.**
