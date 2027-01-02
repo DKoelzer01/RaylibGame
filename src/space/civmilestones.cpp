@@ -47,18 +47,15 @@ void CivMilestones_Update(double nowSeconds) {
     if (nowSeconds < nextAt) return;
     nextAt = nowSeconds + 3.0; // (a room scan floods each structure's bounding box: not twice a second)
 
-    // Civ state is world-global, so every team is evaluated from one scan. (Teams with members only; with none,
-    // fall back to the selected team, else the local team.) ResearchGate_Team() is the selected team's state, or
-    // ResearchTab_Team() when none is selected; resolve its id by identity, so the entry selection can be restored.
+    // Civ state is world-global, so every team is evaluated from one scan. Capture the entry selection first:
+    // ResearchTab_Team() can create the solo team, so it must run before teamIds is collected. With no member
+    // teams, evaluate the local team; a non-zero entry selection is always evaluated too.
+    const int entrySelected = ResearchGate_SelectedTeam();
+    const int local = entrySelected ? entrySelected : ResearchTab_Team();
     std::vector<int> teamIds;
     for (const TeamRecord& t : Teams_All()) if (!t.members.empty()) teamIds.push_back(t.id);
-    const ResearchState* entryTeam = &ResearchGate_Team();
-    int entrySelected = 0;
-    for (int id : teamIds) if (&Research_Team(id) == entryTeam) entrySelected = id;
-    if (teamIds.empty()) {
-        entrySelected = ResearchTab_Team();
-        teamIds.push_back(entrySelected);
-    }
+    if (teamIds.empty()) teamIds.push_back(local);
+    else if (entrySelected && std::find(teamIds.begin(), teamIds.end(), entrySelected) == teamIds.end()) teamIds.push_back(entrySelected);
     // Union of wanted rows over all ids' undone lines; a line already done for a team is dropped for that team.
     std::vector<std::pair<std::string, int>> roomRoleRows;   // (role, count)
     std::vector<int> settlersHousedRows;                     // N
@@ -115,8 +112,7 @@ void CivMilestones_Update(double nowSeconds) {
         }
     }
 
-    // Mark per team, on its own selection. ResearchGate_MarkCiv has no silent flag, so only the entry-selected
-    // team's marks toast: a mark made while another team is selected is silent for the local player.
+    // Mark per team, on its own selection. Only the local team's marks toast; other teams mark silently.
     for (int id : teamIds) {
         ResearchGate_SelectTeam(id);
         for (int tier = 1; tier <= kLastMilestoneTier; ++tier) {
@@ -127,9 +123,9 @@ void CivMilestones_Update(double nowSeconds) {
                 for (const MilestoneOption& o : m->lines[l].options) {
                     if (o.kind == "room-role") {
                         const SettlementRole role = RoleOf(o.what);
-                        if (role != kRoleNone && bestRoles[role] >= o.count) ResearchGate_MarkCiv("room-role", o.what, o.count);
+                        if (role != kRoleNone && bestRoles[role] >= o.count) ResearchGate_MarkCiv("room-role", o.what, o.count, 0, id != local);
                     } else if (o.kind == "settlers-housed") {
-                        if (beds >= o.count && joined >= o.count) ResearchGate_MarkCiv("settlers-housed", "", o.count);
+                        if (beds >= o.count && joined >= o.count) ResearchGate_MarkCiv("settlers-housed", "", o.count, 0, id != local);
                     }
                 }
             }
