@@ -113,6 +113,8 @@ struct HostState {
 };
 HostState& H() { static HostState h; return h; }
 
+uint32_t StampEpoch();   // defined below: Resolve uses it first
+
 // The caster `id` now and the focus it holds (item id and record). The local caster with RAYLIBGAME_MAGIC_SPELL set and no focus in
 // hand counts as holding a wand.
 bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) {
@@ -130,18 +132,42 @@ bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) 
     const auto pick = id < kSpellLocalCaster ? h.picked.find(id) : h.picked.end();
     if (pick != h.picked.end() && Foci_Find(item) >= 0) {
         const InvSlot* found = nullptr;
-        if (c.inventory)
+        if (c.inventory) {
+            // Two passes: a ready identical copy first, so a waiting copy does not block the cast; any match as a fallback.
             for (const InvSlot& cell : c.inventory->grid()) {
                 if (cell.id != item || cell.empty()) continue;
-                if (pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
+                if (!(pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second)) continue;
+                const bool waiting = ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch());
+                if (!waiting) { found = &cell; break; }
             }
+            if (!found)
+                for (const InvSlot& cell : c.inventory->grid()) {
+                    if (cell.id != item || cell.empty()) continue;
+                    if (pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
+                }
+        }
         if (found) data = found->data;   // (#3675) with its gear keys: the cast reads the affixes off it
         else { item.clear(); data.clear(); }
     }
     return true;
 }
 
-uint32_t StampEpoch();   // defined below: View uses it first
+// The cell holding the copy Resolve returned, whose stamp is its wait: the held cell when it has exactly that data, else a cell
+// that does; with no exact data anywhere, the held cell of that item and book, else the first such cell. nullptr: no copy.
+const InvSlot* WaitCell(const SpellCaster& c, const std::string& item, const std::string& data) {
+    if (!c.inventory) return nullptr;
+    const std::vector<InvSlot>& g = c.inventory->grid();
+    const uint32_t book = Focus_BookId(data);
+    auto match = [&](const InvSlot& cell) { return !cell.empty() && cell.id == item && Focus_BookId(cell.data) == book; };
+    const InvSlot* held = c.heldCell >= 0 && c.heldCell < (int)g.size() && match(g[c.heldCell]) ? &g[c.heldCell] : nullptr;
+    if (held && held->data == data) return held;
+    for (const InvSlot& cell : g)
+        if (match(cell) && cell.data == data) return &cell;
+    if (held) return held;
+    for (const InvSlot& cell : g)
+        if (match(cell)) return &cell;
+    return nullptr;
+}
 
 bool View(uint64_t id, SpellCasterView& v) {
     v = SpellCasterView();
@@ -159,19 +185,12 @@ bool View(uint64_t id, SpellCasterView& v) {
     v.staggers = c.survival ? c.survival->staggers : 0;
     v.magic = c.magic;
     bool hasCell = false;
-    if (c.inventory) {
-        const std::vector<InvSlot>& g = c.inventory->grid();
-        auto tryCell = [&](const InvSlot& cell) {
-            if (cell.empty() || cell.id != item || Focus_BookId(cell.data) != v.book) return false;
-            hasCell = true;
-            if (ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch()))
-                v.readyTick = ItemData::GetInt(cell.data, "t", 0);
-            else
-                v.readyTick = 0;   // epoch mismatch: a stamp from another process, ready
-            return true;
-        };
-        if (c.heldCell >= 0 && c.heldCell < (int)g.size() && tryCell(g[c.heldCell])) { /* held copy wins */ }
-        else for (const InvSlot& cell : g) if (tryCell(cell)) break;
+    if (const InvSlot* cell = WaitCell(c, item, data)) {
+        hasCell = true;
+        if (ItemData::Has(cell->data, "t") && (!ItemData::Has(cell->data, "p") || ItemData::GetInt(cell->data, "p", 0) == (int)StampEpoch()))
+            v.readyTick = ItemData::GetInt(cell->data, "t", 0);
+        else
+            v.readyTick = 0;   // epoch mismatch: a stamp from another process, ready
     }
     v.hasCell = hasCell;
     if (!hasCell) {   // no matching cell: the deck's own wait still binds (a heldCell naming a grid cell is a fresh copy: ready)
@@ -340,20 +359,14 @@ int SpellHost_WaitMs(uint64_t caster, long long tick) {
         SpellCaster c; std::string item, data;
         bool hasCell = false;
         long long cellUntil = 0;
-        if (Resolve(caster, c, item, data) && c.inventory) {
-            const uint32_t book = Focus_BookId(data);
-            const std::vector<InvSlot>& g = c.inventory->grid();
-            auto tryCell = [&](const InvSlot& cell) {
-                if (cell.empty() || cell.id != item || Focus_BookId(cell.data) != book) return false;
+        if (Resolve(caster, c, item, data)) {
+            if (const InvSlot* cell = WaitCell(c, item, data)) {
                 hasCell = true;
-                if (ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch())) {
-                    const long long stored = ItemData::GetInt(cell.data, "t", 0);
+                if (ItemData::Has(cell->data, "t") && (!ItemData::Has(cell->data, "p") || ItemData::GetInt(cell->data, "p", 0) == (int)StampEpoch())) {
+                    const long long stored = ItemData::GetInt(cell->data, "t", 0);
                     if (!Deck_DeadlineStale(tick, stored)) cellUntil = stored;
                 }
-                return true;
-            };
-            if (c.heldCell >= 0 && c.heldCell < (int)g.size() && tryCell(g[c.heldCell])) { /* held copy wins */ }
-            else for (const InvSlot& cell : g) if (tryCell(cell)) break;
+            }
         }
         until = hasCell ? cellUntil : d->readyTick;
     }
@@ -907,6 +920,23 @@ TEST(SpellHostNet, RequestBookNeedsThatCopyInTheInventory) {
     clock.To(100 + Deck_Ticks(a.windupMs), &out);
     ASSERT_EQ(out.size(), 1u);
     EXPECT_EQ(out[0].outcome, SpellCastOutcome::Cast);
+}
+
+TEST(SpellHostNet, AnyReadyIdenticalCopyCastsAndStampsThatOne) {
+    HostRig rig;
+    std::string d = ItemData::SetInt("", "t", 1000);
+    d = ItemData::SetInt(d, "p", (int)StampEpoch());
+    rig.inv.grid()[0] = InvSlot{ "wand", 100, 0.0f, d };
+    rig.inv.grid()[1] = InvSlot{ "wand", 100, 0.0f };
+    const SpellCastAnswer a = SpellHost_RequestBook(nullptr, 100, 7, 0, 0, 0);
+    ASSERT_EQ(a.reason, DeckReason::None);
+    std::vector<SpellCastEvent> out;
+    Clock clock(100);
+    clock.To(100 + Deck_Ticks(a.windupMs), &out);
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_TRUE(ItemData::Has(rig.inv.grid()[1].data, "t"));
+    EXPECT_EQ(ItemData::GetInt(rig.inv.grid()[1].data, "t", 0), SpellHost_Deck(7)->readyTick);
+    EXPECT_EQ(ItemData::GetInt(rig.inv.grid()[0].data, "t", 0), 1000);
 }
 
 TEST(SpellHostNet, TheCopyLeavingTheInventoryCancelsAtTheFireTick) {
