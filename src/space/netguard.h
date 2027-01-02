@@ -26,6 +26,7 @@ struct NetGuard {
 
 enum class GuardVerdict { Accept, Drop, Kick };
 constexpr size_t kGuardMaxBytes = 4096; // no client message is near this (inputs ~200 bytes, chat 256 + header)
+constexpr size_t kGuardMaxInvLayoutBytes = 32768; // 61 cells x (64-byte id + 255-byte data + centi/length prefixes) is under 20 KiB
 
 // One message from a client: `kind` its id, `bytes` its size, `wellFormed` whether its reader accepted it. `why` says what
 // was wrong (for the log) when it isn't Accept. `now` is when the message arrived, not when it is processed (#5403): a
