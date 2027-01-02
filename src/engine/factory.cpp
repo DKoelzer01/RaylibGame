@@ -872,6 +872,7 @@ std::map<uint64_t, LeyBody> leyBodies;
 MachineStatus DrillBlocked(uint64_t body, const Machine& m); // (below)
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingBelts;  // (#1735 PR 3) from a load: by belt run id, "item gap ..."
 std::map<std::tuple<uint64_t, uint32_t, int>, std::vector<std::string>> pendingTubes;  // (#1695) by tube run id: "rr srcRR", then "item gap dest ..."
+std::map<std::tuple<uint64_t,uint32_t,int>, std::vector<std::string>> pendingDrives; // from a load: "s" lines, name/count pairs by drive part
 // (#1735 PR 4) MP belt sync, under viewMutex: the plots clients watch (their steps recorded), each one's recent steps, and
 // snapshots asked for (empty until the sim thread fills one at a step boundary).
 std::set<std::pair<uint64_t, uint32_t>> beltWatch;
@@ -1696,6 +1697,31 @@ void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
             if (part < 0) continue;
             ps.driveContents[part] = ps.storageNets[n].drives[d];
         }
+    // Loaded drive contents ("s" lines): consume pendingDrives for present StorageDrive parts only; absent parts stay pending for a later chunk.
+    {
+        std::set<int> presentDrives;
+        for (const auto& [part, type] : L.machines) if (type == PartType::StorageDrive) presentDrives.insert(part);
+        for (auto it = pendingDrives.lower_bound({ L.body, L.plot, INT_MIN }); it != pendingDrives.end() && std::get<0>(it->first) == L.body && std::get<1>(it->first) == L.plot;) {
+            const int part = std::get<2>(it->first);
+            if (!presentDrives.count(part)) { ++it; continue; }
+            StorageDrive drive = Storage_MakeDrive(StorageTier::MV); // capacity 65536
+            long long total = 0;
+            const std::vector<std::string>& words = it->second;
+            for (size_t k = 0; k + 1 < words.size(); k += 2) {
+                const int item = tables.find(words[k]);
+                if (item < 0) continue;
+                long long count = 0;
+                const auto [end, err] = std::from_chars(words[k + 1].data(), words[k + 1].data() + words[k + 1].size(), count);
+                if (err != std::errc() || end != words[k + 1].data() + words[k + 1].size() || count <= 0) continue;
+                const long long room = 65536 - total;
+                const long long keep = std::min(count, room);
+                if (keep > 0) { drive.contents[item] += (int)keep; total += keep; }
+                for (long long e = 0; e < count - keep; ++e) { ItemOut r; r.item = item; r.count = 1; r.to = L.refundTo; refunds.push_back(r); }
+            }
+            ps.driveContents[part] = std::move(drive);
+            it = pendingDrives.erase(it);
+        }
+    }
     // A drive absent from the new layout was removed: refund its contents (one entry per item type, in
     // std::map order) to L.refundTo, then drop the entry. Present drives are kept. Runs before the flood/clear.
     {
@@ -5906,6 +5932,17 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
         }
         ApplyCarried(moved, {}, before);
     }
+    // Sync live storageNets drives into each plot's driveContents (same merge as BuildStorage), so a save holds
+    // contents even when the next BuildStorage has not run yet.
+    for (PlotSim& ps : plots) {
+        if (ps.body != bodyId) continue;
+        for (size_t n = 0; n < ps.storageNets.size() && n < ps.storageDriveParts.size(); ++n)
+            for (size_t d = 0; d < ps.storageNets[n].drives.size() && d < ps.storageDriveParts[n].size(); ++d) {
+                const int part = ps.storageDriveParts[n][d];
+                if (part < 0) continue;
+                ps.driveContents[part] = ps.storageNets[n].drives[d];
+            }
+    }
     // (#1302) Far plots in the summary sim first come up to now, so the save holds their chests as they are.
     const long long now = tickCount.load();
     for (PlotSim& ps : plots) if (ps.body == bodyId && ps.mode == PlotSim::Mode::Summary && !ps.nearPlayer) { AdvanceSummary(ps, ps.lastAdvance, now); ps.lastAdvance = now; }
@@ -5947,6 +5984,20 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
     }
     auto tubeLines = [&](size_t words) { return std::max<size_t>(1, ((words - 2) / 3 + kBeltItemsPerLine - 1) / kBeltItemsPerLine); };
     for (const auto& t : tubeOut) n += (int)tubeLines(std::get<2>(t).size());
+    // Storage drives: "s <plot> <part> <name> <count> ..." (std::map order), at most 64 pairs a line. Pending
+    // drives for this body go out verbatim; live driveContents likewise (empty drives write nothing).
+    std::vector<std::tuple<uint32_t, int, std::vector<std::string>>> driveOut;
+    for (const auto& [key, rest] : pendingDrives) if (std::get<0>(key) == bodyId) driveOut.push_back({ std::get<1>(key), std::get<2>(key), rest });
+    for (const PlotSim& ps : plots) {
+        if (ps.body != bodyId) continue;
+        for (const auto& [part, drive] : ps.driveContents) {
+            if (drive.contents.empty()) continue;
+            std::vector<std::string> words;
+            for (const auto& [item, count] : drive.contents) { words.push_back(tables.name(item)); words.push_back(std::to_string(count)); }
+            driveOut.push_back({ ps.plot, part, std::move(words) });
+        }
+    }
+    for (const auto& d : driveOut) n += (int)((std::get<2>(d).size() / 2 + kBeltItemsPerLine - 1) / kBeltItemsPerLine);
     // (#2071) What is left of each deposit drills touched: "d 0 0 <deposit id> <units>" (the drills' unmined grants go back
     // into it; a loaded drill starts with none)
     std::map<uint64_t, long long> deposits;
@@ -5983,6 +6034,12 @@ void Factory::Save(FILE* f, uint64_t bodyId) {
             fprintf(f, "t %u %d %s %s", plot, id, words[0].c_str(), words[1].c_str());
             const size_t at = 2 + line * 3 * kBeltItemsPerLine;
             for (size_t k = at; k < std::min(words.size(), at + 3 * kBeltItemsPerLine); ++k) fprintf(f, " %s", words[k].c_str());
+            fprintf(f, "\n");
+        }
+    for (const auto& [plot, part, words] : driveOut)
+        for (size_t at = 0; at + 1 < words.size(); at += 2 * kBeltItemsPerLine) {
+            fprintf(f, "s %u %d", plot, part);
+            for (size_t k = at; k < std::min(words.size(), at + 2 * kBeltItemsPerLine); ++k) fprintf(f, " %s", words[k].c_str());
             fprintf(f, "\n");
         }
     for (const auto& [plot, part, rest] : waiting) {
@@ -6058,6 +6115,7 @@ void Factory::LoadSaved(uint64_t bodyId, const std::vector<std::string>& lines) 
             t.insert(t.end(), rest.begin() + (t.empty() ? 0 : 2), rest.end());
         }
         else if (tag == "d") { if (rest.size() >= 2) depositLeft[{ bodyId, strtoull(rest[0].c_str(), nullptr, 10) }] = strtoll(rest[1].c_str(), nullptr, 10); } // (#2071) a deposit's units left
+        else if (tag == "s") { auto& d = pendingDrives[{ bodyId, plot, part }]; d.insert(d.end(), rest.begin(), rest.end()); } // storage drive contents, name/count pairs, lines in order
         else pendingStates[{ bodyId, plot, part }] = rest;
     }
 }
@@ -11025,7 +11083,7 @@ const Recipe* RecipeFor(PartType machine, const char* input) {
     for (const Recipe& r : tables.recipes) if (r.machine == machine && !r.in.empty() && r.in[0].item == tables.item(input) && !r.out.empty()) return &r;
     return nullptr;
 }
-void MbReset() { plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingTubes.clear(); pendingMoved.clear(); pendingDriveMoved.clear(); depositLeft.clear(); refunds.clear(); }
+void MbReset() { plots.clear(); plotIndexDirty = true; pendingStates.clear(); pendingBelts.clear(); pendingTubes.clear(); pendingDrives.clear(); pendingMoved.clear(); pendingDriveMoved.clear(); depositLeft.clear(); refunds.clear(); }
 } // namespace
 
 // A coke oven battery (parallel 2) takes coal from two input hatches as one pool: inputs claimed at the start, two cokes at
@@ -13845,6 +13903,116 @@ TEST(Factory, StorageUnfuelledGeneratorMovesNothing) { // (#3815) cables + volta
     EXPECT_EQ(CountItems(ps.machines[0].in.data(), kChestSlots, stone), 5);
     EXPECT_EQ(ps.storageNets.empty() ? 0 : Storage_Count(ps.storageNets[0], stone), 0);
     EXPECT_EQ(CountItems(ps.machines[5].in.data(), kSlots, stone), 0);
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveFullSurvivesSaveLoad) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [] {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout());
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    EXPECT_EQ(Storage_Insert(ps.storageNets[0], stone, 65536), 65536);
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_drive_full_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+"); ASSERT_TRUE(f);
+    Factory::Save(f, 9); rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f); fclose(f); std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout());
+    PlotSim& ps2 = *FindPlot(9, 7);
+    ASSERT_EQ(ps2.driveContents.count(2), 1u);
+    EXPECT_EQ(ps2.driveContents[2].contents[stone], 65536);
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveOldSaveWithoutDriveLineLoadsEmpty) {
+    LoadRecipes();
+    auto layout = [] {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout());
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_drive_old_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+"); ASSERT_TRUE(f);
+    Factory::Save(f, 9); rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f); fclose(f); std::remove(path.c_str());
+    for (const std::string& l : lines) EXPECT_EQ(l.rfind("s ", 0), std::string::npos);
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout());
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.driveContents.count(2), 1u);
+    EXPECT_TRUE(ps.driveContents[2].contents.empty());
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveLoadSaveIdentical) {
+    LoadRecipes();
+    const int stone = tables.item("stone"), coal = tables.item("coal");
+    auto layout = [] {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        L.machines.push_back({ 3, PartType::StorageController }); L.machineCells.push_back({ { 6, 0, 0 }, { 7, 0, 0 } }); L.machineVariant.push_back("");
+        ConduitRun r; r.id = 1; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, -8 }, { 108, 0, -8 } }; L.belts = { r };
+        return L;
+    };
+    auto saveLines = []() -> std::vector<std::string> {
+        const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_drive_identical_test.txt").string();
+        FILE* f = fopen(path.c_str(), "w+"); if (!f) return {};
+        Factory::Save(f, 9); rewind(f);
+        const std::vector<std::string> lines = Factory::ReadSaved(f); fclose(f); std::remove(path.c_str());
+        return lines;
+    };
+    MbReset();
+    ApplyLayout(layout());
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 1u);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    Storage_Insert(ps.storageNets[0], coal, 2);
+    const std::vector<std::string> first = saveLines();
+    MbReset();
+    Factory::LoadSaved(9, first);
+    ApplyLayout(layout());
+    const std::vector<std::string> second = saveLines();
+    EXPECT_EQ(second, first);
+    MbReset();
+}
+TEST(Factory, StorageDriveSaveControllerlessSurvives) {
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto layout = [] {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        L.machines.push_back({ 2, PartType::StorageDrive }); L.machineCells.push_back({ { 4, 0, 0 }, { 5, 0, 0 } }); L.machineVariant.push_back("");
+        return L;
+    };
+    MbReset();
+    ApplyLayout(layout());
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.driveContents.count(2), 1u);
+    ps.driveContents[2].contents[stone] = 3;
+    const std::string path = (std::filesystem::temp_directory_path() / "raylibgame_factory_drive_controllerless_test.txt").string();
+    FILE* f = fopen(path.c_str(), "w+"); ASSERT_TRUE(f);
+    Factory::Save(f, 9); rewind(f);
+    const std::vector<std::string> lines = Factory::ReadSaved(f); fclose(f); std::remove(path.c_str());
+    MbReset();
+    Factory::LoadSaved(9, lines);
+    ApplyLayout(layout());
+    PlotSim& ps2 = *FindPlot(9, 7);
+    ASSERT_EQ(ps2.driveContents.count(2), 1u);
+    EXPECT_EQ(ps2.driveContents[2].contents[stone], 3);
     MbReset();
 }
 #endif
