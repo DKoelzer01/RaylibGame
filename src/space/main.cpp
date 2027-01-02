@@ -6611,7 +6611,7 @@ int main(int argc, char** argv)
                                 float best = 1e30f;
                                 for (const Vector3& c : found) { const float dd = Vector3Distance(Vector3Normalize(c), home); if (dd < best) { best = dd; isl = c; } }
                                 if (found.empty()) { printf("bench: biomes: no floating island within 40 km\n"); ++benchShotBiomes; }
-                                else { player.spawnOn(world, *p, Vector3Normalize(isl)); player.flyMode = true; islPhase = 1; islT0 = GetTime(); }
+                                else { player.spawnOn(world, *p, p->dirToWorld(Vector3Normalize(isl))); player.flyMode = true; islPhase = 1; islT0 = GetTime(); } // isl is body-local (#7017)
                             } else {
                                 const Vector3 up = Vector3Normalize(isl);
                                 const Vector3 t1 = Vector3Normalize(Vector3CrossProduct(up, { 0, 1, 0 }));
@@ -6623,7 +6623,7 @@ int main(int argc, char** argv)
                         } else
                         if (k >= kShotCount) { printf("bench: biomes: shots done\n"); benchShotBiomes = -1; }
                         else if (!waiting) {
-                            player.spawnOn(world, *p, dirs[k]);
+                            player.spawnOn(world, *p, p->dirToWorld(dirs[k])); // dirs[k] is body-local (#7017)
                             player.flyMode = true;
                             waiting = true; t0 = GetTime();
                         } else {
@@ -6666,7 +6666,7 @@ int main(int argc, char** argv)
                         else {
                             const Vector3 up = Vector3Normalize(seep);
                             printf("bench: oil: nearest seep %.1f km from the start (%s)\n", best / 1000.0f, BiomeName(pf->biomeAt(up, pf->elevation(up))));
-                            player.spawnOn(world, *p, up);
+                            player.spawnOn(world, *p, p->dirToWorld(up)); // up from seep is body-local (#7017)
                             player.flyMode = true;
                             oilPhase = 1; oilT0 = GetTime();
                         }
