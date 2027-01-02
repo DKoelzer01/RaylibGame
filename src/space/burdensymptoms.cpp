@@ -197,6 +197,16 @@ uint64_t BurdenSymptoms_HostShadeId(uint32_t session) {
     return it == gRemoteShades.end() ? 0 : it->second.second;
 }
 
+void BurdenSymptoms_HostShadeClearAll() {
+    for (const auto& kv : gRemoteShades)
+        if (kv.second.second) Animals_Despawn(kv.second.second);
+    gRemoteShades.clear();
+}
+
+bool BurdenSymptoms_HostShadeHasState(uint32_t session) {
+    return gRemoteShades.find(session) != gRemoteShades.end();
+}
+
 void BurdenSymptoms_Update(Scene& world, float dt) {
     if (!Magic_Enabled()) return;
     ShadeUpdate(world, dt);
@@ -246,6 +256,7 @@ void BurdenSymptoms_Draw3D(Scene& world) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#2403): the shimmer's strength, when a wisp comes, stays, fades and is shooed ----
 #include <gtest/gtest.h>
+#include "unit_helpers.h"
 
 TEST(BurdenSymptoms, ShimmerStartsAtUnsettledAndGrows) {
     EXPECT_FLOAT_EQ(Burden_ShimmerStrength(0.0f), 0.0f);
@@ -388,6 +399,20 @@ TEST(BurdenShade, ComingAndGoingAreCaptionsNotToasts) { // (#4024)
     EXPECT_TRUE(Subtitles_DebugLine("A cold presence draws near", &ang, &dir));
     EXPECT_TRUE(Subtitles_DebugLine("The cold presence fades", &ang, &dir));
     Subtitles_SetLevel(lvl);
+}
+
+TEST(BurdenShade, HostShadeClearAllDropsEverySession) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    BurdenSymptoms_HostShadeDrop(5150);
+    BurdenSymptoms_HostShade(world, 5150, 90.0f, nullptr, DVec3{}, 1.0f);
+    BurdenSymptoms_HostShadeDrop(5151);
+    BurdenSymptoms_HostShade(world, 5151, 90.0f, nullptr, DVec3{}, 1.0f);
+    ASSERT_TRUE(BurdenSymptoms_HostShadeHasState(5150));
+    ASSERT_TRUE(BurdenSymptoms_HostShadeHasState(5151));
+    BurdenSymptoms_HostShadeClearAll();
+    EXPECT_FALSE(BurdenSymptoms_HostShadeHasState(5150));
+    EXPECT_FALSE(BurdenSymptoms_HostShadeHasState(5151));
+    EXPECT_EQ(BurdenSymptoms_HostShadeId(5150), 0u);
 }
 
 TEST(BurdenShade, HostShadeDropUnknownSessionIsNoop) {

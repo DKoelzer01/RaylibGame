@@ -5377,6 +5377,7 @@ void Host_Stop() {
     sessions.clear();
     nextSession = 1;
     remotes.clear();
+    BurdenSymptoms_HostShadeClearAll(); // the remote shades go with their remotes
     heldHits.clear(); testPingMs = -1; // (#3685)
     machineStatesSent.clear(); machineAnvilsSent.clear(); machineStalledSent.clear(); // (#1311) session ids start again
     machineUnpoweredSent.clear(); machineRatesSent.clear(); machineSpeedsSent.clear();
@@ -5728,6 +5729,7 @@ int Host_InstanceCount(uint32_t session, const std::string& item) {
 bool Host_ForgetPlayers() {
     for (const Session& s : sessions) if (s.online) return false;
     sessions.clear(); remotes.clear(); heldHits.clear();
+    BurdenSymptoms_HostShadeClearAll(); // the remote shades go with their remotes
     return true;
 }
 
