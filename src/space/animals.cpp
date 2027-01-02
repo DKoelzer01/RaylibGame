@@ -1196,12 +1196,14 @@ int Animals_Spawn(Scene& world, Planetoid& body, const std::string& id, Vector3 
 }
 
 uint64_t Animals_SpawnHaunt(Scene& world, const std::string& id, float dist) {
-    Planetoid* here = player.nearest;
+    return Animals_SpawnHauntAt(world, player.nearest, player.position, id, dist);
+}
+uint64_t Animals_SpawnHauntAt(Scene& world, Planetoid* here, const DVec3& worldPos, const std::string& id, float dist) {
     const auto* pf = here ? dynamic_cast<const PlanetField*>(here->field.get()) : nullptr;
     const int si = SpeciesIndex(id);
     if (!pf || si < 0) return 0;
     (void)world;
-    const Vector3 local = here->toLocalD(player.position).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
+    const Vector3 local = here->toLocalD(worldPos).toFloat(); // (body-local doubles, not render space: Plan 11 #1412)
     const Vector3 up = Vector3Normalize(local);
     Vector3 east, north;
     TangentFrame(up, east, north);
@@ -1238,10 +1240,12 @@ bool Animals_Despawn(uint64_t netId) {
 }
 
 float Animals_DistanceToPlayer(uint64_t netId) {
+    return Animals_DistanceTo(netId, player.nearest, player.position);
+}
+float Animals_DistanceTo(uint64_t netId, Planetoid* here, const DVec3& worldPos) {
     const int i = Animals_FindNet(netId);
-    Planetoid* here = player.nearest;
     if (i < 0 || !here || animals[i].body != here->name) return -1.0f;
-    return (float)(animals[i].pos - here->toLocalD(player.position)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
+    return (float)(animals[i].pos - here->toLocalD(worldPos)).length(); // (doubles: 60 km out a float is ~4 mm coarse)
 }
 
 int Animals_Nearest(Vector3 local, float range) {
