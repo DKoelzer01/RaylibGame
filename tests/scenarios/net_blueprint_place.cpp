@@ -23,7 +23,7 @@
 #include <vector>
 
 namespace {
-constexpr uint16_t kPort = 27959;
+constexpr uint16_t kPort = 27994;
 // A frame at most every 1/60 s of wall time (net/creative-fly: a client sending inputs faster is a flood the server kicks).
 void RealTime() {
     static double next = 0.0;
@@ -41,6 +41,7 @@ struct State {
     double stockBefore = 0.0;
     int refusedBefore = 0;   // partsRefused before the second queue
     bool secondQueued = false; // the second blueprint has been queued
+    double secondQueuedAt = 0.0; // c.clock when it was queued: wait for server replies before checking
     bool queued = false;     // the first blueprint has been queued
     bool skip = false;
 } S;
@@ -138,7 +139,10 @@ SCENARIO("net/blueprint-place") {
             const int queued = NetClient_QueueBlueprintParts(S.cl, *c.body, *S.plot, BlueprintParts(), { 0, 0, 0 });
             c.check("the second queue queues 0 parts", queued == 0);
             S.secondQueued = true;
+            S.secondQueuedAt = c.clock;
+            return false;
         }
+        if (c.clock - S.secondQueuedAt < 1.0) return false; // give any server reply a second to arrive first
         c.check("no new parts", (int)S.plot->parts.size() == 6);
         c.check("no new refusals", S.cl.partsRefused == S.refusedBefore);
         NetClient_Disconnect(S.cl);
