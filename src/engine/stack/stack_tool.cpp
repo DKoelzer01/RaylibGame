@@ -3730,6 +3730,54 @@ TEST(Stack, SampleGridPondClamp) {
     EXPECT_EQ(g.water[at(0, 0)], 2000); // border group: old rule, pond level despite own 1500
 }
 
+TEST(Stack, SampleGridHeldLakeNotHeld) {
+    // 5x5 grid, cell 25, side 100. Height field at 10 m: i0=j0=-2, w=h=13,
+    // x,y in -20..100, default 2500. Lake+wet 1000 on the four 10 m nodes round
+    // 25 m nodes (1,2) and (2,2): median level 2000. Footprint ground 1000,
+    // corridor x=70..100 at y=50,60 set to the sill value (1000 here).
+    auto mk10 = [](int32_t fill) { Field f; f.cell = 10; f.i0 = -2; f.j0 = -2; f.w = 13; f.h = 13; f.v.assign(169, fill); return f; };
+    auto idx10 = [](int64_t x, int64_t y) { return (size_t)(y / 10 + 2) * 13 + (size_t)(x / 10 + 2); };
+    Field height = mk10(2500);
+    for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
+                          std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } })
+        height.v[idx10(p.first, p.second)] = 1000;
+    for (int64_t x = 70; x <= 100; x += 10) { height.v[idx10(x, 50)] = 1000; height.v[idx10(x, 60)] = 1000; }
+    Field lake = mk10(0), wet = mk10(0);
+    for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
+                          std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } }) {
+        lake.v[idx10(p.first, p.second)] = 1000; wet.v[idx10(p.first, p.second)] = 1000;
+    }
+    Result r;
+    r.fields["height"] = height; r.fields["area"] = mk10(0); r.fields["lake"] = lake; r.fields["rivers25.height"] = wet;
+    r.fields["bed"] = mk10(0); r.fields["granite"] = mk10(0); r.fields["basalt"] = mk10(0); r.fields["karst"] = mk10(0); r.fields["seq"] = mk10(0);
+    const OutGrid g = SampleGrid(r, 0, 0, 25, 100);
+    auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
+    EXPECT_EQ(g.water[at(1, 2)], bakedfile::kNoLevel); // sill 1000 < 1500: no pond water
+    EXPECT_EQ(g.water[at(2, 2)], bakedfile::kNoLevel);
+}
+
+TEST(Stack, SampleGridHeldLakeTakesSill) {
+    auto mk10 = [](int32_t fill) { Field f; f.cell = 10; f.i0 = -2; f.j0 = -2; f.w = 13; f.h = 13; f.v.assign(169, fill); return f; };
+    auto idx10 = [](int64_t x, int64_t y) { return (size_t)(y / 10 + 2) * 13 + (size_t)(x / 10 + 2); };
+    Field height = mk10(2500);
+    for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
+                          std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } })
+        height.v[idx10(p.first, p.second)] = 1000;
+    for (int64_t x = 70; x <= 100; x += 10) { height.v[idx10(x, 50)] = 1800; height.v[idx10(x, 60)] = 1800; }
+    Field lake = mk10(0), wet = mk10(0);
+    for (const auto& p : { std::pair{ 25, 50 }, std::pair{ 35, 50 }, std::pair{ 25, 60 }, std::pair{ 35, 60 },
+                          std::pair{ 50, 50 }, std::pair{ 60, 50 }, std::pair{ 50, 60 }, std::pair{ 60, 60 } }) {
+        lake.v[idx10(p.first, p.second)] = 1000; wet.v[idx10(p.first, p.second)] = 1000;
+    }
+    Result r;
+    r.fields["height"] = height; r.fields["area"] = mk10(0); r.fields["lake"] = lake; r.fields["rivers25.height"] = wet;
+    r.fields["bed"] = mk10(0); r.fields["granite"] = mk10(0); r.fields["basalt"] = mk10(0); r.fields["karst"] = mk10(0); r.fields["seq"] = mk10(0);
+    const OutGrid g = SampleGrid(r, 0, 0, 25, 100);
+    auto at = [](int i, int j) { return (size_t)j * 5 + (size_t)i; };
+    EXPECT_EQ(g.water[at(1, 2)], 1800); // sill 1800 < 2000: pond takes the sill
+    EXPECT_EQ(g.water[at(2, 2)], 1800);
+}
+
 TEST(Stack, WeatherFollowsLaidCourseWhenStackLevelOn) {
     struct Empty { ~Empty() { Moved() = {}; } } empty; Moved() = {};
     auto run = [](bool on) {
