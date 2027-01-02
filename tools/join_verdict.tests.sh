@@ -44,4 +44,10 @@ printf 'join: could not join 127.0.0.1:27951: no answer from the host\n' > "$tmp
 run selfexit "$tmp/selfexit.log" 1 300
 check "self-exit names hook missing" "$(grep -c 'not reached: no bench: join line (hook line missing, carol exit 1)' "$tmp/selfexit.out")" 1
 
+# (#2720) test_join.sh runs without drawing, asks for no screenshot, and names a failed download.
+check "test_join exports NO_RENDER" "$(grep -c '^export RAYLIBGAME_NO_RENDER=1' "$root/tools/test_join.sh")" 1
+check "test_join asks for no screenshot" "$(grep -c 'JOIN_SHOT\|bench_join_bob' "$root/tools/test_join.sh" || true)" 0
+check "carol branch matches bench could-not-join" "$(grep -c 'bench: join: could not join' "$root/tools/test_join.sh")" 1
+check "carol branch still matches no answer" "$(grep -c 'no answer from' "$root/tools/test_join.sh")" 1
+
 exit $fail
