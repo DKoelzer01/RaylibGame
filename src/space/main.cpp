@@ -11599,12 +11599,16 @@ int main(int argc, char** argv)
                             for (float d = 0.0f; d <= 500.0f; d += 1.0f)
                                 if (best->field->density(Vector3Scale(dir, r - d), best->edits.get()) >= ISO_LEVEL) { height = d; break; }
                         }
-                        std::string args;
-                        for (int i = 0; i < argc; ++i) { if (i) args += ' '; args += argv[i]; }
                         const std::string path = FlatEvidencePath(Scenario_Active() ? Scenario_RunDir() : std::string());
+                        std::string label;
+                        if (Scenario_Active()) {
+                            // Scenario_PrepareArgs rewrites argv, so the scenario name comes from the run folder (<out>/<name>).
+                            label = std::filesystem::path(Scenario_RunDir()).filename().string();
+                        } else {
+                            for (int i = 0; i < argc; ++i) { if (i) label += ' '; label += argv[i]; }
+                        }
                         ExportImage(view, path.c_str());
-                        printf("bench: flat view evidence: %s | camera %.1f %.1f %.1f, %.1f m over the ground | saved %s\n",
-                               args.c_str(), eye.x, eye.y, eye.z, height, path.c_str());
+                        printf("%s", FlatFailureMessage(label, eye.x, eye.y, eye.z, height, path).c_str());
                     }
                     UnloadImageColors(px);
                     UnloadImage(view);

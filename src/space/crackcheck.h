@@ -15,3 +15,7 @@ bool FlatPicture(const Color* px, long n);
 // (#6710) Where the flat-view evidence PNG goes: inside the scenario run folder when there is one
 // (CI uploads that folder), else beside bench.png in the working directory.
 std::string FlatEvidencePath(const std::string& runDir);
+
+// (#6710) The flat-view failure line: names the test/scenario, the camera position and height
+// over the ground, and where the frame was saved.
+std::string FlatFailureMessage(const std::string& label, double x, double y, double z, double height, const std::string& path);
