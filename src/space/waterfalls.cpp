@@ -342,6 +342,7 @@ namespace {
 
     // The vertices of `sheets`, built on src's snapshot.
     void RebuildS0Falls(const s0surface::Source& src, const std::vector<fallstrands::Sheet>& sheets) {
+        if (!src.snap) return;
         const s0snap::Snapshot& snap = *src.snap;
         auto local = [&](const fallstrands::Vertex& v) { return s0surface::Local(src, v.x, v.y, v.z); };
         s0Verts.clear();
@@ -365,10 +366,12 @@ namespace {
                 probed.push_back(probeKey);
                 const float downSign = (sh.face == s0snap::kEast || sh.face == s0snap::kNorth) ? 1.0f : -1.0f;
                 auto groundAt = [&](float bx, float by) -> float {
+                    if (!(snap.cellM > 0) || !std::isfinite(snap.cellM) || snap.nx <= 0 || snap.ny <= 0) return -1.0f;
                     const int ci = (int)std::floor(bx / snap.cellM), cj = (int)std::floor(by / snap.cellM);
-                    if (ci < 0 || cj < 0 || ci >= snap.nx || cj >= snap.ny) return NAN;
-                    return src.groundUm && src.groundUm->size() == (size_t)snap.nx * snap.ny
-                        ? (float)(*src.groundUm)[(size_t)cj * snap.nx + ci] * 1e-6f : snap.at(ci, cj).bedM;
+                    if (ci < 0 || cj < 0 || ci >= snap.nx || cj >= snap.ny) return -1.0f;
+                    if (src.groundUm && src.groundUm->size() == (size_t)snap.nx * snap.ny)
+                        return (float)(*src.groundUm)[(size_t)cj * snap.nx + ci] * 1e-6f;
+                    return snap.col.size() == (size_t)snap.nx * snap.ny ? snap.at(ci, cj).bedM : -1.0f;
                 };
                 for (int k = 0; k <= n; ++k) {
                     int li = -1, lj = -1;
