@@ -1,11 +1,19 @@
 // SCRATCH (#6833), print only, never merge. Reads the stored 10 m fields of a run that already exists (no bake).
-namespace stack { bool Load(const std::string& dir, Field& f, uint64_t key); }
 namespace {
+
+bool Read(const std::string& dir, Field& f) { // frame.cpp's .fld layout
+    struct Head { char magic[8]; uint64_t key, hash; int64_t i0, j0; int32_t w, h, cell, pad; } h{};
+    FILE* in = fopen((dir + "/" + f.layer + "." + f.name + ".fld").c_str(), "rb"); if (!in) return false;
+    bool ok = fread(&h, sizeof h, 1, in) == 1 && !memcmp(h.magic, "STKFLD01", 8);
+    if (ok) { f.i0 = h.i0; f.j0 = h.j0; f.w = h.w; f.h = h.h; f.cell = h.cell; f.v.resize((size_t)h.w * h.h); ok = fread(f.v.data(), 4, f.v.size(), in) == f.v.size(); }
+    fclose(in);
+    return ok;
+}
 
 struct Stored {
     Field H, Wa, De, A, dn, L, H25, Up, Ra, F[kColumnFields], fine, loose, slopes;
     bool ok = true;
-    void get(const std::string& d, Field& f, const char* layer, const char* name) { f.layer = layer; f.name = name; if (!Load(d, f, 0)) { ok = false; printf("missing %s.%s\n", layer, name); } }
+    void get(const std::string& d, Field& f, const char* layer, const char* name) { f.layer = layer; f.name = name; if (!Read(d, f)) { ok = false; printf("missing %s.%s\n", layer, name); } }
     explicit Stored(const std::string& d) {
         get(d, H, "course10", "height"); get(d, Wa, "course10", "water"); get(d, De, "course10", "deep");
         get(d, A, "rivers25", "area"); get(d, dn, "rivers25", "down"); get(d, L, "rivers25", "lake"); get(d, H25, "rivers25", "height");
