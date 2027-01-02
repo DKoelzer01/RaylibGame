@@ -370,7 +370,7 @@ def main_sites(folder, dump, seed, outdir, picdir):  # added after the run: two 
     w = f.setup(folder, dump)
     rv, nodes = w['rv'], w['nodes']
     near, done = repin(w, 30)['pin'], []
-    for cx, cy, half, name in ((4913, 13287, 350, 'conf1'), (5075, 13237, 500, 'conf2')):
+    for cx, cy, half, name in (((4913, 13287, 350, 'conf1'),) if seed == 7 else ((1000, 3800, 500, 'conf2'),)):
         cand = []
         for a in rv.conf - set(rv.held) - rv.lakepins:
             x, y = rv.spot(a)
