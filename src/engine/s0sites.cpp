@@ -983,13 +983,16 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && Mouth(W, q, lids[q], b.wall, b.trueUm, [&](size_t n) { return floor[n]; })) refused.push_back(q);
     for (const size_t q : refused) b.wall[q] = 1;
+    printf("PROBE sources and walls done at %.0f ms\n", MsSince(start)); // diag only
     if (open) c2.river = Roughness(col);
     if (open && cfg.settleMaxTicks > 0) {
         std::vector<int> outlets;
         for (int s = 0; s < 4; ++s)
             for (int p = 1; leaves[s] && p < W - 1; ++p)
                 if (const size_t q = at(s, p, 0); !b.wall[q] && crosses(col[q], out[s])) outlets.push_back((int)q);
+        printf("PROBE profile begins at %.0f ms\n", MsSince(start)); // diag only
         StartProfile(b, col, known, floor, outlets, c2.river);
+        printf("PROBE profile ends at %.0f ms\n", MsSince(start)); // diag only
     }
     b.srcs.erase(std::remove_if(b.srcs.begin(), b.srcs.end(), [&](const Built::Src& s) { return b.wall[(size_t)s.j * W + s.i] != 0; }),
                  b.srcs.end());
@@ -1060,7 +1063,9 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
                 b.trueUm[q] != std::min(swe::SnapBedUm(c.bedUm, kCellUm), cfg.layers * kCellUm)) continue;
             b.sea.push_back((int32_t)q);
         }
+    printf("PROBE settle begins at %.0f ms\n", MsSince(start)); // diag only
     if (open && cfg.settleMaxTicks > 0) Settle(b, cfg, c2, rock, placed, col, known, floor, js, stop);
+    printf("PROBE settle ends at %.0f ms\n", MsSince(start)); // diag only
     // only now: the outlet, the profile and the settled water are the natural river's
     // A corner column can be two reaches'. A window has one source a column: where one of them is lowered, the larger stays.
     auto live = [](const Built::Src& s) { return s.lowRate >= 0 ? s.lowRate : s.rate; };
@@ -1076,6 +1081,7 @@ Site::Built Site::Build(const Config& cfg, const ColumnSource& src, int ox, int 
     for (Built::Src& s : b.srcs) s.rate = live(s);
     for (const auto& r : cut) b.h->prepareBox(r);
     b.ms = MsSince(start);
+    printf("PROBE build total %.0f ms\n", b.ms); // diag only
     return b;
 }
 
