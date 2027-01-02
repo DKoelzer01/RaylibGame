@@ -1173,6 +1173,8 @@ TEST(ResearchGate, MarkFindLatchesFindLines) {
 
 // (#3770) HandIn accepts a switched tier outside the old bounds; an unswitched tier 1 is not looked at.
 TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
+    // (#7029) HandIn consumes from the global inventory: restore it on exit, early ASSERT returns included.
+    struct InventoryRestore7029 { Inventory saved; InventoryRestore7029() : saved(inventory) {} ~InventoryRestore7029() { inventory = saved; } } restoreInventory;
     ASSERT_TRUE(Research_Load());
     std::string error;
     const std::string deliver = "    milestone | deliver copper_ingot 20 | a deliver\n";
@@ -1201,6 +1203,8 @@ TEST(ResearchGate, SwitchedTierOutsideTheOldBoundsAcceptsHandIn) {
 
 // (#5196) A find id that already ends in _sample is the item id; other finds take the suffix.
 TEST(ResearchGate, FindHandInDoesNotDoubleTheSampleSuffix) {
+    // (#7029) HandIn consumes from the global inventory: restore it on exit, early ASSERT returns included.
+    struct InventoryRestore7029 { Inventory saved; InventoryRestore7029() : saved(inventory) {} ~InventoryRestore7029() { inventory = saved; } } restoreInventory;
     ASSERT_TRUE(Research_Load());
     std::string error;
     ASSERT_TRUE(ResearchGate_LoadMilestonesText("3 | Steam | - | text\n    milestone | find crystal_sample | a crystal\n    milestone | find coal_seam | a seam\n", error)) << error;
