@@ -998,6 +998,8 @@ TEST(TraderPanel, EmptyStreamingDisplayIsEmpty) {
 
 // (#6474) A settled deal writes one sale line; the button path adds "Agreed." first, a typed "yes" does not double it.
 TEST(TraderPanel, SettledDealsWriteOneSaleLine) {
+    // (#7029) SettleDeal consumes from the global inventory: restore it on exit, early ASSERT returns included.
+    struct InventoryRestore7029 { Inventory saved; InventoryRestore7029() : saved(inventory) {} ~InventoryRestore7029() { inventory = saved; } } restoreInventory;
     TraderPanelUnsetLlmEnv();
     TraderPanel_Close();
     TraderPanel_Open("Otto");
