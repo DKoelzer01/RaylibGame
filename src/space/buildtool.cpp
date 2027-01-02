@@ -1294,6 +1294,12 @@ std::vector<int> BuildHintYs(int prefFirstY, int count, int step, int fs, float 
     return ys;
 }
 
+// pure: the BUILD label's y; prefY unless its rect would overlap the first hint line, then 2 px above it.
+int BuildLabelY(int prefY, int labelFs, int firstHintY, int hintFs) {
+    if (prefY < firstHintY + hintFs && firstHintY < prefY + labelFs) return firstHintY - 2 - labelFs;
+    return prefY;
+}
+
 void BuildTool_DrawHUD() {
     {   // The bar under the crosshair: a part breaking (amber, filling) or the swing recovering (white).
         const int bx = GetScreenWidth() / 2 - 30, by = GetScreenHeight() / 2 + 20, bw = 60;
@@ -1316,7 +1322,6 @@ void BuildTool_DrawHUD() {
     const char* item = PartItem(p);
     const char* label = IsShape(t) ? TextFormat("%s %s", GetBuildMaterial(buildTool.material).name, PartName(t)) : IsMetalPart(p) ? TextFormat("%s %s", IsSteelPart(p) ? "steel" : "iron", PartName(t)) : PartName(t);
     const char* line = TextFormat("BUILD  %s  (%d %s, have %d)", label, PartCostCount(t), item, inventory.count(item));
-    DrawText(line, cx - MeasureText(line, 22) / 2, GetScreenHeight() - 150, 22, SKYBLUE);
     std::vector<std::string> lines;
     if (IsFreePlaceable(t)) // (#3289)
         lines.push_back(DecorFreeMode() ? std::string(TextFormat("Arrows nudge   %s / %s turn 15 deg   Shift: fine", PlayerInput_KeyName(PlayerInput_Binding(Act::Rotate)), PlayerInput_KeyName(PlayerInput_Binding(Act::Flip))))
@@ -1345,6 +1350,7 @@ void BuildTool_DrawHUD() {
         vitals = { settings.hudPos[kHudVitals][0] * GetScreenWidth(), settings.hudPos[kHudVitals][1] * GetScreenHeight(), 260.0f * GameUI_HudScale(), 110.0f * GameUI_HudScale() };
     }
     const std::vector<int> ys = BuildHintYs(GetScreenHeight() - 30 - (int)(lines.size() - 1) * 24, (int)lines.size(), 24, fs, (float)widestWidth, hotbar, vitals, GetScreenHeight());
+    DrawText(line, cx - MeasureText(line, 22) / 2, BuildLabelY(GetScreenHeight() - 150, 22, ys.empty() ? GetScreenHeight() - 150 + 22 : ys[0], fs), 22, SKYBLUE);
     for (size_t i = 0; i < lines.size() && i < ys.size(); ++i) DrawText(lines[i].c_str(), 10, ys[i], fs, Fade(RAYWHITE, 0.7f));
 }
 
@@ -2536,6 +2542,15 @@ TEST(BuildHintLayout, At960x540AboveHotbarAndAt1920Unchanged) {
     EXPECT_EQ(BuildHintYs(1026, 2, 24, 20, 726.0f, hotbar1920, vitals1920, 1080), (std::vector<int>{ 1026, 1050 }));
     EXPECT_EQ(BuildHintYs(1050, 1, 24, 20, 726.0f, hotbar1920, vitals1920, 1080), (std::vector<int>{ 1050 }));
     EXPECT_EQ(BuildHintYs(486, 2, 24, 20, 480.0f, Rectangle{}, Rectangle{}, 540), (std::vector<int>{ 486, 510 }));
+}
+
+TEST(BuildHintLayout, TwoLineAt960LabelAboveFirstHint) {
+    // 960x540 two-line hint at 398/422 vs label pref 390 (22 px): label moves to 374, ending 2 px above the hint.
+    EXPECT_EQ(BuildLabelY(390, 22, 398, 20), 374);
+    EXPECT_LE(374 + 22, 398);
+    // One-line hint at 422 and the 1920 two-line hint at 1026 do not overlap the label: prefY kept.
+    EXPECT_EQ(BuildLabelY(390, 22, 422, 20), 390);
+    EXPECT_EQ(BuildLabelY(930, 22, 1026, 20), 930);
 }
 
 TEST(BuildTool, ResearchTablePlacementCountsArcaneTableOnce) {
