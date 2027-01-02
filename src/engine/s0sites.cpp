@@ -3070,8 +3070,27 @@ void Site::merge(int into, int from) {
 }
 
 // um more (or less) in a basin's n-th column, in the store. Its first change visits a column that never was.
+namespace {
+struct Dbg6913 {
+    int64_t riverAbove = 0, pondAbove = 0, riverBelow = 0, pondBelow = 0, twice = 0;
+    std::map<std::pair<uint64_t, uint64_t>, int64_t> down;
+    ~Dbg6913() {
+        printf("DBG6913 max um: river col above basin level %lld, pond col above %lld, level above river col %lld, level above pond col %lld, river drop in one tick by drain %lld\n",
+               (long long)riverAbove, (long long)pondAbove, (long long)riverBelow, (long long)pondBelow, (long long)twice);
+    }
+} gDbg;
+}
 void Site::write(int id, size_t n, int64_t um) {
     Basin& b = *basins[(size_t)id];
+    if (um < 0) {
+        const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
+        if (land[(size_t)k].river) {
+            const uint64_t key = (uint64_t)(oy + k / L - kEdgeReach) << 32 | (uint32_t)(ox + k % L - kEdgeReach);
+            int64_t& d = gDbg.down[{ (uint64_t)h->tickNo() << 20 ^ (uint64_t)this, key }];
+            d -= um;
+            gDbg.twice = std::max(gDbg.twice, d);
+        }
+    }
     if (!b.um[n]) {
         const int L = cfg.window + 2 * kEdgeReach, k = b.cells[n];
         const int i = ox + k % L - kEdgeReach, j = oy + k / L - kEdgeReach, c = TileCell(i, j);
@@ -3357,6 +3376,18 @@ void Site::evenEdge() {
     }
     for (size_t id = 0; id < basins.size(); ++id) // what a drain poured back
         if (basins[id]) flush((int)id);
+    for (size_t id = 0; id < basins.size(); ++id) {
+        if (!basins[id] || basins[id]->sea) continue;
+        const Basin& b = *basins[id];
+        for (size_t n = 0; n < b.cells.size(); ++n) {
+            if (!b.um[n] || *b.um[n] <= 0) continue;
+            const int64_t d = outside(b.cells[n]).bed + *b.um[n] - b.level;
+            const bool r = land[(size_t)b.cells[n]].river;
+            int64_t &up = r ? gDbg.riverAbove : gDbg.pondAbove, &dn = r ? gDbg.riverBelow : gDbg.pondBelow;
+            up = std::max(up, d);
+            dn = std::max(dn, -d);
+        }
+    }
     edgeMs = MsSince(start);
 }
 
@@ -10202,3 +10233,37 @@ TEST(S0Sites, RoofPuddleStaysOnTopWhenTheRoomIsFilledAndDugAgain) {
 
 } // namespace
 #endif
+
+// probe (#6913, never merge): part of the window's water taken; how far the stored river stays over the window
+TEST(S0Sites, Probe6913PartTake) {
+    for (const int64_t take : { 50000, 150000, 300000, 600000 }) {
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+            if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+            if (i < 128) return Ground(4000000);
+            Column c = Ground(4000000, 500000);
+            c.flow = Flow::North;
+            return c;
+        }));
+        s.update(100, 100);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        for (int flood = 0; flood < 2; ++flood) {
+            ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+            for (int t = 0; t < 4000; ++t) s.tick();
+        }
+        for (int j = 90; j < 110; ++j)
+            for (int i = 81; i < 128; ++i) s.takeUm(i, j, take);
+        for (int t = 0; t <= 8000; ++t) {
+            if (t == 400 || t == 2000 || t == 8000) {
+                int64_t lo = INT64_MAX, hi = INT64_MIN, sum = 0;
+                for (int i = 128; i < 132; ++i)
+                    for (int j = 90; j < 110; ++j) {
+                        const int64_t u = s.waterUm(i, j);
+                        lo = std::min(lo, u), hi = std::max(hi, u), sum += u;
+                    }
+                std::printf("PROBE take %lld t %d: window edge %lld, stored river min %lld mean %lld max %lld, mass %lld\n", (long long)take, t,
+                            (long long)s.waterUm(127, 100), (long long)lo, (long long)(sum / 80), (long long)hi, (long long)s.massErrorUm());
+            }
+            s.tick();
+        }
+    }
+}
