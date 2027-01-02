@@ -25,14 +25,30 @@ for arg in "$@"; do
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
+  if [ "${SAN_PARAM_FAIL:-}" = "1" ]; then printf 'FakeSuite/0.  # TypeParam = int\n  Two\n'
+  elif [ "${SAN_STRAY:-}" = "1" ]; then printf 'a.b: stray stdout\nFakeSuite.\n  One\n  Two\n'
+  elif [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
   elif [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
   elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
   elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
+if [ "${SAN_PARAM_FAIL:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  case ":$filt:" in *":FakeSuite/0.Two:"*) printf '[ RUN      ] FakeSuite/0.Two\n[  FAILED  ] FakeSuite/0.Two, where TypeParam = int\n[==========] 1 test ran.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] FakeSuite/0.Two, where TypeParam = int\n'; exit 1;; esac
+  printf '[==========] 0 tests ran.\n'; exit 0
+fi
 if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_STRAY:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  ran=0
+  case ":$filt:" in *":FakeSuite.One:"*) printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n'; ran=$((ran + 1));; esac
+  case ":$filt:" in *":FakeSuite.Two:"*) printf '[ RUN      ] FakeSuite.Two\n[       OK ] FakeSuite.Two\n'; ran=$((ran + 1));; esac
+  printf '[==========] %d tests ran.\n' "$ran"; exit 0
+fi
 if [ "${SAN_PARAM:-}" = "1" ]; then
   echo "args:$*" >> "$FAKE_LOG"
   filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
@@ -126,14 +142,30 @@ make_fake_binary() {
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  if [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
+  if [ "${SAN_PARAM_FAIL:-}" = "1" ]; then printf 'FakeSuite/0.  # TypeParam = int\n  Two\n'
+  elif [ "${SAN_STRAY:-}" = "1" ]; then printf 'a.b: stray stdout\nFakeSuite.\n  One\n  Two\n'
+  elif [ "${SAN_PARAM:-}" = "1" ]; then printf 'Inst/FakeSuite.\n  One\nFakeSuite/0.  # TypeParam = int\n  Two\n'
   elif [ "${SAN_EMPTY:-}" = "1" ]; then printf 'FakeSuite.\n'
   elif [ "${SAN_PARTIAL:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  Two\n  Three\n'
   elif [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
+if [ "${SAN_PARAM_FAIL:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  case ":$filt:" in *":FakeSuite/0.Two:"*) printf '[ RUN      ] FakeSuite/0.Two\n[  FAILED  ] FakeSuite/0.Two, where TypeParam = int\n[==========] 1 test ran.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] FakeSuite/0.Two, where TypeParam = int\n'; exit 1;; esac
+  printf '[==========] 0 tests ran.\n'; exit 0
+fi
 if [ "${SAN_EMPTY:-}" = "1" ]; then printf '[==========] 0 tests ran.\n'; exit 0; fi
+if [ "${SAN_STRAY:-}" = "1" ]; then
+  echo "args:$*" >> "$FAKE_LOG"
+  filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
+  ran=0
+  case ":$filt:" in *":FakeSuite.One:"*) printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n'; ran=$((ran + 1));; esac
+  case ":$filt:" in *":FakeSuite.Two:"*) printf '[ RUN      ] FakeSuite.Two\n[       OK ] FakeSuite.Two\n'; ran=$((ran + 1));; esac
+  printf '[==========] %d tests ran.\n' "$ran"; exit 0
+fi
 if [ "${SAN_PARAM:-}" = "1" ]; then
   echo "args:$*" >> "$FAKE_LOG"
   filt=""; for a in "$@"; do case "$a" in --gtest_filter=*) filt="${a#--gtest_filter=}";; esac; done
@@ -238,5 +270,39 @@ run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_DISABLED=1"
 check "half disabled: exit 0" '[ "$case_rc" -eq 0 ]'
 check "half disabled: 2 test(s)" 'grep -qx "sanitizer: half 0 part 0: 2 test(s)" "$case_dir/stdout.log"'
 check "half disabled: done 2 of 2" 'grep -q "sanitizer: done 2 of 2 (half 0 part 0)" "$case_dir/stdout.log"'
+
+param_fail_ok=1; : > "$tmp/param_fail_filters.txt"
+for h in 0 1; do
+  run_case "" "" "SAN_HALF=$h SAN_PART=0 SAN_PARTS=1 SAN_PARAM_FAIL=1"
+  cat "$case_fake" >> "$tmp/param_fail_filters.txt"
+  if grep -qx "sanitizer: half $h part 0: 0 test(s)" "$case_dir/stdout.log"; then
+    [ "$case_rc" -ne 0 ] || param_fail_ok=0
+    grep -q "sanitizer: NO VERDICT half $h part 0: ran 0 of 0, 0 did not run" "$case_dir/stdout.log" || param_fail_ok=0
+  else
+    [ "$case_rc" -ne 0 ] || param_fail_ok=0
+    grep -q "sanitizer: FAIL half $h part 0: 1 of 1 completed" "$case_dir/stdout.log" || param_fail_ok=0
+  fi
+done
+[ "$(grep -c 'FakeSuite/0.Two' "$tmp/param_fail_filters.txt")" -eq 1 ] || param_fail_ok=0
+check "half param-fail: comma FAILED counted" '[ "$param_fail_ok" -eq 1 ]'
+
+stray_ok=1; total_done=0; : > "$tmp/stray_filters.txt"
+for h in 0 1; do
+  run_case "" "" "SAN_HALF=$h SAN_PART=0 SAN_PARTS=1 SAN_STRAY=1"
+  cat "$case_fake" >> "$tmp/stray_filters.txt"
+  if grep -qx "sanitizer: half $h part 0: 0 test(s)" "$case_dir/stdout.log"; then
+    [ "$case_rc" -ne 0 ] || stray_ok=0
+    grep -q "sanitizer: NO VERDICT half $h part 0: ran 0 of 0, 0 did not run" "$case_dir/stdout.log" || stray_ok=0
+  else
+    [ "$case_rc" -eq 0 ] || stray_ok=0
+    d=$(sed -n 's/.*sanitizer: done \([0-9]*\) of \([0-9]*\).*/\1 \2/p' "$case_dir/stdout.log")
+    [ -n "$d" ] && [ "${d%% *}" = "${d##* }" ] && [ "${d%% *}" -ge 1 ] || stray_ok=0
+    total_done=$((total_done + ${d%% *}))
+  fi
+done
+[ "$total_done" -eq 2 ] || stray_ok=0
+[ "$(grep -c 'FakeSuite.One' "$tmp/stray_filters.txt")" -eq 1 ] || stray_ok=0
+[ "$(grep -c 'FakeSuite.Two' "$tmp/stray_filters.txt")" -eq 1 ] || stray_ok=0
+check "half stray: 'a.b:' not a suite" '[ "$stray_ok" -eq 1 ]'
 
 exit $fail

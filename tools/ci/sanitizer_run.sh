@@ -116,7 +116,7 @@ if [ "$HALF_MODE" -eq 1 ]; then
   LIST_FILE=$(mktemp)
   trap 'rm -f "$LIST_FILE"' EXIT
   nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_list_tests --gtest_filter="$FILTER" 2>/dev/null \
-    | awk '/^[A-Za-z0-9_/]+\./ { suite = $1; sub(/\.$/, "", suite); next } /^  / { if ($1 != "") { t = $1; sub(/\.$/, "", t); print suite "." t } }' > "$LIST_FILE"
+    | awk '/^[A-Za-z0-9_/]+\.([[:space:]]+#.*)?$/ { suite = $1; sub(/\.$/, "", suite); next } /^  / { if ($1 != "") { t = $1; sub(/\.$/, "", t); print suite "." t } }' > "$LIST_FILE"
   PART_FILTER=$(bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sanitizer_split.sh" --list "$LIST_FILE" --costs "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sanitizer_costs.txt" --parts "$SAN_PARTS" --half "$SAN_HALF" --part "$SAN_PART")
   if [ -z "$PART_FILTER" ]; then
     test_count=0
@@ -131,7 +131,7 @@ if [ "$HALF_MODE" -eq 1 ]; then
   timeout "${SAN_INNER_TIMEOUT:-3300}" nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_filter="$PART_FILTER" 2>&1 | tee "$TEST_LOG" || rc=$?
   echo "sanitizer: tests end $(stamp)"
   echo "sanitizer run: game_tests_san exit $rc (log: $TEST_LOG)"
-  done_count=$(awk '/^\[       OK \]|^\[  FAILED  \]|^\[  SKIPPED \]/ && $4 ~ /^[A-Za-z0-9_/]+\.[A-Za-z0-9_/]+$/ && $4 !~ /DISABLED_/ && !seen[$4]++ { count++ } END { print count + 0 }' "$TEST_LOG" || true)
+  done_count=$(awk '{ if ($0 ~ /^\[       OK \]|^\[  FAILED  \]|^\[  SKIPPED \]/) { sub(/,$/, "", $4); if ($4 ~ /^[A-Za-z0-9_/]+\.[A-Za-z0-9_/]+$/ && $4 !~ /DISABLED_/ && !seen[$4]++) count++ } } END { print count + 0 }' "$TEST_LOG" || true)
   if [ "$rc" -eq 124 ] || { [ "$rc" -eq 0 ] && { [ "$test_count" -eq 0 ] || [ "$done_count" -lt "$test_count" ] || ! grep -q '^\[==========\] .* ran' "$TEST_LOG"; }; }; then
     # Timed out (or cut off before the summary): the part did not finish, so
     # there is no verdict on the tests that did not run.

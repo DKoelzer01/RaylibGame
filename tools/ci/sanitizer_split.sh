@@ -1,6 +1,8 @@
 #!/bin/bash
-# Split sanitizer tests into halves/parts by cost (LPT, #3589): heaviest first,
-# each test to the lightest half, then the lightest part in that half.
+# Split sanitizer tests into halves/parts by cost (LPT, #3589): listed tests
+# heaviest first, each to the lightest half, then the lightest part in that
+# half; unlisted tests (cost 3 s) take their half from a hash of the name,
+# then the lightest part in that half.
 # Unlisted tests cost 3 s (see sanitizer_costs.txt); plan limit 3300 s (55 min).
 set -uo pipefail
 
