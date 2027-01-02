@@ -23,8 +23,8 @@ struct TrickleChannel : s0sites::ColumnSource {
                 const int x = cx * s0sites::kChunk + i - kMid, y = cy * s0sites::kChunk + j - kMid;
                 const bool wet = x >= 0 && x < kFallX + 10 && y >= -1 && y < 1, upper = x < kFallX; // 2 m wide, 50 m long: a 40 m feed reach over the lip, inside the carve
                 s0sites::Column c;
-                c.bedUm = !wet ? 9000000 : upper ? 5000000 + (kFallX - x) * 20000 : 1000000; // 4 m ledge to the pool; the feed falls 0.02 m/m east, so a flat initial fill does not just drain and stall
-                c.depthUm = !wet ? 0 : upper ? 200000 : 500000;        // 0.2 m over the ledge: 0.04 m gave q under the 0.002 m^2/s trickle floor and drained at once
+                c.bedUm = !wet ? 9000000 : upper ? 3000000 + (kFallX - x) * 20000 : 0; // 3.8 m at x=0 to 3.0 m at x=40, matching the carved upper floor 2 m under local ground; floorRadius is ground at x=40 minus 5 m, so the lower bed at 0 is 1 m above the drawn floor 6 m under ground and the pool starts dry
+                c.depthUm = !wet ? 0 : upper ? 150000 : 0;             // 0.15 m over the ledge only: the pool starts dry, so only the trickle face is pictured
                 out[j * s0sites::kChunk + i] = c;
             }
     }
@@ -95,22 +95,58 @@ void DumpDrops(ScenarioCtx& c) {
         c.note(TextFormat("trickle-dump trickle i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
 }
 
-// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): two boxes over the wet
-// channel, y in [-3, 3]: a shallow one for x in [0, kFallX), floor 2 m under local ground, and one for
-// x in [kFallX, kFallX + 10], floor 6 m under local ground. One flat-floored box erased the 4 m step in
-// both the drawing and the setColumns water ground; the 4 m gap between the floors keeps it, with a
+// Carve the drawn terrain itself (the ColumnSource only replaces the water's ground): two boxes open to the sky
+// over the wet channel: a shallow one for x in [0, kFallX), floor 2 m under local ground, top 2 m over, and one
+// for x in [kFallX, kFallX + 10], floor 6 m under local ground, top 2 m over. One flat-floored box erased the
+// 4 m step in both the drawing and the setColumns water ground; the 4 m gap between the floors keeps it, with a
 // foot at the bottom of the drop face.
 void CarveLedge(ScenarioCtx& c) {
     TerrainEdit es[2]{};
-    es[0].center = OnGround(c, 20.0f, 0.0f, -1.0f);
-    es[0].carve = true; es[0].box = true; es[0].half = { 20.0f, 3.0f, 1.0f };
-    es[1].center = OnGround(c, 45.0f, 0.0f, -3.0f);
-    es[1].carve = true; es[1].box = true; es[1].half = { 5.0f, 3.0f, 3.0f };
+    es[0].center = OnGround(c, 20.0f, 0.0f, 0.0f);
+    es[0].carve = true; es[0].box = true; es[0].half = { 20.0f, 3.0f, 2.0f };
+    es[1].center = OnGround(c, 45.0f, 0.0f, -2.0f);
+    es[1].carve = true; es[1].box = true; es[1].half = { 5.0f, 3.0f, 4.0f };
     for (TerrainEdit& e : es) {
         e.ax = S.anchor.east; e.ay = S.anchor.north; e.az = S.anchor.up;
         e.radius = Vector3Length(e.half);
     }
     ApplyTerrainEdits(*c.body, es, 2, EditCause::Test);
+}
+
+// Empty the pool below the lip every frame, so only the trickle face is pictured, not a filling pool.
+void DrainPool() {
+    s0world::ForSave([&](uint64_t, s0sites::Site& w) { for (int y = kMid - 1; y < kMid + 1; ++y) for (int x = kMid + kFallX; x < kMid + kFallX + 10; ++x) if (w.loaded(x, y)) w.takeUm(x, y, 1000000000LL); });
+}
+
+void CheckFace(ScenarioCtx& c) {
+    static bool checked = false;
+    if (checked) return;
+    checked = true;
+    const s0world::World* w = s0world::Active();
+    if (!w || !w->view().now) { c.check("trickle face: snapshot available", false); return; }
+    const s0snap::Snapshot& s = *w->view().now;
+    auto depthAt = [&](int x, int y) -> float {
+        const int wi = kMid + x - w->view().originX, wj = kMid + y - w->view().originY;
+        if (wi < 0 || wi >= s.nx || wj < 0 || wj >= s.ny) return -1.0f; // outside the snapshot: not measured
+        return s.col[(size_t)wj * s.nx + wi].depthM;
+    };
+    for (const auto& p : std::vector<std::pair<int, int>>{{40, -1}, {40, 0}, {41, -1}, {41, 0}}) {
+        const float d = depthAt(p.first, p.second);
+        c.note(TextFormat("trickle face-foot (%d,%d) depth %.3f m", p.first, p.second, d));
+        c.check(TextFormat("trickle face-foot (%d,%d) under 0.2 m", p.first, p.second), d >= 0.0f && d < 0.2f);
+    }
+    for (const auto& p : std::vector<std::pair<int, int>>{{35, -1}, {35, 0}, {38, -1}, {38, 0}, {39, -1}, {39, 0}}) {
+        const float d = depthAt(p.first, p.second);
+        c.note(TextFormat("trickle upper-bed (%d,%d) depth %.3f m", p.first, p.second, d));
+        c.check(TextFormat("trickle upper-bed (%d,%d) under 0.2 m", p.first, p.second), d >= 0.0f && d < 0.2f);
+    }
+    const Vector3 centre = OnGround(c, (float)kFallX, 0.0f, -4.0f);
+    const Vector3 world = c.body->toWorld(centre);
+    const Vector3 forward = Vector3Subtract(c.world.camera.target, c.world.camera.position);
+    const bool inFront = Vector3DotProduct(Vector3Subtract(world, c.world.camera.position), forward) > 0.0f;
+    const Vector2 pixel = GetWorldToScreen(world, c.world.camera);
+    c.note(TextFormat("trickle face centre pixel %.1f,%.1f (screen %d x %d)", pixel.x, pixel.y, GetScreenWidth(), GetScreenHeight()));
+    c.check("trickle face centre in front of the near camera and on screen", inFront && pixel.x >= 0.0f && pixel.x < (float)GetScreenWidth() && pixel.y >= 0.0f && pixel.y < (float)GetScreenHeight());
 }
 
 void AtStart(ScenarioCtx& c) {
@@ -152,11 +188,12 @@ SCENARIO("visual/s0-trickle-look") {
         static bool reported = false;
         static float reportedT = 0.0f;
         static int source = -1; // a spring at the feed's head: 0.02 m^3/s over 2 m is q ~0.01 m^2/s at the lip, inside the trickle band
-        if (source < 0) { // x=35: inside the ledge reach [30,50), on wet carved ground; retry while the window is not loaded
-            source = s0world::AddSource(*c.body, OnGround(c, 35.0f, 0.0f, 1.0f), 0.02f, 6782);
-            if (source >= 0) c.note(TextFormat("trickle source handle %d at x=35", source));
+        if (source < 0) { // head of the feed: behind the near camera, on wet carved ground; retry while the window is not loaded
+            source = s0world::AddSource(*c.body, OnGround(c, 5.0f, 0.0f, 1.0f), 0.02f, 6782);
+            if (source >= 0) c.note(TextFormat("trickle source handle %d at x=5", source));
         }
-        c.camera(OnGround(c, 46.0f, -1.5f, 2.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
+        c.camera(OnGround(c, 31.0f, -2.0f, -4.0f), OnGround(c, kFallX, 0.0f, -4.0f), S.anchor.up);
+        DrainPool();
         const s0world::World* w = s0world::Active();
         if (w && w->view().now && w->view().now->tick >= 40) {
             float q = -1.0f;
@@ -171,19 +208,21 @@ SCENARIO("visual/s0-trickle-look") {
             if (lastQ >= 0.0f) ReportQ(c, lastQ, "the near shot");
             DumpDrops(c);
             c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
+            CheckFace(c);
             c.shot("1_trickle_near", 100.0);
             return true;
         }
         if (c.t > 300.0f) { // always take the shot, even if a flow was reported but no sheet appeared
             DumpDrops(c);
             c.note(TextFormat("shot 1_trickle_near: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
+            CheckFace(c);
             c.shot("1_trickle_near", 100.0);
             return true;
         }
         return false;
     });
     s.step("from 50 m", 60.0, [](ScenarioCtx& c) {
-        c.camera(OnGround(c, kFallX + 50.0f, -8.0f, 15.0f), OnGround(c, kFallX, 0.0f, -1.0f), S.anchor.up);
+        c.camera(OnGround(c, kFallX - 50.0f, -4.0f, -4.0f), OnGround(c, kFallX, 0.0f, -4.0f), S.anchor.up);
         if (c.t < 2.0f) return false;
         if (lastQ >= 0.0f) ReportQ(c, lastQ, "the 50 m shot");
         c.note(TextFormat("shot 2_trickle_50m: %d window sheets, q %.5f m^2/s", Waterfalls_WindowSheets(), lastQ));
