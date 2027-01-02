@@ -1646,8 +1646,8 @@ void BuildBelts(PlotSim& ps, const LayoutMsg& L) {
 // (#3815) Storage networks from Fiber runs: each run's endpoints are interpolated cell by cell (integer steps), the
 // cells flood into 6-neighbour sets in first-seen order, and a set joins a network only when it touches a
 // StorageController. The first controller by part order controls; later controllers, and drives/interfaces/terminals
-// on a set without a controller, are inert. A drive keeps its contents across a rebuild when its part stays in the
-// same network (same controller part).
+// on a set without a controller, are inert. A drive's contents are keyed by drive part in driveContents and survive
+// any controller/network change, not only when the drive stays in the same network.
 void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
     // Merge the previous networks' drives into driveContents, keyed by drive part (layout-stable), so contents
     // survive any controller change or a period with no network. Bounds-guard n/d as before; skip part < 0.
@@ -1701,6 +1701,7 @@ void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
         for (const Int3& c : ps.machines[i].cells) cellMachines[c].push_back((int)i);
     const int kDirs[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     ps.storageNets.clear(); ps.storageCtrl.clear(); ps.storageCtrlParts.clear(); ps.storageDriveParts.clear(); ps.storageIfaces.clear(); ps.storagePartners.clear();
+    std::set<int> claimedDriveParts; // first fiber set (first-seen flood order) to claim a drive owns it
     std::unordered_set<Int3> visited;
     for (const Int3& start : cells) {
         if (!visited.insert(start).second) continue;
@@ -1729,8 +1730,10 @@ void BuildStorage(PlotSim& ps, const LayoutMsg& L) {
         for (int mi : touching) {
             switch (ps.machines[mi].type) {
                 case PartType::StorageDrive: {
-                    Storage_AddDrive(net, StorageTier::MV); // capacity 65536 items
                     const int part = ps.machines[mi].part;
+                    if (claimedDriveParts.count(part)) break; // already claimed by an earlier set: one network only
+                    claimedDriveParts.insert(part);
+                    Storage_AddDrive(net, StorageTier::MV); // capacity 65536 items
                     StorageDrive& saved = ps.driveContents[part]; // default-construct if absent
                     if (saved.capacity == 0) saved = Storage_MakeDrive(StorageTier::MV); // fresh/zero entry: capacity 65536
                     net.drives.back().contents = saved.contents;
@@ -13326,6 +13329,47 @@ TEST(Factory, StorageDriveKeepsContentsAcrossControllerChange) { // contents sur
     PlotSim& ps2 = *FindPlot(9, 7);
     ASSERT_EQ(ps2.storageNets.size(), 1u);
     EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 3);
+    MbReset();
+}
+
+TEST(Factory, StorageDriveClaimedOnceByFirstNetwork) { // a drive touching two sets joins only the first network
+    LoadRecipes();
+    const int stone = tables.item("stone");
+    auto fiberRun = [](int id, int z) {
+        ConduitRun r; r.id = id; r.kind = ConduitKind::Fiber; r.material = "fiber"; r.size = 1;
+        r.points = { { 4, 0, z }, { 108, 0, z } };
+        return r;
+    };
+    auto layout = [&](const std::vector<std::pair<int, PartType>>& parts) {
+        LayoutMsg L{}; L.body = 9; L.plot = 7; L.version = 1;
+        for (const auto& [part, type] : parts) {
+            L.machines.push_back({ part, type });
+            L.machineCells.push_back({ { part * 2, 0, 0 }, { part * 2 + 1, 0, 0 } });
+            L.machineVariant.push_back("");
+        }
+        L.belts = { fiberRun(1, -8), fiberRun(2, 8) };
+        return L;
+    };
+    auto countPart2 = [](const PlotSim& ps) {
+        int n = 0;
+        for (const auto& driveParts : ps.storageDriveParts)
+            for (int part : driveParts) if (part == 2) ++n;
+        return n;
+    };
+    MbReset();
+    ApplyLayout(layout({ { 2, PartType::StorageDrive }, { 3, PartType::StorageController }, { 4, PartType::StorageController } }));
+    PlotSim& ps = *FindPlot(9, 7);
+    ASSERT_EQ(ps.storageNets.size(), 2u);
+    EXPECT_EQ(countPart2(ps), 1);
+    Storage_Insert(ps.storageNets[0], stone, 3);
+    ApplyLayout(layout({ { 2, PartType::StorageDrive }, { 3, PartType::StorageController }, { 4, PartType::StorageController }, { 5, PartType::Generator } }));
+    PlotSim& ps2 = *FindPlot(9, 7);
+    ASSERT_EQ(ps2.storageNets.size(), 2u);
+    EXPECT_EQ(Storage_Count(ps2.storageNets[0], stone), 3);
+    int total = 0;
+    for (const auto& net : ps2.storageNets) total += Storage_Count(net, stone);
+    EXPECT_EQ(total, 3);
+    EXPECT_EQ(countPart2(ps2), 1);
     MbReset();
 }
 
