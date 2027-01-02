@@ -213,7 +213,8 @@ void Probe(ScenarioDef& s, bool s0, float wy) {
     s.step("sky count after the gap", 300.0, [st](ScenarioCtx& c) {
         Sample(*st);
         Hold(c, *st);
-        if (st->skyOn && st->haveSkyRef && st->skyFrames < 180) {
+        if (!st->skyOn) return true; // RAYLIBGAME_SKY_COUNT unset: nothing to count
+        if (st->haveSkyRef && st->skyFrames < 180) {
             Image shot = LoadImageFromScreen();
             if (shot.data && shot.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 && shot.width > 0 && shot.height > 0) {
                 const int x0 = (int)(0.35f * shot.width), y0 = (int)(0.30f * shot.height);
