@@ -3728,6 +3728,12 @@ namespace {
         MsgRiftResult res; res.code = NetRiftCode::KeystoneDropped; res.session = session; res.reqId = q.seq; res.body = q.body; res.part = ToNet(part);
         SendMsg(conn, res);
     }
+    // (#6951) A removed part's own refund on the server: what does not fit drops at the part, not lost.
+    static void GiveRemovedPartServer(Inventory& inv, std::map<std::string, double>& before, const std::string& body, const DVec3& at, const std::string& who, const std::string& item, int n) {
+        before.emplace(item, inv.amount(item));
+        const double left = inv.addAmount(item, n);
+        if (left > 0.0) { InvSlot s; s.id = item; s.centi = (int64_t)(left * 100.0 + 0.5); if (Combat_DropFor(body, at, s, who)) inv.overflowed = false; } // (#6951) dropped, not lost
+    }
     void OnPartRequest(Scene& world, uint32_t conn, uint32_t session, const MsgPartRequest& q) {
         Remote& rm = remotes[session];
         Planetoid* p = Planetoid::findNet(q.body);
@@ -3784,7 +3790,8 @@ namespace {
             if (removed.type == PartType::Meteorite) {
                 give = Events_MeteoriteLoot(); // (#4308)
             } else {
-                give.push_back({ PartItem(removed), PartCostCount(removed.type) });
+                std::string who; for (const Session& s : sessions) if (s.id == session) who = s.name;
+                GiveRemovedPartServer(rm.inventory, before, p->name, DVec3(at), who, PartItem(removed), PartCostCount(removed.type)); // (#6951) own part: overflow drops at the part
                 Structures_BreakLoot(*p, q.plot, (int)q.partIndex, removed, give); // (#1641 slice 2c) a dungeon urn or crate: its loot too
             }
             for (const auto& [item, n] : give) { before.emplace(item, rm.inventory.amount(item)); rm.inventory.add(item, n); }
@@ -3794,8 +3801,9 @@ namespace {
             if (const int key = Structures_RiftKeystoneLoose(*p, *plot); key >= 0) {
                 const Part stone = plot->parts[key];
                 if (plot->remove(key)) {
-                    before.emplace(PartItem(stone), rm.inventory.amount(PartItem(stone)));
-                    rm.inventory.add(PartItem(stone), PartCostCount(stone.type));
+                    const Vector3 stoneAt = plot->toBody({ (stone.origin.x + 0.5f) * kCellSize, (stone.origin.y + 0.5f) * kCellSize, (stone.origin.z + 0.5f) * kCellSize });
+                    std::string who; for (const Session& s : sessions) if (s.id == session) who = s.name;
+                    GiveRemovedPartServer(rm.inventory, before, p->name, DVec3(stoneAt), who, PartItem(stone), PartCostCount(stone.type)); // (#6951) keystone overflow drops too
                     SendPartEdits(q.body, q.plot, { PartEdit{ true, key, {} } });
                     SendKeystoneDropped(conn, session, q, stone);
                 }
@@ -5823,6 +5831,34 @@ TEST(HostServer, DeliverOverflowDropsAtFeet6951) {
     EXPECT_EQ(pile[0].id, "stone");
     EXPECT_EQ(pile[0].centi, 250);
     EXPECT_EQ(pile[0].freshLeft, 3000);
+    Combat_Reset();
+}
+TEST(HostServer, RemovedPartOnFullInventoryDropsAtPart6951) {
+    Combat_Reset();
+    Inventory inv;
+    ++inv.muted; inv.addAmount("dirt", 1e9); --inv.muted; // every cell full
+    std::map<std::string, double> before;
+    GiveRemovedPartServer(inv, before, "terra", DVec3{ 0, 60000, 0 }, "bob", "chest", 2);
+    EXPECT_EQ(inv.count("chest"), 0);
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, "chest");
+    EXPECT_EQ(pile[0].centi, 200);
+    Combat_Reset();
+}
+TEST(HostServer, KeystoneRefundOnFullInventoryDropsAtPart6951) { // (#3859) the keystone refund now uses GiveRemovedPartServer too
+    Combat_Reset();
+    Inventory inv;
+    ++inv.muted; inv.addAmount("dirt", 1e9); --inv.muted;
+    std::map<std::string, double> before;
+    const Part stone{ PartType::Arch, { 0, 0, 0 }, 0, 0 };
+    GiveRemovedPartServer(inv, before, "terra", DVec3{ 0, 60000, 0 }, "bob", PartItem(stone), PartCostCount(stone.type));
+    std::vector<InvSlot> pile;
+    ASSERT_TRUE(Combat_TakePileNear("terra", Vector3{ 0, 60000, 0 }, 10.0f, pile));
+    ASSERT_EQ(pile.size(), 1u);
+    EXPECT_EQ(pile[0].id, PartItem(stone));
+    EXPECT_EQ(pile[0].centi, (int64_t)PartCostCount(stone.type) * 100);
     Combat_Reset();
 }
 TEST(HostServer, LeyGridStoneLocalsPickOnlyAnchorStones) {
