@@ -5232,6 +5232,13 @@ std::vector<ConduitPortDef> Factory::DeclaredPorts(PartType t, int material) {
     LoadRecipes();
     return Def(t).ports;
 }
+// (#3064) DeclaredPorts' direction gates only when the list was declared: a hatch's kind ports, or a machine's
+// machines.txt ports. A default list stays ungated.
+bool Factory::PortsDirected(PartType t, int material) {
+    if (t == PartType::MbHatch && !HatchPorts(HatchOf(Multiblock_HatchKind(material))).empty()) return true;
+    LoadRecipes();
+    return Def(t).portsDeclared && !Def(t).ports.empty();
+}
 bool Factory::IsFluidItem(const std::string& item) { return tables.fluid(tables.item(item)); }
 std::vector<Factory::FluidSlots> Factory::ReadFluids(const std::vector<MachineKey>& keys) {
     std::vector<FluidSlots> out(keys.size());

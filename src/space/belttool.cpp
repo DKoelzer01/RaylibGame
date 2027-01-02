@@ -58,6 +58,7 @@ struct Hover {
 } hover;
 ConduitRun planned;
 ConduitPlaceResult plannedCheck;
+std::string plannedWrongSide;
 Plot* planPlot = nullptr;
 Planetoid* planBody = nullptr;
 Planetoid* benchShow = nullptr;     // BeltTool_BenchShow
@@ -165,10 +166,26 @@ std::vector<ConduitPortAt> BeltTool_Ports(const Plot& plot) {
         Plot::Footprint(part, fp);
         std::vector<CInt3> cells;
         for (const auto& [c, shape] : fp) cells.push_back({ c.x, c.y, c.z });
-        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material), PartFacing(part.orient));
+        const std::vector<ConduitPortAt> mine = Conduit_CellPorts(cells, Factory::DeclaredPorts(part.type, part.material), PartFacing(part.orient), Factory::PortsDirected(part.type, part.material));
         ports.insert(ports.end(), mine.begin(), mine.end());
     }
     return ports;
+}
+
+// (#3064) A planned run docked on the wrong side of a directed hatch: end 0 loads (sink=false), end 1 sinks
+// (sink=true). The first wrong-side port in BeltTool_Ports order names the reason; "" when neither end is wrong.
+std::string BeltTool_WrongSideWhy(const Plot& plot, const ConduitRun& run) {
+    if (run.points.size() < 2) return "";
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+    for (int end : { 0, 1 }) {
+        const CInt3 p = end == 0 ? run.points.front() : run.points.back();
+        const CInt3 next = end == 0 ? run.points[1] : run.points[run.points.size() - 2];
+        for (const ConduitPortAt& port : ports)
+            if (Conduit_EndWrongSide(run, p, next, port, end == 1))
+                return port.kind == ConduitPortKind::ItemIn ? "wrong side: this hatch only takes in"
+                                                           : "wrong side: this hatch only gives out";
+    }
+    return "";
 }
 
 std::vector<ConduitJoint> BeltTool_Joints(const Plot& plot) {
@@ -328,7 +345,7 @@ bool TubeFilter_Request(Scene& world, Planetoid& body, Plot& plot, int runId, co
 
 namespace { void Replan(); }
 void BeltTool_BenchDrag(Planetoid* body, Plot* plot, CInt3 a, CInt3 b, bool xFirst) {
-    if (!plot || !body) { drag = Drag{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{}; return; }
+    if (!plot || !body) { drag = Drag{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{}; plannedWrongSide.clear(); return; }
     drag.on = true; drag.bench = true;
     drag.body = body->id; drag.plot = plot->id; drag.a = a; drag.b = b; drag.xFirst = xFirst; drag.reversed = false;
     planPlot = plot; planBody = body;
@@ -347,13 +364,13 @@ bool BeltTool_On() { return buildTool.active && (beltMode || TubeMode()) && buil
 bool BeltTool_Dragging() { return drag.on; } // (#3997)
 
 void BeltTool_ForgetWorld() {
-    drag = Drag{}; hover = Hover{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{};
+    drag = Drag{}; hover = Hover{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{}; plannedWrongSide.clear();
     planPlot = nullptr; planBody = nullptr; benchShow = nullptr;
 }
 
 void BeltTool_Cancel() {
     if (drag.bench) return;
-    drag = Drag{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{};
+    drag = Drag{}; planned = ConduitRun{}; plannedCheck = ConduitPlaceResult{}; plannedWrongSide.clear();
 }
 
 namespace {
@@ -420,6 +437,7 @@ bool DragEnd(Scene& world, Planetoid& body, Plot& plot, const DVec3& lo, Vector3
 void Replan() {
     planned = ConduitRun{};
     plannedCheck = ConduitPlaceResult{};
+    plannedWrongSide.clear();
     if (!drag.on || !planPlot) return;
     if (TubeMode()) { planned.kind = ConduitKind::Tube; planned.size = kTubeWidth; planned.material = kTubeMaterial; }
     else { planned.kind = ConduitKind::Belt; planned.size = kBeltWidth; planned.material = kBeltMaterial; }
@@ -429,6 +447,7 @@ void Replan() {
     if (TubeMode()) for (CInt3& p : planned.points) p.y += 1; // 1 slot
     if (planned.points.size() < 2) { plannedCheck.why = "drag to lay a belt"; return; }
     plannedCheck = planBody ? BeltTool_Check(*planPlot, planned, BeltTool_Ground(*planBody, *planPlot)) : BeltTool_Check(*planPlot, planned, nullptr);
+    if (planned.points.size() >= 2) plannedWrongSide = BeltTool_WrongSideWhy(*planPlot, planned);
 }
 } // namespace
 
@@ -647,7 +666,7 @@ void BeltTool_Draw3D(Scene& world) {
             if (r.id == hover.belt) under(*hovered, [&] { DrawRun(r, Fade(ORANGE, 0.35f), ORANGE, false); });
     }
     if (drag.on && planPlot && planned.points.size() >= 2) {
-        const bool ok = plannedCheck.ok;
+        const bool ok = plannedCheck.ok && plannedWrongSide.empty();
         under(*planPlot, [&] { DrawRun(planned, ok ? Fade(Ui().good, 0.30f) : Fade(Ui().bad, 0.32f), ok ? Ui().good : Ui().bad, !ok); });
     } else if (!drag.on && hover.on && !hover.belt) { // where a drag would start: one belt square
         under(*hover.plot, [&] {
@@ -667,9 +686,11 @@ void BeltTool_DrawHUD() {
     Color col = SKYBLUE;
     if (drag.on && planned.points.size() >= 2) {
         const int cost = BeltTool_Cost(planned);
-        line = TextFormat("%s  %.1f cells  (%d %s, have %d)%s%s", mode, Conduit_Length(planned) / 8.0f, cost, item, inventory.count(item),
+        std::string shown = TextFormat("%s  %.1f cells  (%d %s, have %d)%s%s", mode, Conduit_Length(planned) / 8.0f, cost, item, inventory.count(item),
                           plannedCheck.ok ? "" : "  -  ", plannedCheck.ok ? "" : plannedCheck.why.c_str());
-        if (!plannedCheck.ok) col = Ui().bad;
+        if (!plannedWrongSide.empty() && plannedCheck.ok) shown += "  -  " + plannedWrongSide; // (#3064) the run would place, but docks on the wrong side of a directed hatch
+        if (!plannedCheck.ok || !plannedWrongSide.empty()) col = Ui().bad;
+        line = shown.c_str(); // shown lives to the end of BeltTool_DrawHUD, past the DrawText calls below
     } else {
         line = TextFormat("%s  (1 %s a cell, have %d)", mode, item, inventory.count(item));
     }
@@ -1024,6 +1045,88 @@ TEST(BeltTool, EnergyHatchDeclaresPowerPorts) {
     const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
     ASSERT_EQ(ports.size(), 6u) << "an energy hatch has a port on each of its six faces";
     for (const ConduitPortAt& p : ports) EXPECT_EQ(p.kind, ConduitPortKind::PowerIn);
+}
+
+// (#3064) Item hatches' four side ports are directed by kind; a chest's default ports are not.
+TEST(BeltTool, HatchPortsDirected) {
+    for (const auto& [item, kind] : { std::pair{"item_in_hatch", ConduitPortKind::ItemIn}, { "item_out_hatch", ConduitPortKind::ItemOut } }) {
+        PartType t = PartType::Count;
+        int material = -1;
+        ASSERT_TRUE(Multiblock_ItemPart(item, t, material)) << "the multiblock catalog names the hatch";
+        ASSERT_EQ(t, PartType::MbHatch);
+        Plot plot;
+        Part hatch;
+        hatch.type = PartType::MbHatch;
+        hatch.origin = Int3{ 0, 0, 0 };
+        hatch.orient = 0;
+        hatch.material = (uint8_t)material;
+        ASSERT_GE(plot.place(hatch), 0) << "a bare plot holds the one-cell hatch";
+        const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+        ASSERT_EQ(ports.size(), 4u) << item << ": an item hatch has a port on each of its four side faces";
+        for (const ConduitPortAt& p : ports) {
+            EXPECT_TRUE(p.directed) << item << " ports gate by direction";
+            EXPECT_EQ(p.kind, kind);
+        }
+    }
+    Plot chestPlot;
+    ASSERT_GE(chestPlot.place({ PartType::Chest, { 0, 0, 0 }, 0 }), 0);
+    for (const ConduitPortAt& p : BeltTool_Ports(chestPlot))
+        EXPECT_FALSE(p.directed) << "a chest's default ports stay ungated";
+    // Rotated: the first orient with a non-zero facing still gives four directed ports of the hatch kind.
+    PartType t = PartType::Count;
+    int material = -1;
+    ASSERT_TRUE(Multiblock_ItemPart("item_in_hatch", t, material));
+    int orient = 0;
+    for (; orient < 24; ++orient) if (PartFacing((uint8_t)orient) != 0) break;
+    ASSERT_LT(orient, 24) << "some orient has a non-zero facing";
+    Plot rotated;
+    Part hatch;
+    hatch.type = PartType::MbHatch;
+    hatch.origin = Int3{ 0, 0, 0 };
+    hatch.orient = (uint8_t)orient;
+    hatch.material = (uint8_t)material;
+    ASSERT_GE(rotated.place(hatch), 0);
+    const std::vector<ConduitPortAt> ports = BeltTool_Ports(rotated);
+    ASSERT_EQ(ports.size(), 4u);
+    for (const ConduitPortAt& p : ports) {
+        EXPECT_TRUE(p.directed);
+        EXPECT_EQ(p.kind, ConduitPortKind::ItemIn);
+    }
+}
+
+// (#3064) A planned run on the wrong side of a hatch names the reason; the right side is silent.
+TEST(BeltTool, WrongSidePlannedStatus) {
+    auto makeRun = [](CInt3 a, CInt3 b) {
+        ConduitRun run; run.kind = ConduitKind::Belt; run.size = kBeltWidth; run.material = "basic"; run.points = { a, b }; return run;
+    };
+    auto hatchPlot = [](const char* item) -> Plot {
+        PartType t = PartType::Count; int material = -1;
+        Plot plot;
+        if (!Multiblock_ItemPart(item, t, material)) return plot; // the caller's EXPECTs fail on the empty plot
+        Part hatch;
+        hatch.type = PartType::MbHatch;
+        hatch.origin = Int3{ 0, 0, 0 };
+        hatch.orient = 0;
+        hatch.material = (uint8_t)material;
+        plot.place(hatch);
+        return plot;
+    };
+    auto docked = [](const Plot& plot, const ConduitRun& run) { // the docked end, as BeltTool_WrongSideWhy would find it
+        const std::vector<ConduitPortAt> ports = BeltTool_Ports(plot);
+        for (const ConduitPortAt& p : ports)
+            if (Conduit_EndAtPort(run, run.points.front(), run.points[1], p) || Conduit_EndAtPort(run, run.points.back(), run.points[run.points.size() - 2], p)) return true;
+        return false;
+    };
+    Plot inPlot = hatchPlot("item_in_hatch");
+    const ConduitRun wrong = makeRun({ 6, 0, 4 }, { -6, 0, 4 });
+    EXPECT_TRUE(docked(inPlot, wrong)) << "the run docks at the hatch";
+    EXPECT_EQ(BeltTool_WrongSideWhy(inPlot, wrong), "wrong side: this hatch only takes in");
+    const ConduitRun right = makeRun({ -6, 0, 4 }, { 6, 0, 4 });
+    EXPECT_TRUE(docked(inPlot, right)) << "the reversed run docks at the hatch";
+    EXPECT_EQ(BeltTool_WrongSideWhy(inPlot, right), "");
+    Plot outPlot = hatchPlot("item_out_hatch");
+    EXPECT_TRUE(docked(outPlot, right)) << "the run docks at the hatch";
+    EXPECT_EQ(BeltTool_WrongSideWhy(outPlot, right), "wrong side: this hatch only gives out");
 }
 
 #endif
