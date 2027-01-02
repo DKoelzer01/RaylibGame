@@ -201,6 +201,8 @@ struct NetClient {
     // Terrain edits (#329)
     class Inventory* inventory = nullptr;        // follows the server's copy (InventoryDelta); the game's: the local one
     std::vector<MsgInventoryDelta> pendingInventory; // (#803) deltas heard before `inventory` was attached, applied then
+    bool hasPendingLayout = false; // (#6929) a layout heard before `inventory` was attached, applied then
+    MsgInvLayout pendingLayout;
     // (#5637) Pickup rules: the host sends what it has saved at the join; after that a change of ours goes to it.
     std::unordered_map<std::string, int> pickupSent; // the set both sides have
     bool pickupSynced = false, pickupPending = false; // heard from the host; heard before `inventory` was attached
