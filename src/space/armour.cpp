@@ -166,6 +166,10 @@ ArmourStatBlock ArmourStatsOf(const std::string& cls, const std::string& data) {
         b.weight *= 1.0f - m.get("lighter");
         b.heat = m.get("depth_heat") > 0.0f ? 1 : 0;
         b.gasFilter = m.get("gas_filter") > 0.0f;
+        b.vacuum = m.get("vacuum_seal") > 0.0f;
+        if (!b.vacuum) { // no gear row for vacuum_seal yet, so Gear_ModsOf drops it: read the raw affixes directly
+            for (const GearAffix& a : Gear_AffixesOf(data)) if (a.id == "vacuum_seal" && a.milli > 0) b.vacuum = true;
+        }
         b.coldRelief = std::clamp(m.get("cold_share"), 0.0f, 1.0f);
     }
     return b;
@@ -204,6 +208,7 @@ ArmourTotals Armour_Totals(const ArmourWorn& w) {
         t.weight += b.weight;
         t.heat = std::max(t.heat, b.heat);
         t.gasFilter = t.gasFilter || b.gasFilter;
+        t.vacuum = t.vacuum || b.vacuum;
         coldRelief += b.coldRelief;
         for (int i = 0; i < (int)DamageType::Count; ++i) { t.res.r[i] += b.res[i] - b.resBonus[i]; bonus[i] += b.resBonus[i]; }
     }
@@ -656,6 +661,37 @@ TEST(Armour, TheColdShareAffixCapsAtHalf) {
     EXPECT_NEAR(Armour_Totals(w).coldShare, 0.5f, 1e-4f) << "the other three still cap it";
     for (int i = 0; i < kArmourSlots; ++i) w.data[i] = ItemData::SetInt(w.data[i], "w", 99999);
     EXPECT_FLOAT_EQ(Armour_Totals(w).coldShare, 1.0f) << "worn-out pieces protect nothing";
+}
+
+TEST(Armour, VacuumSealAffixRatesOnePiece) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    EXPECT_FALSE(Armour_Totals(w).vacuum) << "plain armour";
+    w.data[1] = ItemData::Set(w.data[1], "a", "vacuum_seal:1000");
+    EXPECT_TRUE(Armour_Totals(w).vacuum) << "one piece is enough";
+    w.data[0] = ItemData::Set(w.data[0], "a", "vacuum_seal:1000");
+    EXPECT_TRUE(Armour_Totals(w).vacuum);
+    w.data[1] = ItemData::SetInt(w.data[1], "w", 99999);
+    EXPECT_TRUE(Armour_Totals(w).vacuum) << "the other piece rates";
+    w.data[0] = ItemData::SetInt(w.data[0], "w", 99999);
+    EXPECT_FALSE(Armour_Totals(w).vacuum) << "worn-out pieces protect nothing";
+}
+
+TEST(Survival, VacuumRatedIsTheOneRule) {
+    ArmourTablesGuard g;
+    ASSERT_TRUE(Armour_Load());
+    SuitStats stats;
+    ArmourWorn bare;
+    EXPECT_FALSE(Survival_VacuumRated(stats, bare));
+    ArmourWorn w;
+    Armour_Dress(w, "leather");
+    w.data[1] = ItemData::Set(w.data[1], "a", "vacuum_seal:1000");
+    EXPECT_TRUE(Survival_VacuumRated(stats, w)) << "one vacuum_seal piece rates";
+    SuitStats rated;
+    rated.vacuum = true;
+    EXPECT_TRUE(Survival_VacuumRated(rated, bare)) << "the suit module rates";
 }
 
 TEST(Armour, SaveKeepsAffixes) {
