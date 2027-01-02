@@ -228,13 +228,17 @@ TEST(Potions, TheHeatDraughtGivesAHeatRating) {
 }
 
 TEST(Potions, TheHudReadsTheHeatDraughtsRating) {
+    Shipped("heat_resist"); // load the alchemy table Potion_Suit reads, so the test does not need an earlier test to have loaded it
     const PotionState before = Potion_Local();
+    const ArmourWorn wornBefore = LocalSession().survival.worn;
+    LocalSession().survival.worn = ArmourWorn{}; // no worn armour may lift the bare rating above the suit's
     Potion_Local() = PotionState{};
     const int bare = Survival_HudHeatRating();
     EXPECT_EQ(bare, Suit_Stats().heat);
     Potion_Local().left[(int)PotionEffect::HeatResist] = 10.0f;
     EXPECT_EQ(Survival_HudHeatRating(), std::max(bare, 1));
     Potion_Local() = before;
+    LocalSession().survival.worn = wornBefore;
 }
 
 // (#3668) The magic answer to gas: the shipped draught brings the drain to the normal rate, and no lower with the affix too.
