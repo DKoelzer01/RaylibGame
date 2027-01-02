@@ -757,6 +757,175 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     Hashes(c, w, "end of walk");
 }
 
+// (#6913) how the wrong level arrives: the walk in lockstep with a window that never moves. Drawn = every river column
+// within 130 m of the player, loaded, stored or generated; "vs" only where the control window has it loaded.
+struct Dl { double level = 0; bool loaded = false, stored = false; };
+void Drawn(Ctx& c, s0world::World& w, const std::vector<Col>& cols, std::vector<Dl>& out) {
+    const s0sites::Site* site = w.site();
+    const double floor = w.view().floorRadius - c.f->radius;
+    out.resize(cols.size());
+    for (size_t k = 0; k < cols.size(); ++k) {
+        int64_t um, bed;
+        const bool got = site->columnWater(cols[k].i, cols[k].j, um, bed);
+        const bool in = site->loaded(cols[k].i, cols[k].j);
+        out[k] = { floor + (bed + um) * 1e-6, in, got && !in };
+    }
+}
+void Wrong(Ctx& c, s0world::World& w, const Pick& pk) {
+    const P up = ToP(c, pk.mid.back());
+    const float len = std::hypot(up.x, up.y);
+    const P u{ up.x / len, up.y / len };
+    const std::vector<Col> cols = RiverCols(c, 340);
+    const size_t N = cols.size();
+    auto ctl = std::make_unique<s0world::World>(s0world::PlanetMaker(), c.js);
+    Ready(c, *ctl, {});
+    std::vector<Lv> first;
+    Levels(c, w, cols, first);
+    if (getenv("S0VAR")) {
+        Vary(c, w, cols, first);
+        s0sites::gDiag.log = false;
+    }
+    std::vector<Dl> prev, now, ref;
+    Drawn(c, w, cols, prev);
+    Drawn(c, *ctl, cols, ref);
+    {
+        int diff = 0;
+        for (size_t k = 0; k < N; ++k) diff += std::fabs(prev[k].level - ref[k].level) > 0.001;
+        printf("WR start: %zu river cols, walk vs control over 1 mm: %d\n", N, diff);
+    }
+    std::vector<int> small(N, 0);
+    std::vector<char> big(N, 0);
+    std::vector<int> rises;
+    struct Seg { // one swap and the ticks until the next
+        int n = 0, tick = 0;
+        float at = 0;
+        double jump[5] = {}; // stayed loaded, came in stored, came in never visited, left, not loaded
+        int jumpN[5] = {};
+        double btw = 0; // worst one-tick change in the ticks after
+        int btwN = 0;
+        double vs0 = 0, peak = 0;
+        int vs0N = 0, peakN = 0, peakAt = 0, cov = 0, drawn = 0;
+        double btwLoaded = 0, btwOut = 0;
+    } s;
+    auto flush = [&]() {
+        printf("WR swap %2d tick %5d at %+4.0f m | swap tick: stay %.3f/%d stored-in %.3f/%d new-in %.3f/%d out %.3f/%d outside %.3f/%d | later ticks: loaded %.3f outside %.3f n=%d | "
+               "vs ctl (cov %d/%d): at swap %.3f/%d peak %.3f/%d after %.1f s\n",
+               s.n, s.tick, s.at, s.jump[0], s.jumpN[0], s.jump[1], s.jumpN[1], s.jump[2], s.jumpN[2], s.jump[3], s.jumpN[3], s.jump[4], s.jumpN[4],
+               s.btwLoaded, s.btwOut, s.btwN, s.cov, s.drawn, s.vs0, s.vs0N, s.peak, s.peakN, s.peakAt / 40.0);
+        fflush(stdout);
+    };
+    int moves = w.site()->moves(), tick = 0, nSwap = 0;
+    int64_t err = 0;
+    float at = 0.0f;
+    double quietWorst = 0; // one-tick change vs the control's own, whole run
+    auto one = [&](P p, int after) {
+        Step(c, w, p);
+        Step(c, *ctl, {});
+        ++tick;
+        Drawn(c, w, cols, now);
+        std::vector<Dl> r2;
+        Drawn(c, *ctl, cols, r2);
+        const bool swapped = w.site()->moves() != moves;
+        moves = w.site()->moves();
+        err = std::max<int64_t>(err, std::llabs(w.site()->massErrorUm()));
+        if (swapped) {
+            if (nSwap) flush();
+            s = {};
+            s.n = ++nSwap, s.tick = tick, s.at = at;
+        }
+        int n = 0, cov = 0, drawn = 0, over05 = 0;
+        double worst = 0;
+        for (size_t k = 0; k < N; ++k) {
+            const double d = now[k].level - ref[k].level; (void)d;
+            const double vs = std::fabs(now[k].level - r2[k].level);
+            const bool near = std::hypot(cols[k].i - kMid - p.x, cols[k].j - kMid - p.y) <= 130;
+            const double step = std::fabs(now[k].level - prev[k].level);
+            if (near) {
+                ++drawn;
+                quietWorst = std::max(quietWorst, std::fabs(r2[k].level - ref[k].level));
+                if (swapped) {
+                    const int cl = prev[k].loaded && now[k].loaded ? 0 : now[k].loaded ? (prev[k].stored ? 1 : 2) : prev[k].loaded ? 3 : 4;
+                    s.jump[cl] = std::max(s.jump[cl], step);
+                    s.jumpN[cl] += step > 0.05;
+                } else {
+                    double& m = now[k].loaded ? s.btwLoaded : s.btwOut;
+                    m = std::max(m, step);
+                    s.btwN += step > 0.05;
+                }
+                over05 += step > 0.05;
+                if (r2[k].loaded) {
+                    ++cov;
+                    worst = std::max(worst, vs);
+                    n += vs > 0.1;
+                    if (vs > 0.1 && !big[k]) big[k] = 1, rises.push_back(tick - small[k]);
+                }
+            }
+            if (vs < 0.02 || !r2[k].loaded) small[k] = tick, big[k] = 0;
+        }
+        if (swapped) s.vs0 = worst, s.vs0N = n, s.cov = cov, s.drawn = drawn;
+        if (worst > s.peak) s.peak = worst, s.peakAt = tick - s.tick;
+        s.peakN = std::max(s.peakN, n);
+        prev = now;
+        ref = r2;
+        (void)over05;
+        (void)after;
+    };
+    for (const float to : { 200.0f, 0.0f, -200.0f, 0.0f }) {
+        while (std::fabs(to - at) > 0.01f) {
+            at += std::clamp(to - at, -0.125f, 0.125f);
+            one({ u.x * at, u.y * at }, -1);
+        }
+        printf("WR leg end %+.0f m tick %d\n", to, tick);
+    }
+    flush();
+    auto risesOut = [&](const char* when) {
+        std::vector<int> r = rises;
+        std::sort(r.begin(), r.end());
+        int one1 = 0, s1 = 0, s5 = 0;
+        for (int v : r) one1 += v <= 1, s1 += v <= 40, s5 += v <= 200;
+        printf("WR rise %s (col went from < 0.02 to > 0.1 m off ctl): %zu events; in 1 tick %d, <= 1 s %d, <= 5 s %d; median %.1f s, p90 %.1f s\n", when, r.size(), one1, s1, s5,
+               r.empty() ? 0.0 : r[r.size() / 2] / 40.0, r.empty() ? 0.0 : r[r.size() * 9 / 10] / 40.0);
+    };
+    risesOut("walk");
+    // standing at home after the walk
+    double stepMax = 0;
+    int stepN = 0;
+    for (int t = 0; t <= 4800; ++t) {
+        if (t) {
+            const std::vector<Dl> was = prev;
+            one({}, t);
+            for (size_t k = 0; k < N; ++k)
+                if (std::hypot(cols[k].i - kMid, cols[k].j - kMid) <= 130) {
+                    const double st = std::fabs(prev[k].level - was[k].level);
+                    stepMax = std::max(stepMax, st);
+                    stepN += st > 0.05;
+                }
+        }
+        if (t == 0 || t == 200 || t == 480 || t == 1200 || t == 2400 || t == 4800) {
+            int cov = 0, drawn = 0, n5 = 0, n10 = 0, far10 = 0, low = 0;
+            double worst = 0;
+            for (size_t k = 0; k < N; ++k) {
+                if (std::hypot(cols[k].i - kMid, cols[k].j - kMid) > 130) continue;
+                ++drawn;
+                if (!ref[k].loaded) continue;
+                ++cov;
+                const double d = prev[k].level - ref[k].level;
+                worst = std::max(worst, std::fabs(d));
+                n5 += std::fabs(d) > 0.05;
+                n10 += std::fabs(d) > 0.1;
+                low += d < -0.1;
+                far10 += std::fabs(d) > 0.1 && std::max(std::abs(cols[k].i - kMid), std::abs(cols[k].j - kMid)) > 77;
+            }
+            printf("WR after %5.1f s: cov %d/%d, off ctl > 0.05 m %d, > 0.1 m %d (low %d, over 77 from centre %d), worst %.3f m; one-tick since last line: max %.3f, col-ticks over 0.05 %d; err %lld\n",
+                   t / 40.0, cov, drawn, n5, n10, low, far10, worst, stepMax, stepN, (long long)err);
+            stepMax = 0, stepN = 0;
+            fflush(stdout);
+        }
+    }
+    printf("WR end: %d swaps, control drift from its start %.3f m, mass err worst %lld um (ctl %lld), origin (%d, %d) ctl (%d, %d)\n", nSwap, quietWorst, (long long)err,
+           (long long)ctl->site()->massErrorUm(), w.view().originX, w.view().originY, ctl->view().originX, ctl->view().originY);
+}
+
 void SaveLoad(Ctx& c, std::unique_ptr<s0world::World>& w, P home) {
     Run(c, *w, home, 1200);
     const std::vector<Col> cols = RiverCols(c, 128);
@@ -1024,6 +1193,7 @@ void Diag(ScenarioCtx& sc) {
         Hashes(c, *w, "t=0");
         if (mode == "one") { w.reset(); OneSwap(c, picks[n]); continue; }
         if (mode == "walk") { Walk(c, *w, picks[n]); continue; }
+        if (mode == "wrong") { Wrong(c, *w, picks[n]); continue; }
         if (mode == "save") { SaveLoad(c, w, home); continue; }
         if (mode == "dam") { Dam(c, *w, picks[n], home); continue; }
         std::vector<Snap> snaps{ Take(c, *w, 0) };
