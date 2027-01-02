@@ -247,6 +247,7 @@ bool Region_Install(Planetoid& planetoid, TerrainDeltas::Key region, const uint8
 // Physics helpers (render-space points). Distance is approximate: (ISO - density) / |gradient|.
 bool TerrainSurfaceDistance(Planetoid& p, Vector3 renderPoint, float& dist, Vector3& outwardNormal);
 Planetoid* NearestPlanetoid(Scene& world, Vector3 renderPoint); // by distance to the surface radius
+Planetoid* RidingBody(Scene& world, Vector3 feet, Planetoid* current); // freeFall body ridden at feet, else NearestPlanetoid
 // In the sea: below sea level over open ocean and above its floor (a dry cave below sea level is not).
 bool IsUnderwater(Scene& world, Vector3 renderPoint);
 bool IsUnderwaterAt(const Planetoid& body, Vector3 local); // the same of one body, body-local

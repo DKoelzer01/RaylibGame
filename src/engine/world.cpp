@@ -3063,6 +3063,44 @@ Planetoid* NearestPlanetoid(Scene& world, Vector3 p) {
     return best;
 }
 
+Planetoid* RidingBody(Scene& world, Vector3 feet, Planetoid* current) {
+    // First slot reserved: a ground-contact body (not built yet) would be checked before the
+    // freeFall scan below; until then the scan falls through to the plot-gap logic.
+    bool anyFreeFall = false;
+    for (auto& obj : world.objects) {
+        Planetoid* b = dynamic_cast<Planetoid*>(obj.get());
+        if (b && b->freeFall) { anyFreeFall = true; break; }
+    }
+    if (!anyFreeFall) return NearestPlanetoid(world, feet); // no freeFall body: no plot work
+    const DVec3 feetAbs = world.renderOrigin + DVec3(feet); // feet is render-space, like NearestPlanetoid's point
+    auto gapOf = [&](Planetoid* body) -> double {
+        double best = 1e300;
+        if (!body->plots) return best;
+        for (auto& plot : body->plots->plots) {
+            Vector3 centre; float radius;
+            if (!plot->bounds(centre, radius)) continue;
+            const DVec3 wc = body->toWorldD(DVec3(plot->toBody(centre)));
+            const double wr = (double)radius * body->scale;
+            best = std::min(best, std::max(0.0, (wc - feetAbs).length() - wr));
+        }
+        return best;
+    };
+    if (current && current->freeFall) {
+        const double g = gapOf(current);
+        if (g <= 50.0) return current; // hysteresis: keep the current body within 50 m, even if another is closer
+    }
+    Planetoid* best = nullptr;
+    double bestGap = 1e300;
+    for (auto& obj : world.objects) {
+        Planetoid* b = dynamic_cast<Planetoid*>(obj.get());
+        if (!b || !b->freeFall) continue;
+        const double g = gapOf(b);
+        if (g <= 20.0 && g < bestGap) { bestGap = g; best = b; } // strict <: a tie keeps the first found
+    }
+    if (best) return best;
+    return NearestPlanetoid(world, feet);
+}
+
 Vector3 BodyGravityAt(const Planetoid& b, Vector3 p) {
     if (b.flat) return { 0.0f, -b.surfaceGravity, 0.0f }; // open-world terrain: uniform, straight down
     const Vector3 toC = Vector3Subtract(b.position, p);
@@ -5113,5 +5151,75 @@ TEST(LodSweep, PendingSelectionSparesUnreadyNode) {
     EXPECT_EQ(p->lodPhase, 2) << "frame 2 ran LodPhase2 (split path, not one-frame)";
     EXPECT_NE(p->nodes.find(k), p->nodes.end()) << "pending selection's unready node must survive frame 2";
     EXPECT_EQ(p->requestedVersion[k], 7u) << "its request must survive too";
+}
+
+namespace {
+// A freeFall station whose single plot holds one cube at cell (0,0,0): bounds centre
+// (0.25, 0.25, 0.25) m, radius sqrt(3)*0.25 m (0.4330127 m).
+Planetoid* MakeStation(Scene& world, float x) {
+    auto b = MakeBody({ x, 0, 0 }, { 0, 0, 0 }, 100.0f);
+    b->freeFall = true;
+    b->vehicle = true;
+    b->plots = std::make_unique<PlotSet>();
+    auto plot = std::make_unique<Plot>();
+    plot->origin = DVec3{ 0, 0, 0 };
+    plot->east = { 1, 0, 0 };
+    plot->up = { 0, 1, 0 };
+    plot->north = { 0, 0, 1 };
+    if (plot->place(Part{ PartType::Cube, { 0, 0, 0 }, 0, 0 }) < 0) return nullptr;
+    b->plots->plots.push_back(std::move(plot));
+    Planetoid* raw = b.get();
+    world.objects.push_back(std::move(b));
+    return raw;
+}
+Vector3 FeetForGap(float x, float gap) { // render-space feet at gap m from a station at x
+    return { x + 0.25f + gap + 0.4330127f, 0.25f, 0.25f };
+}
+}
+
+TEST(RidingBody, PlanetUnchangedWithoutStationInReach) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    auto planet = MakeBody({ 0, 0, 0 }, { 0, 0, 0 }, 60000.0f);
+    Planetoid* planetRaw = planet.get();
+    world.objects.push_back(std::move(planet));
+    MakeStation(world, 0.0f); // feet at gap 30 m: beyond the 20 m reach
+    EXPECT_EQ(RidingBody(world, FeetForGap(0.0f, 30.0f), nullptr), planetRaw);
+    world.objects.clear();
+}
+
+TEST(RidingBody, TwoStationsSmallerGapWins) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    MakeStation(world, 0.0f);
+    Planetoid* b = MakeStation(world, 10.0f);
+    // Feet at gap 15 m from A (gap 5 m from B): B wins.
+    EXPECT_EQ(RidingBody(world, FeetForGap(0.0f, 15.0f), nullptr), b);
+    world.objects.clear();
+}
+
+TEST(RidingBody, HysteresisKeepsCurrentWithin50AndReleasesPastIt) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    Planetoid* a = MakeStation(world, 0.0f);
+    MakeStation(world, 30.0f);
+    // Feet at gap 40 m from A, current A: hysteresis keeps A.
+    EXPECT_EQ(RidingBody(world, FeetForGap(0.0f, 40.0f), a), a);
+    world.objects.clear();
+    a = MakeStation(world, 0.0f);
+    Planetoid* b = MakeStation(world, 50.0f);
+    // Feet at gap 60 m from A (gap 10 m from B): past 50 m, hysteresis releases to B.
+    EXPECT_EQ(RidingBody(world, FeetForGap(0.0f, 60.0f), a), b);
+    world.objects.clear();
+}
+
+TEST(RidingBody, TieKeepsCurrent) {
+    Scene& world = UnitTest::FieldOnlyScene();
+    world.objects.clear();
+    Planetoid* a = MakeStation(world, 0.0f);
+    const Vector3 feet = FeetForGap(0.0f, 10.0f); // gap 10 m from A
+    MakeStation(world, 2.0f * feet.x - 0.5f); // centre symmetric about feet: gap also 10 m
+    EXPECT_EQ(RidingBody(world, feet, a), a);
+    world.objects.clear();
 }
 #endif
