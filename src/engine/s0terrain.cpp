@@ -1228,4 +1228,33 @@ TEST(S0Terrain, UneditedBankBedMatchesTheMeshGround) {
     EXPECT_GE(counted, 200);
     EXPECT_LE(bad * 100, counted); // at most 1 percent
 }
+
+TEST(S0Terrain, DiagRubbleInTheTable7013) {
+    // Throwaway (#7013 review): layers over the bed whose centre only the caves-on density (rubble) fills.
+    const PlanetField f(1234u, 16000.0f, false);
+    const RiverNetwork* net = f.rivers();
+    ASSERT_TRUE(net);
+    std::vector<Vector3> dirs; std::vector<float> levels;
+    net->longestPath(5.0f, dirs, levels);
+    int layers = 0, open = 0;
+    for (int n = 0; n < 24; ++n) {
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, s0terrain::Centred(dirs[(size_t)(2 * n + 1) * dirs.size() / 48], 96, 96), t, &why)) << why;
+        const RiverNetwork::NaturalScope natural;
+        for (int j = 0; j < t.ny; ++j)
+            for (int i = 0; i < t.nx; ++i) {
+                const Vector3 d = t.columnDir(i, j, f.radius);
+                const float bed = t.floorM + (float)((double)t.bedUm[(size_t)j * t.nx + i] * 1e-6);
+                for (int k = (int)std::floor(bed - t.floorM) + 1; k < t.nz && t.floorM + k < bed + 16.0f; ++k) {
+                    const float a = t.floorM + (float)k + 0.5f;
+                    const Vector3 p = Vector3Scale(d, f.radius + a);
+                    if (f.densityOnMesh(p, f.radius + a, false) >= ISO_LEVEL || f.densityOnMesh(p, f.radius + a, true) < ISO_LEVEL) continue;
+                    ++layers;
+                    if (!t.rock.solid(i, j, k)) ++open;
+                }
+            }
+    }
+    printf("rubble table seed 1234: layers solid on the mesh by rubble only %d, open in S0's rock %d\n", layers, open);
+}
 #endif
