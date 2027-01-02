@@ -1,4 +1,5 @@
 #include "viewmodel.h"
+#include "animcurves.h"
 #include "animals.h"
 #include "artdraw.h"
 #include "artregistry.h"
@@ -41,11 +42,15 @@ namespace {
     // busy in play); the hand traces a figure eight.
     constexpr float kStep = 1.8f;
     constexpr float kBobUp = 0.015f, kBobSide = 0.010f;
-    float phase = 0.0f, amp = 0.0f;
+    float phase = 0.0f;
+    anim::Spring ampSpring(9.0f, 1.0f, 0.0f); // critically damped bob amplitude (omega 9 rad/s: ~0.5 s settle)
+    float amp = 0.0f;                          // current bob amplitude, from ampSpring
     Vector3 bob{ 0, 0, 0 };
     // Swing (a mining stroke or a chop) and dip (switching what is held), 0..1 progress.
     int seenSwings = 0;
-    float swing = 1.0f, dip = 1.0f, lowered = 0.0f;
+    float swing = 1.0f, dip = 1.0f;
+    anim::Spring loweredSpring(12.0f, 1.0f, 0.0f); // critically damped lowering (omega 12 rad/s: ~0.4 s settle)
+    float lowered = 0.0f;                           // current lowered amount, from loweredSpring
     bool meleeOn = false; float mPitch = 0.0f, mYaw = 0.0f, mSide = 0.0f; bool mBack = false; // (#1216) the melee swing's pose (degrees, m)
     std::string held;           // what the hand holds: "" hands, a tool id, or an item id (a cube)
     bool visible = false;
@@ -139,8 +144,7 @@ void Viewmodel_Update(Scene& world, float dt) {
     if (phase > 2.0f * PI * 1000.0f) phase = fmodf(phase, 2.0f * PI);
     const float setting = settings.handBob == 2 ? 0.0f : settings.handBob == 1 ? 0.5f : 1.0f;
     const float target = std::clamp(speed / player.walkSpeed, 0.0f, 1.0f) * setting * (settings.reduceMotion ? 0.5f : 1.0f);
-    amp += (target - amp) * std::min(1.0f, 6.0f * dt); // eases in and out: no snap when stopping
-    if (amp < 1e-4f && target == 0.0f) amp = 0.0f;
+    amp = ampSpring.step(target, dt); // critically damped: smooth start/stop, no overshoot
     bob = { kBobSide * sinf(phase) * amp, -kBobUp * sinf(phase) * sinf(phase) * amp, 0.0f };
     // Swing on each stroke or chop; dip when what is held changes.
     if (terrainTool.swings != seenSwings) { seenSwings = terrainTool.swings; swing = 0.0f; }
@@ -166,7 +170,7 @@ void Viewmodel_Update(Scene& world, float dt) {
     if (now != held) { held = now; dip = 0.0f; flames.clear(); }
     dip = std::min(1.0f, dip + dt / 0.25f);
     const float lowerTarget = (GameUI_InventoryOpen() || Nav_MapOpen()) ? 1.0f : 0.0f;
-    lowered += (lowerTarget - lowered) * std::min(1.0f, 8.0f * dt);
+    lowered = loweredSpring.step(lowerTarget, dt); // critically damped: no snap, no overshoot
 }
 
 // (#1588) The light the world's own point lights give the hand at the eye: local lights (lamps, torches, campfires, glowing
