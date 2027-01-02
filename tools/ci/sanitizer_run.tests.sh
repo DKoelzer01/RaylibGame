@@ -25,13 +25,16 @@ for arg in "$@"; do
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  printf 'FakeSuite.\n  One\n  Two\n'
+  if [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
 if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
+if [ "${SAN_DUP_FAIL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[  FAILED  ] FakeSuite.One\n[==========] 1 test ran.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] FakeSuite.One\n'; exit 1; fi
+if [ "${SAN_SKIP:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[  SKIPPED ] FakeSuite.One\n[==========] 1 test ran.\n'; exit 0; fi
+if [ "${SAN_DISABLED:-}" = "1" ]; then printf '[       OK ] FakeSuite.One\n[       OK ] FakeSuite.Two\n[==========] 2 tests ran.\n'; exit 0; fi
 printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'
 exit 0
 FAKE
@@ -110,13 +113,16 @@ make_fake_binary() {
 #!/bin/bash
 for a in "$@"; do case "$a" in --gtest_shard_index*|--gtest_total_shards*) echo "unknown flag: $a" >&2; exit 1;; esac; done
 case " $* " in *--gtest_list_tests*)
-  printf 'FakeSuite.\n  One\n  Two\n'
+  if [ "${SAN_DISABLED:-}" = "1" ]; then printf 'FakeSuite.\n  One\n  DISABLED_Three\n  Two\n'; else printf 'FakeSuite.\n  One\n  Two\n'; fi
   exit 0
   ;;
 esac
 echo "TOTAL=$GTEST_TOTAL_SHARDS INDEX=$GTEST_SHARD_INDEX args:$*" >> "$FAKE_LOG"
 if [ "${SAN_SLOW:-}" = "1" ]; then sleep 5; fi
 if [ "${SAN_ABORT:-}" = "1" ]; then echo "==ERROR: AddressSanitizer: heap-buffer-overflow"; exit 1; fi
+if [ "${SAN_DUP_FAIL:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[  FAILED  ] FakeSuite.One\n[==========] 1 test ran.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] FakeSuite.One\n'; exit 1; fi
+if [ "${SAN_SKIP:-}" = "1" ]; then printf '[ RUN      ] FakeSuite.One\n[  SKIPPED ] FakeSuite.One\n[==========] 1 test ran.\n'; exit 0; fi
+if [ "${SAN_DISABLED:-}" = "1" ]; then printf '[       OK ] FakeSuite.One\n[       OK ] FakeSuite.Two\n[==========] 2 tests ran.\n'; exit 0; fi
 printf '[ RUN      ] FakeSuite.One\n[       OK ] FakeSuite.One\n[==========] 2 tests ran.\n'
 exit 0
 FAKE
@@ -156,5 +162,21 @@ run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_ABORT=1"
 check "half abort: non-zero exit" '[ "$case_rc" -ne 0 ]'
 check "half abort: FAIL line" 'grep -q "sanitizer: FAIL half 0 part 0: 0 of 1 completed" "$case_dir/stdout.log"'
 check "half abort: no NO VERDICT" '! grep -q "NO VERDICT" "$case_dir/stdout.log"'
+
+# Half mode duplicate FAILED: inline + summary count once.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_DUP_FAIL=1"
+check "half dup-fail: non-zero exit" '[ "$case_rc" -ne 0 ]'
+check "half dup-fail: FAIL 1 of 1" 'grep -q "sanitizer: FAIL half 0 part 0: 1 of 1 completed" "$case_dir/stdout.log"'
+
+# Half mode SKIPPED counts as done.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=9 SAN_SKIP=1"
+check "half skip: exit 0" '[ "$case_rc" -eq 0 ]'
+check "half skip: done 1 of 1" 'grep -q "sanitizer: done 1 of 1 (half 0 part 0)" "$case_dir/stdout.log"'
+
+# Half mode DISABLED_ listed but never counted.
+run_case "" "" "SAN_HALF=0 SAN_PART=0 SAN_PARTS=1 SAN_DISABLED=1"
+check "half disabled: exit 0" '[ "$case_rc" -eq 0 ]'
+check "half disabled: 2 test(s)" 'grep -qx "sanitizer: half 0 part 0: 2 test(s)" "$case_dir/stdout.log"'
+check "half disabled: done 2 of 2" 'grep -q "sanitizer: done 2 of 2 (half 0 part 0)" "$case_dir/stdout.log"'
 
 exit $fail

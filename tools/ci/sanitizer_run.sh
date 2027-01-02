@@ -121,7 +121,7 @@ if [ "$HALF_MODE" -eq 1 ]; then
   if [ -z "$PART_FILTER" ]; then
     test_count=0
   else
-    test_count=$(printf '%s' "$PART_FILTER" | awk -F: '{ print NF }')
+    test_count=$(printf '%s' "$PART_FILTER" | awk -F: '{ c = 0; for (i = 1; i <= NF; i++) if ($i !~ /DISABLED_/) c++; print c }')
   fi
   echo "sanitizer: half $SAN_HALF part $SAN_PART: $test_count test(s)"
   rc=0
@@ -131,7 +131,7 @@ if [ "$HALF_MODE" -eq 1 ]; then
   timeout "${SAN_INNER_TIMEOUT:-3300}" nice -n 10 "./$BUILD_DIR/bin/game_tests_san" --gtest_filter="$PART_FILTER" 2>&1 | tee "$TEST_LOG" || rc=$?
   echo "sanitizer: tests end $(stamp)"
   echo "sanitizer run: game_tests_san exit $rc (log: $TEST_LOG)"
-  done_count=$(grep -acE '^\[       OK \]|^\[  FAILED  \]' "$TEST_LOG" || true)
+  done_count=$(awk '/^\[       OK \]|^\[  FAILED  \]|^\[  SKIPPED \]/ && $4 ~ /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/ && $4 !~ /DISABLED_/ && !seen[$4]++ { count++ } END { print count + 0 }' "$TEST_LOG" || true)
   if [ "$rc" -eq 124 ] || { [ "$rc" -eq 0 ] && ! grep -q '^\[==========\] .* ran' "$TEST_LOG"; }; then
     # Timed out (or cut off before the summary): the part did not finish, so
     # there is no verdict on the tests that did not run.
@@ -157,7 +157,7 @@ fi
 
 # (#6018) These tests run their statement in a child process, and gtest keeps a child's stderr unless the test
 # fails: a recovered finding there would not reach the log. Run them once more with UBSan halting.
-# Only shard 0 runs this re-run, so the child-process tests run once per night.
+# The re-run runs only on half 0, part 0 (every second night) in half mode, and only on shard 0 otherwise.
 if [ "$HALF_MODE" -eq 1 ]; then
   CHILD_RE_RUN=0
   if [ "$SAN_HALF" -eq 0 ] && [ "$SAN_PART" -eq 0 ]; then CHILD_RE_RUN=1; fi
