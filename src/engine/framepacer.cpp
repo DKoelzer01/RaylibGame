@@ -188,4 +188,11 @@ TEST(FrameFenceRing, DepthIsClampedAndMissingCallsAreSafe) {
     EXPECT_EQ(r3.EndFrame(), 1);
     EXPECT_EQ(r3.Pending(), 2);
 }
+
+TEST(WaitLoopNothingShown, HeadlessPlatformCounts) {
+    EXPECT_TRUE(WaitLoop_NothingShown(true, false, false));
+    EXPECT_TRUE(WaitLoop_NothingShown(false, true, false));
+    EXPECT_TRUE(WaitLoop_NothingShown(false, false, true));
+    EXPECT_FALSE(WaitLoop_NothingShown(false, false, false));
+}
 #endif
