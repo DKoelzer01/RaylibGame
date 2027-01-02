@@ -1973,19 +1973,35 @@ namespace {
     // (#3808) The host alone rebuilds the ley grid from placed AnchorStones, every tick, so place, mining, explosion and a
     // loaded world all reach it; clients only receive MsgLeyGrid. The state is rebuilt (stored) even with no joined peers.
     std::map<uint64_t, std::vector<Vector3>> leyGridSeen; // body id -> stone locals at the last scan
+    std::map<uint64_t, uint32_t> leyAnchorsSent; // body id -> anchor count last reported to the factory (#3794)
+    // (#3794) Report a body's anchor count to the factory, only when it changed since the last report.
+    void ReportLeyAnchorCount(uint64_t body, uint32_t count, std::map<uint64_t, uint32_t>& sent) {
+        if (count == sent[body]) return;
+        sent[body] = count;
+        Factory::SetLeyAnchors(body, count);
+    }
     void SendLeyGridChanges(Scene& world) {
         (void)world; // the scan walks Planetoid::All(); the world argument keeps the call sites uniform
+        { // (#3794) a reset/solo world drops bodies: forget their seen/sent state so a re-scan re-sends anchor counts
+            std::vector<uint64_t> live;
+            for (Planetoid* b : Planetoid::All()) live.push_back(b->id);
+            for (auto it = leyGridSeen.begin(); it != leyGridSeen.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyGridSeen.erase(it); else ++it; }
+            for (auto it = leyAnchorsSent.begin(); it != leyAnchorsSent.end();) { if (std::find(live.begin(), live.end(), it->first) == live.end()) it = leyAnchorsSent.erase(it); else ++it; }
+        }
         for (Planetoid* b : Planetoid::All()) {
             std::vector<Vector3> locals; // no plots: an empty stone list, so a reset body rebuilds to zero
             if (b->plots) for (const auto& plot : b->plots->plots) { const std::vector<Vector3> plotLocals = LeyGrid_StoneLocals(*plot); locals.insert(locals.end(), plotLocals.begin(), plotLocals.end()); }
             const ManaField* f = Magic_FieldFor(*b);
             if (!f) continue; // no field: no rebuild, no send
-            if (leyGridSeen[b->id] == locals) continue; // unchanged since the last scan
-            leyGridSeen[b->id] = locals;
-            const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
-            bool anyJoined = false;
-            for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
-            if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+            const bool changed = leyGridSeen[b->id] != locals;
+            if (changed) {
+                leyGridSeen[b->id] = locals;
+                const LeyGridState s = LeyGrid_Rebuild(b->id, *f, locals);
+                ReportLeyAnchorCount(b->id, s.anchorCount, leyAnchorsSent); // (#3794) queued, no simMutex per frame; only when the count changes
+                bool anyJoined = false;
+                for (const auto& [conn, p] : peers) if (p.joined) { anyJoined = true; break; }
+                if (anyJoined) SendToJoined(MsgLeyGrid{ b->id, s.permille, s.anchorCount });
+            }
         }
     }
     // (#6727) A joiner's snapshot: one MsgLeyGrid per scanned body, from the stored state, whether or not it changed
@@ -4868,6 +4884,8 @@ static std::vector<Fluid::Focus> HostFluidFoci() {
     return foci;
 }
 
+void LeyGrid_Scan(Scene& world) { SendLeyGridChanges(world); }
+
 bool Host_Start(uint16_t port, std::string& status) {
     gNetRole = NetRole::Host; // the authority either way: the world runs and rolls here
     TextSafe_SetFilter(EnvFlagOr("RAYLIBGAME_CHAT_FILTER", true)); // (#3105) the host decides: on by default, RAYLIBGAME_CHAT_FILTER=0 turns the chat and name filter off
@@ -5279,7 +5297,7 @@ void Host_Stop() {
     treePlantChanges.clear();
     caravanSentRev = 0;
     rockTugSent.clear(); rockTugForce = false;
-    leyGridSeen.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
+    leyGridSeen.clear(); leyAnchorsSent.clear(); LeyGrid_Clear(); // (#6727) no ley grid carries over to the next world
     gNetRole = NetRole::Offline;
 }
 
@@ -5751,6 +5769,20 @@ TEST(HostServer, StoppingClearsLeyGridSeen) {
     leyGridSeen[42] = { Vector3{ 1.0f, 2.0f, 3.0f } };
     Host_Stop();
     EXPECT_TRUE(leyGridSeen.empty());
+}
+TEST(HostServer, ReportLeyAnchorCountReachesFactory) {
+    std::map<uint64_t, uint32_t> sent;
+    const uint64_t body = 987654321u;
+    Factory::Start(); Factory::Reset();
+    ReportLeyAnchorCount(body, 2, sent);
+    EXPECT_EQ(sent[body], 2u);
+    Factory::WaitTicks(1);
+    EXPECT_GE(Factory::LeyGridMana(body, 0), 200u);
+    const uint32_t mana = Factory::LeyGridMana(body, 0);
+    ReportLeyAnchorCount(body, 0, sent);
+    Factory::WaitTicks(1);
+    EXPECT_EQ(Factory::LeyGridMana(body, 0), mana);
+    Factory::Stop();
 }
 // (#1906) git abbreviates the same commit to 7 digits in a shallow clone and 8+ in a big one: the join compares by prefix.
 TEST(HostBuild, TheSameCommitAbbreviatedToDifferentLengthsMatches) {

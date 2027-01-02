@@ -1729,7 +1729,7 @@ namespace {
 void NetWrite(NetWriter& w, const MsgMachineView& m) {
     Id(w, NetMsg::MachineView); w.varu(m.body); w.u32(m.plot); w.vari(m.part);
     const MachineView& v = m.view;
-    w.u8((uint8_t)v.status); w.vari(v.progress); w.vari(v.duration); w.vari(v.energy); w.vari(v.energyMax);
+    w.u8(v.status == MachineStatus::NoAnchor ? (uint8_t)MachineStatus::NoPower : (uint8_t)v.status); w.vari(v.progress); w.vari(v.duration); w.vari(v.energy); w.vari(v.energyMax);
     w.str(v.input.substr(0, 128)); w.str(v.output.substr(0, 128));
     WriteSlots(w, v.inSlots); WriteSlots(w, v.outSlots);
     w.boolean(v.hasFuelSlot); w.str(v.fuelSlot.first.substr(0, 64)); w.vari(v.fuelSlot.second);
@@ -3309,6 +3309,16 @@ TEST(NetProto, MachineViewRotationRoundTrips) { // (#3949)
 
     a.view.stressPercent = 10000;
     EXPECT_FALSE(RoundTrip(a, b)) << "stress above what Rotation::StressPercent returns is refused";
+}
+
+TEST(NetProto, NoAnchorSendsAsNoPower) { // (#3794) NoAnchor never goes on the wire
+    MsgMachineView a, b;
+    a.body = 9; a.plot = 2; a.part = 3; a.view.valid = true; a.view.status = MachineStatus::NoAnchor;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.view.status, MachineStatus::NoPower);
+    a.view.status = MachineStatus::Working;
+    EXPECT_TRUE(RoundTrip(a, b));
+    EXPECT_EQ(b.view.status, MachineStatus::Working);
 }
 
 TEST(NetProto, DamageCarriesDealtTypeAndOutcome) {
