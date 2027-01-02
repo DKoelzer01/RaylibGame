@@ -152,6 +152,21 @@ DamageType Weapon_TypeOf(const std::string& id) {
     return Weapon_Spec(Weapon_ClassOf(id)).type;
 }
 
+float Weapon_HeadMass(const std::string& id, const std::string& data) {
+    if (Composed_Is(id)) {
+        const ComposedStats s = Composed_Stats(id, data);
+        if (s.valid) { const PartMaterial* head = Composed_Material(s.head); if (head) return 0.4f * head->density; } // (#3684) the head term of s.weight
+    }
+    switch (Weapon_ClassOf(id)) { // (#3684) GUESS fallbacks for non-composed items
+        case WeaponClass::Knife: return 0.5f; case WeaponClass::Sword: return 1.0f; case WeaponClass::Axe: return 1.2f;
+        case WeaponClass::Mace: return 1.5f; case WeaponClass::Spear: return 0.8f; case WeaponClass::TwoHanded: return 2.0f;
+        default: return 0.7f; }
+}
+float Melee_HitMassBudget(float headMassKg, bool heavy) { return std::max(0.0f, headMassKg) * kHitMassPerHeadKg * (heavy ? kHeavyDamage : 1.0f); } // (#3684) GUESS
+void Melee_ResetHitBudget(MeleeState& s, float headMassKg, bool heavy) { s.hitBudget = Melee_HitMassBudget(headMassKg, heavy); s.hitBudgetHits = 0; }
+bool Melee_SpendHitBudget(MeleeState& s, float targetMassKg) {
+    if (s.hitBudgetHits > 0 && s.hitBudget <= 0.0f) return false; // (#3684) spent: the first target always lands
+    s.hitBudget -= std::max(0.0f, targetMassKg); ++s.hitBudgetHits; return true; }
 float Melee_WindUpTime(const MeleeState& s, const WeaponSpec& w) { return s.heavy ? w.windUp * kHeavyWindUp : w.windUp; }
 bool Melee_HyperArmour(const MeleeState& s, const WeaponSpec& w) { return s.phase == MeleePhase::WindUp && (s.heavy || w.twoHanded); }
 float Melee_Damage(float base, const MeleeState& s) { return s.heavy ? base * kHeavyDamage : base; }
@@ -425,6 +440,23 @@ TEST(Melee, WeaponClasses) {
     EXPECT_EQ(Weapon_ClassOf("tool_pickaxe"), WeaponClass::Tools);
 }
 
+TEST(Melee, HitMassBudgetLightHeadStopsHeavyCarries) { // (#3684)
+    ASSERT_TRUE(Composed_Load());
+    EXPECT_LT(Weapon_HeadMass("weapon_sword", Composed_MakeData("wood")), Weapon_HeadMass("weapon_sword", Composed_MakeData("tungsten")));
+    MeleeState light; Melee_ResetHitBudget(light, Weapon_HeadMass("weapon_sword", Composed_MakeData("wood")), false);
+    int lightHits = 0; for (int i = 0; i < 3; ++i) if (Melee_SpendHitBudget(light, 30.0f)) ++lightHits;
+    EXPECT_EQ(lightHits, 1) << "a light head stops in the first big target";
+    MeleeState heavy; Melee_ResetHitBudget(heavy, Weapon_HeadMass("weapon_sword", Composed_MakeData("tungsten")), false);
+    int heavyHits = 0; for (int i = 0; i < 3; ++i) if (Melee_SpendHitBudget(heavy, 30.0f)) ++heavyHits;
+    EXPECT_EQ(heavyHits, 3) << "a heavy head carries through";
+    EXPECT_GT(Melee_HitMassBudget(1.0f, true), Melee_HitMassBudget(1.0f, false)) << "a heavy swing carries more";
+}
+TEST(Melee, HitMassBudgetFirstHitAlwaysLands) { // (#3684)
+    MeleeState s; Melee_ResetHitBudget(s, 0.28f, false); // budget 5.6 kg, under the 30 kg target
+    EXPECT_TRUE(Melee_SpendHitBudget(s, 30.0f)) << "the first target always lands";
+    EXPECT_FALSE(Melee_SpendHitBudget(s, 1.0f)) << "the budget is spent";
+    EXPECT_FALSE(Melee_SpendHitBudget(s, 0.0f));
+}
 TEST(Melee, AHeavierHeadSwingsSlower) { // (#1219)
     ASSERT_TRUE(Composed_Load());
     EXPECT_FLOAT_EQ(Weapon_TimeScale("weapon_sword", Composed_MakeData("iron")), 1.0f) << "iron is the reference";

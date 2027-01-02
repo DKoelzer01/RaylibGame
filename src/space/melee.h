@@ -40,6 +40,7 @@ constexpr float kDodgeCancelFrom = 2.0f / 3.0f; // a dodge may cancel the recove
 constexpr float kBladeStart = 0.3f;         // m in front of the eye: the blade's near end
 constexpr float kSweepStepDeg = 4.0f;       // blade samples at most this far apart across a step's sweep
 constexpr float kHitStop = 0.07f;           // s, the view's pause on contact (reduce motion: none)
+constexpr float kHitMassPerHeadKg = 20.0f;  // (#3684) GUESS: target kg a swing carries per kg of head mass
 constexpr float kLockRange = 12.0f, kLockKeep = 16.0f, kLockConeDeg = 35.0f, kLockTurnTime = 0.12f;
 }
 
@@ -73,6 +74,10 @@ float Weapon_StaminaScale(const std::string& itemId, const std::string& data);
 // set gems' effect (heavy and from-behind don't come with the request yet).
 struct DamageEvent Weapon_HitEvent(const std::string& itemId, const std::string& data, bool heavy = false, bool fromBehind = false, CritStats skillCrit = CritStats{}); // (#1509) heavy: x1.8 damage, x2 poise; (#3433) skillCrit: the player's skill crit perks, added to the copy's crit stats before the roll
 WeaponSpec Weapon_SpecOf(const std::string& itemId, const std::string& data);
+// (#3684) The head's mass in kg: a composed copy's head density x 0.4 (the head term of Composed_Stats::weight, composed.cpp:306); a class fallback (GUESS) otherwise.
+float Weapon_HeadMass(const std::string& itemId, const std::string& data);
+// (#3684) One swing's hit-mass budget in kg: head mass x kHitMassPerHeadKg, x kHeavyDamage for a heavy (GUESS).
+float Melee_HitMassBudget(float headMassKg, bool heavy);
 
 enum class MeleePhase : uint8_t { Idle, WindUp, Hit, Recovery };
 
@@ -84,6 +89,8 @@ struct MeleeState {
     bool queued = false;         // a light pressed during the hit window or recovery: chains
     float sweep = 0.0f;          // 0..1 across the arc in the hit window
     std::vector<uint64_t> struck; // targets hit by this swing (one hit each)
+    float hitBudget = 0.0f;       // (#3684) kg left for this swing (Melee_ResetHitBudget)
+    int hitBudgetHits = 0;        // (#3684) targets already spent from it
     int swings = 0, heavies = 0; // counters (tests)
 };
 
@@ -116,6 +123,10 @@ float Melee_SweepAngle(const MeleeState& s, const WeaponSpec& w, float f);
 float Melee_Damage(float base, const MeleeState& s);
 float Melee_Poise(const MeleeState& s, const WeaponSpec& w);
 bool Melee_Struck(const MeleeState& s, uint64_t id);
+// (#3684) Reset the swing's budget from the head mass (heavy: x kHeavyDamage). Call when a swing starts.
+void Melee_ResetHitBudget(MeleeState& s, float headMassKg, bool heavy);
+// (#3684) Spend targetMassKg from the budget: the first target always lands; later ones need hitBudget > 0. False: the swing has spent its budget.
+bool Melee_SpendHitBudget(MeleeState& s, float targetMassKg);
 
 // Geometry. The closest distance between segments p0-p1 and q0-q1 (and the point on the first).
 float Melee_SegmentDistance(Vector3 p0, Vector3 p1, Vector3 q0, Vector3 q1, Vector3* onP = nullptr);
