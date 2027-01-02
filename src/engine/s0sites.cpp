@@ -1099,7 +1099,11 @@ std::vector<Site::Known> Site::known(int nx, int ny) const {
             if (loaded(ri, rj)) c = { waterUm(ri, rj), h->bedUm(ri - ox, rj - oy), FaceVel(*h, 0, ri - ox, rj - oy), FaceVel(*h, 1, ri - ox, rj - oy),
                                        h->bedUm(ri - ox, rj - oy) > trueUm[(size_t)(rj - oy) * W + (ri - ox)], false, false, -1,
                                        trueUm[(size_t)(rj - oy) * W + (ri - ox)] };
-            else if (const int64_t* s = stored(ri, rj)) { c.total = *s; c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)]; }
+            else if (const int64_t* s = stored(ri, rj)) {
+                c.total = *s;
+                c.bed = store.at(TileKey(ri, rj)).bed[TileCell(ri, rj)];
+                if (const auto it = lastVel.find({ ri, rj }); it != lastVel.end()) { c.velX = it->second[0]; c.velY = it->second[1]; } // (#6913)
+            }
             else c.plain = Has(skipped, ri, rj);
         }
     return k;
@@ -1334,6 +1338,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
                         away[(size_t)y * T + x] = std::min(away[(size_t)y * T + x], d + 1);
     swe::Config cg = c2;
     cg.maxSubstepUs *= kStripTicks;
+    if (b.velX.size() != col.size()) b.velX.assign(col.size(), 0), b.velY.assign(col.size(), 0); // all known: StartProfile set none
     swe::Grid w(cg);
     std::vector<int64_t> deep(col.size(), 0);  // as in Settle
     std::vector<size_t> held;
@@ -1342,8 +1347,9 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
         const int i = (int)(q % W), j = (int)(q / W), d = away[(size_t)tileOf(q)];
         w.setBedUm(i, j, d > kNear + 1 ? swe::kBlockedBedUm : b.h->g.bedUm(i, j));
         if (d <= kNear + 1) w.setCut(i, j, b.h->g.cut(i, j)); // (#6092)
-        if (i > 0 && known[q].floor >= 0 && known[q - 1].floor >= 0) b.velX[q] = known[q].velX;
-        if (j > 0 && known[q].floor >= 0 && known[q - W].floor >= 0) b.velY[q] = known[q].velY;
+        auto has = [](const Known& k) { return k.floor >= 0 || k.total >= 0; }; // loaded, or stored with a cached speed (#6913)
+        if (i > 0 && has(known[q]) && has(known[q - 1])) b.velX[q] = known[q].velX;
+        if (j > 0 && has(known[q]) && has(known[q - W])) b.velY[q] = known[q].velY;
         if (b.wall[q] || d > kNear + 1) continue;
         const int64_t um = known[q].total >= 0 ? known[q].total : b.genUm[q];
         deep[q] = std::max(std::clamp<int64_t>(floor[q] - b.trueUm[q], 0, um), um - cfg.capUm);
@@ -1387,6 +1393,7 @@ void Site::SettleStrip(Built& b, const Config& cfg, const swe::Config& c2, const
     int64_t rest = 0; // the window's other river water: steady is judged on the whole window's, as in Settle
     for (size_t q = 0; q < col.size(); ++q)
         if (!b.wall[q] && col[q].flow != Flow::None && known[q].total >= 0) rest += known[q].total;
+    if (fresh.empty()) { b.steady = true; return; } // (#6913) nothing fresh: the speeds above are the answer, no ticks
     const int budget = Fresh(known) ? cfg.budget2D : 0;
     Steady steady;
     b.steady = false;
@@ -1421,7 +1428,9 @@ void Site::Settle(Built& b, const Config& cfg, const swe::Config& c2, const swe:
                   const std::vector<Known>& known, const std::vector<int64_t>& floor, JobSystem* js, const std::atomic<bool>* stop) {
     const int W = cfg.window;
     bool any = false;
-    for (size_t q = 0; q < col.size() && !any; ++q) any = !b.wall[q] && col[q].flow != Flow::None && known[q].total < 0 && b.genUm[q] > 0;
+    for (size_t q = 0; q < col.size() && !any; ++q)
+        any = !b.wall[q] && col[q].flow != Flow::None &&
+              ((known[q].total < 0 && b.genUm[q] > 0) || (known[q].total >= 0 && (known[q].velX || known[q].velY))); // (#6913) a returning strip with cached speeds
     if (!any) {
         b.velX.clear();
         b.velY.clear();
@@ -1598,8 +1607,11 @@ void Site::close(int nx, int ny, const std::vector<uint8_t>& keep, std::map<std:
                         t->plain.set(c);
                         plainSum += t->um[c];
                     }
+                    if (const int64_t vx = FaceVel(*h, 0, i, j), vy = FaceVel(*h, 1, i, j); vx || vy) // (#6913) speed, not water: memory only
+                        lastVel[{ ox + i, oy + j }] = { vx, vy };
                 }
         }
+    while (lastVel.size() > 200000) lastVel.erase(lastVel.begin()); // (#6913) bound: ~200k entries, under 20 MB
     past = ledger();
 }
 
@@ -4518,6 +4530,22 @@ TEST(S0Sites, TwoRunsJoinedOutsideAreOneReach) {
     s.update(96, 96);
     ASSERT_EQ(s.originX(), 64);
     EXPECT_EQ(EastSources(s), s0sites::InflowMm3s(6000, 500000, 5000));
+    EXPECT_EQ(s.massErrorUm(), 0);
+}
+
+TEST(S0Sites, ReturningStripKeepsItsFaceSpeed) {
+    Config c = Small();
+    c.settleMaxTicks = 48000;
+    Site s(c, std::make_shared<FnSource>(River(0, 512)));
+    s.update(96, 100);
+    ASSERT_EQ(s.originX(), 64);
+    for (int t = 0; t < 200; ++t) s.tick();
+    const int64_t v = s.window()->g.faceVelE9(0, 6, 36); // global (70, 100): a river column about to leave
+    ASSERT_NE(v, 0);
+    Walk(s, 96, 160, 100, 0);
+    Walk(s, 160, 96, 100, 0);
+    ASSERT_EQ(s.originX(), 64);
+    EXPECT_EQ(s.window()->g.faceVelE9(0, 6, 36), v); // (#6913) the speed it had, not a regenerated one
     EXPECT_EQ(s.massErrorUm(), 0);
 }
 

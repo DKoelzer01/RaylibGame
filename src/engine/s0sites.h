@@ -642,6 +642,9 @@ private:
     int64_t worstErr = 0;
     Ledger past;              // closed windows', and every window's generated
     std::map<uint32_t, Tile> store;
+    // (#6913) the west/south face speeds (1e-9 m/s) a column had when it last left the window, in memory only: the store
+    // keeps depth and bed, not speed. Bounded (see close()): the longest river walk stays under 20 MB.
+    std::map<std::array<int, 2>, std::array<int64_t, 2>> lastVel;
     int64_t plainSum = 0;              // (#6244) the sum of um over the store's plain columns
     std::vector<int64_t> plainUm;      // window * window, see Built
     Bits touched;                      // see touch(); kept in the file for the columns it stores
