@@ -476,7 +476,8 @@ void Trader_TalkBegin(TraderTalk& t, TraderRecord& trader, const std::string& li
     }
     // no written line above: model off keeps today's fallback
     if (!Trader_LlmEnabled()) {
-        if (conv) *conv = before;  t.decided = false;  t.result = {};
+        if (conv) { *conv = before; conv->carried = {}; }  // the trader just refused: no offer stands
+        t.decided = false;  t.result = {};
         Trader_TalkFallback(t);
         t.state = TraderTalkState::Done;
         return;
@@ -1438,6 +1439,36 @@ TEST(TraderTalk, ModelOffFallbackLeavesNoOffer) {
     EXPECT_FALSE(t.decided);
     say("yes");
     EXPECT_TRUE(t.reply.usedFallback);
+    EXPECT_FALSE(t.trade.ok);
+    EXPECT_EQ(copper, 1000);
+    EXPECT_EQ(items.at("egg"), 1);
+    Trader_LinesSetForTests(TraderLineSet{});
+    UnsetEnvVar("RAYLIBGAME_TRADER_LLM");
+}
+
+TEST(TraderTalk, ModelOffFallbackDropsOlderOffer) {
+    UnsetEnvVar("RAYLIBGAME_LLM_SCRIPTED_FILE");
+    SetEnvVar("RAYLIBGAME_TRADER_LLM", "0");
+    TraderLineSet set;
+    TraderLines_LoadText(
+        "offer_sell|Zorblat seeks plinx\n"
+        "accept_sell|Frobniq takes them gladly\n", &set);
+    Trader_LinesSetForTests(set);
+    TraderRecord trader = MakeRec2();
+    int64_t copper = 1000;
+    std::map<std::string, int64_t> items = { {"egg", 1} };
+    Trader_Conversation conv;
+    TraderTalk t;
+    auto say = [&](const char* line) {
+        t = TraderTalk{};  // begin only runs from Idle
+        Trader_TalkBegin(t, trader, line, &conv, &copper, &items);
+        EXPECT_EQ((int)t.state, (int)TraderTalkState::Done);
+    };
+    say("I'll take 2 eggs");
+    EXPECT_FALSE(t.reply.usedFallback);
+    say("Hello");
+    EXPECT_TRUE(t.reply.usedFallback);
+    say("yes");
     EXPECT_FALSE(t.trade.ok);
     EXPECT_EQ(copper, 1000);
     EXPECT_EQ(items.at("egg"), 1);
