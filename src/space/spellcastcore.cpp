@@ -36,6 +36,9 @@ SpellCastAnswer SpellCastCore::Request(long long tick, const SpellCastRequest& r
     q.planOk = r.plan != nullptr && !r.plan->steps.empty();
     q.book = v.book; q.item = v.item; q.slot = r.slot;
     q.staggersNow = v.staggers;
+    // (#3695) DeckRequest has no readyTick field, so the held copy's stored deadline is applied to the
+    // deck before Deck_Begin checks it; Deck_Finish still computes the next deadline.
+    if (known) e.deck.readyTick = v.readyTick;
     // The deck's position decides which step winds up: a changed slot, item or book starts at 0 (Deck_Begin does that), so look
     // at the step it will use.
     const bool sameSlot = r.slot == e.deck.slot && v.item == e.deck.item && v.book == e.deck.book;
@@ -159,6 +162,23 @@ TEST(SpellCastCore, CastFiresAfterTheWindupAndPays) {
     EXPECT_LT(rig.magic.pool, 100.0f);
     EXPECT_EQ(core.Casts(), 1);
     EXPECT_FALSE(core.Winding(7));
+}
+
+TEST(SpellCastCore, SecondFocusReadyWhileFirstRecharges) {   // (#3695) A casts, B casts at once, A still waits
+    Rig rig; FakeWorld w;
+    SpellCastCore core(42, [&](uint64_t, SpellCasterView& v) { v = rig.view; return true; });
+    const SpellCastAnswer a = core.Request(100, rig.Req());
+    ASSERT_EQ(a.reason, DeckReason::None);
+    std::vector<SpellCastEvent> ev;
+    const long long fire = 100 + Deck_Ticks(a.windupMs);
+    core.Step(fire, w, ev);
+    ASSERT_EQ(ev.size(), 1u);
+    const long long ready = core.Deck(7)->readyTick;
+    ASSERT_GT(ready, fire);
+    rig.view.readyTick = ready;   // the host stored A's deadline on A's copy
+    EXPECT_EQ(core.Request(ready - 1, rig.Req()).reason, DeckReason::Busy) << "A still waits";
+    rig.view.readyTick = 0;       // B: a different copy, no deadline
+    EXPECT_EQ(core.Request(ready - 1, rig.Req()).reason, DeckReason::None) << "B casts at once";
 }
 
 TEST(SpellCastCore, StaggerInterruptsAndSpendsNothing) {

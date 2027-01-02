@@ -24,6 +24,7 @@ struct SpellCasterView {
     float delayScale = 1.0f;      // (#3675) the copy's focus affixes: factors on the focus's delay and recharge
     float rechargeScale = 1.0f;
     int staggers = 0;            // SurvivalState::staggers
+    long long readyTick = 0;     // (#3695) the held copy's stored deadline: the next request is accepted from this tick
     MagicPlayerState* magic = nullptr;
 };
 
