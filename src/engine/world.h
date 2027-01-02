@@ -229,6 +229,8 @@ size_t World_StagedNodeCount(uint64_t body); // (#6170 step 2) members currently
 std::vector<std::pair<uint64_t, NodeKey>> World_DrainedBatchArrivals(); // (batch id, node) of drained batched results
 double World_ArrivalNowMs();
 long World_ArrivalFrame();
+// Elapsed ms between two World_ArrivalNowMs() readings; -1.0 when either is unset (< 0).
+inline double EditArrivalElapsedMs(double lastMs, double startMs) { return lastMs < 0.0 || startMs < 0.0 ? -1.0 : lastMs - startMs; }
 // (#3679) Test helper: draw-list nodes over one body-local point.
 struct DrawnOver { int nodes = 0, stale = 0, notReady = 0; int finestLevel = 99; };
 DrawnOver World_DrawnOver(const Planetoid& planetoid, Vector3 local, uint64_t minRev);

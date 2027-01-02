@@ -39,6 +39,7 @@ void SpellTab_TestShowPane(int pane);                                    // (#29
 int SpellTab_TestLibraryRows();                                          // kept spells listed by the last frame
 bool SpellTab_TestKeep(int scope, const std::string& name);              // keeps the draft (scope 0 own, 1 team); false: refused
 bool SpellTab_TestLoad(int scope, const std::string& name);              // loads a kept spell into the draft
+bool SpellTab_TestInsert(int scope, const std::string& name);            // inserts a kept spell into the draft (a copy)
 bool SpellTab_TestRemove(int scope, const std::string& name);
 bool SpellTab_TestArrow(int dx, int dy, bool ctrl); // (#2917) an arrow key's action on the current draft; true when the graph changed
 void SpellTab_TestWheel(float wheel, bool shift, bool ctrl); // (#3032) a wheel notch over the canvas's centre (+ zooms in / pans left or up)

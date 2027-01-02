@@ -1149,7 +1149,15 @@ TEST_F(SaveTest, Format13PutsThePlayerInItsRecord) {
 
 // (#5668) A load leaves the player moving with the ground of a turning body, so the speed against it reads zero before any
 // update, walking or flying.
+// (#7029) restores the player as found (position, nearest, flyMode, velocity), even on an early ASSERT return.
+struct LoadedPlayerGuard7029 {
+    Player savedPlayer;
+    LoadedPlayerGuard7029() : savedPlayer(player) {}
+    ~LoadedPlayerGuard7029() { player = savedPlayer; }
+};
+
 TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
+    LoadedPlayerGuard7029 guard;
     Scene& world = UnitTest::FieldOnlyScene();
     Planetoid body("unit", DVec3{ 0.0, 0.0, 0.0 }, Vector3{ 0, 40, 0 }, 1.0f, 42u, 60000.0f);
     body.spin = { 0, 0.1f, 0 }; // ~105 m/s at the surface
@@ -1164,7 +1172,6 @@ TEST_F(SaveTest, ALoadedPlayerReadsNoSpeedOnATurningBody) {
     player.flyMode = true;
     player.velocity = { 0, 0, 0 }; // as the F toggle leaves it
     EXPECT_EQ(Vector3Length(player.groundVelocity(world)), 0.0f);
-    player = Player{};
 }
 
 // (#5643) The wallet is in the player's record; a record without the line has none.
@@ -1701,6 +1708,7 @@ TEST_F(SaveTest, FuzzedExtrasNeverBreakTheLoad_3544) {
 
 // Known: seeds 1 and 2 with RAYLIBGAME_FUZZ_ITERS=20000 reach `slot 4 stone_pickaxe 4294967295`, which takes a minute (#3551).
 TEST_F(SaveTest, FuzzedPlayerRecordsNeverBreakTheRead) {
+    struct GlobalsRestore7029 { Inventory savedInventory; DVec3 savedPosition; Planetoid* savedNearest; GlobalsRestore7029() : savedInventory(inventory), savedPosition(player.position), savedNearest(player.nearest) {} ~GlobalsRestore7029() { inventory = savedInventory; player.position = savedPosition; player.nearest = savedNearest; } } restoreGlobals;
     // ReadRecord (the local player's read) sets process-wide state (the wiki's "discovered only" flag, from `wiki_discovered`):
     // put it back at the end, or a later test in the same process (HelpManual.TextApi) sees the fuzzed value.
     struct RestoreWiki {

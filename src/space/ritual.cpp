@@ -404,6 +404,13 @@ static void Ritual_TestReset() {
 #endif
 }
 
+// (#7029) restores the global inventory the StartLocal tests clear and refill, even on an early ASSERT return.
+struct RitualInventoryGuard7029 {
+    Inventory savedInventory;
+    RitualInventoryGuard7029() : savedInventory(inventory) {}
+    ~RitualInventoryGuard7029() { inventory = savedInventory; }
+};
+
 TEST(Ritual, Declarations) {
     EXPECT_TRUE(Ritual_All().empty()) << "the table is empty until a loader runs";
     EXPECT_EQ(Ritual_Find("x"), nullptr);
@@ -568,6 +575,7 @@ TEST(Ritual, StartLocalMarksRiteMilestone) {
 }
 
 TEST(Ritual, StartLocalRefusedOnJoinedClient) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear();
@@ -586,6 +594,7 @@ TEST(Ritual, StartLocalRefusedOnJoinedClient) {
 }
 
 TEST(Ritual, StartLocalBacklashConsumesNothing) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear(); // the 8 measures below are all this test's stock
@@ -608,6 +617,7 @@ TEST(Ritual, StartLocalBacklashConsumesNothing) {
 }
 
 TEST(Ritual, StartLocalMissingReagents) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear(); // the test adds nothing: an earlier test's leftovers must not pay for the reagents
@@ -626,6 +636,7 @@ TEST(Ritual, StartLocalMissingReagents) {
 }
 
 TEST(Ritual, StartLocalDailyLimit) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear(); // the 8 measures below are all this test's stock
@@ -648,6 +659,7 @@ TEST(Ritual, StartLocalDailyLimit) {
 }
 
 TEST(Ritual, StartLocalGatedByMagicEnv) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear(); // the 8 measures below are all this test's stock
@@ -684,6 +696,7 @@ TEST(Ritual, UnlockedFollowsTomePage) {
 }
 
 TEST(Ritual, StartLocalRefusesLockedRitual) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear();
@@ -700,6 +713,7 @@ TEST(Ritual, StartLocalRefusesLockedRitual) {
 }
 
 TEST(Ritual, UnlistedRitualIsFree) {
+    RitualInventoryGuard7029 guard;
     Ritual_TestReset();
     UnitTest::EnsureItemDB();
     inventory.clear();

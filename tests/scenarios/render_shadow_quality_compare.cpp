@@ -202,7 +202,7 @@ void BuildWallParts(ScenarioCtx& c, Vector3 spot) {
 }
 
 SCENARIO("render/shadow-quality-compare") {
-    s.tags = { "world" };
+    s.tags = { "world", "gpu-only" }; // (#4964) shadow-quality picture compare: fill-heavy, meaningless on llvmpipe
     s.world = ScenarioWorld::Planet;
     s.needsRender = true;
     s.timeout = 3000.0;

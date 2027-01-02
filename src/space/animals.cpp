@@ -4282,6 +4282,12 @@ bool Animals_UseNet(uint64_t netId, int action, Inventory& inv, std::string& why
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 #include "unit_helpers.h"
+// (#7029) restores the global inventory a test found, even on an early ASSERT return.
+struct AnimalInventoryGuard {
+    Inventory saved;
+    AnimalInventoryGuard() : saved(inventory) {}
+    ~AnimalInventoryGuard() { inventory = saved; }
+};
 TEST(AnimalPoise, StaggerNetUnknownReturnsFalse) { // (#3433) an unknown netId staggers nothing
     EXPECT_FALSE(Animals_StaggerNet(0x7FFF000000000000ull, 2.0f));
 }
@@ -5007,6 +5013,8 @@ TEST(AnimalLoot, DedicatedServerNoHitterMakesAPile) {
 
 // (#3515) A listen server, no hitter: the host player gets the drops, no pile is left.
 TEST(AnimalLoot, ListenServerNoHitterPaysTheHost) {
+    AnimalInventoryGuard guard;
+    inventory.clear();
     Combat_Reset();
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt")); // (#3515) the loot (raw_meat, hide) is dropped only for items that exist
     LoadSpecies();
@@ -5289,6 +5297,7 @@ TEST(AnimalTelegraph, EyeRampGoesFromThePaletteColourToWhite) {
 
 // (#3555) A thief killed locally gives its stolen slot back whole.
 TEST(AnimalThief, LocalKillKeepsTheRecordAndHeat) {
+    AnimalInventoryGuard guard;
     Combat_Reset();
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
     LoadSpecies();
@@ -5424,6 +5433,7 @@ TEST(AnimalInsight, AJoinedPlayersBlastKillIsNotTheHosts) {
 // (#3555) A thief killed locally with a full inventory: the record never merges into a plain stack (as the gear above,
 // it would lie on the ground; with no player body here it is simply not added, and the grid keeps what it had).
 TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
+    AnimalInventoryGuard guard;
     Combat_Reset();
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
     LoadSpecies();
@@ -5456,6 +5466,7 @@ TEST(AnimalThief, FullInventoryKeepsThePlainStackWhole) {
 
 // (#5294) A thief killed locally with a full inventory: its plain stolen stack stays in the world as a pile.
 TEST(AnimalThief, FullInventoryLeavesPlainLootInAPile) {
+    AnimalInventoryGuard guard;
     Combat_Reset();
     ASSERT_TRUE(itemDB.load("resources/data/items.txt", "resources/data/recipes.txt"));
     LoadSpecies();
@@ -5719,6 +5730,7 @@ TEST(AnimalNarration, AShotThatHitsIsACaptionNotAToast) {
 }
 
 TEST(AnimalNarration, AKillIsNotANarratedToast) {
+    AnimalInventoryGuard guard;
     LoadSpecies();
     const int thorn = SpeciesIndex("thornback");
     ASSERT_GE(thorn, 0);
@@ -5778,6 +5790,7 @@ TEST(DealtDamage, FieldDefaultsToZero) {
 
 // (#3361) Husbandry: only a feed of an unfed animal and a ready product pay; perks shorten the wait and add product.
 TEST(AnimalHusbandry, PaysOncePerFeedAndProductAndAppliesPerks) {
+    AnimalInventoryGuard guard;
     LoadSpecies();
     int k = -1;
     for (size_t i = 0; i < species.size(); ++i) if (species[i].product == "wool" && !species[i].diet.empty()) k = (int)i;

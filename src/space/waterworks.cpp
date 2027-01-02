@@ -415,6 +415,7 @@ void Waterworks_HandPump(uint64_t body, uint32_t plot, int part, float dt) {
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#3564) ----
 #include <gtest/gtest.h>
+#include "inventory.h"
 #include "unit_helpers.h"
 #include "voxel.h"
 #include <chrono>
@@ -1292,6 +1293,7 @@ TEST(Waterworks, PoweredPumpRemovedHalfFullBooksItsWaterAsRemoved) { // (#6371)
 }
 
 TEST(Waterworks, PoweredPumpWaitsForRoomForAWholeUnit) { // (#6371) a boiler alone
+    struct InventoryRestore7029 { Inventory saved; InventoryRestore7029() : saved(inventory) {} ~InventoryRestore7029() { inventory = saved; } } restoreInventory;
     for (const int water : { 3700, 3000 }) {
         PoweredRig rig(1, true);
         auto* body = static_cast<Planetoid*>(rig.world.objects[0].get());

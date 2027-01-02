@@ -24,6 +24,8 @@ struct GpuBlockJob {
     std::vector<float> caveSegs;                    // PlanetField::blockCaveSegs (#615 step 2)
     std::function<bool()> wanted;                   // false: dropped (superseded)
     float priority = 0.0f;                          // the build job's (lower first: edits are negative)
+    bool playerEdit = false;                        // (#6170) from a player edit batch: may skip the launch limit / frame budget
+    uint64_t editBatchId = 0;                       // (#6170) the edit batch this job belongs to (0: none)
     // Main thread: the batch's samples (shared by its blocks) and this block's first one (E^3 floats).
     std::function<void(std::shared_ptr<const float>, size_t)> done; // samples (a batch, offset in floats): mapped readback memory or a CPU buffer
 };
@@ -49,5 +51,10 @@ bool TerrainGpu_SampleBlock(const PlanetField& pf, Vector3 origin, float stride,
 struct TerrainGpuStats { long long blocks = 0, batches = 0; double avgLatencyMs = 0.0; double gpuMsPerBlock = 0.0; float budgetMs = 0.0f; }; // gpuMsPerBlock: over the timed batches (0: none timed)
 TerrainGpuStats TerrainGpu_Stats();
 void TerrainGpu_Unload();
+// (#6170) RAYLIBGAME_EDIT_FAST, read once: "1" enables edit-fast, "0" disables it but still measures, anything
+// else (unset, other values) is Unset (no enable, no measuring).
+enum class EditFastMode { Unset, Off, On };
+EditFastMode ParseEditFastEnv(const char* value); // new: pure parse, nullptr -> Unset
+EditFastMode EditFastEnvMode();                   // new: cached getenv("RAYLIBGAME_EDIT_FAST")
 
 #endif
