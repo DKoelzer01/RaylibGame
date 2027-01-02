@@ -76,8 +76,17 @@ void DumpDrops(ScenarioCtx& c) {
     if (!w || !w->view().now) return;
     const s0snap::Snapshot& s = *w->view().now;
     const s0sites::Site* site = w->site();
-    const double fedM3 = site ? (double)site->totalUm() * 1e-6 : -1.0; // 1e6 um = 1 m^3
-    c.note(TextFormat("trickle-dump: tick %lld, fed %.3f m^3, %zu drops, %zu trickle", (long long)s.tick, fedM3, s.drop.size(), s.trickle.size()));
+    const double fedM3 = site ? (double)site->totalUm() * 1e-6 : -1.0; // 1e6 um = 1 m^3; -1: site() null, sim busy
+    int wet = 0; // wet columns on the ledge: region x in [30,50), y in [-1,1)
+    for (int j = kMid - 1; j < kMid + 1; ++j)
+        for (int i = kMid + 30; i < kMid + 50; ++i) {
+            const int wi = i - w->view().originX, wj = j - w->view().originY;
+            if (wi >= 0 && wi < s.nx && wj >= 0 && wj < s.ny && s.col[(size_t)wj * s.nx + wi].depthM > 0.0f) ++wet;
+        }
+    float maxQ = -1.0f;
+    for (const s0snap::Drop& d : s.drop) maxQ = std::max(maxQ, d.q);
+    for (const s0snap::Drop& d : s.trickle) maxQ = std::max(maxQ, d.q);
+    c.note(TextFormat("trickle-dump: tick %lld, fed %.3f m^3, sources %d, wet on ledge %d, max q %.5f m^2/s, %zu drops, %zu trickle", (long long)s.tick, fedM3, s0world::SourceCount(), wet, maxQ, s.drop.size(), s.trickle.size()));
     for (const s0snap::Drop& d : s.drop)
         c.note(TextFormat("trickle-dump drop i=%d j=%d face=%d q=%.5f m^2/s", d.i, d.j, d.face, d.q));
     for (const s0snap::Drop& d : s.trickle)
@@ -135,7 +144,10 @@ SCENARIO("visual/s0-trickle-look") {
         static bool reported = false;
         static float reportedT = 0.0f;
         static int source = -1; // a spring at the feed's head: 0.02 m^3/s over 2 m is q ~0.01 m^2/s at the lip, inside the trickle band
-        if (source < 0) source = s0world::AddSource(*c.body, OnGround(c, 2.0f, 0.0f, 1.0f), 0.02f, 6782);
+        if (source < 0) { // x=35: inside the ledge reach [30,50), on wet carved ground; retry while the window is not loaded
+            source = s0world::AddSource(*c.body, OnGround(c, 35.0f, 0.0f, 1.0f), 0.02f, 6782);
+            if (source >= 0) c.note(TextFormat("trickle source handle %d at x=35", source));
+        }
         c.camera(OnGround(c, 46.0f, -1.5f, 2.0f), OnGround(c, kFallX, 0.0f, -2.0f), S.anchor.up);
         const s0world::World* w = s0world::Active();
         if (w && w->view().now && w->view().now->tick >= 40) {
