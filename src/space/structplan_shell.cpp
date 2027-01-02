@@ -730,7 +730,9 @@ std::vector<int> StructPlan_UnsupportedParts(const SpBuilt& built) {
         Plot::Footprint(part, fp);
         for (const auto& c : fp) groundY = std::min(groundY, c.first.y);
     }
-    return Support_FindUnsupported(built.parts, groundY);
+    std::vector<int> roles;
+    if (built.roles.size() == built.parts.size()) for (SpRole r : built.roles) roles.push_back((int)r);
+    return Support_FindUnsupported(built.parts, groundY, roles);
 }
 
 #ifdef RAYLIBGAME_UNIT_TESTS
@@ -791,6 +793,67 @@ TEST(StructShell, UnsupportedOverhangInBuilt) {
     EXPECT_TRUE(StructPlan_UnsupportedParts(supported).empty());
 }
 
+TEST(StructShell, TrimBesideSupportedWallHeld) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 1, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Trim };
+    EXPECT_TRUE(StructPlan_UnsupportedParts(b).empty());
+}
+TEST(StructShell, TrimFallsWhenWallCellRemoved) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 1, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Trim };
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 1 }));
+}
+TEST(StructShell, PieceOnOrBesideTrimNotHeld) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    const uint8_t oak = (uint8_t)BuildMaterialForItem("oak_planks");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 2, 0 }, 0, oak }, Part{ PartType::Cube, { 2, 1, 0 }, 0, oak } };
+    b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Trim, SpRole::Wall, SpRole::Wall };
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 3, 4 }));
+}
+TEST(StructShell, TrimBesideRoofNotFixed) {
+    // stone has sideways 0: only a wall or plinth cell fixes it, a roof beside it does not
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 1, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 2, 1, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Roof, SpRole::Trim };
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 3 }));
+}
+TEST(StructShell, StoneRoofRunFromWallHeldUpToValue) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Wall };
+    for (int x = 1; x <= 11; ++x) { b.parts.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, stone }); b.roles.push_back(SpRole::Roof); }
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 12 }));
+}
+TEST(StructShell, RoofWithNoWallOrPostFalls) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    for (int x = 0; x <= 2; ++x) { b.parts.push_back(Part{ PartType::Cube, { x, 3, 0 }, 0, stone }); b.roles.push_back(SpRole::Roof); }
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 0, 1, 2 }));
+}
+TEST(StructShell, AddingASupportNeverDropsTrimOrRoof) {
+    ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
+    const uint8_t stone = (uint8_t)BuildMaterialForItem("stone_brick");
+    SpBuilt b;
+    b.parts = { Part{ PartType::Cube, { 0, 0, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 1, 0 }, 0, stone }, Part{ PartType::Cube, { 0, 2, 0 }, 0, stone } };
+    b.roles = { SpRole::Wall, SpRole::Wall, SpRole::Trim };
+    for (int x = 1; x <= 11; ++x) { b.parts.push_back(Part{ PartType::Cube, { x, 1, 0 }, 0, stone }); b.roles.push_back(SpRole::Roof); }
+    EXPECT_EQ(StructPlan_UnsupportedParts(b), (std::vector<int>{ 13 }));
+    b.parts.push_back(Part{ PartType::Cube, { 11, 0, 0 }, 0, stone }); b.roles.push_back(SpRole::Wall);
+    EXPECT_TRUE(StructPlan_UnsupportedParts(b).empty());
+}
 TEST(StructShell, GalleryStylesUnsupportedCounts) {
     ASSERT_TRUE(Support_LoadTable("resources/data/support.txt"));
     int checked = 0;
