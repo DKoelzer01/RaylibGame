@@ -3356,7 +3356,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     const float swingCost = (Skills_Flag(LocalSession().skills, "free_melee_stamina") && Skills_WeaponSkill(HeldSkillItem()) == "knives_unarmed") ? 0.0f : o.cost; // (#3433) Brawler: unarmed swings free
     if (swingCost > 0.0f) { survival.stamina = std::max(0.0f, survival.stamina - swingCost * survival.staminaScale * Weapon_StaminaScale(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()) * (float)SkillPlay_MeleeStat(HeldSkillItem(), "stamina")); survival.staminaUsedAt = now; }
     if (o.tired) GameUI_Toast("Too tired to swing");
-    if (o.started) { hitLatch = true; ++terrainTool.swings; PlayerCue_Play(PlayerCue::Swing); }
+    if (o.started) { hitLatch = true; ++terrainTool.swings; PlayerCue_Play(PlayerCue::Swing); Melee_ResetHitBudget(gMelee, Weapon_HeadMass(terrainTool.heldTool, gToolDataOf ? gToolDataOf(terrainTool.heldTool) : std::string()), false); } // (#3684) this swing's hit-mass budget from the head
     if (!o.sweeping) return;
 
     // The hit window: the blade from this step's start angle to its end, against every creature on this body.
@@ -3376,6 +3376,7 @@ void MeleeFrame(Scene& world, const PlayerInput& in, Planetoid* here, Vector3 di
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.i > y.i; }); // a kill removes it: high first
     for (const Hit& h : hits) {
         const Animal& a = animals[h.i];
+        if (!Melee_SpendHitBudget(gMelee, CreaturePhys_MassAt(species[a.species].phys.mass, a.age))) continue; // (#3684) budget spent: the swing stops in what it already hit
         const float hpBefore = a.health, maxHp = species[a.species].health; // (#3477) what must survive a kill
         const std::string sid = species[a.species].id;
         const bool eliteHit = a.elite != 0;
