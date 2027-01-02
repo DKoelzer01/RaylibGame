@@ -4,6 +4,7 @@
 #include "profiler.h"
 #include "terraintool.h"
 #include "audio.h"
+#include "net.h"
 
 #include "imgui.h"
 #include "rlImGui.h"
@@ -165,6 +166,21 @@ void DebugUI_Draw(Scene& world) {
             ImGui::Text("Jobs queued: %d   running: %d / %d threads", s.queuedJobs, s.runningJobs, s.workerThreads);
             ImGui::Text("Uploads: %d pending, %d last frame", s.pendingUploads, s.uploadsLastFrame);
             ImGui::Text("Avg chunk build: %.2f ms   last world load: %.2f s", s.avgBuildMs, s.lastGenerationSeconds);
+        }
+
+        // --- Network (#2357): one line per live connection (a client: its server; a host: each player) ---
+        if (ImGui::CollapsingHeader("Network")) {
+            if (!Net_Available() || Net_ConnectionCount() == 0) {
+                ImGui::TextDisabled("no multiplayer connection");
+            } else {
+                for (const auto& [conn, traffic] : Net_Traffic()) {
+                    (void)traffic; // totals only; the line uses the live status below
+                    NetQueueStatus q;
+                    if (!Net_IsConnected(conn) || !Net_QueueStatus(conn, q)) continue;
+                    const std::string label = "conn " + std::to_string(conn);
+                    ImGui::TextUnformatted(Net_FormatConnStats(label.c_str(), q).c_str());
+                }
+            }
         }
 
         // --- Terrain tool ---

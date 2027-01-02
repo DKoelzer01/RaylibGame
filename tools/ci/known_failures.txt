@@ -18,3 +18,4 @@ test_join: bake download \(#998\)      | #2720 | [UI/UX, until 2027-01-08] faile
 test_join: rejoin cache \(#2261\)      | #2720 | [UI/UX, until 2027-01-08] failed 7/7 staging runs 12-25..12-31; cause unproven (loaded-runner host stall suspected)
 combat/crit-numbers -> FAIL: 1 of 5 checks failed: the plain number does not | #5748 | [L&G, until 2027-01-08] 14/20 recent runs pass (newest run 12-27 PASS); cause unknown (a TIMEOUT of it is not covered)
 combat/spell-bolt -> FAIL: 2 of 4 checks failed: bolt lights uploaded while they flew; bolt trails drawn while they flew | #5748 | [L&G, until 2027-01-08] 9/20 recent runs pass (newest 12-31); cause unknown (a TIMEOUT of it is not covered)
+bench: rivers: FAILED the surface never rises walking downstream \(seed 574793467\) | #2875 | [Water, until 2027-01-08] 0.221 m vs 0.05 on the 45.2 km river of seed 574793467 (the world seed for --seed 9), same on staging and on the GPU sandbox

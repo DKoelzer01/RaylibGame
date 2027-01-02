@@ -624,13 +624,13 @@ void DrawRiftHUD() {
 }
 } // namespace
 
-bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part) {
+bool BuildTool_ApplyPart(Planetoid& body, Plot& plot, const Part& part, const std::string& placer) {
     if (!plot.canPlace(part)) return false;
     if (IsBeam(part.type)) { // a line of single cubes (#200): quicker to build, each removed on its own
         static std::vector<Part> cubes;
         Plot::SplitBeam(part, cubes);
-        for (const Part& c : cubes) plot.place(c);
-    } else plot.place(part);
+        for (const Part& c : cubes) { const int idx = plot.place(c); if (idx >= 0 && !placer.empty()) plot.SetPlacer(idx, placer); } // (#3361)
+    } else { const int idx = plot.place(part); if (idx >= 0 && !placer.empty()) plot.SetPlacer(idx, placer); } // (#3361)
     BuildTool_LayFoundation(body, plot, part);
     return true;
 }
@@ -785,7 +785,7 @@ bool BuildTool_Place(Planetoid& body, Plot& plot, const Part& placed, bool charg
         if (claim) Claims_Remove(claim);
         return false;
     }
-    BuildTool_ApplyPart(body, plot, part);
+    BuildTool_ApplyPart(body, plot, part, PlayerId_Local()); // (#3361) the placing player's uuid
     RecheckLocal(body, plot); // (#1429 PR 3) a part in a structure's air cell, or in the way
     if (claim) {
         Claims_SetBanner(claim, plot.id, plot.partAt(part.origin));
@@ -911,6 +911,7 @@ static void UpdateBreak(Scene& world, const PlayerInput& in) {
     }
     const uint32_t bannerClaim = ClaimBannerTier(removed.type) >= 0 && gNetRole != NetRole::Client ? Claims_OfBanner(body->name, hitPlot->id, part) : 0; // (#900)
     if (hitPlot->remove(part)) {
+        if (!terrainTool.creative && IsMachine(removed.type)) Skills_NoteMachineRemoved(LocalSession().skills, (int)removed.type); // (#3361) a local break is noted against the anti-farm; the joined path returns above
         RecheckLocal(*body, *hitPlot); // (#1429 PR 3) a structure that lost a part unforms
         if (bannerClaim) { Claims_Remove(bannerClaim); GameUI_Toast("The banner is down: the land is no longer claimed"); }
         if (removed.type == PartType::Meteorite && !terrainTool.creative) { // (#177) space rock: nickel-iron, now and then platinum or iridium ore
@@ -1212,6 +1213,7 @@ void BuildTool_Update(Scene& world, const PlayerInput& in, bool usable) {
             target = body->plots->found(aim.newOrigin, aim.facing);
         }
         if (BuildTool_Place(*body, *target, aim.part, true)) {
+            if (!terrainTool.creative && IsMachine(aim.part.type) && gSkillEvent && Skills_MachinePlacePays(LocalSession().skills, (int)aim.part.type)) gSkillEvent("machine_place", 1.0, Vector3{}); // (#3361) a hand-placed machine pays Engineering XP; blueprint, ghost and scripted placements go through BuildTool_Place without this
             if (aim.isFree) BuildTool_SetPlacedFree(*target, aim.part, aim.free); // (#3289)
             Audio_Play(Sfx::Build, 0.5f, 1.2f);
             BuildTool_NotePlacedByPlayer(*body, *target, aim.part);

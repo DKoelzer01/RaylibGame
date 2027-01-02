@@ -66,7 +66,7 @@ float MachineSound_RatePitch(float rate) {
 }
 
 float MachineSound_WorkVolume(float rate) {
-    return 0.8f * (0.5f + 0.5f * std::clamp(rate, 0.0f, 1.0f)); // (#1356) the working hum's volume: 0.8 at full speed
+    return SpaceSound_Level("machine_work", 0.8f) * (0.5f + 0.5f * std::clamp(rate, 0.0f, 1.0f)); // (#1356) the working hum's volume: 0.8 at full speed
 }
 
 bool MachineSound_IdleHums(PartType t) {
@@ -124,7 +124,7 @@ MachineCue MachineSound_Cue(int was, int now) {
 
 float MachineSound_BedVolume(int count) {
     if (count <= 0) return 0.0f;
-    return std::min(1.0f, 0.18f * log2f(1.0f + (float)count)); // 1: 0.18, 7: 0.54, 31: 0.9, 63+: 1
+    return std::min(1.0f, SpaceSound_Level("machine_bed", 0.18f) * log2f(1.0f + (float)count)); // 1: 0.18, 7: 0.54, 31: 0.9, 63+: 1
 }
 
 void MachineSound_Pick(const std::vector<float>& distances, const std::vector<bool>& audible, int max, std::vector<int>& out) {
@@ -258,7 +258,7 @@ namespace {
             free->used = free->emitter >= 0;
             if (!free->used) continue;
             Audio_EmitterSetPosition(free->emitter, lines[i].pos);
-            Audio_EmitterSetVolume(free->emitter, 0.35f);
+            Audio_EmitterSetVolume(free->emitter, SpaceSound_Level("machine_line", 0.35f));
             Audio_EmitterSetPlaying(free->emitter, true);
         }
         for (Slot& s : lineSlots)
@@ -427,7 +427,7 @@ void MachineSounds_Update(Scene& world, float dt) {
         for (const Live& l : live) if (l.key == s.key) { m = &l; break; }
         if (!m) { Audio_EmitterSetPlaying(s.emitter, false); continue; }
         Audio_EmitterSetPosition(s.emitter, m->pos);
-        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? MachineSound_WorkVolume(m->rate) : 0.2f); // (#1356) a slowed machine is quieter; idle: a quiet hum
+        Audio_EmitterSetVolume(s.emitter, m->state == 1 ? MachineSound_WorkVolume(m->rate) : SpaceSound_Level("machine_idle", 0.2f)); // (#1356) a slowed machine is quieter; idle: a quiet hum
         Audio_EmitterSetPitch(s.emitter, m->state == 1 ? m->pitch : 0.97f); // (rotation: by its RPM; #1356: working pitch by its work rate)
         Audio_EmitterSetPlaying(s.emitter, true);
     }
@@ -472,6 +472,22 @@ TEST(MachineSounds, CueLevelsInShippedFile) {
     EXPECT_FLOAT_EQ(find("machine_stall"), 0.6f);
     EXPECT_FLOAT_EQ(find("machine_done"), 0.45f);
     EXPECT_FLOAT_EQ(find("machine_click"), 0.5f);
+}
+
+TEST(MachineSounds, LoopLevelsInShippedFile) {
+    std::ifstream in("resources/data/sound_levels.txt", std::ios::binary);
+    ASSERT_TRUE(in);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<std::pair<std::string, float>> parsed;
+    ASSERT_TRUE(SpaceSound_ParseLevels(text, parsed));
+    const auto find = [&](const char* n) {
+        for (const auto& p : parsed) if (p.first == n) return p.second;
+        return -1.0f;
+    };
+    EXPECT_FLOAT_EQ(find("machine_work"), 0.8f);
+    EXPECT_FLOAT_EQ(find("machine_idle"), 0.2f);
+    EXPECT_FLOAT_EQ(find("machine_line"), 0.35f);
+    EXPECT_FLOAT_EQ(find("machine_bed"), 0.18f);
 }
 
 TEST(MachineSounds, HumsByTypeAndTier) {

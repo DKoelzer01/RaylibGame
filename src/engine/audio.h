@@ -50,7 +50,7 @@ void Audio_SetMuffle(float cutoffHz);   // > 0: everything low-passed (vacuum th
 
 // Sounds by name (v2): the Sfx names, the procedural loops ("hum", "wind", "water"), or any file in resources/audio
 // (a long .ogg/.mp3/.flac over 1 MB, or one named music_* / bed_*, is streamed: centred, no low-pass, one at a time).
-// -1 when there is no such sound or audio is off. Sfx s is sound id (int)s.
+// -1 when there is no such sound: no file in resources/audio and no procedural synth, or audio is off outside caption-only mode. Sfx s is sound id (int)s.
 int Audio_Sound(const char* name);
 // (#1245) A sound's length at pitch 1 (s), and whether it comes from a file in resources/audio (a recording or a real
 // piece of music) rather than the procedural fallback. 0 / false for no such sound.

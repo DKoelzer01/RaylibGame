@@ -17,6 +17,7 @@ struct TraderReading {
     bool wrongSide = false;    // sells what he only sells, or buys what he only wants
     bool doubt = false;        // negation, hypothetical, memory, a number left over, two goods: nothing may move
     bool proposal = false;     // a clear first-person proposal or imperative; without it nothing moves
+    bool insult = false;  // Insulting() only: not noise, injection or a command (those stay cls Insult, insult false)
 };
 
 // `trader` gives the goods (ids; "_" reads as a space, plurals) and which side each is on.

@@ -121,18 +121,49 @@ namespace {
     }
 }
 
+Matrix ScaleTranslate(Vector3 size, Vector3 centre, const Matrix& t) {
+    // MatrixMultiply(a, b) returns b*a, so the chain is t * Translate(centre) * Scale(size):
+    // columns 0..2 of t are scaled by size, column 3 becomes t * centre + t's column 3.
+    // Matrix storage is row-major in memory: element (row r, column c) is at &m0 + r * 4 + c.
+    Matrix m{};
+    const float s[3] = { size.x, size.y, size.z }, c[3] = { centre.x, centre.y, centre.z };
+    float* out = reinterpret_cast<float*>(&m);
+    const float* in = reinterpret_cast<const float*>(&t);
+    for (int r = 0; r < 4; ++r) {
+        for (int col = 0; col < 3; ++col) out[r * 4 + col] = s[col] * in[r * 4 + col];
+        out[r * 4 + 3] = in[r * 4 + 3] + c[0] * in[r * 4 + 0] + c[1] * in[r * 4 + 1] + c[2] * in[r * 4 + 2];
+    }
+    return m;
+}
+
 void IB_Cube(Vector3 centre, Vector3 size, Color color, bool glow) {
-    const Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(size.x, size.y, size.z), MatrixTranslate(centre.x, centre.y, centre.z)), rlGetMatrixTransform());
-    Push(cubes, m, color, 1.0f, glow);
+    Push(cubes, ScaleTranslate(size, centre, rlGetMatrixTransform()), color, 1.0f, glow);
 }
 
 void IB_Cylinder(Vector3 base, float rTop, float rBottom, float height, Color color, bool glow) {
     const float rb = std::max(rBottom, 1e-4f);
-    const Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(rb, height, rb), MatrixTranslate(base.x, base.y, base.z)), rlGetMatrixTransform());
-    Push(cyls, m, color, rTop / rb, glow);
+    Push(cyls, ScaleTranslate({ rb, height, rb }, base, rlGetMatrixTransform()), color, rTop / rb, glow);
 }
 
 void IB_SetBuried(float b) { buried = std::clamp(b, 0.0f, 1.0f); }
+
+#ifdef RAYLIBGAME_UNIT_TESTS
+#include <gtest/gtest.h>
+TEST(InstanceBatch, ScaleTranslateMatchesMatrixMultiplyChain) {
+    auto ref = [](Vector3 size, Vector3 centre, const Matrix& t) {
+        return MatrixMultiply(MatrixMultiply(MatrixScale(size.x, size.y, size.z), MatrixTranslate(centre.x, centre.y, centre.z)), t);
+    };
+    const Matrix ts[3] = { MatrixIdentity(), MatrixTranslate(3.0f, -2.0f, 5.0f),
+        MatrixMultiply(MatrixRotate({ 0.0f, 1.0f, 0.0f }, 37.0f * PI / 180.0f), MatrixTranslate(1.0f, 2.0f, 3.0f)) };
+    for (const Matrix& t : ts) {
+        const Matrix a = ScaleTranslate({ 2.0f, 0.5f, 3.0f }, { 1.0f, -4.0f, 2.0f }, t);
+        const Matrix b = ref({ 2.0f, 0.5f, 3.0f }, { 1.0f, -4.0f, 2.0f }, t);
+        const float* av[16] = { &a.m0, &a.m1, &a.m2, &a.m3, &a.m4, &a.m5, &a.m6, &a.m7, &a.m8, &a.m9, &a.m10, &a.m11, &a.m12, &a.m13, &a.m14, &a.m15 };
+        const float* bv[16] = { &b.m0, &b.m1, &b.m2, &b.m3, &b.m4, &b.m5, &b.m6, &b.m7, &b.m8, &b.m9, &b.m10, &b.m11, &b.m12, &b.m13, &b.m14, &b.m15 };
+        for (int k = 0; k < 16; ++k) EXPECT_NEAR(*av[k], *bv[k], 1e-5f);
+    }
+}
+#endif
 
 void InstanceBatch_Flush(Scene& world) {
     lastCount = 0;

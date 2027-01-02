@@ -593,6 +593,19 @@ int64_t Hybrid::openRoomUm(int i, int j, int64_t surfaceUm) const {
     return open;
 }
 
+int64_t Hybrid::rockUnderUm(int i, int j, int64_t bedUm, int64_t waterUm) const {
+    const int64_t cell = (int64_t)c3.cellMm * 1000;
+    const int32_t floorK = kb2[(size_t)j * g.nx() + i];
+    int64_t surface = bedUm + waterUm;
+    const uint32_t r0 = terr.first(i, j), r1 = r0 + terr.count(i, j);
+    for (uint32_t r = r0; r < r1; ++r) // ascending
+        if (terr.runs[2 * r] >= floorK) {
+            if (surface <= terr.runs[2 * r] * cell) break;
+            surface += (terr.runs[2 * r + 1] - terr.runs[2 * r]) * cell;
+        }
+    return surface - bedUm - waterUm;
+}
+
 void Hybrid::setStackedUm(int i, int j, int32_t depthUm) {
     setDepthUm(i, j, depthUm);
     if (i < 0 || j < 0 || i >= g.nx() || j >= g.ny() || boxAt(i, j) >= 0) return;

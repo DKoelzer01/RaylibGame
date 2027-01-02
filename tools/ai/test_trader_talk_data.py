@@ -629,13 +629,50 @@ class Data(unittest.TestCase):
             return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
         insult = sys_for({"cat": "insult"})
         self.assertIn("When the customer is rude or mocking, do not agree with it, accept it or repeat it as true", insult)
-        self.assertIn("Object to it or brush it off in character", insult)
+        self.assertIn("object to it or brush it off in character", insult)
         self.assertIn("Keep the decided result: no deal.", insult)
-        tail = insult[insult.index("When the customer is rude or mocking"):]
-        self.assertNotIn('"', tail)
-        self.assertNotIn("'", tail)
+        self.assertIn("Never repeat or play with the insult", insult)
+        self.assertIn("no more than this", insult)
+        self.assertIn('Here the PROMPT\'s "talk: answer what they said" asks for no more than this.', insult)
         for case in ({"cat": "chat"}, {"cat": "offer"}, {"cat": "question"}, None):
             self.assertNotIn("rude or mocking", sys_for(case))
+
+    def test_reply_messages_cure_wording(self):
+        def sys_for(case):
+            return td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case=case)[0]["content"]
+        for cat in ("insult", "offworld"):
+            system = sys_for({"cat": cat})
+            self.assertIn("Speak in the trader's voice", system)
+            self.assertIn("talk uses only the facts in the prompt", system)
+            self.assertNotIn("First take up", system)
+            self.assertNotIn("Answer what the customer", system)
+            self.assertNotIn("(if goods are listed and asked about, name them)", system)
+            self.assertIn("Never invent what they did not say, and never copy a sentence from the prompt.", system)
+        offworld = sys_for({"cat": "offworld"})
+        self.assertIn("does not know the word", offworld)
+        self.assertIn("Do not use their word for it", offworld)
+        self.assertIn("no more than this", offworld)
+
+    def test_reply_messages_unchanged_literal(self):
+        base = ("You write training examples for a small game model that voices a trader. You are "
+                "given the exact prompt it will see. Write its ideal reply: a mood and one or two short clauses of speech. "
+                "Answer what the customer said, in the trader's voice, and keep to the decided result: accept says yes and "
+                "closes the deal; offer shows willingness and asks whether the customer agrees on the goods, "
+                "in the direction the side gives, without saying the deal is done or the goods are handed over; counter says "
+                "the customer's figure is not acceptable and asks for a changed figure, in the direction the side gives; "
+                "refuse says no, talk answers the line using only the facts in the prompt (if goods are listed and asked "
+                "about, name them) and never agrees to or closes a deal. When the trader sells, the trader gives the "
+                "goods and the customer pays; when the trader buys, the customer gives the goods and the trader pays. "
+                "Never name a price, a coin or a count other than "
+                "the decided one. Each clause under 50 characters, ending with . ! or ?. Letters only, no digits. Do not "
+                "repeat the customer's words. Nothing from outside this world. Vary how you open. "
+                "Never use the words coin, copper, silver, gold, each, per, and no number words. "
+                "First take up something the customer really said - their reason, joke, or the weather or time they "
+                "mentioned - then the business. Never invent what they did not say, and never copy a sentence "
+                "from the prompt.")
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case={"cat": "chat"})[0]["content"], base)
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: talk\nthem: hi"}, case={"cat": "question"})[0]["content"], base)
+        self.assertEqual(td.reply_messages({"system": "s", "user": "decided: refuse bread x1 @5 sell\nthem: hi"}, case=None)[0]["content"], base + " Do not say take, deal, yes or agreed.")
 
     def test_reply_messages_retry_carries_reason(self):
         row = {"system": "s", "user": "decided: offer bread x1 @5 sell\nthem: hi"}
@@ -697,6 +734,127 @@ class Data(unittest.TestCase):
                     td.reply_messages = real
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][1], expected)
+
+    def test_teacher_each_collects_worker_errors(self):
+        with tempfile.TemporaryDirectory() as run:
+            t = td.Teacher(argparse.Namespace(run=run, stand_in=os.path.join(run, "unused.jsonl")))
+            t.workers = 1
+            seen = []
+
+            def fn(x, lock):
+                seen.append(x)
+                if x == 1:
+                    raise RuntimeError("boom")
+
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(td.WorkerError) as cm:
+                t.each([0, 1, 2], fn)
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("boom", err.getvalue())
+            self.assertEqual(seen, [0, 1, 2])
+            self.assertEqual(len(cm.exception.errors), 1)
+            self.assertEqual(cm.exception.errors[0][0], 1)
+            self.assertIsInstance(cm.exception.errors[0][1], RuntimeError)
+
+    def test_lines_bare_string_answer_is_no_answer(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "a1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "lines:a1", "out": "hello"}])
+            quiet("lines", run, "--stand-in", stand)
+            self.assertEqual(td.jsonl(os.path.join(run, "cases.jsonl")), [])
+            self.assertTrue(td.jsonl(os.path.join(run, "rejected.jsonl")))
+
+    def _dying_teacher(self, bad_key):
+        import threading
+        RealTeacher = td.Teacher
+
+        class FakeTeacher:
+            def __init__(self, a):
+                self.workers = 2
+
+            def ask(self, key, messages, schema, temperature, seed):
+                if key == bad_key:
+                    raise RuntimeError("dead")
+                prefix = "lines:" if key.startswith("lines:") else "replies:"
+                return {"line": "good morning friend"} if prefix == "lines:" else \
+                    {"mood": "warm", "say": ["A good day to you."]}
+
+            def each(self, items, fn):
+                real = RealTeacher.__new__(RealTeacher)
+                real.workers = 2
+                real.each(items, fn)
+
+        return FakeTeacher
+
+    def test_lines_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "plan.jsonl"),
+                           [{"id": "a1", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}},
+                            {"id": "a2", "kind": "chat", "sub": "a greeting", "style": "plain",
+                             "ctx": {"action": "talk"}}])
+            real = td.Teacher
+            td.Teacher = self._dying_teacher("lines:a1")
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                    quiet("lines", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher = real
+            self.assertIn("1 line(s) missing", str(cm.exception))
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("dead", err.getvalue())
+
+    def test_replies_bare_string_answer_is_no_answer(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"}])
+            stand = os.path.join(run, "stand.jsonl")
+            td.write_jsonl(stand, [{"key": "replies:r1", "out": "hello"}])
+            quiet("replies", run, "--stand-in", stand)
+            self.assertEqual(td.jsonl(os.path.join(run, "replies.jsonl")), [])
+
+    def test_replies_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            td.write_jsonl(os.path.join(run, "cases.jsonl"),
+                           [{"id": "r1", "cat": "chat", "ctx": {"action": "talk"}},
+                            {"id": "r2", "cat": "chat", "ctx": {"action": "talk"}}])
+            td.write_jsonl(os.path.join(run, "prompts.jsonl"),
+                           [{"id": "r1", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"},
+                            {"id": "r2", "system": "s", "user": "decided: talk\nthem: «hi»", "place": "p", "time": "t"}])
+            real = td.Teacher
+            td.Teacher = self._dying_teacher("replies:r1")
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                    quiet("replies", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher = real
+            self.assertIn("1 replie(s) missing", str(cm.exception))
+            self.assertIn("RuntimeError", err.getvalue())
+            self.assertIn("dead", err.getvalue())
+
+    def test_judge_dying_worker_fails_with_missing_count(self):
+        with tempfile.TemporaryDirectory() as run:
+            class FakeTeacher:
+                def __init__(self, a):
+                    pass
+
+                def each(self, items, fn):
+                    raise td.WorkerError([("j1", RuntimeError("dead"))])
+
+            real_teacher, real_passed = td.Teacher, td.passed
+            td.Teacher = FakeTeacher
+            td.passed = lambda run: {"j1": {"id": "j1", "attempt": 0}}
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    quiet("judge", run, "--stand-in", os.path.join(run, "unused.jsonl"))
+            finally:
+                td.Teacher, td.passed = real_teacher, real_passed
+            self.assertIn("1 judgement(s) missing", str(cm.exception))
+            self.assertIn("j1", str(cm.exception))
 
     def test_teacher_model_is_recorded_once(self):
         with tempfile.TemporaryDirectory() as run:

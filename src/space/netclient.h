@@ -259,6 +259,23 @@ struct NetClient {
     FILE* bakeFile = nullptr;
     uint64_t bakeGot = 0, bakeTotal = 0;
 };
+constexpr double kSlowLoopSeconds = 5.0; // (#2720) a joined client's iteration over this gets one log line
+bool SlowLoop_IsSlow(double totalSeconds);
+// Prior iteration durations in seconds, so a slow-loop line can say how unusual it is.
+struct SlowLoopStats {
+    long long count = 0;
+    double total = 0.0;
+    double maxUnder = 0.0;
+    void Add(double seconds) {
+        ++count; total += seconds;
+        if (!SlowLoop_IsSlow(seconds)) maxUnder = std::max(maxUnder, seconds);
+    }
+    double Average() const { return count ? total / (double)count : 0.0; }
+};
+std::string SlowLoop_Phase(NetClient::State state, NetClient::Bake bake, bool loading, bool inGame, bool paused = false);
+std::string SlowLoop_Summary(const SlowLoopStats&);
+double SlowLoop_LoadAvg1();
+std::string SlowLoop_Line(const std::string& phase, double total, double net, double world, double drawCmd, double endDrawing, const SlowLoopStats& prior, double loadAvg);
 // (#998) Ask the server for its erosion bake (the Welcome's bakeHash), into `path`; false if it has none to send.
 bool NetClient_FetchBake(NetClient& c, const std::string& path);
 
@@ -330,6 +347,8 @@ bool NetClient_Connect(NetClient& c, const char* address, const std::string& nam
 void NetClient_Update(NetClient& c);     // per frame: poll (unless a host here does), handle messages, ping, time out
 void NetClient_Disconnect(NetClient& c); // a clean Bye(quit)
 void NetClient_SendChat(NetClient& c, const std::string& text); // (#326) a chat line; "/command" lines go to ops' commands on the server
+// (#2708) The --test-join start barrier: start the walk when no peer is wanted, when the peer is ready, or after the deadline.
+bool TestJoin_ShouldStart(bool wantPeer, bool peerReady, double waitedSeconds, double deadlineSeconds);
 // (#3699) Compare the terrain's region checksums with the server's and fetch the regions that differ ("/resync";
 // NetClient_Update also does it every 10 minutes, without the chat line).
 void NetClient_Resync(NetClient& c);
