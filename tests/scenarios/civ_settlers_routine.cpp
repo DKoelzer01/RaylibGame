@@ -11,6 +11,7 @@
 #include <raymath.h>
 #include <map>
 #include <set>
+#include <cstdio>
 
 namespace {
 
@@ -94,6 +95,7 @@ SCENARIO("civ/settlers-routine") {
     s.step("each settler is seen asleep in its own bed", 450.0, [](ScenarioCtx& c) {
         static Seen seen;
         static std::map<uint64_t, int> bedById;
+        static bool said = false; if (!said) { said = true; printf("DIAG STEP sleep start T=%.2f wt=%.2f\n", c.T, WorldTime()); }
         c.waitingFor("settlers walking to their beds");
         const SettlerGoals& goals = Settler_GoalsFor(*c.body);
         if (goals.bed.empty()) return false; // missing bed goal: keep waiting, do not pass
@@ -107,7 +109,7 @@ SCENARIO("civ/settlers-routine") {
                 const float dist = AlongGround(s.pos.toFloat(), goals.bed[(size_t)i]);
                 if (dist < bestDist) { bestDist = dist; best = i; }
             }
-            if (best >= 0) { seen.add(s.netId); bedById[s.netId] = best; }
+            if (best >= 0) { printf("DIAG SLEEPSEEN t=%.2f id=%llu bed=%d dist=%.2f\n", c.T, (unsigned long long)s.netId, best, bestDist); seen.add(s.netId); bedById[s.netId] = best; }
         }
         if (!AllRecorded(seen)) return false;
         // Distinctness is only judged once every settler is recorded, and the check is the verdict either way: a shared bed
@@ -121,13 +123,14 @@ SCENARIO("civ/settlers-routine") {
     });
     s.step("each settler is later seen working at the bench", 180.0, [](ScenarioCtx& c) {
         static Seen seen;
+        static bool said = false; if (!said) { said = true; printf("DIAG STEP work start T=%.2f wt=%.2f\n", c.T, WorldTime()); }
         const SettlerGoals& goals = Settler_GoalsFor(*c.body);
         if (goals.work.empty()) return false; // missing work goal: keep waiting, do not pass
         for (const Settler& s : Settlers()) {
             if (s.waiting || seen.has(s.netId)) continue;
             if (SettlerSched_For(s.netId).duty != Duty::Work) continue;
             if (SettlerSched_For(s.netId).walking) continue; // still walking: only record once it has arrived at the bench
-            if (AlongGround(s.pos.toFloat(), goals.work[0]) < 1.5f) seen.add(s.netId); // metres, along the ground
+            if (AlongGround(s.pos.toFloat(), goals.work[0]) < 1.5f) { printf("DIAG WORKSEEN t=%.2f id=%llu\n", c.T, (unsigned long long)s.netId); seen.add(s.netId); } // metres, along the ground
         }
         if (!AllRecorded(seen)) return false;
         // AllRecorded already requires Joined() >= 3 and every non-waiting settler recorded.

@@ -11,6 +11,7 @@
 #include <cmath>     // fmod: the hour wraps at 24
 #include <raymath.h> // Vector3Distance: the nearest goal point
 #include <vector>
+#include <cstdio>
 
 // File-statics: at most one search at a time (animals are >= 0, settler owners are negative)
 static int gSchedPlanningOwner = -1;
@@ -98,6 +99,39 @@ int BedSlotFor(const Settler& s) { // rank among same-body settlers by netId: 0 
     return slot;
 }
 
+// TEMP DIAG (#3776)
+static void DiagLog(const Planetoid& body, const SettlerGoals& goals, double simTime, double hour, float spin) {
+    static double last = -1e30;
+    static std::vector<std::pair<uint64_t, int>> prev;
+    std::vector<std::pair<uint64_t, int>> cur;
+    for (const Settler& s : Settlers()) {
+        const SettlerSched& sc = SettlerSched_For(s.netId);
+        cur.push_back({ s.netId, (int)sc.duty * 4 + (sc.walking ? 2 : 0) + (s.waiting ? 1 : 0) });
+    }
+    if (cur == prev && simTime - last < 5.0 && simTime >= last) return;
+    prev = cur; last = simTime;
+    printf("DIAG t=%.2f hour=%.3f spin=%.5f body=%s n=%d beds=%d work=%d owner=%d\n", simTime, hour, spin, body.name.c_str(), (int)Settlers().size(), (int)goals.bed.size(), (int)goals.work.size(), gSchedPlanningOwner);
+    for (size_t b = 0; b < goals.bed.size(); ++b) printf("DIAG   bed%d (%.2f %.2f %.2f) d01=%.2f\n", (int)b, goals.bed[b].x, goals.bed[b].y, goals.bed[b].z, Vector3Distance(goals.bed[b], goals.bed[0]));
+    for (size_t i = 0; i < Settlers().size(); ++i) {
+        const Settler& s = Settlers()[i];
+        const SettlerSched& sc = SettlerSched_For(s.netId);
+        const Vector3 from = s.pos.toFloat();
+        const Vector3 up = Vector3Normalize(from);
+        const int slot = BedSlotFor(s);
+        const Vector3 goal = Schedule_Goal(sc.duty, goals, from, sc.duty == Duty::Sleep ? slot : -1);
+        int gi = -1; const std::vector<Vector3>& list = sc.duty == Duty::Sleep ? goals.bed : sc.duty == Duty::Eat ? goals.table : goals.work;
+        for (size_t k = 0; k < list.size(); ++k) if (Vector3Distance(list[k], goal) < 0.01f) gi = (int)k;
+        auto along = [&](Vector3 p) { const Vector3 d = Vector3Subtract(p, from); return Vector3Length(Vector3Subtract(d, Vector3Scale(up, Vector3DotProduct(d, up)))); };
+        float bd[3] = { -1, -1, -1 };
+        for (size_t k = 0; k < goals.bed.size() && k < 3; ++k) bd[k] = along(goals.bed[k]);
+        printf("DIAG  i=%d id=%llu body=%s wait=%d slot=%d duty=%d gi=%d pos=(%.2f %.2f %.2f) along=%.2f d3=%.2f beds=%.2f/%.2f/%.2f work=%.2f walk=%d plan=%d path=%d pathEnd=%.2f planWait=%.1f hun=%.2f fat=%.2f\n",
+            (int)i, (unsigned long long)s.netId, s.body.c_str(), s.waiting ? 1 : 0, slot, (int)sc.duty, gi, from.x, from.y, from.z, along(goal), Vector3Distance(from, goal),
+            bd[0], bd[1], bd[2], goals.work.empty() ? -1.0f : along(goals.work[0]), sc.walking ? 1 : 0, sc.planning ? 1 : 0, (int)sc.path.size(),
+            sc.path.empty() ? -1.0f : Vector3Distance(sc.path.back(), goal), sc.planWait, sc.hunger, sc.fatigue);
+    }
+    fflush(stdout);
+}
+
 // advance every settler on `body` - Settlers() with .body == body.name: drift, duty refresh, throttled A* walking to the duty's goal, idle wandering. Host-run only
 void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simTime, double dt, long long frameNo) {
     const PlanetField* pf = dynamic_cast<const PlanetField*>(body.field.get());
@@ -105,6 +139,7 @@ void SettlerSched_Update(Planetoid& body, const SettlerGoals& goals, double simT
     const float spin = std::max({ fabsf(body.spin.x), fabsf(body.spin.y), fabsf(body.spin.z) });
     const double hour = Schedule_Hour(simTime, spin);
     bool planStarted = false; // at most one PathBegin per update
+    DiagLog(body, goals, simTime, hour, spin);
 
     for (size_t i = 0; i < Settlers().size(); ++i) {
         Settler& s = Settlers()[i];
