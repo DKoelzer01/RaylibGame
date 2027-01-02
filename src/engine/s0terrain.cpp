@@ -1160,4 +1160,102 @@ TEST(S0Terrain, PreparedOverTheBoxAndNowhereFarFromIt) {
     EXPECT_EQ(Prepared(DirAt(90.0f, 0.0f, R), R), 0.0f);
     EXPECT_EQ(Prepared(Vector3{ 0.0f, -1.0f, 0.0f }, R), 0.0f);
 }
+
+TEST(S0Terrain, UneditedBedVsMeshGroundByClass) {
+    // Measuring only (#6970, throwaway): per unedited column, the S0 bed minus the mesh ground, by column class.
+    struct Agg {
+        int n = 0, over025 = 0, over05 = 0, over1 = 0, above = 0, below = 0;
+        double maxAbs = 0.0, maxDiff = 0.0, maxLat = 0.0, maxLon = 0.0;
+    };
+    const char* kNames[4] = { "lake", "river bed", "river bank", "other" };
+    auto printAgg = [&](unsigned seed, const Agg& a, int cls) {
+        printf("seed %u %s n=%d over0.25=%d (%.1f%%) over0.5=%d (%.1f%%) over1=%d (%.1f%%) above=%d below=%d max=%.3f at lat %.4f lon %.4f\n",
+               seed, kNames[cls], a.n, a.over025, a.n ? 100.0 * a.over025 / a.n : 0.0,
+               a.over05, a.n ? 100.0 * a.over05 / a.n : 0.0,
+               a.over1, a.n ? 100.0 * a.over1 / a.n : 0.0, a.above, a.below, a.maxDiff, a.maxLat, a.maxLon);
+    };
+    int totalCount = 0;
+    auto measureRect = [&](const PlanetField& f, unsigned seed, Vector3 anchor, double latDeg, double lonDeg, Agg agg[4]) {
+        printf("seed %u anchor lat %.4f lon %.4f\n", seed, latDeg, lonDeg);
+        const s0terrain::Rect rect = s0terrain::Centred(anchor, 48, 48); // nz=0: floor and nz from the ground
+        s0terrain::Table t;
+        std::string why;
+        ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, t, &why)) << why;
+        const RiverNetwork* net = f.rivers();
+        int excluded = 0;
+        for (int j = 0; j < t.ny; ++j)
+            for (int i = 0; i < t.nx; ++i) {
+                const size_t q = (size_t)j * t.nx + i;
+                const Vector3 d = t.columnDir(i, j, f.radius);
+                const double bed = t.floorM + (double)t.bedUm[q] * 1e-6; // the snapped bed S0 uses
+                const float elev = f.elevation(d, 0.0f);
+                bool cave = false;
+                for (float a = (float)bed - 1.0f; a > (float)bed - 32.0f; a -= 2.0f)
+                    if (f.densityInColumn(Vector3Scale(d, f.radius + a), f.radius + a, elev, 0.0f, nullptr) < ISO_LEVEL) { cave = true; break; }
+                if (cave) { ++excluded; continue; }
+                auto ground = [&](float alt) { return f.densityOnMesh(Vector3Scale(d, f.radius + alt), f.radius + alt, false) >= ISO_LEVEL; };
+                const bool band = f.terrain3DColumn(d, elev).mask > 0.0f;
+                float hi = elev + (band ? 48.0f : 3.0f), lo = hi;
+                const float step = band ? 1.5f : 0.5f;
+                while (lo > elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
+                for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
+                const double diff = bed - (double)lo; // S0 bed minus mesh ground
+                int cls = 3;
+                {
+                    const RiverNetwork::NaturalScope natural;
+                    if (t.lakeUm[q] > 0) cls = 0;
+                    else if (t.river[q].widthM > 0.0f) cls = 1;
+                    else if (net) {
+                        const RiverNetwork::Hit hit = net->nearest(d, 20.0f);
+                        if (hit.found && hit.dist > hit.halfWidth && hit.dist <= hit.halfWidth + 10.0f) cls = 2;
+                    }
+                }
+                Agg& a = agg[cls];
+                ++a.n; ++totalCount;
+                if (std::fabs(diff) > 0.25) ++a.over025;
+                if (std::fabs(diff) > 0.5) ++a.over05;
+                if (std::fabs(diff) > 1.0) ++a.over1;
+                if (diff > 0.0) ++a.above;
+                if (diff < 0.0) ++a.below;
+                if (std::fabs(diff) > a.maxAbs) {
+                    a.maxAbs = std::fabs(diff); a.maxDiff = diff;
+                    a.maxLat = std::asin(d.y) * RAD2DEG;
+                    a.maxLon = std::atan2(d.z, d.x) * RAD2DEG;
+                }
+            }
+        printf("excluded cave/void: %d\n", excluded);
+    };
+    for (unsigned seed : { 42u, 7u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        bool haveRiver = false, haveLake = false;
+        Vector3 riverAnchor{}, lakeAnchor{};
+        double riverLat = 0.0, riverLon = 0.0, lakeLat = 0.0, lakeLon = 0.0;
+        for (double lat = -80.0; lat <= 80.0 && !(haveRiver && haveLake); lat += 3.0)
+            for (double lon = -180.0; lon <= 180.0 && !(haveRiver && haveLake); lon += 3.0) {
+                const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
+                const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
+                if (!haveRiver && f.waterSourceAt(d).kind == 1) { riverAnchor = d; riverLat = lat; riverLon = lon; haveRiver = true; }
+                float level;
+                if (!haveLake && f.waterSourceAt(d).kind == 2 && f.rivers() && f.rivers()->lakeAt(d, level)) {
+                    lakeAnchor = d; lakeLat = lat; lakeLon = lon; haveLake = true;
+                }
+            }
+        Agg agg[4];
+        if (haveRiver) measureRect(f, seed, riverAnchor, riverLat, riverLon, agg);
+        else printf("seed %u river anchor: no anchor\n", seed);
+        if (haveLake) measureRect(f, seed, lakeAnchor, lakeLat, lakeLon, agg);
+        else printf("seed %u lake anchor: no anchor\n", seed);
+        for (int cls = 0; cls < 4; ++cls) printAgg(seed, agg[cls], cls);
+    }
+    { // Seed 9u: the single named spot, 48x48.
+        const PlanetField f(9u, 16000.0f, false);
+        const double lat = -74.6565, lon = -37.3872;
+        const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
+        const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
+        Agg agg[4];
+        measureRect(f, 9u, d, lat, lon, agg);
+        for (int cls = 0; cls < 4; ++cls) printAgg(9u, agg[cls], cls);
+    }
+    EXPECT_GE(totalCount, 1);
+}
 #endif
