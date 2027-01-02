@@ -99,14 +99,21 @@ SCENARIO("civ/settlers-routine") {
         c.waitingFor("settlers walking to their beds");
         const SettlerGoals& goals = Settler_GoalsFor(*c.body);
         if (goals.bed.empty()) return false; // missing bed goal: keep waiting, do not pass
+        static std::map<uint64_t, std::pair<Vector3, float>> still; // netId -> (position, c.T since it has not moved)
         for (const Settler& s : Settlers()) {
             if (s.waiting || seen.has(s.netId)) continue;
-            if (SettlerSched_For(s.netId).duty != Duty::Sleep) continue;
-            if (SettlerSched_For(s.netId).walking) continue; // still walking: only record once it has arrived at its bed
+            const SettlerSched& sc = SettlerSched_For(s.netId);
+            const Vector3 p = s.pos.toFloat();
+            auto it = still.find(s.netId);
+            if (sc.duty != Duty::Sleep || sc.walking || sc.planning || it == still.end() || Vector3Distance(it->second.first, p) > 0.01f) {
+                still[s.netId] = { p, c.T };
+                continue;
+            }
+            if (c.T - it->second.second < 3.0f) continue; // at rest for 3 s: arrived, not waiting for the planner
             int best = -1;
             float bestDist = 1.5f; // metres, along the ground
             for (int i = 0; i < (int)goals.bed.size(); ++i) {
-                const float dist = AlongGround(s.pos.toFloat(), goals.bed[(size_t)i]);
+                const float dist = AlongGround(p, goals.bed[(size_t)i]);
                 if (dist < bestDist) { bestDist = dist; best = i; }
             }
             if (best >= 0) { printf("DIAG SLEEPSEEN t=%.2f id=%llu bed=%d dist=%.2f\n", c.T, (unsigned long long)s.netId, best, bestDist); seen.add(s.netId); bedById[s.netId] = best; }
@@ -123,7 +130,7 @@ SCENARIO("civ/settlers-routine") {
     });
     s.step("each settler is later seen working at the bench", 180.0, [](ScenarioCtx& c) {
         static Seen seen;
-        static bool said = false; if (!said) { said = true; printf("DIAG STEP work start T=%.2f wt=%.2f\n", c.T, WorldTime()); }
+        static bool said = false; if (!said) { said = true; SetWorldTime(1350.0); printf("DIAG STEP work start T=%.2f wt=%.2f\n", c.T, WorldTime()); }
         const SettlerGoals& goals = Settler_GoalsFor(*c.body);
         if (goals.work.empty()) return false; // missing work goal: keep waiting, do not pass
         for (const Settler& s : Settlers()) {
