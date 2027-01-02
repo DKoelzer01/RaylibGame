@@ -1284,7 +1284,7 @@ void Coupled::readHeads() {
     for (size_t e = 0; e < extCol.size(); ++e) extHead[e] = g.surfaceUm(extCol[e] % g.nx(), extCol[e] / g.nx());
 }
 
-void Coupled::substepBox(int64_t dtUs) {
+void Coupled::prepareBox(int64_t dtUs) {
     if (dtUs <= 0) return;
     const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
@@ -1301,7 +1301,10 @@ void Coupled::substepBox(int64_t dtUs) {
         if (j2 < oy || j2 >= oy + c.ny()) vx = (vel(g.qxE9(i2, j2)) + vel(g.qxE9(i2 + 1, j2))) / 2;
         c.setExternal((int)e, extHead[e], g.bedUm(i2, j2), d, vx, vy);
     }
-    c.substep(dtUs);
+}
+
+void Coupled::writebackBox() {
+    const int n2 = g.nx();
     for (size_t e = 0; e < extCol.size(); ++e) {
         int64_t net = c.externalNetUm((int)e);
         if (net != 0) g.exchangeSeamUm(extCol[e] % n2, extCol[e] / n2, -net);
@@ -1312,6 +1315,13 @@ void Coupled::substepBox(int64_t dtUs) {
         const int64_t out = c.externalOutUm((int)e);
         if (mX != 0 || mY != 0 || out != 0) g.addSeamMomentum(extCol[e] % n2, extCol[e] / n2, mX, mY, out);
     }
+}
+
+void Coupled::substepBox(int64_t dtUs) {
+    if (dtUs <= 0) return;
+    prepareBox(dtUs);
+    c.substep(dtUs);
+    writebackBox();
 }
 
 int Coupled::step(int64_t dtUs) {
@@ -2657,6 +2667,38 @@ TEST(SweSeam, MassExactAcrossSeam) {
                 moved * 1e-6, (long long)worst);
     EXPECT_EQ(worst, 0);
     EXPECT_GT(moved, 10000000);                       // a real exchange happened (> 10 cell-m^3)
+}
+
+// (#6640) The split substepBox parts, run by hand in Hybrid::tick's order, give the same state as substepBox itself.
+TEST(SweSeam, SubstepBoxSplitMatchesSubstep) {
+    auto build = [] {   // unique_ptr: Coupled holds references to g and c, so a SeamScene must not move
+        Config c2 = Cfg2(40, 24, 1000);
+        c2.edge[East] = Edge::ManningOutflow; c2.edgeSlopeE6[East] = 1000;
+        auto sc = std::make_unique<SeamScene>(14, 6, c2, C3(10, 12, 6));
+        BlockOut(sc->g, 14, 6, 10, 12);
+        CaveTerrain(sc->c, 8, 0, 1, 5, 6);
+        sc->s.autoPorts(true, false);
+        for (int j = 0; j < 24; ++j)
+            for (int i = 0; i < 12; ++i) sc->g.setDepthUm(i, j, 3000000);
+        sc->g.setSourceMm3s(2, 20, 1000000000);
+        sc->g.setSourceMm3s(30, 3, -300000000);
+        sc->c.setSourceMm3s(5, 6, 5, 200000000);
+        return sc;
+    };
+    auto a = build(), b = build();
+    for (int n = 0; n < 200; ++n) {
+        a->s.substep(10000);
+        b->s.readHeads();
+        b->g.substep(10000);
+        b->s.prepareBox(10000);
+        b->c.substep(10000);
+        b->s.writebackBox();
+    }
+    EXPECT_EQ(a->s.stateHash(), b->s.stateHash());
+    EXPECT_EQ(a->s.massErrorUm(), 0);
+    EXPECT_EQ(b->s.massErrorUm(), 0);
+    EXPECT_EQ(a->s.seamErrorUm(), 0);
+    EXPECT_EQ(b->s.seamErrorUm(), 0);
 }
 
 // Steady throughflow: a 2D channel runs through a capped 3D tunnel and on to a Manning outflow edge. After spin-up,

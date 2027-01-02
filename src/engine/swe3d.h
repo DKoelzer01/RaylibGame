@@ -427,6 +427,12 @@ public:
     void readHeads();
     // (#4176 n) the box's half of a substep, after the grid's (several boxes over one grid: Hybrid steps the grid once)
     void substepBox(int64_t dtUs);
+    // (#6640) substepBox split: prepareBox reads the grid (extHead from readHeads, which must already have run) and
+    // sets the externals; writebackBox pushes the box's transfers back into the grid. Between them: c.substep.
+    // prepareBox + c.substep are safe on several boxes at once (disjoint externals, own Cells); writebackBox writes
+    // shared grid state (led.seam, dirtyCol) and stays sequential, in box order.
+    void prepareBox(int64_t dtUs);
+    void writebackBox();
     int step(int64_t dtUs);           // substeps of equal length within both CFL limits
     int64_t totalUm() const { return g.totalUm() + c.totalUm(); }
     int64_t massErrorUm() const { return g.massErrorUm() + c.massErrorUm(); }
