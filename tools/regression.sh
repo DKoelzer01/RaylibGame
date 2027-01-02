@@ -50,7 +50,7 @@ fi
 cd "$dir"
 A="--bodies resources/data/bodies_asteroids.txt"
 log="$(mktemp)"
-run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; local out rc; out="$(mktemp)"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" > "$out"; rc=${PIPESTATUS[0]}; [ -s "$out" ] && tee -a "$log" < "$out"; if [ "$rc" -eq 124 ] || [ "$rc" -ge 128 ]; then echo "bench: $* -> FAIL (exit $rc)" | tee -a "$log"; elif ! grep -qE 'PASS|FAIL|SKIP' "$out"; then local a; for a in "$@"; do case "$a" in --test-*) echo "bench: $* -> FAIL (no verdict)" | tee -a "$log"; break ;; esac; done; fi; rm -f "$out"; echo "--- $(( $(date +%s) - t0 )) s"; }
+run() { local t0=$(date +%s); echo "=== $*" | tee -a "$log"; local out rc; out="$(mktemp)"; timeout 1200 "$exe" "$@" 2>&1 | grep "^bench" | grep -v "world ready" > "$out"; rc=${PIPESTATUS[0]}; [ -s "$out" ] && tee -a "$log" < "$out"; if [ "$rc" -eq 124 ] || [ "$rc" -ge 128 ]; then echo "bench: $* -> FAIL (exit $rc)" | tee -a "$log"; elif [ "$rc" -ne 0 ]; then echo "bench: $* -> FAIL (exit $rc)" | tee -a "$log"; elif ! grep -qE 'PASS|FAIL|SKIP' "$out"; then local a; for a in "$@"; do case "$a" in --test-*) echo "bench: $* -> FAIL (no verdict)" | tee -a "$log"; break ;; esac; done; fi; rm -f "$out"; echo "--- $(( $(date +%s) - t0 )) s"; }
 # want TAG: does this run include tests tagged TAG? (with --list: print the line instead, the caller skips the test)
 # (#2694) Shards by cost: the tests of the run are listed (--list, one shard), each costs its seconds from
 # tools/regression_costs.txt (90 s when unlisted), longest first goes to the lightest shard. Without the file, or listing
@@ -266,11 +266,11 @@ multiplayer() {
     # --join end to end: a host and two clients as separate processes (#341 core); only with a GNS build.
     if netscript headless tools/test_join.sh; then
         echo "=== tools/test_join.sh" | tee -a "$log"
-        EXE="$gexe" bash "$here/tools/test_join.sh" 2>&1 | grep "^bench: join (" | tee -a "$log"
+        EXE="$gexe" bash "$here/tools/test_join.sh" 2>&1 | grep -E '^(bench: join \(|test_join: .* -> FAIL$)' | tee -a "$log"; rc=${PIPESTATUS[0]}; [ "$rc" -ne 0 ] && echo "bench: tools/test_join.sh -> FAIL (exit $rc)" | tee -a "$log"
     fi
     if netscript headless "tools/test_join.sh on a non-default world (#757)"; then
         echo "=== tools/test_join.sh on a non-default world (#757)" | tee -a "$log"
-        WORLDGEN="ocean 0.4 mountains 1.6 cliffs 0 karst 0 erosion 0" PORT=27952 EXE="$gexe" bash "$here/tools/test_join.sh" 2>&1 | grep "^bench: join (" | tee -a "$log"
+        WORLDGEN="ocean 0.4 mountains 1.6 cliffs 0 karst 0 erosion 0" PORT=27952 EXE="$gexe" bash "$here/tools/test_join.sh" 2>&1 | grep -E '^(bench: join \(|test_join: .* -> FAIL$)' | tee -a "$log"; rc=${PIPESTATUS[0]}; [ "$rc" -ne 0 ] && echo "bench: tools/test_join.sh on a non-default world (#757) -> FAIL (exit $rc)" | tee -a "$log"
     fi
     # Join-in-progress sync (#776): a client joins a host world with 3000 edits (fingerprints must match), then rejoins from its cache (fetching nothing).
     if netscript headless tools/test_join_sync.sh; then
