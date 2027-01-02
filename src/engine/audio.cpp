@@ -948,6 +948,7 @@ bool Audio_Active() {
     if (!active) ++inactiveCount;
     return active;
 }
+bool Audio_CaptionsWanted() { return Audio_V2() && (ready || captionOnly) && Subtitles_Level() != SubtitleLevel::Off; }
 void Audio_DebugForceQueries(bool on) { forceQueries = on; }
 void Audio_DebugFailDevice(bool on) { failDevice = on; }
 int Audio_DebugInactiveCount() { return inactiveCount; }
@@ -1787,6 +1788,19 @@ TEST(AudioNoDevice, OneShotCaptionWithoutDevice) {
     Subtitles_Remove("Machine stalled");
     Audio_PlaySound(id, AudioBus::Effects, AudioPriority::Normal, 1.0f, 1.0f);
     EXPECT_TRUE(Subtitles_DebugLine("Machine stalled", nullptr, nullptr));
+    Audio_Shutdown();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+}
+
+TEST(AudioNoDevice, CaptionsWantedWithoutDevice) {
+    Subtitles_SetLevel(SubtitleLevel::All);
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    EXPECT_FALSE(Audio_Active());
+    EXPECT_TRUE(Audio_CaptionsWanted());
+    Subtitles_SetLevel(SubtitleLevel::Off);
+    EXPECT_FALSE(Audio_CaptionsWanted());
     Audio_Shutdown();
     Subtitles_SetLevel(SubtitleLevel::Important);
 }

@@ -26,6 +26,7 @@ void Audio_Shutdown();
 // v2 with an open device: whether the game-side sound systems (machines, water and caves, ambience) should query the
 // world at all. Without a device nothing would play, so they skip.
 bool Audio_Active();
+bool Audio_CaptionsWanted(); // v2, a device or caption-only mode, and subtitles not Off: run the world queries so captions still raise
 void Audio_DebugForceQueries(bool on); // test hook: Audio_Active with no device (a scenario timing those queries)
 void Audio_DebugFailDevice(bool on);   // test hook: Audio_Init takes its "no device opened" path (any platform)
 int Audio_DebugInactiveCount();        // how often Audio_Active has said no

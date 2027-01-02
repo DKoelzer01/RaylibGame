@@ -275,7 +275,7 @@ void WaterCaves_Reset() {
 }
 
 void WaterCaves_Update(Scene& world, float dt) {
-    if (!Audio_Active()) return;
+    if (!Audio_Active() && !Audio_CaptionsWanted()) return;
     Planetoid* p = player.nearest;
     const PlanetField* pf = p ? dynamic_cast<const PlanetField*>(p->field.get()) : nullptr;
     if (!pf) return;
@@ -295,7 +295,24 @@ void WaterCaves_Update(Scene& world, float dt) {
 
 #ifdef RAYLIBGAME_UNIT_TESTS
 // ---- Unit tests (#1242): river and flow loudness, drip timing ----
+#include "subtitles.h"
 #include "unit_helpers.h"
+
+TEST(WaterCaves, CaptionsWantedRunsWithoutDevice) {
+    Subtitles_SetLevel(SubtitleLevel::All);
+    Audio_DebugFailDevice(true);
+    Audio_Init();
+    Audio_DebugFailDevice(false);
+    Planetoid* saved = player.nearest;
+    player.nearest = nullptr;
+    ASSERT_TRUE(Audio_CaptionsWanted());
+    const int before = Audio_DebugInactiveCount();
+    WaterCaves_Update(UnitTest::FieldOnlyScene(), 0.016f);
+    EXPECT_EQ(before + 1, Audio_DebugInactiveCount());
+    Audio_Shutdown();
+    Subtitles_SetLevel(SubtitleLevel::Important);
+    player.nearest = saved;
+}
 
 TEST(WaterCaves, RiversByTheirFlowAndADivertedRiverIsQuiet) {
     const float brook = WaterCaves_RiverLoudness(1.0f, 0.4f, 0.002f, 1.0f);

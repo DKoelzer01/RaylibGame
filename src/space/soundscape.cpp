@@ -168,7 +168,7 @@ namespace {
 }
 
 void Soundscape_Update(Scene& world, float dt) {
-    if (!Audio_Active()) return;
+    if (!Audio_Active() && !Audio_CaptionsWanted()) return;
     if (!loaded) Load();
     PROFILE_SCOPE("audio:soundscape");
     Gather(world);
@@ -242,6 +242,7 @@ void Soundscape_Thunder(Scene& world, float delay) {
 // ---- Unit tests (#1241): the table, day and night, underground, vacuum, rain on leaves, the muffle ----
 #include "unit_helpers.h"
 #include "machinesounds.h"
+#include "subtitles.h"
 #include "watercaves.h"
 
 namespace {
@@ -251,19 +252,23 @@ float TargetOf(const std::vector<std::pair<std::string, float>>& v, const char* 
 }
 }
 
-// With no device (Audio_Init's failure path, forced) the game-side systems return before they query the world.
-TEST(Soundscape, NoDeviceSkipsTheWorldQueries) {
+TEST(Soundscape, CaptionsWantedRunsTheQueriesWithoutDevice) {
+    Subtitles_SetLevel(SubtitleLevel::All);
     Audio_DebugFailDevice(true);
     Audio_Init();
     Audio_DebugFailDevice(false);
     ASSERT_FALSE(Audio_Active());
-    Scene& world = UnitTest::FieldOnlyScene(); // every call must return before reading it
+    ASSERT_TRUE(Audio_CaptionsWanted());
+    Scene& world = UnitTest::FieldOnlyScene();
     const int before = Audio_DebugInactiveCount();
     MachineSounds_Update(world, 0.016f);
     WaterCaves_Update(world, 0.016f);
     Soundscape_Update(world, 0.016f);
     Soundscape_PreloadStep();
     EXPECT_EQ(before + 4, Audio_DebugInactiveCount());
+    EXPECT_FLOAT_EQ(1e6f, Soundscape_HeightAboveGround()); // Gather ran (no planet: height sentinel)
+    Audio_Shutdown();
+    Subtitles_SetLevel(SubtitleLevel::Important);
 }
 
 TEST(Soundscape, ShippedTableParsesAndNamesEveryBiome) {
