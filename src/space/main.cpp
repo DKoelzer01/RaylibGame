@@ -1138,6 +1138,7 @@ int main(int argc, char** argv)
     Vector3 holeRim = { 0, 0, 0 };
     double moonStart = -1.0; int moonPhase = 0; DVec3 moonLocal0{}, moonTakeoff{}; bool moonAirborne = false; float moonMaxUp = 0.0f; double moonMaxRise = 0.0, moonMinRise = 0.0; int moonStrokes = 0;
     double airStart = -1.0; int airPhase = 0; float airDist = 0.0f, airTime = 0.0f, airFuel0 = 0.0f, airPower0 = 0.0f, airPowerAir = 0.0f;
+    double airTakeoffR = 0.0, airMaxR = 0.0, airLandR = 0.0; float airTakeoffG = 0.0f, airLandG = 0.0f; // --test-airjump heights from the planet's centre (#6888)
     Vector3 airPrevLocal{}; bool airOk = false;
     bool crackCheck = false;       // --crack-check: no skybox, magenta clear; reports the share of magenta pixels
     bool occlusionEstimate = false; // --occlusion-estimate (#134): how much drawn terrain is hidden behind terrain
@@ -10623,6 +10624,8 @@ int main(int argc, char** argv)
                         airPower0 = survival.power;
                         airDist = airTime = 0.0f;
                         airPrevLocal = local.toFloat();
+                        airTakeoffR = airMaxR = local.length();
+                        airTakeoffG = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
                         airStart = GetTime();
                         airPhase = 2;
                     } else if (airPhase == 1 && t > 10.0) {
@@ -10640,7 +10643,10 @@ int main(int argc, char** argv)
                             const Vector3 n = Vector3Normalize(l);
                             airDist += Vector3Length(Vector3Subtract(step, Vector3Scale(n, Vector3DotProduct(step, n)))); // level distance, body frame
                             airTime += GameFrameTime();
+                            airMaxR = std::max(airMaxR, local.length());
                         } else if (airTime > 0.2f) {
+                            airLandR = local.length();
+                            airLandG = Vector3Length(GravityAt(world, (player.position - world.renderOrigin).toFloat()));
                             airPowerAir = survival.power;
                             const float speed = airDist / airTime;
                             airOk = speed >= 0.5f * player.walkSpeed && speed <= 1.5f * player.walkSpeed &&
@@ -10661,9 +10667,9 @@ int main(int argc, char** argv)
                         const float cost = airPower0 - survival.power;
                         const bool rechargeOk = player.jetpackFuel >= 0.9f && cost > 0.5f * expectedRecharge &&
                                                 cost < 2.0f * expectedRecharge + 3.0f * survival.powerDrainPerSec / Suit_Stats().power + 0.1f;
-                        printf("bench: air jump: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline) -> %s\n",
+                        printf("bench: air jump: jetpack recharge 0.50 -> %.2f cost %.2f suit power (expected ~%.1f plus %.2f baseline) -> %s; height from centre: take-off %.2f, highest %.2f, landing %.2f m; gravity %.2f at take-off, %.2f at landing\n",
                                player.jetpackFuel, cost, expectedRecharge,
-                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, (airOk && rechargeOk) ? "PASS" : "FAIL");
+                               3.0f * survival.powerDrainPerSec / Suit_Stats().power, (airOk && rechargeOk) ? "PASS" : "FAIL", airTakeoffR, airMaxR, airLandR, airTakeoffG, airLandG);
                         benchAirJump = false;
                     }
                 } else if (benchMantle && WorldIdle()) {
