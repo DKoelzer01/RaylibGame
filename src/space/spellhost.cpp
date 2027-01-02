@@ -170,6 +170,7 @@ bool View(uint64_t id, SpellCasterView& v) {
             break;
         }
     }
+    v.hasCell = hasCell;
     if (!hasCell) {   // no matching cell: the deck's own wait still binds (a heldCell naming a grid cell is a fresh copy: ready)
         const FocusDeck* deck = H().core ? H().core->Deck(id) : nullptr;
         if (c.heldCell >= 0 && c.inventory && c.heldCell < (int)c.inventory->grid().size() && !c.inventory->grid()[c.heldCell].empty())
