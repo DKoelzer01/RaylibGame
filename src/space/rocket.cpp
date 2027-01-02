@@ -1915,6 +1915,15 @@ bool Rocket_TestState(DVec3& c, Vector3& v, FrameRef* frame, FramePos* framePos)
     return true;
 }
 
+bool Rocket_TestSetTarget(uint64_t planetoidId) {
+    Planetoid* p = Planetoid::find(planetoidId);
+    if (!p || !Station_Is(*p)) return false;
+    plannedTarget = planetoidId;
+    return true;
+}
+
+uint64_t Rocket_TestTarget() { return plannedTarget; }
+
 bool Rocket_TestSetState(const DVec3& c, const Vector3& v) {
     FlightState& fs = Flight();
     if (fs.state != RocketState::Flying) return false;

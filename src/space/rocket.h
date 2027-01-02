@@ -114,6 +114,8 @@ void Rocket_Reset();                           // a new world / load
 // state places it there (a teleport: on the frame path the frame state is re-seeded from it). False unless flying.
 bool Rocket_TestState(DVec3& com, Vector3& vel, FrameRef* frame = nullptr, FramePos* framePos = nullptr); // framePos: (F7a) the frame state itself
 bool Rocket_TestSetState(const DVec3& com, const Vector3& vel);
+bool Rocket_TestSetTarget(uint64_t planetoidId); // sets plannedTarget only if the id is a station, else false
+uint64_t Rocket_TestTarget(); // current plannedTarget (0 = none)
 double Rocket_TestStationGap(); // the nearest station part from the flying rocket's centre of mass (m; -1: none)
 
 #endif
