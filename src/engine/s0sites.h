@@ -265,7 +265,7 @@ private:
 
 // diag (#6913, never merge): one-swap control switches
 struct Diag {
-    bool depth = false, depthAll = false, seam = false, inflow = false, log = false, vel = false;
+    bool depth = false, depthAll = false, seam = false, inflow = false, log = false, vel = false, probe = false;
     bool srcPos = false; // the old window's sources, at the same region columns
     std::unordered_map<uint64_t, int64_t> start; // level (bed + um) by (j << 32 | i), wet columns of the settled start
 };
@@ -648,6 +648,11 @@ private:
     std::vector<Drop> dropped; // those that have not landed, for a save (and some that have, until the next drop)
     bool swapWaits = false;   // the last update() held a move back for a drop: no new drops
     int64_t srcRate = 0;
+    // diag (#6913): river columns carried into a new window, sampled phase by phase
+    struct ProbeCol { int ri=0, rj=0; int64_t pre=0, last=0, dSwap=0, dPush=0, dHybrid=0, dSettle=0, dEven=0, dOther=0; bool keep=false, wasSrc=false, isSrc=false, whole=false, perim=false; int64_t srcRate=0; };
+    std::vector<ProbeCol> probe; int probeAge = 0;
+    void probeCapture(const Built& b, const std::vector<uint8_t>& keep);
+    void probeSample(int phase); void probePrint();
     int nMoves = 0, nStale = 0, nUnsteady = 0, settleT = 0, settle3D = 0;
     bool lateT = false;
     int badX = -1, badY = -1; // refused (its river did not settle): waits for a window to go live or rock in it to change

@@ -1898,6 +1898,48 @@ swe::ColumnsDone Site::setColumns(swe::RockOf what, const std::vector<swe::Colum
     return h ? applyEdits(at) : swe::ColumnsDone{};
 }
 
+// diag (#6913, prints only): river columns in both windows, sampled phase by phase after the swap
+void Site::probeCapture(const Built& b, const std::vector<uint8_t>& keep) {
+    if (!gDiag.probe || !h) return;
+    probe.clear(); probeAge = 0;
+    const int W = cfg.window;
+    for (int j = 0; j < W; ++j)
+        for (int i = 0; i < W; ++i) {
+            const size_t q = (size_t)j * W + i;
+            if (!river[q]) continue;
+            const int ri = ox + i, rj = oy + j;
+            if (ri < b.ox || ri >= b.ox + W || rj < b.oy || rj >= b.oy + W) continue;
+            ProbeCol p; p.ri = ri; p.rj = rj; p.whole = b.whole;
+            p.pre = trueUm[q] + counted[q] + h->columnWaterUm(i, j);
+            const size_t nq = (size_t)(rj - b.oy) * W + (ri - b.ox);
+            p.keep = !keep.empty() && keep[nq];
+            for (const Built::Src& s : srcs) if (s.i == i && s.j == j) p.wasSrc = true;
+            probe.push_back(p);
+        }
+}
+void Site::probeSample(int phase) {
+    if (!gDiag.probe || probe.empty() || !h) return;
+    const int W = cfg.window;
+    for (ProbeCol& p : probe) {
+        const int i = p.ri - ox, j = p.rj - oy;
+        if (i < 0 || j < 0 || i >= W || j >= W) continue;
+        const int64_t now = trueUm[(size_t)j * W + i] + counted[(size_t)j * W + i] + h->columnWaterUm(i, j);
+        const int64_t d = now - p.last;
+        switch (phase) { case 0: p.dPush += d; break; case 1: p.dHybrid += d; break; case 2: p.dSettle += d; break; case 3: p.dEven += d; break; default: p.dOther += d; break; }
+        p.last = now;
+    }
+}
+void Site::probePrint() {
+    std::vector<const ProbeCol*> top;
+    for (const ProbeCol& p : probe) if (p.pre - p.last > 5000) top.push_back(&p); // >0.005 m, in um
+    std::sort(top.begin(), top.end(), [](const ProbeCol* a, const ProbeCol* b) { return a->pre - a->last > b->pre - b->last; });
+    if (top.size() > 8) top.resize(8);
+    printf("PROBE6913 age=%d window (%d, %d) whole=%d\n", probeAge, ox, oy, probe.empty() ? 0 : (int)probe.front().whole);
+    for (const ProbeCol* p : top)
+        printf("PROBE6913 col (%d, %d) drop %.4f m swap %+.4f push %+.4f hybrid %+.4f settle %+.4f even %+.4f other %+.4f keep %d wasSrc %d src %d srcRate %.4f m3/s perim %d pre %.3f now %.3f\n",
+               p->ri, p->rj, (p->pre - p->last) * 1e-6, p->dSwap * 1e-6, p->dPush * 1e-6, p->dHybrid * 1e-6, p->dSettle * 1e-6, p->dEven * 1e-6, p->dOther * 1e-6,
+               (int)p->keep, (int)p->wasSrc, (int)p->isSrc, p->srcRate * 1e-9, (int)p->perim, p->pre * 1e-6, p->last * 1e-6);
+}
 void Site::swapIn(Built b) {
     ++changes;
     const auto start = std::chrono::steady_clock::now();
@@ -1938,6 +1980,7 @@ void Site::swapIn(Built b) {
     if (moved) {
         keep = b.h->carryColumns(*h, b.ox - ox, b.oy - oy);
         close(b.ox, b.oy, keep, stray);
+        probeCapture(b, keep); // diag (#6913): old state still in force
     }
     std::unique_ptr<swe::Hybrid> old = std::move(h);
     const int dx = b.ox - ox, dy = b.oy - oy;
@@ -2197,6 +2240,17 @@ void Site::swapIn(Built b) {
         gDiagVel.clear();
         for (int j = 0; j < W; ++j)
             for (int i = 0; i < W; ++i) gDiagVel[(uint64_t)(oy + j) << 32 | (uint32_t)(ox + i)] = { FaceVel(*h, 0, i, j), FaceVel(*h, 1, i, j) };
+    }
+    if (gDiag.probe && !probe.empty()) {
+        const int W = cfg.window;
+        for (ProbeCol& p : probe) {
+            const int i = p.ri - ox, j = p.rj - oy;
+            if (i < 0 || j < 0 || i >= W || j >= W) continue;
+            p.last = trueUm[(size_t)j * W + i] + counted[(size_t)j * W + i] + h->columnWaterUm(i, j);
+            p.dSwap = p.last - p.pre;
+            p.perim = i == 0 || j == 0 || i == W - 1 || j == W - 1;
+            for (const Built::Src& s : srcs) if (s.i == i && s.j == j) { p.isSrc = true; p.srcRate = s.rate; }
+        }
     }
     swapMs = MsSince(start);
 }
@@ -2808,7 +2862,9 @@ bool Site::tick() {
     ++changes;
     ++ticked;
     { PROFILE_SCOPE("s0: tick sources"); retryShut(); PushSources(h->g, srcs, 1); }
+    probeSample(0);
     { PROFILE_SCOPE("s0: tick hybrid"); h->tick(); }
+    probeSample(1);
     PROFILE_SCOPE("s0: tick store");
     h->takeWaterTiles(tiles);
     const int W = cfg.window, S = h->mask.config().tileSize, tx = (W + S - 1) / S;
@@ -2818,6 +2874,7 @@ bool Site::tick() {
         for (int j = y0; j < std::min(y0 + S, W); ++j)
             for (int i = x0; i < std::min(x0 + S, W); ++i) settle(i, j);
     }
+    probeSample(2);
     const swe::Ledger now = h->massLedger();
     const int64_t came = now.sourced - seenSourcedUm;
     exitUm = std::max(-kExitSlackUm, exitUm + (now.leftEdges - seenLeftUm) - came);
@@ -2834,9 +2891,12 @@ bool Site::tick() {
                 }
         }
     evenEdge();
+    probeSample(3);
     if (enclosedStale && cfg.seaUm != INT64_MIN) findEnclosed();
     sinkSea();
     sourceSea();
+    probeSample(4);
+    if (gDiag.probe && !probe.empty()) { if (++probeAge == 1 || probeAge == 40) probePrint(); }
     if (ticked % kDepthCheckTicks == 0) checkDepth();
     return true;
 }

@@ -685,6 +685,7 @@ void Walk(Ctx& c, s0world::World& w, const Pick& pk) {
     OffReport(c, w, cols, first, first, u, "start");
     const int walks = getenv("S0WALKS") ? atoi(getenv("S0WALKS")) : 1;
     if (getenv("S0VAR")) Vary(c, w, cols, first);
+    if (getenv("S0PROBE")) s0sites::gDiag.probe = true;
     // [all wet | deep as the harness counts]: one-tick changes of river columns outside the window before and after
     double oWorst[2] = {};
     int oOver[2] = {}, oDl[2] = {}, oOther[2] = {}, oNone[2] = {};
