@@ -5095,6 +5095,33 @@ TEST(S0Sites, Probe6913PartTake) {
     }
 }
 
+// probe (#6913, never merge): a basin of pond columns and river columns, part of the window's water taken
+TEST(S0Sites, Probe6913Mixed) {
+    for (const int64_t take : { 50000, 300000, 600000 }) {
+        Site s(Small(), std::make_shared<FnSource>([](int i, int j) {
+            if (j < 90 || j >= 110 || i <= 80 || i >= 132) return Ground(9000000);
+            if (i < 130) return Ground(4000000);
+            Column c = Ground(4000000, 500000);
+            c.flow = Flow::North;
+            return c;
+        }));
+        s.update(100, 100);
+        for (int t = 0; t < 2000; ++t) s.tick();
+        for (int flood = 0; flood < 2; ++flood) {
+            ASSERT_NO_FATAL_FAILURE(FloodValley(s));
+            for (int t = 0; t < 4000; ++t) s.tick();
+        }
+        for (int j = 90; j < 110; ++j)
+            for (int i = 81; i < 128; ++i) s.takeUm(i, j, take);
+        for (int t = 0; t <= 2000; ++t) {
+            if (t == 40 || t == 400 || t == 2000)
+                std::printf("PROBE mixed take %lld t %d: window edge %lld, pond 128 %lld, pond 129 %lld, river 130 %lld, mass %lld\n", (long long)take, t,
+                            (long long)s.waterUm(127, 100), (long long)s.waterUm(128, 100), (long long)s.waterUm(129, 100), (long long)s.waterUm(130, 100), (long long)s.massErrorUm());
+            s.tick();
+        }
+    }
+}
+
 // What a window step costs at a river exit, with the exchange and without it (the step less the exchange's own time). Run by
 // hand, on an -O3 build: --gtest_also_run_disabled_tests.
 TEST(S0Sites, DISABLED_TheWindowStepAtARiverExitTimed) {
