@@ -13,3 +13,4 @@ struct TreeProtoFit { float height = 0.0f, reach = 0.0f, trunkRadius = 0.0f; };
 
 void ProtoNear(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit = {});
 void ProtoMid(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit = {});
+void ProtoFar(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit = {});
