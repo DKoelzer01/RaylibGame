@@ -296,64 +296,6 @@ TreeExtent MeshExtent(const VariantMesh& m) {
     return e;
 }
 TreeExtent gProtoToday[kTreeMeshes]; // the extents of the meshes the prototype replaced (switch on; for the tests)
-// (#4838) Far prototype: a trunk and a closed crown (no leaf cards, so every leaf vertex carries b == 0 and a flat
-// shade in g), sized by the fit. Deterministic in seed; the crown's widest ring reaches the fit's reach and its top
-// the fit's height, so the far silhouette matches the near and middle meshes.
-void ProtoFar(TreeProtoMesh& m, unsigned int seed, bool conifer, const TreeProtoFit& fit) {
-    m.pos.clear(); m.nrm.clear(); m.col.clear();
-    m.trunkRadius = 0.0f; m.trunkHeight = 0.0f;
-    std::mt19937 r(seed);
-    const float H = fit.height > 0.0f ? fit.height : (conifer ? 9.0f : 5.0f);
-    const float reach = fit.reach > 0.0f ? fit.reach : (conifer ? 4.0f : 3.5f);
-    const float trunkW = fit.trunkRadius > 0.0f ? fit.trunkRadius * 2.0f : 0.6f;
-    const unsigned char shade = (unsigned char)(100.0f + 55.0f * std::uniform_real_distribution<float>(0.0f, 1.0f)(r));
-    auto emit = [&](float x, float y, float z, float nx, float ny, float nz, bool leaf) {
-        m.pos.insert(m.pos.end(), { x, y, z });
-        m.nrm.insert(m.nrm.end(), { nx, ny, nz });
-        m.col.insert(m.col.end(), { (unsigned char)(leaf ? 255 : 0), shade, (unsigned char)0, (unsigned char)255 });
-    };
-    auto quad = [&](Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 centre, bool leaf) {
-        Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(d, a)));
-        const Vector3 mid = Vector3Scale(Vector3Add(Vector3Add(a, b), Vector3Add(c, d)), 0.25f);
-        if (Vector3DotProduct(n, Vector3Subtract(mid, centre)) < 0.0f) { n = Vector3Negate(n); std::swap(b, d); }
-        emit(a.x, a.y, a.z, n.x, n.y, n.z, leaf); emit(b.x, b.y, b.z, n.x, n.y, n.z, leaf); emit(c.x, c.y, c.z, n.x, n.y, n.z, leaf);
-        emit(a.x, a.y, a.z, n.x, n.y, n.z, leaf); emit(c.x, c.y, c.z, n.x, n.y, n.z, leaf); emit(d.x, d.y, d.z, n.x, n.y, n.z, leaf);
-    };
-    // Trunk: a square prism from below the base to the crown's foot.
-    const float crownFoot = conifer ? 0.30f * H : 0.45f * H;
-    const float hw = trunkW * 0.5f;
-    const Vector3 A[4] = { { -hw, -0.4f, -hw }, { hw, -0.4f, -hw }, { hw, -0.4f, hw }, { -hw, -0.4f, hw } };
-    const Vector3 B[4] = { { -hw * 0.5f, crownFoot, -hw * 0.5f }, { hw * 0.5f, crownFoot, -hw * 0.5f }, { hw * 0.5f, crownFoot, hw * 0.5f }, { -hw * 0.5f, crownFoot, hw * 0.5f } };
-    const Vector3 centre = { 0.0f, crownFoot * 0.5f, 0.0f };
-    for (int k = 0; k < 4; ++k) quad(A[k], A[(k + 1) % 4], B[(k + 1) % 4], B[k], centre, false);
-    quad(B[0], B[1], B[2], B[3], centre, false);
-    quad(A[0], A[1], A[2], A[3], centre, false);
-    // Closed crown: lathe rings from the foot to the top; conifers taper to a point, broadleaves bulge then round off.
-    static const float kCone[4][2] = { { 0.0f, 1.0f }, { 0.5f, 0.55f }, { 0.75f, 0.30f }, { 1.0f, 0.03f } };
-    static const float kRound[4][2] = { { 0.0f, 0.55f }, { 0.4f, 1.0f }, { 0.75f, 0.75f }, { 1.0f, 0.35f } };
-    const float (*prof)[2] = conifer ? kCone : kRound;
-    constexpr int S = 8;
-    auto at = [&](int k, int s) {
-        const float a = 6.2831853f * s / S;
-        const float rr = reach * prof[k][1];
-        return Vector3{ std::cos(a) * rr, crownFoot + (H - crownFoot) * prof[k][0], std::sin(a) * rr };
-    };
-    const Vector3 crownCentre = { 0.0f, (crownFoot + H) * 0.5f, 0.0f };
-    for (int k = 0; k + 1 < 4; ++k)
-        for (int s = 0; s < S; ++s) quad(at(k, s), at(k, s + 1), at(k + 1, s + 1), at(k + 1, s), crownCentre, true);
-    for (int end : { 0, 3 }) { // caps: the top ring of a conifer is a point, so it needs no cap
-        if (prof[end][1] < 0.02f) continue;
-        const Vector3 hub = { 0.0f, crownFoot + (H - crownFoot) * prof[end][0], 0.0f };
-        for (int s = 0; s < S; ++s) {
-            const Vector3 a = at(end, s), b = at(end, s + 1);
-            Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(b, hub), Vector3Subtract(a, hub)));
-            if (Vector3DotProduct(n, Vector3Subtract(Vector3Scale(Vector3Add(hub, Vector3Add(a, b)), 1.0f / 3.0f), crownCentre)) < 0.0f) n = Vector3Negate(n);
-            emit(hub.x, hub.y, hub.z, n.x, n.y, n.z, true); emit(a.x, a.y, a.z, n.x, n.y, n.z, true); emit(b.x, b.y, b.z, n.x, n.y, n.z, true);
-        }
-    }
-    m.trunkHeight = H;
-    m.trunkRadius = trunkW * 0.5f;
-}
 // (#4838) The prototype's near, middle and far meshes of one variant and form, scaled to today's height, reach and trunk
 // radius, so what is drawn matches the plant record, picking and chopping. The trunk record stays today's. `today` may be
 // `nearOut`.
