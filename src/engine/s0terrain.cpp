@@ -1228,4 +1228,201 @@ TEST(S0Terrain, UneditedBankBedMatchesTheMeshGround) {
     EXPECT_GE(counted, 200);
     EXPECT_LE(bad * 100, counted); // at most 1 percent
 }
+
+TEST(S0Terrain, UneditedBedVsMeshGroundByClass) {
+    // Measuring only (#6970, throwaway): per unedited column, the S0 bed minus the mesh ground, by column class.
+    struct Agg {
+        int n = 0, over025 = 0, over05 = 0, over1 = 0, above = 0, below = 0;
+        double maxAbs = 0.0, maxDiff = 0.0, maxLat = 0.0, maxLon = 0.0;
+    };
+    struct Split { int surf = 0, rubble = 0, acClose = 0, allAcOver05 = 0, noCross = 0; double maxBc = 0.0, maxBcLat = 0.0, maxBcLon = 0.0; };
+    const char* kNames[4] = { "lake", "river bed", "river bank", "other" };
+    auto printAgg = [&](unsigned seed, const Agg& a, int cls) {
+        printf("seed %u %s n=%d over0.25=%d (%.1f%%) over0.5=%d (%.1f%%) over1=%d (%.1f%%) above=%d below=%d max=%.3f at lat %.4f lon %.4f\n",
+               seed, kNames[cls], a.n, a.over025, a.n ? 100.0 * a.over025 / a.n : 0.0,
+               a.over05, a.n ? 100.0 * a.over05 / a.n : 0.0,
+               a.over1, a.n ? 100.0 * a.over1 / a.n : 0.0, a.above, a.below, a.maxDiff, a.maxLat, a.maxLon);
+    };
+    int totalCount = 0;
+    auto measureRect = [&](const PlanetField& f, unsigned seed, Vector3 anchor, Agg agg[4], Split split[4]) -> int {
+        (void)seed;
+        const s0terrain::Rect rect = s0terrain::Centred(anchor, 96, 96); // nz=0: floor and nz from the ground
+        s0terrain::Table t;
+        std::string why;
+        if (!s0terrain::SampleGround(f, nullptr, rect, t, &why)) { ADD_FAILURE() << why; return 0; }
+        const RiverNetwork* net = f.rivers();
+        int excluded = 0;
+        for (int j = 0; j < t.ny; ++j)
+            for (int i = 0; i < t.nx; ++i) {
+                const size_t q = (size_t)j * t.nx + i;
+                const Vector3 d = t.columnDir(i, j, f.radius);
+                const double bed = t.floorM + (double)t.bedUm[q] * 1e-6; // the snapped bed S0 uses
+                const float elev = f.elevation(d, 0.0f);
+                bool cave = false;
+                for (float a = (float)bed - 1.0f; a > (float)bed - 32.0f; a -= 2.0f)
+                    if (f.densityInColumn(Vector3Scale(d, f.radius + a), f.radius + a, elev, 0.0f, nullptr) < ISO_LEVEL) { cave = true; break; }
+                if (cave) { ++excluded; continue; }
+                const bool band = f.terrain3DColumn(d, elev).mask > 0.0f;
+                auto findGround = [&](bool caves, float& loOut) {
+                    auto ground = [&](float alt) { return f.densityOnMesh(Vector3Scale(d, f.radius + alt), f.radius + alt, caves) >= ISO_LEVEL; };
+                    float hi = elev + (band ? 48.0f : 3.0f), lo = hi;
+                    const float step = band ? 1.5f : 0.5f;
+                    while (lo > elev - 32.0f && !ground(lo)) { hi = lo; lo -= step; }
+                    for (int k = 0; k < 8; ++k) { const float m = 0.5f * (lo + hi); (ground(m) ? lo : hi) = m; }
+                    loOut = lo; return ground(lo);
+                };
+                float loB = 0.0f; (void)findGround(false, loB);
+                float loC = 0.0f; const bool cFound = findGround(true, loC);
+                const double diff = bed - (double)loB; // S0 bed minus mesh ground
+                int cls = 3;
+                {
+                    const RiverNetwork::NaturalScope natural;
+                    float level = 0.0f, outside = 0.0f;
+                    int id = -1;
+                    if (net && net->lakeAt(d, level, outside, id) && outside < RiverNetwork::kLakeMargin) cls = 0;
+                    else if (net) {
+                        const RiverNetwork::Hit hit = net->nearest(d, 60.0f);
+                        if (hit.found && hit.dist <= hit.halfWidth) cls = 1;
+                        else if (hit.found && hit.halfWidth < hit.dist && hit.dist <= hit.halfWidth + 10.0f) cls = 2;
+                    }
+                }
+                Agg& a = agg[cls];
+                ++a.n; ++totalCount;
+                if (std::fabs(diff) > 0.25) ++a.over025;
+                if (std::fabs(diff) > 0.5) ++a.over05;
+                if (std::fabs(diff) > 1.0) ++a.over1;
+                if (diff > 0.0) ++a.above;
+                if (diff < 0.0) ++a.below;
+                if (std::fabs(diff) > a.maxAbs) {
+                    a.maxAbs = std::fabs(diff); a.maxDiff = diff;
+                    a.maxLat = std::asin(d.y) * RAD2DEG;
+                    a.maxLon = std::atan2(d.z, d.x) * RAD2DEG;
+                }
+                Split& s = split[cls];
+                if (!cFound) { ++s.noCross; }
+                else {
+                    if (std::fabs(bed - (double)loC) > 0.5) ++s.allAcOver05;
+                    if (std::fabs((double)loB - (double)loC) > s.maxBc) {
+                        s.maxBc = std::fabs((double)loB - (double)loC);
+                        s.maxBcLat = std::asin(d.y) * RAD2DEG;
+                        s.maxBcLon = std::atan2(d.z, d.x) * RAD2DEG;
+                    }
+                    if (std::fabs(diff) > 0.5) {
+                        if (std::fabs((double)loB - (double)loC) <= 0.5) ++s.surf;
+                        else if (std::fabs(bed - (double)loC) <= 0.5) ++s.acClose;
+                        else ++s.rubble;
+                    }
+                }
+            }
+        return excluded;
+    };
+    struct SeedResult { unsigned seed; Agg agg[4]; Split split[4]; int excluded = 0; };
+    std::vector<SeedResult> results;
+    for (unsigned seed : { 42u, 7u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        const RiverNetwork* net = f.rivers();
+        ASSERT_TRUE(net);
+        std::vector<Vector3> dirs; std::vector<float> levels;
+        net->longestPath(5.0f, dirs, levels);
+        ASSERT_GE(dirs.size(), 3u);
+        SeedResult r; r.seed = seed;
+        r.excluded += measureRect(f, seed, dirs[dirs.size() / 6], r.agg, r.split);
+        r.excluded += measureRect(f, seed, dirs[dirs.size() / 2], r.agg, r.split);
+        r.excluded += measureRect(f, seed, dirs[5 * dirs.size() / 6], r.agg, r.split);
+        bool found = false; Vector3 lakeDir{}; int bestCells = -1;
+        for (int id = 0; id < net->lakeCount(); ++id) {
+            const RiverNetwork::LakeInfo& info = net->lakeInfo(id);
+            if (info.cells > bestCells) { bestCells = info.cells; lakeDir = info.dir; found = true; }
+        }
+        ASSERT_TRUE(found);
+        r.excluded += measureRect(f, seed, lakeDir, r.agg, r.split);
+        results.push_back(r);
+    }
+    { // Seed 9u: the single named spot, 96x96.
+        const PlanetField f(9u, 16000.0f, false);
+        const double lat = -74.6565, lon = -37.3872;
+        const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
+        const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
+        SeedResult r; r.seed = 9u;
+        r.excluded += measureRect(f, 9u, d, r.agg, r.split);
+        results.push_back(r);
+    }
+    for (const SeedResult& r : results)
+        for (int cls = 0; cls < 4; ++cls) printAgg(r.seed, r.agg[cls], cls);
+    for (const SeedResult& r : results)
+        printf("seed %u excluded cave/void: %d\n", r.seed, r.excluded);
+    for (const SeedResult& r : results) {
+        if (r.seed == 42u || r.seed == 7u || r.seed == 1234u) {
+            EXPECT_GE(r.agg[1].n, 200);
+            EXPECT_GE(r.agg[2].n, 200);
+        }
+    }
+    EXPECT_GE(totalCount, 1);
+    for (const SeedResult& r : results)
+        for (int cls = 0; cls < 4; ++cls) {
+            const Split& s = r.split[cls];
+            printf("split seed %u %s surf=%d rubble=%d acClose=%d noCross=%d allAcOver05=%d maxBc=%.3f at lat %.4f lon %.4f\n",
+                   r.seed, kNames[cls], s.surf, s.rubble, s.acClose, s.noCross, s.allAcOver05, s.maxBc, s.maxBcLat, s.maxBcLon);
+        }
+    { // Seed-9 probe: unbaked (resample) vs baked (game-way, bakeErosion first).
+        const double lat = -74.6565, lon = -37.3872;
+        const double la = lat * DEG2RAD, lo = lon * DEG2RAD;
+        const Vector3 d{ (float)(std::cos(la) * std::cos(lo)), (float)std::sin(la), (float)(std::cos(la) * std::sin(lo)) };
+        auto probe = [&](const PlanetField& f, bool baked) {
+            const RiverNetwork* net = f.rivers();
+            printf("split seed9 %s radius=%.1f net=%s\n", baked ? "baked" : "unbaked", f.radius, net ? "yes" : "no");
+            const s0terrain::Rect rect = s0terrain::Centred(d, 96, 96);
+            s0terrain::Table t2;
+            std::string why2;
+            ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, rect, t2, &why2)) << why2;
+            const Vector3 pts[5] = { d, t2.columnDir(0, 0, f.radius), t2.columnDir(47, 47, f.radius), t2.columnDir(48, 48, f.radius), t2.columnDir(95, 95, f.radius) };
+            for (const Vector3& p : pts) {
+                float level = 0.0f, outside = 0.0f; int id = -1;
+                int lakeAt = 0, found = 0; float dist = 1e30f, halfWidth = 0.0f;
+                if (net) {
+                    const RiverNetwork::Hit hit = net->nearest(p, 60.0f);
+                    found = hit.found ? 1 : 0; dist = hit.dist; halfWidth = hit.halfWidth;
+                    lakeAt = net->lakeAt(p, level, outside, id) ? 1 : 0;
+                }
+                printf("split seed9 %s point [found=%d dist=%.2f halfWidth=%.2f lakeAt=%d outside=%.2f]\n",
+                       baked ? "baked" : "unbaked", found, dist, halfWidth, lakeAt, outside);
+            }
+        };
+        { const PlanetField f(9u, 16000.0f, false); probe(f, false); }
+        { PlanetField f2(9u, 16000.0f, false); f2.bakeErosion(""); probe(f2, true); }
+    }
+}
+
+TEST(S0Terrain, DiagRubbleOverTheTop7013) {
+    // Throwaway (#7013 review): unedited points over the S0 bed that are solid with caves=true and air with caves=false.
+    for (const uint32_t seed : { 42u, 7u, 1234u }) {
+        const PlanetField f(seed, 16000.0f, false);
+        const RiverNetwork* net = f.rivers();
+        ASSERT_TRUE(net);
+        std::vector<Vector3> dirs; std::vector<float> levels;
+        net->longestPath(5.0f, dirs, levels);
+        int cols = 0, hit = 0; float tallest = 0.0f; double lat = 0.0, lon = 0.0;
+        for (int n = 0; n < 24; ++n) {
+            s0terrain::Table t;
+            std::string why;
+            ASSERT_TRUE(s0terrain::SampleGround(f, nullptr, s0terrain::Centred(dirs[(size_t)(2 * n + 1) * dirs.size() / 48], 96, 96), t, &why)) << why;
+            const RiverNetwork::NaturalScope natural;
+            for (int j = 0; j < t.ny; ++j)
+                for (int i = 0; i < t.nx; ++i) {
+                    const Vector3 d = t.columnDir(i, j, f.radius);
+                    const float bed = t.floorM + (float)((double)t.bedUm[(size_t)j * t.nx + i] * 1e-6);
+                    ++cols;
+                    float high = 0.0f;
+                    for (float a = bed + 0.75f; a < bed + 16.0f; a += 0.5f) {
+                        const Vector3 p = Vector3Scale(d, f.radius + a);
+                        if (f.densityOnMesh(p, f.radius + a, false) < ISO_LEVEL && f.densityOnMesh(p, f.radius + a, true) >= ISO_LEVEL) high = a - bed;
+                    }
+                    if (high <= 0.0f) continue;
+                    ++hit;
+                    if (high > tallest) { tallest = high; lat = std::asin(d.y) * RAD2DEG; lon = std::atan2(d.z, d.x) * RAD2DEG; }
+                }
+        }
+        printf("rubble seed %u: columns %d, with caves-only solid over the bed %d, highest %.2f m at lat %.4f lon %.4f\n", seed, cols, hit, tallest, lat, lon);
+    }
+}
 #endif
