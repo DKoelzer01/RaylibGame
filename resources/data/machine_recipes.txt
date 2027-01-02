@@ -27,6 +27,12 @@ furnace         | iron_ingot 1     | scrap 2                   | 150 | 8
 furnace         | copper_ingot 1   | copper_dust 1             | 100 | 8
 furnace         | glass 1          | sand 4                    | 160 | 8
 macerator       | sand 2           | stone 1                   | 100 | 4
+# (#3794) The glyph crusher does the same crushing as the macerator, paid in grid mana instead of EU (GUESS: same yields).
+glyph_crusher   | sand 2           | stone 1                   | 100 | 0
+glyph_crusher   | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 0
+glyph_crusher   | sand 2, ruby 0.25%                  | marble 1    | 100 | 0
+glyph_crusher   | sand 2, sapphire 0.25%              | basalt 1    | 100 | 0
+glyph_crusher   | sand 2, emerald 0.25%               | limestone 1 | 100 | 0
 # (#2211) Gems as a rare byproduct of crushing their host stone (the user, 2026-11-28: formations, #1474, are the main
 # source; mining stone drops none). Carried exactly per machine: 0.25% = one gem every 400 stones. GUESS rates.
 macerator       | sand 2, amethyst 0.25%, quartz 0.5% | granite 1   | 100 | 4

@@ -1251,6 +1251,28 @@ TEST(ItemDBExtra, MagicItemsAddWithoutReplacing) {
     EXPECT_FALSE(db.loadExtra("resources/data/no_such_file.txt"));
 }
 
+// (#3794) The glyph crusher's first job works, so a player can craft one from raw materials only
+// (no tech parts, no power); the mover has no job yet and stays uncraftable.
+TEST(ItemDBExtra, GlyphCrusherCraftableMoverHidden) {
+    ItemDB db;
+    ASSERT_TRUE(db.load("resources/data/items.txt", "resources/data/recipes.txt"));
+    ASSERT_TRUE(db.loadExtra("resources/data/magic_items.txt"));
+    ASSERT_NE(db.find("glyph_crusher"), nullptr);
+    EXPECT_EQ(db.find("glyph_crusher")->kind, ItemKind::Block);
+    int crusherRecipes = 0, moverRecipes = 0;
+    for (const Recipe& r : db.recipes()) {
+        if (r.output == "glyph_crusher") {
+            ++crusherRecipes;
+            EXPECT_EQ(r.inputs.size(), 2u);
+            EXPECT_EQ(r.inputs[0].first, "stone"); EXPECT_EQ(r.inputs[0].second, 4);
+            EXPECT_EQ(r.inputs[1].first, "quartz"); EXPECT_EQ(r.inputs[1].second, 2);
+        }
+        if (r.output == "glyph_mover") ++moverRecipes;
+    }
+    EXPECT_EQ(crusherRecipes, 1) << "one crafting line for the crusher";
+    EXPECT_EQ(moverRecipes, 0) << "mover recipe stays hidden until it does a job";
+}
+
 // (#3727) ValleyRoof is a build piece costed in the build material, not a placeable block item: its cost item
 // (stone_brick, PartCostItem's default) must stay a Resource, or the half-item chisel refund in net/micro-place
 // truncates to zero.
