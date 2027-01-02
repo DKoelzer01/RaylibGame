@@ -328,6 +328,16 @@ TEST(Rock3dTops, HangingSamplesGoBackAndTwoTilesAgree) {
     EXPECT_GT(all, 0) << "no made case fires the rule: the test says nothing";
 }
 
+TEST(Rock3dTops, HangProbe) {
+    for (int rough : { 200, 600 }) for (int dip : { 60, 220, 500 }) for (int slope : { 1000, 1600 }) for (int over : { 1500, 3500 }) {
+        Made m(over, 70000, slope, 14000); m.s.wall = 8; m.s.river = true; for (Place& p : m.rv.line) p.level = 100190;
+        for (int j = 0; j < 141; ++j) for (int i = 0; i < 141; ++i) { const size_t k = (size_t)j * 141 + i; m.gr.bed[k] += (i - 70) * dip; if (m.gr.h[k] > 100500) m.gr.h[k] += (int)(stack::Hash32(k * 7919ull) % (2 * rough)) - rough; }
+        Open(m.gr, m.rv, m.s); m.s = Cured(m.s); Ramp(m.gr, m.rv, m.s); Set was = m.s; was.hang = false;
+        const Built a = Build(m.gr, m.rv, was, m.all, was.rounds, 6), b = m.build(6); const Look off(m.gr, m.rv, was, m.all, a), on(m.gr, m.rv, m.s, m.all, b); const Hung h = Compare(off, on);
+        printf("PROBE rough %d dip %d slope %d over %d: changed %lld wrong %lld outside %lld pieces %lld biggest %lld left %lld\n", rough, dip, slope, over, (long long)h.changed, (long long)h.wrong, (long long)h.outside, (long long)h.pieces, (long long)h.biggest, (long long)h.left); fflush(stdout);
+    }
+}
+
 // One row of the wear's own whole numbers: mm an even face goes back in `rounds`
 int64_t Inwards(const Set& s, int64_t a, int rounds, int32_t hard) {
     int64_t k = 0, lost = 0;
