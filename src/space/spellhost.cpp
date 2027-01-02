@@ -133,18 +133,15 @@ bool Resolve(uint64_t id, SpellCaster& c, std::string& item, std::string& data) 
     if (pick != h.picked.end() && Foci_Find(item) >= 0) {
         const InvSlot* found = nullptr;
         if (c.inventory) {
-            // Two passes: a ready identical copy first, so a waiting copy does not block the cast; any match as a fallback.
+            // The identical copy with the earliest stored wait (unstamped: none): if any is ready, this one is.
+            long long best = 0;
             for (const InvSlot& cell : c.inventory->grid()) {
                 if (cell.id != item || cell.empty()) continue;
                 if (!(pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second)) continue;
-                const bool waiting = ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch());
-                if (!waiting) { found = &cell; break; }
+                const bool stamped = ItemData::Has(cell.data, "t") && (!ItemData::Has(cell.data, "p") || ItemData::GetInt(cell.data, "p", 0) == (int)StampEpoch());
+                const long long until = stamped ? ItemData::GetInt(cell.data, "t", 0) : 0;
+                if (!found || until < best) { found = &cell; best = until; }
             }
-            if (!found)
-                for (const InvSlot& cell : c.inventory->grid()) {
-                    if (cell.id != item || cell.empty()) continue;
-                    if (pick->second == 0 ? Focus_BookId(cell.data) == 0 : Focus_BookId(cell.data) == pick->second) { found = &cell; break; }
-                }
         }
         if (found) data = found->data;   // (#3675) with its gear keys: the cast reads the affixes off it
         else { item.clear(); data.clear(); }
@@ -368,7 +365,7 @@ int SpellHost_WaitMs(uint64_t caster, long long tick) {
                 }
             }
         }
-        until = hasCell ? cellUntil : d->readyTick;
+        until = hasCell ? std::max(cellUntil, d->retryTick) : d->readyTick;   // the short retry wait is the deck's, not the copy's
     }
     return (int)(std::max(0LL, until - tick) * 1000 / 60);
 }
