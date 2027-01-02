@@ -809,14 +809,28 @@ TEST(StructShell, GalleryStylesUnsupportedCounts) {
             for (const Part& p : out.parts) { std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(p, fp); for (const auto& c : fp) groundY = std::min(groundY, c.first.y); }
             int atGround = 0, multiCell = 0;
             std::map<int, int> byType;
+            std::map<std::string, int> byMaterial;
+            std::map<int, int> byRole;
+            std::map<int, int> masonryByType;
+            static const char* kMasonry[] = { "Stone brick", "Granite brick", "Basalt brick", "Sandstone brick", "Limestone brick", "Marble brick", "Brick" };
             for (int i : bad) {
                 byType[(int)out.parts[i].type]++;
+                const std::string matName = GetBuildMaterial((int)out.parts[i].material).name;
+                byMaterial[matName]++;
+                if (i < (int)out.roles.size()) byRole[(int)out.roles[i]]++;
+                for (const char* m : kMasonry) if (matName == m) { masonryByType[(int)out.parts[i].type]++; break; }
                 std::vector<std::pair<Int3, CellShape>> fp; Plot::Footprint(out.parts[i], fp);
                 if ((int)fp.size() > 1) ++multiCell;
                 for (const auto& c : fp) if (c.first.y == groundY) ++atGround;
             }
             printf("support %s %s unsupported %zu of %zu parts atGround %d multiCell %d types", kindName, culture.c_str(), bad.size(), out.parts.size(), atGround, multiCell);
             for (const auto& kv : byType) printf(" %d:%d", kv.first, kv.second);
+            printf(" byMaterial");
+            for (const auto& kv : byMaterial) printf(" %s:%d", kv.first.c_str(), kv.second);
+            printf(" byRole");
+            for (const auto& kv : byRole) printf(" %d:%d", kv.first, kv.second);
+            printf(" masonryByType");
+            for (const auto& kv : masonryByType) printf(" %d:%d", kv.first, kv.second);
             printf("\n");
             EXPECT_EQ(atGround, 0) << kindName << " " << culture; // a grounded part always has support
         }
