@@ -33,6 +33,9 @@ std::string Trader_TalkReply(const TraderRecord& trader, const TraderTalkResult&
 // "insult" only when it is a genuine insult, else "junk" (command/noise/injection).
 std::string Trader_WrittenCase(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine);
 
+// True when some non-trade sentence of the line names something outside the game world.
+bool Trader_TalkIsOffworld(const std::string& playerLine);
+
 // The whole reply in the 3-line trade form built from a written sentence (mood "flat") plus, for offer/counter/accept,
 // code's own price sentence. "" when no case applies or no line is picked. *conv remembers the last pick per case.
 std::string Trader_WrittenReply(const TraderRecord& trader, const TraderTalkResult& r, const std::string& playerLine,
