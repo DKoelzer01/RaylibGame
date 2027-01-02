@@ -122,8 +122,13 @@ void main()
             float cover = clamp(max(cloudCover, 0.22), 0.0, 1.0);
             float thr = 0.66 - 0.32 * cover;                              // a few clouds at the floor, a full deck at 1
             float n = fbm(p / 2600.0) * 0.8 + vnoise(p / 450.0) * 0.2;
-            float a = smoothstep(thr, thr + 0.12, n) * exp(-t / 45000.0) * smoothstep(-0.02, 0.10, dot(vl, normalize(camLocal)));
-            float lit = mix(0.72, 1.0, smoothstep(thr, thr + 0.3, n));    // denser cores read brighter on top, greyer below
+            // (#4884) Half-res pass only (skyPart == 1): one texel covers 2x2 full pixels, so the steep 0.12 edge
+            // point-sampled over the 450 m noise quantises to hard, stair-edged bright patches. Widening the edge
+            // (and the lit ramp) there approximates integrating n over the texel footprint; full-res widths stay.
+            float edgeW = skyPart == 1 ? 0.26 : 0.12;
+            float litW = skyPart == 1 ? 0.5 : 0.3;
+            float a = smoothstep(thr, thr + edgeW, n) * exp(-t / 45000.0) * smoothstep(-0.02, 0.10, dot(vl, normalize(camLocal)));
+            float lit = mix(0.72, 1.0, smoothstep(thr, thr + litW, n));    // denser cores read brighter on top, greyer below
             vec3 cloud = vec3(lit) * mix(vec3(1.0), vec3(0.62, 0.64, 0.68), overcast);
             cloud = mix(cloud, vec3(1.0, 0.62, 0.42), sunset * 0.45);    // dusk tints them
             cloud *= max(day, max(0.04, 0.7 * glow));                    // lit by the glow after sunset
